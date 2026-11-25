@@ -27,7 +27,8 @@ pub(super) async fn connect(path: &Path, ddl: &str) -> Result<SqlitePool> {
         .max_connections(2)
         .connect_with(opts)
         .await?;
-    sqlx::query(ddl).execute(&pool).await?;
+    // Safe: `ddl` is the outbox's own constant.
+    sqlx::query(sqlx::AssertSqlSafe(ddl)).execute(&pool).await?;
     Ok(pool)
 }
 
@@ -48,7 +49,8 @@ pub(super) async fn enqueue(
     blob: String,
 ) -> Result<()> {
     let sql = format!("INSERT OR IGNORE INTO {table} (id, payload, enqueued_at) VALUES (?, ?, ?)");
-    sqlx::query(&sql)
+    // Safe: `table` is one of the outboxes' constants; every value is bound.
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(event_id)
         .bind(blob)
         .bind(now_ms())
@@ -64,7 +66,11 @@ pub(super) async fn peek_pending(
     limit: i64,
 ) -> Result<Vec<(String, Value)>> {
     let sql = format!("SELECT id, payload FROM {table} ORDER BY enqueued_at ASC, id ASC LIMIT ?");
-    let rows: Vec<(String, String)> = sqlx::query_as(&sql).bind(limit).fetch_all(pool).await?;
+    // Safe: `table` is one of the outboxes' constants; every value is bound.
+    let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
     rows.into_iter()
         .map(|(id, blob)| Ok((id, serde_json::from_str(&blob)?)))
         .collect()
@@ -73,14 +79,18 @@ pub(super) async fn peek_pending(
 /// How many rows are queued.
 pub(super) async fn count(pool: &SqlitePool, table: &'static str) -> Result<i64> {
     let sql = format!("SELECT COUNT(*) FROM {table}");
-    let (n,): (i64,) = sqlx::query_as(&sql).fetch_one(pool).await?;
+    // Safe: `table` is one of the outboxes' constants; every value is bound.
+    let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await?;
     Ok(n)
 }
 
 /// Drop every queued row.
 pub(super) async fn clear(pool: &SqlitePool, table: &'static str) -> Result<()> {
     let sql = format!("DELETE FROM {table}");
-    sqlx::query(&sql).execute(pool).await?;
+    // Safe: `table` is one of the outboxes' constants; every value is bound.
+    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
     Ok(())
 }
 

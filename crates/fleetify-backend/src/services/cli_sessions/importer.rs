@@ -514,10 +514,11 @@ async fn move_cursor(
         Archived::Read => "",
         Archived::Skip => " AND archived_at IS NULL",
     };
-    let moved = sqlx::query(&format!(
+    // Safe: only one of two constants is formatted in; every value is bound.
+    let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET transcript_offset = ?, transcript_leaf = ? \
          WHERE id = ? AND transcript_offset IS ? AND transcript_leaf IS ?{unarchived}"
-    ))
+    )))
     .bind(i64::try_from(to.offset)?)
     .bind(&to.leaf)
     .bind(session_id)

@@ -62,7 +62,8 @@ async fn open_sessions(pool: &SqlitePool) -> Option<Vec<OpenSession>> {
          ORDER BY COALESCE(last_accessed, created_at) DESC \
          LIMIT {OPEN_SESSIONS_MAX}"
     );
-    match sqlx::query_as::<_, (String, String)>(&sql)
+    // Safe: only constants are formatted in.
+    match sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await
     {

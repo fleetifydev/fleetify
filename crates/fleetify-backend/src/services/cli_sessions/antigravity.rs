@@ -345,7 +345,8 @@ async fn summaries(db: &Path, ids: &[String]) -> Result<HashMap<String, Summary>
         Option<String>,
     );
     let rows = sqlite::read(db, async |conn| {
-        let mut query = sqlx::query_as::<_, Row>(&sql);
+        // Safe: only `?` placeholders are formatted in; the ids are bound.
+        let mut query = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql));
         for id in ids {
             query = query.bind(id);
         }

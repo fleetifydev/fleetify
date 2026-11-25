@@ -300,10 +300,11 @@ const ROSTER_FILES_MAX: usize = 20;
 pub async fn roster(st: &AppState, caller: &Session) -> Result<Vec<AgentEntry>, sqlx::Error> {
     let rows: Vec<Session> = match caller.user_id.as_deref() {
         Some(uid) => {
-            sqlx::query_as::<_, Session>(&format!(
+            // Safe: only constants are formatted in; every value is bound.
+            sqlx::query_as::<_, Session>(sqlx::AssertSqlSafe(format!(
                 "SELECT * FROM sessions WHERE user_id = ? AND archived_at IS NULL AND id != ? \
                  AND {ROSTER_ELIGIBLE_SQL} ORDER BY created_at DESC LIMIT {ROSTER_MAX}"
-            ))
+            )))
             .bind(uid)
             .bind(&caller.id)
             .fetch_all(&st.auth.pool)
@@ -312,10 +313,11 @@ pub async fn roster(st: &AppState, caller: &Session) -> Result<Vec<AgentEntry>, 
         // A session with no owner (a build without sign-in) names only the
         // others with none, never a signed-in user's.
         None => {
-            sqlx::query_as::<_, Session>(&format!(
+            // Safe: only constants are formatted in; every value is bound.
+            sqlx::query_as::<_, Session>(sqlx::AssertSqlSafe(format!(
                 "SELECT * FROM sessions WHERE user_id IS NULL AND archived_at IS NULL AND id != ? \
                  AND {ROSTER_ELIGIBLE_SQL} ORDER BY created_at DESC LIMIT {ROSTER_MAX}"
-            ))
+            )))
             .bind(&caller.id)
             .fetch_all(&st.auth.pool)
             .await?
@@ -426,9 +428,10 @@ async fn find_agent(pool: &sqlx::SqlitePool, caller: &Session, agent_ref: &str) 
          AND (id = ? OR LOWER(title) = ?) ORDER BY (id = ?) DESC, created_at DESC LIMIT 1"
     );
     match caller.user_id.as_deref() {
-        Some(uid) => sqlx::query_as::<_, Session>(&format!(
+        // Safe: only constants are formatted in; every value is bound.
+        Some(uid) => sqlx::query_as::<_, Session>(sqlx::AssertSqlSafe(format!(
             "SELECT * FROM sessions WHERE user_id = ? AND {filter}"
-        ))
+        )))
         .bind(uid)
         .bind(&caller.id)
         .bind(agent_ref)
@@ -438,9 +441,10 @@ async fn find_agent(pool: &sqlx::SqlitePool, caller: &Session, agent_ref: &str) 
         .await
         .ok()
         .flatten(),
-        None => sqlx::query_as::<_, Session>(&format!(
+        // Safe: only constants are formatted in; every value is bound.
+        None => sqlx::query_as::<_, Session>(sqlx::AssertSqlSafe(format!(
             "SELECT * FROM sessions WHERE user_id IS NULL AND {filter}"
-        ))
+        )))
         .bind(&caller.id)
         .bind(agent_ref)
         .bind(&lower_ref)

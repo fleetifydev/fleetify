@@ -96,13 +96,15 @@ impl SessionManager {
     /// can't be read, nothing is: a status change that goes missing costs
     /// less than one that is sent for a session of the user's own.
     async fn is_reported(pool: &SqlitePool, session_id: &str) -> bool {
-        let unadopted: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(&format!(
-            "SELECT {} FROM sessions WHERE id = ?",
-            crate::services::cli_sessions::UNADOPTED_SQL
-        ))
-        .bind(session_id)
-        .fetch_optional(pool)
-        .await;
+        // Safe: only a constant is formatted in; the id is bound.
+        let unadopted: Result<Option<i64>, sqlx::Error> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT {} FROM sessions WHERE id = ?",
+                crate::services::cli_sessions::UNADOPTED_SQL
+            )))
+            .bind(session_id)
+            .fetch_optional(pool)
+            .await;
         match unadopted {
             Ok(unadopted) => unadopted != Some(1),
             Err(e) => {

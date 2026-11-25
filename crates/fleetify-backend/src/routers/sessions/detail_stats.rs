@@ -205,7 +205,8 @@ pub(super) async fn stats_bulk(
         cache_write = usage_sum_sql("cache_write_tokens", Some("cache_creation_input_tokens")),
     );
     type Row = (String, i64, f64, i64, i64, i64, i64, Option<String>);
-    let rows: Vec<Row> = sqlx::query_as(&sql)
+    // Safe: only `usage_sum_sql`'s expressions are formatted in, of column names given here.
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(&ids_json)
         .fetch_all(&st.auth.pool)

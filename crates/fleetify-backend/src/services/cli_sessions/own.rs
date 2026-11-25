@@ -132,7 +132,8 @@ async fn kept_by_fleetify<'a>(
     );
     let mut kept = HashSet::new();
     for id in ids {
-        let found: Option<i64> = sqlx::query_scalar(&sql)
+        // Safe: only a constant is formatted in; the id is bound.
+        let found: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_optional(pool)
             .await?;

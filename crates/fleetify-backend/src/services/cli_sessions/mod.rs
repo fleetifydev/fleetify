@@ -174,10 +174,11 @@ pub async fn linked_folder_in(pool: &SqlitePool, folder: &str) -> anyhow::Result
     if folder.is_empty() {
         return Ok(false);
     }
-    let folders: Vec<String> = sqlx::query_scalar(&format!(
+    // Safe: only a constant is formatted in.
+    let folders: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT project_path FROM sessions \
          WHERE {TERMINAL_LINKED_SQL} AND project_path != ''"
-    ))
+    )))
     .fetch_all(pool)
     .await?;
     if folders.is_empty() {
@@ -364,12 +365,13 @@ pub async fn store_turn_upstream(
     // One statement, so the rule is applied to the row as it is now: a turn
     // can run for minutes, and the row may have been found open in a
     // terminal since the turn's copy of it was read.
-    let held: Option<Option<String>> = sqlx::query_scalar(&format!(
+    // Safe: only a constant is formatted in; every value is bound.
+    let held: Option<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET claude_session_id = CASE \
          WHEN {TERMINAL_LINKED_SQL} AND claude_session_id IS NOT NULL THEN claude_session_id \
          ELSE ? END \
          WHERE id = ? RETURNING claude_session_id"
-    ))
+    )))
     .bind(reported)
     .bind(session_id)
     .fetch_optional(pool)
@@ -554,7 +556,8 @@ pub async fn sessions_open_elsewhere(
          FROM sessions WHERE {owner} AND archived_at IS NULL AND {OPEN_ELSEWHERE_SQL} \
          ORDER BY last_activity DESC, id LIMIT {ELSEWHERE_MAX}"
     );
-    let mut query = sqlx::query_as::<_, ElsewhereRow>(&sql);
+    // Safe: only constants are formatted in; every value is bound.
+    let mut query = sqlx::query_as::<_, ElsewhereRow>(sqlx::AssertSqlSafe(sql));
     if let Some(uid) = user_id {
         query = query.bind(uid);
     }

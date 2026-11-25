@@ -289,7 +289,8 @@ async fn described(
         format!("SELECT id, parent_id, directory, title FROM session WHERE id IN ({placeholders})");
     type Row = (String, Option<String>, Option<String>, Option<String>);
     let rows = sqlite::read(db, async |conn| {
-        let mut query = sqlx::query_as::<_, Row>(&sql);
+        // Safe: only `?` placeholders are formatted in; the ids are bound.
+        let mut query = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql));
         for id in ids {
             query = query.bind(id);
         }

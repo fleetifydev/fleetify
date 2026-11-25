@@ -21,15 +21,8 @@ unsound = "all"
 # Each entry names its triage. Drop an entry once its crate is fixed or gone:
 # cargo-deny warns about an ignore that no longer matches anything.
 ignore = [
-  # rsa 0.9: everything Fleetify builds is on rsa 0.10, where the advisory is
-  # fixed. Cargo.lock still lists rsa 0.9 as a dependency of sqlx 0.8's
-  # sqlx-mysql, which the workspace never builds (it uses SQLite only), so
-  # cargo-deny reports this ignore as not encountered. It stays for OSV, which
-  # reads every package in Cargo.lock; drop both once sqlx-mysql leaves it.
-  { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 is only in Cargo.lock as a dependency of sqlx 0.8's sqlx-mysql, which nothing builds; every crate that is built uses rsa 0.10, where the advisory is fixed" },
-
   # chrono: unmaintained, every version.
-  { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained with no fixed release; fleetify-app and fleetify-backend use it directly and through sqlx 0.8's chrono feature" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained with no fixed release; fleetify-app and fleetify-backend use it directly and through sqlx's chrono feature" },
 
   # A fixed release exists, but fleetify-backend hasn't moved to it yet.
   # portable-pty: serial 0.4 and pin-utils (through nix 0.25), both
@@ -38,11 +31,6 @@ ignore = [
   # cursor-position query that 0.9's Windows ConPTY sends at startup.
   { id = "RUSTSEC-2017-0008", reason = "fleetify-backend stays on portable-pty 0.8 (src-tauri is on 0.9) until its PTY bridge answers 0.9's Windows ConPTY cursor-position query; bump tracked in the post-release backlog" },
   { id = "RUSTSEC-2026-0441", reason = "fleetify-backend stays on portable-pty 0.8 (src-tauri is on 0.9) until its PTY bridge answers 0.9's Windows ConPTY cursor-position query; bump tracked in the post-release backlog" },
-  # sqlx: sqlx-sqlite 0.8 holds libsqlite3-sys at 0.30, whose bundled SQLite
-  # (older than 3.54) can return uninitialized memory for a database and -wal
-  # file with different page sizes. The backend's database runs in WAL mode
-  # (crates/fleetify-backend/src/db.rs).
-  { id = "RUSTSEC-2026-0459", reason = "fleetify-backend still on sqlx 0.8 (sqlx-sqlite 0.8 caps libsqlite3-sys below the fixed 0.39); sqlx 0.9.1 admits it — bump tracked in the post-release backlog (pre-RC if cheap)" },
 
   # Upstream: the fix needs a dependency release Fleetify can't take yet.
   { id = "RUSTSEC-2025-0075", reason = "tauri-utils upstream: unic-char-range (unmaintained) via urlpattern 0.3, a tauri-utils 2.9 dependency" },
