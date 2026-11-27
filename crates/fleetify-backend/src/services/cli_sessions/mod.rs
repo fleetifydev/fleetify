@@ -5,6 +5,8 @@
 //! routers share: what "terminal-linked" means, and the shape of one live
 //! session as an adapter reports it.
 
+pub mod transcript;
+
 use std::path::PathBuf;
 
 use crate::models::session::Session;

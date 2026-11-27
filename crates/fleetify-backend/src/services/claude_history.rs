@@ -576,61 +576,8 @@ pub fn parse_jsonl(jsonl_file: &Path) -> Vec<HistoryMessage> {
         let Ok(d) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let msg_type = d.get("type").and_then(|x| x.as_str()).unwrap_or("");
-        if msg_type != "user" && msg_type != "assistant" {
-            continue;
-        }
-        let msg = d.get("message").cloned().unwrap_or(Value::Null);
-        let content_raw = msg.get("content").cloned().unwrap_or(Value::Null);
-        let timestamp = d
-            .get("timestamp")
-            .and_then(|x| x.as_str())
-            .map(String::from)
-            .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-        let id = d
-            .get("uuid")
-            .and_then(|x| x.as_str())
-            .map(String::from)
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-
-        match msg_type {
-            "user" => {
-                let blocks = user_blocks(&content_raw);
-                if !blocks.is_empty() {
-                    messages.push(HistoryMessage {
-                        id,
-                        role: "user".into(),
-                        content: blocks,
-                        timestamp,
-                        model: None,
-                        usage: None,
-                    });
-                }
-            }
-            "assistant" => {
-                let blocks = assistant_blocks(&content_raw);
-                if !blocks.is_empty() {
-                    let model = msg.get("model").and_then(|x| x.as_str()).map(String::from);
-                    let usage = msg.get("usage").filter(|v| v.is_object()).map(|u| {
-                        let g = |k: &str| u.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
-                        json!({
-                            "input_tokens": g("input_tokens"),
-                            "output_tokens": g("output_tokens"),
-                            "cache_read_tokens": g("cache_read_input_tokens"),
-                            "cache_write_tokens": g("cache_creation_input_tokens"),
-                        })
-                    });
-                    messages.push(HistoryMessage {
-                        id,
-                        role: "assistant".into(),
-                        content: blocks,
-                        timestamp,
-                        model,
-                        usage,
-                    });
-                }
-            }
-            _ => {}
+        if let Some(message) = parse_line(&d) {
+            messages.push(message);
         }
     }
     if messages.len() > MAX_RETURNED {
@@ -638,6 +585,74 @@ pub fn parse_jsonl(jsonl_file: &Path) -> Vec<HistoryMessage> {
         messages.drain(..cut);
     }
     messages
+}
+
+/// Map one parsed transcript line to a Fleet-shaped message. `None` for a
+/// line that is no message of the main conversation: a subagent's sidechain
+/// line, any type but `user` / `assistant`, or a message left with no blocks
+/// once CLI plumbing is dropped.
+pub fn parse_line(d: &Value) -> Option<HistoryMessage> {
+    if d.get("isSidechain").and_then(|x| x.as_bool()) == Some(true) {
+        return None;
+    }
+    let msg_type = d.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    if msg_type != "user" && msg_type != "assistant" {
+        return None;
+    }
+    let msg = d.get("message").cloned().unwrap_or(Value::Null);
+    let content_raw = msg.get("content").cloned().unwrap_or(Value::Null);
+    let timestamp = d
+        .get("timestamp")
+        .and_then(|x| x.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+    let id = d
+        .get("uuid")
+        .and_then(|x| x.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    match msg_type {
+        "user" => {
+            let blocks = user_blocks(&content_raw);
+            if blocks.is_empty() {
+                return None;
+            }
+            Some(HistoryMessage {
+                id,
+                role: "user".into(),
+                content: blocks,
+                timestamp,
+                model: None,
+                usage: None,
+            })
+        }
+        "assistant" => {
+            let blocks = assistant_blocks(&content_raw);
+            if blocks.is_empty() {
+                return None;
+            }
+            let model = msg.get("model").and_then(|x| x.as_str()).map(String::from);
+            let usage = msg.get("usage").filter(|v| v.is_object()).map(|u| {
+                let g = |k: &str| u.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
+                json!({
+                    "input_tokens": g("input_tokens"),
+                    "output_tokens": g("output_tokens"),
+                    "cache_read_tokens": g("cache_read_input_tokens"),
+                    "cache_write_tokens": g("cache_creation_input_tokens"),
+                })
+            });
+            Some(HistoryMessage {
+                id,
+                role: "assistant".into(),
+                content: blocks,
+                timestamp,
+                model,
+                usage,
+            })
+        }
+        _ => None,
+    }
 }
 
 fn looks_like_skip_prefix(text: &str) -> bool {
@@ -854,6 +869,66 @@ mod tests {
     fn nonexistent_file_returns_empty() {
         let m = parse_jsonl(Path::new("__does_not_exist_5be2__"));
         assert!(m.is_empty());
+    }
+
+    #[test]
+    fn parse_line_maps_one_transcript_line() {
+        let user = json!({
+            "type": "user",
+            "uuid": "u1",
+            "parentUuid": null,
+            "isSidechain": false,
+            "timestamp": "2026-11-27T10:00:00.000Z",
+            "message": {"role": "user", "content": "hello fleet"},
+        });
+        assert_eq!(
+            parse_line(&user),
+            Some(HistoryMessage {
+                id: "u1".into(),
+                role: "user".into(),
+                content: vec![json!({"type": "text", "text": "hello fleet"})],
+                timestamp: "2026-11-27T10:00:00.000Z".into(),
+                model: None,
+                usage: None,
+            })
+        );
+
+        // Lines that carry no conversation message map to nothing.
+        let attachment = json!({
+            "type": "attachment",
+            "uuid": "x1",
+            "parentUuid": "u1",
+            "isSidechain": false,
+            "timestamp": "2026-11-27T10:00:01.000Z",
+            "attachment": {"type": "date"},
+        });
+        assert_eq!(parse_line(&attachment), None);
+    }
+
+    #[test]
+    fn parse_line_skips_sidechain_lines() {
+        let sidechain = json!({
+            "type": "assistant",
+            "uuid": "s1",
+            "parentUuid": "u1",
+            "isSidechain": true,
+            "timestamp": "2026-11-27T10:00:00.000Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "a subagent's reply"}]},
+        });
+        assert_eq!(parse_line(&sidechain), None);
+    }
+
+    #[test]
+    fn sidechain_lines_are_left_out_of_the_history() {
+        let f = tmp_jsonl(&[
+            r#"{"type":"user","timestamp":"t","uuid":"u1","isSidechain":false,"message":{"content":"main prompt"}}"#,
+            r#"{"type":"user","timestamp":"t","uuid":"s1","isSidechain":true,"message":{"content":"a subagent's prompt"}}"#,
+            r#"{"type":"assistant","timestamp":"t","uuid":"s2","isSidechain":true,"message":{"content":[{"type":"text","text":"a subagent's reply"}]}}"#,
+            r#"{"type":"assistant","timestamp":"t","uuid":"a1","isSidechain":false,"message":{"content":[{"type":"text","text":"main reply"}]}}"#,
+        ]);
+        let m = parse_jsonl(f.path());
+        let ids: Vec<&str> = m.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["u1", "a1"]);
     }
 
     #[test]
