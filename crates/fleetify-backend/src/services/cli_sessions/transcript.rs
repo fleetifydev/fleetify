@@ -1,12 +1,19 @@
-//! Reading a Claude Code transcript (`<id>.jsonl`): the messages of its main
-//! chain, and the lines added since a cursor.
+//! Reading a Claude Code transcript (`<id>.jsonl`): the messages of its
+//! conversation, and the lines added since a cursor.
 //!
-//! A transcript is append-only JSON lines. The lines that carry a `uuid` form
-//! a tree through `parentUuid`: mostly one straight chain, which branches
-//! where the user rewound the conversation and where tools ran in parallel.
-//! The main chain runs from the newest such line back to the root, and an
-//! entry on any other branch is left out. Every line without a `uuid` is a
-//! record the CLI keeps for itself.
+//! A transcript is append-only JSON lines. The lines that carry a `uuid` are
+//! the conversation's entries, in the order they happened: prompts, replies,
+//! tool calls and their results, and what the CLI attaches between them.
+//! Every line without a `uuid` is a record the CLI keeps for itself.
+//!
+//! The conversation is those entries in file order, minus the turns the user
+//! went back on. When the user rewinds, or sends a prompt again, the CLI
+//! leaves the abandoned turns in the file and writes the new prompt with the
+//! `parentUuid` of the entry it restarts from. That is the one case read out
+//! of `parentUuid` here. It is not followed for anything else, because it
+//! does not describe one straight chain: the results of tool calls that ran
+//! in parallel each hang off their own call, and a compaction boundary has no
+//! parent at all.
 //!
 //! Everything here reads the file synchronously: call it from a blocking
 //! task.
@@ -36,40 +43,78 @@ pub struct Cursor {
 /// What [`read_since`] found after a cursor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReadOutcome {
-    /// The new lines continue the chain. `messages` are the ones they add,
-    /// oldest first, and `cursor` is where to read from next time.
+    /// The new lines continue the conversation. `messages` are the ones they
+    /// add, oldest first, and `cursor` is where to read from next time.
     Appended {
         messages: Vec<HistoryMessage>,
         cursor: Cursor,
     },
-    /// The file no longer continues from the cursor: the conversation was
-    /// rewound, or the file was replaced or cut short. Call [`rebuild`].
+    /// The new lines go back on something read earlier (a rewind, a prompt
+    /// sent again), or the file is shorter than the cursor. Call [`rebuild`].
     Rebuild,
     /// The file is missing or can't be read.
     Missing,
 }
 
-/// A chain entry's place in the conversation tree.
-struct Link {
+/// What the keep rule needs to know about a chain entry.
+struct Entry {
     uuid: String,
+    /// `parentUuid`, when it names an entry. A compaction boundary has none.
+    /// Its `logicalParentUuid` is not read: the boundary continues the
+    /// conversation whatever that names.
     parent: Option<String>,
+    /// See [`is_prompt_bearing`].
+    prompt_bearing: bool,
 }
 
-/// The place of a parsed line in the tree. `None` when the line is no chain
-/// entry: it has no `uuid`, or it belongs to a subagent's sidechain.
-fn link(d: &Value) -> Option<Link> {
+impl Entry {
+    /// The keep rule. Every entry continues the conversation, except a
+    /// prompt-bearing one that hangs off an entry other than the last kept
+    /// one: there the user went back and started again.
+    ///
+    /// Only prompt-bearing entries count, because the others hang off
+    /// earlier entries all the time: a tool result off its own call, an
+    /// attachment off whatever it belongs to.
+    fn is_branch(&self, last_kept: Option<&str>) -> bool {
+        self.prompt_bearing && self.parent.is_some() && self.parent.as_deref() != last_kept
+    }
+}
+
+/// A parsed line as a chain entry. `None` when it is not one: it has no
+/// `uuid`, or it belongs to a subagent's sidechain.
+fn entry(d: &Value) -> Option<Entry> {
     let uuid = d.get("uuid")?.as_str()?;
     if d.get("isSidechain").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    let text = |key: &str| d.get(key).and_then(Value::as_str);
-    // A compaction boundary has no `parentUuid`. It names the entry it
-    // continues from in `logicalParentUuid`.
-    let parent = text("parentUuid").or_else(|| text("logicalParentUuid"));
-    Some(Link {
+    let parent = d.get("parentUuid").and_then(Value::as_str);
+    Some(Entry {
         uuid: uuid.to_string(),
         parent: parent.map(str::to_string),
+        prompt_bearing: is_prompt_bearing(d),
     })
+}
+
+/// Whether the line is a `user` or `assistant` entry that holds more than
+/// tool calls and tool results: a prompt, a reply, thinking. Content given as
+/// a plain string is text.
+fn is_prompt_bearing(d: &Value) -> bool {
+    if !matches!(
+        d.get("type").and_then(Value::as_str),
+        Some("user" | "assistant")
+    ) {
+        return false;
+    }
+    match d.get("message").and_then(|message| message.get("content")) {
+        Some(Value::String(_)) => true,
+        Some(Value::Array(blocks)) => blocks.iter().any(|block| {
+            !matches!(
+                block.get("type").and_then(Value::as_str),
+                Some("tool_use" | "tool_result")
+            )
+        }),
+        _ => false,
+    }
 }
 
 /// The part of `bytes` made of complete lines: everything through the last
@@ -102,52 +147,68 @@ fn read_from(file: &mut File, offset: u64) -> Option<Vec<u8>> {
 fn last_leaf(bytes: &[u8]) -> Option<String> {
     lines(bytes)
         .rev()
-        .find_map(|line| link(&parse(line)?))
-        .map(|link| link.uuid)
+        .find_map(|line| entry(&parse(line)?))
+        .map(|entry| entry.uuid)
 }
 
-/// Read the whole transcript: the messages of its main chain, oldest first,
+/// An entry [`rebuild`] has kept so far.
+struct Kept<'a> {
+    uuid: String,
+    /// Its line. The parsed value is not held: a transcript runs to tens of
+    /// megabytes, and every line parsed at once would take several times
+    /// that.
+    line: &'a [u8],
+    /// How many prompt-bearing entries are kept up to and including this one.
+    prompts: usize,
+}
+
+/// Read the whole transcript: the messages of its conversation, oldest first,
 /// and the cursor at its end. `None` means the file is missing or unreadable.
 pub fn rebuild(path: &Path) -> Option<(Vec<HistoryMessage>, Cursor)> {
     let bytes = std::fs::read(path).ok()?;
     let bytes = complete_lines(&bytes);
 
-    // Chain entries in file order. Each one keeps its line, not its parsed
-    // value: a transcript runs to tens of megabytes, and holding every line
-    // parsed would take several times that.
-    let entries: Vec<(Link, &[u8])> = lines(bytes)
-        .filter_map(|line| Some((link(&parse(line)?)?, line)))
-        .collect();
-    let by_uuid: HashMap<&str, usize> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, (link, _))| (link.uuid.as_str(), i))
-        .collect();
-
-    // Walk from the newest entry to the root. The walk ends at an entry with
-    // no parent, at a parent that is not in this file, or at an entry it
-    // already passed: a compaction boundary on a transcript's first line can
-    // name a later entry as its logical parent.
-    let mut chain: Vec<usize> = Vec::new();
-    let mut visited = vec![false; entries.len()];
-    let mut next = entries.len().checked_sub(1);
-    while let Some(i) = next {
-        if std::mem::replace(&mut visited[i], true) {
-            break;
+    let mut kept: Vec<Kept> = Vec::new();
+    // Where each uuid was last kept. A cut leaves stale positions behind, so
+    // a position counts only while that entry still sits there.
+    let mut position: HashMap<String, usize> = HashMap::new();
+    for line in lines(bytes) {
+        let Some(entry) = parse(line).as_ref().and_then(entry) else {
+            continue;
+        };
+        if entry.is_branch(kept.last().map(|last| last.uuid.as_str())) {
+            // The user went back to the entry's parent: drop the turns after
+            // it. Two cases drop nothing, and the entry simply continues.
+            // The parent is not among the kept entries, so there is nowhere
+            // to go back to. Or only tool traffic follows the parent, so
+            // there is no turn to drop.
+            let parent = entry
+                .parent
+                .as_ref()
+                .and_then(|uuid| position.get(uuid).copied())
+                .filter(|&at| kept.get(at).map(|k| &k.uuid) == entry.parent.as_ref());
+            if let Some(at) = parent {
+                if kept.last().map_or(0, |last| last.prompts) > kept[at].prompts {
+                    kept.truncate(at + 1);
+                }
+            }
         }
-        chain.push(i);
-        let parent = entries[i].0.parent.as_deref();
-        next = parent.and_then(|uuid| by_uuid.get(uuid).copied());
+        let prompts = kept.last().map_or(0, |last| last.prompts);
+        position.insert(entry.uuid.clone(), kept.len());
+        kept.push(Kept {
+            uuid: entry.uuid,
+            line,
+            prompts: prompts + usize::from(entry.prompt_bearing),
+        });
     }
 
-    let messages = chain
+    let messages = kept
         .iter()
-        .rev()
-        .filter_map(|&i| parse_line(&parse(entries[i].1)?))
+        .filter_map(|kept| parse_line(&parse(kept.line)?))
         .collect();
     let cursor = Cursor {
         offset: bytes.len() as u64,
-        leaf: entries.last().map(|(link, _)| link.uuid.clone()),
+        leaf: kept.last().map(|last| last.uuid.clone()),
     };
     Some((messages, cursor))
 }
@@ -175,15 +236,14 @@ pub fn read_since(path: &Path, cursor: &Cursor) -> ReadOutcome {
         let Some(d) = parse(line) else {
             continue;
         };
-        let Some(link) = link(&d) else {
+        let Some(entry) = entry(&d) else {
             continue;
         };
-        // Every new entry must hang off the one before it. An entry that
-        // hangs off anything else, or off nothing, starts another branch.
-        if link.parent != leaf {
+        // What a branch drops lies before the cursor, out of reach here.
+        if entry.is_branch(leaf.as_deref()) {
             return ReadOutcome::Rebuild;
         }
-        leaf = Some(link.uuid);
+        leaf = Some(entry.uuid);
         messages.extend(parse_line(&d));
     }
     ReadOutcome::Appended {
@@ -262,8 +322,29 @@ mod tests {
         entry.to_string()
     }
 
-    /// A chain entry that is no message, like the `attachment` and `system`
-    /// lines between the turns of a real transcript.
+    /// `line` with other message content.
+    fn with_content(line: &str, content: Value) -> String {
+        let mut entry: Value = serde_json::from_str(line).unwrap();
+        entry["message"]["content"] = content;
+        entry.to_string()
+    }
+
+    /// An assistant entry that only calls a tool.
+    fn tool_use(uuid: &str, parent: Option<&str>) -> String {
+        let call =
+            json!({"type": "tool_use", "id": format!("toolu_{uuid}"), "name": "Bash", "input": {}});
+        with_content(&line(uuid, parent, "assistant", ""), json!([call]))
+    }
+
+    /// A user entry that only carries the result of the call made in entry
+    /// `call`. As in a real transcript, that entry is its parent.
+    fn tool_result(uuid: &str, call: &str) -> String {
+        let result = json!({"type": "tool_result", "tool_use_id": format!("toolu_{call}"), "content": "done"});
+        with_content(&line(uuid, Some(call), "user", ""), json!([result]))
+    }
+
+    /// A chain entry that is no message, like the `attachment` lines between
+    /// the turns of a real transcript.
     fn attachment(uuid: &str, parent: Option<&str>) -> String {
         json!({
             "type": "attachment",
@@ -272,6 +353,19 @@ mod tests {
             "isSidechain": false,
             "timestamp": "2026-11-27T10:00:00.000Z",
             "attachment": {"type": "date"},
+        })
+        .to_string()
+    }
+
+    /// Another chain entry that is no message: what the CLI notes for itself.
+    fn system(uuid: &str, parent: Option<&str>) -> String {
+        json!({
+            "type": "system",
+            "subtype": "turn_duration",
+            "uuid": uuid,
+            "parentUuid": parent,
+            "isSidechain": false,
+            "timestamp": "2026-11-27T10:00:00.000Z",
         })
         .to_string()
     }
@@ -342,6 +436,30 @@ mod tests {
         ])
     }
 
+    /// The ids of the messages `read_since` gives when `lines` arrive one at
+    /// a time, starting from an empty cursor. Panics if a line is not simply
+    /// appended.
+    fn ids_read_line_by_line(lines: &[String]) -> Vec<String> {
+        let t = Transcript::new(&[]);
+        let mut at = Cursor::default();
+        let mut seen = Vec::new();
+        for line in lines {
+            t.append(&format!("{line}\n"));
+            let (messages, next) = appended(read_since(&t.path, &at));
+            seen.extend(messages.into_iter().map(|m| m.id));
+            at = next;
+        }
+        seen
+    }
+
+    /// Whether `read_since` takes `entry`, written after A→B, as a branch.
+    fn branches(entry: String) -> bool {
+        let t = a_then_b();
+        let (_, at) = rebuild(&t.path).unwrap();
+        t.append(&format!("{entry}\n"));
+        read_since(&t.path, &at) == ReadOutcome::Rebuild
+    }
+
     #[test]
     fn rebuild_follows_the_newest_leaf() {
         // A→B→C, then a rewind to A: D takes B's place.
@@ -410,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_walks_through_entries_that_are_not_messages() {
+    fn rebuild_lists_no_message_for_entries_that_are_not_one() {
         let t = Transcript::new(&[
             line("A", None, "user", "prompt"),
             attachment("X", Some("A")),
@@ -425,37 +543,197 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_stops_at_a_parent_outside_the_file() {
-        // A resumed conversation: its first entry continues another file.
+    fn rebuild_keeps_an_entry_whose_parent_is_not_in_the_file() {
+        // C's parent can't be found, so there is nowhere to go back to.
         let t = Transcript::new(&[
-            line("B", Some("in-another-file"), "assistant", "answer"),
-            line("C", Some("B"), "user", "prompt"),
-        ]);
-
-        let (messages, end) = rebuild(&t.path).unwrap();
-
-        assert_eq!(ids(&messages), ["B", "C"]);
-        assert_eq!(end.leaf.as_deref(), Some("C"));
-    }
-
-    #[test]
-    fn rebuild_ends_at_an_entry_it_already_visited() {
-        // Seen in real transcripts: the first line is a compaction boundary
-        // whose logical parent comes later in the same file.
-        let t = Transcript::new(&[
-            with(
-                &line("A", None, "user", "summary of the conversation so far"),
-                "logicalParentUuid",
-                json!("C"),
-            ),
+            line("A", None, "user", "prompt"),
             line("B", Some("A"), "assistant", "answer"),
-            line("C", Some("B"), "user", "prompt"),
+            line("C", Some("in-another-file"), "user", "next prompt"),
         ]);
 
         let (messages, end) = rebuild(&t.path).unwrap();
 
         assert_eq!(ids(&messages), ["A", "B", "C"]);
         assert_eq!(end.leaf.as_deref(), Some("C"));
+    }
+
+    #[test]
+    fn a_parent_loop_does_not_hang() {
+        // X and Y name each other as parent.
+        let t = Transcript::new(&[
+            line("X", Some("Y"), "user", "prompt"),
+            line("Y", Some("X"), "assistant", "answer"),
+            line("Z", Some("Y"), "user", "next prompt"),
+        ]);
+
+        let (messages, end) = rebuild(&t.path).unwrap();
+
+        assert_eq!(ids(&messages), ["X", "Y", "Z"]);
+        assert_eq!(end.leaf.as_deref(), Some("Z"));
+    }
+
+    #[test]
+    fn compaction_with_an_unknown_logical_parent_keeps_earlier_history() {
+        let t = a_then_b();
+        let (_, before) = rebuild(&t.path).unwrap();
+        t.append(&format!(
+            "{}\n",
+            with(
+                &line("C", None, "user", "summary of the conversation so far"),
+                "logicalParentUuid",
+                json!("zzz"),
+            )
+        ));
+
+        let (messages, end) = rebuild(&t.path).unwrap();
+        assert_eq!(ids(&messages), ["A", "B", "C"]);
+        assert_eq!(end, cursor(t.len(), "C"));
+
+        let (messages, end) = appended(read_since(&t.path, &before));
+        assert_eq!(ids(&messages), ["C"]);
+        assert_eq!(end, cursor(t.len(), "C"));
+    }
+
+    #[test]
+    fn parallel_tool_calls_stay_in_the_conversation() {
+        // Two calls in one turn. Each result hangs off its own call, so R1's
+        // parent is not the entry before it.
+        let lines = [
+            line("U", None, "user", "prompt"),
+            tool_use("A1", Some("U")),
+            tool_use("A2", Some("A1")),
+            tool_result("R1", "A1"),
+            tool_result("R2", "A2"),
+            line("N", Some("R2"), "assistant", "answer"),
+        ];
+        let t = Transcript::new(&lines);
+
+        let (messages, end) = rebuild(&t.path).unwrap();
+
+        assert_eq!(ids(&messages), ["U", "A1", "A2", "R1", "R2", "N"]);
+        assert_eq!(end, cursor(t.len(), "N"));
+        assert_eq!(
+            ids_read_line_by_line(&lines),
+            ["U", "A1", "A2", "R1", "R2", "N"]
+        );
+    }
+
+    #[test]
+    fn tool_results_out_of_order_are_not_a_rewind() {
+        let lines = [
+            line("U", None, "user", "prompt"),
+            tool_use("A1", Some("U")),
+            tool_use("A2", Some("A1")),
+            tool_result("R2", "A2"),
+            tool_result("R1", "A1"),
+            line("N", Some("R1"), "assistant", "answer"),
+        ];
+        let t = Transcript::new(&lines);
+
+        let (messages, end) = rebuild(&t.path).unwrap();
+
+        assert_eq!(ids(&messages), ["U", "A1", "A2", "R2", "R1", "N"]);
+        assert_eq!(end, cursor(t.len(), "N"));
+        assert_eq!(
+            ids_read_line_by_line(&lines),
+            ["U", "A1", "A2", "R2", "R1", "N"]
+        );
+    }
+
+    #[test]
+    fn a_reply_after_trailing_tool_results_cuts_nothing() {
+        // The reply hangs off R2, and R1 was written after R2. Between the
+        // reply and its parent there is only a tool result, not a turn the
+        // user went back on.
+        let lines = [
+            line("U", None, "user", "prompt"),
+            tool_use("A1", Some("U")),
+            tool_use("A2", Some("A1")),
+            tool_result("R2", "A2"),
+            tool_result("R1", "A1"),
+        ];
+        let t = Transcript::new(&lines);
+        let (_, before) = rebuild(&t.path).unwrap();
+        t.append(&format!(
+            "{}\n",
+            line("N", Some("R2"), "assistant", "answer")
+        ));
+
+        // Without the lines before the cursor there is no telling, so
+        // `read_since` asks for the whole file.
+        assert_eq!(read_since(&t.path, &before), ReadOutcome::Rebuild);
+        let (messages, _) = rebuild(&t.path).unwrap();
+        assert_eq!(ids(&messages), ["U", "A1", "A2", "R2", "R1", "N"]);
+    }
+
+    #[test]
+    fn rewind_after_parallel_tool_calls_truncates_only_the_abandoned_branch() {
+        // A→B, then a turn with parallel tool calls (C to D). The user goes
+        // back to B and asks E instead.
+        let t = Transcript::new(&[
+            line("A", None, "user", "first prompt"),
+            line("B", Some("A"), "assistant", "first answer"),
+            line("C", Some("B"), "user", "second prompt"),
+            tool_use("T1", Some("C")),
+            tool_use("T2", Some("T1")),
+            tool_result("R1", "T1"),
+            tool_result("R2", "T2"),
+            line("D", Some("R2"), "assistant", "second answer"),
+            line("E", Some("B"), "user", "another second prompt"),
+        ]);
+
+        let (messages, end) = rebuild(&t.path).unwrap();
+
+        assert_eq!(ids(&messages), ["A", "B", "E"]);
+        assert_eq!(end, cursor(t.len(), "E"));
+    }
+
+    #[test]
+    fn an_entry_hanging_off_a_cut_branch_cuts_nothing_more() {
+        // A→B→C, a rewind to A (D→E), then F names B, which that rewind cut.
+        let t = Transcript::new(&[
+            line("A", None, "user", "first prompt"),
+            line("B", Some("A"), "assistant", "first answer"),
+            line("C", Some("B"), "user", "second prompt"),
+            line("D", Some("A"), "user", "another first prompt"),
+            line("E", Some("D"), "assistant", "another first answer"),
+            line("F", Some("B"), "user", "a prompt after a cut answer"),
+        ]);
+
+        let (messages, end) = rebuild(&t.path).unwrap();
+
+        assert_eq!(ids(&messages), ["A", "D", "E", "F"]);
+        assert_eq!(end.leaf.as_deref(), Some("F"));
+    }
+
+    #[test]
+    fn only_an_entry_with_more_than_tool_blocks_can_branch() {
+        let thinking = json!([{"type": "thinking", "thinking": "let me see"}]);
+        let result_and_text = json!([
+            {"type": "tool_result", "tool_use_id": "toolu_A", "content": "done"},
+            {"type": "text", "text": "and a note"},
+        ]);
+
+        // Each entry hangs off A while the last entry is B.
+        assert!(branches(line("C", Some("A"), "user", "a prompt")));
+        assert!(branches(line("C", Some("A"), "assistant", "a reply")));
+        assert!(branches(with_content(
+            &line("C", Some("A"), "assistant", ""),
+            thinking
+        )));
+        assert!(branches(with_content(
+            &line("C", Some("A"), "user", ""),
+            result_and_text
+        )));
+
+        assert!(!branches(tool_use("C", Some("A"))));
+        assert!(!branches(tool_result("C", "A")));
+        assert!(!branches(attachment("C", Some("A"))));
+        assert!(!branches(system("C", Some("A"))));
+        assert!(!branches(with_content(
+            &line("C", Some("A"), "assistant", ""),
+            json!([])
+        )));
     }
 
     #[test]
@@ -603,20 +881,23 @@ mod tests {
         let (_, start) = rebuild(&t.path).unwrap();
         t.append(&format!(
             "{}\n",
-            line("D", Some("A"), "assistant", "another answer")
+            line("D", Some("A"), "user", "another first prompt")
         ));
 
         assert_eq!(read_since(&t.path, &start), ReadOutcome::Rebuild);
     }
 
     #[test]
-    fn read_since_rebuilds_on_a_new_root_after_the_leaf() {
-        // No parent and no logical parent: the entry starts a chain of its own.
+    fn read_since_appends_an_entry_without_a_parent() {
+        // No parent and no logical parent. Nothing says the user went back.
         let t = a_then_b();
         let (_, start) = rebuild(&t.path).unwrap();
-        t.append(&format!("{}\n", line("C", None, "user", "a new start")));
+        t.append(&format!("{}\n", line("C", None, "user", "next prompt")));
 
-        assert_eq!(read_since(&t.path, &start), ReadOutcome::Rebuild);
+        let (messages, end) = appended(read_since(&t.path, &start));
+
+        assert_eq!(ids(&messages), ["C"]);
+        assert_eq!(end, cursor(t.len(), "C"));
     }
 
     #[test]
