@@ -98,12 +98,8 @@ fn entry(d: &Value) -> Option<Entry> {
 }
 
 /// Whether the line is a `user` or `assistant` entry that holds more than
-/// tool calls and tool results (a prompt, a reply, thinking; content given as
-/// a plain string is text) and that a message is shown for.
-///
-/// The second half keeps out what [`parse_line`] drops, such as a local
-/// command's output: an entry that is never shown must not decide which
-/// entries are.
+/// tool calls and tool results: a prompt, a reply, thinking. Content given as
+/// a plain string is text.
 fn is_prompt_bearing(d: &Value) -> bool {
     if !matches!(
         d.get("type").and_then(Value::as_str),
@@ -111,7 +107,7 @@ fn is_prompt_bearing(d: &Value) -> bool {
     ) {
         return false;
     }
-    let more_than_tool_blocks = match d.get("message").and_then(|message| message.get("content")) {
+    match d.get("message").and_then(|message| message.get("content")) {
         Some(Value::String(_)) => true,
         Some(Value::Array(blocks)) => blocks.iter().any(|block| {
             !matches!(
@@ -120,8 +116,7 @@ fn is_prompt_bearing(d: &Value) -> bool {
             )
         }),
         _ => false,
-    };
-    more_than_tool_blocks && parse_line(d).is_some()
+    }
 }
 
 /// The part of `bytes` made of complete lines: everything through the last
@@ -720,48 +715,6 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_without_a_visible_message_does_not_cut_history() {
-        // The output of a local command hangs off B. No message is shown for
-        // such a line, so it must not take C and D away either.
-        let t = Transcript::new(&[
-            line("A", None, "user", "first prompt"),
-            line("B", Some("A"), "assistant", "first answer"),
-            line("C", Some("B"), "user", "second prompt"),
-            line("D", Some("C"), "assistant", "second answer"),
-        ]);
-        let (_, before) = rebuild(&t.path).unwrap();
-        let output = "<local-command-stdout>done</local-command-stdout>";
-        t.append(&format!("{}\n", line("L", Some("B"), "user", output)));
-
-        let (messages, end) = rebuild(&t.path).unwrap();
-        assert_eq!(ids(&messages), ["A", "B", "C", "D"]);
-        assert_eq!(end, cursor(t.len(), "L"));
-
-        let (messages, end) = appended(read_since(&t.path, &before));
-        assert!(messages.is_empty());
-        assert_eq!(end, cursor(t.len(), "L"));
-    }
-
-    #[test]
-    fn an_entry_without_a_visible_message_is_no_turn_to_cut() {
-        // Between the reply N and its parent B there is a tool call and the
-        // output of a local command: no turn the user went back on.
-        let output = "<local-command-stdout>done</local-command-stdout>";
-        let t = Transcript::new(&[
-            line("A", None, "user", "prompt"),
-            line("B", Some("A"), "assistant", "answer"),
-            tool_use("T", Some("B")),
-            line("L", Some("T"), "user", output),
-            line("N", Some("B"), "assistant", "another answer"),
-        ]);
-
-        let (messages, end) = rebuild(&t.path).unwrap();
-
-        assert_eq!(ids(&messages), ["A", "B", "T", "N"]);
-        assert_eq!(end.leaf.as_deref(), Some("N"));
-    }
-
-    #[test]
     fn only_an_entry_with_more_than_tool_blocks_can_branch() {
         let thinking = json!([{"type": "thinking", "thinking": "let me see"}]);
         let result_and_text = json!([
@@ -788,25 +741,6 @@ mod tests {
         assert!(!branches(with_content(
             &line("C", Some("A"), "assistant", ""),
             json!([])
-        )));
-
-        // Nor can an entry no message is shown for: a local command's
-        // output, the placeholder reply to one, thinking with no text.
-        assert!(!branches(line(
-            "C",
-            Some("A"),
-            "user",
-            "<local-command-stdout>done</local-command-stdout>"
-        )));
-        assert!(!branches(line(
-            "C",
-            Some("A"),
-            "assistant",
-            "No response requested."
-        )));
-        assert!(!branches(with_content(
-            &line("C", Some("A"), "assistant", ""),
-            json!([{"type": "thinking", "thinking": ""}])
         )));
     }
 
