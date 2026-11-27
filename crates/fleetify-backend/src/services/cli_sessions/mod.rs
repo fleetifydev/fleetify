@@ -5,6 +5,7 @@
 //! routers share: what "terminal-linked" means, and the shape of one live
 //! session as an adapter reports it.
 
+pub mod claude;
 pub mod transcript;
 
 use std::path::PathBuf;
@@ -80,7 +81,9 @@ pub struct LiveSession {
     pub pid: Option<i64>,
     pub short_id: Option<String>,
     pub name: Option<String>,
-    /// The account the session runs under. `None` is the System account.
+    /// The account the session runs under, as in `sessions.account_id`. The
+    /// Claude adapter names every account, System too (`"system"`): a row
+    /// without an account follows the user's main account instead.
     pub account_id: Option<String>,
     /// The transcript file on disk. An adapter's live listing fills it; a
     /// parser of the provider's listing output alone leaves it `None`.

@@ -57,7 +57,13 @@ fn home() -> PathBuf {
 /// Returns None when the projects root doesn't exist or no candidate
 /// matches — caller treats that as "no resumable sessions".
 pub fn find_claude_project_dir(path: &str) -> Option<PathBuf> {
-    let projects_root = home().join(".claude").join("projects");
+    find_claude_project_dir_in(&home().join(".claude"), path)
+}
+
+/// [`find_claude_project_dir`] under an explicit Claude config dir
+/// (`CLAUDE_CONFIG_DIR`) instead of the default `~/.claude`.
+pub fn find_claude_project_dir_in(config_dir: &Path, path: &str) -> Option<PathBuf> {
+    let projects_root = config_dir.join("projects");
     if !projects_root.is_dir() {
         return None;
     }
@@ -133,22 +139,38 @@ pub fn resume_conversation_exists_in(
     cwd: &str,
     claude_session_id: &str,
 ) -> bool {
+    resume_conversation_path_in(config_dir, cwd, claude_session_id).is_some()
+}
+
+/// The transcript [`resume_conversation_exists_in`] finds, or `None`.
+pub fn resume_conversation_path_in(
+    config_dir: &Path,
+    cwd: &str,
+    claude_session_id: &str,
+) -> Option<PathBuf> {
     if claude_session_id.is_empty() {
-        return false;
+        return None;
     }
     let projects_root = config_dir.join("projects");
     let file = format!("{claude_session_id}.jsonl");
     // Modern encoding (every non-alphanumeric → '-') and the slash-only
     // encoding both seen in the wild.
-    let encoded_dash: String = cwd
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    if projects_root.join(&encoded_dash).join(&file).is_file() {
-        return true;
+    let modern = projects_root.join(encode_project_dir(cwd)).join(&file);
+    if modern.is_file() {
+        return Some(modern);
     }
     let encoded_slash: String = cwd.replace(['/', '\\'], "-");
-    projects_root.join(&encoded_slash).join(&file).is_file()
+    let legacy = projects_root.join(&encoded_slash).join(&file);
+    legacy.is_file().then_some(legacy)
+}
+
+/// Claude's folder name under `projects/` for a working directory: every
+/// character that is not an ASCII letter or digit becomes `-`
+/// (`C:\Users\me` → `C--Users-me`).
+pub fn encode_project_dir(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 pub fn resume_conversation_exists(cwd: &str, claude_session_id: &str) -> bool {
@@ -159,10 +181,7 @@ pub fn resume_conversation_exists(cwd: &str, claude_session_id: &str) -> bool {
     let file = format!("{claude_session_id}.jsonl");
 
     // Modern Claude encoding: every non-alphanumeric char → '-'.
-    let encoded: String = cwd
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
+    let encoded = encode_project_dir(cwd);
     if projects_root.join(&encoded).join(&file).is_file() {
         return true;
     }
@@ -426,10 +445,7 @@ fn find_claude_project_dirs_prefix(config_dir: &Path, path: &str) -> Vec<PathBuf
     let normalized = project_root_path(path)
         .trim_end_matches('/')
         .trim_end_matches('\\');
-    let modern: String = normalized
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
+    let modern = encode_project_dir(normalized);
     let legacy = normalized.replace(['/', '\\'], "-");
     let modern_pfx = format!("{modern}-");
     let legacy_pfx = format!("{legacy}-");

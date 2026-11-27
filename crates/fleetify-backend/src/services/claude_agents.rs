@@ -128,103 +128,6 @@ fn title_for(cwd: &str) -> String {
         .unwrap_or_else(|| "Background session".to_string())
 }
 
-/// Extract a 36-char UUID from a transcript path's basename (`<uuid>.jsonl`),
-/// or accept a bare UUID. Returns None for anything not UUID-shaped.
-fn origin_id_from_path(s: &str) -> Option<String> {
-    let stem = std::path::Path::new(s)
-        .file_stem()
-        .map(|x| x.to_string_lossy().to_string())
-        .unwrap_or_else(|| s.to_string());
-    let ok = stem.len() == 36
-        && stem.as_bytes().iter().enumerate().all(|(i, b)| {
-            if i == 8 || i == 13 || i == 18 || i == 23 {
-                *b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        });
-    ok.then_some(stem)
-}
-
-/// Map each live background session id → the ORIGINAL conversation it forked
-/// from, read from Claude's supervisor roster (`~/.claude/daemon/roster.json`).
-///
-/// `/background` mints a *fresh* background session id whose transcript starts
-/// empty, but records the conversation it detached from under
-/// `workers.<id>.dispatch.launch.sessionId` (a path to the original `.jsonl`).
-/// That's the only reliable link back — `claude agents --json` doesn't expose
-/// it. Surfacing the ORIGIN id (not the throwaway fork id) is what makes the
-/// Fleet row load the real prior conversation and resume it where the user left
-/// off, and collapses repeated `/bg` of one conversation into a single row.
-/// Missing/unreadable roster → empty map (callers fall back to the fork id).
-fn origin_conversation_map() -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let roster = fleetify_core::user_home()
-        .join(".claude")
-        .join("daemon")
-        .join("roster.json");
-    let Ok(bytes) = std::fs::read(&roster) else {
-        return map;
-    };
-    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return map;
-    };
-    let Some(workers) = json.get("workers").and_then(|w| w.as_object()) else {
-        return map;
-    };
-    for worker in workers.values() {
-        let sid = worker.get("sessionId").and_then(|v| v.as_str());
-        let launch = worker.get("dispatch").and_then(|d| d.get("launch"));
-        let mode = launch.and_then(|l| l.get("mode")).and_then(|v| v.as_str());
-        let src = launch
-            .and_then(|l| l.get("sessionId"))
-            .and_then(|v| v.as_str());
-        if let (Some(sid), Some("resume"), Some(src)) = (sid, mode, src) {
-            if let Some(orig) = origin_id_from_path(src) {
-                if orig != sid {
-                    map.insert(sid.to_string(), orig);
-                }
-            }
-        }
-    }
-    map
-}
-
-/// Session ids of daemon SPARE workers — pre-warmed `claude --bg-spare`
-/// processes Claude keeps in a pool to instantly claim the next `/bg`. They
-/// appear in `claude agents --json` as `kind:"background"` but are NOT real
-/// conversations (roster `dispatch.source == "spare"`, name is just their own
-/// id). Without excluding them the poller surfaces phantom rows that look like
-/// they spawned themselves.
-fn spare_session_ids() -> HashSet<String> {
-    let mut set = HashSet::new();
-    let roster = fleetify_core::user_home()
-        .join(".claude")
-        .join("daemon")
-        .join("roster.json");
-    let Ok(bytes) = std::fs::read(&roster) else {
-        return set;
-    };
-    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return set;
-    };
-    let Some(workers) = json.get("workers").and_then(|w| w.as_object()) else {
-        return set;
-    };
-    for worker in workers.values() {
-        let source = worker
-            .get("dispatch")
-            .and_then(|d| d.get("source"))
-            .and_then(|v| v.as_str());
-        if source == Some("spare") {
-            if let Some(sid) = worker.get("sessionId").and_then(|v| v.as_str()) {
-                set.insert(sid.to_string());
-            }
-        }
-    }
-    set
-}
-
 /// One reconciliation pass. For each ORIGINAL conversation that has a live
 /// background fork, ensure exactly one row exists (keyed on the conversation id,
 /// not the throwaway fork id) so the Fleet row loads the real transcript and
@@ -242,8 +145,10 @@ pub async fn reconcile_once(
     let Some(agents) = list_background_agents().await else {
         return Ok(0);
     };
-    let origins = origin_conversation_map();
-    let spares = spare_session_ids();
+    // The default account's roster; `cli_sessions::claude` reads it now.
+    let claude_dir = fleetify_core::user_home().join(".claude");
+    let origins = crate::services::cli_sessions::claude::origin_conversation_map(&claude_dir);
+    let spares = crate::services::cli_sessions::claude::spare_session_ids(&claude_dir);
 
     // Resolve every live fork to the conversation it detached from (fork id →
     // origin id; bare fork id when unlinked, e.g. a fresh `claude --bg "task"`).
@@ -463,22 +368,5 @@ mod tests {
     fn title_is_basename() {
         assert_eq!(title_for("/Users/me/projects/app"), "app");
         assert_eq!(title_for(""), "Background session");
-    }
-
-    #[test]
-    fn origin_id_parses_from_transcript_path_or_bare_uuid() {
-        let uuid = "9277b016-9e92-47a5-9dbd-224598bd21d5";
-        // From a full transcript path (the roster's launch.sessionId shape).
-        assert_eq!(
-            origin_id_from_path(&format!(
-                "/Users/me/.claude/projects/-Users-me-proj/{uuid}.jsonl"
-            )),
-            Some(uuid.to_string())
-        );
-        // From a bare uuid.
-        assert_eq!(origin_id_from_path(uuid), Some(uuid.to_string()));
-        // Non-uuid junk → None.
-        assert_eq!(origin_id_from_path("/tmp/notauuid.jsonl"), None);
-        assert_eq!(origin_id_from_path(""), None);
     }
 }

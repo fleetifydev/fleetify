@@ -244,7 +244,7 @@ pub fn config_dir_spec(provider_id: &str) -> Option<(&'static str, &'static str)
 
 /// Prefix that marks a discovered (on-disk, not Fleetify-managed) config-dir
 /// account id: `dir:.claude-2`.
-const DISCOVERED_PREFIX: &str = "dir:";
+pub(crate) const DISCOVERED_PREFIX: &str = "dir:";
 
 /// Best-effort friendly account name read from the agent's on-disk state.
 /// Claude stores the signed-in identity in `<config>/.claude.json` (or
@@ -313,7 +313,7 @@ fn config_dir_authenticated(dir: &Path) -> bool {
 /// Scan the user's home for additional config dirs of a config-dir agent —
 /// `~/<basename>-<suffix>` siblings of the primary `~/<basename>` (which is the
 /// System account). Returns `(dir_name, abs_path, authenticated)` for each.
-fn discovered_config_dirs(provider_id: &str) -> Vec<(String, PathBuf, bool)> {
+pub(crate) fn discovered_config_dirs(provider_id: &str) -> Vec<(String, PathBuf, bool)> {
     let Some((_, basename)) = config_dir_spec(provider_id) else {
         return Vec::new();
     };
