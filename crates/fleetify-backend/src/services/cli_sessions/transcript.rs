@@ -715,6 +715,38 @@ mod tests {
     }
 
     #[test]
+    fn an_unanswered_prompt_dropped_by_the_cli_is_cut() {
+        // The shape of two real transcripts. C is a prompt nothing answered.
+        // The user then ran a local command, and the CLI recorded its first
+        // line, X, as hanging off B: for the CLI, C is out of the
+        // conversation. No message is shown for X or L, and X still goes
+        // back on C.
+        let t = Transcript::new(&[
+            line("A", None, "user", "first prompt"),
+            line("B", Some("A"), "assistant", "first answer"),
+            line("C", Some("B"), "user", "a prompt nothing answered"),
+        ]);
+        let (_, after_c) = rebuild(&t.path).unwrap();
+        let caveat =
+            "<local-command-caveat>What follows came from a local command.</local-command-caveat>";
+        t.append(&format!("{}\n", line("X", Some("B"), "user", caveat)));
+
+        assert_eq!(read_since(&t.path, &after_c), ReadOutcome::Rebuild);
+
+        let output = "<local-command-stdout>done</local-command-stdout>";
+        t.append(&format!("{}\n", line("L", Some("X"), "user", output)));
+        t.append(&format!(
+            "{}\n",
+            line("E", Some("L"), "user", "the prompt, sent again")
+        ));
+
+        let (messages, end) = rebuild(&t.path).unwrap();
+
+        assert_eq!(ids(&messages), ["A", "B", "E"]);
+        assert_eq!(end, cursor(t.len(), "E"));
+    }
+
+    #[test]
     fn only_an_entry_with_more_than_tool_blocks_can_branch() {
         let thinking = json!([{"type": "thinking", "thinking": "let me see"}]);
         let result_and_text = json!([
