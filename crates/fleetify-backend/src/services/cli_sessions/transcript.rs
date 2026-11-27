@@ -50,7 +50,9 @@ pub enum ReadOutcome {
         cursor: Cursor,
     },
     /// The new lines go back on something read earlier (a rewind, a prompt
-    /// sent again), or the file is shorter than the cursor. Call [`rebuild`].
+    /// sent again), or this is not the file the cursor was taken from: it is
+    /// shorter, or the cursor does not sit after a newline in it. Call
+    /// [`rebuild`].
     Rebuild,
     /// The file is missing or can't be read.
     Missing,
@@ -225,10 +227,16 @@ pub fn read_since(path: &Path, cursor: &Cursor) -> ReadOutcome {
     if len < cursor.offset {
         return ReadOutcome::Rebuild;
     }
-    let Some(bytes) = read_from(&mut file, cursor.offset) else {
+    // A cursor sits just after a newline. Read that byte too: if it is not
+    // a newline, this is not the file the cursor was taken from.
+    let before = usize::from(cursor.offset > 0);
+    let Some(bytes) = read_from(&mut file, cursor.offset - before as u64) else {
         return ReadOutcome::Missing;
     };
-    let bytes = complete_lines(&bytes);
+    if before == 1 && bytes.first() != Some(&b'\n') {
+        return ReadOutcome::Rebuild;
+    }
+    let bytes = complete_lines(&bytes[before..]);
 
     let mut leaf = cursor.leaf.clone();
     let mut messages = Vec::new();
@@ -909,6 +917,27 @@ mod tests {
             read_since(&t.path, &cursor(10_000, "B")),
             ReadOutcome::Rebuild
         );
+    }
+
+    #[test]
+    fn read_since_rebuilds_when_the_file_was_replaced() {
+        let t = a_then_b();
+        let (_, start) = rebuild(&t.path).unwrap();
+
+        // Another, longer conversation takes the file's place. The cursor
+        // lands inside its first line, and what follows that line would pass
+        // for a continuation: an attachment, then a reply hanging off it.
+        let replacement = [
+            line("X", None, "user", &"another prompt ".repeat(100)),
+            attachment("Y", Some("X")),
+            line("Z", Some("Y"), "assistant", "another answer"),
+        ];
+        std::fs::write(&t.path, replacement.join("\n") + "\n").unwrap();
+        let bytes = std::fs::read(&t.path).unwrap();
+        assert!(bytes.len() as u64 > start.offset);
+        assert_ne!(bytes[start.offset as usize - 1], b'\n');
+
+        assert_eq!(read_since(&t.path, &start), ReadOutcome::Rebuild);
     }
 
     #[test]
