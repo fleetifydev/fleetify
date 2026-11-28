@@ -84,15 +84,19 @@ impl GuardOutcome {
 /// one entry per conversation. `fresh` is `None` when the listing that
 /// speaks for the row is unknown.
 ///
-/// - A row of another provider, or one that continues no upstream
-///   conversation, is always clear.
-/// - With a listing, the row is refused exactly when its conversation is in
-///   it.
-/// - Without one, a row is refused when it is tied to a terminal or was
-///   last seen open. Any other row is clear: nothing ever said it was open
-///   anywhere but in Fleetify.
+/// - A row of another provider, or one whose turn would continue no
+///   upstream conversation, is always clear.
+/// - With a listing, a row that continues a conversation by its id is
+///   refused exactly when that conversation is in it.
+/// - With a listing, a row whose first turn would continue the newest
+///   conversation in its folder is refused while any session is open in
+///   that folder. Which conversation the CLI would pick is not known here,
+///   and it may be that one.
+/// - Without a listing, a row is refused when it is tied to a terminal or
+///   was last seen open. Any other row is clear: nothing ever said it was
+///   open anywhere but in Fleetify.
 pub fn decide(s: &Session, fresh: Option<&[LiveSession]>) -> GuardOutcome {
-    let Some(upstream) = upstream_of(s) else {
+    let Some(continues) = continues(s) else {
         return GuardOutcome::Clear;
     };
     let Some(live) = fresh else {
@@ -107,33 +111,82 @@ pub fn decide(s: &Session, fresh: Option<&[LiveSession]>) -> GuardOutcome {
             can_copy: false,
         });
     };
-    let Some(entry) = live.iter().find(|entry| entry.upstream_id == upstream) else {
-        return GuardOutcome::Clear;
-    };
-    // Fleetify can end a background session itself. One in a terminal it can
-    // only end where it can signal the terminal's CLI.
-    let release = match entry.where_ {
-        ExternalWhere::Background => "auto",
-        ExternalWhere::Terminal if cfg!(unix) => "auto",
-        ExternalWhere::Terminal => "guided",
-    };
+    match continues {
+        Continues::Conversation(upstream) => {
+            let Some(entry) = live.iter().find(|entry| entry.upstream_id == upstream) else {
+                return GuardOutcome::Clear;
+            };
+            // Fleetify can end a background session itself. One in a
+            // terminal it can only end where it can signal the terminal's
+            // CLI.
+            let release = match entry.where_ {
+                ExternalWhere::Background => "auto",
+                ExternalWhere::Terminal if cfg!(unix) => "auto",
+                ExternalWhere::Terminal => "guided",
+            };
+            listed_open(entry, release, true)
+        }
+        Continues::NewestIn(folder) => {
+            let Some(entry) = live.iter().find(|entry| in_folder(&entry.cwd, folder)) else {
+                return GuardOutcome::Clear;
+            };
+            // That session is not the row's: the row is tied to no
+            // conversation yet, so there is none for Fleetify to take over
+            // or to copy.
+            listed_open(entry, "none", false)
+        }
+    }
+}
+
+/// The refusal for a session that the listing has as open.
+fn listed_open(entry: &LiveSession, release: &str, can_copy: bool) -> GuardOutcome {
     GuardOutcome::Refuse(ExternalInfo {
         open: Some(true),
         where_: Some(entry.where_.as_str().to_string()),
         state: Some(entry.state.as_str().to_string()),
         release: release.to_string(),
-        can_copy: true,
+        can_copy,
     })
 }
 
-/// The upstream conversation a turn on `s` would continue, if the guard
-/// covers it: `None` for another provider's row, and for a row that
-/// continues none.
-fn upstream_of(s: &Session) -> Option<&str> {
+/// What a turn on a row would continue upstream.
+enum Continues<'a> {
+    /// The conversation with this id: the CLI is started with `--resume`.
+    Conversation(&'a str),
+    /// The newest conversation in this folder, whichever that is: a row made
+    /// to continue one has no id until its first turn, and the CLI is
+    /// started with `--continue`.
+    NewestIn(&'a str),
+}
+
+/// What a turn on `s` would continue, if the guard covers it. `None` for
+/// another provider's row, and for a row whose turn starts a conversation
+/// of its own.
+///
+/// This follows how the Claude bridge builds its command line
+/// (`ClaudeBridge::build_command`), and where a turn runs: in the row's
+/// worktree when it has one, else in its project folder.
+fn continues(s: &Session) -> Option<Continues<'_>> {
     if s.tool != GUARDED_TOOL {
         return None;
     }
-    s.claude_session_id.as_deref()
+    if let Some(upstream) = s.claude_session_id.as_deref() {
+        return Some(Continues::Conversation(upstream));
+    }
+    let folder = s
+        .worktree_path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .unwrap_or(&s.project_path);
+    let continues_newest = matches!(s.session_mode.as_str(), "continue" | "resume");
+    (continues_newest && !folder.is_empty()).then_some(Continues::NewestIn(folder))
+}
+
+/// Whether a session started in `cwd` is in `folder`, however each of the
+/// two spells its end. A session whose listing gave no folder is in none.
+fn in_folder(cwd: &str, folder: &str) -> bool {
+    const ENDS: [char; 2] = ['/', '\\'];
+    !cwd.is_empty() && cwd.trim_end_matches(ENDS) == folder.trim_end_matches(ENDS)
 }
 
 /// What a round of listings says is open, for a row of `account_id`. `None`
@@ -177,7 +230,7 @@ async fn check_with<L>(s: &Session, listings: L) -> GuardOutcome
 where
     L: Future<Output = Vec<AccountListing>>,
 {
-    if upstream_of(s).is_none() {
+    if continues(s).is_none() {
         return GuardOutcome::Clear;
     }
     let fresh = match tokio::time::timeout(CHECK_TIMEOUT, listings).await {
@@ -345,10 +398,20 @@ mod tests {
 
     /// A live entry for conversation `upstream`, under the System account.
     fn live(upstream: &str, where_: ExternalWhere, state: ExternalState) -> LiveSession {
+        live_in("/work/app", upstream, where_, state)
+    }
+
+    /// [`live`], started in folder `cwd`.
+    fn live_in(
+        cwd: &str,
+        upstream: &str,
+        where_: ExternalWhere,
+        state: ExternalState,
+    ) -> LiveSession {
         LiveSession {
             tool: "claude-code",
             upstream_id: upstream.to_string(),
-            cwd: "/work/app".to_string(),
+            cwd: cwd.to_string(),
             where_,
             state,
             pid: None,
@@ -494,6 +557,161 @@ mod tests {
             unknown(Some("terminal"), Some("working"))
         );
         assert_eq!(decide(&once_open, None), unknown(None, None));
+    }
+
+    /// The refusal of a row whose first turn would continue whatever
+    /// conversation is newest in its folder, while one is open there.
+    fn open_in_its_folder(where_: &str, state: &str) -> GuardOutcome {
+        GuardOutcome::Refuse(ExternalInfo {
+            open: Some(true),
+            where_: Some(where_.to_string()),
+            state: Some(state.to_string()),
+            release: "none".to_string(),
+            can_copy: false,
+        })
+    }
+
+    /// A row made to continue the newest conversation in `folder`: it has
+    /// no upstream id yet, and its first turn runs `claude --continue`.
+    async fn continue_row(pool: &SqlitePool, id: &str, mode: &str, folder: &str) -> Session {
+        let s = row(pool, id, "claude_session_id = NULL").await;
+        sqlx::query("UPDATE sessions SET session_mode = ?, project_path = ? WHERE id = ?")
+            .bind(mode)
+            .bind(folder)
+            .bind(&s.id)
+            .execute(pool)
+            .await
+            .expect("update session row");
+        reload(pool, id).await
+    }
+
+    #[tokio::test]
+    async fn refuses_a_continue_row_while_a_session_is_open_in_its_folder() {
+        let pool = pool().await;
+        let elsewhere = live_in(
+            "/work/other",
+            "one",
+            ExternalWhere::Background,
+            ExternalState::Idle,
+        );
+        let here = live_in(
+            "/work/app",
+            "two",
+            ExternalWhere::Terminal,
+            ExternalState::Working,
+        );
+        let listed = [elsewhere.clone(), here];
+
+        // However either side spells the folder's end.
+        for (id, mode, folder) in [
+            ("continue", "continue", "/work/app"),
+            ("resume", "resume", "/work/app"),
+            ("slash", "continue", "/work/app/"),
+        ] {
+            let s = continue_row(&pool, id, mode, folder).await;
+            assert_eq!(
+                decide(&s, Some(&listed)),
+                open_in_its_folder("terminal", "working"),
+                "{id}"
+            );
+            // Nothing is open in its folder.
+            assert_eq!(
+                decide(&s, Some(std::slice::from_ref(&elsewhere))),
+                GuardOutcome::Clear,
+                "{id}"
+            );
+            // Not tied to a terminal, so unknown says nothing against it.
+            assert_eq!(decide(&s, None), GuardOutcome::Clear, "{id}");
+        }
+
+        let windows = continue_row(&pool, "windows", "continue", r"C:\work\app\").await;
+        let listed = [live_in(
+            r"C:\work\app",
+            "three",
+            ExternalWhere::Background,
+            ExternalState::NeedsYou,
+        )];
+        assert_eq!(
+            decide(&windows, Some(&listed)),
+            open_in_its_folder("background", "needs_you")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_row_that_starts_a_new_conversation_is_clear_whatever_is_open_in_its_folder() {
+        let pool = pool().await;
+        let listed = [live_in(
+            "/work/app",
+            "two",
+            ExternalWhere::Terminal,
+            ExternalState::Working,
+        )];
+        let new = continue_row(&pool, "new", "new", "/work/app").await;
+        // A draft has no folder yet. That is not the folder of a session
+        // whose listing gave none.
+        let draft = continue_row(&pool, "draft", "continue", "").await;
+        let nowhere = [live_in(
+            "",
+            "three",
+            ExternalWhere::Terminal,
+            ExternalState::Idle,
+        )];
+
+        assert_eq!(decide(&new, Some(&listed)), GuardOutcome::Clear);
+        assert_eq!(decide(&draft, Some(&nowhere)), GuardOutcome::Clear);
+    }
+
+    /// A row with a worktree runs its turns there, so that is the folder
+    /// `claude --continue` looks in.
+    #[tokio::test]
+    async fn a_continue_row_with_a_worktree_is_matched_by_the_worktree() {
+        let pool = pool().await;
+        let s = continue_row(&pool, "mine", "continue", "/work/app").await;
+        sqlx::query("UPDATE sessions SET worktree_path = '/work/app/.wt/mine' WHERE id = 'mine'")
+            .execute(&pool)
+            .await
+            .expect("give the row a worktree");
+        let s = reload(&pool, &s.id).await;
+        let in_project = [live_in(
+            "/work/app",
+            "one",
+            ExternalWhere::Terminal,
+            ExternalState::Idle,
+        )];
+        let in_worktree = [live_in(
+            "/work/app/.wt/mine/",
+            "two",
+            ExternalWhere::Terminal,
+            ExternalState::Idle,
+        )];
+
+        assert_eq!(decide(&s, Some(&in_project)), GuardOutcome::Clear);
+        assert_eq!(
+            decide(&s, Some(&in_worktree)),
+            open_in_its_folder("terminal", "idle")
+        );
+    }
+
+    /// The row has no upstream id, and still what is open has to be asked.
+    #[tokio::test]
+    async fn a_continue_row_is_checked_against_a_fresh_listing() {
+        let pool = pool().await;
+        let s = continue_row(&pool, "mine", "continue", "/work/app").await;
+        let listings = || async {
+            vec![listing(
+                "system",
+                Some(vec![live(
+                    "two",
+                    ExternalWhere::Terminal,
+                    ExternalState::Idle,
+                )]),
+            )]
+        };
+
+        assert_eq!(
+            check_with(&s, listings()).await,
+            open_in_its_folder("terminal", "idle")
+        );
     }
 
     #[test]
