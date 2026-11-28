@@ -76,8 +76,9 @@ pub async fn reconcile(
         }
     }
 
-    // A session of any account keeps its row open, whatever account the row
-    // has. What closes a row is its own account saying nothing holds it.
+    // A session listed under any account keeps its row open, whatever account
+    // the row has. What closes a row is `listed_for_certain`: the listings
+    // that speak for its account succeeded, and none has its session.
     let open: HashSet<(&str, &str)> = live
         .iter()
         .map(|session| (session.tool, session.upstream_id.as_str()))
@@ -190,16 +191,23 @@ fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
 /// Whether this tick's listings say for certain what is open for a row of
 /// `account_id`.
 ///
-/// A row with an account is settled by that account's own listing. One
-/// without follows the user's main account, and which listing that is isn't
-/// known here, so every listing has to have succeeded. An account that is
-/// not among the listings at all is unknown, like one whose listing failed.
+/// A row with an account is settled by that account's own listing. A row
+/// without one follows the user's main account, and which listing that is
+/// isn't known here, so every listing has to have succeeded. The same goes
+/// for a row whose account no listing speaks for (an account that was
+/// deleted): otherwise nothing could ever close it. With no listing at all,
+/// nothing is certain.
 fn listed_for_certain(listings: &[AccountListing], account_id: Option<&str>) -> bool {
+    let succeeded = |listing: &AccountListing| listing.sessions.is_some();
     let mut own = listings
         .iter()
-        .filter(|listing| account_id.is_none() || listing.account_id.as_deref() == account_id)
+        .filter(|listing| account_id.is_some() && listing.account_id.as_deref() == account_id)
         .peekable();
-    own.peek().is_some() && own.all(|listing| listing.sessions.is_some())
+    if own.peek().is_some() {
+        own.all(succeeded)
+    } else {
+        !listings.is_empty() && listings.iter().all(succeeded)
+    }
 }
 
 /// What became of one session open elsewhere.
@@ -893,20 +901,61 @@ mod tests {
         assert_eq!(row.external_closed_at, Some(later.to_rfc3339()));
     }
 
-    // R15: an account that is missing from the listings (its list could not
-    // be read) is as unknown as one whose listing failed.
+    // R19: no listing speaks for an account that is gone (a deleted account
+    // a row still names), so such a row closes like one without an account.
     #[tokio::test]
-    async fn a_row_whose_account_is_not_listed_is_untouched() {
+    async fn a_row_whose_account_is_not_listed_closes_once_every_listing_succeeded() {
         let fx = Fixture::new().await;
-        let live = fx.live(CONV, Terminal, Idle, Some(WORK));
-        fx.tick(&[listing(WORK, Some(vec![live]))], t0()).await;
-        let before = snapshot(&fx.only_row_for(CONV).await);
-        assert_eq!(before["account_id"], WORK);
+        fx.insert("mine", None, Some(CONV), Some("deleted-account"))
+            .await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        fx.tick(
+            &[
+                listing(SYSTEM, Some(vec![live])),
+                listing(WORK, Some(Vec::new())),
+            ],
+            t0(),
+        )
+        .await;
+        let before = snapshot(&fx.row("mine").await);
+        assert_eq!(before["external_where"], "terminal");
+        assert_eq!(before["account_id"], "deleted-account");
 
-        let report = fx.tick(&nothing_open(), t0() + Duration::seconds(5)).await;
-
+        // One listing failed: the session may be open under that account.
+        let report = fx
+            .tick(
+                &[listing(SYSTEM, Some(Vec::new())), listing(WORK, None)],
+                t0() + Duration::seconds(5),
+            )
+            .await;
         assert_eq!(report, ReconcileReport::default());
-        assert_eq!(snapshot(&fx.only_row_for(CONV).await), before);
+        assert_eq!(snapshot(&fx.row("mine").await), before);
+
+        // No listing at all says as little.
+        let report = fx.tick(&[], t0() + Duration::seconds(10)).await;
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(snapshot(&fx.row("mine").await), before);
+
+        let later = t0() + Duration::seconds(15);
+        let report = fx
+            .tick(
+                &[
+                    listing(SYSTEM, Some(Vec::new())),
+                    listing(WORK, Some(Vec::new())),
+                ],
+                later,
+            )
+            .await;
+        assert_eq!(
+            report,
+            ReconcileReport {
+                closed: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.row("mine").await;
+        assert_eq!(row.external_where, None);
+        assert_eq!(row.external_closed_at, Some(later.to_rfc3339()));
     }
 
     // R15: where a session is listed doesn't have to be the row's account.
@@ -1081,7 +1130,9 @@ mod tests {
             listing(WORK, Some(Vec::new())),
         ];
         assert!(listed_for_certain(&all, None));
+        assert!(listed_for_certain(&all, Some("not-listed")));
         assert!(!listed_for_certain(&[], None));
+        assert!(!listed_for_certain(&[], Some("not-listed")));
     }
 
     #[tokio::test]
