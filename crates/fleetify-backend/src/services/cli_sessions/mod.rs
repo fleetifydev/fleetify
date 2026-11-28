@@ -43,12 +43,23 @@ pub const UNTOUCHED_SQL: &str = "(adopted_at IS NULL AND viewed_at IS NULL AND p
 pub const ROSTER_ELIGIBLE_SQL: &str =
     "(external_where IS NULL AND NOT (COALESCE(origin, '') IN ('cli','claude-bg') AND adopted_at IS NULL))";
 
+/// SQL predicate over `sessions`: the poller surfaced the row, and the user
+/// has not sent to it from Fleetify. [`is_unadopted`] is the same rule over
+/// a loaded row; keep them equal.
+///
+/// The `COALESCE` makes it false, not NULL, for a row of Fleetify's own,
+/// whose `origin` is NULL. So it reads the same under `NOT` and as a
+/// selected value.
+pub const UNADOPTED_SQL: &str =
+    "(COALESCE(origin, '') IN ('cli','claude-bg') AND adopted_at IS NULL)";
+
 /// [`TERMINAL_LINKED_SQL`] over a loaded row.
 pub fn is_terminal_linked(s: &Session) -> bool {
     matches!(s.origin.as_deref(), Some("cli" | "claude-bg")) || s.external_seen_at.is_some()
 }
 
 /// A row the poller surfaced that the user has not sent to from Fleetify.
+/// [`UNADOPTED_SQL`] is the same rule in SQL.
 ///
 /// Fleetify shows such a row, but it has not taken the session on: it never
 /// ran a turn on it and never told telemetry that it exists. Nothing about
@@ -355,6 +366,22 @@ mod tests {
             .unwrap();
         let unadopted: Vec<bool> = rows.iter().map(is_unadopted).collect();
         assert_eq!(unadopted, vec![true, true, false, false, false]);
+
+        // The same rule in SQL, as a filter and as a value. It is never
+        // NULL, also not for a row whose origin is.
+        let ids: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT id FROM sessions WHERE {UNADOPTED_SQL} ORDER BY id"
+        ))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ids, vec!["a", "b"]);
+        let values: Vec<Option<i64>> =
+            sqlx::query_scalar(&format!("SELECT {UNADOPTED_SQL} FROM sessions ORDER BY id"))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(values, [1, 1, 0, 0, 0].map(Some));
     }
 
     #[tokio::test]
