@@ -509,12 +509,18 @@ async fn hard_delete_session(pool: &sqlx::SqlitePool, id: &str) -> Result<(), sq
 
 /// Take a session's row away for the user who deleted it.
 ///
-/// A row the poller surfaced (a session open in a terminal or in Claude's
-/// background) is archived as a dismissal instead of deleted. The row left
-/// behind is what keeps the poller from surfacing the conversation again
-/// while its CLI is still open; deleting it would just spawn the row back.
+/// A deleted row must not come back five seconds later. So a row the poller
+/// surfaced (a session from a terminal or from Claude's background), and any
+/// row whose session is open elsewhere right now, is archived as a dismissal
+/// instead of deleted: the row left behind is what keeps the poller from
+/// surfacing the conversation again while its CLI is still open.
+///
+/// Every other row is deleted for real, a row of Fleetify's own whose
+/// terminal session has closed among them. That conversation shows up again
+/// only if a terminal opens it again.
 async fn remove_session_row(pool: &sqlx::SqlitePool, s: &Session) -> Result<(), ApiError> {
-    if matches!(s.origin.as_deref(), Some("cli" | "claude-bg")) {
+    let surfaced = matches!(s.origin.as_deref(), Some("cli" | "claude-bg"));
+    if surfaced || s.external_where.is_some() {
         reconcile::dismiss(pool, &s.id, chrono::Utc::now()).await?;
     } else {
         hard_delete_session(pool, &s.id).await?;
@@ -1963,6 +1969,59 @@ mod tests {
             assert!(archived_at.is_some(), "{id} is archived");
             assert_eq!(archived_by.as_deref(), Some("user"), "{id} is a dismissal");
         }
+    }
+
+    /// A row of Fleetify's own that is open in a terminal right now is
+    /// dismissed too: deleted, it would be surfaced again within one tick.
+    /// Once its session has closed, a delete is a delete.
+    #[tokio::test]
+    async fn deleting_a_row_that_is_open_elsewhere_dismisses_it() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        for (id, external) in [
+            (
+                "open",
+                "external_where = 'terminal', external_state = 'idle', \
+                 external_seen_at = '2026-11-27T10:00:00+00:00'",
+            ),
+            (
+                "closed",
+                "external_seen_at = '2026-11-27T10:00:00+00:00', \
+                 external_closed_at = '2026-11-27T10:00:05+00:00'",
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions (id,title,tool,command,created_at) \
+                 VALUES (?,?,'claude-code','claude-code','2026-01-01T00:00:00Z')",
+            )
+            .bind(id)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(&format!("UPDATE sessions SET {external} WHERE id = ?"))
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let s = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+            remove_session_row(&pool, &s).await.unwrap();
+        }
+
+        let left: Vec<(String, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT id, archived_at, archived_by FROM sessions ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left.len(), 1, "only the open row is left: {left:?}");
+        let (id, archived_at, archived_by) = &left[0];
+        assert_eq!(id, "open");
+        assert!(archived_at.is_some());
+        assert_eq!(archived_by.as_deref(), Some("user"));
     }
 
     #[tokio::test]
