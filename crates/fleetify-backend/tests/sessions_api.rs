@@ -53,6 +53,9 @@ async fn sessions_api_round_trip_with_auth() {
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
     std::env::set_var("FLEETIFY_ISSUER", &origin);
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
 
     // 4. Boot the real backend.
     let server = TestServer::start().await;
@@ -151,6 +154,61 @@ async fn sessions_api_round_trip_with_auth() {
         assert_eq!(row["archived_by"], archived_by, "after {action}");
         assert_eq!(row["archived_at"].is_null(), action == "unarchive");
     }
+
+    // "Show sessions from terminals" is on until the user turns it off, and
+    // it takes a signed-in user to read or change it.
+    let settings = format!("{base}/api/cli-sessions/settings");
+    let unauth = client.get(&settings).send().await.unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+    for (change, enabled) in [(None, true), (Some(false), false), (Some(true), true)] {
+        if let Some(on) = change {
+            let stored = client
+                .put(&settings)
+                .bearer_auth(&token)
+                .json(&serde_json::json!({ "enabled": on }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(stored.status().as_u16(), 200, "storing {on}");
+            let stored: serde_json::Value = stored.json().await.unwrap();
+            assert_eq!(stored, serde_json::json!({ "enabled": on }));
+        }
+        let shown: serde_json::Value = client
+            .get(&settings)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(shown, serde_json::json!({ "enabled": enabled }));
+    }
+
+    // Opening a row in the chat view is recorded on the row.
+    let viewed = client
+        .post(format!("{base}/api/sessions/{id}/viewed"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(viewed.status().as_u16(), 200, "viewed failed");
+    let viewed: serde_json::Value = viewed.json().await.unwrap();
+    assert_eq!(viewed, serde_json::json!({ "ok": true }));
+    let row: serde_json::Value = client
+        .get(format!("{base}/api/sessions/{id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        row["viewed_at"].is_string(),
+        "viewed_at: {}",
+        row["viewed_at"]
+    );
 
     // Archiving stops a session Fleetify runs. A session surfaced from a
     // terminal that nobody sent to from Fleetify is not Fleetify's to stop

@@ -124,7 +124,9 @@ async fn spawn_session(
     Ok(Json(s))
 }
 
-async fn owned(st: &AppState, id: &str, user_id: &str) -> Result<Session, ApiError> {
+/// The session `id`, if `user_id` may act on it: it is theirs, or it has no
+/// owner. Not found and not theirs are errors.
+pub(crate) async fn owned(st: &AppState, id: &str, user_id: &str) -> Result<Session, ApiError> {
     let s = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
         .bind(id)
         .fetch_optional(&st.auth.pool)

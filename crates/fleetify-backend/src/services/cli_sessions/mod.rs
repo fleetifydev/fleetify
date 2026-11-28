@@ -7,6 +7,7 @@
 
 pub mod claude;
 pub mod importer;
+pub mod poller;
 pub mod reconcile;
 pub mod transcript;
 

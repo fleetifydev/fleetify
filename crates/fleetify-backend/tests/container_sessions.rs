@@ -22,6 +22,9 @@ fn enable_noauth() {
     std::env::set_var("FLEETIFY_ISSUER", "http://127.0.0.1:1");
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
 }
 
 /// Boot the real backend and hand back both the base URL and the handle.

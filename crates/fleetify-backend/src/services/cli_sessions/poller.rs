@@ -1,0 +1,470 @@
+//! Starts the work on the sessions that are open outside Fleetify, and
+//! holds the switch that stops it.
+//!
+//! Two loops run for as long as the backend does:
+//!
+//! - The listing loop asks the adapters what is open and brings the rows in
+//!   line with the answer ([`reconcile`]).
+//! - The import loop copies what the transcripts gained into the rows'
+//!   messages ([`importer`]).
+//!
+//! Each loop is one task that finishes a pass before it waits for the next.
+//! Two listing passes at once could give one conversation two rows: a pass
+//! looks for the conversation's row first and creates it afterwards.
+//!
+//! "Show sessions from terminals" in Settings is a row in `app_flags`. Both
+//! loops read it on every pass, so a change takes effect within one pass.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use sqlx::SqlitePool;
+use tokio::time::MissedTickBehavior;
+
+use super::{claude, importer, reconcile, AccountListing};
+use crate::config::AppConfig;
+use crate::session_manager::SessionManager;
+
+/// The `app_flags` key of "Show sessions from terminals".
+pub const FLAG_KEY: &str = "cli_sessions.enabled";
+
+/// How often the listing loop runs unless `FLEETIFY_CLAUDE_BG_POLL_MS` says
+/// otherwise, and the least it accepts: each pass starts a `claude` process
+/// per account.
+const DEFAULT_POLL_MS: u64 = 5000;
+const MIN_POLL_MS: u64 = 2000;
+
+/// How often the import loop looks at the transcripts.
+const IMPORT_INTERVAL_MS: u64 = 1000;
+
+/// What `app_flags` holds for the switch. With nothing stored it is on, and
+/// only a stored `0` turns it off.
+async fn read_enabled(pool: &SqlitePool) -> sqlx::Result<bool> {
+    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM app_flags WHERE key = ?")
+        .bind(FLAG_KEY)
+        .fetch_optional(pool)
+        .await?;
+    Ok(stored.as_deref() != Some("0"))
+}
+
+/// Whether "Show sessions from terminals" is on. It is until the user turns
+/// it off: with nothing stored, and also when what is stored can't be read.
+///
+/// The loops don't use this. For them a switch that can't be read is
+/// unknown, and a pass that can't read it changes nothing.
+pub async fn enabled(pool: &SqlitePool) -> bool {
+    read_enabled(pool).await.unwrap_or_else(|e| {
+        tracing::warn!("could not read the terminal sessions switch: {e}");
+        true
+    })
+}
+
+/// Turn "Show sessions from terminals" on or off.
+pub async fn set_enabled(pool: &SqlitePool, on: bool) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO app_flags (key, value) VALUES (?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(FLAG_KEY)
+    .bind(if on { "1" } else { "0" })
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The listing loop's interval in milliseconds, from what
+/// `FLEETIFY_CLAUDE_BG_POLL_MS` holds: 5000 when it is unset or no number,
+/// and never under 2000.
+pub fn poll_interval_ms(raw: Option<&str>) -> u64 {
+    raw.and_then(|ms| ms.parse().ok())
+        .unwrap_or(DEFAULT_POLL_MS)
+        .max(MIN_POLL_MS)
+}
+
+/// Start both loops on the current Tokio runtime. They run until it shuts
+/// down.
+///
+/// `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off: nothing is started,
+/// whatever the switch says. `FLEETIFY_CLAUDE_BG_POLL_MS` sets how often the
+/// listing loop runs ([`poll_interval_ms`]).
+pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>) {
+    if std::env::var("FLEETIFY_CLAUDE_BG_AUTODETECT").as_deref() == Ok("0") {
+        return;
+    }
+    let listing_period = Duration::from_millis(poll_interval_ms(
+        std::env::var("FLEETIFY_CLAUDE_BG_POLL_MS").ok().as_deref(),
+    ));
+
+    let listing_pool = pool.clone();
+    tokio::spawn(async move {
+        let pool = listing_pool;
+        // Before the first pass, whose 24 h rule would otherwise count these
+        // rows as ones the user never touched.
+        match reconcile::backfill_adopted(&pool).await {
+            Ok(0) => {}
+            Ok(rows) => tracing::info!(rows, "surfaced rows the user had sent to are now adopted"),
+            Err(e) => tracing::warn!("could not adopt the surfaced rows the user sent to: {e:#}"),
+        }
+        every(listing_period, || {
+            listing_tick(&pool, sm, &cfg, Utc::now(), || claude::list_live(&pool))
+        })
+        .await;
+    });
+
+    tokio::spawn(async move {
+        let period = Duration::from_millis(IMPORT_INTERVAL_MS);
+        every(period, || import_pass(&pool, sm, Utc::now())).await;
+    });
+}
+
+/// Run `pass` every `period`, for good, one pass at a time: the next one
+/// starts only after this one is over. After a pass that took longer than
+/// `period` the next one starts at once, and from there the loop is back on
+/// its schedule. The other starts it missed are dropped, not made up for.
+async fn every<P, F>(period: Duration, mut pass: P)
+where
+    P: FnMut() -> F,
+    F: Future,
+{
+    let mut timer = tokio::time::interval(period);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        pass().await;
+    }
+}
+
+/// One pass of the listing loop, as of `now`. `list` asks the adapters what
+/// is open.
+///
+/// - Switch on: the rows are brought in line with what `list` answers.
+/// - Switch off: nothing is listed, and every row that is open elsewhere is
+///   closed. The rows stay until the 24 h rule archives them.
+/// - Switch unreadable: unknown, like a listing that failed. Nothing is
+///   listed and no row changes.
+async fn listing_tick<L, F>(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    cfg: &AppConfig,
+    now: DateTime<Utc>,
+    list: L,
+) where
+    L: FnOnce() -> F,
+    F: Future<Output = Vec<AccountListing>>,
+{
+    let done = match read_enabled(pool).await {
+        Ok(true) => {
+            let listings = list().await;
+            reconcile::reconcile(pool, sm, cfg, &listings, now).await
+        }
+        Ok(false) => reconcile::close_all_and_archive(pool, now).await,
+        Err(e) => {
+            tracing::warn!(
+                "could not read the terminal sessions switch, so this pass changes nothing: {e}"
+            );
+            return;
+        }
+    };
+    match done {
+        // `updated` counts every row that is still open, on every pass.
+        Ok(report) if report.created + report.closed + report.archived + report.revived > 0 => {
+            tracing::debug!(?report, "rows of sessions open outside Fleetify changed");
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(
+            "could not bring the rows in line with the sessions open outside Fleetify: {e:#}"
+        ),
+    }
+}
+
+/// One pass of the import loop, as of `now`: how many messages it stored.
+/// Nothing is read while the switch is off. Nor while it can't be read,
+/// which the listing loop reports.
+async fn import_pass(pool: &SqlitePool, sm: &SessionManager, now: DateTime<Utc>) -> usize {
+    match read_enabled(pool).await {
+        Ok(true) => importer::import_tick(pool, sm, now).await,
+        Ok(false) | Err(_) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::session::Session;
+    use crate::services::cli_sessions::{ExternalState, ExternalWhere, LiveSession};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const CONV: &str = "aaaaaaaa-1111-4111-8111-111111111111";
+    const OTHER: &str = "bbbbbbbb-2222-4222-8222-222222222222";
+    const SYSTEM: &str = "system";
+
+    fn t0() -> DateTime<Utc> {
+        "2026-11-27T10:00:00Z".parse().expect("a timestamp")
+    }
+
+    /// What the System account's listing says is open.
+    fn listed(sessions: Vec<LiveSession>) -> Vec<AccountListing> {
+        vec![AccountListing {
+            account_id: Some(SYSTEM.to_string()),
+            sessions: Some(sessions),
+        }]
+    }
+
+    /// A conversation that waits at its prompt in a terminal.
+    fn in_a_terminal(conversation: &str) -> LiveSession {
+        LiveSession {
+            tool: "claude-code",
+            upstream_id: conversation.to_string(),
+            cwd: "/home/u/project".to_string(),
+            where_: ExternalWhere::Terminal,
+            state: ExternalState::Idle,
+            pid: Some(4242),
+            short_id: None,
+            name: None,
+            account_id: Some(SYSTEM.to_string()),
+            transcript: None,
+        }
+    }
+
+    struct Fixture {
+        pool: SqlitePool,
+        sm: SessionManager,
+        cfg: AppConfig,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            Self {
+                pool: crate::db::init_pool("sqlite::memory:")
+                    .await
+                    .expect("open in-memory db"),
+                sm: SessionManager::for_tests(),
+                cfg: AppConfig::load(None).expect("the built-in config"),
+            }
+        }
+
+        /// The surfaced row of `conversation`, open in a terminal as an
+        /// earlier tick left it.
+        async fn open_row(&self, id: &str, conversation: &str) {
+            sqlx::query(
+                "INSERT INTO sessions (id,title,tool,command,created_at,origin,\
+                 claude_session_id,account_id,external_where,external_state,external_pid,\
+                 external_seen_at) \
+                 VALUES (?,?,'claude-code','claude-code','2026-11-27T09:00:00Z','cli',\
+                 ?,'system','terminal','idle',4242,'2026-11-27T09:59:55+00:00')",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(conversation)
+            .execute(&self.pool)
+            .await
+            .expect("insert session row");
+        }
+
+        async fn row(&self, id: &str) -> Session {
+            sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await
+                .expect("the row exists")
+        }
+
+        /// One pass of the listing loop at `now`, with `listings` as what
+        /// the adapters would answer. Returns whether they were asked.
+        async fn tick(&self, now: DateTime<Utc>, listings: Vec<AccountListing>) -> bool {
+            let asked = AtomicBool::new(false);
+            let was_asked = &asked;
+            let list = move || async move {
+                was_asked.store(true, Ordering::SeqCst);
+                listings
+            };
+            listing_tick(&self.pool, &self.sm, &self.cfg, now, list).await;
+            asked.load(Ordering::SeqCst)
+        }
+    }
+
+    #[tokio::test]
+    async fn flag_defaults_on_and_round_trips() {
+        let fx = Fixture::new().await;
+        assert!(enabled(&fx.pool).await);
+
+        set_enabled(&fx.pool, false).await.unwrap();
+        assert!(!enabled(&fx.pool).await);
+
+        set_enabled(&fx.pool, true).await.unwrap();
+        assert!(enabled(&fx.pool).await);
+
+        let stored: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM app_flags")
+            .fetch_all(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, vec![(FLAG_KEY.to_string(), "1".to_string())]);
+    }
+
+    #[test]
+    fn poll_interval_respects_default_and_floor() {
+        assert_eq!(poll_interval_ms(None), 5000);
+        assert_eq!(poll_interval_ms(Some("1000")), 2000);
+        assert_eq!(poll_interval_ms(Some("7000")), 7000);
+        assert_eq!(poll_interval_ms(Some("x")), 5000);
+    }
+
+    #[tokio::test]
+    async fn disabled_switch_closes_open_rows() {
+        let fx = Fixture::new().await;
+        fx.open_row("row", CONV).await;
+        set_enabled(&fx.pool, false).await.unwrap();
+
+        // The session is still open in its terminal. With the switch off
+        // nobody asks, and the row closes all the same.
+        let asked = fx.tick(t0(), listed(vec![in_a_terminal(CONV)])).await;
+
+        assert!(!asked, "nothing is listed while the switch is off");
+        let row = fx.row("row").await;
+        assert_eq!(row.external_where, None);
+        assert_eq!(row.external_state, None);
+        assert_eq!(row.external_pid, None);
+        assert_eq!(row.external_closed_at, Some(t0().to_rfc3339()));
+        assert_eq!(row.archived_at, None, "the row stays");
+    }
+
+    #[tokio::test]
+    async fn an_enabled_tick_brings_the_rows_in_line_with_the_listing() {
+        let fx = Fixture::new().await;
+        fx.open_row("gone", OTHER).await;
+
+        let asked = fx.tick(t0(), listed(vec![in_a_terminal(CONV)])).await;
+
+        assert!(asked);
+        let surfaced: Session =
+            sqlx::query_as("SELECT * FROM sessions WHERE claude_session_id = ?")
+                .bind(CONV)
+                .fetch_one(&fx.pool)
+                .await
+                .expect("the listed session has a row");
+        assert_eq!(surfaced.origin.as_deref(), Some("cli"));
+        assert_eq!(surfaced.external_where.as_deref(), Some("terminal"));
+        assert_eq!(surfaced.external_seen_at, Some(t0().to_rfc3339()));
+        let gone = fx.row("gone").await;
+        assert_eq!(gone.external_where, None);
+        assert_eq!(gone.external_closed_at, Some(t0().to_rfc3339()));
+    }
+
+    #[tokio::test]
+    async fn turning_the_switch_back_on_reopens_what_is_still_open() {
+        let fx = Fixture::new().await;
+        fx.open_row("row", CONV).await;
+        set_enabled(&fx.pool, false).await.unwrap();
+        fx.tick(t0(), listed(vec![in_a_terminal(CONV)])).await;
+
+        set_enabled(&fx.pool, true).await.unwrap();
+        let later = t0() + chrono::Duration::seconds(5);
+        let asked = fx.tick(later, listed(vec![in_a_terminal(CONV)])).await;
+
+        assert!(asked);
+        let row = fx.row("row").await;
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_closed_at, None);
+        assert_eq!(row.external_seen_at, Some(later.to_rfc3339()));
+    }
+
+    /// A switch that can't be read is unknown, like a listing that failed:
+    /// the pass neither lists nor closes anything.
+    #[tokio::test]
+    async fn a_switch_that_cannot_be_read_changes_nothing() {
+        let fx = Fixture::new().await;
+        fx.open_row("row", CONV).await;
+        let before = serde_json::to_value(fx.row("row").await).unwrap();
+        sqlx::query("ALTER TABLE app_flags RENAME TO app_flags_away")
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+
+        // Nothing is open any more, which would close the row.
+        let asked = fx.tick(t0(), listed(Vec::new())).await;
+
+        assert!(!asked);
+        assert_eq!(serde_json::to_value(fx.row("row").await).unwrap(), before);
+        assert_eq!(import_pass(&fx.pool, &fx.sm, t0()).await, 0);
+        assert!(enabled(&fx.pool).await, "on until the user turns it off");
+
+        // The same pass once the switch can be read again.
+        sqlx::query("ALTER TABLE app_flags_away RENAME TO app_flags")
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        assert!(fx.tick(t0(), listed(Vec::new())).await);
+        assert_eq!(fx.row("row").await.external_where, None);
+    }
+
+    #[tokio::test]
+    async fn transcripts_are_mirrored_only_while_the_switch_is_on() {
+        let fx = Fixture::new().await;
+        fx.open_row("row", CONV).await;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let transcript = dir.path().join(format!("{CONV}.jsonl"));
+        let prompt = json!({
+            "type": "user", "uuid": "u0", "parentUuid": null, "isSidechain": false,
+            "timestamp": "2026-11-27T09:59:00.000Z",
+            "message": {"role": "user", "content": "Fix the login page"},
+        });
+        let reply = json!({
+            "type": "assistant", "uuid": "u1", "parentUuid": "u0", "isSidechain": false,
+            "timestamp": "2026-11-27T09:59:30.000Z",
+            "message": {
+                "role": "assistant", "model": "claude-test-1",
+                "content": [{"type": "text", "text": "Done."}],
+            },
+        });
+        std::fs::write(&transcript, format!("{prompt}\n{reply}\n")).expect("write the transcript");
+        sqlx::query("UPDATE sessions SET transcript_path = ? WHERE id = 'row'")
+            .bind(transcript.to_str().expect("a UTF-8 path"))
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let mirrored = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM messages WHERE session_id = 'row'")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap()
+        };
+
+        set_enabled(&fx.pool, false).await.unwrap();
+        assert_eq!(import_pass(&fx.pool, &fx.sm, t0()).await, 0);
+        assert_eq!(mirrored().await, 0);
+
+        set_enabled(&fx.pool, true).await.unwrap();
+        assert_eq!(import_pass(&fx.pool, &fx.sm, t0()).await, 2);
+        assert_eq!(mirrored().await, 2);
+    }
+    /// The loop never has two passes running. After a slow pass the one that
+    /// is overdue runs, and then the loop is back on its schedule: it doesn't
+    /// make up for every start it missed.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_pass_holds_the_next_one_back() {
+        let begin = tokio::time::Instant::now();
+        let starts = std::sync::Mutex::new(Vec::new());
+        let running = AtomicBool::new(false);
+        let passes = every(Duration::from_secs(5), || async {
+            assert!(!running.swap(true, Ordering::SeqCst), "two passes at once");
+            let nth = {
+                let mut starts = starts.lock().unwrap();
+                starts.push(begin.elapsed().as_secs());
+                starts.len()
+            };
+            // The second pass takes longer than two periods: it runs from
+            // 5 s to 17 s, over the starts at 10 s and 15 s.
+            let takes = if nth == 2 { 12 } else { 1 };
+            tokio::time::sleep(Duration::from_secs(takes)).await;
+            running.store(false, Ordering::SeqCst);
+        });
+
+        let stopped = tokio::time::timeout(Duration::from_secs(27), passes).await;
+
+        assert!(stopped.is_err(), "the loop never ends by itself");
+        assert_eq!(*starts.lock().unwrap(), [0, 5, 17, 20, 25]);
+    }
+}

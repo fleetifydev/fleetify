@@ -142,6 +142,39 @@ pub async fn dismiss(
     Ok(())
 }
 
+/// The user opened a row in the chat view. Only the first time is recorded.
+/// From then on the row counts as touched, and the 24 h rule leaves it
+/// alone.
+pub async fn mark_viewed(pool: &SqlitePool, session_id: &str) -> anyhow::Result<()> {
+    sqlx::query("UPDATE sessions SET viewed_at = ? WHERE id = ? AND viewed_at IS NULL")
+        .bind(Utc::now().to_rfc3339())
+        .bind(session_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Mark the surfaced rows the user already sent to from Fleetify as adopted.
+/// Returns how many rows that were.
+///
+/// The background rows of earlier versions have no `adopted_at`: the column
+/// is newer than they are. One the user chatted with holds a prompt that
+/// Fleetify wrote, which is a user message without an upstream uuid. What
+/// the mirror imports always has one. Such a row gets its own start as the
+/// time, the only time known for it. A row that has a time keeps it, so
+/// running this again changes nothing.
+pub async fn backfill_adopted(pool: &SqlitePool) -> anyhow::Result<u64> {
+    let done = sqlx::query(
+        "UPDATE sessions SET adopted_at = created_at \
+         WHERE origin IN ('cli','claude-bg') AND adopted_at IS NULL \
+         AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id \
+                     AND m.role = 'user' AND m.upstream_uuid IS NULL)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
+}
+
 /// The sessions of every listing that succeeded, one per conversation, in
 /// the order they were first listed.
 ///
@@ -537,6 +570,23 @@ mod tests {
             let mut rows = self.rows_for(upstream).await;
             assert_eq!(rows.len(), 1, "rows of conversation {upstream}");
             rows.remove(0)
+        }
+
+        /// A message of `session`. One the mirror imported carries the
+        /// `upstream` uuid of its transcript entry; one Fleetify wrote
+        /// itself has none.
+        async fn message(&self, id: &str, session: &str, role: &str, upstream: Option<&str>) {
+            sqlx::query(
+                "INSERT INTO messages (id,session_id,role,content,timestamp,upstream_uuid) \
+                 VALUES (?,?,?,'[]','2026-11-27T09:00:00Z',?)",
+            )
+            .bind(id)
+            .bind(session)
+            .bind(role)
+            .bind(upstream)
+            .execute(&self.pool)
+            .await
+            .expect("insert message");
         }
     }
 
@@ -1580,5 +1630,98 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report, ReconcileReport::default());
+    }
+
+    #[tokio::test]
+    async fn viewed_is_set_once() {
+        let fx = Fixture::new().await;
+        fx.insert("row", Some("cli"), Some(CONV), None).await;
+        fx.insert("other", Some("cli"), Some(OTHER), None).await;
+
+        let before = Utc::now();
+        mark_viewed(&fx.pool, "row").await.unwrap();
+
+        let first = fx.row("row").await.viewed_at;
+        let first = first.expect("the first view is recorded");
+        let at: DateTime<Utc> = first.parse().expect("an RFC 3339 time");
+        assert!(before <= at && at <= Utc::now(), "{first}");
+        assert_eq!(fx.row("other").await.viewed_at, None, "another row");
+
+        // By the second view the clock has moved on. The stored time hasn't.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        mark_viewed(&fx.pool, "row").await.unwrap();
+        assert_eq!(fx.row("row").await.viewed_at, Some(first));
+    }
+
+    /// R22: a background row from before `adopted_at` existed that the user
+    /// chatted with from Fleetify was brought into Fleetify back then. What
+    /// says so is a prompt Fleetify wrote: a user message without an
+    /// upstream uuid.
+    #[tokio::test]
+    async fn backfill_adopts_the_surfaced_rows_the_user_already_sent_to() {
+        let fx = Fixture::new().await;
+        /// A row's messages, each as (role, upstream uuid).
+        type Messages = &'static [(&'static str, Option<&'static str>)];
+        // (row, origin, its messages)
+        let rows: [(&str, Option<&str>, Messages); 7] = [
+            ("sent-to", Some("claude-bg"), &[("user", None)]),
+            (
+                "mirrored-and-sent-to",
+                Some("cli"),
+                &[
+                    ("user", Some("u1")),
+                    ("assistant", Some("u2")),
+                    ("user", None),
+                ],
+            ),
+            (
+                "mirrored",
+                Some("cli"),
+                &[("user", Some("u1")), ("assistant", Some("u2"))],
+            ),
+            ("empty", Some("claude-bg"), &[]),
+            // Not a prompt: nobody sent to this row.
+            ("no-prompt", Some("claude-bg"), &[("assistant", None)]),
+            // One of Fleetify's own rows was never surfaced.
+            ("own", None, &[("user", None)]),
+            ("adopted", Some("cli"), &[("user", None)]),
+        ];
+        for (id, origin, messages) in rows {
+            fx.insert(id, origin, None, None).await;
+            for (n, (role, upstream)) in messages.iter().enumerate() {
+                fx.message(&format!("{id}-{n}"), id, role, *upstream).await;
+            }
+        }
+        fx.set("adopted", "adopted_at = '2026-06-01T00:00:00+00:00'")
+            .await;
+
+        assert_eq!(backfill_adopted(&fx.pool).await.unwrap(), 2);
+
+        // The row's own start: when the user first sent to it isn't known.
+        let created = Some("2026-01-01T00:00:00Z".to_string());
+        for id in ["sent-to", "mirrored-and-sent-to"] {
+            assert_eq!(fx.row(id).await.adopted_at, created, "{id}");
+        }
+        for id in ["mirrored", "empty", "no-prompt", "own"] {
+            assert_eq!(fx.row(id).await.adopted_at, None, "{id}");
+        }
+        assert_eq!(
+            fx.row("adopted").await.adopted_at.as_deref(),
+            Some("2026-06-01T00:00:00+00:00"),
+            "a row that has its time keeps it"
+        );
+
+        // A second run finds nothing left to do.
+        let before = sqlx::query_as::<_, Session>("SELECT * FROM sessions ORDER BY id")
+            .fetch_all(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(backfill_adopted(&fx.pool).await.unwrap(), 0);
+        let after = sqlx::query_as::<_, Session>("SELECT * FROM sessions ORDER BY id")
+            .fetch_all(&fx.pool)
+            .await
+            .unwrap();
+        let snapshots = |rows: &[Session]| rows.iter().map(snapshot).collect::<Vec<_>>();
+        assert_eq!(snapshots(&before), snapshots(&after));
     }
 }

@@ -6,7 +6,6 @@ pub mod admission;
 pub mod auto_planner;
 pub mod browser;
 pub mod builtin_templates;
-pub mod claude_agents;
 pub mod claude_history;
 pub mod cli_sessions;
 pub mod clone;

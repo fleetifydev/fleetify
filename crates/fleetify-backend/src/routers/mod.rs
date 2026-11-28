@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod auth;
 pub mod browser;
 pub mod chat;
+pub mod cli_sessions;
 pub mod docker;
 pub mod events;
 pub mod fleet;
