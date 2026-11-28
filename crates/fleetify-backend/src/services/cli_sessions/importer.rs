@@ -5,7 +5,9 @@
 //! A row is linked by `transcript_path`. Its cursor (`transcript_offset` and
 //! `transcript_leaf`) says how far the transcript has been read. Each import
 //! reads the lines after the cursor, stores the messages they add under
-//! their upstream `uuid`, and moves the cursor.
+//! their upstream `uuid`, and moves the cursor. When the user went back on a
+//! turn in the terminal, the messages of the turns left behind are taken out
+//! again.
 //!
 //! Fleetify's own turns on such a row end up in the same transcript, written
 //! by the CLI Fleetify runs. Fleetify stores those messages itself while they
@@ -14,6 +16,7 @@
 //!
 //! Nothing here reports to the activity log or to telemetry.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, Utc};
@@ -24,9 +27,9 @@ use super::transcript::{self, Cursor, ReadOutcome};
 use crate::services::claude_history::HistoryMessage;
 use crate::session_manager::SessionManager;
 
-/// Messages written per transaction. A long transcript's first import is
-/// tens of thousands of them, and the commit after each batch lets the app's
-/// other writers in.
+/// Rows written per transaction: messages stored or deleted. A long
+/// transcript's first import is tens of thousands of them, and the commit
+/// after each batch lets the app's other writers in.
 const BATCH: usize = 500;
 
 /// How long after its session closed a row is still read: the final pass,
@@ -74,7 +77,11 @@ fn read(path: &Path, cursor: Option<&Cursor>) -> Read {
 }
 
 /// Bring the messages of one row up to date with its transcript. Returns how
-/// many it stored, and tells the row's viewers when that is more than none.
+/// many it stored.
+///
+/// When it changed any, the row's viewers get a `transcript_imported` event
+/// with how many messages it stored (`count`) and how many it took away
+/// (`removed`).
 ///
 /// A row that is linked to no transcript, or whose transcript is missing, is
 /// left as it is.
@@ -86,14 +93,18 @@ fn read(path: &Path, cursor: Option<&Cursor>) -> Read {
 /// - The row has no cursor yet. The whole conversation is read, and what is
 ///   newer than the newest message Fleetify wrote itself is added.
 /// - The lines after the cursor go back on what was imported (a rewind), or
-///   the file is another one. The messages imported so far are deleted and
-///   the whole conversation is read again, as for a row without a cursor.
-///   The messages Fleetify wrote itself are never deleted.
+///   the file is another one. The whole conversation is read again. The
+///   imported messages whose entry is no longer part of it are deleted, and
+///   the others stay as they are. Added is what the row doesn't hold yet and
+///   is newer than the newest message Fleetify wrote itself.
+///
+/// The messages Fleetify wrote itself are never deleted.
 ///
 /// "Newer than Fleetify's newest" is what keeps Fleetify's own turns from
 /// coming in a second time: the transcript holds them too, and nothing in it
-/// tells them from the terminal's. So a whole read leaves out the terminal's
-/// messages from before that point as well.
+/// tells them from the terminal's. A row without a cursor therefore gets
+/// none of the terminal's messages from before that point either. After a
+/// rewind those are in the row already, and stay.
 pub async fn import_session(
     pool: &SqlitePool,
     sm: &SessionManager,
@@ -105,43 +116,47 @@ pub async fn import_session(
     let from = before.clone();
     let read = tokio::task::spawn_blocking(move || read(&path, from.as_ref())).await?;
 
-    let (messages, cursor, stale) = match read {
+    let (abandoned, messages, cursor) = match read {
         Read::Missing => return Ok(0),
-        Read::Appended { messages, cursor } => (messages, cursor, false),
+        Read::Appended { messages, cursor } => (Vec::new(), messages, cursor),
         Read::Whole {
             mut messages,
             cursor,
             stale,
         } => {
+            let abandoned = if stale {
+                tracing::debug!(
+                    session = %session_id,
+                    "the transcript no longer continues what was imported: reading it afresh"
+                );
+                settle_imported(pool, session_id, &mut messages).await?
+            } else {
+                Vec::new()
+            };
             if let Some(newest) = newest_own(pool, session_id).await? {
                 messages.retain(|message| is_after(&message.timestamp, newest));
             }
-            (messages, cursor, stale)
+            (abandoned, messages, cursor)
         }
     };
-    if stale {
-        tracing::debug!(
-            session = %session_id,
-            "the transcript no longer continues what was imported: reading it afresh"
-        );
-    }
 
-    let count = store(pool, session_id, &messages, stale).await?;
+    let changed = store(pool, session_id, &abandoned, &messages).await?;
     // Most passes find nothing new. They write nothing.
     if before.as_ref() != Some(&cursor) {
         save_cursor(pool, session_id, &cursor).await?;
     }
-    if count > 0 {
+    if changed.stored > 0 || changed.removed > 0 {
         sm.send_to_session_ws(
             session_id,
             json!({
                 "type": "transcript_imported",
                 "session_id": session_id,
-                "count": count,
+                "count": changed.stored,
+                "removed": changed.removed,
             }),
         );
     }
-    Ok(count)
+    Ok(changed.stored)
 }
 
 /// Move the row's cursor to the end of its transcript without importing
@@ -234,6 +249,40 @@ async fn save_cursor(pool: &SqlitePool, session_id: &str, cursor: &Cursor) -> an
     Ok(())
 }
 
+/// Compare the whole conversation with what the row imported before.
+///
+/// Returns the ids of the imported messages whose entry is no longer part of
+/// the conversation: the turns the user went back on. Takes out of
+/// `conversation` the entries the row holds already, which stay as they are.
+async fn settle_imported(
+    pool: &SqlitePool,
+    session_id: &str,
+    conversation: &mut Vec<HistoryMessage>,
+) -> anyhow::Result<Vec<String>> {
+    let imported: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, upstream_uuid FROM messages \
+         WHERE session_id = ? AND upstream_uuid IS NOT NULL",
+    )
+    .bind(session_id)
+    .fetch_all(pool)
+    .await?;
+
+    let entries: HashSet<&str> = conversation
+        .iter()
+        .map(|message| message.id.as_str())
+        .collect();
+    let (held, abandoned): (Vec<_>, Vec<_>) = imported
+        .into_iter()
+        .partition(|(_, upstream_uuid)| entries.contains(upstream_uuid.as_str()));
+
+    let held: HashSet<String> = held
+        .into_iter()
+        .map(|(_, upstream_uuid)| upstream_uuid)
+        .collect();
+    conversation.retain(|message| !held.contains(&message.id));
+    Ok(abandoned.into_iter().map(|(id, _)| id).collect())
+}
+
 /// When Fleetify last wrote a message of the row itself: the newest one that
 /// was not imported. Imported messages don't count. They can't be stored
 /// twice anyway, so an import that stopped halfway resumes without a gap.
@@ -263,40 +312,73 @@ fn is_after(timestamp: &str, newest: DateTime<Utc>) -> bool {
     instant(timestamp).is_none_or(|time| time > newest)
 }
 
-/// Store `messages` as messages of the row, oldest first, a batch per
-/// transaction. With `replace`, the messages imported before are deleted
-/// first, in the first batch's transaction, so a short conversation is
-/// replaced in one step. The messages Fleetify wrote itself stay.
+/// What an import changed in a row's messages.
+#[derive(Default)]
+struct Changed {
+    /// Messages stored.
+    stored: usize,
+    /// Imported messages deleted.
+    removed: usize,
+}
+
+/// One row to write.
+enum Write<'a> {
+    /// Delete the imported message with this id.
+    Remove(&'a str),
+    Store(&'a HistoryMessage),
+}
+
+/// Write an import into the row: delete the imported messages `abandoned`
+/// names by id, then store `messages`, oldest first. A batch of rows per
+/// transaction, so what a rewind changes is replaced in one step unless it
+/// is long.
 ///
-/// Returns how many rows were written. That can be fewer than `messages`:
-/// the CLI now and then writes one entry twice, and an entry the row holds
-/// already is skipped.
+/// `stored` can be fewer than `messages`: the CLI now and then writes one
+/// entry twice, and an entry the row holds already is skipped.
 async fn store(
     pool: &SqlitePool,
     session_id: &str,
+    abandoned: &[String],
     messages: &[HistoryMessage],
-    replace: bool,
-) -> anyhow::Result<usize> {
-    if messages.is_empty() && !replace {
-        return Ok(0);
-    }
-    let mut written = 0;
-    let mut tx = pool.begin().await?;
-    if replace {
-        sqlx::query("DELETE FROM messages WHERE session_id = ? AND upstream_uuid IS NOT NULL")
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    for (index, message) in messages.iter().enumerate() {
-        if index > 0 && index % BATCH == 0 {
-            tx.commit().await?;
-            tx = pool.begin().await?;
+) -> anyhow::Result<Changed> {
+    let writes: Vec<Write> = abandoned
+        .iter()
+        .map(|id| Write::Remove(id))
+        .chain(messages.iter().map(Write::Store))
+        .collect();
+    let mut changed = Changed::default();
+    for batch in writes.chunks(BATCH) {
+        let mut tx = pool.begin().await?;
+        for write in batch {
+            match write {
+                Write::Remove(id) => changed.removed += remove(&mut tx, session_id, id).await?,
+                Write::Store(message) => {
+                    changed.stored += insert(&mut tx, session_id, message).await?;
+                }
+            }
         }
-        written += insert(&mut tx, session_id, message).await?;
+        tx.commit().await?;
     }
-    tx.commit().await?;
-    Ok(written)
+    Ok(changed)
+}
+
+/// Delete one imported message. Returns 1, or 0 when it is gone already.
+///
+/// A message without an upstream `uuid` is one Fleetify wrote itself, and is
+/// never deleted, whatever id is asked for.
+async fn remove(
+    tx: &mut Transaction<'_, Sqlite>,
+    session_id: &str,
+    id: &str,
+) -> anyhow::Result<usize> {
+    let done = sqlx::query(
+        "DELETE FROM messages WHERE id = ? AND session_id = ? AND upstream_uuid IS NOT NULL",
+    )
+    .bind(id)
+    .bind(session_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(done.rows_affected() as usize)
 }
 
 /// Store one transcript message under its upstream `uuid`. Returns 1, or 0
@@ -515,6 +597,16 @@ mod tests {
             .expect("read the messages")
         }
 
+        /// The id of the message `session` holds for one transcript entry.
+        async fn message_id(&self, session: &str, upstream_uuid: &str) -> String {
+            sqlx::query_scalar("SELECT id FROM messages WHERE session_id = ? AND upstream_uuid = ?")
+                .bind(session)
+                .bind(upstream_uuid)
+                .fetch_one(&self.pool)
+                .await
+                .expect("the entry is imported")
+        }
+
         /// The ids of the messages of `session` that Fleetify wrote itself.
         async fn own(&self, session: &str) -> Vec<String> {
             sqlx::query_scalar(
@@ -547,8 +639,15 @@ mod tests {
         }
     }
 
-    fn announcement(session: &str, count: usize) -> Value {
-        json!({"type": "transcript_imported", "session_id": session, "count": count})
+    /// The event an import sends: `count` messages stored, `removed` taken
+    /// away.
+    fn announcement(session: &str, count: usize, removed: usize) -> Value {
+        json!({
+            "type": "transcript_imported",
+            "session_id": session,
+            "count": count,
+            "removed": removed,
+        })
     }
 
     #[tokio::test]
@@ -626,7 +725,7 @@ mod tests {
         let mut events = fx.sm.subscribe_session(ROW);
 
         fx.import(ROW).await;
-        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 2)));
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 2, 0)));
 
         // Nothing new is not announced.
         assert_eq!(fx.import(ROW).await, 0);
@@ -640,7 +739,7 @@ mod tests {
             fx.cursor(ROW).await,
             (Some(len(&transcript)), Some("C".to_string()))
         );
-        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 1)));
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 1, 0)));
         assert!(events.try_recv().is_err(), "one event per import");
     }
 
@@ -659,7 +758,7 @@ mod tests {
 
         assert_eq!(fx.import(ROW).await, 3);
         assert_eq!(fx.imported(ROW).await, ["A", "T", "R"]);
-        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 3)));
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 3, 0)));
 
         // The same among lines read after the cursor.
         let again = tool_result("R2", "T2", "10:04");
@@ -669,7 +768,7 @@ mod tests {
         );
         assert_eq!(fx.import(ROW).await, 2);
         assert_eq!(fx.imported(ROW).await, ["A", "T", "R", "T2", "R2"]);
-        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 2)));
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 2, 0)));
     }
 
     #[tokio::test]
@@ -683,21 +782,100 @@ mod tests {
         let transcript = fx.linked(ROW, &lines).await;
         fx.import(ROW).await;
         assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
+        let kept = fx.message_id(ROW, "A").await;
         let mut events = fx.sm.subscribe_session(ROW);
 
         // The user goes back to A and asks something else.
         append(&transcript, &[user("D", Some("A"), "10:03")]);
-        let imported = fx.import(ROW).await;
+        assert_eq!(fx.import(ROW).await, 1);
 
         assert_eq!(fx.imported(ROW).await, ["A", "D"]);
+        // A is the message it was, not one written again.
+        assert_eq!(fx.message_id(ROW, "A").await, kept);
         assert_eq!(
             fx.cursor(ROW).await,
             (Some(len(&transcript)), Some("D".to_string()))
         );
-        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, imported)));
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 1, 2)));
 
         assert_eq!(fx.import(ROW).await, 0);
         assert_eq!(fx.imported(ROW).await, ["A", "D"]);
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn rebuild_keeps_terminal_history_from_before_fleetify_messages() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+
+        // Fleetify runs a turn. It stores the prompt and the reply itself,
+        // and its CLI writes them to the transcript as E and F.
+        fx.own_message("prompt", ROW, "2026-11-27T10:05:00+00:00")
+            .await;
+        fx.own_message("reply", ROW, "2026-11-27T10:06:30+00:00")
+            .await;
+        append(
+            &transcript,
+            &[
+                user("E", Some("B"), "10:05"),
+                assistant("F", Some("E"), "10:06"),
+            ],
+        );
+        advance_to_end(&fx.pool, ROW)
+            .await
+            .expect("the cursor moves");
+
+        // Back in the terminal: a turn, and then the user goes back on it.
+        append(
+            &transcript,
+            &[
+                user("G", Some("F"), "10:10"),
+                assistant("H", Some("G"), "10:11"),
+            ],
+        );
+        fx.import(ROW).await;
+        assert_eq!(fx.imported(ROW).await, ["A", "B", "G", "H"]);
+        let mut events = fx.sm.subscribe_session(ROW);
+
+        append(&transcript, &[user("I", Some("F"), "10:12")]);
+        assert_eq!(fx.import(ROW).await, 1);
+
+        // G and H are gone. A and B, from before Fleetify's turn, stay, and
+        // that turn does not come in from the transcript.
+        assert_eq!(fx.imported(ROW).await, ["A", "B", "I"]);
+        assert_eq!(fx.own(ROW).await, ["prompt", "reply"]);
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 1, 2)));
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_that_only_removes_is_announced() {
+        let fx = Fixture::new().await;
+        let lines = [
+            user("A", None, "10:00"),
+            assistant("B", Some("A"), "10:01"),
+            user("C", Some("B"), "10:02"),
+        ];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+        let mut events = fx.sm.subscribe_session(ROW);
+
+        // The user goes back to A with a local command. Its output is part
+        // of the conversation, but no message the chat shows.
+        let output = json!("<local-command-stdout>done</local-command-stdout>");
+        append(
+            &transcript,
+            &[entry("X", Some("A"), "user", "10:03", output)],
+        );
+        assert_eq!(fx.import(ROW).await, 0);
+
+        assert_eq!(fx.imported(ROW).await, ["A"]);
+        assert_eq!(
+            fx.cursor(ROW).await,
+            (Some(len(&transcript)), Some("X".to_string()))
+        );
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 0, 2)));
     }
 
     #[tokio::test]
