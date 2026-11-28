@@ -105,6 +105,9 @@ fn read(path: &Path, cursor: Option<&Cursor>) -> Read {
 /// tells them from the terminal's. A row without a cursor therefore gets
 /// none of the terminal's messages from before that point either. After a
 /// rewind those are in the row already, and stay.
+///
+/// A prompt Fleetify stored ahead of a turn that the transcript doesn't hold
+/// yet is not that newest message: see `newest_own`.
 pub async fn import_session(
     pool: &SqlitePool,
     sm: &SessionManager,
@@ -124,6 +127,11 @@ pub async fn import_session(
             cursor,
             stale,
         } => {
+            // Taken before the entries the row holds already are set aside.
+            let newest_entry = messages
+                .iter()
+                .filter_map(|message| instant(&message.timestamp))
+                .max();
             let abandoned = if stale {
                 tracing::debug!(
                     session = %session_id,
@@ -133,7 +141,7 @@ pub async fn import_session(
             } else {
                 Vec::new()
             };
-            if let Some(newest) = newest_own(pool, session_id).await? {
+            if let Some(newest) = newest_own(pool, session_id, newest_entry).await? {
                 messages.retain(|message| is_after(&message.timestamp, newest));
             }
             (abandoned, messages, cursor)
@@ -286,14 +294,38 @@ async fn settle_imported(
 /// When Fleetify last wrote a message of the row itself: the newest one that
 /// was not imported. Imported messages don't count. They can't be stored
 /// twice anyway, so an import that stopped halfway resumes without a gap.
-async fn newest_own(pool: &SqlitePool, session_id: &str) -> anyhow::Result<Option<DateTime<Utc>>> {
-    let timestamps: Vec<String> = sqlx::query_scalar(
-        "SELECT timestamp FROM messages WHERE session_id = ? AND upstream_uuid IS NULL",
+///
+/// A prompt that is newer than `newest_entry`, the newest entry of the
+/// transcript, doesn't count either. Fleetify stores a prompt before its
+/// turn starts (one from the composer, a dispatched task), and the CLI
+/// writes it down after that. So no entry is that prompt's yet, and it
+/// says nothing about the entries that are there.
+///
+/// A reply counts wherever it lies. Fleetify stamps a reply when its stream
+/// ends, which is after the CLI wrote it down: a reply newer than the whole
+/// transcript is the usual mark of a transcript that ends with a turn of
+/// Fleetify's.
+async fn newest_own(
+    pool: &SqlitePool,
+    session_id: &str,
+    newest_entry: Option<DateTime<Utc>>,
+) -> anyhow::Result<Option<DateTime<Utc>>> {
+    let own: Vec<(String, String)> = sqlx::query_as(
+        "SELECT role, timestamp FROM messages WHERE session_id = ? AND upstream_uuid IS NULL",
     )
     .bind(session_id)
     .fetch_all(pool)
     .await?;
-    Ok(timestamps.iter().filter_map(|stamp| instant(stamp)).max())
+    Ok(own
+        .iter()
+        .filter_map(|(role, stamp)| Some((role.as_str(), instant(stamp)?)))
+        .filter(|(role, time)| {
+            let ahead_of_its_turn =
+                *role == "user" && newest_entry.is_some_and(|entry| *time > entry);
+            !ahead_of_its_turn
+        })
+        .map(|(_, time)| time)
+        .max())
 }
 
 /// A stored timestamp as a point in time. The CLI writes `…Z` with
@@ -564,14 +596,24 @@ mod tests {
         }
 
         /// A message of `session` that Fleetify wrote itself: it has no
-        /// upstream `uuid`.
+        /// upstream `uuid`. This one is a prompt.
         async fn own_message(&self, id: &str, session: &str, timestamp: &str) {
+            self.own_as("user", id, session, timestamp).await;
+        }
+
+        /// A reply Fleetify stored itself while it streamed.
+        async fn own_reply(&self, id: &str, session: &str, timestamp: &str) {
+            self.own_as("assistant", id, session, timestamp).await;
+        }
+
+        async fn own_as(&self, role: &str, id: &str, session: &str, timestamp: &str) {
             sqlx::query(
                 "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
-                 VALUES (?,?,'user','[]',0.0,?)",
+                 VALUES (?,?,?,'[]',0.0,?)",
             )
             .bind(id)
             .bind(session)
+            .bind(role)
             .bind(timestamp)
             .execute(&self.pool)
             .await
@@ -974,6 +1016,74 @@ mod tests {
             fx.cursor(ROW).await,
             (Some(len(&transcript)), Some("B".to_string()))
         );
+    }
+
+    /// A dispatched task, or a prompt from the composer, is stored before
+    /// its turn starts. Nothing in the transcript is its yet, so it says
+    /// nothing about which entries are Fleetify's.
+    #[tokio::test]
+    async fn a_prompt_stored_ahead_of_its_turn_does_not_hide_the_terminals_entries() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.own_message("task", ROW, "2026-11-27T10:05:00+00:00")
+            .await;
+
+        assert_eq!(fx.import(ROW).await, 2);
+
+        assert_eq!(fx.imported(ROW).await, ["A", "B"]);
+        assert_eq!(fx.own(ROW).await, ["task"]);
+        assert_eq!(
+            fx.cursor(ROW).await,
+            (Some(len(&transcript)), Some("B".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prompt_stored_ahead_of_its_turn_does_not_hide_what_a_rewind_added() {
+        let fx = Fixture::new().await;
+        let lines = [
+            user("A", None, "10:00"),
+            assistant("B", Some("A"), "10:01"),
+            user("C", Some("B"), "10:02"),
+        ];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+
+        // The user goes back to A in the terminal. Before the mirror reads
+        // that, a task for the row is stored.
+        append(&transcript, &[user("D", Some("A"), "10:03")]);
+        fx.own_message("task", ROW, "2026-11-27T10:05:00+00:00")
+            .await;
+        assert_eq!(fx.import(ROW).await, 1);
+
+        assert_eq!(fx.imported(ROW).await, ["A", "D"]);
+        assert_eq!(fx.own(ROW).await, ["task"]);
+    }
+
+    /// Fleetify stamps a reply when its stream ends, which is after the CLI
+    /// wrote it down. So a reply that is newer than everything in the
+    /// transcript is still the mark of a turn the transcript holds: here the
+    /// last one, E and F.
+    #[tokio::test]
+    async fn a_reply_stored_after_the_transcripts_last_entry_still_marks_fleetifys_turn() {
+        let fx = Fixture::new().await;
+        let lines = [
+            user("A", None, "10:00"),
+            assistant("B", Some("A"), "10:01"),
+            user("E", Some("B"), "10:05"),
+            assistant("F", Some("E"), "10:06"),
+        ];
+        fx.linked(ROW, &lines).await;
+        fx.own_message("prompt", ROW, "2026-11-27T10:04:59.900+00:00")
+            .await;
+        fx.own_reply("reply", ROW, "2026-11-27T10:06:30+00:00")
+            .await;
+
+        assert_eq!(fx.import(ROW).await, 0);
+
+        assert!(fx.imported(ROW).await.is_empty());
+        assert_eq!(fx.own(ROW).await, ["prompt", "reply"]);
     }
 
     #[tokio::test]
