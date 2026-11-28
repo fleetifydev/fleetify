@@ -63,6 +63,13 @@ describe("SessionRow — where the session is open", () => {
     expect(screen.getByText("BG")).toBeInTheDocument();
   });
 
+  // One badge at a time: where it is open now wins over where it came from.
+  it("shows only TERMINAL on a background row that is now open in a terminal", () => {
+    renderRow({ origin: "claude-bg", external_where: "terminal", external_state: "idle" });
+    expect(screen.getByText("TERMINAL")).toBeInTheDocument();
+    expect(screen.queryByText("BG")).toBeNull();
+  });
+
   it("has neither badge on a session only Fleetify has", () => {
     renderRow({});
     expect(screen.queryByText("TERMINAL")).toBeNull();

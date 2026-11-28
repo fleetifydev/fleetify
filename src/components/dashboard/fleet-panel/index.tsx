@@ -457,12 +457,12 @@ export const SessionRow = memo(function SessionRow({ session, detail, onOpen, on
         {session.tool && <ProviderLogo tool={session.tool} size={11} />}
         <span style={{ minWidth: 0, maxWidth: 150, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13.5, fontWeight: 600, color: "var(--c-high)" }}>{session.title || "Untitled"}</span>
         {isStaff && <span style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", padding: "2px 6px", borderRadius: 4, background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd)", color: "var(--c-med)", flexShrink: 0 }}>FLEET</span>}
-        {session.external_where === "terminal" && (
+        {/* One badge: where the session is open now, else where the row came from. */}
+        {session.external_where === "terminal" ? (
           <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", padding: "2px 6px", borderRadius: 4, background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd)", color: "var(--c-med)", flexShrink: 0 }}>
             <TerminalSquare size={9} strokeWidth={2.5} />TERMINAL
           </span>
-        )}
-        {(session.external_where === "background" || session.origin === "claude-bg") && (
+        ) : (session.external_where === "background" || session.origin === "claude-bg") && (
           <span title="Backgrounded Claude Code CLI session — auto-surfaced from `/background`" style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", padding: "2px 6px", borderRadius: 4, background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd)", color: "var(--c-med)", flexShrink: 0 }}>
             <Moon size={9} strokeWidth={2.5} />BG
           </span>
