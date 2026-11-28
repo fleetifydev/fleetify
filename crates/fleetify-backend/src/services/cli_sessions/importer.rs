@@ -164,6 +164,10 @@ pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Resu
 /// One pass over the rows whose session is open outside Fleetify, or closed
 /// within the last half minute. Returns how many messages it stored.
 ///
+/// A row Fleetify runs a turn on is skipped, whoever else holds it: what its
+/// transcript gains meanwhile is that turn, which Fleetify stores itself.
+/// `running` in `status` says so, and only a turn of Fleetify's sets it.
+///
 /// A row that fails is logged and left for the next pass. It never keeps the
 /// other rows from being read.
 pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<Utc>) -> usize {
@@ -172,7 +176,8 @@ pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<U
     let rows: Vec<String> = match sqlx::query_scalar(
         "SELECT id FROM sessions \
          WHERE transcript_path IS NOT NULL AND archived_at IS NULL \
-         AND (external_where IS NOT NULL OR external_closed_at >= ?)",
+         AND (external_where IS NOT NULL OR external_closed_at >= ?) \
+         AND status <> 'running'",
     )
     .bind(final_pass_from)
     .fetch_all(pool)
@@ -980,6 +985,44 @@ mod tests {
         assert_eq!(fx.imported("background").await, ["A", "B"]);
         for id in ["archived", "closed", "never-open", "unlinked"] {
             assert!(fx.imported(id).await.is_empty(), "{id} was read");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tick_leaves_a_row_alone_while_fleetify_runs_a_turn_on_it() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        // One row whose session closed ten seconds ago, one still open.
+        let closed = (now() - Duration::seconds(10)).to_rfc3339();
+        let rows = [
+            ("closed", format!("external_closed_at = '{closed}'")),
+            ("open", "external_where = 'terminal'".to_string()),
+        ];
+        let mut transcripts = Vec::new();
+        for (id, held) in &rows {
+            transcripts.push(fx.linked(id, &lines).await);
+            fx.set(id, held).await;
+        }
+        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 4);
+
+        // Fleetify runs a turn on both. Its own CLI writes the new lines,
+        // and Fleetify stores that turn itself.
+        for ((id, _), transcript) in rows.iter().zip(&transcripts) {
+            fx.set(id, "status = 'running'").await;
+            append(transcript, &[user("C", Some("B"), "10:02")]);
+        }
+        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 0);
+        for (id, _) in &rows {
+            assert_eq!(fx.imported(id).await, ["A", "B"], "{id} was read");
+        }
+
+        // The same rows once no turn runs on them.
+        for (id, _) in &rows {
+            fx.set(id, "status = 'idle'").await;
+        }
+        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 2);
+        for (id, _) in &rows {
+            assert_eq!(fx.imported(id).await, ["A", "B", "C"], "{id} was not read");
         }
     }
 
