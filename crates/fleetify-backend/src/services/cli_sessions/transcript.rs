@@ -746,6 +746,52 @@ mod tests {
         assert_eq!(end, cursor(t.len(), "E"));
     }
 
+    /// What the CLI writes for itself as a `user` entry: the summary a
+    /// compaction leaves, and a note for the model. The chat shows no
+    /// message for either. They are chain entries all the same, and the
+    /// keep rule reads them as before, by their content (R13): what is
+    /// shown and what continues the conversation are two questions.
+    #[test]
+    fn an_entry_the_cli_wrote_for_itself_shows_no_message_and_stays_in_the_chain() {
+        let summary = with(
+            &line("S", None, "user", "This session is being continued."),
+            "isCompactSummary",
+            json!(true),
+        );
+        let note = with(
+            &line("M", Some("S"), "user", "a note for the model"),
+            "isMeta",
+            json!(true),
+        );
+        let lines = [
+            line("A", None, "user", "first prompt"),
+            line("B", Some("A"), "assistant", "first answer"),
+            summary,
+            note,
+            line("C", Some("M"), "user", "the next prompt"),
+        ];
+        let t = Transcript::new(&lines);
+
+        let (messages, end) = rebuild(&t.path).unwrap();
+
+        assert_eq!(ids(&messages), ["A", "B", "C"]);
+        assert_eq!(end, cursor(t.len(), "C"));
+        assert_eq!(ids_read_line_by_line(&lines), ["A", "B", "C"]);
+
+        // The leaf moves over them, so the next read starts after them.
+        let t = Transcript::new(&lines[..4]);
+        let (messages, end) = rebuild(&t.path).unwrap();
+        assert_eq!(ids(&messages), ["A", "B"]);
+        assert_eq!(end, cursor(t.len(), "M"));
+
+        // One that goes back on an earlier entry is a branch, as any entry
+        // with a prompt's content is.
+        for flag in ["isMeta", "isCompactSummary"] {
+            let entry = with(&line("C", Some("A"), "user", "a note"), flag, json!(true));
+            assert!(branches(entry), "{flag}");
+        }
+    }
+
     #[test]
     fn only_an_entry_with_more_than_tool_blocks_can_branch() {
         let thinking = json!([{"type": "thinking", "thinking": "let me see"}]);

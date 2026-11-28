@@ -603,16 +603,31 @@ pub fn parse_jsonl(jsonl_file: &Path) -> Vec<HistoryMessage> {
     messages
 }
 
+/// A `user` line's flags that say the CLI wrote the entry itself: a note for
+/// the model (`isMeta`), or the summary a compaction leaves in place of the
+/// conversation so far (`isCompactSummary`).
+const CLI_AUTHORED_FLAGS: [&str; 2] = ["isMeta", "isCompactSummary"];
+
 /// Map one parsed transcript line to a Fleet-shaped message. `None` for a
 /// line that is no message of the main conversation: a subagent's sidechain
-/// line, any type but `user` / `assistant`, or a message left with no blocks
-/// once CLI plumbing is dropped.
+/// line, any type but `user` / `assistant`, a `user` entry the CLI wrote
+/// itself ([`CLI_AUTHORED_FLAGS`]), or a message left with no blocks once
+/// CLI plumbing is dropped.
+///
+/// This says what is shown, and nothing else. Whether a line continues the
+/// conversation is another question, which the mirror answers from the
+/// line's content (`cli_sessions::transcript`).
 pub fn parse_line(d: &Value) -> Option<HistoryMessage> {
     if d.get("isSidechain").and_then(|x| x.as_bool()) == Some(true) {
         return None;
     }
     let msg_type = d.get("type").and_then(|x| x.as_str()).unwrap_or("");
     if msg_type != "user" && msg_type != "assistant" {
+        return None;
+    }
+    // Nobody typed these, so they are no bubble of the user's.
+    let cli_authored = |flag: &&str| d.get(*flag).and_then(Value::as_bool) == Some(true);
+    if msg_type == "user" && CLI_AUTHORED_FLAGS.iter().any(cli_authored) {
         return None;
     }
     let msg = d.get("message").cloned().unwrap_or(Value::Null);
@@ -941,6 +956,92 @@ mod tests {
             r#"{"type":"user","timestamp":"t","uuid":"s1","isSidechain":true,"message":{"content":"a subagent's prompt"}}"#,
             r#"{"type":"assistant","timestamp":"t","uuid":"s2","isSidechain":true,"message":{"content":[{"type":"text","text":"a subagent's reply"}]}}"#,
             r#"{"type":"assistant","timestamp":"t","uuid":"a1","isSidechain":false,"message":{"content":[{"type":"text","text":"main reply"}]}}"#,
+        ]);
+        let m = parse_jsonl(f.path());
+        let ids: Vec<&str> = m.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["u1", "a1"]);
+    }
+
+    /// A `user` line as Claude Code writes it, with one more top-level key.
+    fn user_line(uuid: &str, text: &str, flag: Option<(&str, Value)>) -> Value {
+        let mut line = json!({
+            "type": "user",
+            "uuid": uuid,
+            "parentUuid": null,
+            "isSidechain": false,
+            "timestamp": "2026-11-27T10:00:00.000Z",
+            "message": {"role": "user", "content": text},
+        });
+        if let Some((key, value)) = flag {
+            line[key] = value;
+        }
+        line
+    }
+
+    /// Claude Code writes `user` entries nobody typed: a note it makes for
+    /// the model (`isMeta`), and the summary a compaction leaves in place of
+    /// the conversation so far (`isCompactSummary`). Neither is a bubble of
+    /// the user's.
+    #[test]
+    fn parse_line_skips_user_entries_the_cli_wrote_for_itself() {
+        let meta = user_line(
+            "m1",
+            "The user opened the file src/main.rs in the IDE.",
+            Some(("isMeta", json!(true))),
+        );
+        let summary = user_line(
+            "s1",
+            "This session is being continued from a previous conversation.",
+            Some(("isCompactSummary", json!(true))),
+        );
+        assert_eq!(parse_line(&meta), None);
+        assert_eq!(parse_line(&summary), None);
+
+        // With blocks for content as well.
+        let mut blocks = meta.clone();
+        blocks["message"]["content"] = json!([{"type": "text", "text": "a note for the model"}]);
+        assert_eq!(parse_line(&blocks), None);
+
+        // Only a flag that is set hides a prompt.
+        for flag in [
+            None,
+            Some(("isMeta", json!(false))),
+            Some(("isCompactSummary", json!(false))),
+            Some(("isMeta", Value::Null)),
+            Some(("isMeta", json!("true"))),
+        ] {
+            let shown = parse_line(&user_line("u1", "a prompt the user typed", flag.clone()))
+                .unwrap_or_else(|| panic!("{flag:?}: the prompt is shown"));
+            assert_eq!(shown.id, "u1");
+            assert_eq!(shown.role, "user");
+        }
+    }
+
+    /// The flags are about `user` entries. An assistant's reply is shown
+    /// whatever else its line carries.
+    #[test]
+    fn parse_line_shows_an_assistant_reply_whatever_flags_its_line_carries() {
+        for flag in ["isMeta", "isCompactSummary"] {
+            let mut reply = json!({
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "isSidechain": false,
+                "timestamp": "2026-11-27T10:00:01.000Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "a reply"}]},
+            });
+            reply[flag] = json!(true);
+            assert_eq!(parse_line(&reply).map(|m| m.id), Some("a1".to_string()));
+        }
+    }
+
+    #[test]
+    fn entries_the_cli_wrote_for_itself_are_left_out_of_the_history() {
+        let f = tmp_jsonl(&[
+            r#"{"type":"user","timestamp":"t","uuid":"s1","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation."}}"#,
+            r#"{"type":"user","timestamp":"t","uuid":"m1","isMeta":true,"message":{"content":[{"type":"text","text":"a note for the model"}]}}"#,
+            r#"{"type":"user","timestamp":"t","uuid":"u1","message":{"content":"the next prompt"}}"#,
+            r#"{"type":"assistant","timestamp":"t","uuid":"a1","message":{"content":[{"type":"text","text":"the reply"}]}}"#,
         ]);
         let m = parse_jsonl(f.path());
         let ids: Vec<&str> = m.iter().map(|x| x.id.as_str()).collect();
