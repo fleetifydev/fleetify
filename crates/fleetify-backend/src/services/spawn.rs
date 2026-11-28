@@ -570,11 +570,14 @@ pub async fn create(
 
     // First task → start the agent immediately.
     if let Some(task) = spec.first_task.as_deref().filter(|t| !t.trim().is_empty()) {
+        // The message's id goes along with the run, which takes the message
+        // back if the session gets no turn.
+        let task_message_id = uuid::Uuid::new_v4().to_string();
         let _ = sqlx::query(
             "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
              VALUES (?,?,?,?,0.0,?)",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&task_message_id)
         .bind(&session.id)
         .bind("user")
         .bind(serde_json::json!([{"type":"text","text":task}]).to_string())
@@ -614,6 +617,7 @@ pub async fn create(
                 target,
                 task_owned,
                 task_card,
+                task_message_id,
                 routing_res,
             )
             .await;

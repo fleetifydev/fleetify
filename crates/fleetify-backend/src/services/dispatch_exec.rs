@@ -124,11 +124,14 @@ pub async fn dispatch_one(
     }
 
     // Persist the task on the target so its own chat reads like the user typed it.
+    // Its id goes along with the run, which takes the message back if the
+    // target gets no turn.
+    let task_message_id = uuid::Uuid::new_v4().to_string();
     let _ = sqlx::query(
         "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
          VALUES (?,?,?,?,0.0,?)",
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&task_message_id)
     .bind(&target.id)
     .bind("user")
     .bind(serde_json::json!([{"type":"text","text":task}]).to_string())
@@ -168,6 +171,7 @@ pub async fn dispatch_one(
             target_owned,
             task_owned,
             task_for_card,
+            task_message_id,
             routing_res,
         )
         .await;

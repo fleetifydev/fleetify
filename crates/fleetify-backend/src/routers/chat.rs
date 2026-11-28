@@ -2653,11 +2653,14 @@ async fn process_direct_dispatches(
         };
 
         // Persist the dispatched task as a user message on the target.
+        // Its id goes along with the run: a target that turns out to be
+        // open elsewhere gets no turn, and this message is taken back.
+        let task_message_id = uuid::Uuid::new_v4().to_string();
         let _ = sqlx::query(
             "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
              VALUES (?,?,?,?,0.0,?)",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&task_message_id)
         .bind(&target.id)
         .bind("user")
         .bind(json!([{"type":"text","text":full_task}]).to_string())
@@ -2702,6 +2705,7 @@ async fn process_direct_dispatches(
                 target_owned,
                 full_task,
                 task_for_card,
+                task_message_id,
                 routing_res,
             )
             .await;
@@ -2833,12 +2837,14 @@ async fn handle_staff_dispatch_tokens(
 
         // Persist the dispatched task as a normal user msg on the
         // target session — the agent's own chat reads like the user
-        // typed the task directly.
+        // typed the task directly. Its id goes along with the run, which
+        // takes the message back if the target gets no turn.
+        let task_message_id = uuid::Uuid::new_v4().to_string();
         let _ = sqlx::query(
             "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
              VALUES (?,?,?,?,0.0,?)",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&task_message_id)
         .bind(&target.id)
         .bind("user")
         .bind(json!([{"type":"text","text":full_task}]).to_string())
@@ -2914,6 +2920,7 @@ async fn handle_staff_dispatch_tokens(
                 target_owned,
                 full_task,
                 task_for_card,
+                task_message_id,
                 routing_res,
             )
             .await;
@@ -3084,6 +3091,7 @@ async fn inject_agent_context(pool: &sqlx::SqlitePool, target_id: &str, limit: i
 /// as the staff `[[DISPATCH:]]` path. Same behaviour — the "staff"
 /// session here is whichever agent invoked the MCP tool, and its
 /// transcript receives the `dispatch_result` card.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_dispatched_task_internal(
     pool: sqlx::SqlitePool,
     sm: &'static crate::session_manager::SessionManager,
@@ -3091,6 +3099,7 @@ pub(crate) async fn run_dispatched_task_internal(
     target: Session,
     task: String,
     task_for_card: String,
+    task_message_id: String,
     routing_res: crate::services::routing::persist::RoutingResolution,
 ) {
     // The MCP `dispatch_to_agent` path (a non-staff agent dispatching a
@@ -3129,6 +3138,7 @@ pub(crate) async fn run_dispatched_task_internal(
         target,
         task,
         task_for_card,
+        task_message_id,
         routing_res,
     )
     .await
@@ -3143,6 +3153,7 @@ pub(crate) async fn run_dispatched_task_internal(
 /// hung subprocess) and the user is better served by a clean failure.
 const DISPATCH_TIMEOUT_SECS: u64 = 12 * 60;
 
+#[allow(clippy::too_many_arguments)]
 async fn run_dispatched_task(
     pool: sqlx::SqlitePool,
     sm: &'static crate::session_manager::SessionManager,
@@ -3150,6 +3161,7 @@ async fn run_dispatched_task(
     target: Session,
     task: String,
     task_for_card: String,
+    task_message_id: String,
     routing_res: crate::services::routing::persist::RoutingResolution,
 ) {
     let target_id = target.id.clone();
@@ -3157,7 +3169,15 @@ async fn run_dispatched_task(
     // A target that is open elsewhere gets no turn, whichever sender this
     // is. The caller gets the reason, as for any run that failed.
     if let GuardOutcome::Refuse(_) = guard::begin_turn(&pool, sm, &target).await {
-        report_dispatch_refused(&pool, sm, &staff_sid, &target, &task_for_card).await;
+        report_dispatch_refused(
+            &pool,
+            sm,
+            &staff_sid,
+            &target,
+            &task_for_card,
+            &task_message_id,
+        )
+        .await;
         return;
     }
 
@@ -4061,13 +4081,22 @@ async fn run_dispatched_task(
 /// session is open outside Fleetify. It is the report a run that timed out
 /// or failed ends with: the result card on the caller's transcript, which
 /// the dispatch tool and the batches read the outcome from, and the live
-/// `dispatch_result`. The target is left as it is.
+/// `dispatch_result`.
+///
+/// Nothing of the dispatch stays on the target. Every dispatch path stores
+/// the task as a message of the target before the run, and
+/// `task_message_id` names it: it is deleted, so the target's chat doesn't
+/// show a prompt nobody answered. A row surfaced from a terminal would
+/// otherwise also count as one the user sent to, at the next start.
+/// Whoever has the target's chat open is told the task failed, which ends
+/// their wait for a reply.
 async fn report_dispatch_refused(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
     staff_sid: &str,
     target: &Session,
     task_for_card: &str,
+    task_message_id: &str,
 ) {
     let summary = guard::refusal_reason(&target.title);
     tracing::warn!(
@@ -4075,6 +4104,26 @@ async fn report_dispatch_refused(
         session_id = %target.id,
         staff = %staff_sid,
         "dispatch refused: the target is open outside Fleetify",
+    );
+    if let Err(e) = sqlx::query("DELETE FROM messages WHERE id = ? AND session_id = ?")
+        .bind(task_message_id)
+        .bind(&target.id)
+        .execute(pool)
+        .await
+    {
+        tracing::warn!(
+            target: "dispatch",
+            session_id = %target.id,
+            "could not take back the task of a refused dispatch: {e}"
+        );
+    }
+    sm.send_to_session_ws(
+        &target.id,
+        json!({
+            "type": "error",
+            "session_id": target.id,
+            "error": summary,
+        }),
     );
     persist_dispatch_result_with_path(
         pool,
@@ -4292,7 +4341,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_dispatch_is_reported_to_its_caller_like_a_failed_run() {
+    async fn a_refused_dispatch_is_reported_to_its_caller_and_leaves_nothing_on_its_target() {
         let pool = fresh_pool().await;
         let sm = crate::session_manager::SessionManager::for_tests();
         insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
@@ -4301,11 +4350,29 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
+        // The same task ran on the target once before. This time its
+        // message is stored, as every dispatch path does before the run.
+        for (id, timestamp) in [
+            ("earlier", "2026-11-27T10:00:00+00:00"),
+            ("task-msg", "2026-11-27T11:00:00+00:00"),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+                 VALUES (?,'target-2','user',?,0.0,?)",
+            )
+            .bind(id)
+            .bind(json!([{"type":"text","text":"do the thing"}]).to_string())
+            .bind(timestamp)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
         sm.set_dispatch_chain("target-2", vec!["staff-1".to_string()]);
         let mut live = sm.subscribe_session("staff-1");
+        let mut target_live = sm.subscribe_session("target-2");
         let mut statuses = sm.subscribe_status();
 
-        report_dispatch_refused(&pool, &sm, "staff-1", &target, "do the thing").await;
+        report_dispatch_refused(&pool, &sm, "staff-1", &target, "do the thing", "task-msg").await;
 
         // What the dispatch tool and the batches read the outcome from.
         let outcome =
@@ -4328,14 +4395,28 @@ mod tests {
                 "project_path": "/tmp/target-2",
             })
         );
-        // The target got no turn: nothing stored, its status untouched, and
-        // no ancestry left behind for its next run.
-        let (stored,): (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM messages WHERE session_id = 'target-2'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(stored, 0);
+        // The target got no turn, and nothing of this dispatch stays on it:
+        // the task's message is gone, and only that one.
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM messages WHERE session_id = 'target-2' ORDER BY timestamp",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, ["earlier"]);
+        // Whoever has the target's chat open saw the task arrive and waits
+        // for its reply: they are told it failed, which ends the wait.
+        assert_eq!(
+            target_live
+                .try_recv()
+                .expect("the target's viewers are told"),
+            json!({
+                "type": "error",
+                "session_id": "target-2",
+                "error": "Fix login is open in a terminal",
+            })
+        );
+        // Its status is untouched, and no ancestry is left for its next run.
         assert!(matches!(
             statuses.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)
