@@ -2,17 +2,44 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, act, waitFor, cleanup } from "@testing-library/react";
 
 // The composer of a session that also runs in a terminal: it takes back a
-// message the backend refused.
+// message the backend refused, and it can't move the session to another
+// provider.
 
 vi.mock("@/lib/posthog", () => ({ capture: vi.fn(), optIn: vi.fn(), optOut: vi.fn() }));
+const updateSession = vi.hoisted(() => vi.fn(async () => ({})));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   apiFetch: vi.fn(async () => new Response("[]", { status: 200 })),
+  updateSession,
+}));
+// The picker's groups, in place of the provider catalog the app loads.
+vi.mock("@/lib/picker-groups", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/picker-groups")>()),
+  buildPickerGroups: () => [
+    { id: "auto", label: "Auto", models: [] },
+    { id: "claude-code", label: "Claude Code", models: [
+      { id: "claude-opus", label: "Opus", effort: { kind: "none" }, supports_effort: false },
+      { id: "claude-sonnet", label: "Sonnet", effort: { kind: "none" }, supports_effort: false },
+    ] },
+    { id: "codex-cli", label: "Codex", models: [
+      { id: "gpt-codex", label: "GPT Codex", effort: { kind: "none" }, supports_effort: false },
+    ] },
+  ],
 }));
 
 import { ChatInput } from "../chat-input";
 import { wsManager } from "@/services/ws-manager";
 import { useChatStore, type RestoreDraft } from "@/stores/chat-store";
+import { useAppStore } from "@/stores/app-store";
+import type { Session } from "@/types/session";
+
+const PROVIDER_LOCKED = "Started in Claude Code. Start a new session to use another provider.";
+
+const row = (fields: Partial<Session> = {}): Session => ({
+  id: "s1", title: "Fix the flaky test", tool: "claude-code", status: "idle",
+  project_path: "/work/app", permission_mode: "default", model_name: "claude-opus",
+  created_at: "2026-11-27T00:00:00Z", ...fields,
+} as Session);
 
 const renderComposer = (sessionId = "s1") =>
   render(<ChatInput onSend={vi.fn()} sessionId={sessionId} tool="claude-code" model="claude-opus" hideBranchStrip />);
@@ -21,12 +48,21 @@ const input = () => screen.getByRole("textbox") as HTMLTextAreaElement;
 const draft = (sessionId: string, refused: RestoreDraft) =>
   act(async () => { useChatStore.getState().setRestoreDraft(sessionId, refused); });
 
+const initialApp = useAppStore.getState();
+
+// Opening the picker asks the backend which models each agent has, one
+// request after another and on past the end of a test. They don't go through
+// the stub above, so they are answered with nothing for the whole file.
+vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
+
 beforeEach(() => {
   useChatStore.setState({ sessions: {}, restoreDrafts: {} });
+  updateSession.mockClear();
 });
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState(initialApp, true);
   vi.restoreAllMocks();
 });
 
@@ -112,5 +148,57 @@ describe("ChatInput — a message the backend refused", () => {
     expect(chat.messages.map((m) => m.content.find((b) => b.type === "text")?.text)).toEqual([
       "Task failed: Open in a terminal. Close it there to continue here.",
     ]);
+  });
+});
+
+describe("ChatInput — the provider of a terminal-linked session", () => {
+  const openPicker = () => fireEvent.click(document.querySelector("[data-model-trigger]")!);
+  const provider = (label: string) => screen.getByText(label).closest("button")!;
+
+  it("can't be changed: every other provider is disabled and says why", () => {
+    useAppStore.setState({ sessions: [row({ origin: "cli", external_seen_at: "2026-11-27T10:00:00Z" })] });
+    renderComposer();
+    openPicker();
+
+    for (const other of ["Codex", "Auto"]) {
+      expect(provider(other)).toBeDisabled();
+      expect(provider(other)).toHaveAttribute("title", PROVIDER_LOCKED);
+    }
+    fireEvent.click(provider("Codex"));
+    fireEvent.click(provider("Auto"));
+    expect(screen.queryByText("GPT Codex")).toBeNull();
+    expect(updateSession).not.toHaveBeenCalled();
+  });
+
+  it("still lets the session pick another model of its own provider", () => {
+    const onModelChange = vi.fn();
+    useAppStore.setState({ sessions: [row({ origin: "cli" })] });
+    render(<ChatInput onSend={vi.fn()} onModelChange={onModelChange} sessionId="s1" tool="claude-code" model="claude-opus" hideBranchStrip />);
+    openPicker();
+
+    expect(provider("Claude Code")).toBeEnabled();
+    expect(provider("Claude Code")).not.toHaveAttribute("title");
+    fireEvent.click(screen.getByRole("option", { name: "Sonnet" }));
+    expect(onModelChange).toHaveBeenCalledWith("claude-sonnet");
+  });
+
+  it("is locked for a Fleetify session that was once open in a terminal", () => {
+    useAppStore.setState({ sessions: [row({ origin: null, external_seen_at: "2026-11-27T10:00:00Z" })] });
+    renderComposer();
+    openPicker();
+
+    expect(provider("Codex")).toBeDisabled();
+  });
+
+  it("can be changed on a session only Fleetify has", () => {
+    useAppStore.setState({ sessions: [row()] });
+    renderComposer();
+    openPicker();
+
+    expect(provider("Codex")).toBeEnabled();
+    expect(provider("Codex")).not.toHaveAttribute("title");
+    fireEvent.mouseEnter(provider("Codex"));
+    fireEvent.click(screen.getByRole("option", { name: "GPT Codex" }));
+    expect(updateSession).toHaveBeenCalledWith("s1", expect.objectContaining({ tool: "codex-cli", model_name: "gpt-codex" }));
   });
 });

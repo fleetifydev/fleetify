@@ -21,6 +21,15 @@ export const COMPOSER_REFUSAL = "Open in a terminal. Close it there to continue 
 /** Shown instead when the backend couldn't tell whether it is open. */
 export const UNKNOWN_REFUSAL = "Couldn't check whether this session is open in a terminal. Try again.";
 
+/** Why a terminal-linked session can't move to another provider: it stays on
+ *  its CLI conversation. The tooltip of the providers it can't pick. */
+export const PROVIDER_LOCKED = "Started in Claude Code. Start a new session to use another provider.";
+
+/** Why a terminal-linked session can't be cleared, moved to another folder or
+ *  pointed at another conversation. The backend answers those requests with
+ *  the same words (`LINKED_REFUSAL`). */
+export const LINKED_REFUSAL = "This session mirrors a CLI conversation. Start a new session instead.";
+
 const EXTERNAL_WHERE_TEXT = {
   terminal: "Open in a terminal",
   background: "Running in the background",

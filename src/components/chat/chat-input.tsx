@@ -42,6 +42,7 @@ import { PromptsPicker } from "./prompts-picker";
 import { HelpDialog } from "./help-dialog";
 import { listPrompts, resolvePromptArg } from "@/lib/prompts-api";
 import { buildElementContextBlock, elementRefLabel, elementRefTitle, mergePromptIntoDraft, type ElementRef } from "@/lib/element-ref";
+import { isTerminalLinked, PROVIDER_LOCKED } from "@/lib/cli-sessions";
 
 /* ─────────────────── source kinds (Fleet hub) ─────────────────── */
 
@@ -1401,6 +1402,12 @@ export function ChatInput({
   const [pickedMentions, setPickedMentions] = useState<Set<string>>(() => new Set());
 
   const [openDrop, setOpenDrop] = useState<"model" | null>(null);
+  // A terminal-linked session stays on its CLI conversation: the backend
+  // refuses to move it to another provider, so the picker doesn't offer one.
+  const providerLocked = useAppStore((s) => {
+    const row = sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined;
+    return !!row && isTerminalLinked(row);
+  });
 
   // Refresh the discovered catalogs when the model picker opens — adds the
   // live-probe agents (opencode/cursor/github-copilot/hermes, a local CLI/ACP
@@ -2716,6 +2723,7 @@ export function ChatInput({
             model={model ?? null}
             effort={effort as UMEffort}
             groups={pickerGroups}
+            providerLock={providerLocked ? PROVIDER_LOCKED : undefined}
             onPickModel={(groupId, modelId) => {
               if (groupId === "auto") {
                 // Auto is Fleet-owned: the backend routes via Fleet's own Not

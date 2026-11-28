@@ -22,6 +22,7 @@ import * as api from "@/lib/api";
 import { wsManager } from "@/services/ws-manager";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
+import { __resetSessionEstablishedCache } from "@/lib/session-established";
 import type { Session } from "@/types/session";
 
 /** A Claude Code session that is open in a terminal, as the list returns it
@@ -63,6 +64,7 @@ beforeEach(() => {
   apiFetch.mockReset();
   apiFetch.mockImplementation(async () => new Response("{}", { status: 200 }));
   vi.mocked(api.fetchMessages).mockClear();
+  vi.mocked(api.fetchClaudeHistory).mockClear();
   useChatStore.setState({ sessions: {} });
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
   vi.spyOn(wsManager, "ensureConnected").mockResolvedValue(undefined as unknown as WebSocket);
@@ -73,6 +75,9 @@ afterEach(() => {
   // once more, as the Fleet hub.
   cleanup();
   useAppStore.setState(initial, true);
+  // A session the view greeted is latched as past its setup, on disk.
+  localStorage.clear();
+  __resetSessionEstablishedCache();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -106,6 +111,60 @@ describe("ChatView — a session open in a terminal", () => {
     expect(screen.getByTestId("composer")).toBeInTheDocument();
     expect(screen.queryByText(STATUS_LINE)).toBeNull();
     expect(marks()).toEqual([]);
+  });
+});
+
+/** A session Fleetify started itself and no terminal ever had open. */
+const PLAIN = { origin: null, external_where: null, external_state: null, external_seen_at: null } as const;
+
+describe("ChatView — the history of a terminal-linked session", () => {
+  // With no stored messages, a session that resumes a Claude conversation
+  // shows that conversation read straight from the CLI's files. A linked
+  // row's conversation is mirrored into its stored messages instead, and the
+  // two would show it twice.
+  it("is never read from the CLI's files, even before the mirror has stored anything", async () => {
+    await openChat(row({ claude_session_id: "c0ffee" }));
+    expect(api.fetchMessages).toHaveBeenCalledWith("row-1", { limit: 50 });
+    expect(api.fetchClaudeHistory).not.toHaveBeenCalled();
+  });
+
+  it("isn't read from them for a Fleetify session that was once open in a terminal", async () => {
+    await openChat(row({ ...PLAIN, external_seen_at: "2026-11-27T10:00:00Z", claude_session_id: "c0ffee" }));
+    expect(api.fetchClaudeHistory).not.toHaveBeenCalled();
+  });
+
+  it("is still read from them for a session only Fleetify has", async () => {
+    await openChat(row({ ...PLAIN, claude_session_id: "c0ffee" }));
+    expect(api.fetchClaudeHistory).toHaveBeenCalledWith("row-1");
+  });
+});
+
+describe("ChatView — Clear chat on a terminal-linked session", () => {
+  const STORED = [{
+    id: "m1", session_id: "row-1", role: "user", timestamp: "2026-11-27T10:00:00Z",
+    content: JSON.stringify([{ type: "text", text: "run the tests" }]),
+  }];
+  const clearButton = () => screen.queryByTitle("Clear chat");
+
+  it("isn't offered: the backend refuses to clear a mirrored conversation", async () => {
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce(STORED);
+    await openChat(row());
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
+    expect(clearButton()).toBeNull();
+  });
+
+  it("isn't offered once the terminal has closed the session either", async () => {
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce(STORED);
+    await openChat(row({ external_where: null, external_state: null }));
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
+    expect(clearButton()).toBeNull();
+  });
+
+  it("is offered on a session only Fleetify has", async () => {
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce(STORED);
+    await openChat(row(PLAIN));
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
+    expect(clearButton()).toBeInTheDocument();
   });
 });
 
@@ -147,5 +206,56 @@ describe("ChatView — a chat that follows the terminal", () => {
     await imported(1);
 
     expect(screen.getByText("run the tests")).toBeInTheDocument();
+  });
+});
+
+describe("ChatView — the greeting of a new session", () => {
+  // A session with a folder and nothing said yet gets a hidden first prompt
+  // that has the agent look at the project. A terminal-linked row is the
+  // user's own conversation, not a session being set up: there the prompt
+  // would become a turn nobody asked for, or be refused while the terminal
+  // has it open.
+  const INTRO_DELAY_MS = 2_000;
+
+  /** Opens `session` and waits past the moment the hidden prompt is sent. */
+  async function openAndWait(session: Session) {
+    const sendInternal = vi.spyOn(wsManager, "sendInternal").mockResolvedValue(undefined);
+    vi.useFakeTimers();
+    try {
+      useAppStore.setState({ sessions: [session], activeSessionId: session.id });
+      render(<ChatView />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(INTRO_DELAY_MS + 500); });
+    } finally {
+      vi.useRealTimers();
+    }
+    return sendInternal;
+  }
+
+  const title = () => useAppStore.getState().sessions[0]!.title;
+
+  it("is never sent to a session surfaced from a terminal", async () => {
+    const sendInternal = await openAndWait(row({ claude_session_id: "c0ffee" }));
+
+    expect(sendInternal).not.toHaveBeenCalled();
+    expect(title()).toBe("Fix the flaky test");
+    expect(screen.queryByText(/Taking a quick look/)).toBeNull();
+  });
+
+  it("is never sent to one the terminal has closed, or to a Fleetify session once open in a terminal", async () => {
+    const closed = await openAndWait(row({ external_where: null, external_state: null }));
+    expect(closed).not.toHaveBeenCalled();
+    cleanup();
+
+    const onceOpen = await openAndWait(row({ ...PLAIN, external_seen_at: "2026-11-27T10:00:00Z" }));
+    expect(onceOpen).not.toHaveBeenCalled();
+    expect(title()).toBe("Fix the flaky test");
+  });
+
+  it("is still sent to a new session only Fleetify has", async () => {
+    const sendInternal = await openAndWait(row(PLAIN));
+
+    expect(sendInternal).toHaveBeenCalledTimes(1);
+    expect(sendInternal).toHaveBeenCalledWith("row-1", expect.stringContaining("[fleet:auto-intro]"));
+    expect(title()).toBe("app");
   });
 });

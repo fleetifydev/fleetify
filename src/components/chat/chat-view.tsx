@@ -21,6 +21,7 @@ import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
 import { useMarkViewed } from "@/hooks/use-mark-viewed";
+import { isTerminalLinked } from "@/lib/cli-sessions";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
 import { providers } from "@/lib/providers-api";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -358,6 +359,11 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
   // Only while this view shows that row: the compose surface takes the view
   // over (`effectiveSessionId` is null then), and nothing was opened.
   useMarkViewed(realActiveSession?.id === effectiveSessionId ? realActiveSession : undefined);
+  // The row this view shows mirrors a CLI conversation. Its messages can't
+  // be cleared: the backend refuses, and the mirror would bring them back.
+  const terminalLinked = !!realActiveSession
+    && realActiveSession.id === effectiveSessionId
+    && isTerminalLinked(realActiveSession);
   // Staff Agent row lookup — needed by the Fleet hub's ChatInput so
   // the model picker reflects the user's current Staff tool/model
   // pair instead of the hardcoded "claude-code" / undefined that ignored
@@ -858,7 +864,11 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
           // the empty-array path would wipe the welcome the user just
           // saw flash on screen.
           const localMsgs = useChatStore.getState().sessions[effectiveSessionId]?.messages ?? [];
-          if (session?.claude_session_id) {
+          // Not for a terminal-linked row: the backend mirrors its CLI
+          // conversation into the stored messages. Read from the CLI's files
+          // as well, it would be on screen a second time, under other ids,
+          // as soon as the mirror stores it.
+          if (session?.claude_session_id && !isTerminalLinked(session)) {
             const history = await fetchClaudeHistory(effectiveSessionId).catch(() => []);
             if (cancelled) return;
             // Backend can return mixed shapes during a migration. Filter to
@@ -1549,6 +1559,12 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
   useEffect(() => {
     if (!activeSessionId || !activeSession) return;
     if (!activeSession.project_path) return;
+    // Never on a terminal-linked row. It is a conversation the user has in
+    // a terminal, not a session being set up here, and it can be empty in
+    // Fleetify only because nothing was mirrored yet. The hidden prompt
+    // would become a turn in that conversation, or be refused while the
+    // terminal has it open.
+    if (isTerminalLinked(activeSession)) return;
     // Wait for the session's initial message load to settle before
     // deciding "no user messages yet". Opening a freshly-SPAWNED session
     // (kickoff task seeded server-side) used to race the fetch: the store
@@ -2248,7 +2264,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             {/* Nothing on screen to clear while the surface is centered — the
                 compose welcome line is hidden there, and showing a Clear chat
                 button for it was the other half of the inconsistent open. */}
-            {!landing && messages.length > 0 && (
+            {!landing && messages.length > 0 && !terminalLinked && (
               <IBtn onClick={handleClearChat} title="Clear chat" style={{ width: 22, height: 22, borderRadius: 5 }}>
                 <Trash2 size={14} />
               </IBtn>

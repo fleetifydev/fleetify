@@ -20,6 +20,7 @@ import { canDropOn, planSessionDrop } from "@/lib/sidebar-dnd";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { isStudioTool } from "@/lib/studio-tools";
 import { STUDIO_ENABLED } from "@/lib/feature-flags";
+import { isTerminalLinked } from "@/lib/cli-sessions";
 import type { Session } from "@/types/session";
 import { FeedbackModal } from "@/components/feedback-modal";
 import { useHoverIntent } from "@/hooks/use-hover-intent";
@@ -744,7 +745,11 @@ export function Sidebar() {
       await resetSession(session.id);
       // Mirror the backend write — null the resume id in the client
       // store so the UI doesn't show stale state until the next refetch.
-      updateSession(session.id, { status: "idle", claude_session_id: null });
+      // Not on a terminal-linked row: that one stays on its CLI
+      // conversation, and the backend keeps its id.
+      updateSession(session.id, isTerminalLinked(session)
+        ? { status: "idle" }
+        : { status: "idle", claude_session_id: null });
     } catch (e) { console.error(e); }
   }, [updateSession]);
 
