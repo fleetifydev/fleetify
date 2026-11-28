@@ -16,6 +16,7 @@ use crate::models::memory::MEMORY_KINDS;
 use crate::models::message::Message;
 use crate::models::session::{Session, SessionCreate, SessionUpdate};
 use crate::routers::{ApiError, AppState};
+use crate::services::cli_sessions::reconcile;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -506,6 +507,21 @@ async fn hard_delete_session(pool: &sqlx::SqlitePool, id: &str) -> Result<(), sq
     tx.commit().await
 }
 
+/// Take a session's row away for the user who deleted it.
+///
+/// A row the poller surfaced (a session open in a terminal or in Claude's
+/// background) is archived as a dismissal instead of deleted. The row left
+/// behind is what keeps the poller from surfacing the conversation again
+/// while its CLI is still open; deleting it would just spawn the row back.
+async fn remove_session_row(pool: &sqlx::SqlitePool, s: &Session) -> Result<(), ApiError> {
+    if matches!(s.origin.as_deref(), Some("cli" | "claude-bg")) {
+        reconcile::dismiss(pool, &s.id, chrono::Utc::now()).await?;
+    } else {
+        hard_delete_session(pool, &s.id).await?;
+    }
+    Ok(())
+}
+
 async fn delete_session(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,
@@ -537,19 +553,7 @@ async fn delete_session(
             crate::services::container::lifecycle::remove_built_image(&s.id).await;
         }
     }
-    if s.origin.as_deref() == Some("claude-bg") {
-        // Auto-surfaced background session: ARCHIVE instead of hard-deleting so
-        // a tombstone remains. The background-agent poller respects an archived
-        // bg row and never re-surfaces that conversation — otherwise deleting it
-        // while its Claude agent is still alive would just spawn the row back.
-        sqlx::query("UPDATE sessions SET archived_at = ? WHERE id = ?")
-            .bind(chrono::Utc::now().to_rfc3339())
-            .bind(&id)
-            .execute(&st.auth.pool)
-            .await?;
-    } else {
-        hard_delete_session(&st.auth.pool, &id).await?;
-    }
+    remove_session_row(&st.auth.pool, &s).await?;
     // Cloud telemetry — record the session stop.
     let sid_owned = s.id.clone();
     let tool_owned = s.tool.clone();
@@ -637,13 +641,11 @@ async fn archive_session(
 ) -> Result<Json<Value>, ApiError> {
     owned(&st, &id, &user.id).await?;
     st.sm.stop_session(&st.auth.pool, &id).await?;
-    let now = chrono::Utc::now().to_rfc3339();
-    sqlx::query("UPDATE sessions SET archived_at = ? WHERE id = ?")
-        .bind(&now)
-        .bind(&id)
-        .execute(&st.auth.pool)
-        .await?;
-    Ok(Json(json!({"ok": true, "archived_at": now})))
+    // The user's archive is a dismissal: the poller that surfaces sessions
+    // from terminals never brings this conversation back on its own.
+    let now = chrono::Utc::now();
+    reconcile::dismiss(&st.auth.pool, &id, now).await?;
+    Ok(Json(json!({"ok": true, "archived_at": now.to_rfc3339()})))
 }
 
 async fn unarchive_session(
@@ -1917,6 +1919,49 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(n, 0, "{table} still holds rows for the deleted session");
+        }
+    }
+
+    /// Deleting a row the poller surfaced must leave it behind as a
+    /// dismissal. With the row gone, the next tick would surface the
+    /// conversation again for as long as its CLI stays open.
+    #[tokio::test]
+    async fn deleting_a_surfaced_row_dismisses_it() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        for (id, origin) in [
+            ("terminal", Some("cli")),
+            ("background", Some("claude-bg")),
+            ("plain", None),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions (id,title,tool,command,created_at,origin) \
+                 VALUES (?,?,'claude-code','claude-code','2026-01-01T00:00:00Z',?)",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(origin)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let s = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+            remove_session_row(&pool, &s).await.unwrap();
+        }
+
+        let left: Vec<(String, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT id, archived_at, archived_by FROM sessions ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let ids: Vec<&str> = left.iter().map(|(id, ..)| id.as_str()).collect();
+        assert_eq!(ids, vec!["background", "terminal"]);
+        for (id, archived_at, archived_by) in &left {
+            assert!(archived_at.is_some(), "{id} is archived");
+            assert_eq!(archived_by.as_deref(), Some("user"), "{id} is a dismissal");
         }
     }
 

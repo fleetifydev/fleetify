@@ -1,0 +1,1331 @@
+//! Rows for the sessions that are open outside Fleetify: one row per
+//! conversation, kept current from the adapters' listings.
+//!
+//! A tick takes one listing per account. It writes what is open into the
+//! `external_*` columns of the conversation's row, creates the row when the
+//! conversation has none, closes the rows whose session is gone, and archives
+//! the surfaced rows the user never touched a day after they closed.
+//!
+//! A listing that failed says nothing about its account, so no row is closed
+//! on its word.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Duration, Utc};
+use sqlx::SqlitePool;
+
+use super::{claude, AccountListing, ExternalState, ExternalWhere, LiveSession, UNTOUCHED_SQL};
+use crate::config::AppConfig;
+use crate::models::session::SessionCreate;
+use crate::session_manager::SessionManager;
+
+/// A surfaced row the user never touched is archived this long after its
+/// session closed.
+const AUTO_ARCHIVE_AFTER_HOURS: i64 = 24;
+
+/// Closes every row that is open elsewhere; `AND id = ?` narrows it to one.
+/// `external_seen_at` stays: it records that the row was once open elsewhere,
+/// which is what keeps it terminal-linked. A `running` status is left alone,
+/// as in [`mark_open`].
+const CLOSE_SQL: &str = "UPDATE sessions SET external_where = NULL, external_state = NULL, \
+     external_pid = NULL, external_short_id = NULL, external_closed_at = ?, \
+     status = CASE WHEN status = 'running' THEN status ELSE 'idle' END \
+     WHERE external_where IS NOT NULL";
+
+/// What one tick changed, in rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReconcileReport {
+    /// Rows created for a conversation that had none.
+    pub created: usize,
+    /// Rows that were there already and got this tick's external state.
+    pub updated: usize,
+    /// Rows whose session is no longer open elsewhere.
+    pub closed: usize,
+    /// Rows archived by the 24 h rule.
+    pub archived: usize,
+    /// Rows the 24 h rule had archived, brought back because their session
+    /// is open again.
+    pub revived: usize,
+}
+
+/// One tick: bring the rows in line with `listings`, as of `now`.
+///
+/// A listed session whose row can't be written or created is logged and left
+/// for the next tick. It never keeps the other sessions from being handled.
+pub async fn reconcile(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    cfg: &AppConfig,
+    listings: &[AccountListing],
+    now: DateTime<Utc>,
+) -> anyhow::Result<ReconcileReport> {
+    let stamp = now.to_rfc3339();
+    let live = collapse(listings);
+    let mut report = ReconcileReport::default();
+
+    for session in &live {
+        match surface(pool, sm, cfg, session, &stamp).await {
+            Ok(Surfaced::Created) => report.created += 1,
+            Ok(Surfaced::Updated) => report.updated += 1,
+            Ok(Surfaced::Revived) => report.revived += 1,
+            Ok(Surfaced::Dismissed) => {}
+            Err(e) => tracing::warn!(
+                conversation = %session.upstream_id,
+                "could not bring a session open elsewhere into its row: {e}"
+            ),
+        }
+    }
+
+    // A session of any account keeps its row open, whatever account the row
+    // has. What closes a row is its own account saying nothing holds it.
+    let open: HashSet<(&str, &str)> = live
+        .iter()
+        .map(|session| (session.tool, session.upstream_id.as_str()))
+        .collect();
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, tool, claude_session_id, account_id FROM sessions \
+         WHERE external_where IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let close_one = format!("{CLOSE_SQL} AND id = ?");
+    for (id, tool, upstream_id, account_id) in rows {
+        let listed = upstream_id
+            .as_deref()
+            .is_some_and(|upstream_id| open.contains(&(tool.as_str(), upstream_id)));
+        if listed || !listed_for_certain(listings, account_id.as_deref()) {
+            continue;
+        }
+        let done = sqlx::query(&close_one)
+            .bind(&stamp)
+            .bind(&id)
+            .execute(pool)
+            .await?;
+        report.closed += done.rows_affected() as usize;
+    }
+
+    report.archived = archive_untouched(pool, now).await?;
+    Ok(report)
+}
+
+/// Close every row that is open elsewhere, then apply the 24 h rule. This is
+/// the tick while "Show sessions from terminals" is off: nothing is listed,
+/// and the rows already surfaced stay until that rule archives them.
+pub async fn close_all_and_archive(
+    pool: &SqlitePool,
+    now: DateTime<Utc>,
+) -> anyhow::Result<ReconcileReport> {
+    let done = sqlx::query(CLOSE_SQL)
+        .bind(now.to_rfc3339())
+        .execute(pool)
+        .await?;
+    Ok(ReconcileReport {
+        closed: done.rows_affected() as usize,
+        archived: archive_untouched(pool, now).await?,
+        ..Default::default()
+    })
+}
+
+/// The user's own archive or delete of a row. Unlike the 24 h rule's archive
+/// it is a dismissal: the poller never brings the conversation back.
+pub async fn dismiss(
+    pool: &SqlitePool,
+    session_id: &str,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    sqlx::query("UPDATE sessions SET archived_at = ?, archived_by = 'user' WHERE id = ?")
+        .bind(now.to_rfc3339())
+        .bind(session_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The sessions of every listing that succeeded, one per conversation, in
+/// the order they were first listed.
+///
+/// One conversation can be listed more than once: two background forks of
+/// it, or a fork next to the terminal that still has the original open. The
+/// entry that is busiest wins, Working before NeedsYou before Idle; between
+/// two in the same state, the terminal's. The row shows that entry: its
+/// state, who holds it, its pid and short id.
+fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
+    fn rank(session: &LiveSession) -> (u8, u8) {
+        let state = match session.state {
+            ExternalState::Working => 2,
+            ExternalState::NeedsYou => 1,
+            ExternalState::Idle => 0,
+        };
+        let where_ = match session.where_ {
+            ExternalWhere::Terminal => 1,
+            ExternalWhere::Background => 0,
+        };
+        (state, where_)
+    }
+
+    let mut merged: Vec<LiveSession> = Vec::new();
+    let mut place: HashMap<(&str, &str), usize> = HashMap::new();
+    let sessions = listings
+        .iter()
+        .filter_map(|listing| listing.sessions.as_deref())
+        .flatten();
+    for session in sessions {
+        let Some(&at) = place.get(&(session.tool, session.upstream_id.as_str())) else {
+            place.insert((session.tool, session.upstream_id.as_str()), merged.len());
+            merged.push(session.clone());
+            continue;
+        };
+        let kept = &mut merged[at];
+        if rank(session) > rank(kept) {
+            let transcript = kept.transcript.take();
+            *kept = session.clone();
+            kept.transcript = kept.transcript.take().or(transcript);
+        } else if kept.transcript.is_none() {
+            kept.transcript = session.transcript.clone();
+        }
+    }
+    merged
+}
+
+/// Whether this tick's listings say for certain what is open for a row of
+/// `account_id`.
+///
+/// A row with an account is settled by that account's own listing. One
+/// without follows the user's main account, and which listing that is isn't
+/// known here, so every listing has to have succeeded. An account that is
+/// not among the listings at all is unknown, like one whose listing failed.
+fn listed_for_certain(listings: &[AccountListing], account_id: Option<&str>) -> bool {
+    let mut own = listings
+        .iter()
+        .filter(|listing| account_id.is_none() || listing.account_id.as_deref() == account_id)
+        .peekable();
+    own.peek().is_some() && own.all(|listing| listing.sessions.is_some())
+}
+
+/// What became of one session open elsewhere.
+enum Surfaced {
+    Created,
+    Updated,
+    Revived,
+    /// Its row was dismissed, so nothing is written.
+    Dismissed,
+}
+
+/// Bring one session open elsewhere into the row of its conversation.
+///
+/// That row is the oldest one that isn't archived. Only when every row of
+/// the conversation is archived does the oldest of those decide: one the
+/// 24 h rule archived comes back, one the user archived stays away.
+async fn surface(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    cfg: &AppConfig,
+    live: &LiveSession,
+    stamp: &str,
+) -> anyhow::Result<Surfaced> {
+    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, archived_at, archived_by FROM sessions \
+         WHERE tool = ? AND claude_session_id = ? \
+         ORDER BY (archived_at IS NOT NULL), created_at, rowid LIMIT 1",
+    )
+    .bind(live.tool)
+    .bind(&live.upstream_id)
+    .fetch_optional(pool)
+    .await?;
+
+    match row {
+        Some((id, None, _)) => {
+            mark_open(pool, &id, live, stamp, false).await?;
+            Ok(Surfaced::Updated)
+        }
+        Some((id, Some(_), Some(archived_by))) if archived_by == "auto" => {
+            mark_open(pool, &id, live, stamp, true).await?;
+            Ok(Surfaced::Revived)
+        }
+        // Archived by the user, or before `archived_by` existed.
+        Some(_) => Ok(Surfaced::Dismissed),
+        None => {
+            let created = sm.create_session(pool, cfg, &new_row(live), None).await?;
+            mark_open(pool, &created.id, live, stamp, false).await?;
+            tracing::info!(
+                conversation = %live.upstream_id,
+                held_by = live.where_.as_str(),
+                "surfaced a session that is open outside Fleetify"
+            );
+            Ok(Surfaced::Created)
+        }
+    }
+}
+
+/// The row for a conversation that has none: a plain row in the session's
+/// folder, under the account that listed it, marked with where it came from.
+fn new_row(live: &LiveSession) -> SessionCreate {
+    SessionCreate {
+        // Read from the whole transcript, so only here: never on a tick that
+        // updates a row.
+        title: claude::title_for(live.transcript.as_deref(), live.name.as_deref(), &live.cwd),
+        project_path: live.cwd.clone(),
+        tool: live.tool.to_string(),
+        group_path: String::new(),
+        notes: None,
+        model_name: None,
+        permission_mode: "default".to_string(),
+        session_mode: "new".to_string(),
+        claude_session_id: Some(live.upstream_id.clone()),
+        // The session already runs in the user's own working directory.
+        use_worktree: false,
+        agent_template: None,
+        account_id: live.account_id.clone(),
+        origin: Some(
+            match live.where_ {
+                ExternalWhere::Terminal => "cli",
+                ExternalWhere::Background => "claude-bg",
+            }
+            .to_string(),
+        ),
+        effort: None,
+        base_branch: None,
+        exec_mode: None,
+        container_id: None,
+        container_workdir: None,
+        container_image: None,
+        container_mount_credentials: None,
+        container_source: None,
+        container_file: None,
+        container_service: None,
+    }
+}
+
+/// Write what `live` reports into its row. `revive` also takes the row out
+/// of the archive.
+///
+/// The status follows the session, but a `running` status is never
+/// overwritten: it may be a turn Fleetify itself runs on the row, and that
+/// turn owns the status until it ends.
+async fn mark_open(
+    pool: &SqlitePool,
+    id: &str,
+    live: &LiveSession,
+    stamp: &str,
+    revive: bool,
+) -> anyhow::Result<()> {
+    let unarchive = if revive {
+        "archived_at = NULL, archived_by = NULL, "
+    } else {
+        ""
+    };
+    let status = match live.state {
+        ExternalState::Working => "running",
+        ExternalState::Idle | ExternalState::NeedsYou => "idle",
+    };
+    sqlx::query(&format!(
+        "UPDATE sessions SET {unarchive}external_where = ?, external_state = ?, \
+         external_pid = ?, external_short_id = ?, external_seen_at = ?, \
+         external_closed_at = NULL, transcript_path = COALESCE(transcript_path, ?), \
+         status = CASE WHEN status = 'running' THEN status ELSE ? END \
+         WHERE id = ?"
+    ))
+    .bind(live.where_.as_str())
+    .bind(live.state.as_str())
+    .bind(live.pid)
+    .bind(&live.short_id)
+    .bind(stamp)
+    // A path that isn't UTF-8 can't be stored as it is, so none is stored.
+    .bind(live.transcript.as_deref().and_then(|path| path.to_str()))
+    .bind(status)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The 24 h rule: archive the surfaced rows that closed at least a day ago
+/// and that the user never sent to, opened or pinned. Not a dismissal: a row
+/// archived here comes back when its session is open again.
+async fn archive_untouched(pool: &SqlitePool, now: DateTime<Utc>) -> anyhow::Result<usize> {
+    // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
+    let cutoff = (now - Duration::hours(AUTO_ARCHIVE_AFTER_HOURS)).to_rfc3339();
+    let done = sqlx::query(&format!(
+        "UPDATE sessions SET archived_at = ?, archived_by = 'auto' \
+         WHERE origin IN ('cli','claude-bg') AND archived_at IS NULL \
+         AND external_where IS NULL AND {UNTOUCHED_SQL} AND external_closed_at <= ?"
+    ))
+    .bind(now.to_rfc3339())
+    .bind(cutoff)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::session::Session;
+    use ExternalState::{Idle, NeedsYou, Working};
+    use ExternalWhere::{Background, Terminal};
+
+    const CONV: &str = "aaaaaaaa-1111-4111-8111-111111111111";
+    const OTHER: &str = "bbbbbbbb-2222-4222-8222-222222222222";
+    const SYSTEM: &str = "system";
+    const WORK: &str = "acc-work";
+
+    fn t0() -> DateTime<Utc> {
+        "2026-11-27T10:00:00Z".parse().expect("a timestamp")
+    }
+
+    fn listing(account: &str, sessions: Option<Vec<LiveSession>>) -> AccountListing {
+        AccountListing {
+            account_id: Some(account.to_string()),
+            sessions,
+        }
+    }
+
+    /// A System listing that succeeded and has nothing open.
+    fn nothing_open() -> Vec<AccountListing> {
+        vec![listing(SYSTEM, Some(Vec::new()))]
+    }
+
+    /// Every column of a row, to tell whether a tick changed it.
+    fn snapshot(row: &Session) -> serde_json::Value {
+        serde_json::to_value(row).expect("a session serializes")
+    }
+
+    struct Fixture {
+        pool: SqlitePool,
+        sm: SessionManager,
+        cfg: AppConfig,
+        dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            Self {
+                pool: crate::db::init_pool("sqlite::memory:")
+                    .await
+                    .expect("open in-memory db"),
+                sm: SessionManager::for_tests(),
+                cfg: AppConfig::load(None).expect("the built-in config"),
+                dir: tempfile::tempdir().expect("a temp dir"),
+            }
+        }
+
+        /// A session open elsewhere whose transcript is a temp file. A
+        /// terminal session has a pid, a background one a short id.
+        fn live(
+            &self,
+            id: &str,
+            where_: ExternalWhere,
+            state: ExternalState,
+            account: Option<&str>,
+        ) -> LiveSession {
+            let transcript = self.dir.path().join(format!("{id}.jsonl"));
+            std::fs::write(
+                &transcript,
+                "{\"type\":\"user\",\"message\":{\"content\":\"Fix the login page\"}}\n",
+            )
+            .expect("write the transcript");
+            let background = where_ == Background;
+            LiveSession {
+                tool: "claude-code",
+                upstream_id: id.to_string(),
+                cwd: "/home/u/project".to_string(),
+                where_,
+                state,
+                pid: (!background).then_some(4242),
+                short_id: background.then(|| id.chars().take(8).collect()),
+                name: Some("demo-app-07".to_string()),
+                account_id: account.map(str::to_string),
+                transcript: Some(transcript),
+            }
+        }
+
+        async fn tick(&self, listings: &[AccountListing], now: DateTime<Utc>) -> ReconcileReport {
+            reconcile(&self.pool, &self.sm, &self.cfg, listings, now)
+                .await
+                .expect("the tick succeeds")
+        }
+
+        /// A row Fleetify already has, with only the columns that matter here.
+        async fn insert(
+            &self,
+            id: &str,
+            origin: Option<&str>,
+            upstream: Option<&str>,
+            account: Option<&str>,
+        ) {
+            sqlx::query(
+                "INSERT INTO sessions \
+                 (id,title,tool,command,created_at,origin,claude_session_id,account_id) \
+                 VALUES (?,?,'claude-code','claude-code','2026-01-01T00:00:00Z',?,?,?)",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(origin)
+            .bind(upstream)
+            .bind(account)
+            .execute(&self.pool)
+            .await
+            .expect("insert session row");
+        }
+
+        /// `UPDATE sessions SET <assignment>` on one row.
+        async fn set(&self, id: &str, assignment: &str) {
+            let done = sqlx::query(&format!("UPDATE sessions SET {assignment} WHERE id = ?"))
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .expect("update session row");
+            assert_eq!(done.rows_affected(), 1, "no row {id}");
+        }
+
+        async fn row(&self, id: &str) -> Session {
+            sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await
+                .expect("the row exists")
+        }
+
+        /// Every row of a conversation, oldest first.
+        async fn rows_for(&self, upstream: &str) -> Vec<Session> {
+            sqlx::query_as::<_, Session>(
+                "SELECT * FROM sessions WHERE claude_session_id = ? ORDER BY created_at, rowid",
+            )
+            .bind(upstream)
+            .fetch_all(&self.pool)
+            .await
+            .expect("read the rows")
+        }
+
+        /// The row of a conversation that must have exactly one.
+        async fn only_row_for(&self, upstream: &str) -> Session {
+            let mut rows = self.rows_for(upstream).await;
+            assert_eq!(rows.len(), 1, "rows of conversation {upstream}");
+            rows.remove(0)
+        }
+    }
+
+    #[tokio::test]
+    async fn surfaces_interactive_session_as_cli_row() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        let transcript = live.transcript.clone().unwrap();
+
+        let report = fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                created: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.origin.as_deref(), Some("cli"));
+        assert_eq!(row.claude_session_id.as_deref(), Some(CONV));
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_state.as_deref(), Some("idle"));
+        assert_eq!(row.external_pid, Some(4242));
+        assert_eq!(row.external_short_id, None);
+        assert_eq!(row.external_seen_at, Some(t0().to_rfc3339()));
+        assert_eq!(row.external_closed_at, None);
+        assert_eq!(row.transcript_path.as_deref(), transcript.to_str());
+        // The row itself.
+        assert_eq!(row.title, "Fix the login page");
+        assert_eq!(row.tool, "claude-code");
+        assert_eq!(row.project_path, "/home/u/project");
+        assert_eq!(row.account_id.as_deref(), Some(SYSTEM));
+        assert_eq!(row.status, "idle");
+        assert_eq!(row.permission_mode, "default");
+        assert!(!row.use_worktree);
+        assert_eq!(row.user_id, None);
+        assert_eq!(row.archived_at, None);
+    }
+
+    #[tokio::test]
+    async fn surfaces_background_session_as_claude_bg_row() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Background, Working, Some(WORK));
+
+        fx.tick(&[listing(WORK, Some(vec![live]))], t0()).await;
+
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.origin.as_deref(), Some("claude-bg"));
+        assert_eq!(row.external_where.as_deref(), Some("background"));
+        assert_eq!(row.external_state.as_deref(), Some("working"));
+        assert_eq!(row.external_pid, None);
+        assert_eq!(row.external_short_id.as_deref(), Some("aaaaaaaa"));
+        assert_eq!(row.account_id.as_deref(), Some(WORK));
+        assert_eq!(row.status, "running");
+    }
+
+    #[tokio::test]
+    async fn a_session_that_waits_for_the_user_is_idle_and_needs_you() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, NeedsYou, Some(SYSTEM));
+
+        fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_state.as_deref(), Some("needs_you"));
+        assert_eq!(row.status, "idle");
+    }
+
+    #[tokio::test]
+    async fn existing_row_gets_external_state_instead_of_a_duplicate() {
+        let fx = Fixture::new().await;
+        fx.insert("mine", None, Some(CONV), None).await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        let transcript = live.transcript.clone().unwrap();
+
+        let report = fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                updated: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.id, "mine");
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_state.as_deref(), Some("idle"));
+        assert_eq!(row.external_seen_at, Some(t0().to_rfc3339()));
+        assert_eq!(row.transcript_path.as_deref(), transcript.to_str());
+        assert_eq!(row.status, "idle");
+        // It stays the row it was.
+        assert_eq!(row.origin, None);
+        assert_eq!(row.title, "mine");
+        assert_eq!(row.account_id, None);
+    }
+
+    #[tokio::test]
+    async fn a_stored_transcript_path_is_kept() {
+        let fx = Fixture::new().await;
+        fx.insert("mine", None, Some(CONV), None).await;
+        fx.set("mine", "transcript_path = '/elsewhere/t.jsonl'")
+            .await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+
+        fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+
+        let row = fx.row("mine").await;
+        assert_eq!(row.transcript_path.as_deref(), Some("/elsewhere/t.jsonl"));
+    }
+
+    #[tokio::test]
+    async fn the_title_is_taken_once_when_the_row_is_created() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        fx.tick(&[listing(SYSTEM, Some(vec![live.clone()]))], t0())
+            .await;
+        assert_eq!(fx.only_row_for(CONV).await.title, "Fix the login page");
+
+        // Claude Code titles the conversation later on. A tick that only
+        // updates the row never reads the transcript for a title again.
+        std::fs::write(
+            live.transcript.as_deref().unwrap(),
+            "{\"type\":\"ai-title\",\"aiTitle\":\"Login flow\",\"sessionId\":\"s\"}\n",
+        )
+        .unwrap();
+        fx.tick(
+            &[listing(SYSTEM, Some(vec![live]))],
+            t0() + Duration::seconds(5),
+        )
+        .await;
+
+        assert_eq!(fx.only_row_for(CONV).await.title, "Fix the login page");
+    }
+
+    #[tokio::test]
+    async fn the_oldest_row_that_is_not_archived_holds_the_external_state() {
+        let fx = Fixture::new().await;
+        // The user dismissed the surfaced row, then brought the conversation
+        // back twice from the picker.
+        fx.insert("dismissed", Some("cli"), Some(CONV), None).await;
+        fx.set(
+            "dismissed",
+            "archived_at = '2026-01-02T00:00:00Z', archived_by = 'user'",
+        )
+        .await;
+        fx.insert("first", None, Some(CONV), None).await;
+        fx.set("first", "created_at = '2026-02-01T00:00:00Z'").await;
+        fx.insert("second", None, Some(CONV), None).await;
+        fx.set("second", "created_at = '2026-03-01T00:00:00Z'")
+            .await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+
+        let report = fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                updated: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(fx.rows_for(CONV).await.len(), 3);
+        assert_eq!(
+            fx.row("first").await.external_where.as_deref(),
+            Some("terminal")
+        );
+        assert_eq!(fx.row("second").await.external_where, None);
+        let dismissed = fx.row("dismissed").await;
+        assert_eq!(dismissed.external_where, None);
+        assert_eq!(dismissed.archived_by.as_deref(), Some("user"));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_cannot_be_written_does_not_stop_the_others() {
+        let fx = Fixture::new().await;
+        fx.insert("broken", None, Some(CONV), None).await;
+        sqlx::query(
+            "CREATE TRIGGER refuse_broken BEFORE UPDATE ON sessions WHEN OLD.id = 'broken' \
+             BEGIN SELECT RAISE(ABORT, 'this row cannot be written'); END",
+        )
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        let broken = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        let fine = fx.live(OTHER, Terminal, Idle, Some(SYSTEM));
+
+        let report = fx
+            .tick(&[listing(SYSTEM, Some(vec![broken, fine]))], t0())
+            .await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                created: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(fx.row("broken").await.external_where, None);
+        assert_eq!(
+            fx.only_row_for(OTHER).await.external_where.as_deref(),
+            Some("terminal")
+        );
+    }
+
+    #[tokio::test]
+    async fn closing_clears_external_columns_and_keeps_row() {
+        let fx = Fixture::new().await;
+        let live = LiveSession {
+            short_id: Some("short".to_string()),
+            ..fx.live(CONV, Terminal, Idle, Some(SYSTEM))
+        };
+        let transcript = live.transcript.clone().unwrap();
+        fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+        let open = fx.only_row_for(CONV).await;
+        assert_eq!(open.external_pid, Some(4242));
+        assert_eq!(open.external_short_id.as_deref(), Some("short"));
+
+        let later = t0() + Duration::seconds(5);
+        let report = fx.tick(&nothing_open(), later).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                closed: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.id, open.id);
+        assert_eq!(row.archived_at, None);
+        assert_eq!(row.external_where, None);
+        assert_eq!(row.external_state, None);
+        assert_eq!(row.external_pid, None);
+        assert_eq!(row.external_short_id, None);
+        assert_eq!(row.external_closed_at, Some(later.to_rfc3339()));
+        // The mark that it was once open elsewhere is never cleared.
+        assert_eq!(row.external_seen_at, Some(t0().to_rfc3339()));
+        assert_eq!(row.transcript_path.as_deref(), transcript.to_str());
+        assert_eq!(row.status, "idle");
+
+        // Closed is closed: the next tick has nothing left to do.
+        let report = fx.tick(&nothing_open(), later + Duration::seconds(5)).await;
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(
+            fx.only_row_for(CONV).await.external_closed_at,
+            Some(later.to_rfc3339())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_that_is_open_again_is_no_longer_closed() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        fx.tick(&[listing(SYSTEM, Some(vec![live.clone()]))], t0())
+            .await;
+        fx.tick(&nothing_open(), t0() + Duration::seconds(5)).await;
+
+        let back = t0() + Duration::seconds(10);
+        let report = fx.tick(&[listing(SYSTEM, Some(vec![live]))], back).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                updated: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_closed_at, None);
+        assert_eq!(row.external_seen_at, Some(back.to_rfc3339()));
+    }
+
+    #[tokio::test]
+    async fn closing_leaves_a_row_idle() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+        let row = fx.only_row_for(CONV).await;
+        fx.set(&row.id, "status = 'error'").await;
+
+        fx.tick(&nothing_open(), t0() + Duration::seconds(5)).await;
+
+        assert_eq!(fx.row(&row.id).await.status, "idle");
+    }
+
+    #[tokio::test]
+    async fn unknown_listing_changes_nothing() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Working, Some(SYSTEM));
+        fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+        let before = snapshot(&fx.only_row_for(CONV).await);
+
+        let report = fx
+            .tick(&[listing(SYSTEM, None)], t0() + Duration::seconds(5))
+            .await;
+
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(snapshot(&fx.only_row_for(CONV).await), before);
+    }
+
+    #[tokio::test]
+    async fn failed_account_listing_leaves_its_rows_untouched() {
+        let fx = Fixture::new().await;
+        let system = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        let work = fx.live(OTHER, Terminal, Idle, Some(WORK));
+        fx.tick(
+            &[
+                listing(SYSTEM, Some(vec![system])),
+                listing(WORK, Some(vec![work])),
+            ],
+            t0(),
+        )
+        .await;
+        let before = snapshot(&fx.only_row_for(OTHER).await);
+
+        let later = t0() + Duration::seconds(5);
+        let report = fx
+            .tick(
+                &[listing(SYSTEM, Some(Vec::new())), listing(WORK, None)],
+                later,
+            )
+            .await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                closed: 1,
+                ..Default::default()
+            }
+        );
+        let closed = fx.only_row_for(CONV).await;
+        assert_eq!(closed.external_where, None);
+        assert_eq!(closed.external_closed_at, Some(later.to_rfc3339()));
+        assert_eq!(snapshot(&fx.only_row_for(OTHER).await), before);
+    }
+
+    // R15: a row without an account follows the user's main account, and
+    // which listing that is isn't known here.
+    #[tokio::test]
+    async fn a_row_without_an_account_stays_open_while_any_listing_is_unknown() {
+        let fx = Fixture::new().await;
+        fx.insert("mine", None, Some(CONV), None).await;
+        let live = fx.live(CONV, Terminal, Idle, Some(WORK));
+        fx.tick(
+            &[
+                listing(SYSTEM, Some(Vec::new())),
+                listing(WORK, Some(vec![live])),
+            ],
+            t0(),
+        )
+        .await;
+        let before = snapshot(&fx.row("mine").await);
+        assert_eq!(before["external_where"], "terminal");
+        assert_eq!(before["account_id"], serde_json::Value::Null);
+
+        let report = fx
+            .tick(
+                &[listing(SYSTEM, Some(Vec::new())), listing(WORK, None)],
+                t0() + Duration::seconds(5),
+            )
+            .await;
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(snapshot(&fx.row("mine").await), before);
+
+        // No listing at all says as little as a failed one.
+        let report = fx.tick(&[], t0() + Duration::seconds(10)).await;
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(snapshot(&fx.row("mine").await), before);
+
+        let later = t0() + Duration::seconds(15);
+        let report = fx
+            .tick(
+                &[
+                    listing(SYSTEM, Some(Vec::new())),
+                    listing(WORK, Some(Vec::new())),
+                ],
+                later,
+            )
+            .await;
+        assert_eq!(
+            report,
+            ReconcileReport {
+                closed: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.row("mine").await;
+        assert_eq!(row.external_where, None);
+        assert_eq!(row.external_closed_at, Some(later.to_rfc3339()));
+    }
+
+    // R15: an account that is missing from the listings (its list could not
+    // be read) is as unknown as one whose listing failed.
+    #[tokio::test]
+    async fn a_row_whose_account_is_not_listed_is_untouched() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(WORK));
+        fx.tick(&[listing(WORK, Some(vec![live]))], t0()).await;
+        let before = snapshot(&fx.only_row_for(CONV).await);
+        assert_eq!(before["account_id"], WORK);
+
+        let report = fx.tick(&nothing_open(), t0() + Duration::seconds(5)).await;
+
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(snapshot(&fx.only_row_for(CONV).await), before);
+    }
+
+    // R15: where a session is listed doesn't have to be the row's account.
+    #[tokio::test]
+    async fn a_listed_session_matches_a_row_of_any_account() {
+        let fx = Fixture::new().await;
+        fx.insert("mine", None, Some(CONV), Some(WORK)).await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+
+        let report = fx
+            .tick(
+                &[
+                    listing(SYSTEM, Some(vec![live])),
+                    listing(WORK, Some(Vec::new())),
+                ],
+                t0(),
+            )
+            .await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                updated: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.id, "mine");
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.account_id.as_deref(), Some(WORK));
+    }
+
+    // R16: two background forks of one conversation, one of them at work.
+    #[tokio::test]
+    async fn entries_sharing_an_upstream_id_make_one_row_with_the_winning_state() {
+        let fx = Fixture::new().await;
+        let resting = LiveSession {
+            short_id: Some("resting".to_string()),
+            ..fx.live(CONV, Background, Idle, Some(SYSTEM))
+        };
+        let working = LiveSession {
+            short_id: Some("working".to_string()),
+            ..fx.live(CONV, Background, Working, Some(SYSTEM))
+        };
+
+        let report = fx
+            .tick(&[listing(SYSTEM, Some(vec![resting, working]))], t0())
+            .await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                created: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_state.as_deref(), Some("working"));
+        assert_eq!(row.external_short_id.as_deref(), Some("working"));
+        assert_eq!(row.status, "running");
+    }
+
+    fn entry(
+        id: &str,
+        where_: ExternalWhere,
+        state: ExternalState,
+        transcript: Option<&str>,
+    ) -> LiveSession {
+        let background = where_ == Background;
+        LiveSession {
+            tool: "claude-code",
+            upstream_id: id.to_string(),
+            cwd: "/home/u/project".to_string(),
+            where_,
+            state,
+            pid: (!background).then_some(7),
+            short_id: background.then(|| "short".to_string()),
+            name: None,
+            account_id: Some(SYSTEM.to_string()),
+            transcript: transcript.map(std::path::PathBuf::from),
+        }
+    }
+
+    #[test]
+    fn collapse_keeps_one_entry_per_conversation_in_listing_order() {
+        let listings = [
+            listing(
+                SYSTEM,
+                Some(vec![
+                    entry(OTHER, Terminal, Idle, Some("/t/other")),
+                    entry(CONV, Background, Idle, Some("/t/conv")),
+                ]),
+            ),
+            listing("unknown", None),
+            // The same conversation, listed under a second account.
+            listing(WORK, Some(vec![entry(CONV, Background, Working, None)])),
+        ];
+
+        let merged = collapse(&listings);
+
+        let ids: Vec<&str> = merged.iter().map(|l| l.upstream_id.as_str()).collect();
+        assert_eq!(ids, vec![OTHER, CONV]);
+        assert_eq!(merged[1].state, Working);
+        // The winner had no transcript, so the other entry's is used.
+        assert_eq!(
+            merged[1].transcript.as_deref(),
+            Some(std::path::Path::new("/t/conv"))
+        );
+    }
+
+    #[test]
+    fn collapse_ranks_state_first_and_a_terminal_over_the_background() {
+        let winner = |entries: Vec<LiveSession>| {
+            let mut merged = collapse(&[listing(SYSTEM, Some(entries))]);
+            assert_eq!(merged.len(), 1);
+            merged.remove(0)
+        };
+
+        // Working > NeedsYou > Idle, whatever holds the session.
+        let got = winner(vec![
+            entry(CONV, Terminal, Idle, None),
+            entry(CONV, Terminal, NeedsYou, None),
+            entry(CONV, Background, Working, None),
+        ]);
+        assert_eq!((got.state, got.where_), (Working, Background));
+        assert_eq!((got.pid, got.short_id.as_deref()), (None, Some("short")));
+
+        let got = winner(vec![
+            entry(CONV, Background, Idle, None),
+            entry(CONV, Terminal, NeedsYou, None),
+        ]);
+        assert_eq!(got.state, NeedsYou);
+
+        // In the same state, a fork and its open original: the terminal wins,
+        // and the pid is the terminal's.
+        let got = winner(vec![
+            entry(CONV, Background, Idle, None),
+            entry(CONV, Terminal, Idle, None),
+        ]);
+        assert_eq!((got.state, got.where_), (Idle, Terminal));
+        assert_eq!((got.pid, got.short_id), (Some(7), None));
+
+        // A full tie keeps the entry listed first.
+        let first = LiveSession {
+            pid: Some(1),
+            ..entry(CONV, Terminal, Idle, None)
+        };
+        let got = winner(vec![first, entry(CONV, Terminal, Idle, None)]);
+        assert_eq!(got.pid, Some(1));
+
+        // Another provider's session with the same id is another conversation.
+        let codex = LiveSession {
+            tool: "codex-cli",
+            ..entry(CONV, Terminal, Idle, None)
+        };
+        let merged = collapse(&[listing(
+            SYSTEM,
+            Some(vec![entry(CONV, Terminal, Idle, None), codex]),
+        )]);
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn only_a_listing_that_succeeded_is_certain() {
+        let listings = [listing(SYSTEM, Some(Vec::new())), listing(WORK, None)];
+        assert!(listed_for_certain(&listings, Some(SYSTEM)));
+        assert!(!listed_for_certain(&listings, Some(WORK)));
+        assert!(!listed_for_certain(&listings, Some("not-listed")));
+        assert!(!listed_for_certain(&listings, None));
+
+        let all = [
+            listing(SYSTEM, Some(Vec::new())),
+            listing(WORK, Some(Vec::new())),
+        ];
+        assert!(listed_for_certain(&all, None));
+        assert!(!listed_for_certain(&[], None));
+    }
+
+    #[tokio::test]
+    async fn untouched_rows_are_auto_archived_after_24h() {
+        let fx = Fixture::new().await;
+        let terminal = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        let background = fx.live(OTHER, Background, Idle, Some(SYSTEM));
+        fx.tick(&[listing(SYSTEM, Some(vec![terminal, background]))], t0())
+            .await;
+        let closed = t0() + Duration::seconds(5);
+        fx.tick(&nothing_open(), closed).await;
+
+        let early = closed + Duration::hours(24) - Duration::minutes(1);
+        let report = fx.tick(&nothing_open(), early).await;
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(fx.only_row_for(CONV).await.archived_at, None);
+        assert_eq!(fx.only_row_for(OTHER).await.archived_at, None);
+
+        let due = closed + Duration::hours(24);
+        let report = fx.tick(&nothing_open(), due).await;
+        assert_eq!(
+            report,
+            ReconcileReport {
+                archived: 2,
+                ..Default::default()
+            }
+        );
+        for (conversation, origin) in [(CONV, "cli"), (OTHER, "claude-bg")] {
+            let row = fx.only_row_for(conversation).await;
+            assert_eq!(row.origin.as_deref(), Some(origin));
+            assert_eq!(row.archived_at, Some(due.to_rfc3339()));
+            assert_eq!(row.archived_by.as_deref(), Some("auto"));
+        }
+    }
+
+    #[tokio::test]
+    async fn touched_rows_are_never_auto_archived() {
+        let fx = Fixture::new().await;
+        let touches = [
+            (
+                "adopted-conversation",
+                "adopted_at = '2026-11-27T10:00:01Z'",
+            ),
+            ("viewed-conversation", "viewed_at = '2026-11-27T10:00:01Z'"),
+            ("pinned-conversation", "pinned = 1"),
+        ];
+        let untouched = "untouched-conversation";
+        let mut open = vec![fx.live(untouched, Terminal, Idle, Some(SYSTEM))];
+        for (conversation, _) in touches {
+            open.push(fx.live(conversation, Terminal, Idle, Some(SYSTEM)));
+        }
+        fx.tick(&[listing(SYSTEM, Some(open))], t0()).await;
+        for (conversation, touch) in touches {
+            fx.set(&fx.only_row_for(conversation).await.id, touch).await;
+        }
+        fx.tick(&nothing_open(), t0() + Duration::seconds(5)).await;
+
+        let report = fx.tick(&nothing_open(), t0() + Duration::hours(48)).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                archived: 1,
+                ..Default::default()
+            }
+        );
+        assert!(fx.only_row_for(untouched).await.archived_at.is_some());
+        for (conversation, _) in touches {
+            let row = fx.only_row_for(conversation).await;
+            assert_eq!(row.archived_at, None, "{conversation}");
+            assert_eq!(row.archived_by, None, "{conversation}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rows_fleetify_already_had_are_never_auto_archived() {
+        let fx = Fixture::new().await;
+        fx.insert("mine", None, Some(CONV), None).await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+        fx.tick(&nothing_open(), t0() + Duration::seconds(5)).await;
+
+        let report = fx.tick(&nothing_open(), t0() + Duration::hours(48)).await;
+
+        assert_eq!(report, ReconcileReport::default());
+        let row = fx.row("mine").await;
+        assert!(row.external_closed_at.is_some());
+        assert_eq!(row.archived_at, None);
+    }
+
+    #[tokio::test]
+    async fn auto_archived_row_comes_back_when_open_again() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        fx.tick(&[listing(SYSTEM, Some(vec![live.clone()]))], t0())
+            .await;
+        fx.tick(&nothing_open(), t0() + Duration::seconds(5)).await;
+        fx.tick(&nothing_open(), t0() + Duration::hours(25)).await;
+        let archived = fx.only_row_for(CONV).await;
+        assert_eq!(archived.archived_by.as_deref(), Some("auto"));
+
+        let back = t0() + Duration::hours(26);
+        let report = fx.tick(&[listing(SYSTEM, Some(vec![live]))], back).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                revived: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.id, archived.id);
+        assert_eq!(row.archived_at, None);
+        assert_eq!(row.archived_by, None);
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_seen_at, Some(back.to_rfc3339()));
+        assert_eq!(row.external_closed_at, None);
+    }
+
+    #[tokio::test]
+    async fn dismissed_rows_stay_dismissed() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        fx.tick(&[listing(SYSTEM, Some(vec![live.clone()]))], t0())
+            .await;
+        let id = fx.only_row_for(CONV).await.id;
+
+        let dismissed_at = t0() + Duration::seconds(3);
+        dismiss(&fx.pool, &id, dismissed_at).await.unwrap();
+
+        let row = fx.row(&id).await;
+        assert_eq!(row.archived_at, Some(dismissed_at.to_rfc3339()));
+        assert_eq!(row.archived_by.as_deref(), Some("user"));
+
+        // A background row archived before `archived_by` existed.
+        fx.insert("legacy", Some("claude-bg"), Some(OTHER), None)
+            .await;
+        fx.set("legacy", "archived_at = '2026-11-01T00:00:00Z'")
+            .await;
+        let legacy = fx.live(OTHER, Background, Idle, Some(SYSTEM));
+
+        // Both sessions are still open: no row comes back, and none is made.
+        let open = [listing(SYSTEM, Some(vec![live, legacy]))];
+        let before = [
+            snapshot(&fx.row(&id).await),
+            snapshot(&fx.row("legacy").await),
+        ];
+        let report = fx.tick(&open, t0() + Duration::seconds(5)).await;
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(snapshot(&fx.only_row_for(CONV).await), before[0]);
+        assert_eq!(snapshot(&fx.only_row_for(OTHER).await), before[1]);
+
+        // Nor does the 24 h rule ever turn a dismissal into its own archive.
+        fx.tick(&nothing_open(), t0() + Duration::seconds(10)).await;
+        fx.tick(&nothing_open(), t0() + Duration::hours(48)).await;
+        let report = fx.tick(&open, t0() + Duration::hours(49)).await;
+        assert_eq!(report, ReconcileReport::default());
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.archived_at, Some(dismissed_at.to_rfc3339()));
+        assert_eq!(row.archived_by.as_deref(), Some("user"));
+        let legacy = fx.only_row_for(OTHER).await;
+        assert_eq!(legacy.archived_at.as_deref(), Some("2026-11-01T00:00:00Z"));
+        assert_eq!(legacy.archived_by, None);
+    }
+
+    #[tokio::test]
+    async fn running_status_is_not_overwritten() {
+        let fx = Fixture::new().await;
+        fx.insert("mine", None, Some(CONV), None).await;
+        // A turn Fleetify itself runs on the row.
+        fx.set("mine", "status = 'running'").await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+
+        fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+
+        let row = fx.row("mine").await;
+        assert_eq!(row.external_state.as_deref(), Some("idle"));
+        assert_eq!(row.status, "running");
+
+        // Nor when the session closes under the turn.
+        fx.tick(&nothing_open(), t0() + Duration::seconds(5)).await;
+
+        let row = fx.row("mine").await;
+        assert_eq!(row.external_where, None);
+        assert_eq!(row.status, "running");
+    }
+
+    #[tokio::test]
+    async fn close_all_and_archive_closes_every_open_row() {
+        let fx = Fixture::new().await;
+        let gone = fx.live("closed-a-day-ago", Terminal, Idle, Some(SYSTEM));
+        let system = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        let work = fx.live(OTHER, Background, Working, Some(WORK));
+        fx.tick(
+            &[
+                listing(SYSTEM, Some(vec![gone, system.clone()])),
+                listing(WORK, Some(vec![work.clone()])),
+            ],
+            t0(),
+        )
+        .await;
+        let seen = t0() + Duration::seconds(5);
+        fx.tick(
+            &[
+                listing(SYSTEM, Some(vec![system])),
+                listing(WORK, Some(vec![work])),
+            ],
+            seen,
+        )
+        .await;
+
+        let off = seen + Duration::hours(24);
+        let report = close_all_and_archive(&fx.pool, off).await.unwrap();
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                closed: 2,
+                archived: 1,
+                ..Default::default()
+            }
+        );
+        for conversation in [CONV, OTHER] {
+            let row = fx.only_row_for(conversation).await;
+            assert_eq!(row.external_where, None, "{conversation}");
+            assert_eq!(row.external_state, None, "{conversation}");
+            assert_eq!(row.external_pid, None, "{conversation}");
+            assert_eq!(row.external_short_id, None, "{conversation}");
+            assert_eq!(row.external_closed_at, Some(off.to_rfc3339()));
+            assert_eq!(row.external_seen_at, Some(seen.to_rfc3339()));
+            assert_eq!(row.archived_at, None, "{conversation}");
+        }
+        let row = fx.only_row_for("closed-a-day-ago").await;
+        assert_eq!(row.archived_at, Some(off.to_rfc3339()));
+        assert_eq!(row.archived_by.as_deref(), Some("auto"));
+
+        let report = close_all_and_archive(&fx.pool, off + Duration::seconds(5))
+            .await
+            .unwrap();
+        assert_eq!(report, ReconcileReport::default());
+    }
+}
