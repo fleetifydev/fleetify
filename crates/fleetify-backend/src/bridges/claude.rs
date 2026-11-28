@@ -84,6 +84,67 @@ fn drop_resume(mut cmd: Vec<String>) -> Vec<String> {
     cmd
 }
 
+/// What the user is told when a session that has to stay on its CLI
+/// conversation finds no transcript of it ([`ResumeDecision::Fail`]).
+pub const MISSING_CONVERSATION: &str =
+    "The Claude Code conversation for this session wasn't found on this computer.";
+
+/// What a turn does about the conversation it is to resume
+/// ([`resume_decision`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeDecision {
+    /// Resume it (`--resume <id>`): its transcript is there.
+    Keep,
+    /// Continue the newest conversation in the folder instead (`--continue`).
+    Continue,
+    /// Start a new conversation: neither flag.
+    Drop,
+    /// Fail the turn with [`MISSING_CONVERSATION`], and start no CLI.
+    Fail,
+}
+
+/// What a turn does about the conversation it is to resume.
+///
+/// - `present` says the conversation's transcript was found.
+/// - `account_scoped` says the turn runs under an account with a config dir
+///   of its own, which is where the transcript was looked for. `--continue`
+///   would pick up whatever conversation that account had last in the
+///   folder, so without a transcript the turn starts a new one.
+/// - `keep_upstream` says the session has to stay on this conversation
+///   ([`ClaudeBridge::keep_upstream`]). Both ways of going on without the
+///   transcript put the session on another conversation, so such a session
+///   takes neither.
+pub fn resume_decision(present: bool, account_scoped: bool, keep_upstream: bool) -> ResumeDecision {
+    if present {
+        ResumeDecision::Keep
+    } else if keep_upstream {
+        ResumeDecision::Fail
+    } else if account_scoped {
+        ResumeDecision::Drop
+    } else {
+        ResumeDecision::Continue
+    }
+}
+
+/// The events of a turn that ends before its CLI is started: the error, then
+/// the `done` that closes every turn.
+fn failed_turn(error: &str) -> tokio::sync::mpsc::Receiver<BridgeEvent> {
+    let events = [
+        BridgeEvent::Error {
+            error: error.into(),
+        },
+        BridgeEvent::Status {
+            status: "done".into(),
+        },
+    ];
+    // The channel holds them all, so no send waits for the receiver.
+    let (tx, rx) = tokio::sync::mpsc::channel(events.len());
+    for event in events {
+        let _ = tx.try_send(event);
+    }
+    rx
+}
+
 /// Parse one stream-json event → normalized events (1:1 with `_parse_event`).
 pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
     let mut out = Vec::new();
@@ -500,6 +561,11 @@ pub struct ClaudeBridge {
     pub session_id: String,
     pub project_path: String,
     pub claude_session_id: Option<String>,
+    /// The session has to stay on the conversation `claude_session_id`
+    /// names: it mirrors a CLI session of the user's
+    /// (`cli_sessions::is_terminal_linked`). A turn then resumes that
+    /// conversation or fails ([`resume_decision`]). Off by default.
+    pub keep_upstream: bool,
     pub permission_mode: String,
     pub effort: String,
     pub model_name: Option<String>,
@@ -543,6 +609,7 @@ impl ClaudeBridge {
             session_id: session_id.into(),
             project_path: project_path.into(),
             claude_session_id: None,
+            keep_upstream: false,
             permission_mode: "default".into(),
             effort: String::new(),
             model_name: None,
@@ -893,6 +960,9 @@ impl ClaudeBridge {
         // conversation in this cwd (keeping context) instead of erroring. The
         // healed turn emits a valid session id via its init event, which
         // chat.rs persists over the stale one.
+        // A session that has to stay on its conversation (`keep_upstream`)
+        // is the exception: nothing is healed, and its turn fails with the
+        // reason instead (`resume_decision`).
         // Host-only. In a container the transcript lives inside the
         // container, so the `~/.claude/projects/` lookup below would
         // always report "missing" and wrongly self-heal a perfectly good
@@ -928,8 +998,9 @@ impl ClaudeBridge {
                     false,
                 ),
             };
-            if !present {
-                if account_scoped {
+            match resume_decision(present, account_scoped, self.keep_upstream) {
+                ResumeDecision::Keep => {}
+                ResumeDecision::Drop => {
                     tracing::warn!(
                         target: "fleetify::bridges::claude",
                         session = %self.session_id,
@@ -938,7 +1009,8 @@ impl ClaudeBridge {
                         "claude resume target not in this account's config dir — starting fresh in the selected account"
                     );
                     cmd = drop_resume(cmd);
-                } else {
+                }
+                ResumeDecision::Continue => {
                     tracing::warn!(
                         target: "fleetify::bridges::claude",
                         session = %self.session_id,
@@ -946,6 +1018,20 @@ impl ClaudeBridge {
                         "claude resume target missing on disk — self-healing with --continue (context preserved)"
                     );
                     cmd = swap_resume_for_continue(cmd);
+                }
+                // The session mirrors a CLI conversation of the user's, and
+                // either heal would move it to another one. The turn fails
+                // with the reason and the id stays, so the session works
+                // again once the transcript is back.
+                ResumeDecision::Fail => {
+                    tracing::warn!(
+                        target: "fleetify::bridges::claude",
+                        session = %self.session_id,
+                        claude_session_id = %id,
+                        config_dir = ?claude_config_dir,
+                        "claude resume target missing on disk, and the session stays on its conversation — failing the turn"
+                    );
+                    return Ok(failed_turn(MISSING_CONVERSATION));
                 }
             }
         }
@@ -1322,6 +1408,137 @@ mod tests {
             "{config:?}"
         );
         assert!(!config.exists(), "{config:?} outlived the turn");
+    }
+
+    #[test]
+    fn resume_decision_never_heals_a_kept_upstream() {
+        assert_eq!(resume_decision(true, false, true), ResumeDecision::Keep);
+        assert_eq!(resume_decision(false, false, true), ResumeDecision::Fail);
+        assert_eq!(resume_decision(false, true, false), ResumeDecision::Drop);
+        assert_eq!(
+            resume_decision(false, false, false),
+            ResumeDecision::Continue
+        );
+        // Under an account of its own too: no new conversation in its place.
+        assert_eq!(resume_decision(false, true, true), ResumeDecision::Fail);
+        // A transcript that is there is resumed, whatever else holds.
+        for (account_scoped, keep_upstream) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(
+                resume_decision(true, account_scoped, keep_upstream),
+                ResumeDecision::Keep
+            );
+        }
+    }
+
+    /// Turns against a stand-in `claude` on PATH that records the arguments
+    /// it is started with, on a session whose conversation has no transcript
+    /// until the last of them.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_kept_upstream_without_a_transcript_fails_the_turn_and_starts_no_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, home, project) = (
+            tmp.path().join("bin"),
+            tmp.path().join("home"),
+            tmp.path().join("project"),
+        );
+        for dir in [&bin, &home, &project] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let started_with = tmp.path().join("started-with");
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$@\" > '{started_with}'\n\
+             printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}}'\n",
+            started_with = started_with.display()
+        );
+        let claude = bin.join("claude");
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let restore = RestoreEnv::saving(&["PATH", "HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![bin.clone()];
+        dirs.extend(std::env::split_paths(&path));
+        std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+        for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+            std::env::set_var(name, &home);
+        }
+        // One turn on a session whose conversation is `gone`, and what came
+        // of it: the turn's events, and the arguments the CLI was started
+        // with, if it was started.
+        let turn = |keep_upstream: bool| {
+            let mut bridge = ClaudeBridge::new("resume-turn", project.to_string_lossy());
+            bridge.claude_session_id = Some("gone".into());
+            bridge.keep_upstream = keep_upstream;
+            let started_with = started_with.clone();
+            async move {
+                let _ = std::fs::remove_file(&started_with);
+                let mut events = bridge
+                    .send_message("hi", super::super::BridgeContext::default())
+                    .await
+                    .expect("the turn starts");
+                let mut seen = Vec::new();
+                tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    while let Some(event) = events.recv().await {
+                        seen.push(event);
+                    }
+                })
+                .await
+                .expect("the turn ends");
+                let args = std::fs::read_to_string(&started_with)
+                    .ok()
+                    .map(|args| args.lines().map(String::from).collect::<Vec<_>>());
+                (seen, args)
+            }
+        };
+
+        // A session that may move on is healed: the newest conversation in
+        // its folder is continued.
+        let (_, healed) = turn(false).await;
+        // One that has to stay on its conversation gets the reason instead.
+        let (events, kept) = turn(true).await;
+        // And with the transcript there, that conversation is resumed.
+        let transcripts = home.join(".claude").join("projects").join(
+            crate::services::claude_history::encode_project_dir(&project.to_string_lossy()),
+        );
+        std::fs::create_dir_all(&transcripts).unwrap();
+        std::fs::write(transcripts.join("gone.jsonl"), "{}\n").unwrap();
+        let (_, resumed) = turn(true).await;
+        drop(restore);
+
+        let healed = healed.expect("the CLI is started for a session that may move on");
+        assert!(healed.contains(&"--continue".to_string()), "{healed:?}");
+        assert!(!healed.contains(&"--resume".to_string()), "{healed:?}");
+
+        assert_eq!(kept, None, "the CLI was started");
+        assert_eq!(
+            events,
+            vec![
+                BridgeEvent::Error {
+                    error: "The Claude Code conversation for this session wasn't found on this \
+                            computer."
+                        .into()
+                },
+                BridgeEvent::Status {
+                    status: "done".into()
+                },
+            ]
+        );
+
+        let resumed = resumed.expect("the CLI is started when the transcript is there");
+        let at = resumed.iter().position(|arg| arg == "--resume");
+        assert_eq!(
+            at.and_then(|at| resumed.get(at + 1)).map(String::as_str),
+            Some("gone"),
+            "{resumed:?}"
+        );
     }
 
     /// Regression: stderr can quote Turkish text (the prompt, a path, an

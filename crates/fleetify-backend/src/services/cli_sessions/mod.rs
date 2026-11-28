@@ -15,6 +15,7 @@ pub mod transcript;
 use std::path::PathBuf;
 
 use crate::models::session::Session;
+use crate::services::compactor::AUTO_COMPACT_THRESHOLD;
 
 /// SQL predicate over `sessions`: the row is tied to a CLI session outside
 /// Fleetify. Either the poller surfaced it (`origin`), or it is a row
@@ -39,6 +40,82 @@ pub fn is_terminal_linked(s: &Session) -> bool {
 /// it is reported until the user brings it into Fleetify.
 pub fn is_unadopted(s: &Session) -> bool {
     matches!(s.origin.as_deref(), Some("cli" | "claude-bg")) && s.adopted_at.is_none()
+}
+
+/// What the user is told when Clear or a switch to another provider is
+/// refused on a terminal-linked row.
+pub const LINKED_REFUSAL: &str =
+    "This session mirrors a CLI conversation. Start a new session instead.";
+
+/// What the user is told when they ask Fleetify to compact a terminal-linked
+/// row.
+pub const COMPACTION_REFUSAL: &str = "Claude Code compacts this session itself.";
+
+/// What a patch may do to a row ([`linked_row_patch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkedPatch {
+    /// Apply all of it.
+    Allow,
+    /// Apply none of it: it moves the row to another provider.
+    Refuse,
+    /// Apply it without its `claude_session_id`.
+    IgnoreUpstream,
+}
+
+/// Whether a patch of a row's provider and upstream id may be applied to `s`.
+///
+/// A terminal-linked row mirrors one CLI conversation, and the way from the
+/// terminal to Fleetify and back works only while the row names that
+/// conversation. So such a row can't move to another provider, and a patch
+/// can neither clear its upstream id nor put another in its place. Any other
+/// row takes every patch.
+///
+/// `new_tool` and `new_upstream` are `None` where the patch leaves the column
+/// alone. `new_upstream` is `Some(None)` where it clears the id.
+pub fn linked_row_patch(
+    s: &Session,
+    new_tool: Option<&str>,
+    new_upstream: Option<Option<&str>>,
+) -> LinkedPatch {
+    if !is_terminal_linked(s) {
+        return LinkedPatch::Allow;
+    }
+    if new_tool.is_some_and(|tool| tool != s.tool) {
+        return LinkedPatch::Refuse;
+    }
+    if new_upstream.is_some_and(|upstream| upstream != s.claude_session_id.as_deref()) {
+        return LinkedPatch::IgnoreUpstream;
+    }
+    LinkedPatch::Allow
+}
+
+/// Whether Fleetify compacts a session before its next turn.
+///
+/// - `fill` is how full the model's context is, from 0.0 to 1.0. It is `None`
+///   when that isn't known.
+/// - `compactable` says the conversation is long enough to compact.
+/// - `reseed_pending` says an earlier compaction still waits for its turn.
+///
+/// Fleetify never compacts a terminal-linked row. Its compaction drops the
+/// upstream id, so that the next turn starts a new CLI conversation, and the
+/// row has to stay on the one it mirrors. Claude Code compacts that
+/// conversation itself.
+pub fn should_auto_compact(
+    fill: Option<f64>,
+    compactable: bool,
+    reseed_pending: bool,
+    terminal_linked: bool,
+) -> bool {
+    !terminal_linked
+        && !reseed_pending
+        && compactable
+        && fill.is_some_and(|fill| fill >= f64::from(AUTO_COMPACT_THRESHOLD))
+}
+
+/// Why Fleetify won't compact `s` when the user asks it to. `None` when it
+/// will.
+pub fn compaction_refusal(s: &Session) -> Option<&'static str> {
+    is_terminal_linked(s).then_some(COMPACTION_REFUSAL)
 }
 
 /// Who holds a session that is open outside Fleetify.
@@ -260,6 +337,158 @@ mod tests {
         insert_message(&pool, "m5", "s1", None)
             .await
             .expect("second NULL upstream_uuid in s1");
+    }
+
+    /// The row `id`, after `set` is applied to it.
+    async fn row(pool: &SqlitePool, id: &str, set: &str) -> Session {
+        sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
+            .bind(id)
+            .execute(pool)
+            .await
+            .expect("update row");
+        sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("the row exists")
+    }
+
+    /// `id`'s status and upstream id.
+    async fn status_and_upstream(pool: &SqlitePool, id: &str) -> (String, Option<String>) {
+        sqlx::query_as("SELECT status, claude_session_id FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("the row exists")
+    }
+
+    /// One row of each kind, each on the conversation `conv`: `surfaced`
+    /// (the poller made it), `seen` (one of Fleetify's own that was open in a
+    /// terminal once) and `plain`.
+    async fn one_row_of_each_kind(pool: &SqlitePool) -> [Session; 3] {
+        insert_session(pool, "surfaced", Some("cli")).await;
+        insert_session(pool, "seen", None).await;
+        insert_session(pool, "plain", None).await;
+        [
+            row(pool, "surfaced", "claude_session_id = 'conv'").await,
+            row(
+                pool,
+                "seen",
+                "claude_session_id = 'conv', external_seen_at = '2026-11-27T00:00:00Z'",
+            )
+            .await,
+            row(pool, "plain", "claude_session_id = 'conv'").await,
+        ]
+    }
+
+    #[tokio::test]
+    async fn linked_rows_refuse_provider_switch_and_keep_their_id() {
+        let pool = pool().await;
+        let [surfaced, seen, plain] = one_row_of_each_kind(&pool).await;
+
+        for linked in [&surfaced, &seen] {
+            let id = &linked.id;
+            // Another provider, with or without an upstream id next to it.
+            for upstream in [None, Some(None), Some(Some("conv")), Some(Some("other"))] {
+                assert_eq!(
+                    linked_row_patch(linked, Some("codex-cli"), upstream),
+                    LinkedPatch::Refuse,
+                    "{id}: to codex-cli with upstream {upstream:?}"
+                );
+            }
+            // The row's own provider, or none: only the id is in question.
+            for tool in [None, Some("claude-code")] {
+                for upstream in [Some(None), Some(Some("other"))] {
+                    assert_eq!(
+                        linked_row_patch(linked, tool, upstream),
+                        LinkedPatch::IgnoreUpstream,
+                        "{id}: tool {tool:?} with upstream {upstream:?}"
+                    );
+                }
+                for upstream in [None, Some(Some("conv"))] {
+                    assert_eq!(
+                        linked_row_patch(linked, tool, upstream),
+                        LinkedPatch::Allow,
+                        "{id}: tool {tool:?} with upstream {upstream:?}"
+                    );
+                }
+            }
+        }
+
+        for tool in [None, Some("claude-code"), Some("codex-cli")] {
+            for upstream in [None, Some(None), Some(Some("conv")), Some(Some("other"))] {
+                assert_eq!(
+                    linked_row_patch(&plain, tool, upstream),
+                    LinkedPatch::Allow,
+                    "plain: tool {tool:?} with upstream {upstream:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn auto_compaction_skips_linked_rows() {
+        assert!(should_auto_compact(Some(0.95), true, false, false));
+        assert!(!should_auto_compact(Some(0.95), true, false, true));
+        assert!(!should_auto_compact(Some(0.50), true, false, false));
+        // What kept it from firing before still does.
+        assert!(!should_auto_compact(Some(0.95), false, false, false));
+        assert!(!should_auto_compact(Some(0.95), true, true, false));
+        assert!(!should_auto_compact(None, true, false, false));
+        // It fires from the threshold on, as the fill is measured (an `f32`).
+        let at = |fill: f32| should_auto_compact(Some(f64::from(fill)), true, false, false);
+        assert!(at(AUTO_COMPACT_THRESHOLD));
+        assert!(!at(AUTO_COMPACT_THRESHOLD - 0.01));
+    }
+
+    #[tokio::test]
+    async fn manual_compaction_is_refused_on_linked_rows_only() {
+        let pool = pool().await;
+        let [surfaced, seen, plain] = one_row_of_each_kind(&pool).await;
+
+        for linked in [&surfaced, &seen] {
+            assert_eq!(
+                compaction_refusal(linked),
+                Some("Claude Code compacts this session itself."),
+                "{}",
+                linked.id
+            );
+        }
+        assert_eq!(compaction_refusal(&plain), None);
+    }
+
+    #[tokio::test]
+    async fn startup_error_reset_keeps_linked_ids() {
+        let pool = pool().await;
+        one_row_of_each_kind(&pool).await;
+        sqlx::query("UPDATE sessions SET status = 'error'")
+            .execute(&pool)
+            .await
+            .expect("every row ended in an error");
+        // A row that is fine is none of the reset's business.
+        insert_session(&pool, "fine", None).await;
+        row(
+            &pool,
+            "fine",
+            "claude_session_id = 'conv', status = 'stopped'",
+        )
+        .await;
+
+        crate::reset_errored_sessions(&pool)
+            .await
+            .expect("the reset runs");
+
+        let idle = |upstream: Option<&str>| ("idle".to_string(), upstream.map(String::from));
+        assert_eq!(
+            status_and_upstream(&pool, "surfaced").await,
+            idle(Some("conv"))
+        );
+        assert_eq!(status_and_upstream(&pool, "seen").await, idle(Some("conv")));
+        assert_eq!(status_and_upstream(&pool, "plain").await, idle(None));
+        assert_eq!(
+            status_and_upstream(&pool, "fine").await,
+            ("stopped".to_string(), Some("conv".to_string()))
+        );
     }
 
     #[test]

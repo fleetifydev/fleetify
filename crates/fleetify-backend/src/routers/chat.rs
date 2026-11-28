@@ -27,6 +27,7 @@ use crate::bridges::{AnyBridge, BridgeEvent};
 use crate::models::session::Session;
 use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
+use crate::services::cli_sessions::{self, should_auto_compact};
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/ws/sessions", get(ws_entry))
@@ -975,16 +976,28 @@ fn build_cursor_plan_handler(
 /// manual /compact path and the auto-compaction gate (trigger = "manual" or
 /// "auto"). Does NOT touch session status or return — the caller decides what
 /// happens next (manual short-circuits the turn; auto continues it).
+///
+/// A terminal-linked session is not compacted: the compactor drops the
+/// upstream id, and such a session stays on its CLI conversation. It gets
+/// the failure envelope with the reason, and nothing of it is touched.
 async fn run_compaction(
     st: &AppState,
     sink: &Sink,
-    sid: &str,
-    provider: &str,
+    session: &Session,
     command: &str,
-    model: Option<&str>,
     trigger: &str,
 ) {
     use crate::services::compactor;
+    let (sid, provider) = (session.id.as_str(), session.tool.as_str());
+    let model = session.model_name.as_deref();
+    if let Some(reason) = cli_sessions::compaction_refusal(session) {
+        send_json(
+            sink,
+            compactor::compaction_failed_event(sid, provider, reason),
+        )
+        .await;
+        return;
+    }
     send_json(
         sink,
         compactor::compaction_status_event(sid, provider, command),
@@ -1066,18 +1079,8 @@ async fn run_send_flow(
         // App-owned compactor — manual /compact. Streams status → progress* →
         // done onto the sink, then short-circuits BEFORE forwarding to the
         // bridge.
-        let provider = session.tool.clone();
         let command = crate::services::compactor::parse_compaction_command(&text);
-        run_compaction(
-            &st,
-            &sink,
-            &sid,
-            &provider,
-            &command,
-            session.model_name.as_deref(),
-            "manual",
-        )
-        .await;
+        run_compaction(&st, &sink, &session, &command, "manual").await;
         let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
         return;
     }
@@ -1088,33 +1091,29 @@ async fn run_send_flow(
     // context. The compactor sets compact_reseed_pending + nulls
     // claude_session_id, so after a reload the reseed block below seeds this
     // turn with the summary on a fresh provider session. Skipped when a reseed
-    // is already pending.
+    // is already pending, and on a terminal-linked session, which stays on
+    // its CLI conversation (`should_auto_compact`).
     if !session.compact_reseed_pending {
         let fill = crate::services::compactor::context_fill(
             &st.auth.pool,
             &sid,
             session.model_name.as_deref(),
         )
-        .await;
+        .await
+        .map(f64::from);
+        let reseed_pending = session.compact_reseed_pending;
+        let terminal_linked = cli_sessions::is_terminal_linked(&session);
         // Only auto-fire when the context is near full AND the conversation is
         // actually compactable. Without the second guard a near-full but very
         // short conversation (e.g. one huge pasted blob) would trigger a
         // compaction that immediately fails MIN_MESSAGE_COUNT and surfaces a
         // "too short to compact" error the user never asked for.
-        if fill.is_some_and(|f| f >= crate::services::compactor::AUTO_COMPACT_THRESHOLD)
-            && crate::services::compactor::is_compactable(&st.auth.pool, &sid).await
-        {
-            let provider = session.tool.clone();
-            run_compaction(
-                &st,
-                &sink,
-                &sid,
-                &provider,
-                "/compact",
-                session.model_name.as_deref(),
-                "auto",
-            )
-            .await;
+        // That guard reads every message of the session, so it is asked only
+        // when nothing else has said no.
+        let compactable = should_auto_compact(fill, true, reseed_pending, terminal_linked)
+            && crate::services::compactor::is_compactable(&st.auth.pool, &sid).await;
+        if should_auto_compact(fill, compactable, reseed_pending, terminal_linked) {
+            run_compaction(&st, &sink, &session, "/compact", "auto").await;
             if let Ok(s) = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
                 .bind(&sid)
                 .fetch_one(&st.auth.pool)
@@ -1394,6 +1393,7 @@ async fn run_send_flow(
         "claude-code" => {
             let mut b = ClaudeBridge::new(sid.clone(), agent_cwd.clone());
             b.claude_session_id = session.claude_session_id.clone();
+            b.keep_upstream = cli_sessions::is_terminal_linked(&session);
             b.permission_mode = session.permission_mode.clone();
             b.effort = session.effort.clone().unwrap_or_default();
             b.model_name = session.model_name.clone();
@@ -3259,6 +3259,7 @@ async fn run_dispatched_task(
         "claude-code" => {
             let mut b = ClaudeBridge::new(target_id.clone(), target_cwd.clone());
             b.claude_session_id = target.claude_session_id.clone();
+            b.keep_upstream = cli_sessions::is_terminal_linked(&target);
             b.permission_mode = target.permission_mode.clone();
             b.model_name = target.model_name.clone();
             b.session_title = Some(target.title.clone());

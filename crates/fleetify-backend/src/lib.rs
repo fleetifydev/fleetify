@@ -50,7 +50,8 @@ impl ServerHandle {
 }
 
 /// Lifespan parity with `_reset_stale_session_state`: error sessions →
-/// idle + cleared resume id; transient states → idle (no bridge alive at boot).
+/// idle + cleared resume id ([`reset_errored_sessions`]); transient states →
+/// idle (no bridge alive at boot).
 ///
 /// A row that is still `running` had a turn of Fleetify's cut off when the
 /// app last stopped. Where the row mirrors a CLI transcript, that turn is
@@ -76,17 +77,33 @@ async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
             tracing::warn!(session = %id, "could not move the mirror past a cut-off turn: {e:#}");
         }
     }
-    let _ = sqlx::query(
-        "UPDATE sessions SET claude_session_id = NULL, status = 'idle' WHERE status = 'error'",
-    )
-    .execute(pool)
-    .await;
+    if let Err(e) = reset_errored_sessions(pool).await {
+        tracing::warn!("could not reset the sessions that ended in an error: {e}");
+    }
     let _ = sqlx::query(
         "UPDATE sessions SET status = 'idle' \
          WHERE status IN ('running','compacting','starting','waiting')",
     )
     .execute(pool)
     .await;
+}
+
+/// Put every session that ended in an error back to `idle`, at startup.
+///
+/// The error may have come from the CLI conversation the session was on, so
+/// the session gives that conversation up and its next turn starts a new
+/// one. A terminal-linked session can't: it mirrors a conversation of the
+/// user's CLI and has to stay on it, so it keeps its upstream id.
+pub async fn reset_errored_sessions(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "UPDATE sessions SET claude_session_id = \
+         CASE WHEN {linked} THEN claude_session_id ELSE NULL END, status = 'idle' \
+         WHERE status = 'error'",
+        linked = services::cli_sessions::TERMINAL_LINKED_SQL
+    ))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// One-shot back-fix for Windows `\\?\`-prefixed `project_path` rows

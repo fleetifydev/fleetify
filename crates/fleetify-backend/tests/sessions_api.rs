@@ -246,6 +246,7 @@ async fn sessions_api_round_trip_with_auth() {
             "project_path": tmp.to_string_lossy(),
             "use_worktree": false,
             "origin": "cli",
+            "claude_session_id": "conv-1",
         }))
         .send()
         .await
@@ -255,6 +256,96 @@ async fn sessions_api_round_trip_with_auth() {
         .unwrap();
     assert_eq!(surfaced["origin"], "cli");
     let surfaced = surfaced["id"].as_str().unwrap();
+
+    // A session that mirrors a CLI conversation stays on it. It can't move
+    // to another provider or be cleared, and neither a patch nor a reset
+    // takes its upstream id.
+    let linked = format!("{base}/api/sessions/{surfaced}");
+    let refusal = serde_json::json!({
+        "error": "linked_to_cli",
+        "message": "This session mirrors a CLI conversation. Start a new session instead.",
+    });
+    for refused in [
+        client
+            .patch(&linked)
+            .json(&serde_json::json!({ "tool": "codex-cli", "title": "Moved" })),
+        client.delete(format!("{linked}/messages")),
+    ] {
+        let answer = refused.bearer_auth(&token).send().await.unwrap();
+        assert_eq!(answer.status().as_u16(), 409);
+        let answer: serde_json::Value = answer.json().await.unwrap();
+        assert_eq!(answer, refusal);
+    }
+    let untouched: serde_json::Value = client
+        .get(&linked)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(untouched["tool"], "claude-code");
+    assert_eq!(untouched["title"], "From a terminal", "a refused patch");
+    let patched = client
+        .patch(&linked)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "title": "Renamed", "claude_session_id": "conv-2" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patched.status().as_u16(), 200, "patch failed");
+    let patched: serde_json::Value = patched.json().await.unwrap();
+    assert_eq!(patched["title"], "Renamed");
+    assert_eq!(patched["tool"], "claude-code");
+    assert_eq!(patched["claude_session_id"], "conv-1");
+    let reset: serde_json::Value = client
+        .post(format!("{linked}/reset"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        reset,
+        serde_json::json!({ "ok": true, "status": "idle", "claude_session_id": "conv-1" })
+    );
+    // Any other session takes all three, as before.
+    let plain = format!("{base}/api/sessions/{id}");
+    let patched: serde_json::Value = client
+        .patch(&plain)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "tool": "codex-cli", "claude_session_id": "thread-1" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(patched["tool"], "codex-cli");
+    assert_eq!(patched["claude_session_id"], "thread-1");
+    let cleared = client
+        .delete(format!("{plain}/messages"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cleared.status().as_u16(), 200, "clear failed");
+    let reset: serde_json::Value = client
+        .post(format!("{plain}/reset"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        reset,
+        serde_json::json!({ "ok": true, "status": "idle", "claude_session_id": null })
+    );
     for (id, action, status) in [
         (id, "archive", "stopped"),
         (surfaced, "archive", "idle"),

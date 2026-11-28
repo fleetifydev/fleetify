@@ -16,7 +16,7 @@ use crate::models::memory::MEMORY_KINDS;
 use crate::models::message::Message;
 use crate::models::session::{Session, SessionCreate, SessionUpdate};
 use crate::routers::{ApiError, AppState};
-use crate::services::cli_sessions::{self, reconcile};
+use crate::services::cli_sessions::{self, reconcile, LinkedPatch};
 use crate::session_manager::SessionManager;
 
 pub fn router() -> Router<AppState> {
@@ -309,6 +309,19 @@ async fn update_session(
     Json(mut p): Json<SessionUpdate>,
 ) -> Result<Json<Session>, ApiError> {
     let s = owned(&st, &id, &user.id).await?;
+    // A terminal-linked row stays on the CLI conversation it mirrors. A patch
+    // to another provider is refused as a whole, before any of it is
+    // written. One that would clear or replace the upstream id is applied
+    // without that.
+    match cli_sessions::linked_row_patch(
+        &s,
+        p.tool.as_deref(),
+        p.claude_session_id.as_deref().map(Some),
+    ) {
+        LinkedPatch::Allow => {}
+        LinkedPatch::Refuse => return Err(linked_refusal()),
+        LinkedPatch::IgnoreUpstream => p.claude_session_id = None,
+    }
     // PATCH was the only way to reach the DB with an unvalidated path, and
     // for a container session it was the only way in at all — so the one
     // endpoint that most needed a guard had none. Now that create accepts
@@ -663,13 +676,39 @@ async fn reset_session(
 ) -> Result<Json<Value>, ApiError> {
     owned(&st, &id, &user.id).await?;
     st.sm.stop_session(&st.auth.pool, &id).await?;
-    sqlx::query("UPDATE sessions SET claude_session_id = NULL, status = 'idle' WHERE id = ?")
-        .bind(&id)
-        .execute(&st.auth.pool)
-        .await?;
+    let upstream = reset_row(&st.auth.pool, &id).await?;
     Ok(Json(
-        json!({"ok": true, "status": "idle", "claude_session_id": null}),
+        json!({"ok": true, "status": "idle", "claude_session_id": upstream}),
     ))
+}
+
+/// Put a session back to `idle` for the user who reset it, and return the
+/// upstream id it is left with.
+///
+/// A reset gives up the CLI conversation the session is on, so that its next
+/// turn starts a new one. A terminal-linked row has to stay on the
+/// conversation it mirrors: it keeps its upstream id, and only its status
+/// changes.
+async fn reset_row(pool: &sqlx::SqlitePool, id: &str) -> Result<Option<String>, sqlx::Error> {
+    let upstream: Option<Option<String>> = sqlx::query_scalar(&format!(
+        "UPDATE sessions SET claude_session_id = \
+         CASE WHEN {linked} THEN claude_session_id ELSE NULL END, status = 'idle' \
+         WHERE id = ? RETURNING claude_session_id",
+        linked = cli_sessions::TERMINAL_LINKED_SQL
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(upstream.flatten())
+}
+
+/// The answer to a change that a terminal-linked row doesn't take: Clear, or
+/// a switch to another provider.
+fn linked_refusal() -> ApiError {
+    ApiError::Conflict(json!({
+        "error": "linked_to_cli",
+        "message": cli_sessions::LINKED_REFUSAL,
+    }))
 }
 
 async fn archive_session(
@@ -706,7 +745,12 @@ async fn clear_messages(
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    owned(&st, &id, &user.id).await?;
+    let s = owned(&st, &id, &user.id).await?;
+    // Clear empties a session and takes it off its CLI conversation. A
+    // terminal-linked row mirrors that conversation, so it can do neither.
+    if cli_sessions::is_terminal_linked(&s) {
+        return Err(linked_refusal());
+    }
     sqlx::query("DELETE FROM messages WHERE session_id = ?")
         .bind(&id)
         .execute(&st.auth.pool)
@@ -2093,6 +2137,52 @@ mod tests {
         assert_eq!(id, "open");
         assert!(archived_at.is_some());
         assert_eq!(archived_by.as_deref(), Some("user"));
+    }
+
+    /// Reset gives up the CLI conversation a session is on, so that its next
+    /// turn starts a new one. A terminal-linked row has to stay on its
+    /// conversation, so for it a reset is only the way out of a stuck status.
+    #[tokio::test]
+    async fn resetting_a_linked_row_keeps_its_cli_conversation() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        for (id, origin, seen_at, kept) in [
+            ("terminal", Some("cli"), None, Some("conv")),
+            ("background", Some("claude-bg"), None, Some("conv")),
+            (
+                "seen",
+                None,
+                Some("2026-11-27T10:00:00+00:00"),
+                Some("conv"),
+            ),
+            ("plain", None, None, None),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions \
+                 (id,title,tool,command,status,created_at,origin,claude_session_id,\
+                  external_seen_at) \
+                 VALUES (?,?,'claude-code','claude-code','error','2026-01-01T00:00:00Z',?,\
+                         'conv',?)",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(origin)
+            .bind(seen_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let returned = reset_row(&pool, id).await.unwrap();
+
+            assert_eq!(returned.as_deref(), kept, "{id}: what the caller is told");
+            let (status, upstream): (String, Option<String>) =
+                sqlx::query_as("SELECT status, claude_session_id FROM sessions WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(status, "idle", "{id}");
+            assert_eq!(upstream.as_deref(), kept, "{id}: what the row holds");
+        }
     }
 
     #[tokio::test]
