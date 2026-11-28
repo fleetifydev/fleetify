@@ -12,6 +12,7 @@
 //! Two listing passes at once could give one conversation two rows: a pass
 //! looks for the conversation's row first and creates it afterwards. A pass
 //! that panics is logged and given up, and its loop goes on with the next.
+//! So does the listing loop when the step before its passes panics.
 //!
 //! "Show sessions from terminals" in Settings is a row in `app_flags`. Both
 //! loops read it on every pass, so a change takes effect within one pass.
@@ -19,6 +20,7 @@
 use std::any::Any;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -104,16 +106,11 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
     let listing_pool = pool.clone();
     tokio::spawn(async move {
         let pool = listing_pool;
-        // Before the first pass, whose 24 h rule would otherwise count these
-        // rows as ones the user never touched.
-        match reconcile::backfill_adopted(&pool).await {
-            Ok(0) => {}
-            Ok(rows) => tracing::info!(rows, "surfaced rows the user had sent to are now adopted"),
-            Err(e) => tracing::warn!("could not adopt the surfaced rows the user sent to: {e:#}"),
-        }
-        every("listing", listing_period, || {
-            listing_tick(&pool, sm, &cfg, Utc::now(), || claude::list_live(&pool))
-        })
+        listing_loop(
+            listing_period,
+            || reconcile::backfill_adopted(&pool),
+            || listing_tick(&pool, sm, &cfg, Utc::now(), || claude::list_live(&pool)),
+        )
         .await;
     });
 
@@ -121,6 +118,47 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
         let period = Duration::from_millis(IMPORT_INTERVAL_MS);
         every("import", period, || import_pass(&pool, sm, Utc::now())).await;
     });
+}
+
+/// The listing loop: `pass` every `period`, for good.
+///
+/// `backfill` runs before the first pass, whose 24 h rule would otherwise
+/// count the rows it adopts as ones the user never touched. While it hasn't
+/// succeeded it is tried again before each later pass. It never holds a
+/// pass back: after a backfill that failed, or panicked, the pass of that
+/// tick runs all the same.
+async fn listing_loop<B, BF, P, PF>(period: Duration, backfill: B, pass: P)
+where
+    B: Fn() -> BF,
+    BF: Future<Output = anyhow::Result<u64>>,
+    P: Fn() -> PF,
+    PF: Future,
+{
+    let backfilled = AtomicBool::new(false);
+    every("listing", period, || async {
+        if !backfilled.load(Ordering::Relaxed) {
+            let done = caught("the adoption backfill of the listing loop", async {
+                backfill().await
+            })
+            .await;
+            match done {
+                Some(Ok(rows)) => {
+                    backfilled.store(true, Ordering::Relaxed);
+                    if rows > 0 {
+                        tracing::info!(rows, "surfaced rows the user had sent to are now adopted");
+                    }
+                }
+                Some(Err(e)) => tracing::warn!(
+                    "could not adopt the surfaced rows the user sent to, \
+                     and will try again on the next pass: {e:#}"
+                ),
+                // `caught` has logged it. Tried again on the next pass too.
+                None => {}
+            }
+        }
+        pass().await;
+    })
+    .await;
 }
 
 /// Run `pass` every `period`, for good, one pass at a time: the next one
@@ -136,24 +174,34 @@ where
     P: FnMut() -> F,
     F: Future,
 {
+    let what = format!("a pass of the {name} loop");
     let mut timer = tokio::time::interval(period);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
-        // Nothing of a pass outlives it but what it committed to the
-        // database, and the next pass reads that again from the start. So a
-        // pass cut short by a panic leaves nothing broken behind here.
-        let outcome = AssertUnwindSafe(async {
+        caught(&what, async {
             pass().await;
         })
-        .catch_unwind()
         .await;
-        if let Err(panic) = outcome {
+    }
+}
+
+/// Run `work` to its end, and give what it returns. When it panics instead,
+/// the panic is logged as an error that names `what`, and there is nothing
+/// to give.
+///
+/// Nothing of the poller's work outlives it but what it committed to the
+/// database, and the next pass reads that again from the start. So work cut
+/// short by a panic leaves nothing broken behind here.
+async fn caught<F: Future>(what: &str, work: F) -> Option<F::Output> {
+    match AssertUnwindSafe(work).catch_unwind().await {
+        Ok(output) => Some(output),
+        Err(panic) => {
             tracing::error!(
-                "a pass of the {name} loop for sessions open outside Fleetify panicked, \
-                 and the loop goes on: {}",
+                "{what} for sessions open outside Fleetify panicked, and the loop goes on: {}",
                 panic_message(panic.as_ref())
             );
+            None
         }
     }
 }
@@ -226,7 +274,7 @@ mod tests {
     use crate::models::session::Session;
     use crate::services::cli_sessions::{ExternalState, ExternalWhere, LiveSession};
     use serde_json::json;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     const CONV: &str = "aaaaaaaa-1111-4111-8111-111111111111";
     const OTHER: &str = "bbbbbbbb-2222-4222-8222-222222222222";
@@ -520,5 +568,35 @@ mod tests {
 
         assert!(stopped.is_err(), "the loop never ends by itself");
         assert_eq!(*starts.lock().unwrap(), [0, 5, 10]);
+    }
+
+    /// The backfill is a step of the listing loop. When it goes wrong, by a
+    /// panic or by an error, the pass of that tick runs all the same, and
+    /// the backfill is tried again before the next pass. Once it has
+    /// succeeded it is not run again.
+    #[tokio::test(start_paused = true)]
+    async fn a_backfill_that_goes_wrong_is_tried_again_and_holds_no_pass_back() {
+        let begin = tokio::time::Instant::now();
+        let backfills = AtomicUsize::new(0);
+        let passes = std::sync::Mutex::new(Vec::new());
+        let listing = listing_loop(
+            Duration::from_secs(5),
+            || async {
+                match backfills.fetch_add(1, Ordering::SeqCst) {
+                    0 => panic!("the backfill goes wrong"),
+                    1 => Err(anyhow::anyhow!("the database is busy")),
+                    _ => Ok(2),
+                }
+            },
+            || async {
+                passes.lock().unwrap().push(begin.elapsed().as_secs());
+            },
+        );
+
+        let stopped = tokio::time::timeout(Duration::from_secs(22), listing).await;
+
+        assert!(stopped.is_err(), "the loop never ends by itself");
+        assert_eq!(*passes.lock().unwrap(), [0, 5, 10, 15, 20]);
+        assert_eq!(backfills.load(Ordering::SeqCst), 3, "at 0 s, 5 s and 10 s");
     }
 }
