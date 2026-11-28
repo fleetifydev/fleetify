@@ -401,19 +401,24 @@ fn extract_error_detail(data: &Value) -> Option<&str> {
 }
 
 /// Does an agent's error mean "sign in first"? ACP reserves `-32000` for
-/// auth-required, and agents word it differently: Grok and Kimi
-/// "Authentication required", Cursor "Not authenticated", Copilot "No
-/// authentication information found". Hermes' equivalent is having no model
-/// provider configured (`hermes model` fixes it). Matched on the formatted
-/// error text so every ACP bridge can use it on start-up and prompt errors.
+/// auth-required, worded "Authentication required" (Grok, Kimi, Cursor);
+/// neither half is enough alone, since Fleetify's own handler errors use
+/// `-32000` too and "407 Proxy Authentication Required" isn't the agent's
+/// login. Outside that code agents say "Not authenticated" (Cursor), "No
+/// authentication information found" (Copilot) or "Not logged in" (Codex),
+/// and Hermes' equivalent is having no model provider configured (`hermes
+/// model` fixes it). Matched on the formatted error text so every ACP bridge
+/// can use it on start-up and prompt errors. Fleetify's own wrappers (Kimi's
+/// "Kimi authentication failed (…)") don't count by themselves: the agent's
+/// words inside them decide.
 pub fn is_sign_in_error(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
+    if m.contains("-32000") && m.contains("authentication required") {
+        return true;
+    }
     [
-        "authentication required",
-        "auth required",
         "not authenticated",
         "unauthenticated",
-        "authentication failed",
         "no authentication information found",
         "not logged in",
         "login required",
@@ -860,15 +865,23 @@ mod tests {
             "session/new failed: ACP error -32603: Internal error — No LLM provider configured. Run `hermes model` to select a provider.",
             // Grok's prompt-time expiry.
             "Grok prompt failed: ACP error -32000: Authentication required — your session has expired",
+            // Cursor's own words when signed out (model discovery's probe).
+            "ACP error -32000: Authentication required — Authentication required. Please run 'agent login' first, then call authenticate() with methodId 'cursor_login'.",
         ] {
             assert!(is_sign_in_error(msg), "{msg}");
         }
         // A different -32000 (Fleetify's own handler error) and plain failures
-        // must NOT turn into a sign-in card.
+        // must NOT turn into a sign-in card, nor count as the agent saying
+        // it's signed out.
         for msg in [
             "session/new failed: ACP error -32000: Invalid params",
             "Grok CLI not found. Install: …",
             "Cursor prompt failed: ACP error -32603: Internal error",
+            // Kimi's own wrapper around a crash during `authenticate`.
+            "Kimi authentication failed (ACP stream closed). Run `kimi` in a terminal and `/login` first.",
+            // Look-alikes that signing in to the agent doesn't fix.
+            "MCP server `linear` failed: OAuth required",
+            "request failed: 407 Proxy Authentication Required",
         ] {
             assert!(!is_sign_in_error(msg), "{msg}");
         }
