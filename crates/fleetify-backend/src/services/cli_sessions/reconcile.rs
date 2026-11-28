@@ -346,7 +346,21 @@ async fn mark_open(
 /// The 24 h rule: archive the surfaced rows that closed at least a day ago
 /// and that the user never sent to, opened or pinned. Not a dismissal: a row
 /// archived here comes back when its session is open again.
+///
+/// A surfaced row that isn't open and was never closed here has no close
+/// time to count from, so it gets one first. Those are the background rows
+/// from before this change whose session ended while nothing watched it.
 async fn archive_untouched(pool: &SqlitePool, now: DateTime<Utc>) -> anyhow::Result<usize> {
+    let stamp = now.to_rfc3339();
+    sqlx::query(
+        "UPDATE sessions SET external_closed_at = ? \
+         WHERE origin IN ('cli','claude-bg') AND archived_at IS NULL \
+         AND external_where IS NULL AND external_closed_at IS NULL",
+    )
+    .bind(&stamp)
+    .execute(pool)
+    .await?;
+
     // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
     let cutoff = (now - Duration::hours(AUTO_ARCHIVE_AFTER_HOURS)).to_rfc3339();
     let done = sqlx::query(&format!(
@@ -354,7 +368,7 @@ async fn archive_untouched(pool: &SqlitePool, now: DateTime<Utc>) -> anyhow::Res
          WHERE origin IN ('cli','claude-bg') AND archived_at IS NULL \
          AND external_where IS NULL AND {UNTOUCHED_SQL} AND external_closed_at <= ?"
     ))
-    .bind(now.to_rfc3339())
+    .bind(&stamp)
     .bind(cutoff)
     .execute(pool)
     .await?;
@@ -1166,6 +1180,67 @@ mod tests {
             assert_eq!(row.archived_at, Some(due.to_rfc3339()));
             assert_eq!(row.archived_by.as_deref(), Some("auto"));
         }
+    }
+
+    // A background row from before this change whose fork ended while
+    // nothing watched it: it isn't open and nothing ever closed it, so it has
+    // no close time for the 24 h rule to count from.
+    #[tokio::test]
+    async fn a_surfaced_row_with_no_close_time_gets_one_and_falls_under_the_24h_rule() {
+        let fx = Fixture::new().await;
+        fx.insert("legacy", Some("claude-bg"), Some(CONV), None)
+            .await;
+        // Not for a row of Fleetify's own, nor for an archived one.
+        fx.insert("mine", None, Some(OTHER), None).await;
+        fx.insert(
+            "dismissed",
+            Some("cli"),
+            Some("dismissed-conversation"),
+            None,
+        )
+        .await;
+        fx.set("dismissed", "archived_at = '2026-11-01T00:00:00Z'")
+            .await;
+
+        let report = fx.tick(&nothing_open(), t0()).await;
+
+        assert_eq!(report, ReconcileReport::default());
+        let row = fx.row("legacy").await;
+        assert_eq!(row.external_closed_at, Some(t0().to_rfc3339()));
+        assert_eq!(row.external_where, None);
+        assert_eq!(row.external_seen_at, None);
+        assert_eq!(row.archived_at, None);
+        assert_eq!(fx.row("mine").await.external_closed_at, None);
+        assert_eq!(fx.row("dismissed").await.external_closed_at, None);
+
+        // The clock starts once.
+        fx.tick(&nothing_open(), t0() + Duration::hours(1)).await;
+        assert_eq!(
+            fx.row("legacy").await.external_closed_at,
+            Some(t0().to_rfc3339())
+        );
+
+        let due = t0() + Duration::hours(24);
+        let report = fx.tick(&nothing_open(), due).await;
+        assert_eq!(
+            report,
+            ReconcileReport {
+                archived: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.row("legacy").await;
+        assert_eq!(row.archived_at, Some(due.to_rfc3339()));
+        assert_eq!(row.archived_by.as_deref(), Some("auto"));
+
+        // The same while the switch is off.
+        fx.insert("later", Some("cli"), Some("later-conversation"), None)
+            .await;
+        close_all_and_archive(&fx.pool, due).await.unwrap();
+        assert_eq!(
+            fx.row("later").await.external_closed_at,
+            Some(due.to_rfc3339())
+        );
     }
 
     #[tokio::test]
