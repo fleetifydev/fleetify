@@ -98,7 +98,17 @@ export type AuthIndicator =
   | { kind: "provider_key"; env: string; home_dir: string; file: string; names: string[] }
   | { kind: "yaml_local_endpoint"; env: string; home_dir: string; file: string; section: string }
   | { kind: "os_credential"; service: string; user: string }
-  | { kind: "fleetify_key"; provider: string };
+  | { kind: "fleetify_key"; provider: string }
+  | {
+      kind: "jwt_in_file";
+      env: string;
+      env_subdir: string;
+      home_dir: string;
+      file: string;
+      field: string;
+      with: string[];
+      min_ttl_secs: number;
+    };
 
 /** How Fleetify signs a CLI agent in (`cli_auth::LoginKind`), never in a
  *  visible terminal: the agent's own browser / device login running out of

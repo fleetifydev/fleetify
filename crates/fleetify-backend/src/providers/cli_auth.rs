@@ -128,6 +128,20 @@ fn indicator_fires(ctx: &AuthCtx, ind: &AuthIndicator) -> bool {
         } => yaml_section_base_url_is_local(&ctx.config_dir(env, "", home_dir).join(file), section),
         AuthIndicator::OsCredential { service, user } => os_credential_exists(service, user),
         AuthIndicator::FleetifyKey { provider } => fleetify_key_saved(provider),
+        AuthIndicator::JwtInFile {
+            env,
+            env_subdir,
+            home_dir,
+            file,
+            field,
+            with,
+            min_ttl_secs,
+        } => jwt_file_valid(
+            &ctx.config_dir(env, env_subdir, home_dir).join(file),
+            field,
+            with,
+            min_ttl_secs,
+        ),
     }
 }
 
@@ -153,21 +167,111 @@ fn fleetify_key_saved(provider: &str) -> bool {
     crate::providers::keys::get_key(provider).is_some_and(|k| !k.trim().is_empty())
 }
 
-/// Not null, blank, `[]` or `{}`. `false` and `0` hold nothing either.
+/// Not null, blank, `false` or `0`. A list or object holds something only
+/// when something inside it does, so `{"copilot": []}` (an empty credential
+/// pool) and `{"id_token": ""}` hold nothing.
 fn holds_something(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
         Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
         Value::String(s) => !s.trim().is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
+        Value::Array(a) => a.iter().any(holds_something),
+        Value::Object(o) => o.values().any(holds_something),
     }
 }
 
 fn read_json(path: &Path) -> Option<Value> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    parse_json_lenient(&std::fs::read_to_string(path).ok()?)
+}
+
+/// JSON, or JSON with `//` and `/* */` comments: Copilot's config.json
+/// starts with a comment header.
+fn parse_json_lenient(raw: &str) -> Option<Value> {
+    serde_json::from_str(raw)
+        .ok()
+        .or_else(|| serde_json::from_str(&strip_json_comments(raw)).ok())
+}
+
+/// `raw` without its `//` and `/* */` comments. String literals, escapes
+/// included, are left as they are.
+fn strip_json_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                in_string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                // Up to the end of the line, which stays.
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut prev = '\0';
+                for n in chars.by_ref() {
+                    if prev == '*' && n == '/' {
+                        break;
+                    }
+                    prev = n;
+                }
+                out.push(' ');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Seconds since the Unix epoch.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// A JWT's `exp` claim, in seconds since the epoch. The signature isn't
+/// checked: only the agent's server can do that, and expiry is all we ask.
+fn jwt_expiry(token: &str) -> Option<i64> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    let exp = claims.get("exp")?;
+    exp.as_i64().or_else(|| exp.as_f64().map(|f| f as i64))
+}
+
+/// `path` is JSON whose `field` is a JWT still valid for `min_ttl_secs`, and
+/// whose `with` fields all hold something.
+fn jwt_file_valid(path: &Path, field: &str, with: &[&str], min_ttl_secs: u64) -> bool {
+    let Some(v) = read_json(path) else {
+        return false;
+    };
+    if !with.iter().all(|f| v.get(*f).is_some_and(holds_something)) {
+        return false;
+    }
+    v.get(field)
+        .and_then(Value::as_str)
+        .and_then(jwt_expiry)
+        .is_some_and(|exp| exp - unix_now() >= min_ttl_secs as i64)
 }
 
 /// `path` is JSON whose `field` holds something.
@@ -182,9 +286,9 @@ fn file_holds_something(path: &Path) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return false;
     };
-    match serde_json::from_str::<Value>(&raw) {
-        Ok(v) => holds_something(&v),
-        Err(_) => !raw.trim().is_empty(),
+    match parse_json_lenient(&raw) {
+        Some(v) => holds_something(&v),
+        None => !raw.trim().is_empty(),
     }
 }
 
@@ -833,30 +937,146 @@ mod tests {
     }
 
     #[test]
-    fn cursor_reads_auth_info_from_xdg_or_home() {
+    fn copilot_reads_its_commented_config_with_camel_case_users() {
+        // config.json as current Copilot CLI writes it: a `//` header (so it
+        // isn't strict JSON) and camelCase keys.
+        let t = tempfile::tempdir().unwrap();
+        let cfg = t.path().join(".copilot/config.json");
+        write(
+            &cfg,
+            "// User settings belong in settings.json.\n\
+             // This file is managed automatically.\n\
+             {\n  \"firstLaunchAt\": \"2026-01-01T00:00:00.000Z\",\n  \
+             \"loggedInUsers\": [{\"host\": \"https://github.com\", \"login\": \"octo\"}],\n  \
+             \"lastLoggedInUser\": {\"host\": \"https://github.com\", \"login\": \"octo\"}\n}\n",
+        );
+        assert!(fires("github-copilot", &ctx(t.path(), &[])));
+        write(
+            &cfg,
+            "// This file is managed automatically.\n{\"loggedInUsers\": [], \"trustedFolders\": [\"/x\"]}\n",
+        );
+        assert!(!fires("github-copilot", &ctx(t.path(), &[])));
+    }
+
+    /// A JWT whose payload expires `secs` from now. Nothing here checks the
+    /// signature, so it's a placeholder.
+    fn jwt_expiring_in(secs: i64) -> String {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let payload = URL_SAFE_NO_PAD.encode(format!(r#"{{"sub":"u1","exp":{}}}"#, now + secs));
+        format!("eyJhbGciOiJIUzI1NiJ9.{payload}.sig")
+    }
+
+    /// Where Cursor CLI writes its tokens under `home` (no env overrides).
+    #[cfg(windows)]
+    fn cursor_token_file(home: &Path) -> PathBuf {
+        home.join("AppData/Roaming/Cursor/auth.json")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn cursor_token_file(home: &Path) -> PathBuf {
+        home.join(".config/cursor/auth.json")
+    }
+
+    #[test]
+    fn cursor_profile_cache_is_not_a_login() {
+        // What an expired session leaves behind: the profile Cursor caches in
+        // cli-config.json outlives the tokens it describes.
         let t = tempfile::tempdir().unwrap();
         write(
             &t.path().join(".cursor/cli-config.json"),
-            r#"{"version":1}"#,
+            r#"{"authInfo":{"email":"a@b.c","displayName":"A","userId":1,"authId":"x"}}"#,
         );
+        TEST_OS_CREDENTIALS.with(|c| *c.borrow_mut() = Some(vec![]));
         assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
-        write(
-            &t.path().join(".cursor/cli-config.json"),
-            r#"{"authInfo":{"email":"a@b.c"}}"#,
-        );
+        TEST_OS_CREDENTIALS.with(|c| *c.borrow_mut() = None);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn cursor_needs_an_access_token_that_has_not_expired() {
+        let t = tempfile::tempdir().unwrap();
+        let file = cursor_token_file(t.path());
+        let tokens = |access: &str| format!(r#"{{"accessToken":"{access}","refreshToken":"r"}}"#);
+
+        write(&file, &tokens(&jwt_expiring_in(3600)));
         assert!(fires("cursor-cli", &ctx(t.path(), &[])));
 
-        let t2 = tempfile::tempdir().unwrap();
-        let xdg = t2.path().join("cfg");
+        // Both tokens past their expiry, as on the machine that reported this.
+        write(&file, &tokens(&jwt_expiring_in(-60)));
+        assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
+
+        // Cursor already refuses a token with under five minutes left.
+        write(&file, &tokens(&jwt_expiring_in(120)));
+        assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
+
+        // Without a refresh token Cursor counts itself signed out.
         write(
-            &xdg.join("cursor/cli-config.json"),
-            r#"{"authInfo":{"email":"a@b.c"}}"#,
+            &file,
+            &format!(r#"{{"accessToken":"{}"}}"#, jwt_expiring_in(3600)),
         );
-        let xdg = xdg.to_string_lossy().into_owned();
+        assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
+
+        // A token that isn't a JWT has no expiry to trust.
+        write(&file, &tokens("opaque-token"));
+        assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cursor_tokens_follow_appdata() {
+        let t = tempfile::tempdir().unwrap();
+        let roaming = t.path().join("Roaming");
+        write(
+            &roaming.join("Cursor/auth.json"),
+            &format!(
+                r#"{{"accessToken":"{}","refreshToken":"r"}}"#,
+                jwt_expiring_in(3600)
+            ),
+        );
+        let appdata = roaming.to_string_lossy().into_owned();
+        assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
         assert!(fires(
             "cursor-cli",
-            &ctx(t2.path(), &[("XDG_CONFIG_HOME", &xdg)])
+            &ctx(t.path(), &[("APPDATA", &appdata)])
         ));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn cursor_tokens_follow_xdg_config_home() {
+        let t = tempfile::tempdir().unwrap();
+        let xdg = t.path().join("cfg");
+        write(
+            &xdg.join("cursor/auth.json"),
+            &format!(
+                r#"{{"accessToken":"{}","refreshToken":"r"}}"#,
+                jwt_expiring_in(3600)
+            ),
+        );
+        let xdg = xdg.to_string_lossy().into_owned();
+        assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
+        assert!(fires(
+            "cursor-cli",
+            &ctx(t.path(), &[("XDG_CONFIG_HOME", &xdg)])
+        ));
+    }
+
+    /// macOS keeps the tokens in the login keychain, where reading the
+    /// secret (and so its expiry) could prompt: the item's presence counts.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cursor_keychain_tokens_count_on_macos() {
+        let t = tempfile::tempdir().unwrap();
+        TEST_OS_CREDENTIALS.with(|c| *c.borrow_mut() = Some(vec![]));
+        assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
+        TEST_OS_CREDENTIALS.with(|c| {
+            *c.borrow_mut() = Some(vec![("cursor-access-token".into(), "cursor-user".into())])
+        });
+        assert!(fires("cursor-cli", &ctx(t.path(), &[])));
+        TEST_OS_CREDENTIALS.with(|c| *c.borrow_mut() = None);
     }
 
     #[test]
@@ -919,6 +1139,51 @@ mod tests {
         assert!(fires(
             "hermes-agent",
             &ctx(t4.path(), &[("ANTHROPIC_API_KEY", "sk-ant")])
+        ));
+    }
+
+    #[test]
+    fn hermes_pooled_credential_counts_but_an_empty_pool_does_not() {
+        // What `hermes model` leaves for its Copilot provider: a pooled
+        // credential backed by the GitHub CLI, with no `active_provider` and
+        // no key in `.env`. Hermes runs fine on it.
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join(HERMES_HOME_DIR_FOR_TESTS);
+        write(
+            &home.join("auth.json"),
+            r#"{"version":1,"providers":{},"credential_pool":{"copilot":[{"id":"c1","label":"gh auth token","auth_type":"api_key","source":"gh_cli","priority":0,"last_status":null}]},"updated_at":"2026-11-28T00:00:00Z"}"#,
+        );
+        assert!(fires("hermes-agent", &ctx(t.path(), &[])));
+
+        write(
+            &home.join("auth.json"),
+            r#"{"version":1,"providers":{},"credential_pool":{"copilot":[]}}"#,
+        );
+        assert!(!fires("hermes-agent", &ctx(t.path(), &[])));
+    }
+
+    #[test]
+    fn kimi_cli_keeps_the_same_token_in_its_share_dir() {
+        // The Python kimi-cli (also `kimi`) writes it under ~/.kimi.
+        let t = tempfile::tempdir().unwrap();
+        write(
+            &t.path().join(".kimi/credentials/kimi-code.json"),
+            r#"{"access_token":"tok","refresh_token":"r","expires_at":1.0,"scope":"s","token_type":"Bearer","expires_in":900.0}"#,
+        );
+        assert!(fires("kimi-code", &ctx(t.path(), &[])));
+
+        // KIMI_SHARE_DIR relocates it.
+        let t2 = tempfile::tempdir().unwrap();
+        let share = t2.path().join("share");
+        write(
+            &share.join("credentials/kimi-code.json"),
+            r#"{"access_token":"tok","refresh_token":"r"}"#,
+        );
+        let share = share.to_string_lossy().into_owned();
+        assert!(!fires("kimi-code", &ctx(t2.path(), &[])));
+        assert!(fires(
+            "kimi-code",
+            &ctx(t2.path(), &[("KIMI_SHARE_DIR", &share)])
         ));
     }
 

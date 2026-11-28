@@ -166,6 +166,20 @@ pub enum AuthIndicator {
     /// hands the agent at spawn (Grok Build's xAI key, the Antigravity SDK's
     /// Gemini key).
     FleetifyKey { provider: &'static str },
+    /// A JSON credential file, located like `ConfigFile`, whose `field` is a
+    /// JWT that is still valid for at least `min_ttl_secs` (its `exp` claim),
+    /// with every field in `with` holding something too. For agents that
+    /// gate on the token itself: an expired token stays on disk until the
+    /// next login (Cursor).
+    JwtInFile {
+        env: &'static str,
+        env_subdir: &'static str,
+        home_dir: &'static str,
+        file: &'static str,
+        field: &'static str,
+        with: &'static [&'static str],
+        min_ttl_secs: u64,
+    },
 }
 
 /// Per-OS install command set. Resolved at scan time by
@@ -931,12 +945,21 @@ const CODEX_INDICATORS: &[AuthIndicator] = &[
 // Kimi Code (`@moonshot-ai/kimi-code`) keeps its device-flow token in
 // `$KIMI_CODE_HOME` (else `~/.kimi-code`) `/credentials/kimi-code.json`. A
 // revoked token stays on disk as a tombstone with an empty `access_token`, and
-// `kimi logout` deletes the file, so the token field is the signal.
+// `kimi logout` deletes the file, so the token field is the signal. The Python
+// kimi-cli 1.x, also installed as `kimi`, writes the same file under its share
+// dir: `$KIMI_SHARE_DIR`, else `~/.kimi` (verified on kimi-cli 1.46).
 const KIMI_CLI_INDICATORS: &[AuthIndicator] = &[
     AuthIndicator::ConfigFile {
         env: "KIMI_CODE_HOME",
         env_subdir: "",
         home_dir: ".kimi-code",
+        file: "credentials/kimi-code.json",
+        field: Some("access_token"),
+    },
+    AuthIndicator::ConfigFile {
+        env: "KIMI_SHARE_DIR",
+        env_subdir: "",
+        home_dir: ".kimi",
         file: "credentials/kimi-code.json",
         field: Some("access_token"),
     },
@@ -1009,11 +1032,12 @@ const HERMES_PROVIDER_KEYS: &[&str] = &[
     "ACTUAL_API_KEY",
 ];
 
-/// Hermes has a model provider configured: an OAuth / pooled login in
-/// `auth.json` (`active_provider`), a provider key in the environment or its
-/// `.env` (where `hermes model` writes it), or a local model server in
-/// `config.yaml`. The installer copies template `config.yaml` and `.env` files
-/// into place, so their existence alone means nothing.
+/// Hermes has a model provider configured: an OAuth login in `auth.json`
+/// (`active_provider`), a pooled credential there (`credential_pool`, e.g. the
+/// Copilot provider backed by `gh auth token`), a provider key in the
+/// environment or its `.env` (where `hermes model` writes it), or a local
+/// model server in `config.yaml`. The installer copies template `config.yaml`
+/// and `.env` files into place, so their existence alone means nothing.
 const HERMES_CLI_INDICATORS: &[AuthIndicator] = &[
     AuthIndicator::ConfigFile {
         env: "HERMES_HOME",
@@ -1021,6 +1045,13 @@ const HERMES_CLI_INDICATORS: &[AuthIndicator] = &[
         home_dir: HERMES_HOME_DIR,
         file: "auth.json",
         field: Some("active_provider"),
+    },
+    AuthIndicator::ConfigFile {
+        env: "HERMES_HOME",
+        env_subdir: "",
+        home_dir: HERMES_HOME_DIR,
+        file: "auth.json",
+        field: Some("credential_pool"),
     },
     AuthIndicator::ProviderKey {
         env: "HERMES_HOME",
@@ -1036,28 +1067,16 @@ const HERMES_CLI_INDICATORS: &[AuthIndicator] = &[
     },
 ];
 
-// Cursor CLI records login state as an `authInfo` object inside
-// `cli-config.json` (email/userId/authId). The object is present only while
-// logged in and is removed by `cursor-agent logout` (verified against Cursor
-// Agent 2026.05.28), while the file itself persists, so the field is the
-// signal. The config dir is `$CURSOR_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cursor`
-// when set, else `~/.cursor`. `CURSOR_API_KEY` / `CURSOR_AUTH_TOKEN` cover
-// headless auth (cursor.com/docs/cli/acp).
+// Cursor CLI counts itself signed in when it holds an access token with more
+// than five minutes left and a refresh token (its ACP server decides this once
+// at start-up, without refreshing first), or when it's given `CURSOR_API_KEY` /
+// `CURSOR_AUTH_TOKEN` (verified against Cursor Agent 2026.05.28). The tokens
+// live in `%APPDATA%\Cursor\auth.json` on Windows and
+// `$XDG_CONFIG_HOME/cursor/auth.json` (else `~/.config/cursor`) on Linux, and
+// stay there after they expire. The `authInfo` profile in `cli-config.json` is
+// a cache that outlives them, so it isn't a signal.
 const CURSOR_CLI_INDICATORS: &[AuthIndicator] = &[
-    AuthIndicator::ConfigFile {
-        env: "CURSOR_CONFIG_DIR",
-        env_subdir: "",
-        home_dir: ".cursor",
-        file: "cli-config.json",
-        field: Some("authInfo"),
-    },
-    AuthIndicator::ConfigFile {
-        env: "XDG_CONFIG_HOME",
-        env_subdir: "cursor",
-        home_dir: ".cursor",
-        file: "cli-config.json",
-        field: Some("authInfo"),
-    },
+    CURSOR_TOKENS,
     AuthIndicator::EnvVar {
         name: "CURSOR_API_KEY",
     },
@@ -1065,6 +1084,41 @@ const CURSOR_CLI_INDICATORS: &[AuthIndicator] = &[
         name: "CURSOR_AUTH_TOKEN",
     },
 ];
+
+/// Cursor treats a token as expired five minutes early.
+const CURSOR_TOKEN_MIN_TTL_SECS: u64 = 300;
+
+#[cfg(windows)]
+const CURSOR_TOKENS: AuthIndicator = AuthIndicator::JwtInFile {
+    env: "APPDATA",
+    env_subdir: "Cursor",
+    home_dir: "AppData/Roaming/Cursor",
+    file: "auth.json",
+    field: "accessToken",
+    with: &["refreshToken"],
+    min_ttl_secs: CURSOR_TOKEN_MIN_TTL_SECS,
+};
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const CURSOR_TOKENS: AuthIndicator = AuthIndicator::JwtInFile {
+    env: "XDG_CONFIG_HOME",
+    env_subdir: "cursor",
+    home_dir: ".config/cursor",
+    file: "auth.json",
+    field: "accessToken",
+    with: &["refreshToken"],
+    min_ttl_secs: CURSOR_TOKEN_MIN_TTL_SECS,
+};
+
+/// On macOS the tokens are login-keychain items. Reading one (to see its
+/// expiry) could prompt, so the item's presence is the signal there, and an
+/// expired login is caught when Cursor refuses to start
+/// (`cli_auth::note_sign_in_rejected`).
+#[cfg(target_os = "macos")]
+const CURSOR_TOKENS: AuthIndicator = AuthIndicator::OsCredential {
+    service: "cursor-access-token",
+    user: "cursor-user",
+};
 
 // Grok Build: `grok login` (browser or device OAuth) stores the session in
 // `$GROK_HOME` (else `~/.grok`) `/auth.json`, and `grok logout` clears it. An
@@ -1128,10 +1182,18 @@ const OLLAMA_CLI_INDICATORS: &[AuthIndicator] = &[];
 // Copilot looks for credentials in this order: `COPILOT_GITHUB_TOKEN`,
 // `GH_TOKEN`, `GITHUB_TOKEN`, the token `copilot login` stored (OS keychain,
 // service `copilot-cli`, or plaintext), then the GitHub CLI's login. A stored
-// login is listed in `config.json`'s `logged_in_users` (`$COPILOT_HOME`, else
-// `~/.copilot`), which logout empties; the file itself exists after any run.
+// login is listed in `config.json` (`$COPILOT_HOME`, else `~/.copilot`), which
+// logout empties; the file itself exists after any run. Current builds write
+// `loggedInUsers` under a `//` comment header, older ones `logged_in_users`.
 // The GitHub CLI fallback is `gh`'s `hosts.yml` (`cli_auth` checks it).
 const GITHUB_COPILOT_INDICATORS: &[AuthIndicator] = &[
+    AuthIndicator::ConfigFile {
+        env: "COPILOT_HOME",
+        env_subdir: "",
+        home_dir: ".copilot",
+        file: "config.json",
+        field: Some("loggedInUsers"),
+    },
     AuthIndicator::ConfigFile {
         env: "COPILOT_HOME",
         env_subdir: "",
@@ -2316,11 +2378,8 @@ mod tests {
         assert_eq!(c.bin, "cursor-agent");
         // Models are sourced live from the ACP session (like OpenCode).
         assert!(c.default_models.is_empty());
-        // Login state is the `authInfo` field, not a file/env existence check.
-        assert!(c.auth_indicators.iter().any(|i| matches!(
-            i,
-            AuthIndicator::ConfigFile { field: Some(field), .. } if *field == "authInfo"
-        )));
+        // Sign-in detection (token expiry, not the cached `authInfo` profile)
+        // is covered by the cursor tests in `cli_auth`.
         // Shell-installer agent: per-OS hints, empty universal hint.
         assert!(c.install_hint.is_empty() && c.install_hints.is_some());
     }
