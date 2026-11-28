@@ -387,6 +387,17 @@ function InsightsList({ insights }: { insights: Insight[] }) {
 
 /* ── Session row ───────────────────────────────────────────────── */
 
+/** The status cell of a row whose session is open outside Fleetify, by what
+ *  the session does there: the ring, the label and the label's color. Each
+ *  reuses the look the row already has for a turn Fleetify runs, a row at
+ *  rest and a row that waits. Only the word for work differs: RUNNING is a
+ *  turn Fleetify runs and can stop. */
+const EXTERNAL_STATUS = {
+  working:   { ring: "running", label: "WORKING", color: C_GREEN },
+  idle:      { ring: "idle",    label: "IDLE",    color: "var(--c-dim)" },
+  needs_you: { ring: "waiting", label: "WAITING", color: C_ORANGE },
+} as const;
+
 /** Exported for tests. */
 export const SessionRow = memo(function SessionRow({ session, detail, onOpen, onOpenChat }: {
   session: Session; detail: SessionDetail | undefined; onOpen: (id: string) => void;
@@ -425,20 +436,22 @@ export const SessionRow = memo(function SessionRow({ session, detail, onOpen, on
   const project = session.project_path ? folderName(session.project_path) : null;
   const msgCount = detail?.message_count ?? cs?.messages?.length ?? 0;
   const ago = relativeAgo(session.last_accessed ?? session.created_at);
-  const statusLabel = isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
-  const statusColor = isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
-  // While the session is open outside Fleetify, the ring shows what it is
-  // doing there. `status` can't: it says only whether Fleetify runs a turn
-  // on the row, so it stays idle while a terminal session works.
-  const ringStatus = session.external_where
-    ? (session.external_state === "needs_you" ? "waiting" : session.external_state === "working" ? "running" : "idle")
-    : isWaiting ? "waiting" : isError ? "error" : session.status;
+  // While the session is open outside Fleetify, the status cell shows what
+  // it is doing there. `status` can't: it says only whether Fleetify runs a
+  // turn on the row, so it stays idle while a terminal session works.
+  // `isRunning` stays as it is for the menu's Stop, which is Fleetify's turn.
+  const external = session.external_where ? EXTERNAL_STATUS[session.external_state ?? "idle"] : null;
+  const ringStatus = external ? external.ring : isWaiting ? "waiting" : isError ? "error" : session.status;
+  const statusLabel = external ? external.label : isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
+  const statusColor = external ? external.color : isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
+  // The waiting tint and the strip at the row's left edge.
+  const showsWaiting = external ? external.ring === "waiting" : isWaiting;
   return (
     <>
     <button onClick={() => onOpen(session.id)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
       onContextMenu={e => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}
-      style={{ position: "relative", display: "flex", flexDirection: "column", gap: 0, width: "100%", padding: "12px 16px", border: "none", borderBottom: "1px solid var(--c-brd)", cursor: "pointer", textAlign: "left", background: isWaiting ? "rgba(251,146,60,0.05)" : hovered ? "var(--c-srf)" : "transparent", transition: "background 0.12s", fontFamily: "inherit" }}>
-      {isWaiting && <span aria-hidden style={{ position: "absolute", left: 0, top: 12, bottom: 12, width: 2, background: C_ORANGE, borderRadius: 2 }} />}
+      style={{ position: "relative", display: "flex", flexDirection: "column", gap: 0, width: "100%", padding: "12px 16px", border: "none", borderBottom: "1px solid var(--c-brd)", cursor: "pointer", textAlign: "left", background: showsWaiting ? "rgba(251,146,60,0.05)" : hovered ? "var(--c-srf)" : "transparent", transition: "background 0.12s", fontFamily: "inherit" }}>
+      {showsWaiting && <span aria-hidden style={{ position: "absolute", left: 0, top: 12, bottom: 12, width: 2, background: C_ORANGE, borderRadius: 2 }} />}
       <div style={{ display: "flex", alignItems: "center", gap: 8, width: "100%" }}>
         <StatusRing status={ringStatus} size={11} />
         {session.tool && <ProviderLogo tool={session.tool} size={11} />}
