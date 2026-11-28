@@ -1,0 +1,1008 @@
+//! The mirror: what a CLI writes into its transcript becomes messages of the
+//! row linked to it, so the chat shows a terminal's conversation like any
+//! other.
+//!
+//! A row is linked by `transcript_path`. Its cursor (`transcript_offset` and
+//! `transcript_leaf`) says how far the transcript has been read. Each import
+//! reads the lines after the cursor, stores the messages they add under
+//! their upstream `uuid`, and moves the cursor.
+//!
+//! Fleetify's own turns on such a row end up in the same transcript, written
+//! by the CLI Fleetify runs. Fleetify stores those messages itself while they
+//! stream, so the importer must not take them: [`advance_to_end`] moves the
+//! cursor past them once the turn is over.
+//!
+//! Nothing here reports to the activity log or to telemetry.
+
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Duration, Utc};
+use serde_json::json;
+use sqlx::{Sqlite, SqlitePool, Transaction};
+
+use super::transcript::{self, Cursor, ReadOutcome};
+use crate::services::claude_history::HistoryMessage;
+use crate::session_manager::SessionManager;
+
+/// Messages written per transaction. A long transcript's first import is
+/// tens of thousands of them, and the commit after each batch lets the app's
+/// other writers in.
+const BATCH: usize = 500;
+
+/// How long after its session closed a row is still read: the final pass,
+/// for what the CLI wrote on its way out.
+const FINAL_PASS_SECS: i64 = 30;
+
+/// What a transcript holds for its row.
+enum Read {
+    /// Nothing: the file is missing or can't be read.
+    Missing,
+    /// The lines after the cursor continue the conversation.
+    Appended {
+        messages: Vec<HistoryMessage>,
+        cursor: Cursor,
+    },
+    /// The whole conversation, read from the start.
+    Whole {
+        messages: Vec<HistoryMessage>,
+        cursor: Cursor,
+        /// What the row imported so far no longer matches the transcript:
+        /// the user went back on it, or it is another file.
+        stale: bool,
+    },
+}
+
+/// Read `path` from `cursor` on, or all of it for a row that has none.
+/// Blocking file work.
+fn read(path: &Path, cursor: Option<&Cursor>) -> Read {
+    let whole = |stale| match transcript::rebuild(path) {
+        Some((messages, cursor)) => Read::Whole {
+            messages,
+            cursor,
+            stale,
+        },
+        None => Read::Missing,
+    };
+    let Some(cursor) = cursor else {
+        return whole(false);
+    };
+    match transcript::read_since(path, cursor) {
+        ReadOutcome::Appended { messages, cursor } => Read::Appended { messages, cursor },
+        ReadOutcome::Rebuild => whole(true),
+        ReadOutcome::Missing => Read::Missing,
+    }
+}
+
+/// Bring the messages of one row up to date with its transcript. Returns how
+/// many it stored, and tells the row's viewers when that is more than none.
+///
+/// A row that is linked to no transcript, or whose transcript is missing, is
+/// left as it is.
+///
+/// Three cases:
+///
+/// - The row has a cursor and the lines after it continue the conversation:
+///   their messages are added.
+/// - The row has no cursor yet. The whole conversation is read, and what is
+///   newer than the newest message Fleetify wrote itself is added.
+/// - The lines after the cursor go back on what was imported (a rewind), or
+///   the file is another one. The messages imported so far are deleted and
+///   the whole conversation is read again, as for a row without a cursor.
+///   The messages Fleetify wrote itself are never deleted.
+///
+/// "Newer than Fleetify's newest" is what keeps Fleetify's own turns from
+/// coming in a second time: the transcript holds them too, and nothing in it
+/// tells them from the terminal's. So a whole read leaves out the terminal's
+/// messages from before that point as well.
+pub async fn import_session(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    session_id: &str,
+) -> anyhow::Result<usize> {
+    let Some((path, before)) = link(pool, session_id).await? else {
+        return Ok(0);
+    };
+    let from = before.clone();
+    let read = tokio::task::spawn_blocking(move || read(&path, from.as_ref())).await?;
+
+    let (messages, cursor, stale) = match read {
+        Read::Missing => return Ok(0),
+        Read::Appended { messages, cursor } => (messages, cursor, false),
+        Read::Whole {
+            mut messages,
+            cursor,
+            stale,
+        } => {
+            if let Some(newest) = newest_own(pool, session_id).await? {
+                messages.retain(|message| is_after(&message.timestamp, newest));
+            }
+            (messages, cursor, stale)
+        }
+    };
+    if stale {
+        tracing::debug!(
+            session = %session_id,
+            "the transcript no longer continues what was imported: reading it afresh"
+        );
+    }
+
+    let count = store(pool, session_id, &messages, stale).await?;
+    // Most passes find nothing new. They write nothing.
+    if before.as_ref() != Some(&cursor) {
+        save_cursor(pool, session_id, &cursor).await?;
+    }
+    if count > 0 {
+        sm.send_to_session_ws(
+            session_id,
+            json!({
+                "type": "transcript_imported",
+                "session_id": session_id,
+                "count": count,
+            }),
+        );
+    }
+    Ok(count)
+}
+
+/// Move the row's cursor to the end of its transcript without importing
+/// what lies before it. Call it when a turn Fleetify ran on the row is over:
+/// Fleetify stored that turn's messages itself.
+///
+/// A row that is linked to no transcript, or whose transcript is missing, is
+/// left as it is.
+pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Result<()> {
+    let Some((path, _)) = link(pool, session_id).await? else {
+        return Ok(());
+    };
+    let end = tokio::task::spawn_blocking(move || transcript::end_cursor(&path)).await?;
+    match end {
+        Some(cursor) => save_cursor(pool, session_id, &cursor).await,
+        None => Ok(()),
+    }
+}
+
+/// One pass over the rows whose session is open outside Fleetify, or closed
+/// within the last half minute. Returns how many messages it stored.
+///
+/// A row that fails is logged and left for the next pass. It never keeps the
+/// other rows from being read.
+pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<Utc>) -> usize {
+    // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
+    let final_pass_from = (now - Duration::seconds(FINAL_PASS_SECS)).to_rfc3339();
+    let rows: Vec<String> = match sqlx::query_scalar(
+        "SELECT id FROM sessions \
+         WHERE transcript_path IS NOT NULL AND archived_at IS NULL \
+         AND (external_where IS NOT NULL OR external_closed_at >= ?)",
+    )
+    .bind(final_pass_from)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("could not list the rows to mirror: {e:#}");
+            return 0;
+        }
+    };
+
+    let mut stored = 0;
+    for id in rows {
+        match import_session(pool, sm, &id).await {
+            Ok(count) => stored += count,
+            Err(e) => tracing::warn!(session = %id, "could not mirror a transcript: {e:#}"),
+        }
+    }
+    stored
+}
+
+/// The transcript a row is linked to, and its cursor. `None` when the row is
+/// linked to none, or doesn't exist. A row that was never imported has no
+/// cursor.
+async fn link(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> anyhow::Result<Option<(PathBuf, Option<Cursor>)>> {
+    let row: Option<(Option<String>, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT transcript_path, transcript_offset, transcript_leaf FROM sessions WHERE id = ?",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((Some(path), offset, leaf)) = row else {
+        return Ok(None);
+    };
+    let cursor = offset.map(|offset| Cursor {
+        // Never negative: only `save_cursor` writes it.
+        offset: u64::try_from(offset).unwrap_or(0),
+        leaf,
+    });
+    Ok(Some((PathBuf::from(path), cursor)))
+}
+
+async fn save_cursor(pool: &SqlitePool, session_id: &str, cursor: &Cursor) -> anyhow::Result<()> {
+    sqlx::query("UPDATE sessions SET transcript_offset = ?, transcript_leaf = ? WHERE id = ?")
+        .bind(i64::try_from(cursor.offset)?)
+        .bind(&cursor.leaf)
+        .bind(session_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// When Fleetify last wrote a message of the row itself: the newest one that
+/// was not imported. Imported messages don't count. They can't be stored
+/// twice anyway, so an import that stopped halfway resumes without a gap.
+async fn newest_own(pool: &SqlitePool, session_id: &str) -> anyhow::Result<Option<DateTime<Utc>>> {
+    let timestamps: Vec<String> = sqlx::query_scalar(
+        "SELECT timestamp FROM messages WHERE session_id = ? AND upstream_uuid IS NULL",
+    )
+    .bind(session_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(timestamps.iter().filter_map(|stamp| instant(stamp)).max())
+}
+
+/// A stored timestamp as a point in time. The CLI writes `…Z` with
+/// milliseconds and Fleetify `…+00:00` with nanoseconds, so the two don't
+/// compare as text.
+fn instant(timestamp: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(timestamp)
+        .ok()
+        .map(|time| time.with_timezone(&Utc))
+}
+
+/// Whether a transcript entry is newer than `newest`. One whose timestamp
+/// can't be read counts as newer: better a message shown twice than one
+/// missing.
+fn is_after(timestamp: &str, newest: DateTime<Utc>) -> bool {
+    instant(timestamp).is_none_or(|time| time > newest)
+}
+
+/// Store `messages` as messages of the row, oldest first, a batch per
+/// transaction. With `replace`, the messages imported before are deleted
+/// first, in the first batch's transaction, so a short conversation is
+/// replaced in one step. The messages Fleetify wrote itself stay.
+///
+/// Returns how many rows were written. That can be fewer than `messages`:
+/// the CLI now and then writes one entry twice, and an entry the row holds
+/// already is skipped.
+async fn store(
+    pool: &SqlitePool,
+    session_id: &str,
+    messages: &[HistoryMessage],
+    replace: bool,
+) -> anyhow::Result<usize> {
+    if messages.is_empty() && !replace {
+        return Ok(0);
+    }
+    let mut written = 0;
+    let mut tx = pool.begin().await?;
+    if replace {
+        sqlx::query("DELETE FROM messages WHERE session_id = ? AND upstream_uuid IS NOT NULL")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    for (index, message) in messages.iter().enumerate() {
+        if index > 0 && index % BATCH == 0 {
+            tx.commit().await?;
+            tx = pool.begin().await?;
+        }
+        written += insert(&mut tx, session_id, message).await?;
+    }
+    tx.commit().await?;
+    Ok(written)
+}
+
+/// Store one transcript message under its upstream `uuid`. Returns 1, or 0
+/// when the row has that entry already.
+///
+/// The message gets an id of its own instead of the upstream one, because
+/// `messages.id` is unique across all rows and one conversation can be
+/// mirrored into more than one of them.
+async fn insert(
+    tx: &mut Transaction<'_, Sqlite>,
+    session_id: &str,
+    message: &HistoryMessage,
+) -> anyhow::Result<usize> {
+    let done = sqlx::query(
+        "INSERT OR IGNORE INTO messages \
+         (id, session_id, role, content, model, cost_usd, timestamp, upstream_uuid) \
+         VALUES (?,?,?,?,?,0.0,?,?)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(session_id)
+    .bind(&message.role)
+    .bind(serde_json::to_string(&message.content)?)
+    .bind(&message.model)
+    .bind(&message.timestamp)
+    .bind(&message.id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(done.rows_affected() as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::message::Message;
+    use crate::models::session::Session;
+    use serde_json::{json, Value};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    const ROW: &str = "row-1";
+    const MODEL: &str = "claude-test-1";
+
+    fn now() -> DateTime<Utc> {
+        "2026-11-27T12:00:00Z".parse().expect("a timestamp")
+    }
+
+    /// One transcript line in the key shape Claude Code writes, ended by its
+    /// newline. `clock` is its time of day, `HH:MM`.
+    fn entry(uuid: &str, parent: Option<&str>, kind: &str, clock: &str, content: Value) -> String {
+        let mut message = json!({"role": kind, "content": content});
+        if kind == "assistant" {
+            message["model"] = json!(MODEL);
+        }
+        let mut line = json!({
+            "type": kind,
+            "uuid": uuid,
+            "parentUuid": parent,
+            "isSidechain": false,
+            "timestamp": format!("2026-11-27T{clock}:00.000Z"),
+            "message": message,
+        })
+        .to_string();
+        line.push('\n');
+        line
+    }
+
+    /// A prompt. As in a real transcript, its content is a plain string.
+    fn user(uuid: &str, parent: Option<&str>, clock: &str) -> String {
+        entry(uuid, parent, "user", clock, json!(format!("prompt {uuid}")))
+    }
+
+    /// A reply in words.
+    fn assistant(uuid: &str, parent: Option<&str>, clock: &str) -> String {
+        let text = json!({"type": "text", "text": format!("reply {uuid}")});
+        entry(uuid, parent, "assistant", clock, json!([text]))
+    }
+
+    /// An assistant entry that only calls a tool.
+    fn tool_call(uuid: &str, parent: Option<&str>, clock: &str) -> String {
+        let call =
+            json!({"type": "tool_use", "id": format!("toolu_{uuid}"), "name": "Bash", "input": {}});
+        entry(uuid, parent, "assistant", clock, json!([call]))
+    }
+
+    /// A user entry that only carries the result of the call made in entry
+    /// `call`. As in a real transcript, that entry is its parent.
+    fn tool_result(uuid: &str, call: &str, clock: &str) -> String {
+        let result = json!({"type": "tool_result", "tool_use_id": format!("toolu_{call}"), "content": "done"});
+        entry(uuid, Some(call), "user", clock, json!([result]))
+    }
+
+    /// A conversation of `count` entries `u0`, `u1`, …, prompts and replies
+    /// in turn, all with the same timestamp.
+    fn chain(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|n| {
+                let uuid = format!("u{n}");
+                let parent = n.checked_sub(1).map(|before| format!("u{before}"));
+                if n % 2 == 0 {
+                    user(&uuid, parent.as_deref(), "10:00")
+                } else {
+                    assistant(&uuid, parent.as_deref(), "10:00")
+                }
+            })
+            .collect()
+    }
+
+    /// `line` with another timestamp.
+    fn stamped(line: &str, timestamp: &str) -> String {
+        let mut entry: Value = serde_json::from_str(line).expect("a transcript line");
+        entry["timestamp"] = json!(timestamp);
+        format!("{entry}\n")
+    }
+
+    fn append(transcript: &Path, lines: &[String]) {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .expect("open the transcript")
+            .write_all(lines.concat().as_bytes())
+            .expect("append to the transcript");
+    }
+
+    /// The transcript's size, as a stored cursor holds it.
+    fn len(transcript: &Path) -> i64 {
+        std::fs::metadata(transcript).expect("the transcript").len() as i64
+    }
+
+    struct Fixture {
+        pool: SqlitePool,
+        sm: SessionManager,
+        dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            Self {
+                pool: crate::db::init_pool("sqlite::memory:")
+                    .await
+                    .expect("open in-memory db"),
+                sm: SessionManager::for_tests(),
+                dir: tempfile::tempdir().expect("a temp dir"),
+            }
+        }
+
+        /// A row with only the NOT NULL columns of `sessions` that have no
+        /// default: it is linked to no transcript.
+        async fn unlinked(&self, id: &str) {
+            sqlx::query(
+                "INSERT INTO sessions (id,title,tool,command,created_at) \
+                 VALUES (?,?,'claude-code','claude-code','2026-11-27T08:00:00Z')",
+            )
+            .bind(id)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .expect("insert session row");
+        }
+
+        /// A row linked to a transcript of its own that holds `lines`, never
+        /// imported so far. Returns the transcript.
+        async fn linked(&self, id: &str, lines: &[String]) -> PathBuf {
+            let transcript = self.dir.path().join(format!("{id}.jsonl"));
+            std::fs::write(&transcript, lines.concat()).expect("write the transcript");
+            self.unlinked(id).await;
+            sqlx::query("UPDATE sessions SET transcript_path = ? WHERE id = ?")
+                .bind(transcript.to_str().expect("a UTF-8 path"))
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .expect("link the row");
+            transcript
+        }
+
+        /// `UPDATE sessions SET <assignment>` on one row.
+        async fn set(&self, id: &str, assignment: &str) {
+            let done = sqlx::query(&format!("UPDATE sessions SET {assignment} WHERE id = ?"))
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .expect("update session row");
+            assert_eq!(done.rows_affected(), 1, "no row {id}");
+        }
+
+        /// A message of `session` that Fleetify wrote itself: it has no
+        /// upstream `uuid`.
+        async fn own_message(&self, id: &str, session: &str, timestamp: &str) {
+            sqlx::query(
+                "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+                 VALUES (?,?,'user','[]',0.0,?)",
+            )
+            .bind(id)
+            .bind(session)
+            .bind(timestamp)
+            .execute(&self.pool)
+            .await
+            .expect("insert message");
+        }
+
+        async fn import(&self, session: &str) -> usize {
+            import_session(&self.pool, &self.sm, session)
+                .await
+                .expect("the import succeeds")
+        }
+
+        /// The transcript entries `session` holds as messages, by their
+        /// upstream `uuid`, in the order the chat shows them.
+        async fn imported(&self, session: &str) -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT upstream_uuid FROM messages \
+                 WHERE session_id = ? AND upstream_uuid IS NOT NULL ORDER BY timestamp, rowid",
+            )
+            .bind(session)
+            .fetch_all(&self.pool)
+            .await
+            .expect("read the messages")
+        }
+
+        /// The ids of the messages of `session` that Fleetify wrote itself.
+        async fn own(&self, session: &str) -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT id FROM messages \
+                 WHERE session_id = ? AND upstream_uuid IS NULL ORDER BY timestamp, rowid",
+            )
+            .bind(session)
+            .fetch_all(&self.pool)
+            .await
+            .expect("read the messages")
+        }
+
+        /// The stored cursor: `transcript_offset` and `transcript_leaf`.
+        async fn cursor(&self, session: &str) -> (Option<i64>, Option<String>) {
+            sqlx::query_as("SELECT transcript_offset, transcript_leaf FROM sessions WHERE id = ?")
+                .bind(session)
+                .fetch_one(&self.pool)
+                .await
+                .expect("the row exists")
+        }
+
+        /// Every column of a row, to tell whether something changed it.
+        async fn row(&self, session: &str) -> Value {
+            let row = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+                .bind(session)
+                .fetch_one(&self.pool)
+                .await
+                .expect("the row exists");
+            serde_json::to_value(row).expect("a session serializes")
+        }
+    }
+
+    fn announcement(session: &str, count: usize) -> Value {
+        json!({"type": "transcript_imported", "session_id": session, "count": count})
+    }
+
+    #[tokio::test]
+    async fn first_import_copies_the_main_chain() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+
+        assert_eq!(fx.import(ROW).await, 2);
+
+        assert_eq!(fx.imported(ROW).await, ["A", "B"]);
+        assert_eq!(
+            fx.cursor(ROW).await,
+            (Some(len(&transcript)), Some("B".to_string()))
+        );
+
+        // Nothing new in the transcript: nothing is stored twice.
+        assert_eq!(fx.import(ROW).await, 0);
+        assert_eq!(fx.imported(ROW).await, ["A", "B"]);
+    }
+
+    #[tokio::test]
+    async fn an_imported_message_is_stored_as_the_chat_reads_it() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        fx.linked(ROW, &lines).await;
+
+        fx.import(ROW).await;
+
+        let stored = sqlx::query_as::<_, Message>(
+            "SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp, rowid",
+        )
+        .bind(ROW)
+        .fetch_all(&fx.pool)
+        .await
+        .expect("read the messages");
+        let [prompt, reply] = stored.as_slice() else {
+            panic!("two messages, got {stored:?}");
+        };
+
+        assert_eq!(prompt.role, "user");
+        assert_eq!(
+            serde_json::from_str::<Value>(&prompt.content).expect("blocks as JSON"),
+            json!([{"type": "text", "text": "prompt A"}])
+        );
+        assert_eq!(prompt.model, None);
+        assert_eq!(prompt.timestamp, "2026-11-27T10:00:00.000Z");
+        assert_eq!(prompt.cost_usd, 0.0);
+
+        assert_eq!(reply.role, "assistant");
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply.content).expect("blocks as JSON"),
+            json!([{"type": "text", "text": "reply B"}])
+        );
+        assert_eq!(reply.model.as_deref(), Some(MODEL));
+        assert_eq!(reply.cost_usd, 0.0);
+
+        // A message id is Fleetify's own: the same upstream entry can be a
+        // message of more than one row.
+        for message in [prompt, reply] {
+            assert!(
+                uuid::Uuid::parse_str(&message.id).is_ok(),
+                "{} is no UUID",
+                message.id
+            );
+        }
+        assert_ne!(prompt.id, reply.id);
+    }
+
+    #[tokio::test]
+    async fn new_lines_are_appended_and_announced() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        let mut events = fx.sm.subscribe_session(ROW);
+
+        fx.import(ROW).await;
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 2)));
+
+        // Nothing new is not announced.
+        assert_eq!(fx.import(ROW).await, 0);
+        assert!(events.try_recv().is_err());
+
+        append(&transcript, &[user("C", Some("B"), "10:02")]);
+        assert_eq!(fx.import(ROW).await, 1);
+
+        assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
+        assert_eq!(
+            fx.cursor(ROW).await,
+            (Some(len(&transcript)), Some("C".to_string()))
+        );
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 1)));
+        assert!(events.try_recv().is_err(), "one event per import");
+    }
+
+    #[tokio::test]
+    async fn an_entry_written_twice_is_stored_and_counted_once() {
+        let fx = Fixture::new().await;
+        let result = tool_result("R", "T", "10:02");
+        let lines = [
+            user("A", None, "10:00"),
+            tool_call("T", Some("A"), "10:01"),
+            result.clone(),
+            result,
+        ];
+        let transcript = fx.linked(ROW, &lines).await;
+        let mut events = fx.sm.subscribe_session(ROW);
+
+        assert_eq!(fx.import(ROW).await, 3);
+        assert_eq!(fx.imported(ROW).await, ["A", "T", "R"]);
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 3)));
+
+        // The same among lines read after the cursor.
+        let again = tool_result("R2", "T2", "10:04");
+        append(
+            &transcript,
+            &[tool_call("T2", Some("R"), "10:03"), again.clone(), again],
+        );
+        assert_eq!(fx.import(ROW).await, 2);
+        assert_eq!(fx.imported(ROW).await, ["A", "T", "R", "T2", "R2"]);
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, 2)));
+    }
+
+    #[tokio::test]
+    async fn rebuild_after_rewind_replaces_imported_rows_without_duplicates() {
+        let fx = Fixture::new().await;
+        let lines = [
+            user("A", None, "10:00"),
+            assistant("B", Some("A"), "10:01"),
+            user("C", Some("B"), "10:02"),
+        ];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+        assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
+        let mut events = fx.sm.subscribe_session(ROW);
+
+        // The user goes back to A and asks something else.
+        append(&transcript, &[user("D", Some("A"), "10:03")]);
+        let imported = fx.import(ROW).await;
+
+        assert_eq!(fx.imported(ROW).await, ["A", "D"]);
+        assert_eq!(
+            fx.cursor(ROW).await,
+            (Some(len(&transcript)), Some("D".to_string()))
+        );
+        assert_eq!(events.try_recv().ok(), Some(announcement(ROW, imported)));
+
+        assert_eq!(fx.import(ROW).await, 0);
+        assert_eq!(fx.imported(ROW).await, ["A", "D"]);
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_keeps_what_fleetify_wrote() {
+        let fx = Fixture::new().await;
+        let lines = [
+            user("A", None, "10:00"),
+            assistant("B", Some("A"), "10:01"),
+            user("C", Some("B"), "10:02"),
+        ];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.own_message("mine", ROW, "2026-11-27T09:00:00+00:00")
+            .await;
+        fx.import(ROW).await;
+        assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
+
+        append(&transcript, &[user("D", Some("A"), "10:03")]);
+        fx.import(ROW).await;
+
+        assert_eq!(fx.imported(ROW).await, ["A", "D"]);
+        assert_eq!(fx.own(ROW).await, ["mine"]);
+    }
+
+    #[tokio::test]
+    async fn a_transcript_replaced_under_the_cursor_is_mirrored_afresh() {
+        let fx = Fixture::new().await;
+        let lines = [
+            user("A", None, "10:00"),
+            assistant("B", Some("A"), "10:01"),
+            user("C", Some("B"), "10:02"),
+        ];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+
+        // Shorter than what was read: not the file the cursor was taken from.
+        std::fs::write(&transcript, user("X", None, "11:00")).expect("replace the transcript");
+        fx.import(ROW).await;
+
+        assert_eq!(fx.imported(ROW).await, ["X"]);
+        assert_eq!(
+            fx.cursor(ROW).await,
+            (Some(len(&transcript)), Some("X".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn fleetify_turn_is_not_imported_after_advance_to_end() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+
+        // Fleetify runs a turn. It stores the prompt and the reply itself,
+        // and its CLI writes them to the transcript as E and F.
+        fx.own_message("prompt", ROW, "2026-11-27T10:05:00+00:00")
+            .await;
+        fx.own_message("reply", ROW, "2026-11-27T10:06:30+00:00")
+            .await;
+        append(
+            &transcript,
+            &[
+                user("E", Some("B"), "10:05"),
+                assistant("F", Some("E"), "10:06"),
+            ],
+        );
+        advance_to_end(&fx.pool, ROW)
+            .await
+            .expect("the cursor moves");
+        assert_eq!(
+            fx.cursor(ROW).await,
+            (Some(len(&transcript)), Some("F".to_string()))
+        );
+
+        // Then the terminal has the session again.
+        append(&transcript, &[user("G", Some("F"), "10:10")]);
+        assert_eq!(fx.import(ROW).await, 1);
+
+        assert_eq!(fx.imported(ROW).await, ["A", "B", "G"]);
+        assert_eq!(fx.own(ROW).await, ["prompt", "reply"]);
+    }
+
+    #[tokio::test]
+    async fn row_without_cursor_imports_only_entries_newer_than_its_newest_message() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "09:00"), assistant("B", Some("A"), "10:30")];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.own_message("earlier", ROW, "2026-11-27T08:00:00.250+00:00")
+            .await;
+        fx.own_message("newest", ROW, "2026-11-27T10:00:00.250+00:00")
+            .await;
+
+        assert_eq!(fx.import(ROW).await, 1);
+
+        assert_eq!(fx.imported(ROW).await, ["B"]);
+        assert_eq!(
+            fx.cursor(ROW).await,
+            (Some(len(&transcript)), Some("B".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn newer_is_a_matter_of_the_instant_not_of_its_spelling() {
+        let fx = Fixture::new().await;
+        // The CLI writes `Z` and milliseconds, Fleetify `+00:00`. As text,
+        // A's timestamp sorts after the stored one. It is the same instant.
+        let lines = [
+            stamped(&user("A", None, "10:00"), "2026-11-27T10:00:00.000Z"),
+            stamped(
+                &assistant("B", Some("A"), "10:00"),
+                "2026-11-27T10:00:00.001Z",
+            ),
+        ];
+        fx.linked(ROW, &lines).await;
+        fx.own_message("mine", ROW, "2026-11-27T10:00:00+00:00")
+            .await;
+
+        assert_eq!(fx.import(ROW).await, 1);
+
+        assert_eq!(fx.imported(ROW).await, ["B"]);
+    }
+
+    #[tokio::test]
+    async fn an_import_cut_short_keeps_its_full_batches_and_resumes() {
+        let fx = Fixture::new().await;
+        // One entry more than a batch, and the database refuses that one.
+        fx.linked(ROW, &chain(BATCH + 1)).await;
+        let last = format!("u{BATCH}");
+        sqlx::query(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN NEW.upstream_uuid = '{last}' \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        ))
+        .execute(&fx.pool)
+        .await
+        .expect("create the trigger");
+
+        assert!(import_session(&fx.pool, &fx.sm, ROW).await.is_err());
+
+        // The full batch before it was committed on its own, and the row
+        // still has no cursor.
+        assert_eq!(fx.imported(ROW).await.len(), BATCH);
+        assert_eq!(fx.cursor(ROW).await, (None, None));
+
+        // The next import adds what is missing, though every entry is of the
+        // same millisecond as the newest one stored.
+        sqlx::query("DROP TRIGGER refuse")
+            .execute(&fx.pool)
+            .await
+            .expect("drop the trigger");
+        assert_eq!(fx.import(ROW).await, 1);
+        let imported = fx.imported(ROW).await;
+        assert_eq!(imported.len(), BATCH + 1);
+        assert_eq!(imported.last(), Some(&last));
+    }
+
+    #[tokio::test]
+    async fn missing_transcript_imports_nothing_and_keeps_row() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+        assert_eq!(fx.imported(ROW).await, ["A", "B"]);
+        let before = fx.row(ROW).await;
+        let mut events = fx.sm.subscribe_session(ROW);
+
+        std::fs::remove_file(&transcript).expect("delete the transcript");
+
+        assert_eq!(fx.import(ROW).await, 0);
+        assert_eq!(fx.imported(ROW).await, ["A", "B"]);
+        assert_eq!(fx.row(ROW).await, before);
+        assert!(events.try_recv().is_err());
+
+        // The same for a row that was never imported.
+        let never = fx.linked("row-2", &lines).await;
+        std::fs::remove_file(&never).expect("delete the transcript");
+        assert_eq!(fx.import("row-2").await, 0);
+        assert_eq!(fx.cursor("row-2").await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn advance_to_end_skips_a_row_whose_transcript_is_missing() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+        let before = fx.row(ROW).await;
+
+        std::fs::remove_file(&transcript).expect("delete the transcript");
+        advance_to_end(&fx.pool, ROW)
+            .await
+            .expect("nothing to do is no error");
+
+        assert_eq!(fx.row(ROW).await, before);
+    }
+
+    #[tokio::test]
+    async fn a_row_linked_to_no_transcript_is_left_alone() {
+        let fx = Fixture::new().await;
+        fx.unlinked(ROW).await;
+        let before = fx.row(ROW).await;
+
+        assert_eq!(fx.import(ROW).await, 0);
+        advance_to_end(&fx.pool, ROW)
+            .await
+            .expect("nothing to do is no error");
+
+        assert_eq!(fx.row(ROW).await, before);
+
+        // Nor is a row that doesn't exist an error.
+        assert_eq!(fx.import("no-such-row").await, 0);
+        advance_to_end(&fx.pool, "no-such-row")
+            .await
+            .expect("nothing to do is no error");
+    }
+
+    #[tokio::test]
+    async fn first_import_of_large_transcript_completes_in_batches() {
+        const LINES: usize = 20_000;
+        let fx = Fixture::new().await;
+        fx.linked(ROW, &chain(LINES)).await;
+
+        let started = std::time::Instant::now();
+        let imported = fx.import(ROW).await;
+        let took = started.elapsed();
+
+        assert_eq!(imported, LINES);
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE session_id = ?")
+            .bind(ROW)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count the messages");
+        assert_eq!(stored, LINES as i64);
+        assert!(took < std::time::Duration::from_secs(60), "took {took:?}");
+    }
+
+    #[tokio::test]
+    async fn closed_session_gets_a_final_import() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        let closed = now() - Duration::seconds(10);
+        fx.set(
+            ROW,
+            &format!("external_closed_at = '{}'", closed.to_rfc3339()),
+        )
+        .await;
+
+        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 2);
+        assert_eq!(fx.imported(ROW).await, ["A", "B"]);
+
+        // Half a minute after it closed is still within the final pass.
+        append(&transcript, &[user("C", Some("B"), "10:02")]);
+        let last = closed + Duration::seconds(30);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, last).await, 1);
+        assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
+
+        // After that nothing reads it any more.
+        append(&transcript, &[assistant("D", Some("C"), "10:03")]);
+        let late = closed + Duration::seconds(60);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, late).await, 0);
+        assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
+    }
+
+    #[tokio::test]
+    async fn a_tick_reads_the_rows_open_elsewhere_and_no_others() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        for id in ["terminal", "background", "archived", "closed", "never-open"] {
+            fx.linked(id, &lines).await;
+        }
+        fx.unlinked("unlinked").await;
+        fx.set("terminal", "external_where = 'terminal'").await;
+        fx.set("background", "external_where = 'background'").await;
+        fx.set(
+            "archived",
+            "external_where = 'terminal', archived_at = '2026-11-27T11:00:00+00:00'",
+        )
+        .await;
+        fx.set("closed", "external_closed_at = '2026-11-27T11:00:00+00:00'")
+            .await;
+        fx.set("unlinked", "external_where = 'terminal'").await;
+
+        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 4);
+
+        assert_eq!(fx.imported("terminal").await, ["A", "B"]);
+        assert_eq!(fx.imported("background").await, ["A", "B"]);
+        for id in ["archived", "closed", "never-open", "unlinked"] {
+            assert!(fx.imported(id).await.is_empty(), "{id} was read");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_that_fails_does_not_stop_the_tick() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        for id in ["refused", "fine"] {
+            fx.linked(id, &lines).await;
+            fx.set(id, "external_where = 'terminal'").await;
+        }
+        sqlx::query(
+            "CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN NEW.session_id = 'refused' \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .execute(&fx.pool)
+        .await
+        .expect("create the trigger");
+        assert!(import_session(&fx.pool, &fx.sm, "refused").await.is_err());
+
+        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 2);
+
+        assert_eq!(fx.imported("fine").await, ["A", "B"]);
+        assert!(fx.imported("refused").await.is_empty());
+    }
+}

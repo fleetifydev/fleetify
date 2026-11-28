@@ -115,11 +115,13 @@ pub struct Session {
     /// The provider's transcript file this row's messages are mirrored from.
     #[serde(default)]
     pub transcript_path: Option<String>,
-    /// Mirror cursor: byte offset in the transcript up to which it is imported.
+    /// Mirror cursor: how many bytes of the transcript have been read. NULL on
+    /// a row that was never imported.
     #[serde(default)]
     pub transcript_offset: Option<i64>,
-    /// Mirror cursor: upstream `uuid` of the newest transcript entry imported,
-    /// the leaf of the main conversation chain.
+    /// Mirror cursor: upstream `uuid` of the last conversation entry before
+    /// `transcript_offset`, whether or not it became a message of this row.
+    /// A later prompt that hangs off any other entry is a rewind.
     #[serde(default)]
     pub transcript_leaf: Option<String>,
 }
