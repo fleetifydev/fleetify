@@ -25,8 +25,8 @@ const AUTO_ARCHIVE_AFTER_HOURS: i64 = 24;
 
 /// Closes every row that is open elsewhere; `AND id = ?` narrows it to one.
 /// `external_seen_at` stays: it records that the row was once open elsewhere,
-/// which is what keeps it terminal-linked. A `running` status is left alone,
-/// as in [`mark_open`].
+/// which is what keeps it terminal-linked. The status is handled as in
+/// [`mark_open`].
 const CLOSE_SQL: &str = "UPDATE sessions SET external_where = NULL, external_state = NULL, \
      external_pid = NULL, external_short_id = NULL, external_closed_at = ?, \
      status = CASE WHEN status = 'running' THEN status ELSE 'idle' END \
@@ -299,9 +299,10 @@ fn new_row(live: &LiveSession) -> SessionCreate {
 /// Write what `live` reports into its row. `revive` also takes the row out
 /// of the archive.
 ///
-/// The status follows the session, but a `running` status is never
-/// overwritten: it may be a turn Fleetify itself runs on the row, and that
-/// turn owns the status until it ends.
+/// What the session is doing goes into `external_state` only. `running` in
+/// `status` means that Fleetify runs a turn on the row: this never writes
+/// it, and never overwrites it, because the turn owns it until it ends.
+/// Every other status becomes `idle`.
 async fn mark_open(
     pool: &SqlitePool,
     id: &str,
@@ -314,15 +315,11 @@ async fn mark_open(
     } else {
         ""
     };
-    let status = match live.state {
-        ExternalState::Working => "running",
-        ExternalState::Idle | ExternalState::NeedsYou => "idle",
-    };
     sqlx::query(&format!(
         "UPDATE sessions SET {unarchive}external_where = ?, external_state = ?, \
          external_pid = ?, external_short_id = ?, external_seen_at = ?, \
          external_closed_at = NULL, transcript_path = COALESCE(transcript_path, ?), \
-         status = CASE WHEN status = 'running' THEN status ELSE ? END \
+         status = CASE WHEN status = 'running' THEN status ELSE 'idle' END \
          WHERE id = ?"
     ))
     .bind(live.where_.as_str())
@@ -332,7 +329,6 @@ async fn mark_open(
     .bind(stamp)
     // A path that isn't UTF-8 can't be stored as it is, so none is stored.
     .bind(live.transcript.as_deref().and_then(|path| path.to_str()))
-    .bind(status)
     .bind(id)
     .execute(pool)
     .await?;
@@ -556,7 +552,8 @@ mod tests {
         assert_eq!(row.external_pid, None);
         assert_eq!(row.external_short_id.as_deref(), Some("aaaaaaaa"));
         assert_eq!(row.account_id.as_deref(), Some(WORK));
-        assert_eq!(row.status, "running");
+        // That it is at work is in `external_state`, not in the status.
+        assert_eq!(row.status, "idle");
     }
 
     #[tokio::test]
@@ -969,7 +966,6 @@ mod tests {
         let row = fx.only_row_for(CONV).await;
         assert_eq!(row.external_state.as_deref(), Some("working"));
         assert_eq!(row.external_short_id.as_deref(), Some("working"));
-        assert_eq!(row.status, "running");
     }
 
     fn entry(
@@ -1272,6 +1268,40 @@ mod tests {
         let row = fx.row("mine").await;
         assert_eq!(row.external_where, None);
         assert_eq!(row.status, "running");
+    }
+
+    // `running` means Fleetify runs a turn on the row. A terminal at work is
+    // not that, and a `running` the poller wrote is one it could never take
+    // back: it can't tell it from a turn's.
+    #[tokio::test]
+    async fn a_working_terminal_session_never_leaves_its_row_running() {
+        let fx = Fixture::new().await;
+        let working = fx.live(CONV, Terminal, Working, Some(SYSTEM));
+        let idle = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+
+        fx.tick(&[listing(SYSTEM, Some(vec![working]))], t0()).await;
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_state.as_deref(), Some("working"));
+        assert_eq!(row.status, "idle", "while it works");
+
+        fx.tick(
+            &[listing(SYSTEM, Some(vec![idle]))],
+            t0() + Duration::seconds(5),
+        )
+        .await;
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_state.as_deref(), Some("idle"));
+        assert_eq!(row.status, "idle", "while it rests");
+
+        fx.tick(&nothing_open(), t0() + Duration::seconds(10)).await;
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_where, None);
+        assert_eq!(row.status, "idle", "once it closed");
+
+        fx.tick(&nothing_open(), t0() + Duration::hours(30)).await;
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.archived_by.as_deref(), Some("auto"));
+        assert_eq!(row.status, "idle", "30 h later");
     }
 
     #[tokio::test]
