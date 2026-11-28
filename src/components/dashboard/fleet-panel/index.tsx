@@ -56,6 +56,7 @@ import { askFleet, stopSession, archiveSession, listUserMemory, createUserMemory
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import type { Session } from "@/types/session";
 import { folderName } from "@/lib/utils";
+import { externalStatusCell } from "@/lib/cli-sessions";
 
 interface Props {
   sessions: Session[];
@@ -387,16 +388,10 @@ function InsightsList({ insights }: { insights: Insight[] }) {
 
 /* ── Session row ───────────────────────────────────────────────── */
 
-/** The status cell of a row whose session is open outside Fleetify, by what
- *  the session does there: the ring, the label and the label's color. Each
- *  reuses the look the row already has for a turn Fleetify runs, a row at
- *  rest and a row that waits. Only the word for work differs: RUNNING is a
- *  turn Fleetify runs and can stop. */
-const EXTERNAL_STATUS = {
-  working:   { ring: "running", label: "WORKING", color: C_GREEN },
-  idle:      { ring: "idle",    label: "IDLE",    color: "var(--c-dim)" },
-  needs_you: { ring: "waiting", label: "WAITING", color: C_ORANGE },
-} as const;
+/** The label color of each look `externalStatusCell` names: the colors the
+ *  row and the detail pane already use for a turn that runs, a session at
+ *  rest and a session that waits. */
+const TONE_COLOR = { running: C_GREEN, idle: "var(--c-dim)", waiting: C_ORANGE } as const;
 
 /** Exported for tests. */
 export const SessionRow = memo(function SessionRow({ session, detail, onOpen, onOpenChat }: {
@@ -440,12 +435,13 @@ export const SessionRow = memo(function SessionRow({ session, detail, onOpen, on
   // it is doing there. `status` can't: it says only whether Fleetify runs a
   // turn on the row, so it stays idle while a terminal session works.
   // `isRunning` stays as it is for the menu's Stop, which is Fleetify's turn.
-  const external = session.external_where ? EXTERNAL_STATUS[session.external_state ?? "idle"] : null;
-  const ringStatus = external ? external.ring : isWaiting ? "waiting" : isError ? "error" : session.status;
+  // AgentDetail's header does the same, from the same helper.
+  const external = externalStatusCell(session);
+  const ringStatus = external ? external.tone : isWaiting ? "waiting" : isError ? "error" : session.status;
   const statusLabel = external ? external.label : isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
-  const statusColor = external ? external.color : isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
+  const statusColor = external ? TONE_COLOR[external.tone] : isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
   // The waiting tint and the strip at the row's left edge.
-  const showsWaiting = external ? external.ring === "waiting" : isWaiting;
+  const showsWaiting = external ? external.tone === "waiting" : isWaiting;
   return (
     <>
     <button onClick={() => onOpen(session.id)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
@@ -513,7 +509,8 @@ function Card({ label, count, span, children }: { label?: string; count?: React.
   );
 }
 
-function AgentDetail({ session, detail, activity, onBack, onOpenChat }: {
+/** Exported for tests. */
+export function AgentDetail({ session, detail, activity, onBack, onOpenChat }: {
   session: Session; detail: SessionDetail | undefined; activity: SessionActivityItem[]; onBack: () => void; onOpenChat: () => void;
 }) {
   const [stopping, setStopping] = useState(false);
@@ -522,8 +519,14 @@ function AgentDetail({ session, detail, activity, onBack, onOpenChat }: {
   const isRunning = session.status === "running" || session.status === "starting";
   const isWaiting = session.status === "waiting" || !!cs?.permissionRequest;
   const isError = session.status === "error";
-  const statusLabel = isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
-  const statusColor = isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
+  // The header's ring, label and color, as SessionRow shows them: from what
+  // the session does outside Fleetify while it is open there, else from the
+  // row's own status. `isRunning` stays as it is for Stop, which is
+  // Fleetify's turn.
+  const external = externalStatusCell(session);
+  const ringStatus = external ? external.tone : isWaiting ? "waiting" : isError ? "error" : session.status;
+  const statusLabel = external ? external.label : isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
+  const statusColor = external ? TONE_COLOR[external.tone] : isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
   const cost = detail?.total_cost_usd ?? session.budget_used ?? 0;
   const modelShort = shortModel(detail?.model ?? session.model_name);
   const project = session.project_path ? folderName(session.project_path) : null;
@@ -602,7 +605,7 @@ function AgentDetail({ session, detail, activity, onBack, onOpenChat }: {
         {/* header */}
         <Card span>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <StatusRing status={isWaiting ? "waiting" : isError ? "error" : session.status} size={12} />
+            <StatusRing status={ringStatus} size={12} />
             {session.tool && <ProviderLogo tool={session.tool} size={12} />}
             <span style={{ fontSize: 14.5, fontWeight: 600, color: "var(--c-high)" }}>{session.title || "Untitled"}</span>
             <span style={{ flex: 1 }} />

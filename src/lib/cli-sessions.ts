@@ -35,6 +35,32 @@ export function externalStatusText(s: Pick<Session, "external_where" | "external
   return s.external_state ? `${where} · ${EXTERNAL_STATE_TEXT[s.external_state]}` : where;
 }
 
+/** What a status cell shows for a session that is open outside Fleetify.
+ *  `tone` names the look to reuse, one the app already has for its own
+ *  sessions: a turn that runs, a session at rest, a session that waits. */
+export interface ExternalStatusCell {
+  tone: "running" | "idle" | "waiting";
+  label: "WORKING" | "IDLE" | "WAITING";
+}
+
+const EXTERNAL_STATUS_CELL: Record<NonNullable<Session["external_state"]>, ExternalStatusCell> = {
+  working: { tone: "running", label: "WORKING" },
+  idle: { tone: "idle", label: "IDLE" },
+  needs_you: { tone: "waiting", label: "WAITING" },
+};
+
+/** The status cell for a session that is open outside Fleetify, by what it
+ *  is doing there, or `null` when it isn't open elsewhere and the row's own
+ *  `status` applies. A row that says where but not what counts as idle.
+ *
+ *  The Fleet row and its detail pane both take it from here, so the two
+ *  can't disagree about one session. The label for work is WORKING, not
+ *  RUNNING: RUNNING is a turn Fleetify runs and can stop. */
+export function externalStatusCell(s: Pick<Session, "external_where" | "external_state">): ExternalStatusCell | null {
+  if (!s.external_where) return null;
+  return EXTERNAL_STATUS_CELL[s.external_state ?? "idle"];
+}
+
 const SETTINGS_URL = "/api/cli-sessions/settings";
 
 /** The switch, from an answer of the settings route. Rejects when the request

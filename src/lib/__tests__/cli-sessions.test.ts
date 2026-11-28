@@ -7,6 +7,7 @@ vi.mock("@/lib/api", () => ({ apiFetch }));
 import {
   isTerminalLinked,
   externalStatusText,
+  externalStatusCell,
   fetchCliSessionsEnabled,
   setCliSessionsEnabled,
   markViewed,
@@ -74,6 +75,39 @@ describe("externalStatusText", () => {
   it("says only where it is open when the row has no state", () => {
     expect(externalStatusText({ external_where: "terminal", external_state: null })).toBe("Open in a terminal");
     expect(externalStatusText({ external_where: "background" })).toBe("Running in the background");
+  });
+});
+
+describe("externalStatusCell", () => {
+  it("gives a session at work the running look and the label WORKING", () => {
+    expect(externalStatusCell({ external_where: "terminal", external_state: "working" }))
+      .toEqual({ tone: "running", label: "WORKING" });
+  });
+
+  it("gives a session at rest the idle look and the label IDLE", () => {
+    expect(externalStatusCell({ external_where: "terminal", external_state: "idle" }))
+      .toEqual({ tone: "idle", label: "IDLE" });
+  });
+
+  it("gives a session that waits for the user the waiting look and the label WAITING", () => {
+    expect(externalStatusCell({ external_where: "terminal", external_state: "needs_you" }))
+      .toEqual({ tone: "waiting", label: "WAITING" });
+  });
+
+  it("is the same for a session in the background", () => {
+    expect(externalStatusCell({ external_where: "background", external_state: "working" }))
+      .toEqual({ tone: "running", label: "WORKING" });
+  });
+
+  it("is IDLE for a row that says where it is open but not what it does", () => {
+    expect(externalStatusCell({ external_where: "terminal", external_state: null }))
+      .toEqual({ tone: "idle", label: "IDLE" });
+  });
+
+  it("is null for a session that isn't open elsewhere, whatever state is left on the row", () => {
+    expect(externalStatusCell({ external_where: null, external_state: null })).toBeNull();
+    expect(externalStatusCell({ external_where: null, external_state: "working" })).toBeNull();
+    expect(externalStatusCell({})).toBeNull();
   });
 });
 
