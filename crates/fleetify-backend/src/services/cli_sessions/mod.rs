@@ -14,6 +14,8 @@ pub mod transcript;
 
 use std::path::PathBuf;
 
+use sqlx::SqlitePool;
+
 use crate::models::session::Session;
 use crate::services::compactor::AUTO_COMPACT_THRESHOLD;
 
@@ -118,6 +120,43 @@ pub fn compaction_refusal(s: &Session) -> Option<&'static str> {
     is_terminal_linked(s).then_some(COMPACTION_REFUSAL)
 }
 
+/// Store the upstream id that a turn Fleetify ran on a row reported.
+///
+/// A terminal-linked row that already has an id keeps it, whatever the turn
+/// reported. A turn can come back with another id than the one it resumed:
+/// the CLI forked the conversation, or a row set to Auto was routed to
+/// another provider, whose id lands in the same column. Storing that would
+/// point the row at a conversation no terminal has.
+pub async fn store_turn_upstream(
+    pool: &SqlitePool,
+    session_id: &str,
+    reported: &str,
+) -> Result<(), sqlx::Error> {
+    // One statement, so the rule is applied to the row as it is now: a turn
+    // can run for minutes, and the row may have been found open in a
+    // terminal since the turn's copy of it was read.
+    let held: Option<Option<String>> = sqlx::query_scalar(&format!(
+        "UPDATE sessions SET claude_session_id = CASE \
+         WHEN {TERMINAL_LINKED_SQL} AND claude_session_id IS NOT NULL THEN claude_session_id \
+         ELSE ? END \
+         WHERE id = ? RETURNING claude_session_id"
+    ))
+    .bind(reported)
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(kept) = held.flatten().filter(|held| held != reported) {
+        tracing::debug!(
+            session = %session_id,
+            kept = %kept,
+            reported = %reported,
+            "a terminal-linked session stays on its CLI conversation: \
+             the id its turn reported is not stored"
+        );
+    }
+    Ok(())
+}
+
 /// Who holds a session that is open outside Fleetify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalWhere {
@@ -193,7 +232,6 @@ pub struct AccountListing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::SqlitePool;
 
     async fn pool() -> SqlitePool {
         crate::db::init_pool("sqlite::memory:")
@@ -455,6 +493,56 @@ mod tests {
             );
         }
         assert_eq!(compaction_refusal(&plain), None);
+    }
+
+    /// R32: the id a turn reports never re-points a terminal-linked row.
+    #[tokio::test]
+    async fn a_turns_upstream_id_never_repoints_a_linked_row() {
+        let logs = crate::test_support::LogCapture::start();
+        let pool = pool().await;
+        one_row_of_each_kind(&pool).await;
+        // A linked row that has no id yet: its first turn gives it one.
+        insert_session(&pool, "new", Some("cli")).await;
+
+        for id in ["surfaced", "seen", "plain", "new"] {
+            store_turn_upstream(&pool, id, "other")
+                .await
+                .expect("the statement runs");
+        }
+
+        for (id, holds) in [
+            ("surfaced", "conv"),
+            ("seen", "conv"),
+            ("plain", "other"),
+            ("new", "other"),
+        ] {
+            let (_, upstream) = status_and_upstream(&pool, id).await;
+            assert_eq!(upstream.as_deref(), Some(holds), "{id}");
+        }
+
+        // Once it has one, that is the one it keeps.
+        store_turn_upstream(&pool, "new", "another")
+            .await
+            .expect("the statement runs");
+        let (_, upstream) = status_and_upstream(&pool, "new").await;
+        assert_eq!(upstream.as_deref(), Some("other"));
+
+        // Each id that was not stored is in the log, and no other.
+        let logged = logs.text();
+        let not_stored: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("the id its turn reported is not stored"))
+            .collect();
+        assert_eq!(not_stored.len(), 3, "{logged}");
+        for (line, session, reported) in [
+            (not_stored[0], "surfaced", "other"),
+            (not_stored[1], "seen", "other"),
+            (not_stored[2], "new", "another"),
+        ] {
+            assert!(line.contains("DEBUG"), "{line}");
+            assert!(line.contains(&format!("session={session}")), "{line}");
+            assert!(line.contains(&format!("reported={reported}")), "{line}");
+        }
     }
 
     #[tokio::test]

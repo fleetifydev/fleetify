@@ -2488,11 +2488,8 @@ async fn run_send_flow(
 
     if let Some(cs) = new_claude_sid {
         if session.claude_session_id.as_deref() != Some(cs.as_str()) {
-            let _ = sqlx::query("UPDATE sessions SET claude_session_id = ? WHERE id = ?")
-                .bind(&cs)
-                .bind(&sid)
-                .execute(&st.auth.pool)
-                .await;
+            // A terminal-linked session keeps the id it has.
+            let _ = cli_sessions::store_turn_upstream(&st.auth.pool, &sid, &cs).await;
         }
     }
 
@@ -3953,11 +3950,8 @@ async fn run_dispatched_task(
     }
     if let Some(cs) = new_claude_sid {
         if target.claude_session_id.as_deref() != Some(cs.as_str()) {
-            let _ = sqlx::query("UPDATE sessions SET claude_session_id = ? WHERE id = ?")
-                .bind(&cs)
-                .bind(&target_id)
-                .execute(&pool)
-                .await;
+            // A terminal-linked session keeps the id it has.
+            let _ = cli_sessions::store_turn_upstream(&pool, &target_id, &cs).await;
         }
     }
     if cost_usd > 0.0 {
