@@ -18,8 +18,10 @@ vi.mock("@/lib/api", async (importOriginal) => ({
 }));
 
 import { ChatView } from "../chat-view";
+import * as api from "@/lib/api";
 import { wsManager } from "@/services/ws-manager";
 import { useAppStore } from "@/stores/app-store";
+import { useChatStore } from "@/stores/chat-store";
 import type { Session } from "@/types/session";
 
 /** A Claude Code session that is open in a terminal, as the list returns it
@@ -60,6 +62,8 @@ const initial = useAppStore.getState();
 beforeEach(() => {
   apiFetch.mockReset();
   apiFetch.mockImplementation(async () => new Response("{}", { status: 200 }));
+  vi.mocked(api.fetchMessages).mockClear();
+  useChatStore.setState({ sessions: {} });
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
   vi.spyOn(wsManager, "ensureConnected").mockResolvedValue(undefined as unknown as WebSocket);
 });
@@ -102,5 +106,46 @@ describe("ChatView — a session open in a terminal", () => {
     expect(screen.getByTestId("composer")).toBeInTheDocument();
     expect(screen.queryByText(STATUS_LINE)).toBeNull();
     expect(marks()).toEqual([]);
+  });
+});
+
+describe("ChatView — a chat that follows the terminal", () => {
+  const stored = (id: string, role: string, text: string) => ({
+    id, session_id: "row-1", role, timestamp: `2026-11-27T10:00:0${id.slice(1)}Z`,
+    content: JSON.stringify([{ type: "text", text }]),
+  });
+
+  /** The backend's word that it mirrored new transcript lines, as the socket
+   *  hands it on, and time for the view to fetch and show them. */
+  const imported = (count: number) => act(async () => {
+    (wsManager as unknown as { handleSharedEvent: (evt: MessageEvent) => void }).handleSharedEvent({
+      data: JSON.stringify({ type: "transcript_imported", session_id: "row-1", count, removed: 0 }),
+    } as MessageEvent);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it("shows what the terminal wrote while the chat is open", async () => {
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce([stored("m1", "user", "run the tests")]);
+    await openChat(row());
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
+
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce([
+      stored("m1", "user", "run the tests"),
+      stored("m2", "assistant", "All 42 tests pass."),
+    ]);
+    await imported(1);
+
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
+    expect(screen.getByText("All 42 tests pass.")).toBeInTheDocument();
+  });
+
+  it("fills a chat that was opened before anything was mirrored", async () => {
+    await openChat(row());
+    expect(screen.queryByText("run the tests")).toBeNull();
+
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce([stored("m1", "user", "run the tests")]);
+    await imported(1);
+
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
   });
 });

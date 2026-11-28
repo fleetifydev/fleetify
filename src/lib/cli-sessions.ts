@@ -14,6 +14,13 @@ export function isTerminalLinked(s: Pick<Session, "origin" | "external_seen_at">
   return s.origin === "cli" || s.origin === "claude-bg" || s.external_seen_at != null;
 }
 
+/** Shown in the chat when the backend refuses a send because the session is
+ *  open outside Fleetify. */
+export const COMPOSER_REFUSAL = "Open in a terminal. Close it there to continue here.";
+
+/** Shown instead when the backend couldn't tell whether it is open. */
+export const UNKNOWN_REFUSAL = "Couldn't check whether this session is open in a terminal. Try again.";
+
 const EXTERNAL_WHERE_TEXT = {
   terminal: "Open in a terminal",
   background: "Running in the background",

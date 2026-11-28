@@ -1339,6 +1339,23 @@ export function ChatInput({
   // so its closure would otherwise go stale).
   const valueRef = useRef("");
   useEffect(() => { valueRef.current = value; }, [value]);
+  // A send the backend refused comes back here (`external_open` in
+  // ws-manager): its text returns to the input, above whatever was typed
+  // since, and its files to the attachment row. Taking the draft empties its
+  // slot, so it lands once, in the composer of the session it was sent to:
+  // at once when that composer is on screen, else when it next mounts.
+  useEffect(() => {
+    if (!sessionId) return;
+    const take = () => {
+      const draft = useChatStore.getState().takeRestoreDraft(sessionId);
+      if (!draft) return;
+      setValue((typed) => [draft.text, typed].filter(Boolean).join("\n"));
+      const files = draft.attachments;
+      if (files?.length) setAttachments((added) => [...files, ...added].slice(0, 10));
+    };
+    take();
+    return useChatStore.subscribe(take);
+  }, [sessionId]);
   // Returns null when the turn dispatched, else a human-readable reason the
   // send had to fall back to staging.
   const autoSendRef = useRef<(text: string) => string | null>(() => "composer not ready");

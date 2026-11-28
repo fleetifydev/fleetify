@@ -357,6 +357,36 @@ export interface WSLoginRequired {
   provider: string;
 }
 
+/** The backend refused a send: the session is open outside Fleetify, or it
+ *  couldn't tell whether it is. No turn started and nothing was stored.
+ *  Mirrors `ExternalInfo` in the backend's `cli_sessions/guard.rs`. */
+export interface WSExternalOpen {
+  type: "external_open";
+  session_id: string;
+  /** `true`: open elsewhere. `null`: that could not be checked. */
+  open: boolean | null;
+  /** Who holds it. */
+  where: "terminal" | "background" | null;
+  /** What it is doing there. */
+  state: "working" | "idle" | "needs_you" | null;
+  /** How Fleetify could make the holder let go: `auto` (it can close the
+   *  session itself), `guided` (the user has to) or `none`. */
+  release: "auto" | "guided" | "none";
+  /** Whether the conversation can be continued in a copy instead. */
+  can_copy: boolean;
+}
+
+/** The backend mirrored what a terminal wrote to the session's transcript
+ *  into its stored messages. */
+export interface WSTranscriptImported {
+  type: "transcript_imported";
+  session_id: string;
+  /** Messages stored. Can be 0 when the import only removed some. */
+  count: number;
+  /** Messages removed, after a rewind in the terminal. */
+  removed: number;
+}
+
 export interface WSDispatchAck {
   type: "dispatch_ack";
   target_id: string;
@@ -701,4 +731,6 @@ export type WSServerMessage =
   | WSCursorCreatePlan
   | WSAuthRequired
   | WSLoginRequired
+  | WSExternalOpen
+  | WSTranscriptImported
   | WSSpawnForm;
