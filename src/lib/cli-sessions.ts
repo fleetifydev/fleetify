@@ -30,8 +30,12 @@ export function isRosterEligible(s: Pick<Session, "origin" | "external_where" | 
 }
 
 /** Shown in the chat when the backend refuses a send because the session is
- *  open outside Fleetify. */
+ *  open in a terminal. */
 export const COMPOSER_REFUSAL = "Open in a terminal. Close it there to continue here.";
+
+/** Shown instead when the background supervisor holds the session. No
+ *  terminal has it then, so there is none to close it in. */
+export const BACKGROUND_REFUSAL = "Running in the background. Stop it from `claude agents` to continue here.";
 
 /** Shown instead when the backend couldn't tell whether it is open. */
 export const UNKNOWN_REFUSAL = "Couldn't check whether this session is open in a terminal. Try again.";

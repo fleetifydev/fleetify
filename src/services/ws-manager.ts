@@ -1,7 +1,7 @@
 import { createSessionsWebSocket, fetchMessages } from "@/lib/api";
 import { awaitConfigPatch } from "@/lib/session-config-sync";
 import { errorType } from "@/lib/log";
-import { COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
+import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
 import { visibleSessionIds } from "@/lib/session-eviction";
 import { parseStoredMessages } from "@/lib/session-messages";
 import { useChatStore, pushChatAuthRequired, markAuthSignedIn, pushChatError, pushGrokLogin, isRendererOnlyMessage } from "@/stores/chat-store";
@@ -35,9 +35,16 @@ export const compactionOptimisticId = (sessionId: string) =>
  *  answers the newest one. */
 const lastSends = new Map<string, { optimisticId: string; text: string; attachments?: Attachment[] }>();
 
-/** What the chat says about a refused send. */
+/** What the chat says about a refused send: what is true of the session,
+ *  and what the user can do about it.
+ *
+ *  A refusal that couldn't check says so, whatever it carries besides: its
+ *  `where` is then what the row last showed, which is not known to hold now.
+ *  The backend's reason for other senders follows the same order
+ *  (`refusal_reason` in `cli_sessions/guard.rs`). */
 function refusalText(refusal: WSExternalOpen): string {
-  return refusal.open === null ? UNKNOWN_REFUSAL : COMPOSER_REFUSAL;
+  if (refusal.open === null) return UNKNOWN_REFUSAL;
+  return refusal.where === "background" ? BACKGROUND_REFUSAL : COMPOSER_REFUSAL;
 }
 
 /** Whether something shows this session's transcript and would go stale: a

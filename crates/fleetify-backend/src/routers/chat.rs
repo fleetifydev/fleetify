@@ -3163,14 +3163,16 @@ async fn run_dispatched_task(
 ) {
     let target_id = target.id.clone();
 
-    // A target that is open elsewhere gets no turn, whichever sender this
-    // is. The caller gets the reason, as for any run that failed.
-    if let GuardOutcome::Refuse(_) = guard::begin_turn(&pool, sm, &target).await {
+    // A target that is open elsewhere, or that can't be checked, gets no
+    // turn, whichever sender this is. The caller gets the reason, as for
+    // any run that failed.
+    if let GuardOutcome::Refuse(info) = guard::begin_turn(&pool, sm, &target).await {
         report_dispatch_refused(
             &pool,
             sm,
             &staff_sid,
             &target,
+            &info,
             &task_for_card,
             &task_message_id,
         )
@@ -4072,10 +4074,12 @@ async fn run_dispatched_task(
     );
 }
 
-/// Tell a dispatch's caller that the target got no turn, because its
-/// session is open outside Fleetify. It is the report a run that timed out
-/// or failed ends with: the result card on the caller's transcript, which
-/// the dispatch tool and the batches read the outcome from, and the live
+/// Tell a dispatch's caller that the target got no turn: its session is
+/// open outside Fleetify, or that couldn't be checked. `info` is the guard's
+/// refusal, and the reason given says which it is
+/// (`guard::refusal_reason`). It is the report a run that timed out or
+/// failed ends with: the result card on the caller's transcript, which the
+/// dispatch tool and the batches read the outcome from, and the live
 /// `dispatch_result`.
 ///
 /// Nothing of the dispatch stays on the target. Every dispatch path stores
@@ -4090,15 +4094,18 @@ async fn report_dispatch_refused(
     sm: &crate::session_manager::SessionManager,
     staff_sid: &str,
     target: &Session,
+    info: &guard::ExternalInfo,
     task_for_card: &str,
     task_message_id: &str,
 ) {
-    let summary = guard::refusal_reason(&target.title);
+    let summary = guard::refusal_reason(&target.title, info);
     tracing::warn!(
         target: "dispatch",
         session_id = %target.id,
         staff = %staff_sid,
-        "dispatch refused: the target is open outside Fleetify",
+        open = ?info.open,
+        held_by = ?info.where_,
+        "dispatch refused: the target is open outside Fleetify, or that could not be checked",
     );
     if let Err(e) = sqlx::query("DELETE FROM messages WHERE id = ? AND session_id = ?")
         .bind(task_message_id)
@@ -4335,6 +4342,18 @@ mod tests {
         assert_eq!(block["summary"], "summary preview");
     }
 
+    /// What the guard says of a target that is open elsewhere, or that it
+    /// couldn't check.
+    fn refusal(open: Option<bool>, where_: Option<&str>) -> guard::ExternalInfo {
+        guard::ExternalInfo {
+            open,
+            where_: where_.map(str::to_string),
+            state: where_.map(|_| "working".to_string()),
+            release: "none".to_string(),
+            can_copy: false,
+        }
+    }
+
     #[tokio::test]
     async fn a_refused_dispatch_is_reported_to_its_caller_and_leaves_nothing_on_its_target() {
         let pool = fresh_pool().await;
@@ -4367,7 +4386,16 @@ mod tests {
         let mut target_live = sm.subscribe_session("target-2");
         let mut statuses = sm.subscribe_status();
 
-        report_dispatch_refused(&pool, &sm, "staff-1", &target, "do the thing", "task-msg").await;
+        report_dispatch_refused(
+            &pool,
+            &sm,
+            "staff-1",
+            &target,
+            &refusal(Some(true), Some("terminal")),
+            "do the thing",
+            "task-msg",
+        )
+        .await;
 
         // What the dispatch tool and the batches read the outcome from.
         let outcome =
@@ -4417,6 +4445,68 @@ mod tests {
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)
         ));
         assert!(sm.get_dispatch_chain("target-2").is_empty());
+    }
+
+    /// R40: the caller is told what is true of the target. A session in
+    /// the background is not "open in a terminal", and one that could not
+    /// be checked is not known to be open at all.
+    #[tokio::test]
+    async fn a_refused_dispatch_says_who_holds_the_target_or_that_it_could_not_be_checked() {
+        for (info, reason) in [
+            (
+                refusal(Some(true), Some("terminal")),
+                "Fix login is open in a terminal",
+            ),
+            (
+                refusal(Some(true), Some("background")),
+                "Fix login is running in the background",
+            ),
+            (
+                refusal(None, None),
+                "Couldn't check whether Fix login is open in a terminal",
+            ),
+            (
+                refusal(None, Some("background")),
+                "Couldn't check whether Fix login is open in a terminal",
+            ),
+        ] {
+            let pool = fresh_pool().await;
+            let sm = crate::session_manager::SessionManager::for_tests();
+            insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+            insert_minimal_session(&pool, "target-2", "Fix login").await;
+            let target =
+                sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = 'target-2'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let mut live = sm.subscribe_session("staff-1");
+            let mut target_live = sm.subscribe_session("target-2");
+
+            report_dispatch_refused(
+                &pool,
+                &sm,
+                "staff-1",
+                &target,
+                &info,
+                "do the thing",
+                "task-msg",
+            )
+            .await;
+
+            let outcome =
+                crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
+                    .await
+                    .expect("a result on the caller's transcript");
+            assert!(!outcome.success, "{reason}");
+            assert_eq!(outcome.summary, reason);
+            assert_eq!(live.try_recv().expect("the live result")["summary"], reason);
+            assert_eq!(
+                target_live
+                    .try_recv()
+                    .expect("the target's viewers are told")["error"],
+                reason
+            );
+        }
     }
 
     #[tokio::test]

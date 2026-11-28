@@ -365,7 +365,21 @@ pub async fn mark_adopted(pool: &SqlitePool, s: &Session) -> anyhow::Result<()> 
 
 /// Why a turn was refused, for a sender that relays it in words: Fleet
 /// dispatch, an @mention, a plan or delegate batch, the dispatch tool.
-pub fn refusal_reason(title: &str) -> String {
+///
+/// It says what is true of the session `title`, going by the refusal:
+///
+/// - That it couldn't be checked, when what is open is unknown. The row may
+///   have been open when it was last seen, which is not known to hold now.
+/// - That it runs in the background, when the background supervisor holds
+///   it. No terminal has it then, and it is ended another way.
+/// - Otherwise that it is open in a terminal.
+pub fn refusal_reason(title: &str, info: &ExternalInfo) -> String {
+    if info.open.is_none() {
+        return format!("Couldn't check whether {title} is open in a terminal");
+    }
+    if info.where_.as_deref() == Some(ExternalWhere::Background.as_str()) {
+        return format!("{title} is running in the background");
+    }
     format!("{title} is open in a terminal")
 }
 
@@ -1158,11 +1172,50 @@ mod tests {
         );
     }
 
+    /// The refusal of [`open`] or [`unknown`], as what the sender is told.
+    fn reason(outcome: GuardOutcome) -> String {
+        let GuardOutcome::Refuse(info) = outcome else {
+            unreachable!("a refusal")
+        };
+        refusal_reason("Fix login", &info)
+    }
+
+    /// R40: the reason names the session and says what is true of it.
     #[test]
-    fn refusal_reason_names_the_session() {
+    fn refusal_reason_names_the_session_and_says_who_holds_it() {
         assert_eq!(
-            refusal_reason("Fix login"),
+            reason(open("terminal", "working", TERMINAL_RELEASE)),
             "Fix login is open in a terminal"
+        );
+        assert_eq!(
+            reason(open("background", "idle", "auto")),
+            "Fix login is running in the background"
+        );
+        // The folder rule's refusal, which is about another session in the
+        // row's folder, says where that one is held too.
+        assert_eq!(
+            reason(open_in_its_folder("background", "working")),
+            "Fix login is running in the background"
+        );
+        assert_eq!(
+            reason(open_in_its_folder("terminal", "idle")),
+            "Fix login is open in a terminal"
+        );
+    }
+
+    /// Unknown is not "open": whether it is could not be checked. That is
+    /// what is said, whatever the row was last seen as.
+    #[test]
+    fn refusal_reason_says_when_it_could_not_be_checked() {
+        let could_not_check = "Couldn't check whether Fix login is open in a terminal";
+        assert_eq!(reason(unknown(None, None)), could_not_check);
+        assert_eq!(
+            reason(unknown(Some("terminal"), Some("working"))),
+            could_not_check
+        );
+        assert_eq!(
+            reason(unknown(Some("background"), Some("idle"))),
+            could_not_check
         );
     }
 

@@ -18,6 +18,7 @@ import type { ChatMessage } from "@/types/chat";
 
 const COMPOSER_REFUSAL = "Open in a terminal. Close it there to continue here.";
 const UNKNOWN_REFUSAL = "Couldn't check whether this session is open in a terminal. Try again.";
+const BACKGROUND_REFUSAL = "Running in the background. Stop it from `claude agents` to continue here.";
 
 type Internals = {
   handleSharedEvent: (evt: MessageEvent) => void;
@@ -111,6 +112,30 @@ describe("external_open — a send to a session that is open elsewhere", () => {
     expect(chat(sid).isStreaming).toBe(false);
   });
 
+  it("says a session in the background runs there, and how to stop it", async () => {
+    const sid = "refused-9";
+    await wsManager.send(sid, "hi");
+
+    // No terminal has it, so "close it there" would send the user looking
+    // for a window that doesn't exist.
+    deliver(sid, refusal({ where: "background", state: "working", release: "auto" }));
+
+    expect(lastError(sid)).toBe(BACKGROUND_REFUSAL);
+    expect(useChatStore.getState().takeRestoreDraft(sid)?.text).toBe("hi");
+    expect(chat(sid).isStreaming).toBe(false);
+  });
+
+  it("says it couldn't check even when the session was last seen in the background", async () => {
+    const sid = "refused-10";
+    await wsManager.send(sid, "hi");
+
+    // An unknown refusal carries what the row last showed. That is not
+    // known to hold now.
+    deliver(sid, refusal({ open: null, where: "background", state: "idle", release: "none" }));
+
+    expect(lastError(sid)).toBe(UNKNOWN_REFUSAL);
+  });
+
   it("gives the attachments back with the text", async () => {
     const sid = "refused-3";
     const image = { id: "a-1", name: "shot.png", mimeType: "image/png", data: "AAAA" };
@@ -173,6 +198,17 @@ describe("external_open — a send to a session that is open elsewhere", () => {
 
     expect(await outcome).toBe(COMPOSER_REFUSAL);
     expect(wsManager.isEnhancing(sid)).toBe(false);
+  });
+
+  it("ends a prompt rewrite with the same words the chat would show", async () => {
+    const sid = "refused-11";
+    const rewrite = wsManager.enhance(sid, "make it better");
+    const outcome = rewrite.then(() => "resolved", (err: Error) => err.message);
+    await settle();
+
+    deliver(sid, refusal({ where: "background" }));
+
+    expect(await outcome).toBe(BACKGROUND_REFUSAL);
   });
 });
 
