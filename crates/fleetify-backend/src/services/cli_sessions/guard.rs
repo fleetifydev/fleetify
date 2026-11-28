@@ -21,7 +21,8 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use super::{
-    claude, importer, is_terminal_linked, is_unadopted, AccountListing, ExternalWhere, LiveSession,
+    claude, importer, is_terminal_linked, is_unadopted, reconcile, AccountListing, ExternalWhere,
+    LiveSession,
 };
 use crate::models::session::Session;
 use crate::session_manager::SessionManager;
@@ -79,8 +80,9 @@ impl GuardOutcome {
     }
 }
 
-/// Whether a turn may start on `s`, given what a fresh listing says is open.
-/// `fresh` is `None` when the listing that speaks for the row is unknown.
+/// Whether a turn may start on `s`, given what a fresh listing says is open:
+/// one entry per conversation. `fresh` is `None` when the listing that
+/// speaks for the row is unknown.
 ///
 /// - A row of another provider, or one that continues no upstream
 ///   conversation, is always clear.
@@ -142,8 +144,10 @@ fn upstream_of(s: &Session) -> Option<&str> {
 /// - A row without one follows the user's main account, and which listing
 ///   that is isn't known here, so every listing has to have succeeded.
 ///
-/// Otherwise it is every session of the listings that succeeded, whatever
-/// their account: a conversation is matched by its id alone.
+/// Otherwise it is what the listings that succeeded hold, whatever their
+/// account: a conversation is matched by its id alone. A conversation that
+/// is listed more than once (a terminal next to a fork of it) is one entry,
+/// merged the way its row shows it ([`reconcile::collapse`]).
 fn fresh_for(listings: &[AccountListing], account_id: Option<&str>) -> Option<Vec<LiveSession>> {
     let succeeded = |listing: &AccountListing| listing.sessions.is_some();
     let known = match account_id {
@@ -156,14 +160,7 @@ fn fresh_for(listings: &[AccountListing], account_id: Option<&str>) -> Option<Ve
         }
         None => !listings.is_empty() && listings.iter().all(succeeded),
     };
-    known.then(|| {
-        listings
-            .iter()
-            .filter_map(|listing| listing.sessions.as_deref())
-            .flatten()
-            .cloned()
-            .collect()
-    })
+    known.then(|| reconcile::collapse(listings))
 }
 
 /// Whether a turn may start on `s` right now, from a fresh listing of what
@@ -650,6 +647,34 @@ mod tests {
         let outcome = check_with(&s, async { listings }).await;
 
         assert_eq!(outcome, open("terminal", "working", TERMINAL_RELEASE));
+    }
+
+    /// One conversation can be listed more than once: here its terminal,
+    /// waiting at the prompt, and a fork of it that is working. The refusal
+    /// says what the row shows, whichever entry comes first.
+    #[tokio::test]
+    async fn a_terminal_next_to_a_working_fork_is_refused_as_a_working_terminal() {
+        let pool = pool().await;
+        let s = row(&pool, "mine", "account_id = 'system'").await;
+        let terminal = live(UPSTREAM, ExternalWhere::Terminal, ExternalState::Idle);
+        let fork = live(UPSTREAM, ExternalWhere::Background, ExternalState::Working);
+
+        for entries in [
+            vec![fork.clone(), terminal.clone()],
+            vec![terminal.clone(), fork.clone()],
+        ] {
+            let listings = vec![listing("system", Some(entries))];
+            let outcome = check_with(&s, async { listings }).await;
+            assert_eq!(outcome, open("terminal", "working", TERMINAL_RELEASE));
+        }
+
+        // The fork alone under another account: still one conversation.
+        let listings = vec![
+            listing("system", Some(vec![terminal])),
+            listing("dir:work", Some(vec![fork])),
+        ];
+        let fresh = fresh_for(&listings, Some("system")).expect("both listings succeeded");
+        assert_eq!(fresh.len(), 1, "{fresh:?}");
     }
 
     #[tokio::test]

@@ -189,7 +189,7 @@ pub async fn backfill_adopted(pool: &SqlitePool) -> anyhow::Result<u64> {
 /// - The transcript is the first one an entry has.
 /// - The name, the account and the folder come from the entry that says who
 ///   holds it: the first terminal, or the first fork when there is none.
-fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
+pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
     fn busy(state: ExternalState) -> u8 {
         match state {
             ExternalState::Working => 2,
