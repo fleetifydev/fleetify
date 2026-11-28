@@ -564,7 +564,8 @@ pub struct ClaudeBridge {
     /// The session has to stay on the conversation `claude_session_id`
     /// names: it mirrors a CLI session of the user's
     /// (`cli_sessions::is_terminal_linked`). A turn then resumes that
-    /// conversation or fails ([`resume_decision`]). Off by default.
+    /// conversation or fails ([`resume_decision`]), and leaves the name the
+    /// user gave it alone ([`ClaudeBridge::build_command`]). Off by default.
     pub keep_upstream: bool,
     pub permission_mode: String,
     pub effort: String,
@@ -678,7 +679,10 @@ impl ClaudeBridge {
             c.push("--model".into());
             c.push(m.clone());
         }
-        if let Some(t) = &self.session_title {
+        // `--name` renames the CLI session to the row's title. A session
+        // that mirrors one of the user's own keeps the name they gave it in
+        // their terminal.
+        if let Some(t) = self.session_title.as_ref().filter(|_| !self.keep_upstream) {
             c.push("--name".into());
             c.push(t.clone());
         }
@@ -1745,6 +1749,30 @@ mod tests {
         assert!(c
             .windows(2)
             .any(|w| w == ["--permission-mode", "acceptEdits"]));
+        assert_eq!(c.last().unwrap(), "hi");
+    }
+
+    /// `--name` renames the CLI session. On a session of Fleetify's own
+    /// that keeps the CLI's name in step with the row's title. A
+    /// terminal-linked session is the user's: the name they gave it in
+    /// their terminal stays.
+    #[test]
+    fn build_command_names_only_a_session_that_is_fleetifys_own() {
+        let mut b = ClaudeBridge::new("s", "/tmp/x");
+        b.claude_session_id = Some("c0ffee".into());
+        b.session_title = Some("Fix the login page".into());
+        let c = b.build_command("hi", None);
+        assert!(c.windows(2).any(|w| w == ["--name", "Fix the login page"]));
+
+        b.keep_upstream = true;
+        let c = b.build_command("hi", None);
+        assert!(!c.iter().any(|a| a == "--name"), "{c:?}");
+        assert!(
+            !c.iter().any(|a| a == "Fix the login page"),
+            "the title is passed nowhere else: {c:?}"
+        );
+        // It is still the same turn on the same conversation.
+        assert!(c.windows(2).any(|w| w == ["--resume", "c0ffee"]));
         assert_eq!(c.last().unwrap(), "hi");
     }
 
