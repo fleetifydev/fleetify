@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::auth::AuthUser;
 use crate::models::session::Session;
 use crate::routers::{ApiError, AppState};
+use crate::services::cli_sessions::ROSTER_ELIGIBLE_SQL;
 use crate::services::{auto_planner, fleet_brain, fleet_delegate};
 
 pub fn router() -> Router<AppState> {
@@ -29,10 +30,14 @@ pub fn router() -> Router<AppState> {
 
 /// Build the planner's fleet snapshot from the user's non-archived sessions,
 /// excluding the "Staff Agent" cockpit itself (we never route work to it).
+/// A session open in a terminal right now is left out, and so is one
+/// surfaced from a terminal that the user has not brought into Fleetify
+/// ([`ROSTER_ELIGIBLE_SQL`]).
 async fn user_fleet(pool: &sqlx::SqlitePool, user_id: &str) -> Vec<auto_planner::FleetAgent> {
-    let rows = sqlx::query_as::<_, Session>(
-        "SELECT * FROM sessions WHERE user_id = ? AND archived_at IS NULL",
-    )
+    let rows = sqlx::query_as::<_, Session>(&format!(
+        "SELECT * FROM sessions WHERE user_id = ? AND archived_at IS NULL \
+         AND {ROSTER_ELIGIBLE_SQL}"
+    ))
     .bind(user_id)
     .fetch_all(pool)
     .await
@@ -248,5 +253,45 @@ mod tests {
         let b: ChatBody =
             serde_json::from_str(r#"{"prompt":"hi","fleet_snapshot":""}"#).expect("legacy chat");
         assert_eq!(b.prompt, "hi");
+    }
+
+    #[tokio::test]
+    async fn roster_leaves_out_open_and_unadopted_surfaced_rows() {
+        let pool = crate::db::init_pool("sqlite::memory:")
+            .await
+            .expect("open in-memory db");
+        for id in ["plain", "open", "surfaced", "adopted"] {
+            sqlx::query(
+                "INSERT INTO sessions (id,title,tool,command,created_at,user_id) \
+                 VALUES (?,?,'claude-code','claude-code','2026-01-01T00:00:00Z','user-1')",
+            )
+            .bind(id)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect("insert session row");
+        }
+        for set in [
+            // One of Fleetify's own that is open in a terminal right now.
+            "external_where = 'terminal' WHERE id = 'open'",
+            // Surfaced from a terminal, and the user never sent to it.
+            "origin = 'cli' WHERE id = 'surfaced'",
+            // Surfaced, sent to from Fleetify, and closed in the terminal.
+            "origin = 'cli', adopted_at = '2026-11-27T00:00:00Z', \
+             external_closed_at = '2026-11-27T00:00:00Z' WHERE id = 'adopted'",
+        ] {
+            sqlx::query(&format!("UPDATE sessions SET {set}"))
+                .execute(&pool)
+                .await
+                .expect("update row");
+        }
+
+        let mut ids: Vec<String> = user_fleet(&pool, "user-1")
+            .await
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec!["adopted", "plain"]);
     }
 }

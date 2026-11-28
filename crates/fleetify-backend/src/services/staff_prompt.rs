@@ -9,6 +9,7 @@
 //! identical between the Python and Rust backends.
 
 use crate::models::session::Session;
+use crate::services::cli_sessions::ROSTER_ELIGIBLE_SQL;
 use sqlx::SqlitePool;
 
 /// Pull every non-staff agent session for `user_id` and render the
@@ -381,27 +382,33 @@ fn with_fleet_rules(mut prompt: String, rules: Option<&str>) -> String {
     prompt
 }
 
+/// The sessions Fleet may dispatch to: every session but the staff one and
+/// the archived ones, without those open in a terminal right now and those
+/// surfaced from one that the user has not brought into Fleetify
+/// ([`ROSTER_ELIGIBLE_SQL`]).
 async fn fetch_agents(
     pool: &SqlitePool,
     current_session_id: &str,
     user_id: Option<&str>,
 ) -> Vec<Session> {
     let result = if let Some(uid) = user_id {
-        sqlx::query_as::<_, Session>(
+        sqlx::query_as::<_, Session>(&format!(
             "SELECT * FROM sessions \
              WHERE id != ? AND title != 'Staff Agent' AND archived_at IS NULL AND user_id = ? \
-             ORDER BY created_at DESC",
-        )
+             AND {ROSTER_ELIGIBLE_SQL} \
+             ORDER BY created_at DESC"
+        ))
         .bind(current_session_id)
         .bind(uid)
         .fetch_all(pool)
         .await
     } else {
-        sqlx::query_as::<_, Session>(
+        sqlx::query_as::<_, Session>(&format!(
             "SELECT * FROM sessions \
              WHERE id != ? AND title != 'Staff Agent' AND archived_at IS NULL \
-             ORDER BY created_at DESC",
-        )
+             AND {ROSTER_ELIGIBLE_SQL} \
+             ORDER BY created_at DESC"
+        ))
         .bind(current_session_id)
         .fetch_all(pool)
         .await
@@ -515,6 +522,59 @@ mod tests {
         // project= column is just the basename.
         assert!(prompt.contains("project=proj"));
         assert!(prompt.contains("project=web"));
+    }
+
+    #[tokio::test]
+    async fn roster_leaves_out_open_and_unadopted_surfaced_rows() {
+        let pool = fresh_pool().await;
+        for (id, title) in [
+            ("plain", "Plain Agent"),
+            ("open", "Open Agent"),
+            ("surfaced", "Surfaced Agent"),
+            ("adopted", "Adopted Agent"),
+        ] {
+            insert_session(
+                &pool,
+                id,
+                title,
+                "claude-code",
+                "/x/proj",
+                "idle",
+                "user-1",
+                None,
+            )
+            .await;
+        }
+        for set in [
+            // One of Fleetify's own that is open in a terminal right now.
+            "external_where = 'terminal' WHERE id = 'open'",
+            // Surfaced from a terminal, and the user never sent to it.
+            "origin = 'cli' WHERE id = 'surfaced'",
+            // Surfaced, sent to from Fleetify, and closed in the terminal.
+            "origin = 'cli', adopted_at = '2026-11-27T00:00:00Z', \
+             external_closed_at = '2026-11-27T00:00:00Z' WHERE id = 'adopted'",
+        ] {
+            sqlx::query(&format!("UPDATE sessions SET {set}"))
+                .execute(&pool)
+                .await
+                .expect("update row");
+        }
+
+        // Both forms of the query: one user's rows, and every row.
+        for user_id in [Some("user-1"), None] {
+            let mut ids: Vec<String> = fetch_agents(&pool, "staff", user_id)
+                .await
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            ids.sort();
+            assert_eq!(ids, vec!["adopted", "plain"], "user_id: {user_id:?}");
+        }
+
+        let prompt = build(&pool, "staff", Some("user-1")).await;
+        assert!(prompt.contains("## Fleet (2 active — 0 running, 2 idle)"));
+        assert!(!prompt.contains("\"Open Agent\""));
+        assert!(!prompt.contains("\"Surfaced Agent\""));
     }
 
     #[allow(clippy::too_many_arguments)]

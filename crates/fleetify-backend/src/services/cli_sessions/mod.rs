@@ -30,6 +30,19 @@ pub const TERMINAL_LINKED_SQL: &str =
 /// the row.
 pub const UNTOUCHED_SQL: &str = "(adopted_at IS NULL AND viewed_at IS NULL AND pinned = 0)";
 
+/// SQL predicate over `sessions`: Fleet may pick the row as an agent to
+/// dispatch work to.
+///
+/// That leaves out a row that is open elsewhere right now, and a row the
+/// poller surfaced that the user has not sent to from Fleetify
+/// ([`is_unadopted`]).
+///
+/// The `COALESCE` keeps Fleetify's own rows in. Their `origin` is NULL, and
+/// `NULL IN (…)` is NULL, which stays NULL under `NOT`: without it the
+/// predicate would drop every one of them that nobody has sent to.
+pub const ROSTER_ELIGIBLE_SQL: &str =
+    "(external_where IS NULL AND NOT (COALESCE(origin, '') IN ('cli','claude-bg') AND adopted_at IS NULL))";
+
 /// [`TERMINAL_LINKED_SQL`] over a loaded row.
 pub fn is_terminal_linked(s: &Session) -> bool {
     matches!(s.origin.as_deref(), Some("cli" | "claude-bg")) || s.external_seen_at.is_some()
@@ -366,6 +379,41 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ids, vec!["a"]);
+    }
+
+    #[tokio::test]
+    async fn roster_leaves_out_rows_open_elsewhere_and_surfaced_rows_nobody_sent_to() {
+        let pool = pool().await;
+        // In: one of Fleetify's own, one of its own that was open in a
+        // terminal and is closed again, and a surfaced row the user sent to.
+        insert_session(&pool, "in-own", None).await;
+        insert_session(&pool, "in-own-closed", None).await;
+        insert_session(&pool, "in-adopted", Some("cli")).await;
+        // Out: whatever is open elsewhere now, and a surfaced row nobody
+        // sent to, of either origin.
+        insert_session(&pool, "out-own-open", None).await;
+        insert_session(&pool, "out-adopted-open", Some("cli")).await;
+        insert_session(&pool, "out-cli", Some("cli")).await;
+        insert_session(&pool, "out-bg", Some("claude-bg")).await;
+        for set in [
+            "adopted_at = '2026-11-27T00:00:00Z' WHERE id IN ('in-adopted', 'out-adopted-open')",
+            "external_seen_at = '2026-11-27T00:00:00Z' WHERE id = 'in-own-closed'",
+            "external_where = 'terminal' WHERE id = 'out-own-open'",
+            "external_where = 'background' WHERE id = 'out-adopted-open'",
+        ] {
+            sqlx::query(&format!("UPDATE sessions SET {set}"))
+                .execute(&pool)
+                .await
+                .expect("update row");
+        }
+
+        let ids: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT id FROM sessions WHERE {ROSTER_ELIGIBLE_SQL} ORDER BY id"
+        ))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ids, vec!["in-adopted", "in-own", "in-own-closed"]);
     }
 
     #[tokio::test]
