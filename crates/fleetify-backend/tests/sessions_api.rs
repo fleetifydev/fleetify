@@ -247,6 +247,7 @@ async fn sessions_api_round_trip_with_auth() {
             "use_worktree": false,
             "origin": "cli",
             "claude_session_id": "conv-1",
+            "account_id": "system",
         }))
         .send()
         .await
@@ -258,17 +259,25 @@ async fn sessions_api_round_trip_with_auth() {
     let surfaced = surfaced["id"].as_str().unwrap();
 
     // A session that mirrors a CLI conversation stays on it. It can't move
-    // to another provider or be cleared, and neither a patch nor a reset
-    // takes its upstream id.
+    // to another provider, folder or account, or be cleared, and neither a
+    // patch nor a reset takes its upstream id.
     let linked = format!("{base}/api/sessions/{surfaced}");
     let refusal = serde_json::json!({
         "error": "linked_to_cli",
         "message": "This session mirrors a CLI conversation. Start a new session instead.",
     });
+    let elsewhere = tempfile::tempdir().unwrap();
     for refused in [
         client
             .patch(&linked)
             .json(&serde_json::json!({ "tool": "codex-cli", "title": "Moved" })),
+        client.patch(&linked).json(&serde_json::json!({
+            "project_path": elsewhere.path().to_string_lossy(),
+            "title": "Moved",
+        })),
+        client
+            .patch(&linked)
+            .json(&serde_json::json!({ "account_id": "work", "title": "Moved" })),
         client.delete(format!("{linked}/messages")),
     ] {
         let answer = refused.bearer_auth(&token).send().await.unwrap();
@@ -286,11 +295,21 @@ async fn sessions_api_round_trip_with_auth() {
         .await
         .unwrap();
     assert_eq!(untouched["tool"], "claude-code");
+    assert_eq!(untouched["account_id"], "system");
     assert_eq!(untouched["title"], "From a terminal", "a refused patch");
+    // A patch that names the provider, folder and account the session has
+    // moves nothing, so the rest of it is applied.
+    let folder = untouched["project_path"].clone();
     let patched = client
         .patch(&linked)
         .bearer_auth(&token)
-        .json(&serde_json::json!({ "title": "Renamed", "claude_session_id": "conv-2" }))
+        .json(&serde_json::json!({
+            "title": "Renamed",
+            "claude_session_id": "conv-2",
+            "tool": "claude-code",
+            "project_path": folder,
+            "account_id": "system",
+        }))
         .send()
         .await
         .unwrap();
@@ -298,6 +317,8 @@ async fn sessions_api_round_trip_with_auth() {
     let patched: serde_json::Value = patched.json().await.unwrap();
     assert_eq!(patched["title"], "Renamed");
     assert_eq!(patched["tool"], "claude-code");
+    assert_eq!(patched["project_path"], folder);
+    assert_eq!(patched["account_id"], "system");
     assert_eq!(patched["claude_session_id"], "conv-1");
     let reset: serde_json::Value = client
         .post(format!("{linked}/reset"))

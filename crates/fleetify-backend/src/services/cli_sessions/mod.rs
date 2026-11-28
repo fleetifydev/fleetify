@@ -44,8 +44,8 @@ pub fn is_unadopted(s: &Session) -> bool {
     matches!(s.origin.as_deref(), Some("cli" | "claude-bg")) && s.adopted_at.is_none()
 }
 
-/// What the user is told when Clear or a switch to another provider is
-/// refused on a terminal-linked row.
+/// What the user is told when a terminal-linked row refuses Clear, or a move
+/// to another provider, folder or account.
 pub const LINKED_REFUSAL: &str =
     "This session mirrors a CLI conversation. Start a new session instead.";
 
@@ -58,31 +58,47 @@ pub const COMPACTION_REFUSAL: &str = "Claude Code compacts this session itself."
 pub enum LinkedPatch {
     /// Apply all of it.
     Allow,
-    /// Apply none of it: it moves the row to another provider.
+    /// Apply none of it: it moves the row to another provider, folder or
+    /// account.
     Refuse,
     /// Apply it without its `claude_session_id`.
     IgnoreUpstream,
 }
 
-/// Whether a patch of a row's provider and upstream id may be applied to `s`.
+/// Whether a patch may be applied to `s`, going by what it does to the
+/// columns that tie a row to a CLI conversation.
 ///
 /// A terminal-linked row mirrors one CLI conversation, and the way from the
 /// terminal to Fleetify and back works only while the row names that
-/// conversation. So such a row can't move to another provider, and a patch
-/// can neither clear its upstream id nor put another in its place. Any other
-/// row takes every patch.
+/// conversation and can find it. So on such a row:
 ///
-/// `new_tool` and `new_upstream` are `None` where the patch leaves the column
-/// alone. `new_upstream` is `Some(None)` where it clears the id.
+/// - A patch can't move it to another provider.
+/// - A patch can't move it to another folder or account. Claude Code keeps
+///   a conversation under the folder and the account it was started in and
+///   looks for it nowhere else, so every later turn would fail.
+/// - A patch can neither clear its upstream id nor put another in its
+///   place.
+///
+/// Any other row takes every patch.
+///
+/// Each `new_*` is `None` where the patch leaves the column alone, and a
+/// value the row already has changes nothing. `new_upstream` is `Some(None)`
+/// where the patch clears the id. `new_project_path` is the folder as it
+/// would be stored.
 pub fn linked_row_patch(
     s: &Session,
     new_tool: Option<&str>,
     new_upstream: Option<Option<&str>>,
+    new_project_path: Option<&str>,
+    new_account_id: Option<&str>,
 ) -> LinkedPatch {
     if !is_terminal_linked(s) {
         return LinkedPatch::Allow;
     }
-    if new_tool.is_some_and(|tool| tool != s.tool) {
+    let moves = new_tool.is_some_and(|tool| tool != s.tool)
+        || new_project_path.is_some_and(|folder| folder != s.project_path)
+        || new_account_id.is_some_and(|account| Some(account) != s.account_id.as_deref());
+    if moves {
         return LinkedPatch::Refuse;
     }
     if new_upstream.is_some_and(|upstream| upstream != s.claude_session_id.as_deref()) {
@@ -429,7 +445,7 @@ mod tests {
             // Another provider, with or without an upstream id next to it.
             for upstream in [None, Some(None), Some(Some("conv")), Some(Some("other"))] {
                 assert_eq!(
-                    linked_row_patch(linked, Some("codex-cli"), upstream),
+                    linked_row_patch(linked, Some("codex-cli"), upstream, None, None),
                     LinkedPatch::Refuse,
                     "{id}: to codex-cli with upstream {upstream:?}"
                 );
@@ -438,14 +454,14 @@ mod tests {
             for tool in [None, Some("claude-code")] {
                 for upstream in [Some(None), Some(Some("other"))] {
                     assert_eq!(
-                        linked_row_patch(linked, tool, upstream),
+                        linked_row_patch(linked, tool, upstream, None, None),
                         LinkedPatch::IgnoreUpstream,
                         "{id}: tool {tool:?} with upstream {upstream:?}"
                     );
                 }
                 for upstream in [None, Some(Some("conv"))] {
                     assert_eq!(
-                        linked_row_patch(linked, tool, upstream),
+                        linked_row_patch(linked, tool, upstream, None, None),
                         LinkedPatch::Allow,
                         "{id}: tool {tool:?} with upstream {upstream:?}"
                     );
@@ -456,9 +472,96 @@ mod tests {
         for tool in [None, Some("claude-code"), Some("codex-cli")] {
             for upstream in [None, Some(None), Some(Some("conv")), Some(Some("other"))] {
                 assert_eq!(
-                    linked_row_patch(&plain, tool, upstream),
+                    linked_row_patch(&plain, tool, upstream, None, None),
                     LinkedPatch::Allow,
                     "plain: tool {tool:?} with upstream {upstream:?}"
+                );
+            }
+        }
+    }
+
+    /// R34: Claude Code keeps a conversation under the folder and the account
+    /// it was started in. A linked row that moved to another of either
+    /// could not find its conversation again.
+    #[tokio::test]
+    async fn linked_rows_refuse_a_move_to_another_folder_or_account() {
+        let pool = pool().await;
+        one_row_of_each_kind(&pool).await;
+        let at = "project_path = '/work/app', account_id = 'system'";
+        let surfaced = row(&pool, "surfaced", at).await;
+        let seen = row(&pool, "seen", at).await;
+        let plain = row(&pool, "plain", at).await;
+
+        for linked in [&surfaced, &seen] {
+            let id = &linked.id;
+            let patch = |folder, account| linked_row_patch(linked, None, None, folder, account);
+            assert_eq!(
+                patch(Some("/work/other"), None),
+                LinkedPatch::Refuse,
+                "{id}: to another folder"
+            );
+            assert_eq!(
+                patch(None, Some("work")),
+                LinkedPatch::Refuse,
+                "{id}: to another account"
+            );
+            assert_eq!(
+                patch(Some("/work/other"), Some("work")),
+                LinkedPatch::Refuse,
+                "{id}: to another folder and account"
+            );
+            // The values it has, patched again, move nothing.
+            for (folder, account) in [
+                (Some("/work/app"), None),
+                (None, Some("system")),
+                (Some("/work/app"), Some("system")),
+            ] {
+                assert_eq!(
+                    patch(folder, account),
+                    LinkedPatch::Allow,
+                    "{id}: folder {folder:?}, account {account:?}"
+                );
+            }
+            // A move is refused as a whole, whatever else the patch holds.
+            assert_eq!(
+                linked_row_patch(
+                    linked,
+                    Some("claude-code"),
+                    Some(Some("other")),
+                    Some("/work/other"),
+                    Some("system"),
+                ),
+                LinkedPatch::Refuse,
+                "{id}: to another folder, with another upstream id"
+            );
+            // Where it stays, only the id is in question, as before.
+            assert_eq!(
+                linked_row_patch(
+                    linked,
+                    None,
+                    Some(Some("other")),
+                    Some("/work/app"),
+                    Some("system"),
+                ),
+                LinkedPatch::IgnoreUpstream,
+                "{id}: in place, with another upstream id"
+            );
+        }
+
+        // A row without an account follows the user's main account. Pinning
+        // it to one, System too, is a move.
+        let follows = row(&pool, "surfaced", "account_id = NULL").await;
+        assert_eq!(
+            linked_row_patch(&follows, None, None, None, Some("system")),
+            LinkedPatch::Refuse
+        );
+
+        for folder in [None, Some("/work/app"), Some("/work/other")] {
+            for account in [None, Some("system"), Some("work")] {
+                assert_eq!(
+                    linked_row_patch(&plain, None, None, folder, account),
+                    LinkedPatch::Allow,
+                    "plain: folder {folder:?}, account {account:?}"
                 );
             }
         }

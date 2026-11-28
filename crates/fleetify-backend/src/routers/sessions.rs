@@ -309,19 +309,6 @@ async fn update_session(
     Json(mut p): Json<SessionUpdate>,
 ) -> Result<Json<Session>, ApiError> {
     let s = owned(&st, &id, &user.id).await?;
-    // A terminal-linked row stays on the CLI conversation it mirrors. A patch
-    // to another provider is refused as a whole, before any of it is
-    // written. One that would clear or replace the upstream id is applied
-    // without that.
-    match cli_sessions::linked_row_patch(
-        &s,
-        p.tool.as_deref(),
-        p.claude_session_id.as_deref().map(Some),
-    ) {
-        LinkedPatch::Allow => {}
-        LinkedPatch::Refuse => return Err(linked_refusal()),
-        LinkedPatch::IgnoreUpstream => p.claude_session_id = None,
-    }
     // PATCH was the only way to reach the DB with an unvalidated path, and
     // for a container session it was the only way in at all — so the one
     // endpoint that most needed a guard had none. Now that create accepts
@@ -335,6 +322,23 @@ async fn update_session(
             crate::services::exec_target::validate_project_path(raw)
                 .map_err(ApiError::BadRequest)?,
         );
+    }
+    // A terminal-linked row stays on the CLI conversation it mirrors, where
+    // Claude Code keeps it. A patch that moves the row to another provider,
+    // folder or account is refused as a whole, before any of it is written.
+    // One that would clear or replace the upstream id is applied without
+    // that. The folder is judged as it would be stored, so the one the row
+    // has, spelled another way, is no move.
+    match cli_sessions::linked_row_patch(
+        &s,
+        p.tool.as_deref(),
+        p.claude_session_id.as_deref().map(Some),
+        p.project_path.as_deref(),
+        p.account_id.as_deref(),
+    ) {
+        LinkedPatch::Allow => {}
+        LinkedPatch::Refuse => return Err(linked_refusal()),
+        LinkedPatch::IgnoreUpstream => p.claude_session_id = None,
     }
     macro_rules! set {
         ($col:literal, $val:expr) => {
@@ -703,7 +707,7 @@ async fn reset_row(pool: &sqlx::SqlitePool, id: &str) -> Result<Option<String>, 
 }
 
 /// The answer to a change that a terminal-linked row doesn't take: Clear, or
-/// a switch to another provider.
+/// a move to another provider, folder or account.
 fn linked_refusal() -> ApiError {
     ApiError::Conflict(json!({
         "error": "linked_to_cli",
