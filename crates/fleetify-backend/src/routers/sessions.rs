@@ -660,7 +660,9 @@ async fn unarchive_session(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     owned(&st, &id, &user.id).await?;
-    sqlx::query("UPDATE sessions SET archived_at = NULL WHERE id = ?")
+    // `archived_by` goes with it: it says who archived the row, and the row
+    // is no longer archived.
+    sqlx::query("UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE id = ?")
         .bind(&id)
         .execute(&st.auth.pool)
         .await?;

@@ -126,5 +126,31 @@ async fn sessions_api_round_trip_with_auth() {
         .unwrap();
     assert!(list.as_array().unwrap().iter().any(|x| x["id"] == s["id"]));
 
+    // Archiving is the user's dismissal, and un-archiving takes all of it back.
+    let id = s["id"].as_str().unwrap();
+    for (action, archived_by) in [
+        ("archive", serde_json::json!("user")),
+        ("unarchive", serde_json::Value::Null),
+    ] {
+        let done = client
+            .post(format!("{base}/api/sessions/{id}/{action}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(done.status().as_u16(), 200, "{action} failed");
+        let row: serde_json::Value = client
+            .get(format!("{base}/api/sessions/{id}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(row["archived_by"], archived_by, "after {action}");
+        assert_eq!(row["archived_at"].is_null(), action == "unarchive");
+    }
+
     server.handle.shutdown();
 }
