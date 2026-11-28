@@ -520,6 +520,27 @@ pub enum BridgeEvent {
     },
 }
 
+/// End `child` and everything it started. On Windows an agent installed as a
+/// `.cmd` shim runs as cmd → powershell → node, and killing cmd (all that
+/// `kill_on_drop` does) leaves the rest running. Closing the agent's stdin
+/// should end it, and does from a console process, but inside the app Cursor's
+/// node lived on until the app quit. `taskkill /T` ends the whole tree while
+/// cmd still ties it together. Elsewhere the child is the agent itself.
+pub(crate) async fn end_process_tree(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let _ = fleetify_core::process::tokio_command(format!(r"{root}\System32\taskkill.exe"))
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.start_kill();
+}
+
 /// The sign-in verdict of a turn so far, after one more event: `Some(false)`
 /// once the agent has asked for a sign-in (that wins, even after output: a
 /// session can lapse mid-turn), else `Some(true)` once the model answered.
@@ -706,6 +727,88 @@ mod tests {
                 "detail": "Not logged in · Please run /login",
             })
         );
+    }
+
+    /// A Windows system program by absolute path. Other tests pad PATH past
+    /// cmd's limit while they run, so nothing here may depend on it.
+    #[cfg(windows)]
+    fn system32(program: &str) -> String {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        format!(r"{root}\System32\{program}")
+    }
+
+    /// How many `ping`s to `addr` are running (Windows).
+    #[cfg(windows)]
+    fn pings_to(addr: &str) -> usize {
+        let query = format!(
+            "@(Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | Where-Object {{ $_.CommandLine -match '{}' }}).Count",
+            addr.replace('.', "\\.")
+        );
+        let out =
+            fleetify_core::process::command(system32(r"WindowsPowerShell\v1.0\powershell.exe"))
+                .args(["-NoProfile", "-Command", &query])
+                .output()
+                .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0)
+    }
+
+    /// Poll `done` until it holds or `secs` of wall-clock time pass.
+    #[cfg(windows)]
+    async fn within(secs: u64, done: impl Fn() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        done()
+    }
+
+    /// An agent installed as a `.cmd` shim runs as cmd → powershell → node.
+    /// Killing cmd, which is what kill_on_drop does, leaves the rest running.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ending_a_process_takes_everything_it_started() {
+        // The grandchild pings an address no other test uses, so it can be
+        // told apart from every other process on the machine, for far longer
+        // than the test waits.
+        let addr = format!("127.13.{}.7", std::process::id() % 250);
+        // Unquoted: Rust escapes inner quotes as `\"`, which cmd doesn't read,
+        // and a System32 path has no spaces.
+        let ping = system32("PING.EXE");
+        let mut child = fleetify_core::process::tokio_command(system32("cmd.exe"))
+            .args(["/C", &format!("{ping} -n 600 {addr} >NUL")])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        assert!(
+            within(15, || pings_to(&addr) > 0).await,
+            "cmd never started the grandchild"
+        );
+
+        end_process_tree(&mut child).await;
+        let gone = within(5, || pings_to(&addr) == 0).await;
+        if !gone {
+            // Don't leave it running for ten minutes after a failure.
+            let _ = fleetify_core::process::command(system32(r"WindowsPowerShell\v1.0\powershell.exe"))
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | Where-Object {{ $_.CommandLine -match '{}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
+                        addr.replace('.', "\\.")
+                    ),
+                ])
+                .output();
+        }
+        assert!(gone, "the grandchild outlived its process tree");
     }
 
     #[test]

@@ -268,16 +268,18 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
     let client = Arc::new(AcpClient::new());
     client.attach(stdout, stdin).await?;
     let caps = serde_json::json!({ "fs": { "readTextFile": false, "writeTextFile": false } });
-    // Hangs up whatever Copilot answers (signed out, it refuses the session),
-    // and `proc` is killed on drop.
-    let resp = client
+    // Hang up whatever Copilot answers (signed out, it refuses the session),
+    // then end its process tree: the npm install runs it through a `.cmd`
+    // shim on Windows (see `end_process_tree`).
+    let result = client
         .probe_session(
             caps,
             &cwd,
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
         )
-        .await?;
-    Ok(parse_copilot_models(&resp))
+        .await;
+    super::end_process_tree(&mut proc).await;
+    Ok(parse_copilot_models(&result?))
 }
 
 /// Backfill an empty `env` array on every **stdio** entry (one with a

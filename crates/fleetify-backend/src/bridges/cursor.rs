@@ -148,16 +148,18 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
     let client = Arc::new(AcpClient::new());
     client.attach(stdout, stdin).await?;
     let caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false } });
-    // Hangs up whatever Cursor answers (signed out, it refuses the session),
-    // and `proc` is killed on drop.
-    let resp = client
+    // Hang up whatever Cursor answers (signed out, it refuses the session),
+    // then end its process tree: on Windows it runs as cmd → powershell →
+    // node (see `end_process_tree`).
+    let result = client
         .probe_session(
             caps,
             &cwd,
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
         )
-        .await?;
-    let (_current, models) = parse_session_models(&resp);
+        .await;
+    super::end_process_tree(&mut proc).await;
+    let (_current, models) = parse_session_models(&result?);
     Ok(models)
 }
 
