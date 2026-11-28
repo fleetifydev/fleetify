@@ -288,12 +288,18 @@ fn in_folder(cwd: &str, folder: &str) -> bool {
 }
 
 /// What a round of listings says is open, for a row of `account_id`. `None`
-/// when the listing that speaks for the row is unknown:
+/// when the listings that speak for the row are unknown. Which ones those
+/// are is the rule a row is closed by ([`reconcile::listed_for_certain`]),
+/// so that a row the poller would close is one the guard can clear:
 ///
 /// - A row with an account is spoken for by that account's own listing,
-///   which has to be there and to have succeeded.
+///   which has to have succeeded.
 /// - A row without one follows the user's main account, and which listing
 ///   that is isn't known here, so every listing has to have succeeded.
+/// - So it is for a row whose account has no listing at all: an account
+///   the user removed, a `~/.claude-<name>` folder that is gone, an account
+///   of another provider on a row set to Auto. Nothing speaks for it, and
+///   read as unknown it would be refused for good.
 ///
 /// Otherwise it is what the listings that succeeded hold, whatever their
 /// account: a conversation is matched by its id alone. A conversation that
@@ -301,18 +307,7 @@ fn in_folder(cwd: &str, folder: &str) -> bool {
 /// say) is one entry, merged the way its row shows it
 /// ([`reconcile::collapse`]).
 fn fresh_for(listings: &[AccountListing], account_id: Option<&str>) -> Option<Vec<LiveSession>> {
-    let succeeded = |listing: &AccountListing| listing.sessions.is_some();
-    let known = match account_id {
-        Some(_) => {
-            let mut own = listings
-                .iter()
-                .filter(|listing| listing.account_id.as_deref() == account_id)
-                .peekable();
-            own.peek().is_some() && own.all(succeeded)
-        }
-        None => !listings.is_empty() && listings.iter().all(succeeded),
-    };
-    known.then(|| reconcile::collapse(listings))
+    reconcile::listed_for_certain(listings, account_id).then(|| reconcile::collapse(listings))
 }
 
 /// Whether a turn may start on `s` right now, from a fresh listing of what
@@ -1204,7 +1199,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fresh_listing_is_unknown_unless_the_rows_account_was_listed() {
+    fn the_fresh_listing_is_unknown_unless_the_listings_that_speak_for_the_row_succeeded() {
         let mine = live(UPSTREAM, ExternalWhere::Terminal, ExternalState::Idle);
         let other = live("another", ExternalWhere::Background, ExternalState::Working);
         let system = || listing("system", Some(vec![mine.clone()]));
@@ -1221,9 +1216,17 @@ mod tests {
             Some(vec![mine.clone()])
         );
         assert_eq!(fresh_for(&[failed("system"), work()], Some("system")), None);
-        // No listing speaks for the account: it was removed, or the round
-        // came back short.
-        assert_eq!(fresh_for(&[system(), work()], Some("gone")), None);
+
+        // No listing speaks for the row's account: the account was removed,
+        // or its config dir is gone. Then every listing has to have
+        // succeeded, as for a row without an account, which is also what
+        // closes such a row (R19). Otherwise the row could never be checked.
+        assert_eq!(fresh_for(&[system(), work()], Some("gone")), both);
+        assert_eq!(
+            fresh_for(&[system(), failed("dir:work")], Some("gone")),
+            None
+        );
+        assert_eq!(fresh_for(&[failed("system"), work()], Some("gone")), None);
 
         // A row without an account follows the main account, whichever that
         // is: every listing has to have succeeded.
@@ -1394,6 +1397,66 @@ mod tests {
         assert_eq!(
             check_with(&plain, false, listings()).await,
             GuardOutcome::Clear
+        );
+    }
+
+    /// A terminal-linked row whose account no listing speaks for: the user
+    /// removed the account, or deleted its `~/.claude-<name>` folder. With
+    /// every listing in and its conversation in none, it is not open
+    /// anywhere, and the user can go on with it. Unknown is only what a
+    /// failed listing leaves.
+    #[tokio::test]
+    async fn a_linked_row_of_an_account_without_a_listing_is_checked_against_all_of_them() {
+        let pool = pool().await;
+        let s = row(
+            &pool,
+            "mine",
+            "origin = 'cli', account_id = 'dir:.claude-gone', \
+             external_seen_at = '2026-11-27T10:00:00+00:00'",
+        )
+        .await;
+        let nothing_open = || async {
+            vec![
+                listing("system", Some(Vec::new())),
+                listing("dir:.claude-work", Some(Vec::new())),
+            ]
+        };
+        let one_failed = || async {
+            vec![
+                listing("system", Some(Vec::new())),
+                listing("dir:.claude-work", None),
+            ]
+        };
+        let open_elsewhere = || async {
+            vec![
+                listing("system", Some(Vec::new())),
+                listing(
+                    "dir:.claude-work",
+                    Some(vec![live(
+                        UPSTREAM,
+                        ExternalWhere::Terminal,
+                        ExternalState::Idle,
+                    )]),
+                ),
+            ]
+        };
+
+        assert_eq!(
+            check_with(&s, false, nothing_open()).await,
+            GuardOutcome::Clear
+        );
+        assert_eq!(
+            check_with(&s, false, one_failed()).await,
+            unknown(None, None)
+        );
+        assert_eq!(
+            check_with(&s, false, open_elsewhere()).await,
+            open("terminal", "idle", TERMINAL_RELEASE)
+        );
+        // With no listing at all there is nothing to go by.
+        assert_eq!(
+            check_with(&s, false, async { Vec::new() }).await,
+            unknown(None, None)
         );
     }
 

@@ -256,7 +256,10 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
 /// for a row whose account no listing speaks for (an account that was
 /// deleted): otherwise nothing could ever close it. With no listing at all,
 /// nothing is certain.
-fn listed_for_certain(listings: &[AccountListing], account_id: Option<&str>) -> bool {
+///
+/// The guard asks the same before a turn (`guard::fresh_for`): what would
+/// close a row is what lets a turn start on it.
+pub(super) fn listed_for_certain(listings: &[AccountListing], account_id: Option<&str>) -> bool {
     let succeeded = |listing: &AccountListing| listing.sessions.is_some();
     let mut own = listings
         .iter()
