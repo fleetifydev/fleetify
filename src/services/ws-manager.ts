@@ -4,7 +4,7 @@ import { errorType } from "@/lib/log";
 import { COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
 import { visibleSessionIds } from "@/lib/session-eviction";
 import { parseStoredMessages } from "@/lib/session-messages";
-import { useChatStore, pushChatAuthRequired, markAuthSignedIn, pushChatError, pushGrokLogin } from "@/stores/chat-store";
+import { useChatStore, pushChatAuthRequired, markAuthSignedIn, pushChatError, pushGrokLogin, isRendererOnlyMessage } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
 import type { WSServerMessage, WSExternalOpen, ImageBlock, ChatMessage } from "@/types/chat";
 import type { Attachment } from "@/components/chat/chat-input";
@@ -63,6 +63,28 @@ function keepOlderPages(current: ChatMessage[], page: ChatMessage[]): ChatMessag
   if (!first) return page;
   const at = current.findIndex((m) => m.id === first.id);
   return at > 0 ? [...current.slice(0, at), ...page] : page;
+}
+
+/** `fetched` with the chat's renderer-only messages put back.
+ *
+ *  The backend stores no error bubble, welcome or warning, so no fetched
+ *  page holds one, and taking the page as it is would wipe them: the reason
+ *  a send was refused would be gone the next time the terminal writes. Each
+ *  one that `fetched` lacks goes back in by its time, after the last message
+ *  that isn't later than it. The fetched messages keep the order they came
+ *  in. */
+function keepRendererOnly(current: ChatMessage[], fetched: ChatMessage[]): ChatMessage[] {
+  const have = new Set(fetched.map((m) => m.id));
+  const mine = current.filter((m) => isRendererOnlyMessage(m) && !have.has(m.id));
+  if (mine.length === 0) return fetched;
+  const merged = [...fetched];
+  for (const m of mine) {
+    const time = Date.parse(m.timestamp);
+    let at = merged.length;
+    while (at > 0 && Date.parse(merged[at - 1]!.timestamp) > time) at--;
+    merged.splice(at, 0, m);
+  }
+  return merged;
 }
 
 /** Short human description for the agentic catalog's snake_case tool
@@ -1848,6 +1870,9 @@ class WSManager {
    * Nothing is fetched for a session no chat shows, or while a turn
    * streams. A turn that starts while the page is on its way wins too: the
    * page would wipe the bubble of the message just sent.
+   *
+   * The page replaces the stored messages the chat shows. What the chat
+   * holds beyond them stays: older pages, and messages only the renderer has.
    */
   private async refreshMirror(sessionId: string): Promise<void> {
     if (!showsTranscript(sessionId)) return;
@@ -1863,7 +1888,8 @@ class WSManager {
     const chat = useChatStore.getState();
     const now = chat.sessions[sessionId];
     if (now?.isStreaming) return;
-    chat.setMessages(sessionId, keepOlderPages(now?.messages ?? [], parseStoredMessages(rows)));
+    const shown = now?.messages ?? [];
+    chat.setMessages(sessionId, keepRendererOnly(shown, keepOlderPages(shown, parseStoredMessages(rows))));
   }
 
   /**

@@ -1317,6 +1317,23 @@ export const selectSession = (sessionId: string | null | undefined) =>
   (state: ChatState): SessionChatState =>
     (sessionId && state.sessions[sessionId]) || EMPTY_SESSION;
 
+/** How the id of a message that exists only in the renderer starts: an error
+ *  bubble, a sign-in card, a welcome, a folder warning and the attempt it
+ *  answers. The backend stores none of them. */
+const RENDERER_ONLY_ID_PREFIXES = ["error-", "auth-required-", "grok-login-", "welcome-", "warn-", "attempt-"];
+
+/** Does this message exist only in the renderer? No page of stored messages
+ *  can hold it then, so whoever replaces a chat's messages with fetched ones
+ *  and means to keep it has to carry it over.
+ *
+ *  A bubble drawn for a live turn is not one of these: its id is made up
+ *  here too, but a stored message stands for it and comes with the page
+ *  under another id. Nor is a `pending-` dispatch card, which `setMessages`
+ *  carries over by a rule of its own. */
+export function isRendererOnlyMessage(m: Pick<ChatMessage, "id">): boolean {
+  return RENDERER_ONLY_ID_PREFIXES.some((prefix) => m.id.startsWith(prefix));
+}
+
 /** Surface an error as a red message-bubble inside the session's chat.
  *  Replaces the retired toast/notification system for failures the user
  *  needs to see (Create PR errors, branch op errors, WS task failures,

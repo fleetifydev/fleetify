@@ -301,3 +301,130 @@ describe("transcript_imported — the terminal wrote to a session's transcript",
     expect(chat(sid).messages).toEqual([shown("m1", "old")]);
   });
 });
+
+describe("transcript_imported — what only the renderer holds", () => {
+  // The backend never stores an error bubble, a welcome or a warning, so no
+  // page it sends can hold one. A refresh must leave them in the chat.
+
+  /** The chat's order, with every error bubble named "error". */
+  const order = (sessionId: string) =>
+    chat(sessionId).messages.map((m) => (m.id.startsWith("error-") ? "error" : m.id));
+  /** A message the renderer made itself, at second `ss` of the test minute. */
+  const local = (id: string, ss: string, role: ChatMessage["role"] = "assistant"): ChatMessage =>
+    ({ id, role, content: [{ type: "text", text: id }], timestamp: `2026-11-27T10:00:${ss}.500Z` });
+  /** Runs `body` with the clock at second `ss` of the test minute. Timers
+   *  stay real: a refresh still runs to its end. */
+  async function at(ss: string, body: () => Promise<void> | void) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(`2026-11-27T10:00:${ss}Z`));
+    try { await body(); } finally { vi.useRealTimers(); }
+  }
+  const refresh = async (sessionId: string, ids: string[]) => {
+    fetchMessages.mockResolvedValue(ids.map((id) => stored(id, id)));
+    deliver(sessionId, { type: "transcript_imported", count: 1, removed: 0 });
+    await settle();
+  };
+
+  it("keeps the reason a send was refused, in its place among what the terminal writes next", async () => {
+    const sid = "local-1";
+    useChatStore.getState().setMessages(sid, [shown("m1", "m1")]);
+    await at("05", async () => {
+      await wsManager.send(sid, "hi");
+      deliver(sid, refusal());
+    });
+    expect(order(sid)).toEqual(["m1", "error"]);
+
+    await refresh(sid, ["m1", "m6", "m7"]);
+
+    expect(order(sid)).toEqual(["m1", "error", "m6", "m7"]);
+    expect(lastError(sid)).toBe(COMPOSER_REFUSAL);
+  });
+
+  it("keeps it last when nothing newer came", async () => {
+    const sid = "local-2";
+    useChatStore.getState().setMessages(sid, [shown("m1", "m1")]);
+    await at("05", () => deliver(sid, refusal()));
+
+    await refresh(sid, ["m1", "m2"]);
+
+    expect(order(sid)).toEqual(["m1", "m2", "error"]);
+  });
+
+  it("keeps it once, however often the chat is refreshed", async () => {
+    const sid = "local-3";
+    useChatStore.getState().setMessages(sid, [shown("m1", "m1")]);
+    await at("05", () => deliver(sid, refusal()));
+
+    await refresh(sid, ["m1", "m6"]);
+    await refresh(sid, ["m1", "m6", "m7"]);
+    await refresh(sid, ["m1", "m6", "m7", "m8"]);
+
+    expect(order(sid)).toEqual(["m1", "error", "m6", "m7", "m8"]);
+  });
+
+  it("keeps a welcome and a folder warning too", async () => {
+    const sid = "local-4";
+    useChatStore.getState().setMessages(sid, [
+      local(`welcome-${sid}`, "00"),
+      shown("m1", "m1"),
+      local("attempt-folder-1", "02", "user"),
+      local("warn-folder-1", "03"),
+    ]);
+
+    await refresh(sid, ["m1", "m4"]);
+
+    expect(order(sid)).toEqual([`welcome-${sid}`, "m1", "attempt-folder-1", "warn-folder-1", "m4"]);
+  });
+
+  it("doesn't show twice one that sits above the page, among the older pages", async () => {
+    const sid = "local-5";
+    useChatStore.getState().setMessages(sid, [
+      shown("m1", "m1"), local("error-old", "01"), shown("m2", "m2"), shown("m3", "m3"),
+    ]);
+
+    await refresh(sid, ["m2", "m3", "m4"]);
+
+    expect(order(sid)).toEqual(["m1", "error", "m2", "m3", "m4"]);
+  });
+
+  it("goes after a stored message of the very same instant", async () => {
+    const sid = "local-9";
+    const sameInstant: ChatMessage = { ...local("error-tie", "02"), timestamp: shown("m2", "m2").timestamp };
+    useChatStore.getState().setMessages(sid, [shown("m1", "m1"), shown("m2", "m2"), sameInstant]);
+
+    await refresh(sid, ["m1", "m2", "m3"]);
+
+    expect(order(sid)).toEqual(["m1", "m2", "error", "m3"]);
+  });
+
+  it("puts one back by its time when the page starts somewhere the chat doesn't know", async () => {
+    const sid = "local-6";
+    useChatStore.getState().setMessages(sid, [shown("m1", "m1"), local("error-early", "01"), shown("m2", "m2")]);
+
+    // More than a page arrived at once: the page holds none of what was shown.
+    await refresh(sid, ["m30", "m31"]);
+
+    expect(order(sid)).toEqual(["error", "m30", "m31"]);
+  });
+
+  it("still drops a message that is neither the renderer's own nor in the page", async () => {
+    const sid = "local-7";
+    // A bubble drawn for a live turn carries an id the renderer made up, and
+    // the stored message it stands for comes with the page under another id.
+    useChatStore.getState().setMessages(sid, [shown("m1", "m1"), local("3f6c1b9e-drawn-here", "02")]);
+
+    await refresh(sid, ["m1", "m2"]);
+
+    expect(order(sid)).toEqual(["m1", "m2"]);
+  });
+
+  it("keeps it when a rewind left the backend with nothing", async () => {
+    const sid = "local-8";
+    useChatStore.getState().setMessages(sid, [shown("m1", "m1")]);
+    await at("05", () => deliver(sid, refusal()));
+
+    await refresh(sid, []);
+
+    expect(order(sid)).toEqual(["error"]);
+  });
+});

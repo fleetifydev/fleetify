@@ -207,6 +207,38 @@ describe("ChatView — a chat that follows the terminal", () => {
 
     expect(screen.getByText("run the tests")).toBeInTheDocument();
   });
+
+  it("still says why a send was refused, where it said so, after the terminal wrote more", async () => {
+    const REFUSAL = "Open in a terminal. Close it there to continue here.";
+    /** A stored message `seconds` from now: before the refusal, or after it. */
+    const around = (id: string, role: string, text: string, seconds: number) =>
+      ({ ...stored(id, role, text), timestamp: new Date(Date.now() + seconds * 1000).toISOString() });
+    const before = around("m1", "user", "run the tests", -60);
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce([before]);
+    await openChat(row());
+
+    await act(async () => {
+      (wsManager as unknown as { handleSharedEvent: (evt: MessageEvent) => void }).handleSharedEvent({
+        data: JSON.stringify({
+          type: "external_open", session_id: "row-1", open: true, where: "terminal",
+          state: "working", release: "guided", can_copy: false,
+        }),
+      } as MessageEvent);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(REFUSAL);
+
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce([before, around("m2", "assistant", "All 42 tests pass.", 60)]);
+    await imported(1);
+
+    const said = screen.getByText("run the tests");
+    const why = screen.getByRole("alert");
+    const answer = screen.getByText("All 42 tests pass.");
+    expect(why).toHaveTextContent(REFUSAL);
+    // In reading order: what was said, why the send was refused, what the
+    // terminal wrote after it.
+    expect(said.compareDocumentPosition(why) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(why.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });
 
 describe("ChatView — the greeting of a new session", () => {
