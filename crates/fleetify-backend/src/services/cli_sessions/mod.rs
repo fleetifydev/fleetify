@@ -29,6 +29,15 @@ pub fn is_terminal_linked(s: &Session) -> bool {
     matches!(s.origin.as_deref(), Some("cli" | "claude-bg")) || s.external_seen_at.is_some()
 }
 
+/// A row the poller surfaced that the user has not sent to from Fleetify.
+///
+/// Fleetify shows such a row, but it has not taken the session on: it never
+/// ran a turn on it and never told telemetry that it exists. Nothing about
+/// it is reported until the user brings it into Fleetify.
+pub fn is_unadopted(s: &Session) -> bool {
+    matches!(s.origin.as_deref(), Some("cli" | "claude-bg")) && s.adopted_at.is_none()
+}
+
 /// Who holds a session that is open outside Fleetify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalWhere {
@@ -170,6 +179,33 @@ mod tests {
             .unwrap();
         let linked: Vec<bool> = rows.iter().map(is_terminal_linked).collect();
         assert_eq!(linked, vec![true, true, true, false]);
+    }
+
+    #[tokio::test]
+    async fn only_a_surfaced_row_nobody_sent_to_is_unadopted() {
+        let pool = pool().await;
+        insert_session(&pool, "a", Some("cli")).await;
+        insert_session(&pool, "b", Some("claude-bg")).await;
+        insert_session(&pool, "c", Some("cli")).await;
+        insert_session(&pool, "d", None).await;
+        insert_session(&pool, "e", None).await;
+        for set in [
+            "adopted_at = '2026-11-27T00:00:00Z' WHERE id = 'c'",
+            // One of Fleetify's own that was open in a terminal.
+            "external_seen_at = '2026-11-27T00:00:00Z' WHERE id = 'e'",
+        ] {
+            sqlx::query(&format!("UPDATE sessions SET {set}"))
+                .execute(&pool)
+                .await
+                .expect("update row");
+        }
+
+        let rows = sqlx::query_as::<_, Session>("SELECT * FROM sessions ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let unadopted: Vec<bool> = rows.iter().map(is_unadopted).collect();
+        assert_eq!(unadopted, vec![true, true, false, false, false]);
     }
 
     #[tokio::test]

@@ -16,7 +16,8 @@ use crate::models::memory::MEMORY_KINDS;
 use crate::models::message::Message;
 use crate::models::session::{Session, SessionCreate, SessionUpdate};
 use crate::routers::{ApiError, AppState};
-use crate::services::cli_sessions::reconcile;
+use crate::services::cli_sessions::{self, reconcile};
+use crate::session_manager::SessionManager;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -528,12 +529,38 @@ async fn remove_session_row(pool: &sqlx::SqlitePool, s: &Session) -> Result<(), 
     Ok(())
 }
 
+/// Stop a session that is about to be archived or deleted, and say whether
+/// its end is Fleetify's to report.
+///
+/// A row surfaced from a terminal that the user never sent to from Fleetify
+/// gets `false` and is left alone. Fleetify never ran a turn on it, so there
+/// is nothing to stop, and telemetry never heard of it: no session start was
+/// sent, so a status change or a stop now would be a stop without a start.
+/// `stop_session` does nothing else that such a row needs. It writes the
+/// status `stopped`, which nothing reads on a row that is archived next, and
+/// tells the renderer and telemetry about it.
+async fn stop_before_removal(
+    sm: &SessionManager,
+    pool: &sqlx::SqlitePool,
+    id: &str,
+) -> Result<bool, ApiError> {
+    let row = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    if row.as_ref().is_some_and(cli_sessions::is_unadopted) {
+        return Ok(false);
+    }
+    sm.stop_session(pool, id).await?;
+    Ok(true)
+}
+
 async fn delete_session(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    st.sm.stop_session(&st.auth.pool, &id).await?;
+    let reported = stop_before_removal(st.sm, &st.auth.pool, &id).await?;
     let s = owned(&st, &id, &user.id).await?;
     // Tear down the session's git worktree (if any) BEFORE removing the
     // row — once the DB forgets `worktree_path` we can't reconstruct
@@ -560,13 +587,16 @@ async fn delete_session(
         }
     }
     remove_session_row(&st.auth.pool, &s).await?;
-    // Cloud telemetry — record the session stop.
-    let sid_owned = s.id.clone();
-    let tool_owned = s.tool.clone();
-    let when = chrono::Utc::now();
-    tokio::spawn(async move {
-        let _ = crate::services::telemetry::emit_session_stop(&sid_owned, &tool_owned, when).await;
-    });
+    if reported {
+        // Cloud telemetry — record the session stop.
+        let sid_owned = s.id.clone();
+        let tool_owned = s.tool.clone();
+        let when = chrono::Utc::now();
+        tokio::spawn(async move {
+            let _ =
+                crate::services::telemetry::emit_session_stop(&sid_owned, &tool_owned, when).await;
+        });
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -646,7 +676,7 @@ async fn archive_session(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     owned(&st, &id, &user.id).await?;
-    st.sm.stop_session(&st.auth.pool, &id).await?;
+    stop_before_removal(st.sm, &st.auth.pool, &id).await?;
     // The user's archive is a dismissal: the poller that surfaces sessions
     // from terminals never brings this conversation back on its own.
     let now = chrono::Utc::now();
@@ -1971,6 +2001,43 @@ mod tests {
             assert!(archived_at.is_some(), "{id} is archived");
             assert_eq!(archived_by.as_deref(), Some("user"), "{id} is a dismissal");
         }
+    }
+
+    /// R21: a surfaced row nobody sent to from Fleetify was never Fleetify's
+    /// to run or to report. Removing it stops nothing and reports nothing.
+    #[tokio::test]
+    async fn removing_a_surfaced_row_nobody_adopted_stops_nothing() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let sm = SessionManager::for_tests();
+        let mut status_events = sm.subscribe_status();
+        for (id, origin) in [("terminal", "cli"), ("background", "claude-bg")] {
+            sqlx::query(
+                "INSERT INTO sessions (id,title,tool,command,status,created_at,origin) \
+                 VALUES (?,?,'claude-code','claude-code','idle','2026-01-01T00:00:00Z',?)",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(origin)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let reported = stop_before_removal(&sm, &pool, id).await.unwrap();
+
+            assert!(!reported, "{id}: its end is not reported");
+            let (status,): (String,) = sqlx::query_as("SELECT status FROM sessions WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(status, "idle", "{id}: not stopped");
+        }
+        // `stop_session` sends the status event and the `status_change`
+        // telemetry together. No event: it never ran.
+        assert!(matches!(
+            status_events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
     }
 
     /// A row of Fleetify's own that is open in a terminal right now is

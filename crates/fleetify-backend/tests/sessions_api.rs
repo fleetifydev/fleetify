@@ -152,5 +152,57 @@ async fn sessions_api_round_trip_with_auth() {
         assert_eq!(row["archived_at"].is_null(), action == "unarchive");
     }
 
+    // Archiving stops a session Fleetify runs. A session surfaced from a
+    // terminal that nobody sent to from Fleetify is not Fleetify's to stop
+    // or to report: archive and delete leave its status as it is.
+    let surfaced: serde_json::Value = client
+        .post(format!("{base}/api/sessions"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "title": "From a terminal",
+            "project_path": tmp.to_string_lossy(),
+            "use_worktree": false,
+            "origin": "cli",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(surfaced["origin"], "cli");
+    let surfaced = surfaced["id"].as_str().unwrap();
+    for (id, action, status) in [
+        (id, "archive", "stopped"),
+        (surfaced, "archive", "idle"),
+        (surfaced, "delete", "idle"),
+    ] {
+        let url = format!("{base}/api/sessions/{id}");
+        let started = client
+            .post(format!("{url}/start"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(started.status().as_u16(), 200);
+        let removal = match action {
+            "delete" => client.delete(&url),
+            _ => client.post(format!("{url}/{action}")),
+        };
+        let done = removal.bearer_auth(&token).send().await.unwrap();
+        assert_eq!(done.status().as_u16(), 200, "{action} failed");
+        let row: serde_json::Value = client
+            .get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(row["status"], status, "after {action} of {}", row["title"]);
+        assert_eq!(row["archived_by"], "user", "after {action}");
+    }
+
     server.handle.shutdown();
 }
