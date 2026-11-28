@@ -45,6 +45,7 @@ import type { PickerModel } from "@/lib/picker-groups";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
 import { buildSelectionPersist } from "@/components/onboarding/provider-selection";
 import { isProviderInstalled, type ScanCliKey } from "@/components/onboarding/provider-install-state";
+import { scanAfterLiveSignInCheck } from "@/components/onboarding/sign-in-check";
 import { STUDIO_ENABLED } from "@/lib/feature-flags";
 import { useThemeStore, type ThemeMode } from "@/stores/theme-store";
 import { ThemeModeCards } from "@/components/theme/theme-mode-cards";
@@ -475,9 +476,10 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
     scanContinueResolverRef.current = null;
     resolveLastWidget();
 
-    // Re-scan once more — picks up any auto-install that happened
-    // inside the widget. Falls back to the original scan on failure.
-    const finalScan = (await apiScanProviders().catch(() => null)) ?? scan;
+    // Re-scan once more — picks up any auto-install or sign-in that happened
+    // inside the widget (forced: the backend's cached scan may predate them).
+    // Falls back to the original scan on failure.
+    const finalScan = (await apiScanProviders(true).catch(() => null)) ?? scan;
     if (finalScan !== scan) setSelections((s) => ({ ...s, scan: finalScan }));
 
     // ── Step 4: Studio setup/verify (skipped when nothing was picked) ──
@@ -1613,6 +1615,15 @@ function ScanWidget({
       const verifyOne = async (p: ProviderDef): Promise<void> => {
         let result = resolveProvider(p, scan);
 
+        // The scan reads credential files, which can outlive a sign-in (an
+        // expired Grok or Cursor session stays on disk). Where the agent can
+        // be asked, ask it before calling the row ready.
+        if (result.status === "ok" && scan) {
+          const checked = await scanAfterLiveSignInCheck(p.id, scan);
+          if (cancelled) return;
+          result = resolveProvider(p, checked);
+        }
+
         // ── Auto-install for missing npm CLIs ──
         // Gated on `p.autoInstall === true` so non-npm installers
         // (Antigravity CLI's remote shell installer, Antigravity SDK's
@@ -1636,7 +1647,7 @@ function ScanWidget({
             const installRes = await window.electronAPI.installProvider(p.id);
             if (cancelled) return;
             if (installRes?.success) {
-              const fresh = await apiScanProviders().catch(() => null);
+              const fresh = await apiScanProviders(true).catch(() => null);
               if (cancelled) return;
               if (fresh) result = resolveProvider(p, fresh);
             } else {
@@ -1786,9 +1797,9 @@ function ScanWidget({
         flipFail(detail);
         return;
       }
-      // IPC says success, poll hasn't caught up yet (rare): re-scan
-      // once more to grab fresh state for resolveProvider.
-      const fresh = await apiScanProviders().catch(() => null);
+      // IPC says success, poll hasn't caught up yet: re-scan once more,
+      // forced (the cached scan predates the install), for resolveProvider.
+      const fresh = await apiScanProviders(true).catch(() => null);
       flipReady(fresh);
     } catch (e) {
       console.error("[fleet] installProvider threw:", e);

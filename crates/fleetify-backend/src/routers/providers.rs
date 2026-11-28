@@ -1792,14 +1792,16 @@ fn providers_scan_payload(agents: &HashMap<String, Value>, ollama: Value) -> Val
     Value::Object(out)
 }
 
-async fn scan_providers(State(state): State<AppState>) -> Json<Value> {
+async fn scan_providers(State(state): State<AppState>, Query(q): Query<ScanQuery>) -> Json<Value> {
     // The legacy scan endpoint doesn't have access to ProvidersConfig
     // (it lives in the Tauri shell's fleet.config.json, not the
     // backend's AppState), so Ollama falls back to the localhost default
     // here. The new `providers_ollama_probe` IPC honours the user's
-    // configured URL for the Settings surface.
+    // configured URL for the Settings surface. `?refresh=1` rescans, for
+    // the check after a sign-in.
+    let force = matches!(q.refresh, Some(n) if n != 0);
     let (agents, ollama) = tokio::join!(
-        agent_scan(&state.agent_scan_cache, false),
+        agent_scan(&state.agent_scan_cache, force),
         check_ollama(None)
     );
     Json(providers_scan_payload(&agents, ollama))
@@ -1961,6 +1963,75 @@ mod tests {
         );
     }
 
+    /// Minimal AppState — mirrors the build_app helper in routers/internal.rs.
+    /// Everything but the caches is empty/default.
+    async fn test_app_state() -> crate::routers::AppState {
+        use crate::auth::{AuthConfig, AuthState};
+        use crate::routers::AppState;
+        use std::sync::Arc;
+
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let cfg = Arc::new(crate::config::AppConfig::load(None).expect("config/default.toml"));
+        let auth_cfg = Arc::new(AuthConfig::from_env());
+        let jwks = crate::auth::default_jwks_cache(&auth_cfg.jwks_url);
+        let sm: &'static crate::session_manager::SessionManager =
+            Box::leak(Box::new(crate::session_manager::SessionManager::for_tests()));
+        let routing = crate::services::routing::RoutingOrchestrator::with_empty_defaults(false);
+        AppState {
+            auth: AuthState {
+                pool,
+                cfg: auth_cfg,
+                jwks,
+            },
+            app_cfg: cfg,
+            sm,
+            internal_secret: Arc::new("test-secret".to_string()),
+            routing,
+            permission_registry: Arc::new(
+                tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            ),
+            ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            agent_scan_cache: AgentScanCache::default(),
+            http_health_cache: HttpHealthCache::default(),
+        }
+    }
+
+    async fn get_json(app: &axum::Router, uri: &str) -> Value {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "{uri}");
+        serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn providers_scan_refresh_rescans_instead_of_serving_the_cache() {
+        // The check after a sign-in must not read the scan from before it.
+        let state = test_app_state().await;
+        let mut stale = HashMap::new();
+        stale.insert(
+            "kimi-code".to_string(),
+            json!({"installed": true, "authenticated": true, "path": "/stale/kimi"}),
+        );
+        state.agent_scan_cache.set(stale).await;
+        let app = router().with_state(state);
+
+        let cached = get_json(&app, "/providers/scan").await;
+        assert_eq!(cached["kimi_code"]["path"], "/stale/kimi");
+        let fresh = get_json(&app, "/providers/scan?refresh=1").await;
+        assert_ne!(fresh["kimi_code"]["path"], "/stale/kimi");
+    }
+
     #[tokio::test]
     async fn scan_reads_show_an_agent_that_refused_to_start_as_signed_out() {
         let cache = AgentScanCache::default();
@@ -2022,40 +2093,8 @@ mod tests {
 
     #[tokio::test]
     async fn http_health_endpoint_returns_cached_snapshot() {
-        use crate::auth::{AuthConfig, AuthState};
-        use crate::routers::AppState;
-        use axum::body::Body;
-        use axum::http::Request;
-        use std::sync::Arc;
-        use tower::ServiceExt;
-
-        // Minimal AppState — mirrors the build_app helper in routers/internal.rs.
-        // We only touch http_health_cache, so all other fields are empty/default.
-        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
-        let cfg = Arc::new(crate::config::AppConfig::load(None).expect("config/default.toml"));
-        let auth_cfg = Arc::new(AuthConfig::from_env());
-        let jwks = crate::auth::default_jwks_cache(&auth_cfg.jwks_url);
-        let sm: &'static crate::session_manager::SessionManager =
-            Box::leak(Box::new(crate::session_manager::SessionManager::for_tests()));
-        let routing = crate::services::routing::RoutingOrchestrator::with_empty_defaults(false);
-        let state = AppState {
-            auth: AuthState {
-                pool,
-                cfg: auth_cfg,
-                jwks,
-            },
-            app_cfg: cfg,
-            sm,
-            internal_secret: Arc::new("test-secret".to_string()),
-            routing,
-            permission_registry: Arc::new(
-                tokio::sync::Mutex::new(std::collections::HashMap::new()),
-            ),
-            ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
-            agent_scan_cache: AgentScanCache::default(),
-            http_health_cache: HttpHealthCache::default(),
-        };
-
+        // We only touch http_health_cache.
+        let state = test_app_state().await;
         let mut snap = HashMap::new();
         snap.insert(
             "openai".to_string(),
@@ -2067,23 +2106,8 @@ mod tests {
         snap.insert("perplexity".to_string(), HealthSnapshot::NoKey);
         state.http_health_cache.set(snap).await;
 
-        let app = crate::routers::providers::router().with_state(state);
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/providers/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 200);
-        let body: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let app = router().with_state(state);
+        let body = get_json(&app, "/providers/health").await;
         assert_eq!(body["ok"], true);
         assert_eq!(body["providers"]["openai"]["kind"], "ok");
         assert_eq!(body["providers"]["openai"]["latency_ms"], 99);

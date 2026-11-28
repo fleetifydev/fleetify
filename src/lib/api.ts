@@ -477,8 +477,11 @@ export interface ProviderScan {
   env_keys: { anthropic: boolean; openai: boolean; gemini: boolean; groq: boolean };
 }
 
-export async function apiScanProviders(): Promise<ProviderScan> {
-  const res = await apiFetch(`${API_BASE}/providers/scan`);
+/** The provider scan. The backend serves its cached agent scan (up to 30 s
+ *  old) unless `force` asks it to rescan, as the check right after a sign-in
+ *  must. */
+export async function apiScanProviders(force = false): Promise<ProviderScan> {
+  const res = await apiFetch(`${API_BASE}/providers/scan${force ? "?refresh=1" : ""}`);
   if (!res.ok) throw new Error("Scan failed");
   return res.json();
 }

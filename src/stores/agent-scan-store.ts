@@ -4,9 +4,10 @@
  * the in-chat sign-in card — so they agree and share one request.
  *
  * Signing in or out happens outside Fleetify too (a terminal, another app),
- * so the scan refreshes when the window regains focus; the backend serves a
- * cached scan for up to 30 s and rescans after that, so focus refreshes are
- * cheap. A finished sign-in forces a rescan (`refresh(true)`).
+ * so the scan refreshes when the window regains focus. The backend serves a
+ * cached scan for up to 30 s; coming back after time away forces a rescan,
+ * while a quick switch reads the cache. A finished sign-in forces a rescan
+ * (`refresh(true)`).
  *
  * A refresh never blanks what's on screen: `status` stays "ready" while a new
  * scan loads (`refreshing`), and a failed refresh keeps the last good scan.
@@ -71,17 +72,33 @@ export const useAgentScanStore = create<AgentScanState>((set, get) => ({
   },
 }));
 
+/** Away from the window this long, the user may have signed in somewhere
+ *  else, so coming back rescans instead of reading the backend's 30 s cache.
+ *  A quick switch away and back reads the cache: alt-tabbing shouldn't rerun
+ *  every agent's status check. */
+const AWAY_RESCAN_MS = 5_000;
+
 /** Refresh the scan whenever the window regains focus (a sign-in finished in
  *  a terminal or the browser). Returns the unsubscribe. */
 export function refreshAgentScanOnFocus(): () => void {
   if (typeof window === "undefined") return () => {};
+  let blurredAt: number | null = null;
+  const onBlur = () => {
+    blurredAt = Date.now();
+  };
   const onFocus = () => {
+    const away = blurredAt === null ? 0 : Date.now() - blurredAt;
+    blurredAt = null;
     if (useAgentScanStore.getState().status !== "idle") {
-      void useAgentScanStore.getState().refresh(false);
+      void useAgentScanStore.getState().refresh(away >= AWAY_RESCAN_MS);
     }
   };
+  window.addEventListener("blur", onBlur);
   window.addEventListener("focus", onFocus);
-  return () => window.removeEventListener("focus", onFocus);
+  return () => {
+    window.removeEventListener("blur", onBlur);
+    window.removeEventListener("focus", onFocus);
+  };
 }
 
 /** Test seam: drop the cached scan and any in-flight request. */

@@ -3,7 +3,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const backendFetch = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api", () => ({ backendFetch }));
 
-import { useAgentScanStore, resetAgentScanStoreForTests } from "../agent-scan-store";
+import {
+  useAgentScanStore,
+  resetAgentScanStoreForTests,
+  refreshAgentScanOnFocus,
+} from "../agent-scan-store";
 
 const ok = (body: unknown) => ({ ok: true, json: async () => body });
 const row = (id: string, authenticated: boolean) => ({
@@ -43,6 +47,38 @@ describe("agent scan store", () => {
     backendFetch.mockResolvedValue({ ok: false, status: 500 });
     await useAgentScanStore.getState().refresh();
     expect(useAgentScanStore.getState().status).toBe("error");
+  });
+
+  it("rescans on focus after time away, but reads the cache after a quick switch", async () => {
+    // The backend serves its scan from a 30 s cache. Coming back after
+    // signing in somewhere else must not read the scan from before it.
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const stop = refreshAgentScanOnFocus();
+    const settled = async () => {
+      await vi.waitFor(() => expect(useAgentScanStore.getState().refreshing).toBe(false));
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    try {
+      backendFetch.mockResolvedValue(ok({}));
+      await useAgentScanStore.getState().refresh();
+
+      window.dispatchEvent(new Event("blur"));
+      now += 30_000;
+      window.dispatchEvent(new Event("focus"));
+      expect(backendFetch).toHaveBeenLastCalledWith("/api/agents/scan?refresh=1", expect.anything());
+      await settled();
+
+      // Alt-tabbing doesn't rerun every agent's status check.
+      window.dispatchEvent(new Event("blur"));
+      now += 1_000;
+      window.dispatchEvent(new Event("focus"));
+      expect(backendFetch).toHaveBeenLastCalledWith("/api/agents/scan", expect.anything());
+      await settled();
+    } finally {
+      stop();
+      clock.mockRestore();
+    }
   });
 
   it("shares one request between concurrent callers", async () => {
