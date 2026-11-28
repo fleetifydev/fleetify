@@ -24,11 +24,12 @@ beforeEach(() => {
 });
 
 describe("GeneralSection (composed)", () => {
-  it("renders all five section headers", async () => {
+  it("renders all six section headers", async () => {
     render(<GeneralSection />);
     await waitFor(() => {
       expect(screen.getByText(/^Startup$/i)).toBeInTheDocument();
     });
+    expect(screen.getByText(/^Terminal sessions$/i)).toBeInTheDocument();
     expect(screen.getByText(/^Notifications$/i)).toBeInTheDocument();
     expect(screen.getByText(/^Updates$/i)).toBeInTheDocument();
     expect(screen.getByText(/^Privacy$/i)).toBeInTheDocument();
@@ -50,7 +51,7 @@ describe("GeneralSection (composed)", () => {
 });
 
 describe("GeneralSection — terminal sessions", () => {
-  it("has the switch after the Startup card, showing what the backend holds", async () => {
+  it("has the switch under its own header after the Startup card, showing what the backend holds", async () => {
     apiFetch.mockImplementation(async () => new Response(JSON.stringify({ enabled: false }), { status: 200 }));
     render(<GeneralSection />);
 
@@ -60,9 +61,16 @@ describe("GeneralSection — terminal sessions", () => {
 
     const after = (earlier: HTMLElement, later: HTMLElement) =>
       (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    // The last Startup row, then the switch, then the next section.
-    expect(after(await screen.findByText("Default workspace folder"), toggle)).toBe(true);
+    // The last Startup row, then the card's own header and switch, then the
+    // next section.
+    const header = screen.getByText(/^Terminal sessions$/);
+    expect(after(await screen.findByText("Default workspace folder"), header)).toBe(true);
+    expect(after(header, toggle)).toBe(true);
     expect(after(toggle, screen.getByText(/^Notifications$/))).toBe(true);
+    // The same header element as the other cards' headers.
+    const startup = screen.getByText(/^Startup$/);
+    expect(header.tagName).toBe(startup.tagName);
+    expect(header.getAttribute("style")).toBe(startup.getAttribute("style"));
   });
 });
 
