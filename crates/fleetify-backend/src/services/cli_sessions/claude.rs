@@ -6,7 +6,7 @@
 //! entry carries `pid` and `status`; a background entry carries `id` (its
 //! short id) and `state`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,14 +51,19 @@ pub fn map_state(status: Option<&str>, state: Option<&str>, waiting_for: bool) -
 /// The sessions in the output of `claude agents --json`. `None` when the
 /// output isn't a JSON array, which leaves what is open unknown.
 ///
-/// `origins` maps a background session to the conversation it forked from,
-/// and `spares` names the pool workers that are no conversation at all; both
-/// come from the account's roster. An entry is read field by field, so a
-/// field of an unexpected type costs that field, never the whole listing.
+/// Every entry is the conversation its own `sessionId` names, a background
+/// one too. A session that was sent to the background (`/bg`) goes on in a
+/// transcript of its own, under its own id, and that is the conversation
+/// that is running. The one it was detached from stays as it was at that
+/// moment: a row that showed it instead would show a file that no longer
+/// grows, and a turn that resumed it would lose the background work.
+///
+/// `spares` names the pool workers that are no conversation at all, from
+/// the account's roster. An entry is read field by field, so a field of an
+/// unexpected type costs that field, never the whole listing.
 pub fn parse_agents_json(
     bytes: &[u8],
     account_id: Option<&str>,
-    origins: &HashMap<String, String>,
     spares: &HashSet<String>,
 ) -> Option<Vec<LiveSession>> {
     let entries: Vec<Value> = serde_json::from_slice(bytes).ok()?;
@@ -81,19 +86,10 @@ pub fn parse_agents_json(
             if spares.contains(session_id) {
                 return None;
             }
-            // A background session is a fresh fork; the conversation the
-            // user knows is the one it forked from.
-            let upstream_id = match where_ {
-                ExternalWhere::Background => origins
-                    .get(session_id)
-                    .map(String::as_str)
-                    .unwrap_or(session_id),
-                ExternalWhere::Terminal => session_id,
-            };
             let waiting_for = entry.get("waitingFor").is_some_and(|v| !v.is_null());
             Some(LiveSession {
                 tool: TOOL,
-                upstream_id: upstream_id.to_string(),
+                upstream_id: session_id.to_string(),
                 cwd: cwd.to_string(),
                 where_,
                 state: map_state(text("status"), text("state"), waiting_for),
@@ -111,24 +107,6 @@ pub fn parse_agents_json(
     Some(sessions)
 }
 
-/// Extract a 36-char UUID from a transcript path's basename (`<uuid>.jsonl`),
-/// or accept a bare UUID. Returns None for anything not UUID-shaped.
-fn origin_id_from_path(s: &str) -> Option<String> {
-    let stem = Path::new(s)
-        .file_stem()
-        .map(|x| x.to_string_lossy().to_string())
-        .unwrap_or_else(|| s.to_string());
-    let ok = stem.len() == 36
-        && stem.as_bytes().iter().enumerate().all(|(i, b)| {
-            if i == 8 || i == 13 || i == 18 || i == 23 {
-                *b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        });
-    ok.then_some(stem)
-}
-
 /// The `workers` of Claude's supervisor roster, `<config dir>/daemon/roster.json`.
 /// `None` when the roster is missing or unreadable.
 fn roster_workers(config_dir: &Path) -> Option<serde_json::Map<String, Value>> {
@@ -138,40 +116,6 @@ fn roster_workers(config_dir: &Path) -> Option<serde_json::Map<String, Value>> {
         Value::Object(workers) => Some(workers),
         _ => None,
     }
-}
-
-/// Map each live background session id → the ORIGINAL conversation it forked
-/// from, read from Claude's supervisor roster under the account's config dir.
-///
-/// `/background` mints a *fresh* background session id whose transcript starts
-/// empty, but records the conversation it detached from under
-/// `workers.<id>.dispatch.launch.sessionId` (a path to the original `.jsonl`).
-/// That's the only reliable link back — `claude agents --json` doesn't expose
-/// it. Surfacing the ORIGIN id (not the throwaway fork id) is what makes the
-/// Fleet row load the real prior conversation and resume it where the user left
-/// off, and collapses repeated `/bg` of one conversation into a single row.
-/// Missing/unreadable roster → empty map (callers fall back to the fork id).
-pub(crate) fn origin_conversation_map(config_dir: &Path) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let Some(workers) = roster_workers(config_dir) else {
-        return map;
-    };
-    for worker in workers.values() {
-        let sid = worker.get("sessionId").and_then(|v| v.as_str());
-        let launch = worker.get("dispatch").and_then(|d| d.get("launch"));
-        let mode = launch.and_then(|l| l.get("mode")).and_then(|v| v.as_str());
-        let src = launch
-            .and_then(|l| l.get("sessionId"))
-            .and_then(|v| v.as_str());
-        if let (Some(sid), Some("resume"), Some(src)) = (sid, mode, src) {
-            if let Some(orig) = origin_id_from_path(src) {
-                if orig != sid {
-                    map.insert(sid.to_string(), orig);
-                }
-            }
-        }
-    }
-    map
 }
 
 /// Session ids of daemon SPARE workers — pre-warmed `claude --bg-spare`
@@ -336,9 +280,8 @@ fn listing_from(
     account_id: Option<&str>,
     config_dir: &Path,
 ) -> Option<Vec<LiveSession>> {
-    let origins = origin_conversation_map(config_dir);
     let spares = spare_session_ids(config_dir);
-    let Some(sessions) = parse_agents_json(bytes, account_id, &origins, &spares) else {
+    let Some(sessions) = parse_agents_json(bytes, account_id, &spares) else {
         tracing::debug!("claude agents --json printed something that is not a listing");
         return None;
     };
@@ -460,13 +403,15 @@ mod tests {
  {"pid":11764,"cwd":"/home/u/p","kind":"interactive","startedAt":1795777741443,"sessionId":"4f2a9c1e-7b3d-4e8a-9c21-5d6e7f8a9b0c","name":"demo-app-07","status":"busy"},
  {"pid":128993,"cwd":"/home/u/p","kind":"interactive","startedAt":1795800000000,"sessionId":"11111111-2222-3333-4444-555555555555","name":"demo-app-fd","status":"idle"}]"#;
 
-    const FORK: &str = "8e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b";
+    const BG: &str = "8e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b";
     const BUSY: &str = "4f2a9c1e-7b3d-4e8a-9c21-5d6e7f8a9b0c";
     const IDLE: &str = "11111111-2222-3333-4444-555555555555";
+    /// The conversation the roster says [`BG`] was detached from.
     const ORIGIN: &str = "aaaaaaaa-0000-0000-0000-000000000000";
 
-    fn nothing() -> (HashMap<String, String>, HashSet<String>) {
-        (HashMap::new(), HashSet::new())
+    /// A roster that names no spare worker.
+    fn no_spares() -> HashSet<String> {
+        HashSet::new()
     }
 
     /// A transcript for `id` in the folder Claude Code keeps for `cwd`.
@@ -488,8 +433,8 @@ mod tests {
 
     #[test]
     fn parses_interactive_and_background_entries() {
-        let (m, s) = nothing();
-        let got = parse_agents_json(AGENTS.as_bytes(), Some("acc1"), &m, &s).expect("a listing");
+        let s = no_spares();
+        let got = parse_agents_json(AGENTS.as_bytes(), Some("acc1"), &s).expect("a listing");
         let session =
             |id: &str, where_, state, pid, short_id: Option<&str>, name: &str| LiveSession {
                 tool: "claude-code",
@@ -507,7 +452,7 @@ mod tests {
             got,
             vec![
                 session(
-                    FORK,
+                    BG,
                     ExternalWhere::Background,
                     ExternalState::Idle,
                     None,
@@ -534,37 +479,18 @@ mod tests {
         );
 
         // No account id to copy.
-        let got = parse_agents_json(AGENTS.as_bytes(), None, &m, &s).expect("a listing");
+        let got = parse_agents_json(AGENTS.as_bytes(), None, &s).expect("a listing");
         assert!(got.iter().all(|l| l.account_id.is_none()));
     }
 
     #[test]
-    fn background_fork_reports_its_origin_conversation() {
-        let s = HashSet::new();
-        let origins = HashMap::from([
-            (FORK.to_string(), ORIGIN.to_string()),
-            // Only a background session is a fork of another conversation.
-            (
-                BUSY.to_string(),
-                "bbbbbbbb-0000-0000-0000-000000000000".to_string(),
-            ),
-        ]);
-        let got = parse_agents_json(AGENTS.as_bytes(), None, &origins, &s).expect("a listing");
-        assert_eq!(got[0].upstream_id, ORIGIN);
-        assert_eq!(got[0].short_id.as_deref(), Some("8e1d2c3b"));
-        assert_eq!(got[1].upstream_id, BUSY);
-        assert_eq!(got[2].upstream_id, IDLE);
-    }
-
-    #[test]
     fn spares_and_incomplete_entries_are_skipped() {
-        let m = HashMap::new();
-        let spares = HashSet::from([FORK.to_string()]);
-        let got = parse_agents_json(AGENTS.as_bytes(), None, &m, &spares).expect("a listing");
+        let spares = HashSet::from([BG.to_string()]);
+        let got = parse_agents_json(AGENTS.as_bytes(), None, &spares).expect("a listing");
         let ids: Vec<&str> = got.iter().map(|l| l.upstream_id.as_str()).collect();
         assert_eq!(ids, [BUSY, IDLE]);
 
-        let (m, s) = nothing();
+        let s = no_spares();
         let listing = r#"[
             {"pid":1,"cwd":"/a","kind":"interactive","status":"idle"},
             {"pid":2,"kind":"interactive","sessionId":"no-cwd","status":"idle"},
@@ -574,7 +500,7 @@ mod tests {
             "not an entry",
             {"pid":"7","cwd":"/a","kind":"interactive","sessionId":"kept","name":"  ","status":"busy"}
         ]"#;
-        let got = parse_agents_json(listing.as_bytes(), None, &m, &s).expect("a listing");
+        let got = parse_agents_json(listing.as_bytes(), None, &s).expect("a listing");
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].upstream_id, "kept");
         // A field of the wrong type costs only that field.
@@ -584,12 +510,12 @@ mod tests {
 
     #[test]
     fn invalid_json_is_unknown() {
-        let (m, s) = nothing();
-        assert!(parse_agents_json(b"oops", None, &m, &s).is_none());
-        assert!(parse_agents_json(b"", None, &m, &s).is_none());
-        assert!(parse_agents_json(br#"{"error":"not signed in"}"#, None, &m, &s).is_none());
+        let s = no_spares();
+        assert!(parse_agents_json(b"oops", None, &s).is_none());
+        assert!(parse_agents_json(b"", None, &s).is_none());
+        assert!(parse_agents_json(br#"{"error":"not signed in"}"#, None, &s).is_none());
         // An empty listing is known: nothing is open.
-        assert_eq!(parse_agents_json(b"[]", None, &m, &s), Some(Vec::new()));
+        assert_eq!(parse_agents_json(b"[]", None, &s), Some(Vec::new()));
     }
 
     #[test]
@@ -623,35 +549,18 @@ mod tests {
 
     #[test]
     fn an_entry_that_waits_for_something_needs_you() {
-        let (m, s) = nothing();
+        let s = no_spares();
         let listing = r#"[
             {"id":"aaaaaaaa","cwd":"/a","kind":"background","sessionId":"asks","state":"blocked","waitingFor":"permission"},
             {"id":"bbbbbbbb","cwd":"/a","kind":"background","sessionId":"rests","state":"blocked","waitingFor":null}
         ]"#;
-        let got = parse_agents_json(listing.as_bytes(), None, &m, &s).expect("a listing");
+        let got = parse_agents_json(listing.as_bytes(), None, &s).expect("a listing");
         assert_eq!(got[0].state, ExternalState::NeedsYou);
         assert_eq!(got[1].state, ExternalState::Idle);
     }
 
     #[test]
-    fn origin_id_parses_from_transcript_path_or_bare_uuid() {
-        let uuid = "9277b016-9e92-47a5-9dbd-224598bd21d5";
-        // From a full transcript path (the roster's launch.sessionId shape).
-        assert_eq!(
-            origin_id_from_path(&format!(
-                "/Users/me/.claude/projects/-Users-me-proj/{uuid}.jsonl"
-            )),
-            Some(uuid.to_string())
-        );
-        // From a bare uuid.
-        assert_eq!(origin_id_from_path(uuid), Some(uuid.to_string()));
-        // Non-uuid junk → None.
-        assert_eq!(origin_id_from_path("/tmp/notauuid.jsonl"), None);
-        assert_eq!(origin_id_from_path(""), None);
-    }
-
-    #[test]
-    fn roster_links_forks_to_their_conversation_and_names_spares() {
+    fn the_roster_names_the_spare_workers() {
         let config = tempfile::tempdir().unwrap();
         let spare = "cccccccc-0000-0000-0000-000000000000";
         let fresh = "dddddddd-0000-0000-0000-000000000000";
@@ -659,28 +568,22 @@ mod tests {
             config.path(),
             &format!(
                 r#"{{"proto":1,"workers":{{
-                "w1":{{"sessionId":"{FORK}","dispatch":{{"source":"slash","launch":{{"mode":"resume","sessionId":"/home/u/.claude/projects/-home-u-p/{ORIGIN}.jsonl"}}}}}},
+                "w1":{{"sessionId":"{BG}","dispatch":{{"source":"slash","launch":{{"mode":"resume","sessionId":"/home/u/.claude/projects/-home-u-p/{ORIGIN}.jsonl"}}}}}},
                 "w2":{{"sessionId":"{spare}","dispatch":{{"source":"spare"}}}},
-                "w3":{{"sessionId":"{fresh}","dispatch":{{"source":"cli","launch":{{"mode":"new"}}}}}},
-                "w4":{{"sessionId":"{BUSY}","dispatch":{{"source":"slash","launch":{{"mode":"resume","sessionId":"{BUSY}"}}}}}}
+                "w3":{{"sessionId":"{fresh}","dispatch":{{"source":"cli","launch":{{"mode":"new"}}}}}}
             }}}}"#
             ),
-        );
-        assert_eq!(
-            origin_conversation_map(config.path()),
-            HashMap::from([(FORK.to_string(), ORIGIN.to_string())])
         );
         assert_eq!(
             spare_session_ids(config.path()),
             HashSet::from([spare.to_string()])
         );
 
-        // A config dir without a roster: nothing is a fork, nothing is a spare.
+        // A config dir without a roster, or with one that can't be read:
+        // nothing is a spare.
         let bare = tempfile::tempdir().unwrap();
-        assert!(origin_conversation_map(bare.path()).is_empty());
         assert!(spare_session_ids(bare.path()).is_empty());
         write_roster(bare.path(), "not json");
-        assert!(origin_conversation_map(bare.path()).is_empty());
         assert!(spare_session_ids(bare.path()).is_empty());
     }
 
@@ -740,15 +643,8 @@ mod tests {
     #[test]
     fn a_listing_keeps_the_sessions_that_have_a_transcript() {
         let config = tempfile::tempdir().unwrap();
-        write_roster(
-            config.path(),
-            &format!(
-                r#"{{"workers":{{"w1":{{"sessionId":"{FORK}","dispatch":{{"source":"slash","launch":{{"mode":"resume","sessionId":"/home/u/.claude/projects/-home-u-p/{ORIGIN}.jsonl"}}}}}}}}}}"#
-            ),
-        );
-        // The fork's own transcript starts empty; the conversation is in its
-        // origin's. The idle session has no message yet, so no transcript.
-        let origin = write_transcript(config.path(), "/home/u/p", ORIGIN, &["{}"]);
+        // The idle session has no message yet, so no transcript.
+        let background = write_transcript(config.path(), "/home/u/p", BG, &["{}"]);
         let busy = write_transcript(config.path(), "/home/u/p", BUSY, &["{}"]);
 
         let got =
@@ -760,7 +656,7 @@ mod tests {
         assert_eq!(
             found,
             [
-                (ORIGIN, Some(origin.as_path())),
+                (BG, Some(background.as_path())),
                 (BUSY, Some(busy.as_path()))
             ]
         );
@@ -770,6 +666,32 @@ mod tests {
 
         // Unreadable output stays unknown; it is not an empty listing.
         assert!(listing_from(b"oops", Some("system"), config.path()).is_none());
+    }
+
+    /// R39: a session sent to the background writes a transcript of its
+    /// own, under its own id. The roster still names the conversation it
+    /// was detached from, and that one is not what is running.
+    #[test]
+    fn a_background_session_is_its_own_conversation() {
+        let config = tempfile::tempdir().unwrap();
+        write_roster(
+            config.path(),
+            &format!(
+                r#"{{"workers":{{"w1":{{"sessionId":"{BG}","dispatch":{{"source":"slash","launch":{{"mode":"resume","sessionId":"/home/u/.claude/projects/-home-u-p/{ORIGIN}.jsonl"}}}}}}}}}}"#
+            ),
+        );
+        write_transcript(config.path(), "/home/u/p", ORIGIN, &["{}"]);
+        let own = write_transcript(config.path(), "/home/u/p", BG, &["{}"]);
+
+        let got =
+            listing_from(AGENTS.as_bytes(), Some("system"), config.path()).expect("a listing");
+
+        let background = &got[0];
+        assert_eq!(background.where_, ExternalWhere::Background);
+        assert_eq!(background.upstream_id, BG);
+        assert_eq!(background.short_id.as_deref(), Some("8e1d2c3b"));
+        assert_eq!(background.transcript.as_deref(), Some(own.as_path()));
+        assert!(got.iter().all(|l| l.upstream_id != ORIGIN), "{got:?}");
     }
 
     #[test]

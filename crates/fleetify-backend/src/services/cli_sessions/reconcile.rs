@@ -178,17 +178,20 @@ pub async fn backfill_adopted(pool: &SqlitePool) -> anyhow::Result<u64> {
 /// The sessions of every listing that succeeded, one per conversation, in
 /// the order they were first listed.
 ///
-/// One conversation can be listed more than once: two background forks of
-/// it, or a fork next to the terminal that still has the original open. Its
-/// entries are merged field by field, so the row shows all of it at once:
+/// As a rule a conversation is listed once: every entry is the conversation
+/// its own id names, a background one too. One id can still come up more
+/// than once: under two accounts that share a config dir, or held by a
+/// terminal and by the background supervisor at once. Its entries are then
+/// merged field by field, so the row shows all of it at once:
 ///
 /// - It is held by a terminal if any entry is one, else by the background.
 /// - Its state is the busiest of all: Working before NeedsYou before Idle.
-/// - The pid is the first terminal's, the short id the first fork's. Both
-///   stay usable, each for letting go of its own holder.
+/// - The pid is the first terminal's, the short id the first background
+///   entry's. Both stay usable, each for letting go of its own holder.
 /// - The transcript is the first one an entry has.
 /// - The name, the account and the folder come from the entry that says who
-///   holds it: the first terminal, or the first fork when there is none.
+///   holds it: the first terminal, or the first background entry when there
+///   is none.
 pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
     fn busy(state: ExternalState) -> u8 {
         match state {
@@ -199,8 +202,8 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
     }
 
     let mut merged: Vec<LiveSession> = Vec::new();
-    // Per conversation: its place in `merged`, and whether a fork has given
-    // its short id yet.
+    // Per conversation: its place in `merged`, and whether a background
+    // entry has given its short id yet.
     let mut place: HashMap<(&str, &str), (usize, bool)> = HashMap::new();
     let sessions = listings
         .iter()
@@ -209,7 +212,7 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
     for session in sessions {
         let background = session.where_ == ExternalWhere::Background;
         let key = (session.tool, session.upstream_id.as_str());
-        let Some((at, has_fork)) = place.get_mut(&key) else {
+        let Some((at, has_short_id)) = place.get_mut(&key) else {
             place.insert(key, (merged.len(), background));
             merged.push(session.clone());
             continue;
@@ -222,12 +225,13 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
             kept.transcript = session.transcript.clone();
         }
         if background {
-            if !*has_fork {
+            if !*has_short_id {
                 kept.short_id = session.short_id.clone();
-                *has_fork = true;
+                *has_short_id = true;
             }
         } else if kept.where_ == ExternalWhere::Background {
-            // The first terminal among forks: from here on a terminal holds it.
+            // The first terminal after background entries: from here on a
+            // terminal holds it.
             kept.where_ = ExternalWhere::Terminal;
             kept.pid = session.pid;
             kept.name = session.name.clone();
@@ -1069,7 +1073,8 @@ mod tests {
         assert_eq!(row.account_id.as_deref(), Some(WORK));
     }
 
-    // R16: two background forks of one conversation, the second one at work.
+    // R16: one conversation listed twice in the background, the second
+    // entry at work.
     #[tokio::test]
     async fn entries_sharing_an_upstream_id_make_one_row_with_the_winning_state() {
         let fx = Fixture::new().await;
@@ -1101,19 +1106,19 @@ mod tests {
         assert_eq!(row.external_short_id.as_deref(), Some("resting"));
     }
 
-    // R16: a fork at work, and the terminal that still has the original
-    // conversation open. The row shows both at once.
+    // R16: one conversation held by the background supervisor, at work, and
+    // by a terminal at its prompt. The row shows both at once.
     #[tokio::test]
-    async fn an_idle_terminal_beside_a_working_fork_is_a_working_terminal_session() {
+    async fn an_idle_terminal_beside_a_working_background_entry_is_a_working_terminal_session() {
         let fx = Fixture::new().await;
-        let fork = LiveSession {
-            short_id: Some("fork".to_string()),
+        let background = LiveSession {
+            short_id: Some("bg-short".to_string()),
             ..fx.live(CONV, Background, Working, Some(SYSTEM))
         };
         let terminal = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
 
         let report = fx
-            .tick(&[listing(SYSTEM, Some(vec![fork, terminal]))], t0())
+            .tick(&[listing(SYSTEM, Some(vec![background, terminal]))], t0())
             .await;
 
         assert_eq!(
@@ -1128,7 +1133,7 @@ mod tests {
         assert_eq!(row.external_where.as_deref(), Some("terminal"));
         assert_eq!(row.external_state.as_deref(), Some("working"));
         assert_eq!(row.external_pid, Some(4242));
-        assert_eq!(row.external_short_id.as_deref(), Some("fork"));
+        assert_eq!(row.external_short_id.as_deref(), Some("bg-short"));
         assert_eq!(row.status, "idle");
     }
 
@@ -1188,14 +1193,14 @@ mod tests {
             merged.remove(0)
         };
 
-        // A fork at work and the idle terminal that has the original open,
-        // listed in either order.
-        let fork = LiveSession {
-            cwd: "/fork".to_string(),
-            short_id: Some("fork-id".to_string()),
-            name: Some("fork".to_string()),
+        // A background entry at work and an idle terminal entry of the same
+        // conversation, listed in either order.
+        let background = LiveSession {
+            cwd: "/background".to_string(),
+            short_id: Some("bg-short".to_string()),
+            name: Some("background".to_string()),
             account_id: Some(WORK.to_string()),
-            ..entry(CONV, Background, Working, Some("/t/fork"))
+            ..entry(CONV, Background, Working, Some("/t/background"))
         };
         let terminal = LiveSession {
             cwd: "/terminal".to_string(),
@@ -1204,13 +1209,13 @@ mod tests {
             ..entry(CONV, Terminal, Idle, Some("/t/terminal"))
         };
         for (entries, first_transcript) in [
-            (vec![fork.clone(), terminal.clone()], "/t/fork"),
-            (vec![terminal, fork], "/t/terminal"),
+            (vec![background.clone(), terminal.clone()], "/t/background"),
+            (vec![terminal, background], "/t/terminal"),
         ] {
             let got = merge(entries);
             assert_eq!((got.where_, got.state), (Terminal, Working));
             assert_eq!(got.pid, Some(11));
-            assert_eq!(got.short_id.as_deref(), Some("fork-id"));
+            assert_eq!(got.short_id.as_deref(), Some("bg-short"));
             // The terminal supplies who holds it, so also where and as whom.
             assert_eq!(got.name.as_deref(), Some("terminal"));
             assert_eq!(got.account_id.as_deref(), Some(SYSTEM));
@@ -1236,8 +1241,8 @@ mod tests {
         ]);
         assert_eq!(got.state, NeedsYou);
 
-        // Of several terminals the first gives the pid, of several forks the
-        // first gives the short id.
+        // Of several terminals the first gives the pid, of several background
+        // entries the first gives the short id.
         let pid = |pid| LiveSession {
             pid: Some(pid),
             ..entry(CONV, Terminal, Idle, None)
@@ -1250,7 +1255,7 @@ mod tests {
         assert_eq!((got.pid, got.short_id.as_deref()), (Some(1), Some("a")));
         assert_eq!((got.where_, got.state), (Terminal, Working));
 
-        // Forks only: still in the background.
+        // Background entries only: still in the background.
         let got = merge(vec![short("a", Idle), short("b", Idle)]);
         assert_eq!((got.where_, got.pid), (Background, None));
         assert_eq!(got.short_id.as_deref(), Some("a"));
@@ -1329,7 +1334,7 @@ mod tests {
         }
     }
 
-    // A background row from before this change whose fork ended while
+    // A background row from before this change whose session ended while
     // nothing watched it: it isn't open and nothing ever closed it, so it has
     // no close time for the 24 h rule to count from.
     #[tokio::test]

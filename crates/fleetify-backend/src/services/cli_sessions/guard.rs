@@ -297,8 +297,9 @@ fn in_folder(cwd: &str, folder: &str) -> bool {
 ///
 /// Otherwise it is what the listings that succeeded hold, whatever their
 /// account: a conversation is matched by its id alone. A conversation that
-/// is listed more than once (a terminal next to a fork of it) is one entry,
-/// merged the way its row shows it ([`reconcile::collapse`]).
+/// is listed more than once (by a terminal and by the background supervisor,
+/// say) is one entry, merged the way its row shows it
+/// ([`reconcile::collapse`]).
 fn fresh_for(listings: &[AccountListing], account_id: Option<&str>) -> Option<Vec<LiveSession>> {
     let succeeded = |listing: &AccountListing| listing.sessions.is_some();
     let known = match account_id {
@@ -1315,29 +1316,30 @@ mod tests {
         assert_eq!(outcome, open("terminal", "working", TERMINAL_RELEASE));
     }
 
-    /// One conversation can be listed more than once: here its terminal,
-    /// waiting at the prompt, and a fork of it that is working. The refusal
-    /// says what the row shows, whichever entry comes first.
+    /// One conversation can be listed more than once: here by a terminal,
+    /// waiting at the prompt, and by the background supervisor, working. The
+    /// refusal says what the row shows, whichever entry comes first.
     #[tokio::test]
-    async fn a_terminal_next_to_a_working_fork_is_refused_as_a_working_terminal() {
+    async fn a_terminal_next_to_a_working_background_entry_is_refused_as_a_working_terminal() {
         let pool = pool().await;
         let s = row(&pool, "mine", "account_id = 'system'").await;
         let terminal = live(UPSTREAM, ExternalWhere::Terminal, ExternalState::Idle);
-        let fork = live(UPSTREAM, ExternalWhere::Background, ExternalState::Working);
+        let background = live(UPSTREAM, ExternalWhere::Background, ExternalState::Working);
 
         for entries in [
-            vec![fork.clone(), terminal.clone()],
-            vec![terminal.clone(), fork.clone()],
+            vec![background.clone(), terminal.clone()],
+            vec![terminal.clone(), background.clone()],
         ] {
             let listings = vec![listing("system", Some(entries))];
             let outcome = check_with(&s, false, async { listings }).await;
             assert_eq!(outcome, open("terminal", "working", TERMINAL_RELEASE));
         }
 
-        // The fork alone under another account: still one conversation.
+        // The background entry alone under another account: still one
+        // conversation.
         let listings = vec![
             listing("system", Some(vec![terminal])),
-            listing("dir:work", Some(vec![fork])),
+            listing("dir:work", Some(vec![background])),
         ];
         let fresh = fresh_for(&listings, Some("system")).expect("both listings succeeded");
         assert_eq!(fresh.len(), 1, "{fresh:?}");
