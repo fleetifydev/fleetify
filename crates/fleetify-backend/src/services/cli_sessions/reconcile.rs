@@ -146,43 +146,60 @@ pub async fn dismiss(
 /// the order they were first listed.
 ///
 /// One conversation can be listed more than once: two background forks of
-/// it, or a fork next to the terminal that still has the original open. The
-/// entry that is busiest wins, Working before NeedsYou before Idle; between
-/// two in the same state, the terminal's. The row shows that entry: its
-/// state, who holds it, its pid and short id.
+/// it, or a fork next to the terminal that still has the original open. Its
+/// entries are merged field by field, so the row shows all of it at once:
+///
+/// - It is held by a terminal if any entry is one, else by the background.
+/// - Its state is the busiest of all: Working before NeedsYou before Idle.
+/// - The pid is the first terminal's, the short id the first fork's. Both
+///   stay usable, each for letting go of its own holder.
+/// - The transcript is the first one an entry has.
+/// - The name, the account and the folder come from the entry that says who
+///   holds it: the first terminal, or the first fork when there is none.
 fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
-    fn rank(session: &LiveSession) -> (u8, u8) {
-        let state = match session.state {
+    fn busy(state: ExternalState) -> u8 {
+        match state {
             ExternalState::Working => 2,
             ExternalState::NeedsYou => 1,
             ExternalState::Idle => 0,
-        };
-        let where_ = match session.where_ {
-            ExternalWhere::Terminal => 1,
-            ExternalWhere::Background => 0,
-        };
-        (state, where_)
+        }
     }
 
     let mut merged: Vec<LiveSession> = Vec::new();
-    let mut place: HashMap<(&str, &str), usize> = HashMap::new();
+    // Per conversation: its place in `merged`, and whether a fork has given
+    // its short id yet.
+    let mut place: HashMap<(&str, &str), (usize, bool)> = HashMap::new();
     let sessions = listings
         .iter()
         .filter_map(|listing| listing.sessions.as_deref())
         .flatten();
     for session in sessions {
-        let Some(&at) = place.get(&(session.tool, session.upstream_id.as_str())) else {
-            place.insert((session.tool, session.upstream_id.as_str()), merged.len());
+        let background = session.where_ == ExternalWhere::Background;
+        let key = (session.tool, session.upstream_id.as_str());
+        let Some((at, has_fork)) = place.get_mut(&key) else {
+            place.insert(key, (merged.len(), background));
             merged.push(session.clone());
             continue;
         };
-        let kept = &mut merged[at];
-        if rank(session) > rank(kept) {
-            let transcript = kept.transcript.take();
-            *kept = session.clone();
-            kept.transcript = kept.transcript.take().or(transcript);
-        } else if kept.transcript.is_none() {
+        let kept = &mut merged[*at];
+        if busy(session.state) > busy(kept.state) {
+            kept.state = session.state;
+        }
+        if kept.transcript.is_none() {
             kept.transcript = session.transcript.clone();
+        }
+        if background {
+            if !*has_fork {
+                kept.short_id = session.short_id.clone();
+                *has_fork = true;
+            }
+        } else if kept.where_ == ExternalWhere::Background {
+            // The first terminal among forks: from here on a terminal holds it.
+            kept.where_ = ExternalWhere::Terminal;
+            kept.pid = session.pid;
+            kept.name = session.name.clone();
+            kept.account_id = session.account_id.clone();
+            kept.cwd = session.cwd.clone();
         }
     }
     merged
@@ -1002,7 +1019,7 @@ mod tests {
         assert_eq!(row.account_id.as_deref(), Some(WORK));
     }
 
-    // R16: two background forks of one conversation, one of them at work.
+    // R16: two background forks of one conversation, the second one at work.
     #[tokio::test]
     async fn entries_sharing_an_upstream_id_make_one_row_with_the_winning_state() {
         let fx = Fixture::new().await;
@@ -1027,8 +1044,42 @@ mod tests {
             }
         );
         let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.origin.as_deref(), Some("claude-bg"));
+        assert_eq!(row.external_where.as_deref(), Some("background"));
+        // The busiest state of the two, and the short id of the first.
         assert_eq!(row.external_state.as_deref(), Some("working"));
-        assert_eq!(row.external_short_id.as_deref(), Some("working"));
+        assert_eq!(row.external_short_id.as_deref(), Some("resting"));
+    }
+
+    // R16: a fork at work, and the terminal that still has the original
+    // conversation open. The row shows both at once.
+    #[tokio::test]
+    async fn an_idle_terminal_beside_a_working_fork_is_a_working_terminal_session() {
+        let fx = Fixture::new().await;
+        let fork = LiveSession {
+            short_id: Some("fork".to_string()),
+            ..fx.live(CONV, Background, Working, Some(SYSTEM))
+        };
+        let terminal = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+
+        let report = fx
+            .tick(&[listing(SYSTEM, Some(vec![fork, terminal]))], t0())
+            .await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                created: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.origin.as_deref(), Some("cli"));
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_state.as_deref(), Some("working"));
+        assert_eq!(row.external_pid, Some(4242));
+        assert_eq!(row.external_short_id.as_deref(), Some("fork"));
+        assert_eq!(row.status, "idle");
     }
 
     fn entry(
@@ -1072,7 +1123,7 @@ mod tests {
         let ids: Vec<&str> = merged.iter().map(|l| l.upstream_id.as_str()).collect();
         assert_eq!(ids, vec![OTHER, CONV]);
         assert_eq!(merged[1].state, Working);
-        // The winner had no transcript, so the other entry's is used.
+        // The transcript of the first entry that has one.
         assert_eq!(
             merged[1].transcript.as_deref(),
             Some(std::path::Path::new("/t/conv"))
@@ -1080,44 +1131,90 @@ mod tests {
     }
 
     #[test]
-    fn collapse_ranks_state_first_and_a_terminal_over_the_background() {
-        let winner = |entries: Vec<LiveSession>| {
+    fn collapse_merges_the_entries_of_one_conversation_field_by_field() {
+        let merge = |entries: Vec<LiveSession>| {
             let mut merged = collapse(&[listing(SYSTEM, Some(entries))]);
             assert_eq!(merged.len(), 1);
             merged.remove(0)
         };
 
-        // Working > NeedsYou > Idle, whatever holds the session.
-        let got = winner(vec![
+        // A fork at work and the idle terminal that has the original open,
+        // listed in either order.
+        let fork = LiveSession {
+            cwd: "/fork".to_string(),
+            short_id: Some("fork-id".to_string()),
+            name: Some("fork".to_string()),
+            account_id: Some(WORK.to_string()),
+            ..entry(CONV, Background, Working, Some("/t/fork"))
+        };
+        let terminal = LiveSession {
+            cwd: "/terminal".to_string(),
+            pid: Some(11),
+            name: Some("terminal".to_string()),
+            ..entry(CONV, Terminal, Idle, Some("/t/terminal"))
+        };
+        for (entries, first_transcript) in [
+            (vec![fork.clone(), terminal.clone()], "/t/fork"),
+            (vec![terminal, fork], "/t/terminal"),
+        ] {
+            let got = merge(entries);
+            assert_eq!((got.where_, got.state), (Terminal, Working));
+            assert_eq!(got.pid, Some(11));
+            assert_eq!(got.short_id.as_deref(), Some("fork-id"));
+            // The terminal supplies who holds it, so also where and as whom.
+            assert_eq!(got.name.as_deref(), Some("terminal"));
+            assert_eq!(got.account_id.as_deref(), Some(SYSTEM));
+            assert_eq!(got.cwd, "/terminal");
+            assert_eq!(
+                got.transcript.as_deref(),
+                Some(std::path::Path::new(first_transcript))
+            );
+        }
+
+        // The state is the busiest of all: Working > NeedsYou > Idle.
+        let got = merge(vec![
             entry(CONV, Terminal, Idle, None),
             entry(CONV, Terminal, NeedsYou, None),
             entry(CONV, Background, Working, None),
         ]);
-        assert_eq!((got.state, got.where_), (Working, Background));
-        assert_eq!((got.pid, got.short_id.as_deref()), (None, Some("short")));
-
-        let got = winner(vec![
+        assert_eq!((got.state, got.where_), (Working, Terminal));
+        assert_eq!((got.pid, got.short_id.as_deref()), (Some(7), Some("short")));
+        let got = merge(vec![
             entry(CONV, Background, Idle, None),
             entry(CONV, Terminal, NeedsYou, None),
+            entry(CONV, Terminal, Idle, None),
         ]);
         assert_eq!(got.state, NeedsYou);
 
-        // In the same state, a fork and its open original: the terminal wins,
-        // and the pid is the terminal's.
-        let got = winner(vec![
-            entry(CONV, Background, Idle, None),
-            entry(CONV, Terminal, Idle, None),
-        ]);
-        assert_eq!((got.state, got.where_), (Idle, Terminal));
-        assert_eq!((got.pid, got.short_id), (Some(7), None));
-
-        // A full tie keeps the entry listed first.
-        let first = LiveSession {
-            pid: Some(1),
+        // Of several terminals the first gives the pid, of several forks the
+        // first gives the short id.
+        let pid = |pid| LiveSession {
+            pid: Some(pid),
             ..entry(CONV, Terminal, Idle, None)
         };
-        let got = winner(vec![first, entry(CONV, Terminal, Idle, None)]);
-        assert_eq!(got.pid, Some(1));
+        let short = |short_id: &str, state| LiveSession {
+            short_id: Some(short_id.to_string()),
+            ..entry(CONV, Background, state, None)
+        };
+        let got = merge(vec![short("a", Idle), pid(1), short("b", Working), pid(2)]);
+        assert_eq!((got.pid, got.short_id.as_deref()), (Some(1), Some("a")));
+        assert_eq!((got.where_, got.state), (Terminal, Working));
+
+        // Forks only: still in the background.
+        let got = merge(vec![short("a", Idle), short("b", Idle)]);
+        assert_eq!((got.where_, got.pid), (Background, None));
+        assert_eq!(got.short_id.as_deref(), Some("a"));
+
+        // The transcript of the first entry that has one.
+        let got = merge(vec![
+            entry(CONV, Terminal, Idle, None),
+            entry(CONV, Background, Idle, Some("/t/second")),
+            entry(CONV, Terminal, Idle, Some("/t/third")),
+        ]);
+        assert_eq!(
+            got.transcript.as_deref(),
+            Some(std::path::Path::new("/t/second"))
+        );
 
         // Another provider's session with the same id is another conversation.
         let codex = LiveSession {
