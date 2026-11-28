@@ -10,16 +10,20 @@
 //!
 //! Each loop is one task that finishes a pass before it waits for the next.
 //! Two listing passes at once could give one conversation two rows: a pass
-//! looks for the conversation's row first and creates it afterwards.
+//! looks for the conversation's row first and creates it afterwards. A pass
+//! that panics is logged and given up, and its loop goes on with the next.
 //!
 //! "Show sessions from terminals" in Settings is a row in `app_flags`. Both
 //! loops read it on every pass, so a change takes effect within one pass.
 
+use std::any::Any;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt;
 use sqlx::SqlitePool;
 use tokio::time::MissedTickBehavior;
 
@@ -107,7 +111,7 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
             Ok(rows) => tracing::info!(rows, "surfaced rows the user had sent to are now adopted"),
             Err(e) => tracing::warn!("could not adopt the surfaced rows the user sent to: {e:#}"),
         }
-        every(listing_period, || {
+        every("listing", listing_period, || {
             listing_tick(&pool, sm, &cfg, Utc::now(), || claude::list_live(&pool))
         })
         .await;
@@ -115,7 +119,7 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
 
     tokio::spawn(async move {
         let period = Duration::from_millis(IMPORT_INTERVAL_MS);
-        every(period, || import_pass(&pool, sm, Utc::now())).await;
+        every("import", period, || import_pass(&pool, sm, Utc::now())).await;
     });
 }
 
@@ -123,7 +127,11 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
 /// starts only after this one is over. After a pass that took longer than
 /// `period` the next one starts at once, and from there the loop is back on
 /// its schedule. The other starts it missed are dropped, not made up for.
-async fn every<P, F>(period: Duration, mut pass: P)
+///
+/// A pass that panics doesn't end the loop. Nothing would start it again,
+/// and nothing would say that it stopped. The panic is logged as an error
+/// under the loop's `name`, and the next pass runs when it is due.
+async fn every<P, F>(name: &'static str, period: Duration, mut pass: P)
 where
     P: FnMut() -> F,
     F: Future,
@@ -132,8 +140,31 @@ where
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
-        pass().await;
+        // Nothing of a pass outlives it but what it committed to the
+        // database, and the next pass reads that again from the start. So a
+        // pass cut short by a panic leaves nothing broken behind here.
+        let outcome = AssertUnwindSafe(async {
+            pass().await;
+        })
+        .catch_unwind()
+        .await;
+        if let Err(panic) = outcome {
+            tracing::error!(
+                "a pass of the {name} loop for sessions open outside Fleetify panicked, \
+                 and the loop goes on: {}",
+                panic_message(panic.as_ref())
+            );
+        }
     }
+}
+
+/// What a panic said, if it said it in words.
+fn panic_message(panic: &(dyn Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message")
 }
 
 /// One pass of the listing loop, as of `now`. `list` asks the adapters what
@@ -448,7 +479,7 @@ mod tests {
         let begin = tokio::time::Instant::now();
         let starts = std::sync::Mutex::new(Vec::new());
         let running = AtomicBool::new(false);
-        let passes = every(Duration::from_secs(5), || async {
+        let passes = every("test", Duration::from_secs(5), || async {
             assert!(!running.swap(true, Ordering::SeqCst), "two passes at once");
             let nth = {
                 let mut starts = starts.lock().unwrap();
@@ -466,5 +497,28 @@ mod tests {
 
         assert!(stopped.is_err(), "the loop never ends by itself");
         assert_eq!(*starts.lock().unwrap(), [0, 5, 17, 20, 25]);
+    }
+
+    /// A pass that panics is that pass's loss. The loop is still there on
+    /// the next tick, and on the one after.
+    #[tokio::test(start_paused = true)]
+    async fn a_pass_that_panics_does_not_stop_the_loop() {
+        let begin = tokio::time::Instant::now();
+        let starts = std::sync::Mutex::new(Vec::new());
+        let passes = every("test", Duration::from_secs(5), || async {
+            let nth = {
+                let mut starts = starts.lock().unwrap();
+                starts.push(begin.elapsed().as_secs());
+                starts.len()
+            };
+            if nth == 1 {
+                panic!("the first pass goes wrong");
+            }
+        });
+
+        let stopped = tokio::time::timeout(Duration::from_secs(12), passes).await;
+
+        assert!(stopped.is_err(), "the loop never ends by itself");
+        assert_eq!(*starts.lock().unwrap(), [0, 5, 10]);
     }
 }
