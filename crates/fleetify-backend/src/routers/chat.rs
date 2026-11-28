@@ -1176,9 +1176,11 @@ async fn run_send_flow(
         let scan = match st.agent_scan_cache.get().await {
             Some(s) => s,
             None => {
-                let s = crate::routers::providers::scan_all_agents().await;
-                st.agent_scan_cache.set(s.clone()).await;
-                s
+                st.agent_scan_cache
+                    .set(crate::routers::providers::scan_all_agents().await)
+                    .await;
+                // Read back, so the agents' own sign-in verdicts apply.
+                st.agent_scan_cache.get().await.unwrap_or_default()
             }
         };
         let cli_authed = |id: &str| {
@@ -1373,6 +1375,12 @@ async fn run_send_flow(
             return;
         }
     };
+    // A container's agent keeps its own login, so what it says about signing
+    // in doesn't describe this machine's (see the sign-in verdict below).
+    let in_container = matches!(
+        crate::services::exec_target::parse(&agent_cwd),
+        crate::services::exec_target::ExecTarget::Container { .. }
+    );
     let any_bridge: AnyBridge = match session.tool.as_str() {
         "claude-code" => {
             let mut b = ClaudeBridge::new(sid.clone(), agent_cwd.clone());
@@ -2193,6 +2201,9 @@ async fn run_send_flow(
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
+    // What this turn shows about the agent's sign-in (see below the loop).
+    let mut turn_sign_in: Option<bool> = None;
+
     while let Some(ev) = rx.recv().await {
         // Intercept AuthRequired before serialization: try to open the URL
         // in the OS default browser and flip opened_in_browser to true on
@@ -2212,6 +2223,7 @@ async fn run_send_flow(
         } else {
             ev
         };
+        turn_sign_in = crate::bridges::turn_sign_in(turn_sign_in, &ev);
 
         // Forward with session_id injected (renderer demuxes on it).
         let mut payload = ev.to_json();
@@ -2347,6 +2359,17 @@ async fn run_send_flow(
                 .execute(&st.auth.pool)
                 .await;
             last_persist_at = std::time::Instant::now();
+        }
+    }
+
+    // The agent's own word on its sign-in feeds the agent scan, so Settings
+    // and onboarding agree with what this chat just saw. Only for the System
+    // account on this machine: that's the one the scan describes.
+    if login_account_id.is_none() && !in_container {
+        match turn_sign_in {
+            Some(false) => crate::providers::cli_auth::note_sign_in_rejected(&session.tool),
+            Some(true) => crate::providers::cli_auth::note_signed_in(&session.tool),
+            None => {}
         }
     }
 

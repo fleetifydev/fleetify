@@ -520,7 +520,32 @@ pub enum BridgeEvent {
     },
 }
 
+/// The sign-in verdict of a turn so far, after one more event: `Some(false)`
+/// once the agent has asked for a sign-in (that wins, even after output: a
+/// session can lapse mid-turn), else `Some(true)` once the model answered.
+pub fn turn_sign_in(verdict: Option<bool>, ev: &BridgeEvent) -> Option<bool> {
+    match (verdict, ev.sign_in_evidence()) {
+        (Some(false), _) => Some(false),
+        (verdict, None) => verdict,
+        (_, evidence) => evidence,
+    }
+}
+
 impl BridgeEvent {
+    /// What this event says about the agent's sign-in: `Some(false)` when it
+    /// asks for one, `Some(true)` when the model is answering (a signed-out
+    /// agent never gets that far), else `None`. `Init` says nothing: Claude
+    /// Code announces a session before it finds out it's signed out.
+    pub fn sign_in_evidence(&self) -> Option<bool> {
+        match self {
+            BridgeEvent::LoginRequired { .. } => Some(false),
+            BridgeEvent::MessageDelta { .. }
+            | BridgeEvent::Thinking { .. }
+            | BridgeEvent::ToolStart { .. } => Some(true),
+            _ => None,
+        }
+    }
+
     /// The event for an agent that failed with `err`: a sign-in card when the
     /// agent says it isn't signed in (`acp::is_sign_in_error`), else
     /// `fallback` as an error.
@@ -681,6 +706,35 @@ mod tests {
                 "detail": "Not logged in · Please run /login",
             })
         );
+    }
+
+    #[test]
+    fn a_turns_sign_in_verdict_comes_from_what_the_agent_did() {
+        let init = BridgeEvent::Init {
+            session_id: "s1".into(),
+            claude_session_id: None,
+            model: "m".into(),
+            tools_count: 0,
+        };
+        let asked = BridgeEvent::LoginRequired {
+            provider: "claude-code".into(),
+            detail: Some("Not logged in \u{b7} Please run /login".into()),
+        };
+        let answered = BridgeEvent::MessageDelta { text: "hi".into() };
+        let thought = BridgeEvent::Thinking { text: "hm".into() };
+        let done = BridgeEvent::Status {
+            status: "done".into(),
+        };
+        let verdict = |evs: &[&BridgeEvent]| evs.iter().fold(None, |v, e| turn_sign_in(v, e));
+
+        // Claude Code announces its session before it finds out it's signed out.
+        assert_eq!(verdict(&[&init, &asked, &done]), Some(false));
+        assert_eq!(verdict(&[&init, &answered, &done]), Some(true));
+        assert_eq!(verdict(&[&init, &thought]), Some(true));
+        // Grok's session can lapse mid-turn: the request to sign in wins.
+        assert_eq!(verdict(&[&answered, &asked]), Some(false));
+        // A turn that never reached the model says nothing either way.
+        assert_eq!(verdict(&[&init, &done]), None);
     }
 
     // ── canonical PATH assembly (Windows: see apply_clean_path) ──────────────

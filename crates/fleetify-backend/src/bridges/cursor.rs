@@ -7,7 +7,10 @@
 //!
 //!   * **No `authenticate` call.** Cursor loads creds out-of-band from
 //!     `cursor-agent login` (or `CURSOR_API_KEY`); `session/new` + `session/prompt`
-//!     succeed without the advertised `cursor_login` ACP auth step.
+//!     succeed without the advertised `cursor_login` ACP auth step. Don't add
+//!     one: with expired tokens `authenticate(cursor_login)` opens a browser
+//!     login and blocks until it finishes. Signed out, `session/new` answers
+//!     `-32000`, which becomes the sign-in card.
 //!   * **Runtime model selection** via `session/set_config_option`
 //!     (`configId: "model"`) — `session/new` returns `models` +
 //!     `configOptions` (model/mode) just like OpenCode; model ids are opaque

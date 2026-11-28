@@ -216,13 +216,17 @@ async fn cli_authenticated(provider_id: &str, env: Vec<(String, String)>) -> boo
     let Some(spec) = crate::providers::find_agent(provider_id) else {
         return false;
     };
-    let ctx = if env.is_empty() {
+    let system = env.is_empty();
+    let ctx = if system {
         cli_auth::AuthCtx::system()
     } else {
         cli_auth::AuthCtx::with_env(env)
     };
     let bin = cli_auth::detect_install(spec).await;
+    // The System account also answers to the agent's own last word, as the
+    // Settings scan does (`cli_auth::sign_in_rejected`).
     cli_auth::agent_signed_in(spec, bin.as_deref(), &ctx).await
+        && !(system && cli_auth::sign_in_rejected(spec, &ctx))
 }
 
 /// Where a CLI account's agent keeps its login, and the env that points the

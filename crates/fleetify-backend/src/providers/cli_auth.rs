@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use fleetify_core::process::tokio_command;
 use serde::Serialize;
@@ -147,24 +147,33 @@ fn indicator_fires(ctx: &AuthCtx, ind: &AuthIndicator) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    /// Test seam: the providers tests pretend have a key saved in Fleetify,
-    /// so they don't race other tests over the process-wide key cache.
-    static TEST_FLEETIFY_KEYS: std::cell::RefCell<Option<Vec<String>>> =
+    /// Test seam: the `(provider, key)` pairs tests pretend are saved in
+    /// Fleetify, so they don't race other tests over the process-wide key
+    /// cache.
+    static TEST_FLEETIFY_KEYS: std::cell::RefCell<Option<Vec<(String, String)>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// The user saved a key for `provider` in Fleetify (the shell pushes the
+/// The key the user saved for `provider` in Fleetify (the shell pushes the
 /// keychain's keys into `providers::keys` after every change).
-fn fleetify_key_saved(provider: &str) -> bool {
+fn fleetify_key(provider: &str) -> Option<String> {
     #[cfg(test)]
     {
-        if let Some(found) = TEST_FLEETIFY_KEYS
-            .with(|t| t.borrow().as_ref().map(|v| v.iter().any(|p| p == provider)))
-        {
+        if let Some(found) = TEST_FLEETIFY_KEYS.with(|t| {
+            t.borrow().as_ref().map(|v| {
+                v.iter()
+                    .find(|(p, _)| p == provider)
+                    .map(|(_, k)| k.clone())
+            })
+        }) {
             return found;
         }
     }
-    crate::providers::keys::get_key(provider).is_some_and(|k| !k.trim().is_empty())
+    crate::providers::keys::get_key(provider)
+}
+
+fn fleetify_key_saved(provider: &str) -> bool {
+    fleetify_key(provider).is_some_and(|k| !k.trim().is_empty())
 }
 
 /// Not null, blank, `false` or `0`. A list or object holds something only
@@ -569,6 +578,183 @@ pub async fn agent_signed_in(spec: &ProviderSpec, bin: Option<&str>, ctx: &AuthC
     }
     indicators_fire(ctx, spec.auth_indicators)
         || (spec.id == "github-copilot" && gh_cli_signed_in(ctx))
+}
+
+// ─── The agent's own verdict ─────────────────────────────────────────────
+//
+// Credentials on disk can outlive the sign-in they record: Grok's refresh
+// token can be revoked server-side (`invalid_grant`) while its auth.json stays
+// put, and on macOS an expired Cursor login is still a keychain item. When the
+// agent itself refuses to work for want of a sign-in, that verdict beats the
+// files until something says otherwise: a credential file it reads is
+// rewritten (a login wrote it), a Fleetify key it uses changes, a sign-in
+// Fleetify ran finishes cleanly, or the agent works again. System account
+// only: a saved account's agent runs with its own config dir.
+
+/// When an agent refused, and a fingerprint of the Fleetify keys it read then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Refusal {
+    at: SystemTime,
+    keys: u64,
+}
+
+#[cfg(not(test))]
+fn with_refusals<R>(f: impl FnOnce(&mut HashMap<String, Refusal>) -> R) -> R {
+    static REFUSALS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Refusal>>> =
+        std::sync::OnceLock::new();
+    let mut refusals = REFUSALS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(&mut refusals)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: each test thread keeps its own refusals, so one test's
+    /// refusal never shows up in another test's scan.
+    static TEST_REFUSALS: std::cell::RefCell<HashMap<String, Refusal>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(test)]
+fn with_refusals<R>(f: impl FnOnce(&mut HashMap<String, Refusal>) -> R) -> R {
+    TEST_REFUSALS.with(|r| f(&mut r.borrow_mut()))
+}
+
+/// The agent refused to work because it isn't signed in: a `LoginRequired`
+/// from its bridge, or a sign-in error from its model discovery.
+pub fn note_sign_in_rejected(agent_id: &str) {
+    let Some(spec) = crate::providers::find_agent(agent_id) else {
+        return;
+    };
+    let refusal = Refusal {
+        at: SystemTime::now(),
+        keys: fleetify_keys_fingerprint(spec),
+    };
+    with_refusals(|r| r.insert(agent_id.to_string(), refusal));
+}
+
+/// The agent worked, or a sign-in Fleetify ran for it finished cleanly:
+/// forget an earlier refusal.
+pub fn note_signed_in(agent_id: &str) {
+    with_refusals(|r| r.remove(agent_id));
+}
+
+/// Has the agent refused to work since its credentials last changed?
+pub fn sign_in_rejected(spec: &ProviderSpec, ctx: &AuthCtx) -> bool {
+    let Some(refusal) = with_refusals(|r| r.get(spec.id).copied()) else {
+        return false;
+    };
+    let renewed = fleetify_keys_fingerprint(spec) != refusal.keys
+        || sign_in_files(ctx, spec)
+            .iter()
+            .any(|f| modified_after(f, refusal.at));
+    if renewed {
+        // Forget it, unless a newer refusal arrived meanwhile.
+        with_refusals(|r| {
+            if r.get(spec.id) == Some(&refusal) {
+                r.remove(spec.id);
+            }
+        });
+    }
+    !renewed
+}
+
+/// Turn agents in a System-account scan to signed out where the agent has
+/// refused to work since its credentials last changed. The scan keeps what
+/// the credentials say; this runs on every read of it, so a refusal or a
+/// recovery shows at once.
+pub fn apply_sign_in_verdicts(scan: &mut HashMap<String, Value>) {
+    if with_refusals(|r| r.is_empty()) {
+        return;
+    }
+    let ctx = AuthCtx::system();
+    for (id, row) in scan.iter_mut() {
+        if row.get("authenticated").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        if let Some(spec) = crate::providers::find_agent(id) {
+            if sign_in_rejected(spec, &ctx) {
+                row["authenticated"] = Value::Bool(false);
+            }
+        }
+    }
+}
+
+fn modified_after(path: &Path, t: SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|modified| modified > t)
+}
+
+/// The files a sign-in writes: those the indicators read, plus the profile
+/// cache `cursor-agent login` rewrites (on macOS, where Cursor's tokens are
+/// keychain items, the only file that changes).
+fn sign_in_files(ctx: &AuthCtx, spec: &ProviderSpec) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = spec
+        .auth_indicators
+        .iter()
+        .filter_map(|ind| indicator_file(ctx, ind))
+        .collect();
+    if spec.id == "cursor-cli" {
+        files.push(
+            ctx.config_dir("CURSOR_CONFIG_DIR", "", ".cursor")
+                .join("cli-config.json"),
+        );
+    }
+    files
+}
+
+/// The file an indicator reads, if it reads one.
+fn indicator_file(ctx: &AuthCtx, ind: &AuthIndicator) -> Option<PathBuf> {
+    match *ind {
+        AuthIndicator::HomeDir { path } | AuthIndicator::JsonFieldPresent { path, .. } => {
+            Some(ctx.home.join(path))
+        }
+        AuthIndicator::ConfigFile {
+            env,
+            env_subdir,
+            home_dir,
+            file,
+            ..
+        }
+        | AuthIndicator::JwtInFile {
+            env,
+            env_subdir,
+            home_dir,
+            file,
+            ..
+        } => Some(ctx.config_dir(env, env_subdir, home_dir).join(file)),
+        AuthIndicator::ProviderKey {
+            env,
+            home_dir,
+            file,
+            ..
+        }
+        | AuthIndicator::YamlLocalEndpoint {
+            env,
+            home_dir,
+            file,
+            ..
+        } => Some(ctx.config_dir(env, "", home_dir).join(file)),
+        AuthIndicator::EnvVar { .. }
+        | AuthIndicator::OsCredential { .. }
+        | AuthIndicator::FleetifyKey { .. } => None,
+    }
+}
+
+/// A fingerprint of the Fleetify keys the agent reads, to tell when one has
+/// changed. The keys themselves aren't kept.
+fn fleetify_keys_fingerprint(spec: &ProviderSpec) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for ind in spec.auth_indicators {
+        if let AuthIndicator::FleetifyKey { provider } = *ind {
+            fleetify_key(provider).hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 // ─── Binaries ────────────────────────────────────────────────────────────
@@ -1227,8 +1413,12 @@ mod tests {
         TEST_FLEETIFY_KEYS.with(|k| *k.borrow_mut() = Some(vec![]));
         assert!(!fires("antigravity-sdk", &c));
         assert!(!fires("grok-build", &c));
-        TEST_FLEETIFY_KEYS
-            .with(|k| *k.borrow_mut() = Some(vec!["antigravity-sdk".into(), "grok".into()]));
+        TEST_FLEETIFY_KEYS.with(|k| {
+            *k.borrow_mut() = Some(vec![
+                ("antigravity-sdk".into(), "AIza-1".into()),
+                ("grok".into(), "xai-1".into()),
+            ])
+        });
         assert!(fires("antigravity-sdk", &c));
         assert!(fires("grok-build", &c));
         TEST_FLEETIFY_KEYS.with(|k| *k.borrow_mut() = None);
@@ -1315,6 +1505,106 @@ mod tests {
         assert!(!yaml_section_base_url_is_local(&f, "model"));
         write(&f, "model:\n  base_url: 'http://127.0.0.1:1234/v1'\n");
         assert!(yaml_section_base_url_is_local(&f, "model"));
+    }
+
+    fn set_mtime(path: &Path, t: std::time::SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    fn hour_ago() -> std::time::SystemTime {
+        std::time::SystemTime::now() - Duration::from_secs(3600)
+    }
+
+    /// A Grok session on disk that xAI no longer honours (its refresh token
+    /// was revoked), last written an hour ago.
+    fn stale_grok_session(home: &Path) -> PathBuf {
+        let auth = home.join(".grok/auth.json");
+        write(
+            &auth,
+            r#"{"https://auth.x.ai::c":{"key":"k","refresh_token":"r","expires_at":"2026-08-11T17:49:00Z"}}"#,
+        );
+        set_mtime(&auth, hour_ago());
+        auth
+    }
+
+    #[test]
+    fn the_agents_refusal_outranks_its_credential_files() {
+        let t = tempfile::tempdir().unwrap();
+        stale_grok_session(t.path());
+        let c = ctx(t.path(), &[]);
+        assert!(fires("grok-build", &c));
+        assert!(!sign_in_rejected(spec("grok-build"), &c));
+
+        note_sign_in_rejected("grok-build");
+        assert!(sign_in_rejected(spec("grok-build"), &c));
+        // Only that agent.
+        assert!(!sign_in_rejected(spec("codex-cli"), &c));
+    }
+
+    #[test]
+    fn a_login_that_rewrites_the_credentials_lifts_the_refusal() {
+        let t = tempfile::tempdir().unwrap();
+        let auth = stale_grok_session(t.path());
+        let c = ctx(t.path(), &[]);
+        note_sign_in_rejected("grok-build");
+        assert!(sign_in_rejected(spec("grok-build"), &c));
+
+        // `grok login` rewrites auth.json after the refusal.
+        set_mtime(&auth, std::time::SystemTime::now() + Duration::from_secs(5));
+        assert!(!sign_in_rejected(spec("grok-build"), &c));
+        // Lifted for good, not just while the file looks new.
+        set_mtime(&auth, hour_ago());
+        assert!(!sign_in_rejected(spec("grok-build"), &c));
+    }
+
+    #[test]
+    fn the_agent_working_again_lifts_the_refusal() {
+        let t = tempfile::tempdir().unwrap();
+        let c = ctx(t.path(), &[]);
+        note_sign_in_rejected("cursor-cli");
+        assert!(sign_in_rejected(spec("cursor-cli"), &c));
+        note_signed_in("cursor-cli");
+        assert!(!sign_in_rejected(spec("cursor-cli"), &c));
+    }
+
+    #[test]
+    fn a_new_fleetify_key_lifts_the_refusal() {
+        // The Antigravity SDK refused its key, and the user saves another.
+        let t = tempfile::tempdir().unwrap();
+        let c = ctx(t.path(), &[]);
+        let save = |key: &str| {
+            TEST_FLEETIFY_KEYS
+                .with(|k| *k.borrow_mut() = Some(vec![("antigravity-sdk".into(), key.into())]))
+        };
+        save("AIza-rejected");
+        note_sign_in_rejected("antigravity-sdk");
+        assert!(sign_in_rejected(spec("antigravity-sdk"), &c));
+        save("AIza-new");
+        assert!(!sign_in_rejected(spec("antigravity-sdk"), &c));
+        TEST_FLEETIFY_KEYS.with(|k| *k.borrow_mut() = None);
+    }
+
+    #[test]
+    fn a_cursor_login_shows_through_its_profile_cache() {
+        // On macOS the tokens are keychain items, so the profile cache that
+        // `cursor-agent login` rewrites is the file showing a new sign-in.
+        let t = tempfile::tempdir().unwrap();
+        let profile = t.path().join(".cursor/cli-config.json");
+        write(&profile, r#"{"authInfo":{"email":"a@b.c"}}"#);
+        set_mtime(&profile, hour_ago());
+        let c = ctx(t.path(), &[]);
+        note_sign_in_rejected("cursor-cli");
+        assert!(sign_in_rejected(spec("cursor-cli"), &c));
+        set_mtime(
+            &profile,
+            std::time::SystemTime::now() + Duration::from_secs(5),
+        );
+        assert!(!sign_in_rejected(spec("cursor-cli"), &c));
     }
 
     #[tokio::test]

@@ -21,6 +21,10 @@ use crate::routers::AppState;
 /// In-memory cache of the most recent CLI agent scan. Backend warms it
 /// at startup; the endpoints rescan once it's older than
 /// [`AGENT_SCAN_MAX_AGE`]; install / login / key changes invalidate it.
+///
+/// It holds what the credentials say. Every read also applies what the
+/// agents themselves said since (`cli_auth::apply_sign_in_verdicts`), so an
+/// agent that refused to start shows as signed out at once.
 #[derive(Clone, Default)]
 pub struct AgentScanCache {
     inner: Arc<RwLock<Option<TimedScan>>>,
@@ -32,21 +36,30 @@ struct TimedScan {
     scan: HashMap<String, Value>,
 }
 
+/// A scan as it should be read: with the agents' own sign-in verdicts.
+fn with_sign_in_verdicts(mut scan: HashMap<String, Value>) -> HashMap<String, Value> {
+    cli_auth::apply_sign_in_verdicts(&mut scan);
+    scan
+}
+
 impl AgentScanCache {
     /// The last scan, however old (Auto routing and the default-agent pick
     /// would rather use a stale scan than wait for a new one).
     pub async fn get(&self) -> Option<HashMap<String, Value>> {
-        self.inner.read().await.as_ref().map(|t| t.scan.clone())
+        let scan = self.inner.read().await.as_ref().map(|t| t.scan.clone());
+        scan.map(with_sign_in_verdicts)
     }
 
     /// The last scan if it's younger than `max_age`.
     pub async fn get_fresh(&self, max_age: Duration) -> Option<HashMap<String, Value>> {
-        self.inner
+        let scan = self
+            .inner
             .read()
             .await
             .as_ref()
             .filter(|t| t.at.elapsed() < max_age)
-            .map(|t| t.scan.clone())
+            .map(|t| t.scan.clone());
+        scan.map(with_sign_in_verdicts)
     }
 
     pub async fn set(&self, snapshot: HashMap<String, Value>) {
@@ -305,6 +318,20 @@ fn models_json(id: &str, models: &ModelList, current: &Option<String>) -> Value 
     })
 }
 
+/// Record what a discovery probe showed about the agent's sign-in, for the
+/// scan: these probes open an ACP session, which the agent refuses while it
+/// isn't signed in, whatever its credential files say.
+fn note_probe_verdict<T>(id: &str, res: anyhow::Result<T>) -> anyhow::Result<T> {
+    match &res {
+        Ok(_) => cli_auth::note_signed_in(id),
+        Err(e) if crate::bridges::acp::is_sign_in_error(&format!("{e:#}")) => {
+            cli_auth::note_sign_in_rejected(id)
+        }
+        Err(_) => {}
+    }
+    res
+}
+
 /// Returns `(models, current)`. `current` is the agent's configured/active model
 /// id and is only populated for Hermes (from its inventory) — see
 /// [`crate::bridges::hermes::list_provider_models`].
@@ -312,22 +339,19 @@ async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Option<String
     match id {
         "opencode" => (discover_opencode_models().await, None),
         "cursor-cli" => (
-            crate::bridges::cursor::list_models(cwd)
-                .await
+            note_probe_verdict(id, crate::bridges::cursor::list_models(cwd).await)
                 .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
                 .unwrap_or_default(),
             None,
         ),
         "grok-build" => (
-            crate::bridges::grok_cli::list_models(cwd)
-                .await
+            note_probe_verdict(id, crate::bridges::grok_cli::list_models(cwd).await)
                 .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
                 .unwrap_or_default(),
             None,
         ),
         "github-copilot" => (
-            crate::bridges::github_copilot::list_models(cwd)
-                .await
+            note_probe_verdict(id, crate::bridges::github_copilot::list_models(cwd).await)
                 .unwrap_or_default(),
             None,
         ),
@@ -1469,7 +1493,7 @@ pub async fn agent_scan(cache: &AgentScanCache, force: bool) -> HashMap<String, 
     }
     let fresh = scan_all_agents().await;
     cache.set(fresh.clone()).await;
-    fresh
+    with_sign_in_verdicts(fresh)
 }
 
 /// Cache-aware CLI agent scan handler. `?refresh=1` forces a re-scan, for
@@ -1935,6 +1959,65 @@ mod tests {
             cache.get().await.is_some(),
             "some writer's snapshot survived"
         );
+    }
+
+    #[tokio::test]
+    async fn scan_reads_show_an_agent_that_refused_to_start_as_signed_out() {
+        let cache = AgentScanCache::default();
+        let mut snap = HashMap::new();
+        for id in ["grok-build", "codex-cli"] {
+            snap.insert(
+                id.to_string(),
+                json!({"id": id, "installed": true, "authenticated": true}),
+            );
+        }
+        cache.set(snap).await;
+
+        crate::providers::cli_auth::note_sign_in_rejected("grok-build");
+        let got = cache.get().await.unwrap();
+        assert_eq!(got["grok-build"]["authenticated"], false);
+        assert_eq!(got["codex-cli"]["authenticated"], true);
+        let fresh = cache.get_fresh(AGENT_SCAN_MAX_AGE).await.unwrap();
+        assert_eq!(fresh["grok-build"]["authenticated"], false);
+
+        // A session that works lifts it at once, without a rescan.
+        crate::providers::cli_auth::note_signed_in("grok-build");
+        assert_eq!(
+            cache.get().await.unwrap()["grok-build"]["authenticated"],
+            true
+        );
+    }
+
+    #[test]
+    fn discovery_probes_record_the_agents_sign_in_verdict() {
+        use crate::providers::cli_auth;
+        let home = tempfile::tempdir().unwrap();
+        let ctx = cli_auth::AuthCtx {
+            home: home.path().to_path_buf(),
+            env: HashMap::new(),
+            inherit_process_env: false,
+        };
+        let grok = crate::providers::find_agent("grok-build").unwrap();
+
+        // A timeout says nothing about the sign-in.
+        let _ = note_probe_verdict::<()>(
+            "grok-build",
+            Err(anyhow::anyhow!("grok timed out during model discovery")),
+        );
+        assert!(!cli_auth::sign_in_rejected(grok, &ctx));
+
+        // Grok's answer to `session/new` when its session is gone.
+        let _ = note_probe_verdict::<()>(
+            "grok-build",
+            Err(anyhow::anyhow!(
+                "ACP error -32000: Authentication required — no auth method id provided"
+            )),
+        );
+        assert!(cli_auth::sign_in_rejected(grok, &ctx));
+
+        // A session that opens means it's signed in again.
+        let _ = note_probe_verdict("grok-build", Ok(Vec::<()>::new()));
+        assert!(!cli_auth::sign_in_rejected(grok, &ctx));
     }
 
     #[tokio::test]

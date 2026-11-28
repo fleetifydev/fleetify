@@ -3882,6 +3882,29 @@ fn account_login_env(
     }
 }
 
+/// When a System-account login Fleetify runs exits cleanly, forget the
+/// agent's earlier "sign in first" (`cli_auth::note_signed_in`), so the check
+/// that follows trusts the new login even where it only rewrote a keychain
+/// item (Cursor on macOS, the Antigravity CLI). The PTY's exit watch polls
+/// after a delay, so listening right after the spawn can't miss the exit.
+fn forget_refusal_on_clean_exit(app: &tauri::AppHandle, provider: &str, pty_id: &str) {
+    use tauri::Listener;
+    let provider = provider.to_string();
+    app.once(format!("pty:exit:{pty_id}"), move |event| {
+        if login_exit_was_clean(event.payload()) {
+            fleetify_backend::providers::cli_auth::note_signed_in(&provider);
+        }
+    });
+}
+
+/// A `pty:exit` payload for a process that exited with code 0.
+fn login_exit_was_clean(payload: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|v| v.get("exitCode").and_then(serde_json::Value::as_i64))
+        == Some(0)
+}
+
 /// Start a CLI agent's own sign-in out of sight, for the provider cards in
 /// Settings and onboarding and the in-chat sign-in card. `account_id` picks
 /// the account (`None` / `"system"` = the real HOME, where chat sessions
@@ -3916,15 +3939,22 @@ pub async fn agent_login_default(
         Ok(t) => t,
         Err(e) => return e,
     };
+    // The System account's login runs without an env override.
+    let system = env.is_none();
     let args: Vec<String> = login.argv[1..].iter().map(|a| a.to_string()).collect();
     let cwd = Some(cwd.to_string_lossy().into_owned());
     let spawned = if login.tty {
-        pty::spawn_argv(app, program, args, cwd, env, Some(1000), Some(40))
+        pty::spawn_argv(app.clone(), program, args, cwd, env, Some(1000), Some(40))
     } else {
-        pty::spawn_piped(app, program, args, cwd, env)
+        pty::spawn_piped(app.clone(), program, args, cwd, env)
     };
     match spawned {
-        Ok(pty_id) => serde_json::json!({ "ok": true, "pty_id": pty_id }),
+        Ok(pty_id) => {
+            if system {
+                forget_refusal_on_clean_exit(&app, &id, &pty_id);
+            }
+            serde_json::json!({ "ok": true, "pty_id": pty_id })
+        }
         Err(e) => serde_json::json!({ "ok": false, "code": "SPAWN", "error": e }),
     }
 }
@@ -3966,6 +3996,8 @@ pub async fn agent_add_provider_key(
         Ok(t) => t,
         Err(e) => return e,
     };
+    // The System account's key goes in without an env override.
+    let system = env.is_none();
     let mut cmd = fleetify_core::process::tokio_command(&program);
     cmd.args(&args)
         .current_dir(cwd)
@@ -3977,7 +4009,13 @@ pub async fn agent_add_provider_key(
         cmd.envs(env);
     }
     match tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => serde_json::json!({ "ok": true }),
+        Ok(Ok(out)) if out.status.success() => {
+            // A key Hermes took: forget an earlier "no provider configured".
+            if system {
+                cli_auth::note_signed_in(&id);
+            }
+            serde_json::json!({ "ok": true })
+        }
         Ok(Ok(out)) => {
             let text = String::from_utf8_lossy(&out.stderr);
             let text = if text.trim().is_empty() {
@@ -4839,6 +4877,15 @@ pub async fn providers_set_cloudflare_account_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_zero_exit_counts_as_a_finished_login() {
+        assert!(login_exit_was_clean(r#"{"id":"p1","exitCode":0}"#));
+        assert!(!login_exit_was_clean(r#"{"id":"p1","exitCode":1}"#));
+        // Killed (the user cancelled it): there's no exit code.
+        assert!(!login_exit_was_clean(r#"{"id":"p1","exitCode":null}"#));
+        assert!(!login_exit_was_clean("not json"));
+    }
 
     #[test]
     fn the_window_controls_look_the_main_window_up_as_a_window() {
