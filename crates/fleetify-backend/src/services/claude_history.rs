@@ -493,6 +493,11 @@ fn find_claude_project_dirs_prefix(config_dir: &Path, path: &str) -> Vec<PathBuf
 
 /// First meaningful user-prompt preview from a JSONL transcript,
 /// capped at 120 chars. Skip-prefixes match Python `_SKIP_PREFIXES`.
+///
+/// An entry the CLI wrote itself is no prompt ([`is_cli_authored`]), as in
+/// the chat. A conversation that goes on after a compaction starts with
+/// the summary of what came before, and that would be its preview, and the
+/// title of the row that shows it.
 pub fn first_user_text(jsonl_path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(jsonl_path).ok()?;
     for raw in text.lines() {
@@ -503,7 +508,7 @@ pub fn first_user_text(jsonl_path: &Path) -> Option<String> {
         let Ok(d) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if d.get("type").and_then(|x| x.as_str()) != Some("user") {
+        if d.get("type").and_then(|x| x.as_str()) != Some("user") || is_cli_authored(&d) {
             continue;
         }
         let content = d
@@ -608,11 +613,19 @@ pub fn parse_jsonl(jsonl_file: &Path) -> Vec<HistoryMessage> {
 /// conversation so far (`isCompactSummary`).
 const CLI_AUTHORED_FLAGS: [&str; 2] = ["isMeta", "isCompactSummary"];
 
+/// Whether a parsed transcript line carries one of [`CLI_AUTHORED_FLAGS`],
+/// set. On a `user` line that says nobody typed it.
+fn is_cli_authored(d: &Value) -> bool {
+    CLI_AUTHORED_FLAGS
+        .iter()
+        .any(|flag| d.get(*flag).and_then(Value::as_bool) == Some(true))
+}
+
 /// Map one parsed transcript line to a Fleet-shaped message. `None` for a
 /// line that is no message of the main conversation: a subagent's sidechain
 /// line, any type but `user` / `assistant`, a `user` entry the CLI wrote
-/// itself ([`CLI_AUTHORED_FLAGS`]), or a message left with no blocks once
-/// CLI plumbing is dropped.
+/// itself ([`is_cli_authored`]), or a message left with no blocks once CLI
+/// plumbing is dropped.
 ///
 /// This says what is shown, and nothing else. Whether a line continues the
 /// conversation is another question, which the mirror answers from the
@@ -626,8 +639,7 @@ pub fn parse_line(d: &Value) -> Option<HistoryMessage> {
         return None;
     }
     // Nobody typed these, so they are no bubble of the user's.
-    let cli_authored = |flag: &&str| d.get(*flag).and_then(Value::as_bool) == Some(true);
-    if msg_type == "user" && CLI_AUTHORED_FLAGS.iter().any(cli_authored) {
+    if msg_type == "user" && is_cli_authored(d) {
         return None;
     }
     let msg = d.get("message").cloned().unwrap_or(Value::Null);
@@ -1072,6 +1084,30 @@ mod tests {
         let s2 = first_user_text(f2.path()).unwrap();
         assert_eq!(s2.chars().count(), 120);
         assert!(long.starts_with(&s2));
+    }
+
+    /// The preview and the title of a conversation are its first prompt.
+    /// What the CLI wrote for itself is none, as in the chat
+    /// (`parse_line`).
+    #[test]
+    fn first_user_text_skips_what_the_cli_wrote_for_itself() {
+        let f = tmp_jsonl(&[
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation."}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":"a note for the model"}]}}"#,
+            r#"{"type":"user","isMeta":false,"message":{"content":"the first prompt the user typed"}}"#,
+            r#"{"type":"user","message":{"content":"a later prompt"}}"#,
+        ]);
+        assert_eq!(
+            first_user_text(f.path()).as_deref(),
+            Some("the first prompt the user typed")
+        );
+
+        // Nothing but the CLI's own entries: no prompt to show.
+        let f = tmp_jsonl(&[
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued."}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"a note for the model"}}"#,
+        ]);
+        assert_eq!(first_user_text(f.path()), None);
     }
 
     #[test]

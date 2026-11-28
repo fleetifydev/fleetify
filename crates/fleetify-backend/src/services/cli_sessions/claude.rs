@@ -779,6 +779,30 @@ mod tests {
         assert_eq!(title_for(None, None, "/home/u/p"), "p");
     }
 
+    /// A session sent to the background goes on in a transcript that starts
+    /// with the summary of what came before. That is the CLI's text, not a
+    /// prompt: the title is the first thing the user typed after it.
+    #[test]
+    fn a_transcript_that_starts_at_a_compaction_summary_is_titled_by_its_first_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(
+            &path,
+            [
+                r#"{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation that ran out of context."}}"#,
+                r#"{"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":"The user opened src/main.rs in the IDE."}]}}"#,
+                r#"{"type":"user","message":{"content":"now fix the login page"}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            title_for(Some(&path), Some("demo-app-07"), "/home/u/p"),
+            "now fix the login page"
+        );
+    }
+
     #[test]
     fn title_cuts_a_long_first_prompt_to_one_line_of_60_characters() {
         let dir = tempfile::tempdir().unwrap();
