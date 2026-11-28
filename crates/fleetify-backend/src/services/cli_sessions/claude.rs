@@ -201,8 +201,8 @@ pub async fn claude_accounts(
 /// What is open outside Fleetify under every Claude account: one listing per
 /// account of [`claude_accounts`], in its order.
 ///
-/// A session shows up once it has a transcript; a fresh `claude` without a
-/// message has nothing to show. A listing that fails for any reason is
+/// Every session Claude Code lists is in it, with its transcript where one
+/// is found ([`listing_from`]). A listing that fails for any reason is
 /// `sessions: None`: unknown, which is never "nothing is open".
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let accounts = claude_accounts(pool).await;
@@ -218,9 +218,10 @@ async fn list_account(
             Some(bytes) => listing_from(&bytes, account_id.as_deref(), &config_dir),
             None => None,
         },
-        // No transcript can be under this config dir, so no session of it
-        // could be shown. Not asking also keeps `claude` from being started
-        // on a `~/.claude-<name>` folder that is no account at all.
+        // No transcript is under this config dir, so it holds no
+        // conversation a row could show or a turn of Fleetify's could
+        // continue. Not asking also keeps `claude` from being started on a
+        // `~/.claude-<name>` folder that is no account at all.
         Some(false) => Some(Vec::new()),
         None => None,
     };
@@ -273,28 +274,31 @@ async fn agents_json(env: &[(String, String)]) -> Option<Vec<u8>> {
     Some(out.stdout)
 }
 
-/// One account's listing from the output of `claude agents --json`: the
-/// sessions that have a transcript under `config_dir`, each with its path.
-fn listing_from(
+/// One account's listing from the output of `claude agents --json`: every
+/// session in it, each with its transcript under `config_dir` when one is
+/// found there.
+///
+/// A session without a transcript stays in the listing. It is open all the
+/// same, and what is open is what the guard and the closing of rows go by:
+/// left out, a conversation a terminal holds would count as closed, and a
+/// turn of Fleetify's could write into it. Only making a row for a session
+/// waits for its transcript ([`super::reconcile`]). A session has none when
+/// nobody has sent it a message yet, and when Claude Code keeps the file
+/// somewhere this doesn't look.
+pub(super) fn listing_from(
     bytes: &[u8],
     account_id: Option<&str>,
     config_dir: &Path,
 ) -> Option<Vec<LiveSession>> {
     let spares = spare_session_ids(config_dir);
-    let Some(sessions) = parse_agents_json(bytes, account_id, &spares) else {
+    let Some(mut sessions) = parse_agents_json(bytes, account_id, &spares) else {
         tracing::debug!("claude agents --json printed something that is not a listing");
         return None;
     };
-    Some(
-        sessions
-            .into_iter()
-            .filter_map(|mut session| {
-                let transcript = transcript_in(config_dir, &session.upstream_id, &session.cwd)?;
-                session.transcript = Some(transcript);
-                Some(session)
-            })
-            .collect(),
-    )
+    for session in &mut sessions {
+        session.transcript = transcript_in(config_dir, &session.upstream_id, &session.cwd);
+    }
+    Some(sessions)
 }
 
 /// The transcript of conversation `upstream_id`, started in `cwd`, under one
@@ -303,7 +307,8 @@ fn listing_from(
 /// The folder is tried as given first and then without trailing separators:
 /// a caller may pass `/home/u/p/`, but a drive root must keep its separator
 /// (`C:\` is the folder `C--`). The project index and the older folder names
-/// come last.
+/// come next, and last every project folder is asked for the file
+/// ([`transcript_under_any_project`]).
 pub fn transcript_in(config_dir: &Path, upstream_id: &str, cwd: &str) -> Option<PathBuf> {
     if upstream_id.is_empty() {
         return None;
@@ -320,6 +325,36 @@ pub fn transcript_in(config_dir: &Path, upstream_id: &str, cwd: &str) -> Option<
                 .join(format!("{upstream_id}.jsonl"));
             file.is_file().then_some(file)
         })
+        .or_else(|| transcript_under_any_project(config_dir, upstream_id))
+}
+
+/// `<config dir>/projects/*/<upstream_id>.jsonl`: the transcript of a
+/// conversation, whichever project folder Claude Code keeps it in.
+///
+/// The folder is not always the one the session's `cwd` encodes to. A
+/// conversation resumed from another folder (another worktree, say) stays
+/// where it was started. A long path is cut short and given a hash, and a
+/// character outside the Basic Multilingual Plane is not encoded the way
+/// [`claude_history::encode_project_dir`] does it. The id is the file's name
+/// in every case, and no two conversations share one.
+///
+/// One pass over `projects`, with one look at the file per folder. Should
+/// more than one folder hold the file, the one written last is taken: that
+/// is the one a session that is open now writes to.
+fn transcript_under_any_project(config_dir: &Path, upstream_id: &str) -> Option<PathBuf> {
+    let file = format!("{upstream_id}.jsonl");
+    std::fs::read_dir(config_dir.join("projects"))
+        .ok()?
+        .flatten()
+        .filter_map(|project| {
+            let path = project.path().join(&file);
+            let meta = std::fs::metadata(&path)
+                .ok()
+                .filter(|meta| meta.is_file())?;
+            Some((meta.modified().ok(), path))
+        })
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, path)| path)
 }
 
 /// The title of the row that shows a session. The first that exists wins:
@@ -640,12 +675,52 @@ mod tests {
         assert_eq!(transcript_in(config.path(), IDLE, "/home/u/p"), None);
     }
 
+    /// Claude Code doesn't always keep a transcript in the folder its
+    /// session's `cwd` encodes to: a conversation resumed from another
+    /// worktree stays where it was started, and a long path is cut short
+    /// and hashed. The id is still the file's name.
     #[test]
-    fn a_listing_keeps_the_sessions_that_have_a_transcript() {
+    fn transcript_in_finds_a_transcript_filed_under_another_project_folder() {
         let config = tempfile::tempdir().unwrap();
-        // The idle session has no message yet, so no transcript.
+        let path = write_transcript(config.path(), "/home/u/started-here", BUSY, &["{}"]);
+        // A file in `projects` is no project folder.
+        std::fs::write(config.path().join("projects").join("notes.txt"), "").unwrap();
+
+        assert_eq!(transcript_in(config.path(), BUSY, "/home/u/p"), Some(path));
+        // No folder holds this one.
+        assert_eq!(transcript_in(config.path(), IDLE, "/home/u/p"), None);
+        // The folder the session runs in comes first.
+        let here = write_transcript(config.path(), "/home/u/p", BUSY, &["{}"]);
+        assert_eq!(transcript_in(config.path(), BUSY, "/home/u/p"), Some(here));
+    }
+
+    #[test]
+    fn of_two_transcripts_filed_elsewhere_the_one_written_last_is_taken() {
+        let config = tempfile::tempdir().unwrap();
+        let stale = write_transcript(config.path(), "/home/u/a", BUSY, &["{}"]);
+        let live = write_transcript(config.path(), "/home/u/b", BUSY, &["{}"]);
+        let hour = Duration::from_secs(3600);
+        for (path, age) in [(&stale, hour * 2), (&live, hour)] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        }
+
+        assert_eq!(transcript_in(config.path(), BUSY, "/home/u/p"), Some(live));
+    }
+
+    /// A session stays in the listing whether or not its transcript is
+    /// found: it is open either way, and the rows and the guard go by that.
+    #[test]
+    fn a_listing_keeps_every_session_and_gives_each_the_transcript_it_has() {
+        let config = tempfile::tempdir().unwrap();
         let background = write_transcript(config.path(), "/home/u/p", BG, &["{}"]);
-        let busy = write_transcript(config.path(), "/home/u/p", BUSY, &["{}"]);
+        // Filed under another folder than the one the session runs in.
+        let busy = write_transcript(config.path(), "/home/u/started-here", BUSY, &["{}"]);
+        // The idle session has no message yet, so no transcript.
 
         let got =
             listing_from(AGENTS.as_bytes(), Some("system"), config.path()).expect("a listing");
@@ -657,7 +732,8 @@ mod tests {
             found,
             [
                 (BG, Some(background.as_path())),
-                (BUSY, Some(busy.as_path()))
+                (BUSY, Some(busy.as_path())),
+                (IDLE, None),
             ]
         );
         assert!(got

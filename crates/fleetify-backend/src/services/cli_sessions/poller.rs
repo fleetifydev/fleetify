@@ -292,7 +292,8 @@ mod tests {
         }]
     }
 
-    /// A conversation that waits at its prompt in a terminal.
+    /// A conversation that waits at its prompt in a terminal, with the
+    /// transcript the adapter found for it. No row is made without one.
     fn in_a_terminal(conversation: &str) -> LiveSession {
         LiveSession {
             tool: "claude-code",
@@ -304,7 +305,9 @@ mod tests {
             short_id: None,
             name: None,
             account_id: Some(SYSTEM.to_string()),
-            transcript: None,
+            transcript: Some(
+                format!("/home/u/.claude/projects/-home-u-project/{conversation}.jsonl").into(),
+            ),
         }
     }
 

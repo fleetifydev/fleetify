@@ -1345,6 +1345,41 @@ mod tests {
         assert_eq!(fresh.len(), 1, "{fresh:?}");
     }
 
+    /// The guard goes by what Claude Code lists as open, not by whether the
+    /// session's transcript was found: here the adapter's own listing, for
+    /// an account whose config dir holds no transcript of the conversation.
+    #[tokio::test]
+    async fn a_session_listed_without_a_transcript_is_refused() {
+        let pool = pool().await;
+        let s = row(&pool, "mine", "account_id = 'system'").await;
+        let config = tempfile::tempdir().expect("a temp dir");
+        std::fs::create_dir(config.path().join("projects")).expect("the projects folder");
+        let agents = json!([{
+            "pid": 4242, "cwd": "/work/app", "kind": "interactive",
+            "sessionId": UPSTREAM, "status": "busy",
+        }])
+        .to_string();
+        let sessions = claude::listing_from(agents.as_bytes(), Some("system"), config.path())
+            .expect("a listing");
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        assert_eq!(sessions[0].transcript, None);
+
+        let listings = vec![listing("system", Some(sessions.clone()))];
+        assert_eq!(
+            check_with(&s, false, async { listings }).await,
+            open("terminal", "working", TERMINAL_RELEASE)
+        );
+
+        // The folder rule counts it too: a row made to continue the newest
+        // conversation in that folder would write into this one.
+        let continues = continue_row(&pool, "continues", "continue", "/work/app").await;
+        let listings = vec![listing("system", Some(sessions))];
+        assert_eq!(
+            check_with(&continues, false, async { listings }).await,
+            open_in_its_folder("terminal", "working")
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_listing_of_the_rows_account_counts_as_unknown() {
         let pool = pool().await;

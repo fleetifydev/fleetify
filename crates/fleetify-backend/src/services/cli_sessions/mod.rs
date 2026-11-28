@@ -243,8 +243,10 @@ pub struct LiveSession {
     /// Claude adapter names every account, System too (`"system"`): a row
     /// without an account follows the user's main account instead.
     pub account_id: Option<String>,
-    /// The transcript file on disk. An adapter's live listing fills it; a
-    /// parser of the provider's listing output alone leaves it `None`.
+    /// The transcript file on disk, where the adapter's live listing found
+    /// one. `None` says nothing about whether the session is open: it has
+    /// no transcript yet, or the file wasn't found. A parser of the
+    /// provider's listing output alone leaves it `None` too.
     pub transcript: Option<PathBuf>,
 }
 

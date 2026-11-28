@@ -8,6 +8,10 @@
 //!
 //! A listing that failed says nothing about its account, so no row is closed
 //! on its word.
+//!
+//! Whether a session is open is the listing's word alone. Its transcript
+//! only decides whether a row is made for it: a row that has one stays open
+//! for as long as its session is listed, found transcript or not.
 
 use std::collections::{HashMap, HashSet};
 
@@ -68,7 +72,7 @@ pub async fn reconcile(
             Ok(Surfaced::Created) => report.created += 1,
             Ok(Surfaced::Updated) => report.updated += 1,
             Ok(Surfaced::Revived) => report.revived += 1,
-            Ok(Surfaced::Dismissed) => {}
+            Ok(Surfaced::Dismissed | Surfaced::NothingToShow) => {}
             Err(e) => tracing::warn!(
                 conversation = %session.upstream_id,
                 "could not bring a session open elsewhere into its row: {e}"
@@ -77,8 +81,9 @@ pub async fn reconcile(
     }
 
     // A session listed under any account keeps its row open, whatever account
-    // the row has. What closes a row is `listed_for_certain`: the listings
-    // that speak for its account succeeded, and none has its session.
+    // the row has, and whether or not its transcript was found. What closes
+    // a row is `listed_for_certain`: the listings that speak for its account
+    // succeeded, and none has its session.
     let open: HashSet<(&str, &str)> = live
         .iter()
         .map(|session| (session.tool, session.upstream_id.as_str()))
@@ -271,6 +276,9 @@ enum Surfaced {
     Revived,
     /// Its row was dismissed, so nothing is written.
     Dismissed,
+    /// It has no row and no transcript, so there is nothing to make a row
+    /// of yet.
+    NothingToShow,
 }
 
 /// Bring one session open elsewhere into the row of its conversation.
@@ -278,6 +286,10 @@ enum Surfaced {
 /// That row is the oldest one that isn't archived. Only when every row of
 /// the conversation is archived does the oldest of those decide: one the
 /// 24 h rule archived comes back, one the user archived stays away.
+///
+/// A conversation without a row gets one only once it has a transcript.
+/// Without one there is nothing to show or to mirror: it is a `claude`
+/// nobody has sent a message to, or its file wasn't found.
 async fn surface(
     pool: &SqlitePool,
     sm: &SessionManager,
@@ -306,6 +318,7 @@ async fn surface(
         }
         // Archived by the user, or before `archived_by` existed.
         Some(_) => Ok(Surfaced::Dismissed),
+        None if live.transcript.is_none() => Ok(Surfaced::NothingToShow),
         None => {
             let created = sm.create_session(pool, cfg, &new_row(live), None).await?;
             mark_open(pool, &created.id, live, stamp, false).await?;
@@ -796,6 +809,82 @@ mod tests {
             fx.only_row_for(OTHER).await.external_where.as_deref(),
             Some("terminal")
         );
+    }
+
+    /// A session with no transcript has nothing to show yet: a `claude`
+    /// nobody has sent a message to. It gets its row once it has one.
+    #[tokio::test]
+    async fn a_session_without_a_transcript_gets_no_row_until_it_has_one() {
+        let fx = Fixture::new().await;
+        let with_transcript = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        let without = LiveSession {
+            transcript: None,
+            ..with_transcript.clone()
+        };
+
+        let report = fx.tick(&[listing(SYSTEM, Some(vec![without]))], t0()).await;
+
+        assert_eq!(report, ReconcileReport::default());
+        assert!(fx.rows_for(CONV).await.is_empty());
+
+        let report = fx
+            .tick(
+                &[listing(SYSTEM, Some(vec![with_transcript]))],
+                t0() + Duration::seconds(5),
+            )
+            .await;
+        assert_eq!(report.created, 1);
+        assert_eq!(
+            fx.only_row_for(CONV).await.external_where.as_deref(),
+            Some("terminal")
+        );
+    }
+
+    /// What `claude agents --json` prints for one session that waits at its
+    /// prompt in a terminal.
+    fn agents_json(conversation: &str) -> String {
+        serde_json::json!([{
+            "pid": 4242, "cwd": "/home/u/project", "kind": "interactive",
+            "sessionId": conversation, "name": "demo-app-07", "status": "idle",
+        }])
+        .to_string()
+    }
+
+    /// The session is open, whatever is known about its transcript: Claude
+    /// Code's listing has it. Its row must not be closed over a transcript
+    /// that isn't where it was looked for, or the guard would let a turn of
+    /// Fleetify's write into a conversation a terminal holds.
+    #[tokio::test]
+    async fn a_listed_session_whose_transcript_is_not_found_keeps_its_row_open() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+        let before = fx.only_row_for(CONV).await;
+        assert_eq!(before.external_where.as_deref(), Some("terminal"));
+
+        // The next listing, as the adapter builds it for an account whose
+        // config dir holds no transcript of this conversation.
+        let config = tempfile::tempdir().expect("a temp dir");
+        std::fs::create_dir(config.path().join("projects")).expect("the projects folder");
+        let sessions =
+            claude::listing_from(agents_json(CONV).as_bytes(), Some(SYSTEM), config.path())
+                .expect("a listing");
+        let later = t0() + Duration::seconds(5);
+        let report = fx.tick(&[listing(SYSTEM, Some(sessions))], later).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                updated: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_closed_at, None);
+        assert_eq!(row.external_seen_at, Some(later.to_rfc3339()));
+        // The path it was found at before stays.
+        assert_eq!(row.transcript_path, before.transcript_path);
     }
 
     #[tokio::test]
