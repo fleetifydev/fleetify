@@ -210,6 +210,31 @@ async fn sessions_api_round_trip_with_auth() {
         row["viewed_at"]
     );
 
+    // Whether a session is open outside Fleetify is its user's to ask. This
+    // row continues no CLI conversation, so the answer is "not open" without
+    // a listing: no CLI is started on the machine the test runs on.
+    let external = format!("{base}/api/sessions/{id}/external");
+    let unauth = client.get(&external).send().await.unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+    let answer = client
+        .get(&external)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), 200, "external failed");
+    let answer: serde_json::Value = answer.json().await.unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({
+            "open": false,
+            "where": null,
+            "state": null,
+            "release": "none",
+            "can_copy": false,
+        })
+    );
+
     // Archiving stops a session Fleetify runs. A session surfaced from a
     // terminal that nobody sent to from Fleetify is not Fleetify's to stop
     // or to report: archive and delete leave its status as it is.

@@ -1,0 +1,874 @@
+//! The guard: Fleetify never starts a turn on a session that is open
+//! elsewhere.
+//!
+//! A CLI in a terminal and a turn of Fleetify's would both write the same
+//! transcript. So right before a turn starts, whoever asked for it, the
+//! adapter's listing is taken afresh ([`check`]). A session that is listed
+//! gets no turn. Neither does one that can't be checked while it is tied to
+//! a terminal: unknown is never read as "closed".
+//!
+//! [`begin_turn`] and [`end_turn`] are what a flow that runs turns calls
+//! around each one. They also keep the row and its mirror right: the row
+//! counts as adopted from its first turn on, the mirror is brought up to
+//! date before the turn, and its cursor moves past the turn afterwards.
+
+use std::future::Future;
+use std::time::Duration;
+
+use chrono::Utc;
+use serde::Serialize;
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+
+use super::{
+    claude, importer, is_terminal_linked, is_unadopted, AccountListing, ExternalWhere, LiveSession,
+};
+use crate::models::session::Session;
+use crate::session_manager::SessionManager;
+
+/// The only provider whose sessions are guarded so far, as in
+/// `sessions.tool`.
+const GUARDED_TOOL: &str = "claude-code";
+
+/// How long the fresh listing may take before the answer is "unknown". A
+/// listing takes about 0.1 s, and a send waits for this.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How a session stands outside Fleetify: what a refusal carries, and what
+/// `GET /sessions/{id}/external` answers.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExternalInfo {
+    /// `Some(true)`: open elsewhere. `None`: that could not be checked.
+    /// `Some(false)`: not open, which is never part of a refusal.
+    pub open: Option<bool>,
+    /// Who holds it: `terminal` or `background`.
+    #[serde(rename = "where")]
+    pub where_: Option<String>,
+    /// What it is doing there: `working`, `idle` or `needs_you`.
+    pub state: Option<String>,
+    /// How Fleetify could make the holder let go: `auto` (it can close the
+    /// session itself), `guided` (the user has to) or `none`.
+    pub release: String,
+    /// Whether the conversation can be continued in a copy instead.
+    pub can_copy: bool,
+}
+
+/// What the guard says about a turn on a row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GuardOutcome {
+    /// The turn may start.
+    Clear,
+    /// The turn must not start.
+    Refuse(ExternalInfo),
+}
+
+impl GuardOutcome {
+    /// The outcome as `GET /sessions/{id}/external` answers it: a refusal's
+    /// own data, or "not open" for a row whose turn may start.
+    pub fn into_info(self) -> ExternalInfo {
+        match self {
+            Self::Refuse(info) => info,
+            Self::Clear => ExternalInfo {
+                open: Some(false),
+                where_: None,
+                state: None,
+                release: "none".to_string(),
+                can_copy: false,
+            },
+        }
+    }
+}
+
+/// Whether a turn may start on `s`, given what a fresh listing says is open.
+/// `fresh` is `None` when the listing that speaks for the row is unknown.
+///
+/// - A row of another provider, or one that continues no upstream
+///   conversation, is always clear.
+/// - With a listing, the row is refused exactly when its conversation is in
+///   it.
+/// - Without one, a row is refused when it is tied to a terminal or was
+///   last seen open. Any other row is clear: nothing ever said it was open
+///   anywhere but in Fleetify.
+pub fn decide(s: &Session, fresh: Option<&[LiveSession]>) -> GuardOutcome {
+    let Some(upstream) = upstream_of(s) else {
+        return GuardOutcome::Clear;
+    };
+    let Some(live) = fresh else {
+        if !is_terminal_linked(s) && s.external_where.is_none() {
+            return GuardOutcome::Clear;
+        }
+        return GuardOutcome::Refuse(ExternalInfo {
+            open: None,
+            where_: s.external_where.clone(),
+            state: s.external_state.clone(),
+            release: "none".to_string(),
+            can_copy: false,
+        });
+    };
+    let Some(entry) = live.iter().find(|entry| entry.upstream_id == upstream) else {
+        return GuardOutcome::Clear;
+    };
+    // Fleetify can end a background session itself. One in a terminal it can
+    // only end where it can signal the terminal's CLI.
+    let release = match entry.where_ {
+        ExternalWhere::Background => "auto",
+        ExternalWhere::Terminal if cfg!(unix) => "auto",
+        ExternalWhere::Terminal => "guided",
+    };
+    GuardOutcome::Refuse(ExternalInfo {
+        open: Some(true),
+        where_: Some(entry.where_.as_str().to_string()),
+        state: Some(entry.state.as_str().to_string()),
+        release: release.to_string(),
+        can_copy: true,
+    })
+}
+
+/// The upstream conversation a turn on `s` would continue, if the guard
+/// covers it: `None` for another provider's row, and for a row that
+/// continues none.
+fn upstream_of(s: &Session) -> Option<&str> {
+    if s.tool != GUARDED_TOOL {
+        return None;
+    }
+    s.claude_session_id.as_deref()
+}
+
+/// What a round of listings says is open, for a row of `account_id`. `None`
+/// when the listing that speaks for the row is unknown:
+///
+/// - A row with an account is spoken for by that account's own listing,
+///   which has to be there and to have succeeded.
+/// - A row without one follows the user's main account, and which listing
+///   that is isn't known here, so every listing has to have succeeded.
+///
+/// Otherwise it is every session of the listings that succeeded, whatever
+/// their account: a conversation is matched by its id alone.
+fn fresh_for(listings: &[AccountListing], account_id: Option<&str>) -> Option<Vec<LiveSession>> {
+    let succeeded = |listing: &AccountListing| listing.sessions.is_some();
+    let known = match account_id {
+        Some(_) => {
+            let mut own = listings
+                .iter()
+                .filter(|listing| listing.account_id.as_deref() == account_id)
+                .peekable();
+            own.peek().is_some() && own.all(succeeded)
+        }
+        None => !listings.is_empty() && listings.iter().all(succeeded),
+    };
+    known.then(|| {
+        listings
+            .iter()
+            .filter_map(|listing| listing.sessions.as_deref())
+            .flatten()
+            .cloned()
+            .collect()
+    })
+}
+
+/// Whether a turn may start on `s` right now, from a fresh listing of what
+/// is open under every Claude account. The listing gets `CHECK_TIMEOUT`;
+/// past that, what is open is unknown.
+pub async fn check(pool: &SqlitePool, s: &Session) -> GuardOutcome {
+    check_with(s, claude::list_live(pool)).await
+}
+
+/// [`check`] over the listings `listings` resolves to. They are never asked
+/// for (the future is dropped unpolled, so no CLI is started) when the row
+/// is one the guard has nothing to say about.
+async fn check_with<L>(s: &Session, listings: L) -> GuardOutcome
+where
+    L: Future<Output = Vec<AccountListing>>,
+{
+    if upstream_of(s).is_none() {
+        return GuardOutcome::Clear;
+    }
+    let fresh = match tokio::time::timeout(CHECK_TIMEOUT, listings).await {
+        Ok(listings) => fresh_for(&listings, s.account_id.as_deref()),
+        Err(_) => {
+            tracing::debug!(
+                session = %s.id,
+                "the listing took too long: whether the session is open elsewhere is unknown"
+            );
+            None
+        }
+    };
+    decide(s, fresh.as_deref())
+}
+
+/// The user sent to a row from Fleetify, so a row the poller surfaced now
+/// counts as brought into Fleetify. Only the first time is recorded, and
+/// only a surfaced row is marked.
+pub async fn mark_adopted(pool: &SqlitePool, s: &Session) -> anyhow::Result<()> {
+    // Most turns run on a row that has nothing to mark. Neither answer can
+    // be out of date: where a row came from never changes, and its
+    // adoption is never taken back.
+    if !is_unadopted(s) {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE sessions SET adopted_at = ? \
+         WHERE id = ? AND origin IN ('cli','claude-bg') AND adopted_at IS NULL",
+    )
+    .bind(Utc::now().to_rfc3339())
+    .bind(&s.id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Why a turn was refused, for a sender that relays it in words: Fleet
+/// dispatch, an @mention, a plan or delegate batch, the dispatch tool.
+pub fn refusal_reason(title: &str) -> String {
+    format!("{title} is open in a terminal")
+}
+
+/// The event a refused send gets on its socket.
+pub fn refusal_event(session_id: &str, info: &ExternalInfo) -> Value {
+    json!({
+        "type": "external_open",
+        "session_id": session_id,
+        "open": info.open,
+        "where": info.where_,
+        "state": info.state,
+        "release": info.release,
+        "can_copy": info.can_copy,
+    })
+}
+
+/// What comes before a turn Fleetify runs on `s`, whoever asked for it.
+///
+/// On [`GuardOutcome::Refuse`] nothing was changed, and the turn must not
+/// start. Otherwise:
+///
+/// - The row counts as adopted. This comes before the turn's first status
+///   change: from there on the row is reported like any other session.
+/// - Its mirror is up to date. [`end_turn`] moves the cursor past
+///   everything the transcript holds by then, so what a terminal wrote and
+///   wasn't imported yet would otherwise be skipped for good.
+pub async fn begin_turn(pool: &SqlitePool, sm: &SessionManager, s: &Session) -> GuardOutcome {
+    begin_turn_with(pool, sm, s, claude::list_live(pool)).await
+}
+
+/// [`begin_turn`] over the listings `listings` resolves to.
+async fn begin_turn_with<L>(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    s: &Session,
+    listings: L,
+) -> GuardOutcome
+where
+    L: Future<Output = Vec<AccountListing>>,
+{
+    let outcome = check_with(s, listings).await;
+    if outcome != GuardOutcome::Clear {
+        return outcome;
+    }
+    if let Err(e) = mark_adopted(pool, s).await {
+        tracing::warn!(session = %s.id, "could not mark the row as adopted: {e:#}");
+    }
+    if let Err(e) = importer::import_session(pool, sm, &s.id).await {
+        tracing::warn!(
+            session = %s.id,
+            "could not bring the mirror up to date before a turn: {e:#}"
+        );
+    }
+    outcome
+}
+
+/// Set the status a turn of Fleetify's ends with: `idle`, `error` or
+/// `stopped`.
+///
+/// The mirror's cursor moves to the end of the transcript first. The import
+/// tick leaves a row alone only while its status is `running`, and the
+/// transcript holds this turn too, which Fleetify stored itself while it
+/// streamed. With the status set first, a tick in between would import the
+/// turn a second time.
+pub async fn end_turn(pool: &SqlitePool, sm: &SessionManager, session_id: &str, status: &str) {
+    if let Err(e) = importer::advance_to_end(pool, session_id).await {
+        tracing::warn!(
+            session = %session_id,
+            "could not move the mirror past a turn of Fleetify's: {e:#}"
+        );
+    }
+    if let Err(e) = sm.update_status(pool, session_id, status).await {
+        tracing::warn!(session = %session_id, "could not set the status a turn ends with: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::cli_sessions::ExternalState;
+    use std::path::{Path, PathBuf};
+
+    /// The conversation the rows of these tests continue.
+    const UPSTREAM: &str = "0b9d6a1e-3c57-4f08-9a2e-6d1c4b7f8e90";
+
+    /// What a terminal's `release` is on this platform.
+    const TERMINAL_RELEASE: &str = if cfg!(unix) { "auto" } else { "guided" };
+
+    async fn pool() -> SqlitePool {
+        crate::db::init_pool("sqlite::memory:")
+            .await
+            .expect("open in-memory db")
+    }
+
+    /// A Claude Code row of Fleetify's own that continues [`UPSTREAM`], with
+    /// `set` applied as `UPDATE sessions SET <set>`. An empty `set` leaves
+    /// it as it is.
+    async fn row(pool: &SqlitePool, id: &str, set: &str) -> Session {
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,created_at,claude_session_id) \
+             VALUES (?,?,'claude-code','claude-code','2026-11-27T08:00:00Z',?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(UPSTREAM)
+        .execute(pool)
+        .await
+        .expect("insert session row");
+        if !set.is_empty() {
+            sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
+                .bind(id)
+                .execute(pool)
+                .await
+                .expect("update session row");
+        }
+        reload(pool, id).await
+    }
+
+    async fn reload(pool: &SqlitePool, id: &str) -> Session {
+        sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("the row exists")
+    }
+
+    /// A live entry for conversation `upstream`, under the System account.
+    fn live(upstream: &str, where_: ExternalWhere, state: ExternalState) -> LiveSession {
+        LiveSession {
+            tool: "claude-code",
+            upstream_id: upstream.to_string(),
+            cwd: "/work/app".to_string(),
+            where_,
+            state,
+            pid: None,
+            short_id: None,
+            name: None,
+            account_id: Some("system".to_string()),
+            transcript: None,
+        }
+    }
+
+    /// One account's listing: `None` is a listing that failed.
+    fn listing(account: &str, sessions: Option<Vec<LiveSession>>) -> AccountListing {
+        AccountListing {
+            account_id: Some(account.to_string()),
+            sessions,
+        }
+    }
+
+    /// The refusal of a row whose state could not be checked, with the
+    /// `where` and `state` the row has stored.
+    fn unknown(where_: Option<&str>, state: Option<&str>) -> GuardOutcome {
+        GuardOutcome::Refuse(ExternalInfo {
+            open: None,
+            where_: where_.map(String::from),
+            state: state.map(String::from),
+            release: "none".to_string(),
+            can_copy: false,
+        })
+    }
+
+    /// The refusal of a row whose session is listed as open.
+    fn open(where_: &str, state: &str, release: &str) -> GuardOutcome {
+        GuardOutcome::Refuse(ExternalInfo {
+            open: Some(true),
+            where_: Some(where_.to_string()),
+            state: Some(state.to_string()),
+            release: release.to_string(),
+            can_copy: true,
+        })
+    }
+
+    #[tokio::test]
+    async fn clear_for_other_tools_and_rows_without_upstream() {
+        let pool = pool().await;
+        // Both are tied to a terminal, and the conversation is listed: the
+        // strongest case for a refusal there is.
+        let codex = row(&pool, "codex", "tool = 'codex-cli', origin = 'cli'").await;
+        let no_upstream = row(&pool, "new", "claude_session_id = NULL, origin = 'cli'").await;
+        let listed = [live(UPSTREAM, ExternalWhere::Terminal, ExternalState::Idle)];
+
+        for s in [&codex, &no_upstream] {
+            assert_eq!(decide(s, Some(&listed)), GuardOutcome::Clear, "{}", s.id);
+            assert_eq!(decide(s, None), GuardOutcome::Clear, "{}", s.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_when_listed_open_in_a_terminal() {
+        let pool = pool().await;
+        let s = row(&pool, "mine", "").await;
+        let listed = [
+            live("another", ExternalWhere::Background, ExternalState::Working),
+            live(UPSTREAM, ExternalWhere::Terminal, ExternalState::Idle),
+        ];
+
+        assert_eq!(
+            decide(&s, Some(&listed)),
+            GuardOutcome::Refuse(ExternalInfo {
+                open: Some(true),
+                where_: Some("terminal".to_string()),
+                state: Some("idle".to_string()),
+                release: TERMINAL_RELEASE.to_string(),
+                can_copy: true,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_when_listed_in_the_background() {
+        let pool = pool().await;
+        let s = row(&pool, "mine", "").await;
+        let listed = [live(
+            UPSTREAM,
+            ExternalWhere::Background,
+            ExternalState::NeedsYou,
+        )];
+
+        assert_eq!(
+            decide(&s, Some(&listed)),
+            open("background", "needs_you", "auto")
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_when_listing_succeeds_without_it() {
+        let pool = pool().await;
+        let plain = row(&pool, "plain", "").await;
+        // The poller last saw this one open. The fresh listing knows better.
+        let was_open = row(
+            &pool,
+            "was-open",
+            "origin = 'cli', external_where = 'terminal', external_state = 'working', \
+             external_seen_at = '2026-11-27T10:00:00+00:00'",
+        )
+        .await;
+        let others = [live(
+            "another",
+            ExternalWhere::Terminal,
+            ExternalState::Working,
+        )];
+
+        for s in [&plain, &was_open] {
+            assert_eq!(decide(s, Some(&[])), GuardOutcome::Clear, "{}", s.id);
+            assert_eq!(decide(s, Some(&others)), GuardOutcome::Clear, "{}", s.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_refuses_only_linked_or_last_seen_open_rows() {
+        let pool = pool().await;
+        let plain = row(&pool, "plain", "").await;
+        let surfaced = row(&pool, "surfaced", "origin = 'cli'").await;
+        let background = row(&pool, "background", "origin = 'claude-bg'").await;
+        let open_now = row(
+            &pool,
+            "open-now",
+            "external_where = 'terminal', external_state = 'working'",
+        )
+        .await;
+        // One of Fleetify's own that was open in a terminal once.
+        let once_open = row(
+            &pool,
+            "once-open",
+            "external_seen_at = '2026-11-27T10:00:00+00:00'",
+        )
+        .await;
+
+        assert_eq!(decide(&plain, None), GuardOutcome::Clear);
+        assert_eq!(decide(&surfaced, None), unknown(None, None));
+        assert_eq!(decide(&background, None), unknown(None, None));
+        assert_eq!(
+            decide(&open_now, None),
+            unknown(Some("terminal"), Some("working"))
+        );
+        assert_eq!(decide(&once_open, None), unknown(None, None));
+    }
+
+    #[test]
+    fn refusal_reason_names_the_session() {
+        assert_eq!(
+            refusal_reason("Fix login"),
+            "Fix login is open in a terminal"
+        );
+    }
+
+    #[tokio::test]
+    async fn adoption_marks_surfaced_rows_once() {
+        let pool = pool().await;
+        let surfaced = row(&pool, "surfaced", "origin = 'cli'").await;
+        let background = row(&pool, "background", "origin = 'claude-bg'").await;
+        let plain = row(&pool, "plain", "").await;
+        // One of Fleetify's own that was open in a terminal: not surfaced.
+        let linked = row(
+            &pool,
+            "linked",
+            "external_seen_at = '2026-11-27T10:00:00+00:00'",
+        )
+        .await;
+
+        for s in [&surfaced, &background, &plain, &linked] {
+            mark_adopted(&pool, s).await.expect("the row is marked");
+        }
+        let first = reload(&pool, "surfaced").await.adopted_at;
+        assert!(first.is_some(), "a surfaced row is adopted");
+        assert!(reload(&pool, "background").await.adopted_at.is_some());
+        assert_eq!(reload(&pool, "plain").await.adopted_at, None);
+        assert_eq!(reload(&pool, "linked").await.adopted_at, None);
+
+        // A later send, with the row as it was loaded before the first one
+        // and as it is now: the time of the first send stays.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        for s in [&surfaced, &reload(&pool, "surfaced").await] {
+            mark_adopted(&pool, s).await.expect("a second send is fine");
+            assert_eq!(reload(&pool, "surfaced").await.adopted_at, first);
+        }
+    }
+
+    #[test]
+    fn the_fresh_listing_is_unknown_unless_the_rows_account_was_listed() {
+        let mine = live(UPSTREAM, ExternalWhere::Terminal, ExternalState::Idle);
+        let other = live("another", ExternalWhere::Background, ExternalState::Working);
+        let system = || listing("system", Some(vec![mine.clone()]));
+        let work = || listing("dir:work", Some(vec![other.clone()]));
+        let failed = |account| listing(account, None);
+        let both = Some(vec![mine.clone(), other.clone()]);
+
+        // A row with an account: its own listing has to have succeeded.
+        // What the others hold counts too, and a failed one of them doesn't
+        // make the row's own unknown.
+        assert_eq!(fresh_for(&[system(), work()], Some("system")), both);
+        assert_eq!(
+            fresh_for(&[system(), failed("dir:work")], Some("system")),
+            Some(vec![mine.clone()])
+        );
+        assert_eq!(fresh_for(&[failed("system"), work()], Some("system")), None);
+        // No listing speaks for the account: it was removed, or the round
+        // came back short.
+        assert_eq!(fresh_for(&[system(), work()], Some("gone")), None);
+
+        // A row without an account follows the main account, whichever that
+        // is: every listing has to have succeeded.
+        assert_eq!(fresh_for(&[system(), work()], None), both);
+        assert_eq!(fresh_for(&[system(), failed("dir:work")], None), None);
+        assert_eq!(fresh_for(&[failed("system"), work()], None), None);
+
+        // No listing at all says nothing about any row.
+        assert_eq!(fresh_for(&[], None), None);
+        assert_eq!(fresh_for(&[], Some("system")), None);
+
+        // Nothing open is an answer too.
+        assert_eq!(
+            fresh_for(&[listing("system", Some(Vec::new()))], Some("system")),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn the_refusal_event_carries_what_the_composer_needs() {
+        let GuardOutcome::Refuse(info) = open("terminal", "working", "guided") else {
+            unreachable!()
+        };
+        assert_eq!(
+            refusal_event("row-1", &info),
+            json!({
+                "type": "external_open",
+                "session_id": "row-1",
+                "open": true,
+                "where": "terminal",
+                "state": "working",
+                "release": "guided",
+                "can_copy": true,
+            })
+        );
+
+        let GuardOutcome::Refuse(info) = unknown(None, None) else {
+            unreachable!()
+        };
+        assert_eq!(
+            refusal_event("row-1", &info),
+            json!({
+                "type": "external_open",
+                "session_id": "row-1",
+                "open": null,
+                "where": null,
+                "state": null,
+                "release": "none",
+                "can_copy": false,
+            })
+        );
+    }
+
+    #[test]
+    fn the_external_route_answers_with_the_refusal_or_not_open() {
+        let GuardOutcome::Refuse(info) = open("background", "idle", "auto") else {
+            unreachable!()
+        };
+        assert_eq!(GuardOutcome::Refuse(info.clone()).into_info(), info);
+        assert_eq!(
+            serde_json::to_value(GuardOutcome::Clear.into_info()).expect("it serializes"),
+            json!({
+                "open": false,
+                "where": null,
+                "state": null,
+                "release": "none",
+                "can_copy": false,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_open_under_another_account_is_refused_too() {
+        let pool = pool().await;
+        let s = row(&pool, "mine", "account_id = 'system'").await;
+        let listings = vec![
+            listing("system", Some(Vec::new())),
+            listing(
+                "dir:work",
+                Some(vec![live(
+                    UPSTREAM,
+                    ExternalWhere::Terminal,
+                    ExternalState::Working,
+                )]),
+            ),
+        ];
+
+        let outcome = check_with(&s, async { listings }).await;
+
+        assert_eq!(outcome, open("terminal", "working", TERMINAL_RELEASE));
+    }
+
+    #[tokio::test]
+    async fn a_failed_listing_of_the_rows_account_counts_as_unknown() {
+        let pool = pool().await;
+        let surfaced = row(&pool, "surfaced", "origin = 'cli', account_id = 'system'").await;
+        let plain = row(&pool, "plain", "account_id = 'system'").await;
+        let listings = || async { vec![listing("system", None)] };
+
+        assert_eq!(check_with(&surfaced, listings()).await, unknown(None, None));
+        assert_eq!(check_with(&plain, listings()).await, GuardOutcome::Clear);
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_takes_too_long_counts_as_unknown() {
+        let pool = pool().await;
+        let surfaced = row(&pool, "surfaced", "origin = 'cli'").await;
+        let plain = row(&pool, "plain", "").await;
+        // From here on only the timeout is waited for, so the clock can run
+        // by itself. The database above needs the real one.
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+
+        let outcome = check_with(&surfaced, std::future::pending()).await;
+
+        assert_eq!(outcome, unknown(None, None));
+        // The paused clock moves in whole milliseconds.
+        let waited = started.elapsed();
+        let allowed = CHECK_TIMEOUT..CHECK_TIMEOUT + Duration::from_millis(50);
+        assert!(allowed.contains(&waited), "waited {waited:?}");
+        assert_eq!(
+            check_with(&plain, std::future::pending()).await,
+            GuardOutcome::Clear
+        );
+    }
+
+    #[tokio::test]
+    async fn a_row_the_guard_has_nothing_to_say_about_is_never_listed() {
+        let pool = pool().await;
+        let codex = row(&pool, "codex", "tool = 'codex-cli', origin = 'cli'").await;
+        let no_upstream = row(&pool, "new", "claude_session_id = NULL").await;
+
+        for s in [&codex, &no_upstream] {
+            let outcome = check_with(s, async { panic!("{}: a listing was taken", s.id) }).await;
+            assert_eq!(outcome, GuardOutcome::Clear, "{}", s.id);
+        }
+    }
+
+    /// One transcript line in the key shape Claude Code writes, ended by
+    /// its newline: a prompt (`user`) or a reply in words (`assistant`).
+    fn line(uuid: &str, parent: Option<&str>, kind: &str) -> String {
+        let content = match kind {
+            "user" => json!(format!("prompt {uuid}")),
+            _ => json!([{"type": "text", "text": format!("reply {uuid}")}]),
+        };
+        let mut line = json!({
+            "type": kind,
+            "uuid": uuid,
+            "parentUuid": parent,
+            "isSidechain": false,
+            "timestamp": "2026-11-27T10:00:00.000Z",
+            "message": {"role": kind, "content": content},
+        })
+        .to_string();
+        line.push('\n');
+        line
+    }
+
+    /// Link row `id` to a transcript of its own that holds `lines`.
+    async fn link(pool: &SqlitePool, dir: &Path, id: &str, lines: &[String]) -> PathBuf {
+        let transcript = dir.join(format!("{id}.jsonl"));
+        std::fs::write(&transcript, lines.concat()).expect("write the transcript");
+        sqlx::query("UPDATE sessions SET transcript_path = ? WHERE id = ?")
+            .bind(transcript.to_str().expect("a UTF-8 path"))
+            .bind(id)
+            .execute(pool)
+            .await
+            .expect("link the row");
+        transcript
+    }
+
+    fn append(transcript: &Path, lines: &[String]) {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .expect("open the transcript")
+            .write_all(lines.concat().as_bytes())
+            .expect("append to the transcript");
+    }
+
+    /// The transcript entries a row holds as messages, by upstream `uuid`.
+    async fn imported(pool: &SqlitePool, id: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT upstream_uuid FROM messages \
+             WHERE session_id = ? AND upstream_uuid IS NOT NULL ORDER BY timestamp, rowid",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .expect("read the messages")
+    }
+
+    /// A surfaced row whose terminal wrote one exchange that isn't imported
+    /// yet.
+    async fn surfaced_with_a_transcript(pool: &SqlitePool, dir: &Path) -> Session {
+        row(pool, "surfaced", "origin = 'cli', account_id = 'system'").await;
+        let lines = [line("A", None, "user"), line("B", Some("A"), "assistant")];
+        link(pool, dir, "surfaced", &lines).await;
+        reload(pool, "surfaced").await
+    }
+
+    #[tokio::test]
+    async fn a_refused_turn_leaves_the_row_as_it_was() {
+        let pool = pool().await;
+        let sm = SessionManager::for_tests();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let s = surfaced_with_a_transcript(&pool, dir.path()).await;
+        let before = serde_json::to_value(&s).expect("a session serializes");
+        let listings = vec![listing(
+            "system",
+            Some(vec![live(
+                UPSTREAM,
+                ExternalWhere::Terminal,
+                ExternalState::Idle,
+            )]),
+        )];
+
+        let outcome = begin_turn_with(&pool, &sm, &s, async { listings }).await;
+
+        assert_eq!(outcome, open("terminal", "idle", TERMINAL_RELEASE));
+        let after = serde_json::to_value(reload(&pool, "surfaced").await).unwrap();
+        assert_eq!(after, before, "not adopted, no cursor, same status");
+        assert!(imported(&pool, "surfaced").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_may_start_adopts_the_row_and_catches_the_mirror_up() {
+        let pool = pool().await;
+        let sm = SessionManager::for_tests();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let s = surfaced_with_a_transcript(&pool, dir.path()).await;
+        let listings = vec![listing("system", Some(Vec::new()))];
+
+        let outcome = begin_turn_with(&pool, &sm, &s, async { listings }).await;
+
+        assert_eq!(outcome, GuardOutcome::Clear);
+        let after = reload(&pool, "surfaced").await;
+        assert!(after.adopted_at.is_some(), "the row is adopted");
+        assert_eq!(after.status, s.status, "the status is the flow's to set");
+        assert_eq!(imported(&pool, "surfaced").await, ["A", "B"]);
+    }
+
+    #[tokio::test]
+    async fn ending_a_turn_moves_the_mirror_past_it_before_the_status_changes() {
+        let pool = pool().await;
+        let sm = SessionManager::for_tests();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let now = Utc::now();
+        row(&pool, "mine", "").await;
+        let before = [line("A", None, "user"), line("B", Some("A"), "assistant")];
+        let transcript = link(&pool, dir.path(), "mine", &before).await;
+        importer::import_session(&pool, &sm, "mine")
+            .await
+            .expect("the terminal's exchange is imported");
+        // The session closed a moment ago, so the import tick still reads
+        // the row. Then Fleetify runs a turn, which the CLI writes into the
+        // same transcript.
+        sqlx::query("UPDATE sessions SET status = 'running', external_closed_at = ? WHERE id = ?")
+            .bind(now.to_rfc3339())
+            .bind("mine")
+            .execute(&pool)
+            .await
+            .expect("start the turn");
+        append(
+            &transcript,
+            &[
+                line("C", Some("B"), "user"),
+                line("D", Some("C"), "assistant"),
+            ],
+        );
+        let end = std::fs::metadata(&transcript)
+            .expect("the transcript")
+            .len() as i64;
+        // Records the cursor at each moment the status changes.
+        for sql in [
+            "CREATE TABLE status_probe (status TEXT, transcript_offset INTEGER)",
+            "CREATE TRIGGER status_probe AFTER UPDATE OF status ON sessions BEGIN \
+             INSERT INTO status_probe VALUES (NEW.status, NEW.transcript_offset); END",
+        ] {
+            sqlx::query(sql)
+                .execute(&pool)
+                .await
+                .expect("set the probe");
+        }
+
+        end_turn(&pool, &sm, "mine", "idle").await;
+
+        let probe: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT status, transcript_offset FROM status_probe")
+                .fetch_all(&pool)
+                .await
+                .expect("read the probe");
+        assert_eq!(probe, [("idle".to_string(), Some(end))]);
+        // The mirror is let back in, and finds nothing of the turn to take.
+        assert_eq!(importer::import_tick(&pool, &sm, now).await, 0);
+        assert_eq!(imported(&pool, "mine").await, ["A", "B"]);
+    }
+
+    #[tokio::test]
+    async fn ending_a_turn_on_a_row_without_a_transcript_sets_its_status() {
+        let pool = pool().await;
+        let sm = SessionManager::for_tests();
+        row(&pool, "mine", "status = 'running'").await;
+
+        end_turn(&pool, &sm, "mine", "error").await;
+
+        let after = reload(&pool, "mine").await;
+        assert_eq!(after.status, "error");
+        assert_eq!(after.transcript_offset, None);
+    }
+}

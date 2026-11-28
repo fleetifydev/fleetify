@@ -1,6 +1,7 @@
 //! The routes for the sessions that run in the user's terminals: the
-//! Settings switch that shows them in Fleet, and the mark a row gets when
-//! the user first opens it.
+//! Settings switch that shows them in Fleet, the mark a row gets when the
+//! user first opens it, and whether a session is open outside Fleetify
+//! right now.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
@@ -11,6 +12,7 @@ use serde_json::{json, Value};
 use crate::auth::AuthUser;
 use crate::routers::sessions::owned;
 use crate::routers::{ApiError, AppState};
+use crate::services::cli_sessions::guard::{self, ExternalInfo};
 use crate::services::cli_sessions::{poller, reconcile};
 
 pub fn router() -> Router<AppState> {
@@ -20,6 +22,7 @@ pub fn router() -> Router<AppState> {
             get(get_settings).put(put_settings),
         )
         .route("/sessions/{id}/viewed", post(viewed))
+        .route("/sessions/{id}/external", get(external))
 }
 
 /// "Show sessions from terminals", as the routes send and take it.
@@ -55,6 +58,20 @@ async fn viewed(
     owned(&st, &id, &user.id).await?;
     reconcile::mark_viewed(&st.auth.pool, &id).await?;
     Ok(Json(json!({"ok": true})))
+}
+
+/// `GET /api/sessions/{id}/external`: how the row's session stands outside
+/// Fleetify right now, from the check a send goes through. `open` is
+/// `true` or `null` (it could not be checked) when a send would be refused,
+/// and `false` when it would start a turn.
+async fn external(
+    State(st): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<ExternalInfo>, ApiError> {
+    let session = owned(&st, &id, &user.id).await?;
+    let outcome = guard::check(&st.auth.pool, &session).await;
+    Ok(Json(outcome.into_info()))
 }
 
 #[cfg(test)]
@@ -131,6 +148,10 @@ mod tests {
         viewed(State(st.clone()), me(), Path(id.to_string())).await
     }
 
+    async fn external_of(st: &AppState, id: &str) -> Result<Json<ExternalInfo>, ApiError> {
+        external(State(st.clone()), me(), Path(id.to_string())).await
+    }
+
     #[tokio::test]
     async fn the_switch_is_on_until_it_is_turned_off() {
         let st = state().await;
@@ -196,6 +217,52 @@ mod tests {
         let st = state().await;
 
         let refused = view(&st, "no-such-row").await;
+
+        assert!(matches!(refused, Err(ApiError::NotFound(_))), "{refused:?}");
+    }
+
+    /// A row that continues no upstream conversation can't be open anywhere
+    /// else, so nothing is listed for it: no CLI is started here.
+    #[tokio::test]
+    async fn external_says_a_send_would_start_for_a_row_with_no_conversation() {
+        let st = state().await;
+        insert(&st, "mine", Some(ME)).await;
+        insert(&st, "unclaimed", None).await;
+
+        for id in ["mine", "unclaimed"] {
+            let Json(answer) = external_of(&st, id).await.expect("an answer");
+            assert_eq!(
+                serde_json::to_value(answer).expect("it serializes"),
+                json!({
+                    "open": false,
+                    "where": null,
+                    "state": null,
+                    "release": "none",
+                    "can_copy": false,
+                }),
+                "{id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn external_tells_nothing_about_another_users_row() {
+        let st = state().await;
+        insert(&st, "theirs", Some("user-someone-else")).await;
+
+        let refused = external_of(&st, "theirs").await;
+
+        assert!(
+            matches!(refused, Err(ApiError::Forbidden(_))),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn external_of_a_row_that_does_not_exist_is_not_found() {
+        let st = state().await;
+
+        let refused = external_of(&st, "no-such-row").await;
 
         assert!(matches!(refused, Err(ApiError::NotFound(_))), "{refused:?}");
     }

@@ -26,6 +26,7 @@ use crate::bridges::codex::CodexBridge;
 use crate::bridges::{AnyBridge, BridgeEvent};
 use crate::models::session::Session;
 use crate::routers::AppState;
+use crate::services::cli_sessions::guard::{self, GuardOutcome};
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/ws/sessions", get(ws_entry))
@@ -263,10 +264,22 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
 
             "abort" => {
                 if let Some(sid) = v.get("session_id").and_then(|x| x.as_str()) {
-                    if let Some(b) = bridges.lock().await.get(sid).cloned() {
-                        b.abort().await;
+                    let bridge = bridges.lock().await.get(sid).cloned();
+                    match bridge {
+                        // A turn this socket runs is cut short, and the
+                        // status goes back here, before `run_send_flow` is
+                        // through. So this is an end of the turn as well.
+                        Some(b) => {
+                            b.abort().await;
+                            guard::end_turn(&st.auth.pool, st.sm, sid, "idle").await;
+                        }
+                        // No turn of this socket's: what the session's
+                        // transcript gained meanwhile isn't Fleetify's, so
+                        // the mirror keeps its place.
+                        None => {
+                            let _ = st.sm.update_status(&st.auth.pool, sid, "idle").await;
+                        }
                     }
-                    let _ = st.sm.update_status(&st.auth.pool, sid, "idle").await;
                 }
             }
 
@@ -1023,6 +1036,19 @@ async fn run_send_flow(
     let sid = session.id.clone();
     let mut session = session;
 
+    // A session that is open elsewhere gets no turn. Nothing is stored and
+    // the status stays as it is: the composer takes the message back.
+    if let GuardOutcome::Refuse(info) = guard::begin_turn(&st.auth.pool, st.sm, &session).await {
+        tracing::info!(
+            target: "fleet-backend",
+            session_id = %sid,
+            open = ?info.open,
+            "send refused: the session is open outside Fleetify, or that could not be checked"
+        );
+        send_json(&sink, guard::refusal_event(&sid, &info)).await;
+        return;
+    }
+
     // Hidden side-channel markers (parity): auto-intro / enhance are not
     // persisted; compaction app-owned path is Phase 3 (we still strip it).
     let mut text = user_text;
@@ -1360,7 +1386,7 @@ async fn run_send_flow(
                 json!({ "type": "error", "session_id": sid, "error": e.to_string() }),
             )
             .await;
-            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
             return;
         }
     };
@@ -1454,7 +1480,7 @@ async fn run_send_flow(
                            "error":format!("unknown provider {pid}")}),
                 )
                 .await;
-                let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                 return;
             };
             // Safety-net: validate/heal the session's model id against the
@@ -1476,7 +1502,7 @@ async fn run_send_flow(
                                "error":format!("model is no longer available for {pid}")}),
                     )
                     .await;
-                    let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                    guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                     return;
                 }
             };
@@ -1520,7 +1546,7 @@ async fn run_send_flow(
                             }),
                         )
                         .await;
-                        let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                        guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                         return;
                     }
                 };
@@ -1540,7 +1566,7 @@ async fn run_send_flow(
                                 }),
                             )
                             .await;
-                            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                             return;
                         }
                     }
@@ -1563,7 +1589,7 @@ async fn run_send_flow(
                                 }),
                             )
                             .await;
-                            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                             return;
                         }
                     };
@@ -1639,7 +1665,7 @@ async fn run_send_flow(
                                 }),
                             )
                             .await;
-                            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                             return;
                         }
                     }
@@ -1994,7 +2020,7 @@ async fn run_send_flow(
                        "error":format!("tool {other:?} not yet supported (Phase 2)")}),
             )
             .await;
-            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
             return;
         }
     };
@@ -2134,7 +2160,7 @@ async fn run_send_flow(
                 json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}),
             )
             .await;
-            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
             return;
         }
     };
@@ -2470,7 +2496,7 @@ async fn run_send_flow(
         }
     }
 
-    let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+    guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
 
     // Schedule end-of-turn distillation. The summariser's cooldown +
     // qualification gate inside maybe_distill_session keeps it from
@@ -3128,6 +3154,13 @@ async fn run_dispatched_task(
 ) {
     let target_id = target.id.clone();
 
+    // A target that is open elsewhere gets no turn, whichever sender this
+    // is. The caller gets the reason, as for any run that failed.
+    if let GuardOutcome::Refuse(_) = guard::begin_turn(&pool, sm, &target).await {
+        report_dispatch_refused(&pool, sm, &staff_sid, &target, &task_for_card).await;
+        return;
+    }
+
     // Emit dispatch_progress(phase="received") to staff so the pending
     // card flips from a bare "Dispatching…" to a labeled phase
     // immediately, before the bridge spins. Auto-wake flag set when
@@ -3231,7 +3264,7 @@ async fn run_dispatched_task(
         | "cloudflare-workers-ai" => {
             let pid = target.tool.as_str();
             let Some(spec) = crate::providers::find_provider(pid) else {
-                let _ = sm.update_status(&pool, &target_id, "idle").await;
+                guard::end_turn(&pool, sm, &target_id, "idle").await;
                 return;
             };
             let model = target.model_name.clone().unwrap_or_else(|| {
@@ -3250,7 +3283,7 @@ async fn run_dispatched_task(
                 match cloudflare_base_url() {
                     Some(u) => b.base_url = u,
                     None => {
-                        let _ = sm.update_status(&pool, &target_id, "idle").await;
+                        guard::end_turn(&pool, sm, &target_id, "idle").await;
                         return;
                     }
                 }
@@ -3419,7 +3452,7 @@ async fn run_dispatched_task(
             ))
         }
         other => {
-            let _ = sm.update_status(&pool, &target_id, "idle").await;
+            guard::end_turn(&pool, sm, &target_id, "idle").await;
             let summary = format!("Cannot dispatch: agent uses unsupported tool `{other}`.");
             persist_dispatch_result(
                 &pool,
@@ -3509,7 +3542,7 @@ async fn run_dispatched_task(
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
         Ok(rx) => rx,
         Err(e) => {
-            let _ = sm.update_status(&pool, &target_id, "error").await;
+            guard::end_turn(&pool, sm, &target_id, "error").await;
             let summary = format!("Bridge failed to start: {e}");
             persist_dispatch_result(
                 &pool,
@@ -3960,7 +3993,7 @@ async fn run_dispatched_task(
     } else {
         "idle"
     };
-    let _ = sm.update_status(&pool, &target_id, final_status).await;
+    guard::end_turn(&pool, sm, &target_id, final_status).await;
 
     // Result card on staff side: trim the summary so it fits the
     // inline card. Long agent runs get a "…" cutoff. Timeout and
@@ -4019,6 +4052,52 @@ async fn run_dispatched_task(
             "task": task_for_card,
             "success": success,
             "summary": preview,
+            "project_path": target.project_path,
+        }),
+    );
+}
+
+/// Tell a dispatch's caller that the target got no turn, because its
+/// session is open outside Fleetify. It is the report a run that timed out
+/// or failed ends with: the result card on the caller's transcript, which
+/// the dispatch tool and the batches read the outcome from, and the live
+/// `dispatch_result`. The target is left as it is.
+async fn report_dispatch_refused(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    staff_sid: &str,
+    target: &Session,
+    task_for_card: &str,
+) {
+    let summary = guard::refusal_reason(&target.title);
+    tracing::warn!(
+        target: "dispatch",
+        session_id = %target.id,
+        staff = %staff_sid,
+        "dispatch refused: the target is open outside Fleetify",
+    );
+    persist_dispatch_result_with_path(
+        pool,
+        staff_sid,
+        &target.id,
+        Some(&target.title),
+        task_for_card,
+        false,
+        &summary,
+        Some(&target.project_path),
+    )
+    .await;
+    sm.clear_dispatch_chain(&target.id);
+    sm.send_to_session_ws(
+        staff_sid,
+        json!({
+            "type": "dispatch_result",
+            "session_id": staff_sid,
+            "target_id": target.id,
+            "target_name": target.title,
+            "task": task_for_card,
+            "success": false,
+            "summary": summary,
             "project_path": target.project_path,
         }),
     );
@@ -4210,6 +4289,58 @@ mod tests {
         assert_eq!(block["task"], "do the thing");
         assert_eq!(block["success"], true);
         assert_eq!(block["summary"], "summary preview");
+    }
+
+    #[tokio::test]
+    async fn a_refused_dispatch_is_reported_to_its_caller_like_a_failed_run() {
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        insert_minimal_session(&pool, "target-2", "Fix login").await;
+        let target = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = 'target-2'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sm.set_dispatch_chain("target-2", vec!["staff-1".to_string()]);
+        let mut live = sm.subscribe_session("staff-1");
+        let mut statuses = sm.subscribe_status();
+
+        report_dispatch_refused(&pool, &sm, "staff-1", &target, "do the thing").await;
+
+        // What the dispatch tool and the batches read the outcome from.
+        let outcome =
+            crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
+                .await
+                .expect("a result on the caller's transcript");
+        assert!(!outcome.success);
+        assert_eq!(outcome.summary, "Fix login is open in a terminal");
+        // What resolves the caller's pending card.
+        assert_eq!(
+            live.try_recv().expect("the live result"),
+            json!({
+                "type": "dispatch_result",
+                "session_id": "staff-1",
+                "target_id": "target-2",
+                "target_name": "Fix login",
+                "task": "do the thing",
+                "success": false,
+                "summary": "Fix login is open in a terminal",
+                "project_path": "/tmp/target-2",
+            })
+        );
+        // The target got no turn: nothing stored, its status untouched, and
+        // no ancestry left behind for its next run.
+        let (stored,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM messages WHERE session_id = 'target-2'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, 0);
+        assert!(matches!(
+            statuses.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(sm.get_dispatch_chain("target-2").is_empty());
     }
 
     #[tokio::test]

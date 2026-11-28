@@ -6,6 +6,7 @@
 //! session as an adapter reports it.
 
 pub mod claude;
+pub mod guard;
 pub mod importer;
 pub mod poller;
 pub mod reconcile;
