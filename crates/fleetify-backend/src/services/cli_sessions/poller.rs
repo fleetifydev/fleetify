@@ -16,6 +16,10 @@
 //!
 //! "Show sessions from terminals" in Settings is a row in `app_flags`. Both
 //! loops read it on every pass, so a change takes effect within one pass.
+//!
+//! `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off. No loop starts and
+//! nothing is ever listed, but the rows an earlier run left are put right
+//! once ([`tidy_up_once`]).
 
 use std::any::Any;
 use std::future::Future;
@@ -92,11 +96,14 @@ pub fn poll_interval_ms(raw: Option<&str>) -> u64 {
 /// Start both loops on the current Tokio runtime. They run until it shuts
 /// down.
 ///
-/// `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off: nothing is started,
-/// whatever the switch says. `FLEETIFY_CLAUDE_BG_POLL_MS` sets how often the
+/// `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off: no loop is started,
+/// whatever the switch says, and no `claude` is ever asked what is open.
+/// Only the rows an earlier run left are put right, once
+/// ([`tidy_up_once`]). `FLEETIFY_CLAUDE_BG_POLL_MS` sets how often the
 /// listing loop runs ([`poll_interval_ms`]).
 pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>) {
     if std::env::var("FLEETIFY_CLAUDE_BG_AUTODETECT").as_deref() == Ok("0") {
+        tokio::spawn(async move { tidy_up_once(&pool, Utc::now()).await });
         return;
     }
     let listing_period = Duration::from_millis(poll_interval_ms(
@@ -118,6 +125,59 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
         let period = Duration::from_millis(IMPORT_INTERVAL_MS);
         every("import", period, || import_pass(&pool, sm, Utc::now())).await;
     });
+}
+
+/// What the hard off still does, once, as of `now`: the two things the
+/// listing loop would do to the rows while nothing is listed.
+///
+/// - The surfaced rows the user already sent to count as adopted
+///   ([`reconcile::backfill_adopted`]). This comes first, as in the loop:
+///   the 24 h rule below would otherwise take them for rows nobody touched.
+/// - Every row that is open elsewhere is closed, and the 24 h rule runs
+///   ([`reconcile::close_all_and_archive`]). A row that was open when the
+///   app last stopped has nothing else left to close it. It would stay
+///   "open" for good, which keeps it out of Fleet's roster.
+///
+/// It reads and writes the database only. Each step is on its own: one that
+/// fails or panics is logged, and the other still runs. Neither is tried
+/// again before the next start.
+async fn tidy_up_once(pool: &SqlitePool, now: DateTime<Utc>) {
+    let adopted = caught(
+        "the adoption backfill of the hard off",
+        reconcile::backfill_adopted(pool),
+    )
+    .await;
+    match adopted {
+        Some(Ok(rows)) if rows > 0 => {
+            tracing::info!(rows, "surfaced rows the user had sent to are now adopted");
+        }
+        Some(Ok(_)) => {}
+        Some(Err(e)) => tracing::warn!(
+            "could not adopt the surfaced rows the user sent to; \
+             it is tried again at the next start: {e:#}"
+        ),
+        // `caught` has logged it.
+        None => {}
+    }
+
+    let closed = caught(
+        "closing the rows at the hard off",
+        reconcile::close_all_and_archive(pool, now),
+    )
+    .await;
+    match closed {
+        Some(Ok(report)) if report.closed + report.archived > 0 => tracing::info!(
+            ?report,
+            "sessions are not listed (FLEETIFY_CLAUDE_BG_AUTODETECT=0): \
+             the rows an earlier run left open are closed"
+        ),
+        Some(Ok(_)) => {}
+        Some(Err(e)) => tracing::warn!(
+            "could not close the rows of sessions that were open outside Fleetify; \
+             it is tried again at the next start: {e:#}"
+        ),
+        None => {}
+    }
 }
 
 /// The listing loop: `pass` every `period`, for good.
@@ -188,7 +248,8 @@ where
 
 /// Run `work` to its end, and give what it returns. When it panics instead,
 /// the panic is logged as an error that names `what`, and there is nothing
-/// to give.
+/// to give. Whoever called goes on: a loop with its next pass, the hard
+/// off's tidy-up with its next step.
 ///
 /// Nothing of the poller's work outlives it but what it committed to the
 /// database, and the next pass reads that again from the start. So work cut
@@ -198,7 +259,7 @@ async fn caught<F: Future>(what: &str, work: F) -> Option<F::Output> {
         Ok(output) => Some(output),
         Err(panic) => {
             tracing::error!(
-                "{what} for sessions open outside Fleetify panicked, and the loop goes on: {}",
+                "{what} for sessions open outside Fleetify panicked, and the rest goes on: {}",
                 panic_message(panic.as_ref())
             );
             None
@@ -451,6 +512,96 @@ mod tests {
         assert_eq!(row.external_where.as_deref(), Some("terminal"));
         assert_eq!(row.external_closed_at, None);
         assert_eq!(row.external_seen_at, Some(later.to_rfc3339()));
+    }
+
+    /// A message of `session`: a prompt Fleetify stored itself when it has
+    /// no `upstream` uuid, an entry the mirror imported when it has one.
+    async fn prompt(pool: &SqlitePool, id: &str, session: &str, upstream: Option<&str>) {
+        sqlx::query(
+            "INSERT INTO messages (id,session_id,role,content,timestamp,upstream_uuid) \
+             VALUES (?,?,'user','[]','2026-11-20T09:00:00Z',?)",
+        )
+        .bind(id)
+        .bind(session)
+        .bind(upstream)
+        .execute(pool)
+        .await
+        .expect("insert message");
+    }
+
+    /// The hard off (`FLEETIFY_CLAUDE_BG_AUTODETECT=0`) starts no loop. The
+    /// rows an earlier run left behind are still put right, once: a row
+    /// that was open when the app last stopped would otherwise stay "open"
+    /// for good, with nothing left to close it, and Fleet leaves such a row
+    /// out of its roster.
+    #[tokio::test]
+    async fn the_hard_off_still_closes_and_adopts_what_an_earlier_run_left() {
+        let fx = Fixture::new().await;
+        // Open in a terminal when the app last stopped.
+        fx.open_row("left-open", CONV).await;
+        // A background row of an earlier version that the user chatted
+        // with, and one nobody touched. Both closed days ago.
+        fx.open_row("sent-to", OTHER).await;
+        fx.open_row("untouched", "cccccccc-3333-4333-8333-333333333333")
+            .await;
+        for id in ["sent-to", "untouched"] {
+            sqlx::query(
+                "UPDATE sessions SET origin = 'claude-bg', external_where = NULL, \
+                 external_state = NULL, external_pid = NULL, \
+                 external_closed_at = '2026-11-20T10:00:00+00:00' WHERE id = ?",
+            )
+            .bind(id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        }
+        prompt(&fx.pool, "p1", "sent-to", None).await;
+        prompt(&fx.pool, "p2", "untouched", Some("u1")).await;
+        // Whatever the switch in Settings says: the hard off is above it.
+        assert!(enabled(&fx.pool).await);
+
+        tidy_up_once(&fx.pool, t0()).await;
+
+        let left_open = fx.row("left-open").await;
+        assert_eq!(left_open.external_where, None);
+        assert_eq!(left_open.external_state, None);
+        assert_eq!(left_open.external_pid, None);
+        assert_eq!(left_open.external_closed_at, Some(t0().to_rfc3339()));
+        assert_eq!(left_open.archived_at, None, "it closed only now");
+        // Adopted first, so the 24 h rule doesn't take it for a row the
+        // user never touched.
+        let sent_to = fx.row("sent-to").await;
+        assert_eq!(sent_to.adopted_at.as_deref(), Some("2026-11-27T09:00:00Z"));
+        assert_eq!(sent_to.archived_at, None);
+        let untouched = fx.row("untouched").await;
+        assert_eq!(untouched.adopted_at, None);
+        assert_eq!(untouched.archived_by.as_deref(), Some("auto"));
+
+        // Once is enough: a second run finds nothing to do.
+        let before = serde_json::to_value(fx.row("left-open").await).unwrap();
+        tidy_up_once(&fx.pool, t0() + chrono::Duration::seconds(5)).await;
+        assert_eq!(
+            serde_json::to_value(fx.row("left-open").await).unwrap(),
+            before
+        );
+    }
+
+    /// The two steps are apart: one that goes wrong is logged, and the
+    /// other still runs.
+    #[tokio::test]
+    async fn a_backfill_that_fails_at_the_hard_off_keeps_no_row_open() {
+        let fx = Fixture::new().await;
+        fx.open_row("left-open", CONV).await;
+        // The backfill reads the messages, and can't.
+        sqlx::query("ALTER TABLE messages RENAME TO messages_away")
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        assert!(reconcile::backfill_adopted(&fx.pool).await.is_err());
+
+        tidy_up_once(&fx.pool, t0()).await;
+
+        assert_eq!(fx.row("left-open").await.external_where, None);
     }
 
     /// A switch that can't be read is unknown, like a listing that failed:

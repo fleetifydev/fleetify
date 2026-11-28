@@ -514,8 +514,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // under Claude's background supervisor, as Fleet rows, and mirror their
     // transcripts into the rows' messages. "Show sessions from terminals" in
     // Settings turns it off; FLEETIFY_CLAUDE_BG_AUTODETECT=0 keeps it from
-    // starting at all, and FLEETIFY_CLAUDE_BG_POLL_MS sets how often the
-    // sessions are listed (default 5000, floored at 2000).
+    // starting at all (the rows an earlier run left open are still closed,
+    // once), and FLEETIFY_CLAUDE_BG_POLL_MS sets how often the sessions are
+    // listed (default 5000, floored at 2000).
     services::cli_sessions::poller::spawn(poller_pool, poller_sm, poller_cfg);
 
     // Warm the remote model catalog (fleetify.dev/api → jsDelivr) at boot so the
