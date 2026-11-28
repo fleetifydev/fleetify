@@ -255,8 +255,9 @@ pub struct LiveSession {
     /// without an account follows the user's main account instead.
     pub account_id: Option<String>,
     /// The transcript file on disk, where the adapter's live listing found
-    /// one. `None` says nothing about whether the session is open: it has
-    /// no transcript yet, or the file wasn't found. A parser of the
+    /// one in the place a turn of Fleetify's would resume it from. `None`
+    /// says nothing about whether the session is open: it has no
+    /// transcript yet, or the file is kept somewhere else. A parser of the
     /// provider's listing output alone leaves it `None` too.
     pub transcript: Option<PathBuf>,
 }

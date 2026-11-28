@@ -1436,6 +1436,36 @@ mod tests {
         );
     }
 
+    /// R42: a session whose transcript Claude Code keeps under another
+    /// project folder is listed without one, and no row is made for it. A
+    /// row that continues its conversation is refused like any other: the
+    /// terminal has it open, wherever the file is.
+    #[tokio::test]
+    async fn a_session_filed_under_another_project_folder_is_refused() {
+        let pool = pool().await;
+        let s = row(&pool, "mine", "account_id = 'system'").await;
+        let config = tempfile::tempdir().expect("a temp dir");
+        keep_transcript(config.path(), "/work/started-here", UPSTREAM);
+        let agents = json!([{
+            "pid": 4242, "cwd": "/work/app", "kind": "interactive",
+            "sessionId": UPSTREAM, "status": "idle",
+        }])
+        .to_string();
+        let sessions = claude::listing_from(agents.as_bytes(), Some("system"), config.path())
+            .expect("a listing");
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        assert_eq!(
+            sessions[0].transcript, None,
+            "not in the folder a turn would look in"
+        );
+
+        let listings = vec![listing("system", Some(sessions))];
+        assert_eq!(
+            check_with(&s, false, async { listings }).await,
+            open("terminal", "idle", TERMINAL_RELEASE)
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_listing_of_the_rows_account_counts_as_unknown() {
         let pool = pool().await;

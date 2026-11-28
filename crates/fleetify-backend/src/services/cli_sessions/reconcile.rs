@@ -290,9 +290,12 @@ enum Surfaced {
 /// the conversation is archived does the oldest of those decide: one the
 /// 24 h rule archived comes back, one the user archived stays away.
 ///
-/// A conversation without a row gets one only once it has a transcript.
-/// Without one there is nothing to show or to mirror: it is a `claude`
-/// nobody has sent a message to, or its file wasn't found.
+/// A conversation without a row gets one only once it has a transcript in
+/// the project folder of its own `cwd` ([`claude::transcript_in`]). Without
+/// one there is nothing to show or to mirror: it is a `claude` nobody has
+/// sent a message to. Or Claude Code keeps its file under another project
+/// folder, where no turn of Fleetify's would find it: a row for it could
+/// be looked at and never continued.
 async fn surface(
     pool: &SqlitePool,
     sm: &SessionManager,
@@ -888,6 +891,61 @@ mod tests {
         assert_eq!(row.external_seen_at, Some(later.to_rfc3339()));
         // The path it was found at before stays.
         assert_eq!(row.transcript_path, before.transcript_path);
+    }
+
+    /// R42: Claude Code can keep a session's transcript under another
+    /// project folder than the one its `cwd` encodes to: a conversation
+    /// resumed from another worktree stays where it was started. A turn of
+    /// Fleetify's looks for it only in the folder of the row's own `cwd`,
+    /// so a row made for such a session could never be continued. It gets
+    /// none. The session is open all the same: a row the conversation
+    /// already has is marked open, and stays open while it is listed.
+    #[tokio::test]
+    async fn a_session_filed_under_another_project_folder_is_listed_but_gets_no_new_row() {
+        let fx = Fixture::new().await;
+        let config = tempfile::tempdir().expect("a temp dir");
+        let elsewhere = config.path().join("projects").join("-home-u-started-here");
+        std::fs::create_dir_all(&elsewhere).expect("the other project folder");
+        std::fs::write(
+            elsewhere.join(format!("{CONV}.jsonl")),
+            "{\"type\":\"user\",\"message\":{\"content\":\"Fix the login page\"}}\n",
+        )
+        .expect("write the transcript");
+        // The listing as the adapter builds it: the session runs in
+        // `/home/u/project`.
+        let listed = || {
+            let sessions =
+                claude::listing_from(agents_json(CONV).as_bytes(), Some(SYSTEM), config.path())
+                    .expect("a listing");
+            assert_eq!(sessions.len(), 1, "it is listed: {sessions:?}");
+            vec![listing(SYSTEM, Some(sessions))]
+        };
+
+        let report = fx.tick(&listed(), t0()).await;
+
+        assert_eq!(report, ReconcileReport::default());
+        assert!(fx.rows_for(CONV).await.is_empty(), "no row is made for it");
+
+        // A row Fleetify already has for the conversation is marked open,
+        // and no tick closes it while the session is listed.
+        fx.insert("mine", None, Some(CONV), Some(SYSTEM)).await;
+        for seconds in [5, 10] {
+            let now = t0() + Duration::seconds(seconds);
+            let report = fx.tick(&listed(), now).await;
+            assert_eq!(
+                report,
+                ReconcileReport {
+                    updated: 1,
+                    ..Default::default()
+                }
+            );
+            let row = fx.only_row_for(CONV).await;
+            assert_eq!(row.id, "mine");
+            assert_eq!(row.external_where.as_deref(), Some("terminal"));
+            assert_eq!(row.external_seen_at, Some(now.to_rfc3339()));
+            assert_eq!(row.external_closed_at, None);
+            assert_eq!(row.transcript_path, None, "nothing to mirror from");
+        }
     }
 
     #[tokio::test]
