@@ -14,6 +14,21 @@ export function isTerminalLinked(s: Pick<Session, "origin" | "external_seen_at">
   return s.origin === "cli" || s.origin === "claude-bg" || s.external_seen_at != null;
 }
 
+/** May Fleet pick this row as an agent to give work to?
+ *
+ *  Not while it is open elsewhere, and not a row the backend surfaced that
+ *  the user has not sent to from Fleetify. What the renderer tells Fleet
+ *  about the sessions leaves the same rows out as the backend's own roster.
+ *
+ *  Mirrors `ROSTER_ELIGIBLE_SQL` in
+ *  `crates/fleetify-backend/src/services/cli_sessions/mod.rs`; keep the two
+ *  equal. */
+export function isRosterEligible(s: Pick<Session, "origin" | "external_where" | "adopted_at">): boolean {
+  if (s.external_where) return false;
+  const surfaced = s.origin === "cli" || s.origin === "claude-bg";
+  return !(surfaced && s.adopted_at == null);
+}
+
 /** Shown in the chat when the backend refuses a send because the session is
  *  open outside Fleetify. */
 export const COMPOSER_REFUSAL = "Open in a terminal. Close it there to continue here.";

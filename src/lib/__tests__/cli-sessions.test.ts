@@ -6,6 +6,7 @@ vi.mock("@/lib/api", () => ({ apiFetch }));
 
 import {
   isTerminalLinked,
+  isRosterEligible,
   externalStatusText,
   externalStatusCell,
   fetchCliSessionsEnabled,
@@ -47,6 +48,35 @@ describe("isTerminalLinked", () => {
 
   it("is false for a row from a backend that sends neither field", () => {
     expect(isTerminalLinked({})).toBe(false);
+  });
+});
+
+describe("isRosterEligible", () => {
+  it("takes a session only Fleetify has", () => {
+    expect(isRosterEligible({ origin: null, external_where: null, adopted_at: null })).toBe(true);
+    expect(isRosterEligible({})).toBe(true);
+  });
+
+  it("leaves out a session that is open in a terminal right now", () => {
+    expect(isRosterEligible({ origin: null, external_where: "terminal", adopted_at: null })).toBe(false);
+  });
+
+  it("leaves out a session that runs in the background right now", () => {
+    expect(isRosterEligible({ origin: null, external_where: "background", adopted_at: null })).toBe(false);
+  });
+
+  it("leaves out a surfaced session the user has not sent to from Fleetify", () => {
+    expect(isRosterEligible({ origin: "cli", external_where: null, adopted_at: null })).toBe(false);
+    expect(isRosterEligible({ origin: "claude-bg", external_where: null, adopted_at: null })).toBe(false);
+  });
+
+  it("takes a surfaced session once the user has sent to it and it has closed elsewhere", () => {
+    expect(isRosterEligible({ origin: "cli", external_where: null, adopted_at: "2026-11-27T10:00:00Z" })).toBe(true);
+    expect(isRosterEligible({ origin: "claude-bg", external_where: null, adopted_at: "2026-11-27T10:00:00Z" })).toBe(true);
+  });
+
+  it("leaves out an adopted session while it is open elsewhere again", () => {
+    expect(isRosterEligible({ origin: "cli", external_where: "terminal", adopted_at: "2026-11-27T10:00:00Z" })).toBe(false);
   });
 });
 

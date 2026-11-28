@@ -56,7 +56,7 @@ import { askFleet, stopSession, archiveSession, listUserMemory, createUserMemory
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import type { Session } from "@/types/session";
 import { folderName } from "@/lib/utils";
-import { externalStatusCell } from "@/lib/cli-sessions";
+import { externalStatusCell, isRosterEligible } from "@/lib/cli-sessions";
 
 interface Props {
   sessions: Session[];
@@ -1351,12 +1351,22 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
   // sees a (sessionId) => void signature so its callback identity
   // stays the same across parent re-renders.
   const buildSnapshot = useCallback((): string => {
+    // What Fleet's model is told about the sessions. It gets the roster the
+    // backend gives Fleet (`isRosterEligible`), not every row of the panel:
+    // nothing of a session that is open in a terminal right now, and nothing
+    // of one that was only surfaced from a terminal, which the user has not
+    // brought into Fleetify. The counts, the spend and the decisions are
+    // those of the sessions it lists.
+    const leftOut = new Set(sessions.filter(s => !isRosterEligible(s)).map(s => s.id));
+    const roster = agents.filter(s => !leftOut.has(s.id));
+    const pending = decisions.filter(d => !leftOut.has(d.sessionId));
+    const spent = roster.reduce((sum, s) => sum + (details[s.id]?.total_cost_usd ?? s.budget_used ?? 0), 0);
     const lines: string[] = [];
-    lines.push(`Fleet has ${agents.length} agents (${activeCount} active, ${pendingCount} pending).`);
-    if (spend > 0) lines.push(`Total spend so far: ${fmtCost(spend)}.`);
+    lines.push(`Fleet has ${roster.length} agents (${countActive(roster)} active, ${pending.length} pending).`);
+    if (spent > 0) lines.push(`Total spend so far: ${fmtCost(spent)}.`);
     lines.push("");
     lines.push("Sessions:");
-    for (const s of agents.slice(0, 30)) {
+    for (const s of roster.slice(0, 30)) {
       const fs = fleetSessions[s.id];
       const d = details[s.id];
       const live = s.status === "running" || s.status === "starting";
@@ -1375,18 +1385,18 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
       if (fs?.lastAction) parts.push(`· fleet's last take: ${fs.lastAction}`);
       lines.push(parts.join(" "));
     }
-    if (decisions.length > 0) {
+    if (pending.length > 0) {
       lines.push("");
       lines.push("Pending decisions:");
-      for (const d of decisions.slice(0, 6)) {
-        const s = agents.find(a => a.id === d.sessionId);
+      for (const d of pending.slice(0, 6)) {
+        const s = roster.find(a => a.id === d.sessionId);
         const tag = d.kind === "ask" ? "ASK" : d.kind === "continue" ? "CONTINUE" : "DONE";
         const txt = d.kind === "ask" ? d.question : d.kind === "continue" ? d.nextPrompt : d.summary;
         lines.push(`- [${tag}] ${s?.title ?? "session"}: ${txt ?? d.reasoning}`);
       }
     }
     return lines.join("\n");
-  }, [agents, fleetSessions, details, activityBySession, activeCount, pendingCount, spend, decisions]);
+  }, [sessions, agents, fleetSessions, details, activityBySession, decisions]);
 
   // Bulk action handlers.
   const handleCatchUp = useCallback(() => {
