@@ -183,14 +183,15 @@ enum Continues<'a> {
     /// The newest conversation in this folder, whichever that is: the CLI is
     /// started with `--continue`. That is the first turn of a row made to
     /// continue one, which has no id yet, and every turn of a row whose id
-    /// Claude Code can't resume.
+    /// the bridge gives up on ([`id_is_orphaned`]).
     NewestIn(&'a str),
 }
 
 /// What a turn on `s` would continue, if the guard covers it
 /// ([`GUARDED_TOOLS`]). `None` for another provider's row, and for a row
 /// whose turn starts a conversation of its own. `id_is_orphaned` says that
-/// Claude Code can't resume the id the row holds ([`id_is_orphaned`]).
+/// the bridge would give up on the id the row holds and continue in the
+/// row's folder ([`id_is_orphaned`]).
 ///
 /// This follows how the Claude bridge builds its command line
 /// (`ClaudeBridge::build_command`), and what it does about an id without a
@@ -234,6 +235,11 @@ fn turn_folder(s: &Session) -> &str {
 ///
 /// - A row that runs in a container: no. The transcript is the container's,
 ///   and the bridge leaves the id to the CLI in there.
+/// - A terminal-linked row: no. The bridge keeps such a row on its
+///   conversation (`ClaudeBridge::keep_upstream`): without a transcript the
+///   turn fails with the reason, and continues nothing. So the row is judged
+///   by its id. A refusal over whatever else is open in its folder would
+///   name the wrong cause, and the turn's own error names the right one.
 /// - A row under an account with a config dir of its own: no. Without a
 ///   transcript there the bridge starts a new conversation, which continues
 ///   nothing.
@@ -243,7 +249,10 @@ async fn id_is_orphaned(pool: &SqlitePool, s: &Session) -> bool {
     let Some(upstream) = s.claude_session_id.as_deref() else {
         return false;
     };
-    if !GUARDED_TOOLS.contains(&s.tool.as_str()) || !matches!(s.exec_target(), ExecTarget::Local) {
+    if !GUARDED_TOOLS.contains(&s.tool.as_str())
+        || !matches!(s.exec_target(), ExecTarget::Local)
+        || is_terminal_linked(s)
+    {
         return false;
     }
     let env = accounts::resolve_env(
@@ -987,6 +996,63 @@ mod tests {
     #[tokio::test]
     async fn a_claude_code_row_with_an_orphaned_id_is_refused_by_folder() {
         assert_an_orphaned_id_is_judged_by_folder("claude-code").await;
+    }
+
+    /// R33: a terminal-linked row stays on its conversation. Without a
+    /// transcript of its id the bridge fails the turn with the reason, and
+    /// continues nothing in the folder. So another session that is open
+    /// there is not in the way, and the turn gets to say what is wrong.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_linked_row_with_an_orphaned_id_is_judged_by_the_id() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let _pin = PinnedHome::new(home.path());
+        let pool = pool().await;
+        let at = "account_id = 'system', project_path = '/work/app'";
+
+        for (id, link) in [
+            ("surfaced", "origin = 'cli'"),
+            ("background", "origin = 'claude-bg'"),
+            ("seen", "external_seen_at = '2026-11-27T10:00:00+00:00'"),
+        ] {
+            let s = row(&pool, id, &format!("{at}, {link}")).await;
+
+            let orphaned = id_is_orphaned(&pool, &s).await;
+
+            assert!(
+                !orphaned,
+                "{id}: the bridge would not continue in the folder"
+            );
+            assert_eq!(
+                check_with(&s, orphaned, async { another_open_in("/work/app") }).await,
+                GuardOutcome::Clear,
+                "{id}"
+            );
+            // The id is what counts, as for any row.
+            let listed = vec![listing(
+                "system",
+                Some(vec![live(
+                    UPSTREAM,
+                    ExternalWhere::Terminal,
+                    ExternalState::Idle,
+                )]),
+            )];
+            assert_eq!(
+                check_with(&s, orphaned, async { listed }).await,
+                open("terminal", "idle", TERMINAL_RELEASE),
+                "{id}"
+            );
+        }
+
+        // A row that is not linked is still healed by the bridge, so it is
+        // still refused while a session is open in its folder.
+        let plain = row(&pool, "plain", at).await;
+        let orphaned = id_is_orphaned(&pool, &plain).await;
+        assert!(orphaned, "plain: no transcript for its id");
+        assert_eq!(
+            check_with(&plain, orphaned, async { another_open_in("/work/app") }).await,
+            open_in_its_folder("terminal", "idle")
+        );
     }
 
     /// Under an account with a config dir of its own, the bridge doesn't
