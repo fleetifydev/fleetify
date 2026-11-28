@@ -118,24 +118,80 @@ describe("ChatView — a session open in a terminal", () => {
 const PLAIN = { origin: null, external_where: null, external_state: null, external_seen_at: null } as const;
 
 describe("ChatView — the history of a terminal-linked session", () => {
-  // With no stored messages, a session that resumes a Claude conversation
-  // shows that conversation read straight from the CLI's files. A linked
-  // row's conversation is mirrored into its stored messages instead, and the
-  // two would show it twice.
-  it("is never read from the CLI's files, even before the mirror has stored anything", async () => {
+  // A linked row's conversation is mirrored into its stored messages, and
+  // the chat shows those. Until the mirror has stored any, the row would
+  // open empty: a background row of an earlier version that the mirror
+  // never reaches, or a row opened the moment it was surfaced. So with no
+  // stored messages the conversation is read straight from the CLI's
+  // files, as for any session that resumes a Claude conversation.
+
+  /** The conversation as `GET /sessions/:id/claude-history` returns it:
+   *  already in the chat's shape, under the transcript's own ids. */
+  const FROM_THE_CLI = [{
+    id: "5f0c3c0e-0001", role: "user", timestamp: "2026-11-27T09:59:00.000Z",
+    content: [{ type: "text", text: "run the tests" }],
+  }];
+  /** The same message once the mirror has stored it, under an id of its own. */
+  const STORED = [{
+    id: "m1", session_id: "row-1", role: "user", timestamp: "2026-11-27T09:59:00.000Z",
+    content: JSON.stringify([{ type: "text", text: "run the tests" }]),
+  }];
+
+  it("is read from the CLI's files while the mirror has stored nothing", async () => {
+    vi.mocked(api.fetchClaudeHistory).mockResolvedValueOnce(FROM_THE_CLI);
     await openChat(row({ claude_session_id: "c0ffee" }));
     expect(api.fetchMessages).toHaveBeenCalledWith("row-1", { limit: 50 });
-    expect(api.fetchClaudeHistory).not.toHaveBeenCalled();
+    expect(api.fetchClaudeHistory).toHaveBeenCalledWith("row-1");
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
   });
 
-  it("isn't read from them for a Fleetify session that was once open in a terminal", async () => {
+  it("is read from them for a background row of an earlier version, which no terminal has open", async () => {
+    vi.mocked(api.fetchClaudeHistory).mockResolvedValueOnce(FROM_THE_CLI);
+    await openChat(row({ origin: "claude-bg", external_where: null, external_state: null, claude_session_id: "c0ffee" }));
+    expect(api.fetchClaudeHistory).toHaveBeenCalledWith("row-1");
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
+  });
+
+  it("is read from them for a Fleetify session that was once open in a terminal", async () => {
+    vi.mocked(api.fetchClaudeHistory).mockResolvedValueOnce(FROM_THE_CLI);
     await openChat(row({ ...PLAIN, external_seen_at: "2026-11-27T10:00:00Z", claude_session_id: "c0ffee" }));
+    expect(api.fetchClaudeHistory).toHaveBeenCalledWith("row-1");
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
+  });
+
+  it("isn't read from them once the mirror has stored messages", async () => {
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce(STORED);
+    await openChat(row({ claude_session_id: "c0ffee" }));
+    expect(screen.getByText("run the tests")).toBeInTheDocument();
     expect(api.fetchClaudeHistory).not.toHaveBeenCalled();
   });
 
-  it("is still read from them for a session only Fleetify has", async () => {
+  it("gives way to what the mirror stores, so nothing is on screen twice", async () => {
+    vi.mocked(api.fetchClaudeHistory).mockResolvedValueOnce(FROM_THE_CLI);
+    await openChat(row({ claude_session_id: "c0ffee" }));
+    expect(screen.getAllByText("run the tests")).toHaveLength(1);
+
+    // The mirror stores the same conversation under ids of its own.
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce(STORED);
+    await act(async () => {
+      (wsManager as unknown as { handleSharedEvent: (evt: MessageEvent) => void }).handleSharedEvent({
+        data: JSON.stringify({ type: "transcript_imported", session_id: "row-1", count: 1, removed: 0 }),
+      } as MessageEvent);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.getAllByText("run the tests")).toHaveLength(1);
+    expect(useChatStore.getState().sessions["row-1"]!.messages.map((m) => m.id)).toEqual(["m1"]);
+  });
+
+  it("is read from them for a session only Fleetify has", async () => {
     await openChat(row({ ...PLAIN, claude_session_id: "c0ffee" }));
     expect(api.fetchClaudeHistory).toHaveBeenCalledWith("row-1");
+  });
+
+  it("isn't asked for when the row names no conversation", async () => {
+    await openChat(row({ claude_session_id: undefined }));
+    expect(api.fetchClaudeHistory).not.toHaveBeenCalled();
   });
 });
 

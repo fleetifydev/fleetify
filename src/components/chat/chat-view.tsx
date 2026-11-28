@@ -864,11 +864,15 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
           // the empty-array path would wipe the welcome the user just
           // saw flash on screen.
           const localMsgs = useChatStore.getState().sessions[effectiveSessionId]?.messages ?? [];
-          // Not for a terminal-linked row: the backend mirrors its CLI
-          // conversation into the stored messages. Read from the CLI's files
-          // as well, it would be on screen a second time, under other ids,
-          // as soon as the mirror stores it.
-          if (session?.claude_session_id && !isTerminalLinked(session)) {
+          // A terminal-linked row too. The backend mirrors its CLI
+          // conversation into the stored messages, and this branch runs
+          // only while there are none: a background row of an earlier
+          // version that the mirror never reaches, or a row opened before
+          // its first import. Without this it would open empty. Once the
+          // mirror stores the conversation, under ids of its own, the page
+          // it announces takes the place of what is read here
+          // (ws-manager's `refreshMirror`), so nothing is on screen twice.
+          if (session?.claude_session_id) {
             const history = await fetchClaudeHistory(effectiveSessionId).catch(() => []);
             if (cancelled) return;
             // Backend can return mixed shapes during a migration. Filter to
