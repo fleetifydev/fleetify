@@ -25,6 +25,8 @@ use super::{
     LiveSession,
 };
 use crate::models::session::Session;
+use crate::services::exec_target::ExecTarget;
+use crate::services::{accounts, claude_history};
 use crate::session_manager::SessionManager;
 
 /// The rows whose turns the guard covers, by `sessions.tool`: the ones a
@@ -35,9 +37,17 @@ use crate::session_manager::SessionManager;
 ///   When that is Claude Code, the turn continues what a Claude Code row's
 ///   would: the id the row keeps from an earlier Claude turn, or the newest
 ///   conversation in its folder. So such a row is judged as if every turn
-///   of it were Claude's. An id it keeps from another provider is in no
-///   Claude listing, and costs that listing and nothing else.
+///   of it were Claude's. The id it keeps may also be another provider's,
+///   from a turn that was routed there. Claude Code can't resume that one
+///   and continues in the row's folder instead: see [`id_is_orphaned`].
 const GUARDED_TOOLS: [&str; 2] = ["claude-code", "auto"];
+
+/// Claude Code as the accounts know it: the provider whose bridge runs the
+/// turns the guard is about.
+const CLAUDE_TOOL: &str = "claude-code";
+
+/// The variable that points Claude Code at an account's config dir.
+const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// How long the fresh listing may take before the answer is "unknown". A
 /// listing takes about 0.1 s, and a send waits for this.
@@ -103,10 +113,19 @@ impl GuardOutcome {
 /// - Without a listing, a row is refused when it is tied to a terminal or
 ///   was last seen open. Any other row is clear: nothing ever said it was
 ///   open anywhere but in Fleetify.
+///
+/// The row's id is taken at its word here: as one Claude Code can resume.
+/// Whether it can is a question for the disk, which [`check`] asks first
+/// (`id_is_orphaned`).
 pub fn decide(s: &Session, fresh: Option<&[LiveSession]>) -> GuardOutcome {
-    let Some(continues) = continues(s) else {
-        return GuardOutcome::Clear;
-    };
+    match continues(s, false) {
+        Some(continues) => judge(s, continues, fresh),
+        None => GuardOutcome::Clear,
+    }
+}
+
+/// [`decide`] for a row whose turn would continue `continues`.
+fn judge(s: &Session, continues: Continues<'_>, fresh: Option<&[LiveSession]>) -> GuardOutcome {
     let Some(live) = fresh else {
         if !is_terminal_linked(s) && s.external_where.is_none() {
             return GuardOutcome::Clear;
@@ -139,8 +158,8 @@ pub fn decide(s: &Session, fresh: Option<&[LiveSession]>) -> GuardOutcome {
                 return GuardOutcome::Clear;
             };
             // That session is not the row's: the row is tied to no
-            // conversation yet, so there is none for Fleetify to take over
-            // or to copy.
+            // conversation the CLI can resume, so there is none for
+            // Fleetify to take over or to copy.
             listed_open(entry, "none", false)
         }
     }
@@ -161,33 +180,95 @@ fn listed_open(entry: &LiveSession, release: &str, can_copy: bool) -> GuardOutco
 enum Continues<'a> {
     /// The conversation with this id: the CLI is started with `--resume`.
     Conversation(&'a str),
-    /// The newest conversation in this folder, whichever that is: a row made
-    /// to continue one has no id until its first turn, and the CLI is
-    /// started with `--continue`.
+    /// The newest conversation in this folder, whichever that is: the CLI is
+    /// started with `--continue`. That is the first turn of a row made to
+    /// continue one, which has no id yet, and every turn of a row whose id
+    /// Claude Code can't resume.
     NewestIn(&'a str),
 }
 
 /// What a turn on `s` would continue, if the guard covers it
 /// ([`GUARDED_TOOLS`]). `None` for another provider's row, and for a row
-/// whose turn starts a conversation of its own.
+/// whose turn starts a conversation of its own. `id_is_orphaned` says that
+/// Claude Code can't resume the id the row holds ([`id_is_orphaned`]).
 ///
 /// This follows how the Claude bridge builds its command line
-/// (`ClaudeBridge::build_command`), and where a turn runs: in the row's
-/// worktree when it has one, else in its project folder.
-fn continues(s: &Session) -> Option<Continues<'_>> {
+/// (`ClaudeBridge::build_command`), and what it does about an id without a
+/// transcript (`ClaudeBridge::send_message`).
+fn continues(s: &Session, id_is_orphaned: bool) -> Option<Continues<'_>> {
     if !GUARDED_TOOLS.contains(&s.tool.as_str()) {
         return None;
     }
-    if let Some(upstream) = s.claude_session_id.as_deref() {
-        return Some(Continues::Conversation(upstream));
-    }
-    let folder = s
-        .worktree_path
+    let newest_in_folder = match s.claude_session_id.as_deref() {
+        Some(upstream) if !id_is_orphaned => return Some(Continues::Conversation(upstream)),
+        // `--resume` of this id would fail, so the bridge runs `--continue`.
+        Some(_) => true,
+        None => matches!(s.session_mode.as_str(), "continue" | "resume"),
+    };
+    let folder = turn_folder(s);
+    (newest_in_folder && !folder.is_empty()).then_some(Continues::NewestIn(folder))
+}
+
+/// The folder a turn on `s` runs in: the row's worktree when it has one,
+/// else its project folder.
+fn turn_folder(s: &Session) -> &str {
+    s.worktree_path
         .as_deref()
         .filter(|path| !path.is_empty())
-        .unwrap_or(&s.project_path);
-    let continues_newest = matches!(s.session_mode.as_str(), "continue" | "resume");
-    (continues_newest && !folder.is_empty()).then_some(Continues::NewestIn(folder))
+        .unwrap_or(&s.project_path)
+}
+
+/// Whether the Claude bridge would give up on the id `s` holds and continue
+/// in the row's folder instead.
+///
+/// Before a turn, the bridge looks for the transcript of the id it is to
+/// resume. When there is none, `claude --resume <id>` would fail, so it runs
+/// `claude --continue`: the newest conversation in the folder, whichever
+/// that is, and it may be one that is open in a terminal. An id has no
+/// transcript when the transcript is gone, when the row's folder changed,
+/// and whenever the id is another provider's: every provider's id is stored
+/// in `claude_session_id`, and an Auto row keeps the one of its last turn.
+///
+/// This asks what the bridge asks (`ClaudeBridge::send_message`), with the
+/// helper it uses:
+///
+/// - A row that runs in a container: no. The transcript is the container's,
+///   and the bridge leaves the id to the CLI in there.
+/// - A row under an account with a config dir of its own: no. Without a
+///   transcript there the bridge starts a new conversation, which continues
+///   nothing.
+/// - Any other row: yes, when no transcript of the id is found for the
+///   folder the turn runs in.
+async fn id_is_orphaned(pool: &SqlitePool, s: &Session) -> bool {
+    let Some(upstream) = s.claude_session_id.as_deref() else {
+        return false;
+    };
+    if !GUARDED_TOOLS.contains(&s.tool.as_str()) || !matches!(s.exec_target(), ExecTarget::Local) {
+        return false;
+    }
+    let env = accounts::resolve_env(
+        pool,
+        CLAUDE_TOOL,
+        s.account_id.as_deref(),
+        s.user_id.as_deref().unwrap_or(""),
+    )
+    .await;
+    if env.iter().any(|(key, _)| key == CONFIG_DIR_ENV) {
+        return false;
+    }
+    // Finding none means reading the index of every project folder.
+    let (folder, upstream) = (turn_folder(s).to_string(), upstream.to_string());
+    let found = tokio::task::spawn_blocking(move || {
+        claude_history::resume_conversation_exists(&folder, &upstream)
+    })
+    .await;
+    match found {
+        Ok(exists) => !exists,
+        Err(e) => {
+            tracing::warn!(session = %s.id, "could not look for the transcript of the row's id: {e}");
+            false
+        }
+    }
 }
 
 /// Whether a session started in `cwd` is in `folder`, however each of the
@@ -228,19 +309,21 @@ fn fresh_for(listings: &[AccountListing], account_id: Option<&str>) -> Option<Ve
 /// is open under every Claude account. The listing gets `CHECK_TIMEOUT`;
 /// past that, what is open is unknown.
 pub async fn check(pool: &SqlitePool, s: &Session) -> GuardOutcome {
-    check_with(s, claude::list_live(pool)).await
+    let id_is_orphaned = id_is_orphaned(pool, s).await;
+    check_with(s, id_is_orphaned, claude::list_live(pool)).await
 }
 
-/// [`check`] over the listings `listings` resolves to. They are never asked
-/// for (the future is dropped unpolled, so no CLI is started) when the row
-/// is one the guard has nothing to say about.
-async fn check_with<L>(s: &Session, listings: L) -> GuardOutcome
+/// [`check`] for a row whose id is or isn't one Claude Code can resume,
+/// over the listings `listings` resolves to. They are never asked for (the
+/// future is dropped unpolled, so no CLI is started) when the row is one the
+/// guard has nothing to say about.
+async fn check_with<L>(s: &Session, id_is_orphaned: bool, listings: L) -> GuardOutcome
 where
     L: Future<Output = Vec<AccountListing>>,
 {
-    if continues(s).is_none() {
+    let Some(continues) = continues(s, id_is_orphaned) else {
         return GuardOutcome::Clear;
-    }
+    };
     let fresh = match tokio::time::timeout(CHECK_TIMEOUT, listings).await {
         Ok(listings) => fresh_for(&listings, s.account_id.as_deref()),
         Err(_) => {
@@ -251,7 +334,7 @@ where
             None
         }
     };
-    decide(s, fresh.as_deref())
+    judge(s, continues, fresh.as_deref())
 }
 
 /// The user sent to a row from Fleetify, so a row the poller surfaced now
@@ -305,7 +388,8 @@ pub fn refusal_event(session_id: &str, info: &ExternalInfo) -> Value {
 ///   everything the transcript holds by then, so what a terminal wrote and
 ///   wasn't imported yet would otherwise be skipped for good.
 pub async fn begin_turn(pool: &SqlitePool, sm: &SessionManager, s: &Session) -> GuardOutcome {
-    begin_turn_with(pool, sm, s, claude::list_live(pool)).await
+    let id_is_orphaned = id_is_orphaned(pool, s).await;
+    begin_turn_with(pool, sm, s, id_is_orphaned, claude::list_live(pool)).await
 }
 
 /// [`begin_turn`] over the listings `listings` resolves to.
@@ -313,12 +397,13 @@ async fn begin_turn_with<L>(
     pool: &SqlitePool,
     sm: &SessionManager,
     s: &Session,
+    id_is_orphaned: bool,
     listings: L,
 ) -> GuardOutcome
 where
     L: Future<Output = Vec<AccountListing>>,
 {
-    let outcome = check_with(s, listings).await;
+    let outcome = check_with(s, id_is_orphaned, listings).await;
     if outcome != GuardOutcome::Clear {
         return outcome;
     }
@@ -717,7 +802,7 @@ mod tests {
         };
 
         assert_eq!(
-            check_with(&s, listings()).await,
+            check_with(&s, false, listings()).await,
             open_in_its_folder("terminal", "idle")
         );
     }
@@ -739,7 +824,7 @@ mod tests {
         // So a listing is taken for it, like for a Claude Code row.
         let listings = vec![listing("system", Some(vec![entry]))];
         assert_eq!(
-            check_with(&auto, async { listings }).await,
+            check_with(&auto, false, async { listings }).await,
             open("terminal", "working", TERMINAL_RELEASE)
         );
     }
@@ -768,8 +853,9 @@ mod tests {
         assert_eq!(decide(&auto, Some(&elsewhere)), GuardOutcome::Clear);
     }
 
-    /// The id an Auto row keeps may be another provider's, from a turn that
-    /// was routed there. No session in a Claude listing has it.
+    /// The id an Auto row keeps is a conversation of Claude Code's that is
+    /// not open anywhere. An id Claude Code has no transcript for is another
+    /// matter: see `an_auto_row_with_another_providers_id_is_refused_by_folder`.
     #[tokio::test]
     async fn an_auto_row_with_an_id_no_listed_session_has_is_clear() {
         let pool = pool().await;
@@ -795,6 +881,219 @@ mod tests {
         // terminal, and not against the other.
         assert_eq!(decide(&auto, None), GuardOutcome::Clear);
         assert_eq!(decide(&once_open, None), unknown(None, None));
+    }
+
+    /// The home folder pinned to one of the test's own, so the Claude
+    /// transcripts looked for are the ones the test made. The crate's
+    /// environment lock is held meanwhile, and what was there comes back
+    /// when this is dropped.
+    struct PinnedHome {
+        prev: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl PinnedHome {
+        fn new(home: &Path) -> Self {
+            let lock = crate::test_support::home_lock()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let prev = ["HOME", "USERPROFILE"]
+                .into_iter()
+                .map(|key| (key, std::env::var_os(key)))
+                .collect();
+            std::env::set_var("HOME", home);
+            std::env::set_var("USERPROFILE", home);
+            Self { prev, _lock: lock }
+        }
+    }
+
+    impl Drop for PinnedHome {
+        fn drop(&mut self) {
+            for (key, value) in self.prev.drain(..) {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    /// The transcript of conversation `id`, started in `folder`, where the
+    /// account with config dir `config_dir` keeps it.
+    fn keep_transcript(config_dir: &Path, folder: &str, id: &str) {
+        let dir = config_dir
+            .join("projects")
+            .join(crate::services::claude_history::encode_project_dir(folder));
+        std::fs::create_dir_all(&dir).expect("the project's folder");
+        std::fs::write(dir.join(format!("{id}.jsonl")), "{}\n").expect("the transcript");
+    }
+
+    /// One listing of the System account: a session of another conversation,
+    /// open in a terminal in `folder`.
+    fn another_open_in(folder: &str) -> Vec<AccountListing> {
+        vec![listing(
+            "system",
+            Some(vec![live_in(
+                folder,
+                "another",
+                ExternalWhere::Terminal,
+                ExternalState::Idle,
+            )]),
+        )]
+    }
+
+    /// A row of `tool` in `/work/app` whose id Claude Code has no transcript
+    /// for. The bridge then gives up on the id and runs `claude --continue`,
+    /// so the row is refused while any session is open in its folder.
+    async fn assert_an_orphaned_id_is_judged_by_folder(tool: &str) {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let _pin = PinnedHome::new(home.path());
+        let pool = pool().await;
+        let s = row(&pool, "mine", "account_id = 'system'").await;
+        sqlx::query("UPDATE sessions SET tool = ?, project_path = '/work/app' WHERE id = 'mine'")
+            .bind(tool)
+            .execute(&pool)
+            .await
+            .expect("update session row");
+        let s = reload(&pool, &s.id).await;
+
+        let orphaned = id_is_orphaned(&pool, &s).await;
+
+        assert!(orphaned, "{tool}: no transcript for its id");
+        assert_eq!(
+            check_with(&s, orphaned, async { another_open_in("/work/app") }).await,
+            open_in_its_folder("terminal", "idle"),
+            "{tool}"
+        );
+        assert_eq!(
+            check_with(&s, orphaned, async { another_open_in("/work/other") }).await,
+            GuardOutcome::Clear,
+            "{tool}"
+        );
+    }
+
+    /// An Auto row keeps the id of whichever provider ran its last turn.
+    /// When that was not Claude Code, Claude Code has no transcript for it.
+    // The lock serialises changes to the environment against the other
+    // tests; the awaited database calls never contend on it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_auto_row_with_another_providers_id_is_refused_by_folder() {
+        assert_an_orphaned_id_is_judged_by_folder("auto").await;
+    }
+
+    /// The transcript is gone, or the row's folder changed.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_claude_code_row_with_an_orphaned_id_is_refused_by_folder() {
+        assert_an_orphaned_id_is_judged_by_folder("claude-code").await;
+    }
+
+    /// Under an account with a config dir of its own, the bridge doesn't
+    /// continue in the folder when the id has no transcript there: it starts
+    /// a new conversation. Nothing open in the folder is in its way.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_orphaned_id_under_an_account_with_its_own_config_dir_is_judged_by_the_id() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let _pin = PinnedHome::new(home.path());
+        let pool = pool().await;
+        let config_dir = home.path().join("accounts").join("work");
+        sqlx::query(
+            "INSERT INTO accounts (id,user_id,provider_id,label,kind,home_dir,is_default,created_at) \
+             VALUES ('work','u1','claude-code','Work','cli',?,0,'2026-01-01T00:00:00Z')",
+        )
+        .bind(config_dir.to_string_lossy().into_owned())
+        .execute(&pool)
+        .await
+        .expect("insert account row");
+        let s = row(
+            &pool,
+            "mine",
+            "account_id = 'work', project_path = '/work/app'",
+        )
+        .await;
+        let in_its_folder = || async {
+            vec![listing(
+                "work",
+                Some(vec![live(
+                    "another",
+                    ExternalWhere::Terminal,
+                    ExternalState::Idle,
+                )]),
+            )]
+        };
+
+        let orphaned = id_is_orphaned(&pool, &s).await;
+
+        assert!(!orphaned, "the bridge would not continue in the folder");
+        assert_eq!(
+            check_with(&s, orphaned, in_its_folder()).await,
+            GuardOutcome::Clear
+        );
+        // The id is what counts, as for any row.
+        let listed = vec![listing(
+            "work",
+            Some(vec![live(
+                UPSTREAM,
+                ExternalWhere::Terminal,
+                ExternalState::Idle,
+            )]),
+        )];
+        assert_eq!(
+            check_with(&s, orphaned, async { listed }).await,
+            open("terminal", "idle", TERMINAL_RELEASE)
+        );
+    }
+
+    /// The usual row: Claude Code can resume its id, so only that
+    /// conversation being open is in the way.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_id_whose_transcript_exists_is_judged_by_the_id() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let _pin = PinnedHome::new(home.path());
+        keep_transcript(&home.path().join(".claude"), "/work/app", UPSTREAM);
+        let pool = pool().await;
+        let s = row(
+            &pool,
+            "mine",
+            "account_id = 'system', project_path = '/work/app'",
+        )
+        .await;
+
+        let orphaned = id_is_orphaned(&pool, &s).await;
+
+        assert!(!orphaned, "its transcript is there");
+        assert_eq!(
+            check_with(&s, orphaned, async { another_open_in("/work/app") }).await,
+            GuardOutcome::Clear
+        );
+    }
+
+    /// In a container the transcript is the container's, and the bridge
+    /// leaves the id to the CLI in there.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_row_that_runs_in_a_container_is_judged_by_the_id() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let _pin = PinnedHome::new(home.path());
+        let pool = pool().await;
+        let s = row(
+            &pool,
+            "mine",
+            "account_id = 'system', project_path = '/work/app', \
+             exec_mode = 'docker-attach', container_id = 'c1'",
+        )
+        .await;
+
+        let orphaned = id_is_orphaned(&pool, &s).await;
+
+        assert!(!orphaned, "the bridge would not continue in the folder");
+        assert_eq!(
+            check_with(&s, orphaned, async { another_open_in("/work/app") }).await,
+            GuardOutcome::Clear
+        );
     }
 
     #[test]
@@ -945,7 +1244,7 @@ mod tests {
             ),
         ];
 
-        let outcome = check_with(&s, async { listings }).await;
+        let outcome = check_with(&s, false, async { listings }).await;
 
         assert_eq!(outcome, open("terminal", "working", TERMINAL_RELEASE));
     }
@@ -965,7 +1264,7 @@ mod tests {
             vec![terminal.clone(), fork.clone()],
         ] {
             let listings = vec![listing("system", Some(entries))];
-            let outcome = check_with(&s, async { listings }).await;
+            let outcome = check_with(&s, false, async { listings }).await;
             assert_eq!(outcome, open("terminal", "working", TERMINAL_RELEASE));
         }
 
@@ -985,8 +1284,14 @@ mod tests {
         let plain = row(&pool, "plain", "account_id = 'system'").await;
         let listings = || async { vec![listing("system", None)] };
 
-        assert_eq!(check_with(&surfaced, listings()).await, unknown(None, None));
-        assert_eq!(check_with(&plain, listings()).await, GuardOutcome::Clear);
+        assert_eq!(
+            check_with(&surfaced, false, listings()).await,
+            unknown(None, None)
+        );
+        assert_eq!(
+            check_with(&plain, false, listings()).await,
+            GuardOutcome::Clear
+        );
     }
 
     #[tokio::test]
@@ -999,7 +1304,7 @@ mod tests {
         tokio::time::pause();
         let started = tokio::time::Instant::now();
 
-        let outcome = check_with(&surfaced, std::future::pending()).await;
+        let outcome = check_with(&surfaced, false, std::future::pending()).await;
 
         assert_eq!(outcome, unknown(None, None));
         // The paused clock moves in whole milliseconds.
@@ -1007,7 +1312,7 @@ mod tests {
         let allowed = CHECK_TIMEOUT..CHECK_TIMEOUT + Duration::from_millis(50);
         assert!(allowed.contains(&waited), "waited {waited:?}");
         assert_eq!(
-            check_with(&plain, std::future::pending()).await,
+            check_with(&plain, false, std::future::pending()).await,
             GuardOutcome::Clear
         );
     }
@@ -1019,7 +1324,8 @@ mod tests {
         let no_upstream = row(&pool, "new", "claude_session_id = NULL").await;
 
         for s in [&codex, &no_upstream] {
-            let outcome = check_with(s, async { panic!("{}: a listing was taken", s.id) }).await;
+            let outcome =
+                check_with(s, false, async { panic!("{}: a listing was taken", s.id) }).await;
             assert_eq!(outcome, GuardOutcome::Clear, "{}", s.id);
         }
     }
@@ -1104,7 +1410,7 @@ mod tests {
             )]),
         )];
 
-        let outcome = begin_turn_with(&pool, &sm, &s, async { listings }).await;
+        let outcome = begin_turn_with(&pool, &sm, &s, false, async { listings }).await;
 
         assert_eq!(outcome, open("terminal", "idle", TERMINAL_RELEASE));
         let after = serde_json::to_value(reload(&pool, "surfaced").await).unwrap();
@@ -1120,7 +1426,7 @@ mod tests {
         let s = surfaced_with_a_transcript(&pool, dir.path()).await;
         let listings = vec![listing("system", Some(Vec::new()))];
 
-        let outcome = begin_turn_with(&pool, &sm, &s, async { listings }).await;
+        let outcome = begin_turn_with(&pool, &sm, &s, false, async { listings }).await;
 
         assert_eq!(outcome, GuardOutcome::Clear);
         let after = reload(&pool, "surfaced").await;
