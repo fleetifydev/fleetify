@@ -17,9 +17,13 @@
 //! "Show sessions from terminals" in Settings is a row in `app_flags`. Both
 //! loops read it on every pass, so a change takes effect within one pass.
 //!
-//! `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off. No loop starts and
-//! nothing is ever listed, but the rows an earlier run left are put right
-//! once ([`tidy_up_once`]).
+//! `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off for these loops.
+//! Neither starts, so no row is surfaced, kept current or mirrored. The
+//! rows an earlier run left are put right once ([`tidy_up_once`]).
+//!
+//! The hard off stops the poller, not the send guard. Before each turn it
+//! covers, the guard still runs `claude agents --json` to see what is open
+//! (`guard::check`).
 
 use std::any::Any;
 use std::future::Future;
@@ -97,9 +101,10 @@ pub fn poll_interval_ms(raw: Option<&str>) -> u64 {
 /// down.
 ///
 /// `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off: no loop is started,
-/// whatever the switch says, and no `claude` is ever asked what is open.
-/// Only the rows an earlier run left are put right, once
-/// ([`tidy_up_once`]). `FLEETIFY_CLAUDE_BG_POLL_MS` sets how often the
+/// whatever the switch says. Only the rows an earlier run left are put
+/// right, once ([`tidy_up_once`]). That is all it stops: the send guard
+/// still runs `claude agents --json` before each turn it covers
+/// (`guard::check`). `FLEETIFY_CLAUDE_BG_POLL_MS` sets how often the
 /// listing loop runs ([`poll_interval_ms`]).
 pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>) {
     if std::env::var("FLEETIFY_CLAUDE_BG_AUTODETECT").as_deref() == Ok("0") {
@@ -138,9 +143,9 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
 ///   app last stopped has nothing else left to close it. It would stay
 ///   "open" for good, which keeps it out of Fleet's roster.
 ///
-/// It reads and writes the database only. Each step is on its own: one that
-/// fails or panics is logged, and the other still runs. Neither is tried
-/// again before the next start.
+/// This reads and writes the database only, and starts no `claude`. Each
+/// step is on its own: one that fails or panics is logged, and the other
+/// still runs. Neither is tried again before the next start.
 async fn tidy_up_once(pool: &SqlitePool, now: DateTime<Utc>) {
     let adopted = caught(
         "the adoption backfill of the hard off",
@@ -168,7 +173,7 @@ async fn tidy_up_once(pool: &SqlitePool, now: DateTime<Utc>) {
     match closed {
         Some(Ok(report)) if report.closed + report.archived > 0 => tracing::info!(
             ?report,
-            "sessions are not listed (FLEETIFY_CLAUDE_BG_AUTODETECT=0): \
+            "the poller is off (FLEETIFY_CLAUDE_BG_AUTODETECT=0): \
              the rows an earlier run left open are closed"
         ),
         Some(Ok(_)) => {}
