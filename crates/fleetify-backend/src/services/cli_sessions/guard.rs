@@ -27,9 +27,17 @@ use super::{
 use crate::models::session::Session;
 use crate::session_manager::SessionManager;
 
-/// The only provider whose sessions are guarded so far, as in
-/// `sessions.tool`.
-const GUARDED_TOOL: &str = "claude-code";
+/// The rows whose turns the guard covers, by `sessions.tool`: the ones a
+/// turn of Claude Code's can run on.
+///
+/// - `claude-code` is the only provider whose sessions are guarded so far.
+/// - `auto` gets its provider picked turn by turn, after the guard has run.
+///   When that is Claude Code, the turn continues what a Claude Code row's
+///   would: the id the row keeps from an earlier Claude turn, or the newest
+///   conversation in its folder. So such a row is judged as if every turn
+///   of it were Claude's. An id it keeps from another provider is in no
+///   Claude listing, and costs that listing and nothing else.
+const GUARDED_TOOLS: [&str; 2] = ["claude-code", "auto"];
 
 /// How long the fresh listing may take before the answer is "unknown". A
 /// listing takes about 0.1 s, and a send waits for this.
@@ -84,8 +92,8 @@ impl GuardOutcome {
 /// one entry per conversation. `fresh` is `None` when the listing that
 /// speaks for the row is unknown.
 ///
-/// - A row of another provider, or one whose turn would continue no
-///   upstream conversation, is always clear.
+/// - A row no turn of Claude Code's can run on, or one whose turn would
+///   continue no upstream conversation, is always clear.
 /// - With a listing, a row that continues a conversation by its id is
 ///   refused exactly when that conversation is in it.
 /// - With a listing, a row whose first turn would continue the newest
@@ -159,15 +167,15 @@ enum Continues<'a> {
     NewestIn(&'a str),
 }
 
-/// What a turn on `s` would continue, if the guard covers it. `None` for
-/// another provider's row, and for a row whose turn starts a conversation
-/// of its own.
+/// What a turn on `s` would continue, if the guard covers it
+/// ([`GUARDED_TOOLS`]). `None` for another provider's row, and for a row
+/// whose turn starts a conversation of its own.
 ///
 /// This follows how the Claude bridge builds its command line
 /// (`ClaudeBridge::build_command`), and where a turn runs: in the row's
 /// worktree when it has one, else in its project folder.
 fn continues(s: &Session) -> Option<Continues<'_>> {
-    if s.tool != GUARDED_TOOL {
+    if !GUARDED_TOOLS.contains(&s.tool.as_str()) {
         return None;
     }
     if let Some(upstream) = s.claude_session_id.as_deref() {
@@ -712,6 +720,81 @@ mod tests {
             check_with(&s, listings()).await,
             open_in_its_folder("terminal", "idle")
         );
+    }
+
+    /// A session set to Auto gets its provider picked turn by turn. When
+    /// that is Claude Code, the turn resumes the id the row keeps from an
+    /// earlier Claude turn: the same way into a transcript a terminal may
+    /// hold as from a Claude Code row.
+    #[tokio::test]
+    async fn refuses_an_auto_row_whose_conversation_is_listed_open() {
+        let pool = pool().await;
+        let auto = row(&pool, "auto", "tool = 'auto', account_id = 'system'").await;
+        let entry = live(UPSTREAM, ExternalWhere::Terminal, ExternalState::Working);
+
+        assert_eq!(
+            decide(&auto, Some(std::slice::from_ref(&entry))),
+            open("terminal", "working", TERMINAL_RELEASE)
+        );
+        // So a listing is taken for it, like for a Claude Code row.
+        let listings = vec![listing("system", Some(vec![entry]))];
+        assert_eq!(
+            check_with(&auto, async { listings }).await,
+            open("terminal", "working", TERMINAL_RELEASE)
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_an_auto_row_made_to_continue_while_a_session_is_open_in_its_folder() {
+        let pool = pool().await;
+        continue_row(&pool, "auto", "continue", "/work/app").await;
+        sqlx::query("UPDATE sessions SET tool = 'auto' WHERE id = 'auto'")
+            .execute(&pool)
+            .await
+            .expect("set the row to Auto");
+        let auto = reload(&pool, "auto").await;
+        let here = [live("two", ExternalWhere::Terminal, ExternalState::Idle)];
+        let elsewhere = [live_in(
+            "/work/other",
+            "one",
+            ExternalWhere::Terminal,
+            ExternalState::Idle,
+        )];
+
+        assert_eq!(
+            decide(&auto, Some(&here)),
+            open_in_its_folder("terminal", "idle")
+        );
+        assert_eq!(decide(&auto, Some(&elsewhere)), GuardOutcome::Clear);
+    }
+
+    /// The id an Auto row keeps may be another provider's, from a turn that
+    /// was routed there. No session in a Claude listing has it.
+    #[tokio::test]
+    async fn an_auto_row_with_an_id_no_listed_session_has_is_clear() {
+        let pool = pool().await;
+        let auto = row(&pool, "auto", "tool = 'auto'").await;
+        // One of Fleetify's own that was open in a terminal once.
+        let once_open = row(
+            &pool,
+            "once-open",
+            "tool = 'auto', external_seen_at = '2026-11-27T10:00:00+00:00'",
+        )
+        .await;
+        let others = [live(
+            "another",
+            ExternalWhere::Terminal,
+            ExternalState::Working,
+        )];
+
+        for s in [&auto, &once_open] {
+            assert_eq!(decide(s, Some(&others)), GuardOutcome::Clear, "{}", s.id);
+            assert_eq!(decide(s, Some(&[])), GuardOutcome::Clear, "{}", s.id);
+        }
+        // Unknown is read as for any row: against the one tied to a
+        // terminal, and not against the other.
+        assert_eq!(decide(&auto, None), GuardOutcome::Clear);
+        assert_eq!(decide(&once_open, None), unknown(None, None));
     }
 
     #[test]
