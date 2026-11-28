@@ -12,6 +12,7 @@ import { paneOwnsInput } from "./pane-session-context";
 import { CursorQuestionCard } from "./cursor-question-card";
 import { CursorPlanCard } from "./cursor-plan-card";
 import { SessionToolbar } from "./session-toolbar";
+import { ExternalStatusLine } from "./external-status-line";
 import { fetchMessages, fetchClaudeHistory, createSession, clearSessionMessages, updateSession as apiUpdateSession, stopSession, restartSession, analyzeFleetResponse, fetchAgentModels, planFleet, delegateFleet, type PlanDispatch } from "@/lib/api";
 import { parseStoredMessage } from "@/lib/session-messages";
 import { registerConfigPatch } from "@/lib/session-config-sync";
@@ -19,6 +20,7 @@ import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
+import { useMarkViewed } from "@/hooks/use-mark-viewed";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
 import { providers } from "@/lib/providers-api";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -353,6 +355,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     composer.claudeSessionId,
   ]);
   const activeSession = realActiveSession ?? composerVirtualSession;
+  // Only while this view shows that row: the compose surface takes the view
+  // over (`effectiveSessionId` is null then), and nothing was opened.
+  useMarkViewed(realActiveSession?.id === effectiveSessionId ? realActiveSession : undefined);
   // Staff Agent row lookup — needed by the Fleet hub's ChatInput so
   // the model picker reflects the user's current Staff tool/model
   // pair instead of the hardcoded "claude-code" / undefined that ignored
@@ -2477,6 +2482,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             paddingInline: landing ? 24 : 0,
             transition: "max-width 0.3s ease, padding 0.3s ease",
           }}>
+            {activeSession && <ExternalStatusLine session={activeSession} />}
             <ChatInput
               // ── Per-session input state ──
               // ChatInput holds its own `value` state. Without `key`, React

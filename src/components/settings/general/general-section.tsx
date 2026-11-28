@@ -4,6 +4,9 @@
  *
  *   Startup → Window → Notifications → Updates → Privacy → Attribution
  *
+ * The terminal sessions card follows the Startup card, with no header of its
+ * own.
+ *
  * Window is there on Windows and macOS only: on Linux closing the window
  * always quits, so it has nothing to switch.
  *
@@ -11,6 +14,7 @@
  * arrangement. Adding another card is a one-import addition.
  */
 import { StartupCard } from "./startup-card";
+import { TerminalSessionsCard } from "./terminal-sessions-card";
 import { WindowCard, keepRunningDescription } from "./window-card";
 import { NotificationsCard } from "./notifications-card";
 import { UpdatesCard } from "./updates-card";
@@ -31,6 +35,7 @@ export function GeneralSection() {
     <>
       <div style={sectionHeader}>Startup</div>
       <StartupCard />
+      <TerminalSessionsCard />
 
       {keepRunningDescription(getPlatform()) !== null && (
         <>

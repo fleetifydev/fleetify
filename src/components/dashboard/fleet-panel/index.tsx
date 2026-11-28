@@ -39,7 +39,7 @@ import {
   X, ArrowRight, FileText, Check, ChevronRight, ChevronLeft, GitBranch, HelpCircle,
   ChevronDown, ChevronUp, Loader2,
   Brain, Send, AlertCircle, Sparkles, Archive,
-  StopCircle, Eye, Pencil, Terminal, Globe, Moon, Trash2, Plus,
+  StopCircle, Eye, Pencil, Terminal, TerminalSquare, Globe, Moon, Trash2, Plus,
 } from "lucide-react";
 import { memo, useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { SessionContextMenu } from "@/components/layout/session-context-menu";
@@ -427,6 +427,12 @@ export const SessionRow = memo(function SessionRow({ session, detail, onOpen, on
   const ago = relativeAgo(session.last_accessed ?? session.created_at);
   const statusLabel = isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
   const statusColor = isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
+  // While the session is open outside Fleetify, the ring shows what it is
+  // doing there. `status` can't: it says only whether Fleetify runs a turn
+  // on the row, so it stays idle while a terminal session works.
+  const ringStatus = session.external_where
+    ? (session.external_state === "needs_you" ? "waiting" : session.external_state === "working" ? "running" : "idle")
+    : isWaiting ? "waiting" : isError ? "error" : session.status;
   return (
     <>
     <button onClick={() => onOpen(session.id)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
@@ -434,11 +440,16 @@ export const SessionRow = memo(function SessionRow({ session, detail, onOpen, on
       style={{ position: "relative", display: "flex", flexDirection: "column", gap: 0, width: "100%", padding: "12px 16px", border: "none", borderBottom: "1px solid var(--c-brd)", cursor: "pointer", textAlign: "left", background: isWaiting ? "rgba(251,146,60,0.05)" : hovered ? "var(--c-srf)" : "transparent", transition: "background 0.12s", fontFamily: "inherit" }}>
       {isWaiting && <span aria-hidden style={{ position: "absolute", left: 0, top: 12, bottom: 12, width: 2, background: C_ORANGE, borderRadius: 2 }} />}
       <div style={{ display: "flex", alignItems: "center", gap: 8, width: "100%" }}>
-        <StatusRing status={isWaiting ? "waiting" : isError ? "error" : session.status} size={11} />
+        <StatusRing status={ringStatus} size={11} />
         {session.tool && <ProviderLogo tool={session.tool} size={11} />}
         <span style={{ minWidth: 0, maxWidth: 150, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13.5, fontWeight: 600, color: "var(--c-high)" }}>{session.title || "Untitled"}</span>
         {isStaff && <span style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", padding: "2px 6px", borderRadius: 4, background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd)", color: "var(--c-med)", flexShrink: 0 }}>FLEET</span>}
-        {session.origin === "claude-bg" && (
+        {session.external_where === "terminal" && (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", padding: "2px 6px", borderRadius: 4, background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd)", color: "var(--c-med)", flexShrink: 0 }}>
+            <TerminalSquare size={9} strokeWidth={2.5} />TERMINAL
+          </span>
+        )}
+        {(session.external_where === "background" || session.origin === "claude-bg") && (
           <span title="Backgrounded Claude Code CLI session — auto-surfaced from `/background`" style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", padding: "2px 6px", borderRadius: 4, background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd)", color: "var(--c-med)", flexShrink: 0 }}>
             <Moon size={9} strokeWidth={2.5} />BG
           </span>

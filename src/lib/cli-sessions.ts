@@ -1,3 +1,4 @@
+import { apiFetch } from "@/lib/api";
 import type { Session } from "@/types/session";
 
 /** Is this row tied to a CLI session outside Fleetify?
@@ -11,4 +12,60 @@ import type { Session } from "@/types/session";
  *  equal. */
 export function isTerminalLinked(s: Pick<Session, "origin" | "external_seen_at">): boolean {
   return s.origin === "cli" || s.origin === "claude-bg" || s.external_seen_at != null;
+}
+
+const EXTERNAL_WHERE_TEXT = {
+  terminal: "Open in a terminal",
+  background: "Running in the background",
+} as const;
+
+const EXTERNAL_STATE_TEXT = {
+  working: "Working",
+  idle: "Idle",
+  needs_you: "Waiting for you",
+} as const;
+
+/** The status line for a session that is open outside Fleetify: where it is
+ *  open and what it is doing there, as in "Open in a terminal · Working".
+ *  `null` when it isn't open elsewhere. A row that says where but not what
+ *  gets the first half alone. */
+export function externalStatusText(s: Pick<Session, "external_where" | "external_state">): string | null {
+  if (!s.external_where) return null;
+  const where = EXTERNAL_WHERE_TEXT[s.external_where];
+  return s.external_state ? `${where} · ${EXTERNAL_STATE_TEXT[s.external_state]}` : where;
+}
+
+const SETTINGS_URL = "/api/cli-sessions/settings";
+
+/** The switch, from an answer of the settings route. Rejects when the request
+ *  failed or the answer doesn't say on or off. */
+async function enabledFrom(res: Response): Promise<boolean> {
+  if (!res.ok) throw new Error(`Terminal sessions setting: HTTP ${res.status}`);
+  const { enabled } = (await res.json()) as { enabled?: unknown };
+  if (typeof enabled !== "boolean") throw new Error("Terminal sessions setting: unexpected answer");
+  return enabled;
+}
+
+/** Is "Show sessions from terminals" on? Rejects when the backend can't say. */
+export async function fetchCliSessionsEnabled(): Promise<boolean> {
+  return enabledFrom(await apiFetch(SETTINGS_URL));
+}
+
+/** Turn "Show sessions from terminals" on or off. Resolves to what the
+ *  backend now holds, and rejects when it wasn't saved. */
+export async function setCliSessionsEnabled(on: boolean): Promise<boolean> {
+  const res = await apiFetch(SETTINGS_URL, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: on }),
+  });
+  return enabledFrom(res);
+}
+
+/** Tell the backend that the user opened this row in the chat view. Only the
+ *  first time is recorded there, so repeating it is harmless. An opened row
+ *  no longer counts as untouched, and the 24 h clean-up leaves it alone. */
+export async function markViewed(sessionId: string): Promise<void> {
+  const res = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/viewed`, { method: "POST" });
+  if (!res.ok) throw new Error(`Mark session viewed: HTTP ${res.status}`);
 }

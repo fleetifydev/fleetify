@@ -1,10 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { fireEvent } from "@testing-library/react";
+
+// The terminal sessions card reads its switch from the backend. Answered
+// here, so rendering the section sends nothing to the network.
+const apiFetch = vi.hoisted(() => vi.fn<(url: string, init?: RequestInit) => Promise<Response>>());
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  apiFetch,
+}));
+
 import { GeneralSection } from "../general-section";
 
 beforeEach(() => {
   localStorage.clear();
+  apiFetch.mockReset();
+  apiFetch.mockImplementation(async () => new Response(JSON.stringify({ enabled: true }), { status: 200 }));
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     getConfig: vi.fn(async () => ({})),
     setConfig: vi.fn(async () => ({ ok: true })),
@@ -35,6 +46,23 @@ describe("GeneralSection (composed)", () => {
     expect(
       await screen.findByText(/Credit Fleetify in commits and pull requests/i),
     ).toBeInTheDocument();
+  });
+});
+
+describe("GeneralSection — terminal sessions", () => {
+  it("has the switch after the Startup card, showing what the backend holds", async () => {
+    apiFetch.mockImplementation(async () => new Response(JSON.stringify({ enabled: false }), { status: 200 }));
+    render(<GeneralSection />);
+
+    const toggle = await screen.findByRole("switch", { name: "Show sessions from terminals" });
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
+    expect(apiFetch.mock.calls.map(([url]) => url)).toEqual(["/api/cli-sessions/settings"]);
+
+    const after = (earlier: HTMLElement, later: HTMLElement) =>
+      (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    // The last Startup row, then the switch, then the next section.
+    expect(after(await screen.findByText("Default workspace folder"), toggle)).toBe(true);
+    expect(after(toggle, screen.getByText(/^Notifications$/))).toBe(true);
   });
 });
 
