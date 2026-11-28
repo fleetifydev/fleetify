@@ -237,6 +237,27 @@ impl AcpClient {
             .await
     }
 
+    /// Open a throwaway session (model discovery) and hang up, whatever the
+    /// agent answered: closing its stdin ends an agent spawned for the probe,
+    /// so one that refused the session (signed out) isn't left running.
+    pub async fn probe_session(
+        &self,
+        client_capabilities: Value,
+        cwd: &str,
+        init_timeout: std::time::Duration,
+    ) -> Result<Value> {
+        let result = async {
+            tokio::time::timeout(init_timeout, self.initialize(client_capabilities))
+                .await
+                .map_err(|_| anyhow!("no answer to initialize in {}s", init_timeout.as_secs()))??;
+            self.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+                .await
+        }
+        .await;
+        self.shutdown().await;
+        result
+    }
+
     pub async fn session_new(&self, cwd: &str, mcp_servers: Value) -> Result<String> {
         let r = self
             .call(
@@ -770,6 +791,61 @@ mod tests {
         assert_eq!(resp["id"], 7);
         assert_eq!(resp["result"]["outcome"]["outcome"], "accepted");
         client.shutdown().await;
+    }
+
+    /// Model discovery spawns the agent just for this probe. When the agent
+    /// refuses the session (signed out), the probe must still hang up, or
+    /// every discovery of a signed-out agent leaves one running.
+    #[tokio::test]
+    async fn a_refused_probe_still_closes_the_agents_stdin() {
+        let (client_to_agent_r, client_to_agent_w) = duplex(4096);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = Arc::new(AcpClient::new());
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        let agent = tokio::spawn(async move {
+            let mut reader = BufReader::new(client_to_agent_r);
+            let reply = |line: &str, body: Value| {
+                let id = serde_json::from_str::<Value>(line).unwrap()["id"].clone();
+                let mut msg = json!({ "jsonrpc": "2.0", "id": id });
+                msg.as_object_mut()
+                    .unwrap()
+                    .extend(body.as_object().unwrap().clone());
+                format!("{msg}\n")
+            };
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap(); // initialize
+            let out = reply(&line, json!({ "result": { "protocolVersion": 1 } }));
+            agent_to_client_w.write_all(out.as_bytes()).await.unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap(); // session/new
+            let out = reply(
+                &line,
+                json!({ "error": { "code": -32000, "message": "Authentication required" } }),
+            );
+            agent_to_client_w.write_all(out.as_bytes()).await.unwrap();
+            // Now the client must hang up: end of file on the agent's stdin.
+            line.clear();
+            let read = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                reader.read_line(&mut line),
+            )
+            .await;
+            (read, agent_to_client_w)
+        });
+
+        let res = client
+            .probe_session(json!({}), "/work", std::time::Duration::from_secs(5))
+            .await;
+        assert!(res.is_err(), "the agent refused the session");
+        let (read, _still_open) = agent.await.unwrap();
+        let n = read
+            .expect("the probe left the agent's stdin open")
+            .unwrap();
+        assert_eq!(n, 0, "expected end of file, got more input");
     }
 
     #[test]

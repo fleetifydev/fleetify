@@ -126,7 +126,8 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
     cmd.current_dir(&cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
 
     let mut proc = cmd
         .spawn()
@@ -144,18 +145,16 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
     let client = Arc::new(AcpClient::new());
     client.attach(stdout, stdin).await?;
     let caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false } });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-        client.initialize(caps),
-    )
-    .await
-    .map_err(|_| anyhow!("cursor-agent timed out during model discovery"))??;
+    // Hangs up whatever Cursor answers (signed out, it refuses the session),
+    // and `proc` is killed on drop.
     let resp = client
-        .call("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .probe_session(
+            caps,
+            &cwd,
+            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        )
         .await?;
     let (_current, models) = parse_session_models(&resp);
-    client.shutdown().await;
-    // `proc` drops here → the transient ACP server is killed.
     Ok(models)
 }
 

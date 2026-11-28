@@ -125,7 +125,8 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
         .current_dir(&cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
     // Auth: grok needs XAI_API_KEY on the process env; its ACP `authenticate`
     // is non-functional and `session/new` 401s without the key.
     if let Some(key) = crate::providers::keys::get_key("grok") {
@@ -146,18 +147,16 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
     let client = Arc::new(AcpClient::new());
     client.attach(stdout, stdin).await?;
     let caps = json!({ "fs": { "readTextFile": true, "writeTextFile": true } });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-        client.initialize(caps),
-    )
-    .await
-    .map_err(|_| anyhow!("grok timed out during model discovery"))??;
+    // Hangs up whatever Grok answers (signed out, it refuses the session),
+    // and `proc` is killed on drop.
     let resp = client
-        .call("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .probe_session(
+            caps,
+            &cwd,
+            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        )
         .await?;
     let (_current, models) = parse_session_models(&resp);
-    client.shutdown().await;
-    // `proc` drops here → the transient ACP server is killed.
     Ok(models)
 }
 
