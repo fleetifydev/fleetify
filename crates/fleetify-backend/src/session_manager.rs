@@ -233,6 +233,9 @@ impl SessionManager {
     /// `checkout_branch`: Git-mode branch pick — worktree-on sessions check
     /// out this branch in the carved worktree instead of an auto `fleet/…`
     /// one (create-time only; the PATCH-upgrade path passes `None`).
+    ///
+    /// A terminal-linked row (`cli_sessions::is_terminal_linked`), such as
+    /// one the poller surfaced, gets nothing here, not even the planned name.
     pub(crate) async fn attach_git_setup(
         &self,
         pool: &SqlitePool,
@@ -241,6 +244,18 @@ impl SessionManager {
     ) {
         let is_staff = session.title.trim().eq_ignore_ascii_case("staff agent");
         if session.project_path.is_empty() || is_staff {
+            return;
+        }
+        // A session that runs in a terminal works in a folder of the user's
+        // own, where Fleetify sets up no git and carves no branch
+        // (`cli_sessions::linked_folder_in`). So it plans none either: the
+        // name would show in the breadcrumb and the preview card as the
+        // branch the session is on.
+        if crate::services::cli_sessions::is_terminal_linked(session) {
+            tracing::info!(
+                session_id = %session.id,
+                "session.git_setup.skipped (terminal session)"
+            );
             return;
         }
         // Host git can only act on a host checkout.

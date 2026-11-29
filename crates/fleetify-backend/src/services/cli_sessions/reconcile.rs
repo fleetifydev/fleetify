@@ -727,6 +727,38 @@ mod tests {
         assert_eq!(row.status, "idle");
     }
 
+    /// R47: a surfaced row runs in the user's own folder, where Fleetify
+    /// carves no branch (R45). It plans none either: a planned `fleet/…`
+    /// name would show in the breadcrumb and the preview card as the
+    /// session's branch. A session made in Fleetify still plans one, in the
+    /// same folder too.
+    #[tokio::test]
+    async fn a_surfaced_row_plans_no_fleet_branch() {
+        let fx = Fixture::new().await;
+        let terminal = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        let background = fx.live(OTHER, Background, Working, Some(SYSTEM));
+        let mut ordinary = new_row(&terminal);
+
+        fx.tick(&[listing(SYSTEM, Some(vec![terminal, background]))], t0())
+            .await;
+
+        for conversation in [CONV, OTHER] {
+            let row = fx.only_row_for(conversation).await;
+            assert_eq!(row.worktree_branch, None, "origin {:?}", row.origin);
+            assert_eq!(row.worktree_path, None, "origin {:?}", row.origin);
+        }
+
+        ordinary.origin = None;
+        ordinary.claude_session_id = None;
+        let made = fx
+            .sm
+            .create_session(&fx.pool, &fx.cfg, &ordinary, None)
+            .await
+            .expect("an ordinary session is made");
+        let planned = made.worktree_branch.expect("a planned branch");
+        assert!(planned.starts_with("fleet/"), "{planned}");
+    }
+
     #[tokio::test]
     async fn a_session_that_waits_for_the_user_is_idle_and_needs_you() {
         let fx = Fixture::new().await;
