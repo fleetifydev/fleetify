@@ -524,16 +524,26 @@ pub async fn delete(pool: &SqlitePool, account_id: &str, force: bool) -> Result<
             .await?;
     }
 
+    // The isolated home goes first: it holds the account's sign-in. When it
+    // was removed after the row with the error ignored, a locked file (a
+    // CLI still running on Windows) left the credentials on disk with no
+    // account in the app to delete them through. Now the account stays,
+    // and deleting it again finishes the job. A home already gone is fine.
+    if let Some(home) = acc.home_dir.clone() {
+        let removed = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(home))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        match removed {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(AccountError::Io(e)),
+        }
+    }
+
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(account_id)
         .execute(pool)
         .await?;
-
-    if let Some(home) = acc.home_dir.as_deref() {
-        // Best-effort: a missing dir is fine; we never want delete to fail
-        // because the isolated home was already gone.
-        let _ = std::fs::remove_dir_all(home);
-    }
     Ok(())
 }
 
@@ -561,6 +571,62 @@ pub async fn set_default(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn deleting_an_account_removes_its_home_and_keeps_it_when_that_fails() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let insert = |id: &'static str, home: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO accounts (id,user_id,provider_id,label,kind,home_dir,is_default,created_at) \
+                     VALUES (?,'u1','claude-code','Work','cli',?,0,'2026-01-01T00:00:00Z')",
+                )
+                .bind(id)
+                .bind(home)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+
+        let home = dir.path().join("acc-ok");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(".claude/.credentials.json"), "{}").unwrap();
+        insert("acc-ok", home.to_string_lossy().into_owned()).await;
+        delete(&pool, "acc-ok", false).await.unwrap();
+        assert!(!home.exists(), "the sign-in is gone with the account");
+        assert!(get(&pool, "acc-ok").await.unwrap().is_none());
+
+        // A home that is already gone doesn't block the delete.
+        insert(
+            "acc-gone",
+            dir.path().join("never-made").to_string_lossy().into_owned(),
+        )
+        .await;
+        delete(&pool, "acc-gone", false).await.unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("locked");
+            let home = locked.join("acc-stuck");
+            std::fs::create_dir_all(home.join(".claude")).unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let removable = std::fs::create_dir(home.join("probe")).is_ok();
+            if !removable {
+                insert("acc-stuck", home.to_string_lossy().into_owned()).await;
+                let err = delete(&pool, "acc-stuck", false).await.unwrap_err();
+                assert!(matches!(err, AccountError::Io(_)), "{err}");
+                assert!(
+                    get(&pool, "acc-stuck").await.unwrap().is_some(),
+                    "kept, so deleting it again can finish"
+                );
+            }
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
     use super::*;
 
     #[test]
