@@ -52,7 +52,9 @@ const GUARDED_TOOLS: [&str; 2] = [claude::TOOL, "auto"];
 /// about 0.1 s. The second on top is for what comes before those runs (the
 /// accounts are read first), so that the guard doesn't give up on the whole
 /// listing a moment before a hung account's run does: the accounts that
-/// answered still count. A send waits this long while `claude agents` hangs.
+/// answered still count. So a send waits about [`claude::LIST_TIMEOUT`]
+/// while `claude agents` hangs, and at most this long, when what comes
+/// before the runs stalls too.
 ///
 /// It is a check's whole wait, the wait for a listing another check started
 /// included ([`shared_listing`]). That listing started before the check
