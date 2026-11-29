@@ -574,6 +574,11 @@ impl ClaudeBridge {
     /// `--mcp-config <path>` so the agent spawns the configured MCP
     /// servers alongside its built-in tools.
     ///
+    /// The prompt is not part of the argv: `send_message` writes it to the
+    /// CLI's stdin. As the last argument, a message that starts with `-` (a
+    /// pasted bullet list) was parsed as an unknown option and failed the
+    /// turn, and a long one could pass the OS limit on argument length.
+    ///
     /// Staff path (`is_staff = true`) maps to two extra flags faithful
     /// to `sdk_bridge.py:240-265`:
     ///   • `--allowedTools <names>` — constrain claude to `Agent`,
@@ -582,7 +587,7 @@ impl ClaudeBridge {
     ///   • `--agents <json>` — register the 5 STAFF_SUBAGENTS so the
     ///     `Agent` tool can dispatch to `code-reviewer`, `bug-fixer`,
     ///     `test-writer`, `researcher`, `architect`.
-    pub fn build_command(&self, message: &str, mcp_config_path: Option<&str>) -> Vec<String> {
+    pub fn build_command(&self, mcp_config_path: Option<&str>) -> Vec<String> {
         let mut c = vec![
             "claude".into(),
             "-p".into(),
@@ -713,7 +718,6 @@ impl ClaudeBridge {
             c.push("--effort".into());
             c.push(level.into());
         }
-        c.push(message.to_string());
         c
     }
 
@@ -881,7 +885,7 @@ impl ClaudeBridge {
         let mcp_cfg_path = mcp_config
             .as_ref()
             .map(|file| file.path().to_string_lossy().into_owned());
-        let mut cmd = self.build_command(message, mcp_cfg_path.as_deref());
+        let mut cmd = self.build_command(mcp_cfg_path.as_deref());
         // Self-heal an orphaned `--resume` target. If the stored Claude
         // conversation no longer exists on disk (cwd changed, `~/.claude`
         // cleared, or the id was persisted before its transcript was durably
@@ -1042,9 +1046,9 @@ impl ClaudeBridge {
                 args: &cmd[1..],
                 envs: &envs,
                 cwd: &cwd.to_string_lossy(),
-                // claude spawns one-shot (`claude -p …`) and never reads
-                // stdin, so this stays off — the one bridge for which it does.
-                pipe_stdin: false,
+                // `claude -p` with no prompt argument reads the prompt from
+                // stdin, which is where it goes (see `build_command`).
+                pipe_stdin: true,
             },
         )?;
         // One-line dispatch log so the user can grep `claude bridge spawn`
@@ -1075,6 +1079,26 @@ impl ClaudeBridge {
             )
         })?;
         let stderr = child.stderr.take();
+        // Hand over the prompt and close stdin, which tells the CLI the
+        // prompt is complete. From a task: a prompt bigger than the pipe
+        // buffer would otherwise block here until the CLI reads it.
+        if let Some(mut stdin) = child.stdin.take() {
+            let prompt = message.to_string();
+            let session = self.session_id.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                if let Err(e) = stdin.write_all(prompt.as_bytes()).await {
+                    // The CLI exited before reading it (bad flag, no auth):
+                    // its own error is what the turn reports.
+                    tracing::warn!(
+                        target: "fleetify::bridges::claude",
+                        session = %session,
+                        error = %e,
+                        "could not write the prompt to claude's stdin"
+                    );
+                }
+            });
+        }
         *self.child.lock().await = Some(child);
 
         let (tx, rx) = tokio::sync::mpsc::channel::<BridgeEvent>(256);
@@ -1324,6 +1348,92 @@ mod tests {
         assert!(!config.exists(), "{config:?} outlived the turn");
     }
 
+    /// A stand-in `claude` first on PATH: a `/bin/sh` script with the given
+    /// body. HOME, USERPROFILE and FLEETIFY_HOME point into the same temp
+    /// directory, and the script can leave files in `$FLEETIFY_HOME` for the
+    /// test to read. Use it under `home_lock`; dropping it puts the
+    /// environment back.
+    #[cfg(unix)]
+    struct StandInClaude {
+        tmp: tempfile::TempDir,
+        _restore: RestoreEnv,
+    }
+
+    #[cfg(unix)]
+    impl StandInClaude {
+        fn install(body: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = tempfile::tempdir().unwrap();
+            let (bin, home) = (tmp.path().join("bin"), tmp.path().join("home"));
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::create_dir_all(&home).unwrap();
+            let claude = bin.join("claude");
+            std::fs::write(&claude, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let restore = RestoreEnv::saving(&["PATH", "HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let mut dirs = vec![bin];
+            dirs.extend(std::env::split_paths(&path));
+            std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+            for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+                std::env::set_var(name, &home);
+            }
+            Self {
+                tmp,
+                _restore: restore,
+            }
+        }
+
+        /// A file the script left in `$FLEETIFY_HOME`.
+        fn left(&self, name: &str) -> String {
+            let path = self.tmp.path().join("home").join(name);
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+        }
+
+        /// One whole turn: every event up to the end of the stream.
+        async fn turn(&self, bridge: &ClaudeBridge, message: &str) -> Vec<BridgeEvent> {
+            let mut rx = bridge
+                .send_message(message, super::super::BridgeContext::default())
+                .await
+                .expect("the turn starts");
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                let mut events = Vec::new();
+                while let Some(event) = rx.recv().await {
+                    events.push(event);
+                }
+                events
+            })
+            .await
+            .expect("the turn ends")
+        }
+    }
+
+    /// Regression: the prompt was the last argument, so the CLI's option
+    /// parser took a message that starts with `-` (a pasted bullet list) for
+    /// an unknown option and the turn died with exit 1. It goes in on stdin.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_prompt_reaches_the_cli_on_stdin_and_stays_out_of_its_arguments() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let cli = StandInClaude::install(
+            "printf '%s\\n' \"$@\" > \"$FLEETIFY_HOME/args\"\n\
+             cat > \"$FLEETIFY_HOME/stdin\"\n\
+             printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}'\n",
+        );
+        let prompt = "- first bullet\n- second, with \"quotes\" and a ş";
+        let bridge = ClaudeBridge::new("stdin-turn", cli.tmp.path().to_string_lossy());
+        cli.turn(&bridge, prompt).await;
+
+        assert_eq!(cli.left("stdin"), prompt);
+        let args = cli.left("args");
+        assert!(!args.contains("first bullet"), "{args}");
+    }
+
     /// Regression: stderr can quote Turkish text (the prompt, a path, an
     /// upstream error). A byte-2048 cut inside a letter panicked the task
     /// that reports the error, so the session never heard about it.
@@ -1512,7 +1622,7 @@ mod tests {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.model_name = Some("claude-opus-4-7".into());
         b.permission_mode = "acceptEdits".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert_eq!(
             &c[..6],
             &[
@@ -1528,7 +1638,6 @@ mod tests {
         assert!(c
             .windows(2)
             .any(|w| w == ["--permission-mode", "acceptEdits"]));
-        assert_eq!(c.last().unwrap(), "hi");
     }
 
     /// No MCP config can be mounted in a container — the stdio sidecars
@@ -1541,7 +1650,7 @@ mod tests {
         for mode in ["default", "plan", "acceptEdits"] {
             let mut b = ClaudeBridge::new("s", "docker://abc123/work");
             b.permission_mode = mode.into();
-            let c = b.build_command("hi", None);
+            let c = b.build_command(None);
             assert!(
                 c.iter().any(|a| a == "--dangerously-skip-permissions"),
                 "mode {mode} did not force bypass: {c:?}"
@@ -1557,7 +1666,7 @@ mod tests {
     fn local_session_keeps_its_permission_mode() {
         let mut b = ClaudeBridge::new("s", r"C:\proj");
         b.permission_mode = "plan".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(c.windows(2).any(|w| w == ["--permission-mode", "plan"]));
         assert!(!c.iter().any(|a| a == "--dangerously-skip-permissions"));
     }
@@ -1566,7 +1675,7 @@ mod tests {
     fn container_session_mounts_no_mcp_config() {
         let b = ClaudeBridge::new("s", "docker://abc123/work");
         // Even when a path is offered, container mode must not mount it.
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(
             !c.iter().any(|a| a.starts_with("--mcp-config")),
             "container session mounted an MCP config: {c:?}"
@@ -1582,7 +1691,7 @@ mod tests {
     fn container_session_does_not_disable_ask_user_question() {
         let mut b = ClaudeBridge::new("s", "docker://abc123/work");
         b.ask_user_enabled = true;
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(!c.iter().any(|a| a == "--disallowedTools"), "{c:?}");
         assert!(!c.iter().any(|a| a == "AskUserQuestion"), "{c:?}");
     }
@@ -1591,7 +1700,7 @@ mod tests {
     fn local_session_still_disables_ask_user_question() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.ask_user_enabled = true;
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c
             .windows(2)
             .any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
@@ -1600,7 +1709,7 @@ mod tests {
     #[test]
     fn local_session_still_mounts_the_mcp_config() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.iter().any(|a| a == "--mcp-config=/tmp/mcp.json"), "{c:?}");
     }
 
@@ -1641,7 +1750,7 @@ mod tests {
     #[test]
     fn build_command_passes_mcp_config_path_through() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         // `=` form prevents the claude CLI's variadic --mcp-config
         // <configs...> from slurping the trailing prompt as a second
         // MCP path. See the comment in build_command itself.
@@ -1650,8 +1759,6 @@ mod tests {
             !c.iter().any(|a| a == "--mcp-config"),
             "must NOT use space-separated form which slurps positional message"
         );
-        // Message is still the last arg even when --mcp-config is set.
-        assert_eq!(c.last().unwrap(), "hi");
     }
 
     #[test]
@@ -1663,7 +1770,7 @@ mod tests {
         // splices fleet_memory in for staff — and the tool names are only
         // advertised when one is actually mounted, so the path has to be
         // present for this assertion to mean anything.
-        let c = b.build_command("hi", Some("/tmp/fleetify-mcp-test.json"));
+        let c = b.build_command(Some("/tmp/fleetify-mcp-test.json"));
 
         // --system-prompt is set without the prior `--tools ""` pair.
         assert!(c
@@ -1704,7 +1811,7 @@ mod tests {
     #[test]
     fn build_command_non_staff_has_no_tool_restriction() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(!c.iter().any(|s| s == "--allowedTools"));
         assert!(!c.iter().any(|s| s == "--agents"));
     }
@@ -1718,7 +1825,7 @@ mod tests {
         let handler: super::super::permission::PermissionHandler =
             std::sync::Arc::new(|_n, _i| Box::pin(async { false }));
         let b = ClaudeBridge::new("s", "/tmp/x").with_permission_handler(handler);
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.windows(2).any(|w| w
             == [
                 "--permission-prompt-tool",
@@ -1731,7 +1838,7 @@ mod tests {
         // The flag must NOT appear when no handler is wired — claude
         // would otherwise fail with "MCP tool not found".
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(!c.iter().any(|a| a == "--permission-prompt-tool"));
     }
 
@@ -1743,7 +1850,7 @@ mod tests {
         // doesn't hit a permission gate.
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.ask_user_enabled = true;
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(
             c.windows(2)
                 .any(|w| w == ["--disallowedTools", "AskUserQuestion"]),
@@ -1763,7 +1870,7 @@ mod tests {
     #[test]
     fn no_ask_user_leaves_builtin_ask_question_untouched() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(!c.iter().any(|a| a == "AskUserQuestion"));
         assert!(!b
             .mcp_tool_names()
@@ -1780,7 +1887,7 @@ mod tests {
             std::sync::Arc::new(|_n, _i| Box::pin(async { false }));
         let mut b = ClaudeBridge::new("s", "/tmp/x").with_permission_handler(handler);
         b.permission_mode = "acceptEdits".into();
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.iter().any(|a| a == "--permission-mode"));
         assert!(c.windows(2).any(|w| w
             == [
@@ -1800,7 +1907,7 @@ mod tests {
             std::sync::Arc::new(|_n, _i| Box::pin(async { false }));
         let mut b = ClaudeBridge::new("s", "/tmp/x").with_permission_handler(handler);
         b.permission_mode = "bypassPermissions".into();
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert!(c.windows(2).any(|w| w
             == [
@@ -1886,7 +1993,7 @@ mod tests {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.model_name = Some("claude-opus-4-8".into());
         b.effort = "high".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(c.windows(2).any(|w| w == ["--effort", "high"]));
     }
 
@@ -1894,7 +2001,7 @@ mod tests {
     fn build_command_omits_effort_when_unset() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.model_name = Some("claude-opus-4-8".into());
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(!c.iter().any(|a| a == "--effort"));
     }
 
@@ -1902,7 +2009,7 @@ mod tests {
     fn build_command_plan_mode_sets_permission_mode_plan() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.permission_mode = "plan".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(c.windows(2).any(|w| w == ["--permission-mode", "plan"]));
     }
 
@@ -1917,7 +2024,7 @@ mod tests {
         b.is_staff = true;
         // Even when a config path IS handed in, the container branch drops
         // it — so the names must be dropped with it.
-        let c = b.build_command("hi", Some("/tmp/fleetify-mcp-test.json"));
+        let c = b.build_command(Some("/tmp/fleetify-mcp-test.json"));
         let idx = c
             .iter()
             .position(|s| s == "--allowedTools")
