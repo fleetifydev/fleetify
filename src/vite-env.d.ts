@@ -22,8 +22,6 @@ interface GitHubRepoEntry {
 }
 
 interface GitHubLinkPayload {
-  access_token: string;
-  refresh_token: string;
   access_expires_at: string;
   refresh_expires_at: string;
   github_login: string;

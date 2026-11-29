@@ -2196,7 +2196,7 @@ pub async fn git_diff_summary_simple(
 #[tauri::command]
 pub async fn github_get_link() -> serde_json::Value {
     match github_link::get_link().await {
-        Some(l) => serde_json::json!({ "ok": true, "link": l }),
+        Some(l) => serde_json::json!({ "ok": true, "link": github_link::public_link(&l) }),
         None => serde_json::json!({ "ok": true, "link": null }),
     }
 }
