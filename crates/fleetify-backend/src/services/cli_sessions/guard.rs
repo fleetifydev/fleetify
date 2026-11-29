@@ -563,7 +563,10 @@ pub fn refusal_event(session_id: &str, info: &ExternalInfo) -> Value {
 ///   starting with its session start ([`mark_adopted`]).
 ///
 /// A mirror that can't be brought up to date refuses the turn, as a
-/// listing that failed does: whether it may start is unknown.
+/// listing that failed does: whether it may start is unknown. That is a
+/// row linked to a transcript. A row without one has no mirror, and a
+/// catch-up that fails on it (the database can't be read, say) is only
+/// logged.
 pub async fn begin_turn(pool: &SqlitePool, sm: &SessionManager, s: &Session) -> GuardOutcome {
     begin_turn_over(pool, sm, s, shared_listing(pool)).await
 }
@@ -601,11 +604,20 @@ where
         return outcome;
     }
     if let Err(e) = importer::import_session(pool, sm, &s.id).await {
+        // Only a row linked to a transcript has a mirror the turn's end
+        // would skip past. Any other row has nothing to catch up, and
+        // whether its turn may start doesn't depend on it.
+        if s.transcript_path.is_some() {
+            tracing::warn!(
+                session = %s.id,
+                "could not bring the mirror up to date before a turn, so it doesn't start: {e:#}"
+            );
+            return refused_as_unknown(s);
+        }
         tracing::warn!(
             session = %s.id,
-            "could not bring the mirror up to date before a turn, so it doesn't start: {e:#}"
+            "could not look for a mirror to bring up to date before a turn: {e:#}"
         );
-        return refused_as_unknown(s);
     }
     if let Err(e) = mark_adopted(pool, sm, s).await {
         tracing::warn!(session = %s.id, "could not mark the row as adopted: {e:#}");
@@ -2299,6 +2311,31 @@ mod tests {
         let after = serde_json::to_value(reload(&pool, "surfaced").await).unwrap();
         assert_eq!(after, before, "not adopted, no cursor, same status");
         assert_eq!(sm.reported_session_starts(), Vec::<Value>::new());
+    }
+
+    /// A-r1: only a row with a transcript has a mirror to catch up, and so
+    /// something a turn would skip for good. A row with none gets its turn
+    /// when the catch-up fails, as it does when the database can't be
+    /// read (R41): whether it may start doesn't depend on the mirror.
+    #[tokio::test]
+    async fn a_row_with_nothing_to_mirror_gets_its_turn_when_the_catch_up_fails() {
+        let pool = pool().await;
+        let sm = SessionManager::for_tests();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let linked = surfaced_with_a_transcript(&pool, dir.path()).await;
+        let plain = row(&pool, "plain", "account_id = 'system'").await;
+        // The catch-up reads a column that is gone.
+        sqlx::query("ALTER TABLE sessions RENAME COLUMN transcript_leaf TO transcript_leaf_away")
+            .execute(&pool)
+            .await
+            .expect("take the column away");
+        let listings = || async { vec![listing("system", Some(Vec::new()))] };
+
+        let plain_turn = begin_turn_with(&pool, &sm, &plain, false, listings()).await;
+        let linked_turn = begin_turn_with(&pool, &sm, &linked, false, listings()).await;
+
+        assert_eq!(plain_turn, GuardOutcome::Clear);
+        assert_eq!(linked_turn, unknown(None, None));
     }
 
     #[tokio::test]
