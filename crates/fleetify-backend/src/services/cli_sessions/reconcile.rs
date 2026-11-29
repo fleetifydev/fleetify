@@ -290,10 +290,13 @@ pub async fn backfill_adopted(pool: &SqlitePool) -> anyhow::Result<u64> {
 /// - Its state is the busiest of all: Working before NeedsYou before Idle.
 /// - The pid is the first terminal's, the short id the first background
 ///   entry's. Both stay usable, each for letting go of its own holder.
-/// - The transcript is the first one an entry has.
 /// - The name, the account and the folder come from the entry that says who
 ///   holds it: the first terminal, or the first background entry when there
 ///   is none.
+/// - The transcript is the one filed under that folder, which a row made
+///   from the entry runs in and a turn looks in: that entry's, or the first
+///   one an entry in the same folder has. One found under another folder is
+///   never taken.
 pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
     fn busy(state: ExternalState) -> u8 {
         match state {
@@ -323,9 +326,6 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
         if busy(session.state) > busy(kept.state) {
             kept.state = session.state;
         }
-        if kept.transcript.is_none() {
-            kept.transcript = session.transcript.clone();
-        }
         if background {
             if !*has_short_id {
                 kept.short_id = session.short_id.clone();
@@ -333,12 +333,19 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
             }
         } else if kept.where_ == ExternalWhere::Background {
             // The first terminal after background entries: from here on a
-            // terminal holds it.
+            // terminal holds it, in its folder. The transcript goes with
+            // the folder, unless this entry brings none for the same one.
+            if session.transcript.is_some() || session.cwd != kept.cwd {
+                kept.transcript = session.transcript.clone();
+            }
             kept.where_ = ExternalWhere::Terminal;
             kept.pid = session.pid;
             kept.name = session.name.clone();
             kept.account_id = session.account_id.clone();
             kept.cwd = session.cwd.clone();
+        }
+        if kept.transcript.is_none() && session.cwd == kept.cwd {
+            kept.transcript = session.transcript.clone();
         }
     }
     merged
@@ -1974,21 +1981,22 @@ mod tests {
             name: Some("terminal".to_string()),
             ..entry(CONV, Terminal, Idle, Some("/t/terminal"))
         };
-        for (entries, first_transcript) in [
-            (vec![background.clone(), terminal.clone()], "/t/background"),
-            (vec![terminal, background], "/t/terminal"),
+        for entries in [
+            vec![background.clone(), terminal.clone()],
+            vec![terminal, background],
         ] {
             let got = merge(entries);
             assert_eq!((got.where_, got.state), (Terminal, Working));
             assert_eq!(got.pid, Some(11));
             assert_eq!(got.short_id.as_deref(), Some("bg-short"));
-            // The terminal supplies who holds it, so also where and as whom.
+            // The terminal supplies who holds it, so also where and as whom,
+            // and with that the transcript filed under its folder.
             assert_eq!(got.name.as_deref(), Some("terminal"));
             assert_eq!(got.account_id.as_deref(), Some(SYSTEM));
             assert_eq!(got.cwd, "/terminal");
             assert_eq!(
                 got.transcript.as_deref(),
-                Some(std::path::Path::new(first_transcript))
+                Some(std::path::Path::new("/t/terminal"))
             );
         }
 
@@ -2047,6 +2055,57 @@ mod tests {
             Some(vec![entry(CONV, Terminal, Idle, None), codex]),
         )]);
         assert_eq!(merged.len(), 2);
+    }
+
+    /// R-10: one conversation listed with two folders (a terminal's and
+    /// the background supervisor's, say) is merged into the folder of the
+    /// entry that says who holds it. A row made from it runs in that folder,
+    /// and a turn looks for the transcript there, so the transcript has to
+    /// be the one filed under it: taken with the folder, and filled only
+    /// from an entry in the same folder.
+    #[test]
+    fn collapse_keeps_the_transcript_of_the_folder_it_keeps() {
+        let merge = |entries: Vec<LiveSession>| {
+            let mut merged = collapse(&[listing(SYSTEM, Some(entries))]);
+            assert_eq!(merged.len(), 1);
+            merged.remove(0)
+        };
+        let held = |where_, cwd: &str, transcript| LiveSession {
+            cwd: cwd.to_string(),
+            ..entry(CONV, where_, Idle, transcript)
+        };
+        let transcript = |got: &LiveSession| got.transcript.clone();
+        let path = |p: &str| Some(std::path::PathBuf::from(p));
+
+        // The terminal's folder is kept, and none of its transcript is
+        // known: none is taken from the other folder, before or after.
+        for entries in [
+            vec![
+                held(Background, "/a", Some("/t/a")),
+                held(Terminal, "/b", None),
+            ],
+            vec![
+                held(Terminal, "/b", None),
+                held(Background, "/a", Some("/t/a")),
+            ],
+        ] {
+            let got = merge(entries);
+            assert_eq!((got.cwd.as_str(), transcript(&got)), ("/b", None));
+        }
+        // An entry in the folder kept fills it.
+        let got = merge(vec![
+            held(Terminal, "/b", None),
+            held(Background, "/a", Some("/t/a")),
+            held(Background, "/b", Some("/t/b")),
+        ]);
+        assert_eq!(transcript(&got), path("/t/b"));
+        // The background entry's transcript stays when the terminal runs in
+        // the same folder and brings none.
+        let got = merge(vec![
+            held(Background, "/b", Some("/t/b")),
+            held(Terminal, "/b", None),
+        ]);
+        assert_eq!(transcript(&got), path("/t/b"));
     }
 
     #[test]
