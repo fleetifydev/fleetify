@@ -77,44 +77,7 @@ async fn external(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{AuthConfig, AuthState};
-    use crate::models::user::User;
-    use crate::session_manager::SessionManager;
-    use std::sync::Arc;
-
-    const ME: &str = "user-me";
-
-    /// The state the handlers get, over a database of its own.
-    async fn state() -> AppState {
-        let pool = crate::db::init_pool("sqlite::memory:")
-            .await
-            .expect("open in-memory db");
-        let cfg = Arc::new(AuthConfig::from_env());
-        let jwks = crate::auth::default_jwks_cache(&cfg.jwks_url);
-        AppState {
-            auth: AuthState { pool, cfg, jwks },
-            app_cfg: Arc::new(crate::config::AppConfig::load(None).expect("the built-in config")),
-            sm: Box::leak(Box::new(SessionManager::for_tests())),
-            internal_secret: Arc::new("test-secret".to_string()),
-            routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
-            permission_registry: Default::default(),
-            ask_registry: Default::default(),
-            agent_scan_cache: Default::default(),
-            http_health_cache: Default::default(),
-        }
-    }
-
-    /// The signed-in user, as the extractor hands it to a handler.
-    fn me() -> AuthUser {
-        AuthUser(User {
-            id: ME.to_string(),
-            name: None,
-            email: None,
-            external_sub: None,
-            created_at: "2026-01-01T00:00:00Z".to_string(),
-            updated_at: None,
-        })
-    }
+    use crate::test_support::{app_state, me, ME};
 
     /// The body of a `PUT /cli-sessions/settings`, read as the route reads it.
     fn body(enabled: bool) -> Json<Settings> {
@@ -154,7 +117,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_switch_is_on_until_it_is_turned_off() {
-        let st = state().await;
+        let st = app_state().await;
         let Json(shown) = get_settings(State(st.clone()), me()).await;
         assert_eq!(shown, json!({"enabled": true}));
 
@@ -172,7 +135,7 @@ mod tests {
 
     #[tokio::test]
     async fn viewed_marks_the_callers_row_and_a_row_without_an_owner() {
-        let st = state().await;
+        let st = app_state().await;
         insert(&st, "mine", Some(ME)).await;
         insert(&st, "unclaimed", None).await;
 
@@ -185,7 +148,7 @@ mod tests {
 
     #[tokio::test]
     async fn viewing_a_row_again_keeps_when_it_was_first_viewed() {
-        let st = state().await;
+        let st = app_state().await;
         insert(&st, "mine", Some(ME)).await;
         assert!(view(&st, "mine").await.is_ok(), "the first view");
         let first = viewed_at(&st, "mine").await;
@@ -200,7 +163,7 @@ mod tests {
 
     #[tokio::test]
     async fn viewed_leaves_another_users_row_alone() {
-        let st = state().await;
+        let st = app_state().await;
         insert(&st, "theirs", Some("user-someone-else")).await;
 
         let refused = view(&st, "theirs").await;
@@ -214,7 +177,7 @@ mod tests {
 
     #[tokio::test]
     async fn viewed_of_a_row_that_does_not_exist_is_not_found() {
-        let st = state().await;
+        let st = app_state().await;
 
         let refused = view(&st, "no-such-row").await;
 
@@ -225,7 +188,7 @@ mod tests {
     /// else, so nothing is listed for it: no CLI is started here.
     #[tokio::test]
     async fn external_says_a_send_would_start_for_a_row_with_no_conversation() {
-        let st = state().await;
+        let st = app_state().await;
         insert(&st, "mine", Some(ME)).await;
         insert(&st, "unclaimed", None).await;
 
@@ -247,7 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn external_tells_nothing_about_another_users_row() {
-        let st = state().await;
+        let st = app_state().await;
         insert(&st, "theirs", Some("user-someone-else")).await;
 
         let refused = external_of(&st, "theirs").await;
@@ -260,7 +223,7 @@ mod tests {
 
     #[tokio::test]
     async fn external_of_a_row_that_does_not_exist_is_not_found() {
-        let st = state().await;
+        let st = app_state().await;
 
         let refused = external_of(&st, "no-such-row").await;
 

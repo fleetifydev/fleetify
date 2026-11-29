@@ -73,6 +73,43 @@ impl PinnedHome {
     }
 }
 
+/// The id of the user [`me`] is.
+pub const ME: &str = "user-me";
+
+/// The state the routers' handlers get, over an in-memory database of its
+/// own.
+pub async fn app_state() -> crate::routers::AppState {
+    use crate::auth::{AuthConfig, AuthState};
+    let pool = crate::db::init_pool("sqlite::memory:")
+        .await
+        .expect("open in-memory db");
+    let cfg = Arc::new(AuthConfig::from_env());
+    let jwks = crate::auth::default_jwks_cache(&cfg.jwks_url);
+    crate::routers::AppState {
+        auth: AuthState { pool, cfg, jwks },
+        app_cfg: Arc::new(crate::config::AppConfig::load(None).expect("the built-in config")),
+        sm: Box::leak(Box::new(crate::session_manager::SessionManager::for_tests())),
+        internal_secret: Arc::new("test-secret".to_string()),
+        routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
+        permission_registry: Default::default(),
+        ask_registry: Default::default(),
+        agent_scan_cache: Default::default(),
+        http_health_cache: Default::default(),
+    }
+}
+
+/// The signed-in user [`ME`], as the extractor hands it to a handler.
+pub fn me() -> crate::auth::AuthUser {
+    crate::auth::AuthUser(crate::models::user::User {
+        id: ME.to_string(),
+        name: None,
+        email: None,
+        external_sub: None,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        updated_at: None,
+    })
+}
+
 /// Everything logged on this thread while it lives, as plain text. Tests
 /// use it to pin what a log line says, and what it never says.
 ///

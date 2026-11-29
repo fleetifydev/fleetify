@@ -1998,6 +1998,7 @@ fn trunc(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{app_state, me, ME};
 
     /// Regression: deleting a session that has a transcript must actually
     /// delete it. `messages` / `cost_events` / `session_activity` /
@@ -2212,40 +2213,6 @@ mod tests {
         assert_eq!(archived_by.as_deref(), Some("user"));
     }
 
-    /// The state the handlers get, over a database of its own.
-    async fn state() -> AppState {
-        use crate::auth::{AuthConfig, AuthState};
-        use std::sync::Arc;
-        let pool = crate::db::init_pool("sqlite::memory:")
-            .await
-            .expect("open in-memory db");
-        let cfg = Arc::new(AuthConfig::from_env());
-        let jwks = crate::auth::default_jwks_cache(&cfg.jwks_url);
-        AppState {
-            auth: AuthState { pool, cfg, jwks },
-            app_cfg: Arc::new(crate::config::AppConfig::load(None).expect("the built-in config")),
-            sm: Box::leak(Box::new(SessionManager::for_tests())),
-            internal_secret: Arc::new("test-secret".to_string()),
-            routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
-            permission_registry: Default::default(),
-            ask_registry: Default::default(),
-            agent_scan_cache: Default::default(),
-            http_health_cache: Default::default(),
-        }
-    }
-
-    /// The signed-in user, as the extractor hands it to a handler.
-    fn me() -> AuthUser {
-        AuthUser(crate::models::user::User {
-            id: "user-me".to_string(),
-            name: None,
-            email: None,
-            external_sub: None,
-            created_at: "2026-01-01T00:00:00Z".to_string(),
-            updated_at: None,
-        })
-    }
-
     /// A row that mirrors a transcript and holds something in every table
     /// that hangs off `sessions`: a message the mirror imported, one
     /// Fleetify wrote, a cost, an activity and a memory. `set` is applied
@@ -2358,7 +2325,7 @@ mod tests {
     /// worktree with the row, as before.
     #[tokio::test]
     async fn deleting_a_row_open_in_a_terminal_leaves_its_worktree_alone() {
-        let st = state().await;
+        let st = app_state().await;
         let dir = tempfile::tempdir().expect("a temp dir");
         // No repo is where the project folder would be, so a worktree is
         // taken away as a plain folder.
@@ -2472,7 +2439,7 @@ mod tests {
     /// empties a row.
     #[tokio::test]
     async fn archiving_a_surfaced_row_keeps_what_it_holds() {
-        let st = state().await;
+        let st = app_state().await;
         let s = row_with_children(&st.auth.pool, "surfaced", "origin = 'cli'").await;
 
         let Json(answer) = archive_session(State(st.clone()), me(), Path(s.id.clone()))
@@ -2596,7 +2563,7 @@ mod tests {
     /// words a move to another provider gets.
     #[tokio::test]
     async fn clear_empties_a_session_of_fleetifys_own_and_refuses_a_linked_one() {
-        let st = state().await;
+        let st = app_state().await;
         row_on_a_conversation(&st.auth.pool, "plain", "").await;
         row_on_a_conversation(&st.auth.pool, "linked", "origin = 'cli'").await;
 
@@ -2632,10 +2599,10 @@ mod tests {
     /// checks the row as it is when it writes.
     #[tokio::test]
     async fn clear_leaves_a_row_alone_that_became_terminal_linked_after_it_was_read() {
-        let st = state().await;
+        let st = app_state().await;
         row_on_a_conversation(&st.auth.pool, "row", "").await;
         // What Clear reads first: a row of Fleetify's own.
-        let read = owned(&st, "row", "user-me").await.unwrap();
+        let read = owned(&st, "row", ME).await.unwrap();
         assert!(!cli_sessions::is_terminal_linked(&read));
         // The poller finds the conversation open in a terminal.
         sqlx::query(
