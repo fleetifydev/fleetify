@@ -151,7 +151,7 @@ fn judge(s: &Session, continues: Continues<'_>, fresh: Option<&[LiveSession]>) -
             listed_open(entry, release, true)
         }
         Continues::NewestIn(folder) => {
-            let Some(entry) = live.iter().find(|entry| in_folder(&entry.cwd, folder)) else {
+            let Some(entry) = live.iter().find(|entry| same_project(&entry.cwd, folder)) else {
                 return GuardOutcome::Clear;
             };
             // That session is not the row's: the row is tied to no
@@ -290,11 +290,29 @@ async fn id_is_orphaned(pool: &SqlitePool, s: &Session) -> bool {
     }
 }
 
-/// Whether a session started in `cwd` is in `folder`, however each of the
-/// two spells its end. A session whose listing gave no folder is in none.
-pub(super) fn in_folder(cwd: &str, folder: &str) -> bool {
+/// Whether `claude --continue` in `folder` would look where a session
+/// started in `cwd` is filed. A session whose listing gave no folder is
+/// filed nowhere.
+///
+/// Claude Code files a conversation under a project folder it names after
+/// the folder the CLI runs in: every character that isn't an ASCII letter
+/// or digit becomes `-` ([`claude_history::encode_project_dir`]). So
+/// `C:\work\app` and `C:/work/app` are filed together, however each spells
+/// its end, and so are `/work/my-app` and `/work/my_app`. On Windows and
+/// macOS, whose file systems ignore case by default, so are two names that
+/// differ only in case.
+fn same_project(cwd: &str, folder: &str) -> bool {
     const ENDS: [char; 2] = ['/', '\\'];
-    !cwd.is_empty() && cwd.trim_end_matches(ENDS) == folder.trim_end_matches(ENDS)
+    if cwd.is_empty() {
+        return false;
+    }
+    let filed_as = |path: &str| claude_history::encode_project_dir(path.trim_end_matches(ENDS));
+    let (cwd, folder) = (filed_as(cwd), filed_as(folder));
+    if cfg!(any(windows, target_os = "macos")) {
+        cwd.eq_ignore_ascii_case(&folder)
+    } else {
+        cwd == folder
+    }
 }
 
 /// What a round of listings says is open, for a row of `account_id`. `None`
@@ -764,6 +782,60 @@ mod tests {
             decide(&windows, Some(&listed)),
             open_in_its_folder("background", "needs_you")
         );
+    }
+
+    /// R56: `claude --continue` takes the newest conversation filed under
+    /// the project folder Claude Code names after the folder it runs in.
+    /// Two spellings of one folder name the same project folder, and so do
+    /// two folders whose names differ only in characters that aren't ASCII
+    /// letters or digits. On Windows and macOS, whose file systems ignore
+    /// case, so do two that differ only in case.
+    #[tokio::test]
+    async fn a_continue_row_is_refused_however_its_folder_is_spelled() {
+        let pool = pool().await;
+        let case_blind = cfg!(any(windows, target_os = "macos"));
+        for (id, folder, open_in, refused) in [
+            ("slashes", "C:/work/app", r"C:\work\app", true),
+            ("backslashes", r"C:\work\app", "C:/work/app/", true),
+            ("drive", r"c:\work\app", r"C:\work\app", case_blind),
+            ("case", "/work/App", "/work/app", case_blind),
+            ("underscore", "/work/my_app", "/work/my-app", true),
+            ("another", "/work/app", "/work/app-2", false),
+        ] {
+            let s = continue_row(&pool, id, "continue", folder).await;
+            let listed = [live_in(
+                open_in,
+                "two",
+                ExternalWhere::Terminal,
+                ExternalState::Idle,
+            )];
+            let expected = if refused {
+                open_in_its_folder("terminal", "idle")
+            } else {
+                GuardOutcome::Clear
+            };
+            assert_eq!(decide(&s, Some(&listed)), expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_folder_rule_compares_the_project_folders_claude_code_files_under() {
+        let case_blind = cfg!(any(windows, target_os = "macos"));
+        for (cwd, folder, same) in [
+            (r"C:\work\app", "C:/work/app", true),
+            (r"c:\work\app", r"C:\work\app", case_blind),
+            ("/work/App", "/work/app", case_blind),
+            ("/work/app/", "/work/app", true),
+            ("/work/app", r"/work/app\", true),
+            ("/work/my-app", "/work/my_app", true),
+            ("/work/app", "/work/app/sub", false),
+            ("/work/app", "/work/other", false),
+            // A session whose listing gave no folder is filed nowhere.
+            ("", "/work/app", false),
+            ("", "", false),
+        ] {
+            assert_eq!(same_project(cwd, folder), same, "{cwd:?} in {folder:?}");
+        }
     }
 
     #[tokio::test]

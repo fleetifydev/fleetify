@@ -96,7 +96,7 @@ pub const LINKED_FOLDER_REFUSAL: &str =
     "A session that runs in a terminal uses this folder. Fleetify doesn't set up git in it.";
 
 /// Whether `folder` is the folder of a terminal-linked row of `pool`,
-/// however each of the two spells its end.
+/// however the two spell it ([`folder_key`]).
 ///
 /// Such a folder is one the user works in from a terminal: a home or data
 /// folder as likely as a project, and not one they picked in Fleetify. So
@@ -107,7 +107,7 @@ pub const LINKED_FOLDER_REFUSAL: &str =
 ///
 /// Any terminal-linked row counts, an archived one too: the folder is no
 /// more Fleetify's once its row is out of sight.
-pub async fn linked_folder_in(pool: &SqlitePool, folder: &str) -> Result<bool, sqlx::Error> {
+pub async fn linked_folder_in(pool: &SqlitePool, folder: &str) -> anyhow::Result<bool> {
     if folder.is_empty() {
         return Ok(false);
     }
@@ -117,9 +117,40 @@ pub async fn linked_folder_in(pool: &SqlitePool, folder: &str) -> Result<bool, s
     ))
     .fetch_all(pool)
     .await?;
-    Ok(folders
-        .iter()
-        .any(|linked| guard::in_folder(linked, folder)))
+    if folders.is_empty() {
+        return Ok(false);
+    }
+    // The folders that exist are resolved on disk.
+    let folder = folder.to_string();
+    let linked = tokio::task::spawn_blocking(move || {
+        let asked = folder_key(&folder);
+        folders.iter().any(|linked| folder_key(linked) == asked)
+    })
+    .await?;
+    Ok(linked)
+}
+
+/// `folder` in the form that two spellings of one folder share, to compare
+/// folders by. What a row stores stays as it is: Claude Code names its
+/// project folders after the folder exactly as the CLI reports it.
+///
+/// - A folder that exists is resolved the way the disk resolves it
+///   (`fleetify_core::canonicalize_or_keep`): links lead to their folder,
+///   and on Windows the case is the one on disk.
+/// - `\` becomes `/`, and the separators it ends in are dropped.
+/// - On Windows and macOS, whose file systems ignore case by default, case
+///   doesn't count. On Linux it makes another folder.
+///
+/// This reads the disk: call it from a blocking task.
+fn folder_key(folder: &str) -> String {
+    let resolved = fleetify_core::canonicalize_or_keep(std::path::Path::new(folder));
+    let unified = resolved.to_string_lossy().replace('\\', "/");
+    let trimmed = unified.trim_end_matches('/');
+    if cfg!(any(windows, target_os = "macos")) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// [`linked_folder_in`] for the database the running backend has
@@ -139,7 +170,7 @@ pub async fn is_terminal_linked_folder(folder: &str) -> bool {
         return false;
     };
     linked_folder_in(&pool, folder).await.unwrap_or_else(|e| {
-        tracing::warn!("could not tell whether a folder is a terminal session's: {e}");
+        tracing::warn!("could not tell whether a folder is a terminal session's: {e:#}");
         true
     })
 }
@@ -582,6 +613,78 @@ mod tests {
                 linked_folder_in(&pool, folder).await.expect("ask the rows"),
                 linked,
                 "{folder:?}"
+            );
+        }
+    }
+
+    /// R56: the lock is about the folder, however the shell and the CLI
+    /// spell it. A linked row keeps the folder exactly as the CLI reported
+    /// it, and the shell asks with the folder the renderer has. Separators
+    /// may differ, and so may case on Windows and macOS, whose file systems
+    /// ignore it. On Linux, case makes another folder.
+    #[tokio::test]
+    async fn two_spellings_of_a_linked_folder_are_one_folder() {
+        let pool = pool().await;
+        let case_blind = cfg!(any(windows, target_os = "macos"));
+        for (id, folder) in [
+            ("forward", "C:/work/app"),
+            ("back", r"D:\work\site\"),
+            ("cased", "/home/u/Notes"),
+        ] {
+            insert_session(&pool, id, Some("cli")).await;
+            row(&pool, id, &format!("project_path = '{folder}'")).await;
+        }
+
+        for (asked, linked) in [
+            (r"C:\work\app", true),
+            (r"C:\work\app\", true),
+            ("C:/work/app/", true),
+            (r"c:\work\app", case_blind),
+            ("D:/work/site", true),
+            (r"d:\work\site", case_blind),
+            ("/home/u/Notes/", true),
+            ("/home/u/notes", case_blind),
+            ("C:/work/app2", false),
+        ] {
+            assert_eq!(
+                linked_folder_in(&pool, asked).await.expect("ask the rows"),
+                linked,
+                "{asked:?}"
+            );
+        }
+    }
+
+    /// A folder reached through a link is the folder it leads to: what the
+    /// CLI reports is where it runs, and the renderer may hold the link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_folder_reached_through_a_link_is_one_folder() {
+        let pool = pool().await;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).expect("the folder");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("a link to it");
+        let (real, link) = (
+            real.to_str().expect("a UTF-8 path"),
+            link.to_str().expect("a UTF-8 path"),
+        );
+
+        for (stored, asked) in [(real, link), (link, real)] {
+            sqlx::query("DELETE FROM sessions")
+                .execute(&pool)
+                .await
+                .expect("start over");
+            insert_session(&pool, "surfaced", Some("cli")).await;
+            sqlx::query("UPDATE sessions SET project_path = ? WHERE id = 'surfaced'")
+                .bind(stored)
+                .execute(&pool)
+                .await
+                .expect("set the folder");
+
+            assert!(
+                linked_folder_in(&pool, asked).await.expect("ask the rows"),
+                "stored as {stored:?}, asked as {asked:?}"
             );
         }
     }
