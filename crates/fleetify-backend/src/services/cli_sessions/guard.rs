@@ -556,8 +556,11 @@ pub fn refusal_event(session_id: &str, info: &ExternalInfo) -> Value {
 ///   everything the transcript holds by then, so what a terminal wrote and
 ///   wasn't imported yet would otherwise be skipped for good. While another
 ///   turn of Fleetify's runs on the row, the mirror is left as it is: what
-///   the transcript gained since is that turn's, and its own `end_turn`
-///   moves the cursor past both.
+///   the transcript gained since is that turn's. The two turns aren't held
+///   one behind the other (R59), so the one that ends first sets the row's
+///   status while the other still runs. Its `end_turn` moves the cursor
+///   past both as far as they are, but the import tick reads the row again
+///   from then on, and can mirror what the other turn writes after that.
 /// - The row counts as adopted. This comes before the turn's first status
 ///   change: from there on the row is reported like any other session,
 ///   starting with its session start ([`mark_adopted`]).
