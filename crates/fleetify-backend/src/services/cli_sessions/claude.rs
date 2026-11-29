@@ -181,9 +181,13 @@ pub type ClaudeAccount = (Option<String>, PathBuf, Vec<(String, String)>);
 ///    without an account follows the user's main account, which may be
 ///    another one.
 /// 2. The `~/.claude-<name>` dirs the user made with `CLAUDE_CONFIG_DIR`.
-/// 3. The accounts added in Fleetify. When they can't be read, the reason
-///    comes second: the list is short of them, which no caller may take for
-///    "there are none" ([`list_live`]).
+///    Looking for them reads the home folder, which is done on the
+///    blocking pool.
+/// 3. The accounts added in Fleetify.
+///
+/// When the dirs or the accounts can't be read, why comes second: the list
+/// is short of them, which no caller may take for "there are none"
+/// ([`list_live`]).
 pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<String>) {
     let env_for = |dir: &Path| {
         vec![(
@@ -197,13 +201,21 @@ pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<S
         fleetify_core::user_home().join(".claude"),
         Vec::new(),
     )];
-    for (name, dir, _) in accounts::discovered_config_dirs(TOOL) {
-        let env = env_for(&dir);
-        found.push((
-            Some(format!("{}{name}", accounts::DISCOVERED_PREFIX)),
-            dir,
-            env,
-        ));
+    let mut unread = Vec::new();
+    match off_runtime(|| accounts::discovered_config_dirs(TOOL)).await {
+        Ok(discovered) => {
+            for (name, dir, _) in discovered {
+                let env = env_for(&dir);
+                found.push((
+                    Some(format!("{}{name}", accounts::DISCOVERED_PREFIX)),
+                    dir,
+                    env,
+                ));
+            }
+        }
+        Err(e) => unread.push(format!(
+            "could not look for the ~/.claude-<name> config dirs: {e}"
+        )),
     }
     let managed: Result<Vec<(String, String)>, _> = sqlx::query_as(
         "SELECT id, home_dir FROM accounts \
@@ -212,20 +224,23 @@ pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<S
     )
     .fetch_all(pool)
     .await;
-    let managed = match managed {
-        Ok(managed) => managed,
-        Err(e) => {
-            let why = format!("could not read the Claude accounts added in Fleetify: {e}");
-            tracing::debug!("{why}");
-            return (found, Some(why));
+    match managed {
+        Ok(managed) => {
+            for (id, home_dir) in managed {
+                let dir = PathBuf::from(home_dir);
+                let env = env_for(&dir);
+                found.push((Some(id), dir, env));
+            }
         }
-    };
-    for (id, home_dir) in managed {
-        let dir = PathBuf::from(home_dir);
-        let env = env_for(&dir);
-        found.push((Some(id), dir, env));
+        Err(e) => unread.push(format!(
+            "could not read the Claude accounts added in Fleetify: {e}"
+        )),
     }
-    (found, None)
+    let unread = (!unread.is_empty()).then(|| unread.join("; "));
+    if let Some(why) = &unread {
+        tracing::debug!("{why}");
+    }
+    (found, unread)
 }
 
 /// What is open outside Fleetify under every Claude account: one listing per
@@ -277,12 +292,19 @@ async fn list_account((account_id, config_dir, env): ClaudeAccount) -> AccountLi
 }
 
 /// The sessions open under one account, or why they can't be listed.
+///
+/// What reads the disk runs on the blocking pool: the look for the
+/// `projects` folder, and once `claude agents` has answered, the roster,
+/// the parse and the transcript lookups ([`listing_from`]). The poller's
+/// task and a send's guard wait for it without holding a worker of the
+/// async runtime, and the guard's timeout can give up on it.
 async fn sessions_under(
     account_id: Option<&str>,
     config_dir: &Path,
     env: &[(String, String)],
 ) -> Result<Vec<LiveSession>, String> {
-    if !has_projects(config_dir)? {
+    let dir = config_dir.to_path_buf();
+    if !off_runtime(move || has_projects(&dir)).await?? {
         // No transcript is under this config dir, so it holds no
         // conversation a row could show or a turn of Fleetify's could
         // continue. Not asking also keeps `claude` from being started on a
@@ -293,8 +315,22 @@ async fn sessions_under(
     // listing runs is left out all the same.
     let since = spawned::since_now();
     let bytes = agents_json(env).await?;
-    listing_from(&bytes, account_id, config_dir, since)
+    let (account_id, config_dir) = (account_id.map(str::to_string), config_dir.to_path_buf());
+    off_runtime(move || listing_from(&bytes, account_id.as_deref(), &config_dir, since))
+        .await?
         .ok_or_else(|| "`claude agents --json` printed something that is not a listing".to_string())
+}
+
+/// `work`, run on the blocking pool: it reads the disk. An error when it
+/// could not be finished (it panicked).
+async fn off_runtime<T, W>(work: W) -> Result<T, String>
+where
+    T: Send + 'static,
+    W: FnOnce() -> T + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("the listing's work on the disk could not be finished: {e}"))
 }
 
 /// Whether a config dir has the `projects` folder transcripts are kept in.
