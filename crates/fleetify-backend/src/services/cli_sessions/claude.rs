@@ -186,6 +186,14 @@ pub type ClaudeAccount = (Option<String>, PathBuf, Vec<(String, String)>);
 ///    blocking pool.
 /// 3. The accounts added in Fleetify.
 ///
+/// When `CLAUDE_CONFIG_DIR` points at one of those `~/.claude-<name>` dirs,
+/// however it spells it, System and that dir are one account. It is listed
+/// once, under the dir's id (`dir:.claude-<name>`), which runs `claude`
+/// with the variable set ([`accounts::resolve_env`]): a row listed under it
+/// resumes there whatever Fleetify's environment says at the next start.
+/// Under System's id it would resume in `~/.claude` once the variable is
+/// gone.
+///
 /// When the dirs or the accounts can't be read, why comes second: the list
 /// is short of them, which no caller may take for "there are none"
 /// ([`list_live`]).
@@ -198,13 +206,28 @@ pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<S
             .unwrap_or_default()
     };
 
+    let override_dir = accounts::config_dir_override(TOOL);
+    let discovered = off_runtime(move || {
+        let discovered = accounts::discovered_config_dirs(TOOL);
+        // Both sides as the disk resolves them: `..`, links, a trailing `/`.
+        let system_is_discovered = override_dir.is_some_and(|dir| {
+            let dir = fleetify_core::canonicalize_or_keep(&dir);
+            discovered
+                .iter()
+                .any(|(_, found, _)| fleetify_core::canonicalize_or_keep(found) == dir)
+        });
+        (discovered, system_is_discovered)
+    })
+    .await;
+
     let mut found = Vec::new();
-    if let Some(dir) = accounts::system_config_dir(TOOL) {
+    let system_is_discovered = matches!(discovered, Ok((_, true)));
+    if let Some(dir) = accounts::system_config_dir(TOOL).filter(|_| !system_is_discovered) {
         found.push((Some(SYSTEM_ACCOUNT_ID.to_string()), dir, Vec::new()));
     }
     let mut unread = Vec::new();
-    match off_runtime(|| accounts::discovered_config_dirs(TOOL)).await {
-        Ok(discovered) => {
+    match discovered {
+        Ok((discovered, _)) => {
             for (name, dir, _) in discovered {
                 let env = env_for(&dir);
                 found.push((
@@ -1366,6 +1389,60 @@ mod tests {
         std::env::set_var("CLAUDE_CONFIG_DIR", "");
         let (empty, _) = claude_accounts(&pool).await;
         assert_eq!(system_dir(&empty), home.path().join(".claude"));
+    }
+
+    /// L-11: when `$CLAUDE_CONFIG_DIR` points at one of the
+    /// `~/.claude-<name>` dirs, however it spells it, the System account
+    /// is that dir's account. It is listed once, under the id of its own
+    /// (`dir:.claude-<name>`), which a turn resumes under whatever the
+    /// environment says at the next start: System follows the variable,
+    /// and a row listed under it would resume in `~/.claude` once the
+    /// variable is gone.
+    // The lock serialises changes to the environment against the other
+    // tests; the awaited database calls never contend on it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_config_dir_the_variable_points_at_is_listed_once_under_its_own_id() {
+        let home = tempfile::tempdir().unwrap();
+        let _pin = crate::test_support::PinnedHome::new(home.path());
+        for dir in [".claude-2", ".claude-work"] {
+            std::fs::create_dir_all(home.path().join(dir)).unwrap();
+        }
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let work = home.path().join(".claude-work");
+        std::env::set_var(
+            "CLAUDE_CONFIG_DIR",
+            home.path()
+                .join(".claude-2")
+                .join("..")
+                .join(".claude-work"),
+        );
+
+        let (got, unread) = claude_accounts(&pool).await;
+
+        assert_eq!(unread, None);
+        let config_dir = |dir: &Path| {
+            vec![(
+                "CLAUDE_CONFIG_DIR".to_string(),
+                dir.to_string_lossy().into_owned(),
+            )]
+        };
+        let two = home.path().join(".claude-2");
+        assert_eq!(
+            got,
+            vec![
+                (
+                    Some("dir:.claude-2".to_string()),
+                    two.clone(),
+                    config_dir(&two)
+                ),
+                (
+                    Some("dir:.claude-work".to_string()),
+                    work.clone(),
+                    config_dir(&work)
+                ),
+            ]
+        );
     }
 
     // The lock serialises changes to the environment against the other

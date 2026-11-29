@@ -251,11 +251,22 @@ pub fn config_dir_spec(provider_id: &str) -> Option<(&'static str, &'static str)
 /// ([`resolve_env`]), so the agent inherits Fleetify's, and keeps its
 /// sessions where this says. A variable set to nothing counts as unset.
 pub fn system_config_dir(provider_id: &str) -> Option<PathBuf> {
-    let (env_var, basename) = config_dir_spec(provider_id)?;
-    Some(match std::env::var_os(env_var) {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => fleetify_core::user_home().join(basename),
-    })
+    let (_, basename) = config_dir_spec(provider_id)?;
+    Some(
+        config_dir_override(provider_id)
+            .unwrap_or_else(|| fleetify_core::user_home().join(basename)),
+    )
+}
+
+/// Where the variable of a config-dir agent ([`config_dir_spec`]) points in
+/// Fleetify's environment, which makes that folder the System account's
+/// config dir ([`system_config_dir`]). `None` while it is unset or set to
+/// nothing, and for an agent that isolates by HOME instead.
+pub fn config_dir_override(provider_id: &str) -> Option<PathBuf> {
+    let (env_var, _) = config_dir_spec(provider_id)?;
+    std::env::var_os(env_var)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Prefix that marks a discovered (on-disk, not Fleetify-managed) config-dir
