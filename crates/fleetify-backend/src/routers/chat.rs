@@ -2804,21 +2804,16 @@ async fn process_direct_dispatches(
         // handler's subscribe path).
         let pool = st.auth.pool.clone();
         let sm = st.sm;
-        let staff_sid_owned = staff_sid.to_string();
-        let target_owned = target.clone();
-        let task_for_card = d.task.clone();
+        let run = DispatchRun {
+            caller_sid: staff_sid.to_string(),
+            target: target.clone(),
+            task: full_task,
+            task_for_card: d.task.clone(),
+            task_message_id,
+            routing: routing_res,
+        };
         tokio::spawn(async move {
-            run_dispatched_task(
-                pool,
-                sm,
-                staff_sid_owned,
-                target_owned,
-                full_task,
-                task_for_card,
-                task_message_id,
-                routing_res,
-            )
-            .await;
+            run_dispatched_task(pool, sm, run).await;
         });
     }
 
@@ -3019,21 +3014,16 @@ async fn handle_staff_dispatch_tokens(
 
         let pool = st.auth.pool.clone();
         let sm = st.sm;
-        let staff_sid_owned = staff_sid.to_string();
-        let target_owned = target.clone();
-        let task_for_card = d.task.clone();
+        let run = DispatchRun {
+            caller_sid: staff_sid.to_string(),
+            target: target.clone(),
+            task: full_task,
+            task_for_card: d.task.clone(),
+            task_message_id,
+            routing: routing_res,
+        };
         tokio::spawn(async move {
-            run_dispatched_task(
-                pool,
-                sm,
-                staff_sid_owned,
-                target_owned,
-                full_task,
-                task_for_card,
-                task_message_id,
-                routing_res,
-            )
-            .await;
+            run_dispatched_task(pool, sm, run).await;
         });
     }
 
@@ -3192,6 +3182,29 @@ async fn inject_agent_context(pool: &sqlx::SqlitePool, target_id: &str, limit: i
     out.join("\n")
 }
 
+/// One task a dispatch hands to an agent, with what its run needs
+/// ([`run_dispatched_task_internal`]). Every dispatch path builds one:
+/// Fleet's `[[DISPATCH:]]` and `@mention` tokens, the dispatch tool and Fleet
+/// Hub's batches (`dispatch_exec`), and a spawned agent's first task
+/// (`spawn`). Named fields, so that no two of its strings can trade places.
+pub(crate) struct DispatchRun {
+    /// The session that dispatched the task. Its transcript gets the result
+    /// card, and its socket the live events of the run.
+    pub(crate) caller_sid: String,
+    /// The session that runs the task.
+    pub(crate) target: Session,
+    /// What the target's agent is given: the task, with whatever context the
+    /// dispatch path puts around it.
+    pub(crate) task: String,
+    /// The task as the result card shows it.
+    pub(crate) task_for_card: String,
+    /// The message that holds the task on the target, which every dispatch
+    /// path stores before the run. A run that gets no turn deletes it.
+    pub(crate) task_message_id: String,
+    /// The model and the route layer-2 routing picked for the run.
+    pub(crate) routing: crate::services::routing::persist::RoutingResolution,
+}
+
 /// Background task: run the target's bridge with `task` and emit a
 /// `dispatch_result` on the staff session's broadcast channel when
 /// done (success or failure). Faithful with `_run_agent_task` minus
@@ -3201,16 +3214,10 @@ async fn inject_agent_context(pool: &sqlx::SqlitePool, target_id: &str, limit: i
 /// as the staff `[[DISPATCH:]]` path. Same behaviour — the "staff"
 /// session here is whichever agent invoked the MCP tool, and its
 /// transcript receives the `dispatch_result` card.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_dispatched_task_internal(
     pool: sqlx::SqlitePool,
     sm: &'static crate::session_manager::SessionManager,
-    caller_sid: String,
-    target: Session,
-    task: String,
-    task_for_card: String,
-    task_message_id: String,
-    routing_res: crate::services::routing::persist::RoutingResolution,
+    run: DispatchRun,
 ) {
     // The MCP `dispatch_to_agent` path (a non-staff agent dispatching a
     // sub-agent) has no `[[DISPATCH:]]` token to ack, so unlike the staff
@@ -3222,12 +3229,12 @@ pub(crate) async fn run_dispatched_task_internal(
     // creates the sub-agent task WITHOUT a duplicate "Dispatching…" chat
     // bubble.
     sm.send_to_session_ws(
-        &caller_sid,
+        &run.caller_sid,
         json!({
             "type": "dispatch_ack",
-            "session_id": caller_sid,
-            "target_id": target.id,
-            "task": task,
+            "session_id": run.caller_sid,
+            "target_id": run.target.id,
+            "task": run.task,
             "success": true,
             "tool_card": true,
             "message": "Dispatched",
@@ -3241,17 +3248,7 @@ pub(crate) async fn run_dispatched_task_internal(
     // The user's own foreground turn (run_send_flow) is intentionally NOT
     // gated, so direct interaction stays responsive.
     let _permit = crate::services::admission::acquire_agent_permit().await;
-    run_dispatched_task(
-        pool,
-        sm,
-        caller_sid,
-        target,
-        task,
-        task_for_card,
-        task_message_id,
-        routing_res,
-    )
-    .await
+    run_dispatched_task(pool, sm, run).await
 }
 
 /// Hard wall-clock cap on a single dispatched run. Matches the Python
@@ -3263,17 +3260,19 @@ pub(crate) async fn run_dispatched_task_internal(
 /// hung subprocess) and the user is better served by a clean failure.
 const DISPATCH_TIMEOUT_SECS: u64 = 12 * 60;
 
-#[allow(clippy::too_many_arguments)]
 async fn run_dispatched_task(
     pool: sqlx::SqlitePool,
     sm: &'static crate::session_manager::SessionManager,
-    staff_sid: String,
-    target: Session,
-    task: String,
-    task_for_card: String,
-    task_message_id: String,
-    routing_res: crate::services::routing::persist::RoutingResolution,
+    run: DispatchRun,
 ) {
+    let DispatchRun {
+        caller_sid: staff_sid,
+        target,
+        task,
+        task_for_card,
+        task_message_id,
+        routing: routing_res,
+    } = run;
     let target_id = target.id.clone();
 
     if !admit_dispatch(

@@ -158,23 +158,17 @@ pub async fn dispatch_one(
 
     let pool = st.auth.pool.clone();
     let sm = st.sm;
-    let caller_owned = caller.to_string();
-    let target_owned = target.clone();
-    let task_owned = task.to_string();
-    let task_for_card = task.to_string();
+    let run = crate::routers::chat::DispatchRun {
+        caller_sid: caller.to_string(),
+        target: target.clone(),
+        task: task.to_string(),
+        task_for_card: task.to_string(),
+        task_message_id,
+        routing: routing_res,
+    };
     sm.set_dispatch_chain(&target.id, target_chain);
     let join = tokio::spawn(async move {
-        crate::routers::chat::run_dispatched_task_internal(
-            pool,
-            sm,
-            caller_owned,
-            target_owned,
-            task_owned,
-            task_for_card,
-            task_message_id,
-            routing_res,
-        )
-        .await;
+        crate::routers::chat::run_dispatched_task_internal(pool, sm, run).await;
     });
     Ok((target, join))
 }

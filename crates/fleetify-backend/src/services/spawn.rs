@@ -605,22 +605,16 @@ pub async fn create(
 
         let pool = st.auth.pool.clone();
         let sm = st.sm;
-        let result_sid = kick_result_sid.unwrap_or(&session.id).to_string();
-        let target = session.clone();
-        let task_owned = task.to_string();
-        let task_card = task.to_string();
+        let run = crate::routers::chat::DispatchRun {
+            caller_sid: kick_result_sid.unwrap_or(&session.id).to_string(),
+            target: session.clone(),
+            task: task.to_string(),
+            task_for_card: task.to_string(),
+            task_message_id,
+            routing: routing_res,
+        };
         tokio::spawn(async move {
-            crate::routers::chat::run_dispatched_task_internal(
-                pool,
-                sm,
-                result_sid,
-                target,
-                task_owned,
-                task_card,
-                task_message_id,
-                routing_res,
-            )
-            .await;
+            crate::routers::chat::run_dispatched_task_internal(pool, sm, run).await;
         });
     }
 
