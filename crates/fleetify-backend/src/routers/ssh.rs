@@ -194,11 +194,20 @@ fn parse_ssh_config(text: &str) -> Vec<Value> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut parts = line.splitn(2, char::is_whitespace);
-        let Some(key) = parts.next() else { continue };
-        let Some(value) = parts.next() else { continue };
+        // `Key value` or `Key=value` (ssh_config allows either).
+        let Some((key, value)) = line.split_once(|c: char| c.is_whitespace() || c == '=') else {
+            continue;
+        };
         let key = key.to_lowercase();
-        let value = value.trim();
+        let value = value.trim_start();
+        let value = value.strip_prefix('=').unwrap_or(value).trim();
+        if key == "match" {
+            // A Match block ends the Host block before it. Not treated as
+            // one, its settings (often `User root` for some pattern)
+            // overwrote the preceding host's.
+            flush(&mut blocks, current.take());
+            continue;
+        }
         if key == "host" {
             flush(&mut blocks, current.take());
             // Skip wildcards / pattern lists.
@@ -341,6 +350,22 @@ mod tests {
         assert_eq!(parsed[0]["host"], "real.example.com");
         assert_eq!(parsed[0]["user"], "loseu");
         assert_eq!(parsed[0]["label"], "actual");
+    }
+
+    #[test]
+    fn a_match_block_does_not_change_the_host_before_it() {
+        let cfg = "\
+            Host prod\n    HostName prod.example.com\n    User deploy\n    Port 2222\n\
+            Match host *.internal\n    User root\n    Port 22\n\
+            Host=eq\n  HostName = eq.example.com\n  User=me\n\
+        ";
+        let parsed = parse_ssh_config(cfg);
+        assert_eq!(parsed.len(), 2, "{parsed:?}");
+        assert_eq!(parsed[0]["user"], "deploy");
+        assert_eq!(parsed[0]["port"], 2222);
+        assert_eq!(parsed[1]["label"], "eq");
+        assert_eq!(parsed[1]["host"], "eq.example.com");
+        assert_eq!(parsed[1]["user"], "me");
     }
 
     #[test]
