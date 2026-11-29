@@ -515,25 +515,60 @@ async fn next_round_worktree(
 /// session stripped of its transcript but still alive.
 async fn hard_delete_session(pool: &sqlx::SqlitePool, id: &str) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
+    delete_children(&mut tx, id).await?;
+    sqlx::query("DELETE FROM sessions WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+/// Delete what hangs off session `id`: its messages, and its rows in the
+/// other tables that reference `sessions(id)` without a cascade
+/// ([`hard_delete_session`] says why that matters).
+async fn delete_children(conn: &mut sqlx::SqliteConnection, id: &str) -> Result<(), sqlx::Error> {
     for sql in [
         "DELETE FROM messages WHERE session_id = ?",
         "DELETE FROM cost_events WHERE session_id = ?",
         "DELETE FROM session_activity WHERE session_id = ?",
         "DELETE FROM session_memory WHERE session_id = ?",
-        "DELETE FROM sessions WHERE id = ?",
     ] {
-        sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+        sqlx::query(sql).bind(id).execute(&mut *conn).await?;
     }
-    tx.commit().await
+    Ok(())
+}
+
+/// The Delete of a row that has to stay as a dismissal
+/// ([`remove_session_row`]): everything the row held goes, as for a row
+/// deleted for real, and the row itself is archived as the user's.
+///
+/// That takes its messages, mirrored or Fleetify's own, and its cursor in
+/// the transcript, so a row the user brings back from the archive reads the
+/// transcript from the start. A plain archive keeps it all
+/// ([`reconcile::dismiss`]). One transaction, like the hard delete.
+async fn empty_and_dismiss(pool: &sqlx::SqlitePool, id: &str) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    delete_children(&mut tx, id).await?;
+    sqlx::query(
+        "UPDATE sessions SET transcript_offset = NULL, transcript_leaf = NULL WHERE id = ?",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    reconcile::dismiss(&mut *tx, id, chrono::Utc::now()).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Take a session's row away for the user who deleted it.
 ///
 /// A deleted row must not come back five seconds later. So a row the poller
 /// surfaced (a session from a terminal or from Claude's background), and any
-/// row whose session is open elsewhere right now, is archived as a dismissal
-/// instead of deleted: the row left behind is what keeps the poller from
-/// surfacing the conversation again while its CLI is still open.
+/// row whose session is open elsewhere right now, stays as an archived
+/// dismissal instead: the row left behind is what keeps the poller from
+/// surfacing the conversation again while its CLI is still open. It is
+/// emptied all the same ([`empty_and_dismiss`]), since Delete promises that
+/// the messages go.
 ///
 /// Every other row is deleted for real, a row of Fleetify's own whose
 /// terminal session has closed among them. That conversation shows up again
@@ -541,7 +576,7 @@ async fn hard_delete_session(pool: &sqlx::SqlitePool, id: &str) -> Result<(), sq
 async fn remove_session_row(pool: &sqlx::SqlitePool, s: &Session) -> Result<(), ApiError> {
     let surfaced = matches!(s.origin.as_deref(), Some("cli" | "claude-bg"));
     if surfaced || s.external_where.is_some() {
-        reconcile::dismiss(pool, &s.id, chrono::Utc::now()).await?;
+        empty_and_dismiss(pool, &s.id).await?;
     } else {
         hard_delete_session(pool, &s.id).await?;
     }
@@ -2141,6 +2176,178 @@ mod tests {
         assert_eq!(id, "open");
         assert!(archived_at.is_some());
         assert_eq!(archived_by.as_deref(), Some("user"));
+    }
+
+    /// The state the handlers get, over a database of its own.
+    async fn state() -> AppState {
+        use crate::auth::{AuthConfig, AuthState};
+        use std::sync::Arc;
+        let pool = crate::db::init_pool("sqlite::memory:")
+            .await
+            .expect("open in-memory db");
+        let cfg = Arc::new(AuthConfig::from_env());
+        let jwks = crate::auth::default_jwks_cache(&cfg.jwks_url);
+        AppState {
+            auth: AuthState { pool, cfg, jwks },
+            app_cfg: Arc::new(crate::config::AppConfig::load(None).expect("the built-in config")),
+            sm: Box::leak(Box::new(SessionManager::for_tests())),
+            internal_secret: Arc::new("test-secret".to_string()),
+            routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
+            permission_registry: Default::default(),
+            ask_registry: Default::default(),
+            agent_scan_cache: Default::default(),
+            http_health_cache: Default::default(),
+        }
+    }
+
+    /// The signed-in user, as the extractor hands it to a handler.
+    fn me() -> AuthUser {
+        AuthUser(crate::models::user::User {
+            id: "user-me".to_string(),
+            name: None,
+            email: None,
+            external_sub: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: None,
+        })
+    }
+
+    /// A row that mirrors a transcript and holds something in every table
+    /// that hangs off `sessions`: a message the mirror imported, one
+    /// Fleetify wrote, a cost, an activity and a memory. `set` is applied
+    /// as `UPDATE sessions SET <set>`.
+    async fn row_with_children(pool: &sqlx::SqlitePool, id: &str, set: &str) -> Session {
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,created_at,transcript_path,\
+             transcript_offset,transcript_leaf) \
+             VALUES (?,?,'claude-code','claude-code','2026-01-01T00:00:00Z',\
+                     '/home/u/.claude/projects/-home-u-p/conv.jsonl',120,'a1')",
+        )
+        .bind(id)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        for sql in [
+            "INSERT INTO messages (id,session_id,role,content,timestamp,upstream_uuid) \
+             VALUES (?1 || '-m1',?1,'user','hi','2026-01-01T00:00:01Z','u1')",
+            "INSERT INTO messages (id,session_id,role,content,timestamp) \
+             VALUES (?1 || '-m2',?1,'user','from Fleetify','2026-01-01T00:00:02Z')",
+            "INSERT INTO cost_events (id,session_id,model,cost_usd,timestamp) \
+             VALUES (?1 || '-c1',?1,'claude-opus-5',0.01,'2026-01-01T00:00:03Z')",
+            "INSERT INTO session_activity (id,session_id,kind,summary,ts) \
+             VALUES (?1 || '-a1',?1,'status','running','2026-01-01T00:00:04Z')",
+            "INSERT INTO session_memory (id,session_id,title,content,created_at) \
+             VALUES (?1 || '-s1',?1,'note','remember','2026-01-01T00:00:05Z')",
+        ] {
+            sqlx::query(sql).bind(id).execute(pool).await.unwrap();
+        }
+        sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// How many rows of each table that hangs off `sessions` belong to `id`.
+    async fn children(pool: &sqlx::SqlitePool, id: &str) -> Vec<(&'static str, i64)> {
+        let mut counts = Vec::new();
+        for table in [
+            "messages",
+            "cost_events",
+            "session_activity",
+            "session_memory",
+        ] {
+            let (n,): (i64,) = sqlx::query_as(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE session_id = ?"
+            ))
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            counts.push((table, n));
+        }
+        counts
+    }
+
+    /// R53: Delete keeps a dismissed row only as the tombstone that stops
+    /// the poller from surfacing its conversation again. What the row held
+    /// goes, as for a row deleted for real: every message, mirrored or not,
+    /// and every row that hangs off it. Its cursor goes too, so a row that
+    /// comes back reads its transcript from the start.
+    #[tokio::test]
+    async fn deleting_a_dismissed_row_takes_what_it_held() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        for (id, set) in [
+            (
+                "surfaced",
+                "origin = 'cli', adopted_at = '2026-01-01T00:00:00Z'",
+            ),
+            (
+                "open",
+                "external_where = 'terminal', external_state = 'idle', \
+                 external_seen_at = '2026-11-27T10:00:00+00:00'",
+            ),
+        ] {
+            let s = row_with_children(&pool, id, set).await;
+
+            remove_session_row(&pool, &s).await.unwrap();
+
+            let left = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .expect("the row stays");
+            assert!(left.archived_at.is_some(), "{id} is archived");
+            assert_eq!(left.archived_by.as_deref(), Some("user"), "{id}");
+            assert_eq!(
+                (left.transcript_offset, left.transcript_leaf),
+                (None, None),
+                "{id}: no cursor"
+            );
+            assert_eq!(left.transcript_path, s.transcript_path, "{id}");
+            for (table, n) in children(&pool, id).await {
+                assert_eq!(n, 0, "{id}: {table}");
+            }
+        }
+    }
+
+    /// Archive is a dismissal too, and keeps everything: only Delete
+    /// empties a row.
+    #[tokio::test]
+    async fn archiving_a_surfaced_row_keeps_what_it_holds() {
+        let st = state().await;
+        let s = row_with_children(&st.auth.pool, "surfaced", "origin = 'cli'").await;
+
+        let Json(answer) = archive_session(State(st.clone()), me(), Path(s.id.clone()))
+            .await
+            .expect("the row is archived");
+
+        assert_eq!(answer["ok"], true);
+        let left = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(&s.id)
+            .fetch_one(&st.auth.pool)
+            .await
+            .unwrap();
+        assert_eq!(left.archived_by.as_deref(), Some("user"));
+        assert_eq!(
+            (left.transcript_offset, left.transcript_leaf),
+            (Some(120), Some("a1".to_string()))
+        );
+        assert_eq!(
+            children(&st.auth.pool, &s.id).await,
+            [
+                ("messages", 2),
+                ("cost_events", 1),
+                ("session_activity", 1),
+                ("session_memory", 1)
+            ]
+        );
     }
 
     /// Reset gives up the CLI conversation a session is on, so that its next

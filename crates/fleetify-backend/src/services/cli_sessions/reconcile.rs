@@ -138,15 +138,17 @@ pub async fn close_all_and_archive(
 
 /// The user's own archive or delete of a row. Unlike the 24 h rule's archive
 /// it is a dismissal: the poller never brings the conversation back.
-pub async fn dismiss(
-    pool: &SqlitePool,
-    session_id: &str,
-    now: DateTime<Utc>,
-) -> anyhow::Result<()> {
+///
+/// Only the row's archive columns change. What else a delete takes is the
+/// caller's to say: on `db`, a transaction it runs, or the pool.
+pub async fn dismiss<'e, E>(db: E, session_id: &str, now: DateTime<Utc>) -> anyhow::Result<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
     sqlx::query("UPDATE sessions SET archived_at = ?, archived_by = 'user' WHERE id = ?")
         .bind(now.to_rfc3339())
         .bind(session_id)
-        .execute(pool)
+        .execute(db)
         .await?;
     Ok(())
 }
@@ -466,6 +468,14 @@ async fn mark_open(
 /// and that the user never sent to, opened or pinned. Not a dismissal: a row
 /// archived here comes back when its session is open again.
 ///
+/// What such a row holds is a copy of its transcript: the mirror makes one
+/// of every surfaced row, looked at or not, and the row was never adopted,
+/// so none of its messages is Fleetify's own. The copy goes with the
+/// archive, in the same transaction: the imported messages, and the cursor
+/// that says how far they go. A row that comes back reads its transcript
+/// from the start, as a new row does, and a row looked at in the archive
+/// is shown from the transcript.
+///
 /// A surfaced row that isn't open and was never closed here has no close
 /// time to count from, so it gets one first. Those are the background rows
 /// from before this change whose session ended while nothing watched it.
@@ -482,23 +492,33 @@ async fn archive_untouched(pool: &SqlitePool, now: DateTime<Utc>) -> anyhow::Res
 
     // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
     let cutoff = (now - Duration::hours(AUTO_ARCHIVE_AFTER_HOURS)).to_rfc3339();
-    let done = sqlx::query(&format!(
-        "UPDATE sessions SET archived_at = ?, archived_by = 'auto' \
+    let mut tx = pool.begin().await?;
+    let archived: Vec<String> = sqlx::query_scalar(&format!(
+        "UPDATE sessions SET archived_at = ?, archived_by = 'auto', \
+         transcript_offset = NULL, transcript_leaf = NULL \
          WHERE origin IN ('cli','claude-bg') AND archived_at IS NULL \
-         AND external_where IS NULL AND {UNTOUCHED_SQL} AND external_closed_at <= ?"
+         AND external_where IS NULL AND {UNTOUCHED_SQL} AND external_closed_at <= ? \
+         RETURNING id"
     ))
     .bind(&stamp)
     .bind(cutoff)
-    .execute(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(done.rows_affected() as usize)
+    for id in &archived {
+        sqlx::query("DELETE FROM messages WHERE session_id = ? AND upstream_uuid IS NOT NULL")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(archived.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::session::Session;
-    use crate::services::cli_sessions::spawned;
+    use crate::services::cli_sessions::{importer, spawned};
     use ExternalState::{Idle, NeedsYou, Working};
     use ExternalWhere::{Background, Terminal};
 
@@ -683,6 +703,53 @@ mod tests {
             .await
             .expect("insert message");
         }
+
+        /// The messages of `session`, by id.
+        async fn messages(&self, session: &str) -> Vec<String> {
+            sqlx::query_scalar("SELECT id FROM messages WHERE session_id = ? ORDER BY id")
+                .bind(session)
+                .fetch_all(&self.pool)
+                .await
+                .expect("read the messages")
+        }
+
+        /// The upstream uuids of the messages the mirror imported into
+        /// `session`, in transcript order.
+        async fn imported(&self, session: &str) -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT upstream_uuid FROM messages \
+                 WHERE session_id = ? AND upstream_uuid IS NOT NULL ORDER BY timestamp, rowid",
+            )
+            .bind(session)
+            .fetch_all(&self.pool)
+            .await
+            .expect("read the messages")
+        }
+
+        /// `session`'s cursor in its transcript.
+        async fn cursor(&self, session: &str) -> (Option<i64>, Option<String>) {
+            let row = self.row(session).await;
+            (row.transcript_offset, row.transcript_leaf)
+        }
+    }
+
+    /// A transcript a terminal's `claude` wrote: one exchange, prompt `u1`
+    /// and reply `a1`.
+    fn exchange() -> String {
+        let prompt = serde_json::json!({
+            "type": "user", "uuid": "u1", "parentUuid": null, "isSidechain": false,
+            "timestamp": "2026-11-27T09:59:00.000Z", "entrypoint": "cli",
+            "message": {"role": "user", "content": "Fix the login page"},
+        });
+        let reply = serde_json::json!({
+            "type": "assistant", "uuid": "a1", "parentUuid": "u1", "isSidechain": false,
+            "timestamp": "2026-11-27T09:59:30.000Z", "entrypoint": "cli",
+            "message": {
+                "role": "assistant", "model": "claude-test-1",
+                "content": [{"type": "text", "text": "Done."}],
+            },
+        });
+        format!("{prompt}\n{reply}\n")
     }
 
     #[tokio::test]
@@ -1812,6 +1879,98 @@ mod tests {
             assert_eq!(row.archived_at, None, "{conversation}");
             assert_eq!(row.archived_by, None, "{conversation}");
         }
+    }
+
+    /// R53: what a surfaced row holds is a copy of its transcript, made
+    /// whether or not anyone looks at it. When the 24 h rule archives a row
+    /// nobody touched, the copy goes with it: its imported messages and its
+    /// cursor. A row the user viewed or sent to keeps all of it.
+    #[tokio::test]
+    async fn the_24h_rule_takes_an_untouched_rows_mirror_with_it() {
+        let fx = Fixture::new().await;
+        let conversations = ["untouched", "viewed", "adopted"];
+        let open = conversations
+            .iter()
+            .map(|conversation| fx.live(conversation, Terminal, Idle, Some(SYSTEM)))
+            .collect();
+        fx.tick(&[listing(SYSTEM, Some(open))], t0()).await;
+        let mut ids = Vec::new();
+        for conversation in conversations {
+            let row = fx.only_row_for(conversation).await;
+            fx.message(&format!("{conversation}-1"), &row.id, "user", Some("u1"))
+                .await;
+            fx.message(
+                &format!("{conversation}-2"),
+                &row.id,
+                "assistant",
+                Some("a1"),
+            )
+            .await;
+            fx.set(&row.id, "transcript_offset = 120, transcript_leaf = 'a1'")
+                .await;
+            ids.push(row.id);
+        }
+        let [untouched, viewed, adopted] = <[String; 3]>::try_from(ids).expect("three rows");
+        fx.set(&viewed, "viewed_at = '2026-11-27T10:00:01Z'").await;
+        fx.set(&adopted, "adopted_at = '2026-11-27T10:00:01Z'")
+            .await;
+        // The user's own prompt, sent from Fleetify.
+        fx.message("adopted-3", &adopted, "user", None).await;
+        let closed = t0() + Duration::seconds(5);
+        fx.tick(&nothing_open(), closed).await;
+
+        let report = fx.tick(&nothing_open(), closed + Duration::hours(24)).await;
+
+        assert_eq!(report.archived, 1);
+        let archived = fx.row(&untouched).await;
+        assert_eq!(archived.archived_by.as_deref(), Some("auto"));
+        assert_eq!(fx.messages(&untouched).await, Vec::<String>::new());
+        assert_eq!(fx.cursor(&untouched).await, (None, None));
+        assert!(archived.transcript_path.is_some(), "it can be read again");
+        for (id, messages) in [
+            (&viewed, vec!["viewed-1", "viewed-2"]),
+            (&adopted, vec!["adopted-1", "adopted-2", "adopted-3"]),
+        ] {
+            assert_eq!(fx.row(id).await.archived_at, None, "{id}");
+            assert_eq!(fx.messages(id).await, messages, "{id}");
+            assert_eq!(
+                fx.cursor(id).await,
+                (Some(120), Some("a1".to_string())),
+                "{id}"
+            );
+        }
+    }
+
+    /// The copy can be made again: a row the 24 h rule archived comes back
+    /// when its session is open again, and the mirror reads its transcript
+    /// from the start.
+    #[tokio::test]
+    async fn a_revived_row_mirrors_its_transcript_again() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        std::fs::write(live.transcript.as_deref().unwrap(), exchange())
+            .expect("write the transcript");
+        fx.tick(&[listing(SYSTEM, Some(vec![live.clone()]))], t0())
+            .await;
+        let id = fx.only_row_for(CONV).await.id;
+        let import = || importer::import_session(&fx.pool, &fx.sm, &id);
+        assert_eq!(import().await.expect("the first import"), 2);
+        let closed = t0() + Duration::seconds(5);
+        fx.tick(&nothing_open(), closed).await;
+        fx.tick(&nothing_open(), closed + Duration::hours(24)).await;
+        assert_eq!(fx.imported(&id).await, Vec::<String>::new());
+
+        let report = fx
+            .tick(
+                &[listing(SYSTEM, Some(vec![live]))],
+                closed + Duration::hours(25),
+            )
+            .await;
+
+        assert_eq!(report.revived, 1);
+        assert_eq!(import().await.expect("the import after the revival"), 2);
+        assert_eq!(fx.imported(&id).await, ["u1", "a1"]);
+        assert!(fx.cursor(&id).await.0.is_some(), "the cursor is back");
     }
 
     #[tokio::test]
