@@ -27,6 +27,20 @@ use crate::services::compactor::AUTO_COMPACT_THRESHOLD;
 pub const TERMINAL_LINKED_SQL: &str =
     "(origin IN ('cli','claude-bg') OR external_seen_at IS NOT NULL)";
 
+/// SQL predicate over `sessions`: the row is not terminal-linked, the rule
+/// of [`TERMINAL_LINKED_SQL`] the other way round.
+///
+/// That one can't be put under `NOT` as it is. A row of Fleetify's own has a
+/// NULL `origin`, `NULL IN (…)` is NULL, and NULL stays NULL under `NOT`: the
+/// predicate would leave out every such row. The `COALESCE` makes it false.
+///
+/// A write only a row of Fleetify's own may take has it in its `WHERE`, so
+/// that the rule holds for the row as it is when written: the poller can
+/// link a row at any time, when the user opens its conversation in a
+/// terminal.
+pub const NOT_TERMINAL_LINKED_SQL: &str =
+    "NOT (COALESCE(origin,'') IN ('cli','claude-bg') OR external_seen_at IS NOT NULL)";
+
 /// SQL predicate over `sessions`: the user never sent to, opened or pinned
 /// the row.
 pub const UNTOUCHED_SQL: &str = "(adopted_at IS NULL AND viewed_at IS NULL AND pinned = 0)";
@@ -470,6 +484,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ids, vec!["a", "b", "c"]);
+        // The other way round, a row of Fleetify's own with a NULL origin
+        // included.
+        let ids: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT id FROM sessions WHERE {NOT_TERMINAL_LINKED_SQL} ORDER BY id"
+        ))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ids, vec!["d"]);
 
         let rows = sqlx::query_as::<_, Session>("SELECT * FROM sessions ORDER BY id")
             .fetch_all(&pool)

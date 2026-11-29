@@ -796,21 +796,43 @@ async fn clear_messages(
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let s = owned(&st, &id, &user.id).await?;
+    owned(&st, &id, &user.id).await?;
     // Clear empties a session and takes it off its CLI conversation. A
     // terminal-linked row mirrors that conversation, so it can do neither.
-    if cli_sessions::is_terminal_linked(&s) {
+    if !clear_unlinked(&st.auth.pool, &id).await? {
         return Err(linked_refusal());
     }
-    sqlx::query("DELETE FROM messages WHERE session_id = ?")
-        .bind(&id)
-        .execute(&st.auth.pool)
-        .await?;
-    sqlx::query("UPDATE sessions SET claude_session_id = NULL WHERE id = ?")
-        .bind(&id)
-        .execute(&st.auth.pool)
-        .await?;
     Ok(Json(json!({"ok": true})))
+}
+
+/// Clear session `id`, unless it is terminal-linked: take it off its CLI
+/// conversation and delete its messages. Returns whether it did.
+///
+/// One transaction, and the check is the write's own: the `UPDATE` changes
+/// the row only while it isn't linked. The poller can link a row at any
+/// time, when the user opens its conversation in a terminal, also between a
+/// read of the row and this. Such a row keeps its conversation and its
+/// messages.
+async fn clear_unlinked(pool: &sqlx::SqlitePool, id: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let changed = sqlx::query(&format!(
+        "UPDATE sessions SET claude_session_id = NULL WHERE id = ? AND {}",
+        cli_sessions::NOT_TERMINAL_LINKED_SQL
+    ))
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        // Nothing was written: the transaction ends with nothing to undo.
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM messages WHERE session_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 async fn fork_session(
@@ -2523,6 +2545,114 @@ mod tests {
             assert_eq!(status, "idle", "{id}");
             assert_eq!(upstream.as_deref(), kept, "{id}: what the row holds");
         }
+    }
+
+    /// A row of Fleetify's own on conversation `conv-1`, with one message.
+    /// `set` is applied as `UPDATE sessions SET <set>`.
+    async fn row_on_a_conversation(pool: &sqlx::SqlitePool, id: &str, set: &str) {
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,created_at,claude_session_id) \
+             VALUES (?,?,'claude-code','claude-code','2026-01-01T00:00:00Z','conv-1')",
+        )
+        .bind(id)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id,session_id,role,content,timestamp) \
+             VALUES (?1 || '-m1',?1,'user','hi','2026-01-01T00:00:01Z')",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        if !set.is_empty() {
+            sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
+                .bind(id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// What `id` holds: its upstream id and how many messages.
+    async fn conversation_and_messages(pool: &sqlx::SqlitePool, id: &str) -> (Option<String>, i64) {
+        let upstream = sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let messages = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE session_id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        (upstream, messages)
+    }
+
+    /// Clear empties a session and takes it off its CLI conversation. A
+    /// terminal-linked row mirrors that conversation and refuses, with the
+    /// words a move to another provider gets.
+    #[tokio::test]
+    async fn clear_empties_a_session_of_fleetifys_own_and_refuses_a_linked_one() {
+        let st = state().await;
+        row_on_a_conversation(&st.auth.pool, "plain", "").await;
+        row_on_a_conversation(&st.auth.pool, "linked", "origin = 'cli'").await;
+
+        let Json(cleared) = clear_messages(State(st.clone()), me(), Path("plain".to_string()))
+            .await
+            .expect("the session is cleared");
+        let refused = clear_messages(State(st.clone()), me(), Path("linked".to_string())).await;
+
+        assert_eq!(cleared, json!({"ok": true}));
+        assert_eq!(
+            conversation_and_messages(&st.auth.pool, "plain").await,
+            (None, 0)
+        );
+        let Err(ApiError::Conflict(answer)) = refused else {
+            panic!("a linked row is cleared: {refused:?}");
+        };
+        assert_eq!(
+            answer,
+            json!({
+                "error": "linked_to_cli",
+                "message": "This session mirrors a CLI conversation. Start a new session instead.",
+            })
+        );
+        assert_eq!(
+            conversation_and_messages(&st.auth.pool, "linked").await,
+            (Some("conv-1".to_string()), 1)
+        );
+    }
+
+    /// I-9: Clear reads the row, then clears it. When the poller links the
+    /// row in between, because the user opened its conversation in a
+    /// terminal, the row keeps its conversation and its messages: the clear
+    /// checks the row as it is when it writes.
+    #[tokio::test]
+    async fn clear_leaves_a_row_alone_that_became_terminal_linked_after_it_was_read() {
+        let st = state().await;
+        row_on_a_conversation(&st.auth.pool, "row", "").await;
+        // What Clear reads first: a row of Fleetify's own.
+        let read = owned(&st, "row", "user-me").await.unwrap();
+        assert!(!cli_sessions::is_terminal_linked(&read));
+        // The poller finds the conversation open in a terminal.
+        sqlx::query(
+            "UPDATE sessions SET external_seen_at = '2026-11-27T10:00:00+00:00', \
+             external_where = 'terminal' WHERE id = 'row'",
+        )
+        .execute(&st.auth.pool)
+        .await
+        .unwrap();
+
+        let cleared = clear_unlinked(&st.auth.pool, "row").await.unwrap();
+
+        assert!(!cleared, "the row was cleared");
+        assert_eq!(
+            conversation_and_messages(&st.auth.pool, "row").await,
+            (Some("conv-1".to_string()), 1)
+        );
     }
 
     #[tokio::test]
