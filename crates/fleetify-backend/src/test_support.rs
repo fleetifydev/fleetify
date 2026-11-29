@@ -87,10 +87,14 @@ impl StandInClaude {
         std::fs::write(dir.path().join("last-words"), last_words).expect("the last words");
         // The pid is written under another name first, so a reader never
         // sees the file half-written. The names of the variables in the
-        // environment come before it, without their values.
+        // environment come before it, without their values, and so does
+        // where the script's stderr goes, where the system says (Linux).
+        // That line redirects nothing: dash would apply a redirection to
+        // the shell itself while the command runs, and so to what it reads.
         let script = format!(
             "#!/bin/sh\n\
              env | sed 's/=.*//' > '{dir}/env'\n\
+             [ -e /proc/$$/fd/2 ] && readlink /proc/$$/fd/2 > '{dir}/stderr'\n\
              echo $$ > '{dir}/pid.tmp' && mv '{dir}/pid.tmp' '{dir}/pid'\n\
              tries=0\n\
              while [ ! -e '{dir}/release' ] && [ $tries -lt {tries} ]; do\n\
@@ -144,6 +148,14 @@ impl StandInClaude {
     /// Let the script print its last words and exit.
     pub fn release(&self) {
         std::fs::write(self.dir.path().join("release"), "").expect("release the stand-in");
+    }
+
+    /// Where the script's stderr went, as the system names it: a pipe,
+    /// `/dev/null`, a file. `None` where the system doesn't say, which is
+    /// everywhere but Linux. Read once it runs ([`Self::pid`]).
+    pub fn stderr_target(&self) -> Option<String> {
+        let target = std::fs::read_to_string(self.dir.path().join("stderr")).ok()?;
+        Some(target.trim().to_string()).filter(|target| !target.is_empty())
     }
 
     /// The names of the variables the script was started with. Read once

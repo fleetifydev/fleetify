@@ -265,20 +265,34 @@ fn has_projects(config_dir: &Path) -> Option<bool> {
 
 /// The output of `claude agents --json` run with `env` added to the
 /// environment. `None` when `claude` can't be started, fails, or takes too long.
+///
+/// Only its stdout is read. Its stderr goes nowhere: `Command::output`
+/// would pipe it into memory whatever the command said, so the child is
+/// spawned and waited for instead. Like every `claude` Fleetify starts, it
+/// inherits nothing that says Fleetify runs inside a Claude Code session
+/// ([`spawned::clear_session_env`]). One that takes too long is killed.
 async fn agents_json(env: &[(String, String)]) -> Option<Vec<u8>> {
-    let output = fleetify_core::process::tokio_command("claude")
-        .args(["agents", "--json"])
+    let mut cmd = fleetify_core::process::tokio_command("claude");
+    cmd.args(["agents", "--json"])
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
+        .kill_on_drop(true);
+    spawned::clear_session_env(&mut cmd);
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            tracing::debug!("claude agents --json failed to spawn: {e}");
+            return None;
+        }
+    };
 
-    let out = match tokio::time::timeout(LIST_TIMEOUT, output).await {
+    // On a timeout the child is dropped with the future, and killed.
+    let out = match tokio::time::timeout(LIST_TIMEOUT, child.wait_with_output()).await {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => {
-            tracing::debug!("claude agents --json failed to spawn: {e}");
+            tracing::debug!("claude agents --json could not be waited for: {e}");
             return None;
         }
         Err(_) => {
@@ -909,6 +923,80 @@ mod tests {
             "{:?} < {LIST_TIMEOUT:?} + {poll:?}",
             spawned::REMEMBERED_FOR
         );
+    }
+
+    /// Puts the variables it saved back as they were when dropped, however
+    /// the test ends.
+    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl RestoreEnv {
+        fn saving(vars: &[&'static str]) -> Self {
+            Self(
+                vars.iter()
+                    .map(|var| (*var, std::env::var_os(var)))
+                    .collect(),
+            )
+        }
+    }
+
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (var, value) in self.0.drain(..) {
+                match value {
+                    Some(value) => std::env::set_var(var, value),
+                    None => std::env::remove_var(var),
+                }
+            }
+        }
+    }
+
+    /// R47, L-5: the `claude` a listing starts inherits nothing that says
+    /// it runs inside a Claude Code session, like every other `claude`
+    /// Fleetify starts, and gets the account's own variables. Only its
+    /// output is read: what it writes to stderr goes nowhere, not into
+    /// memory. Against a stand-in `claude` on PATH that records the names
+    /// of its variables and where its stderr goes.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_listings_claude_inherits_no_session_env_and_its_stderr_goes_nowhere() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let restore = RestoreEnv::saving(&spawned::SESSION_ENV);
+        // What a Claude Code session started from a terminal sets.
+        std::env::set_var("CLAUDE_CODE_ENTRYPOINT", "cli");
+        std::env::set_var("CLAUDECODE", "1");
+        let cli = crate::test_support::StandInClaude::new("[]\n");
+        let path = cli.on_path();
+        let account = [(
+            "CLAUDE_CONFIG_DIR".to_string(),
+            "/home/u/.claude-work".to_string(),
+        )];
+
+        let release = async {
+            cli.pid().await;
+            cli.release();
+        };
+        let (output, ()) = tokio::join!(agents_json(&account), release);
+        drop(path);
+        drop(restore);
+
+        assert_eq!(output.as_deref(), Some(&b"[]\n"[..]));
+        let names = cli.env_names();
+        assert!(
+            names.iter().any(|name| name == "CLAUDE_CONFIG_DIR"),
+            "the account's variable is passed on: {names:?}"
+        );
+        for var in spawned::SESSION_ENV {
+            assert!(
+                !names.iter().any(|name| name == var),
+                "the listing's claude inherited {var}"
+            );
+        }
+        if cfg!(target_os = "linux") {
+            assert_eq!(cli.stderr_target().as_deref(), Some("/dev/null"));
+        }
     }
 
     #[test]
