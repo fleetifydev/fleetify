@@ -44,7 +44,7 @@ import {
 import { memo, useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { SessionContextMenu } from "@/components/layout/session-context-menu";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
-import { countActive, countIdle } from "@/components/dashboard/fleet-panel/fleet-stats";
+import { countActive, countIdle, countWaitingElsewhere } from "@/components/dashboard/fleet-panel/fleet-stats";
 import { activeWorkingMs, formatWorkingTime } from "@/components/dashboard/fleet-panel/working-time";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -1244,9 +1244,14 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
     return map;
   }, [decisions]);
 
-  // countActive / countIdle are complements by construction — see fleet-stats.ts.
+  // Every session is in exactly one of the three — see fleet-stats.ts. A
+  // session that is open in a terminal is counted by what it does there.
   const activeCount = countActive(agents);
   const idleCount   = countIdle(agents);
+  const waitingElsewhereCount = countWaitingElsewhere(agents);
+  // What "Stop all" can stop: the turns Fleetify itself runs. A session at
+  // work in a terminal is active, and not Fleetify's to stop.
+  const canStopAll = agents.some(s => s.status === "running" || s.status === "starting");
   const idleSessions = useMemo(() => agents.filter(s => {
     const last = s.last_accessed ?? s.created_at;
     if (!last) return false;
@@ -1263,7 +1268,9 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
     () => Object.values(fleetSessions).reduce((sum, s) => sum + s.costSpent, 0),
     [fleetSessions],
   );
-  const pendingCount = decisions.length;
+  // What waits on the user: Fleet's own questions, and the sessions that
+  // wait for them in a terminal.
+  const pendingCount = decisions.length + waitingElsewhereCount;
 
   // Cross-fleet observations.
   const insights = useMemo<Insight[]>(() => {
@@ -1501,7 +1508,7 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
               onCatchUp={handleCatchUp}
               onStopAll={handleStopAll}
               onArchiveIdle={handleArchiveIdle}
-              canStopAll={activeCount > 0}
+              canStopAll={canStopAll}
               canArchiveIdle={idleSessions.length > 0}
               showCatchUp={coPilotActive}
             />
