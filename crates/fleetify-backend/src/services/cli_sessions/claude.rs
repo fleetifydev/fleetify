@@ -23,11 +23,11 @@ use super::{spawned, transcript, AccountListing, ExternalState, ExternalWhere, L
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 use crate::services::{accounts, claude_history};
 
-/// The provider, as in `sessions.tool`.
-const TOOL: &str = "claude-code";
+/// The provider, as in `sessions.tool`, and as the accounts know it.
+pub(super) const TOOL: &str = "claude-code";
 
 /// The variable that points Claude Code at an account's config dir.
-const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
+pub(super) const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// How long one account's listing may take before it counts as unknown.
 const LIST_TIMEOUT: Duration = Duration::from_secs(8);

@@ -32,7 +32,8 @@ use crate::session_manager::SessionManager;
 /// The rows whose turns the guard covers, by `sessions.tool`: the ones a
 /// turn of Claude Code's can run on.
 ///
-/// - `claude-code` is the only provider whose sessions are guarded so far.
+/// - Claude Code ([`claude::TOOL`]) is the only provider whose sessions are
+///   guarded so far.
 /// - `auto` gets its provider picked turn by turn, after the guard has run.
 ///   When that is Claude Code, the turn continues what a Claude Code row's
 ///   would: the id the row keeps from an earlier Claude turn, or the newest
@@ -40,14 +41,7 @@ use crate::session_manager::SessionManager;
 ///   of it were Claude's. The id it keeps may also be another provider's,
 ///   from a turn that was routed there. Claude Code can't resume that one
 ///   and continues in the row's folder instead: see [`id_is_orphaned`].
-const GUARDED_TOOLS: [&str; 2] = ["claude-code", "auto"];
-
-/// Claude Code as the accounts know it: the provider whose bridge runs the
-/// turns the guard is about.
-const CLAUDE_TOOL: &str = "claude-code";
-
-/// The variable that points Claude Code at an account's config dir.
-const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
+const GUARDED_TOOLS: [&str; 2] = [claude::TOOL, "auto"];
 
 /// How long the fresh listing may take before the answer is "unknown". A
 /// listing takes about 0.1 s, and a send waits for this.
@@ -266,12 +260,12 @@ async fn id_is_orphaned(pool: &SqlitePool, s: &Session) -> bool {
     }
     let env = accounts::resolve_env(
         pool,
-        CLAUDE_TOOL,
+        claude::TOOL,
         s.account_id.as_deref(),
         s.user_id.as_deref().unwrap_or(""),
     )
     .await;
-    if env.iter().any(|(key, _)| key == CONFIG_DIR_ENV) {
+    if env.iter().any(|(key, _)| key == claude::CONFIG_DIR_ENV) {
         return false;
     }
     // Finding none means reading the index of every project folder.
