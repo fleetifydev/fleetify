@@ -14,7 +14,9 @@
 //! for as long as its session is listed, found transcript or not. A row is
 //! made for a session that has a transcript where a turn would look for it,
 //! and that someone runs in a terminal: Claude Code also lists print-mode
-//! runs (`claude -p`), which are a script's or another tool's.
+//! runs (`claude -p`), which are a script's or another tool's. Nor is one
+//! made of an entry the adapter doesn't fully know (`surfaceable`), which
+//! keeps its conversation's row open all the same.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -96,6 +98,7 @@ pub async fn reconcile(
             Surfaced::Dismissed
             | Surfaced::FleetifysTurn
             | Surfaced::HeldByAuto
+            | Surfaced::NotSurfaceable
             | Surfaced::NothingToShow
             | Surfaced::NotInteractive => {}
         }
@@ -292,7 +295,10 @@ pub async fn backfill_adopted(pool: &SqlitePool) -> anyhow::Result<u64> {
 ///   entry's. Both stay usable, each for letting go of its own holder.
 /// - The name, the account and the folder come from the entry that says who
 ///   holds it: the first terminal, or the first background entry when there
-///   is none.
+///   is none. So does whether a row may be made of it (`surfaceable`): an
+///   entry of a kind the adapter has no name for counts as a terminal, and
+///   when it is the one that holds the conversation, what holds it isn't
+///   known.
 /// - The transcript is the one filed under that folder, which a row made
 ///   from the entry runs in and a turn looks in: that entry's, or the first
 ///   one an entry in the same folder has. One found under another folder is
@@ -343,6 +349,7 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
             kept.name = session.name.clone();
             kept.account_id = session.account_id.clone();
             kept.cwd = session.cwd.clone();
+            kept.surfaceable = session.surfaceable;
         }
         if kept.transcript.is_none() && session.cwd == kept.cwd {
             kept.transcript = session.transcript.clone();
@@ -389,6 +396,10 @@ enum Surfaced {
     /// Its conversation is held by a row set to Auto, which is not marked
     /// open, so nothing is written.
     HeldByAuto,
+    /// It has no row, and its entry is one the adapter doesn't fully know:
+    /// of a kind it has no name for, or without a folder. What holds it, or
+    /// where a row of it would run, isn't known. It is open all the same.
+    NotSurfaceable,
     /// It has no row and no transcript, so there is nothing to make a row
     /// of yet.
     NothingToShow,
@@ -409,7 +420,12 @@ enum Surfaced {
 /// row is made beside it, and it is not marked open, which would tie it to
 /// a terminal for good. The provider's own rows come first.
 ///
-/// A conversation without a row gets one only once it has a transcript in
+/// A conversation without a row gets one only from an entry the adapter
+/// fully knows (`surfaceable`). One of a kind it has no name for, or one
+/// that gives no folder, gets none: the guard and the close pass count it
+/// as open, and a row the conversation has already is marked open above.
+///
+/// It gets one only once it has a transcript in
 /// the project folder of its own `cwd` ([`claude::transcript_in`]). Without
 /// one there is nothing to show or to mirror: it is a `claude` nobody has
 /// sent a message to. Or Claude Code keeps its file under another project
@@ -462,6 +478,9 @@ async fn surface(
         // Archived by the user, or before `archived_by` existed.
         Some(_) => Ok(Surfaced::Dismissed),
         None => {
+            if !live.surfaceable {
+                return Ok(Surfaced::NotSurfaceable);
+            }
             let Some(transcript) = live.transcript.clone() else {
                 return Ok(Surfaced::NothingToShow);
             };
@@ -758,6 +777,7 @@ mod tests {
                 name: Some("demo-app-07".to_string()),
                 account_id: account.map(str::to_string),
                 transcript: Some(transcript),
+                surfaceable: true,
             }
         }
 
@@ -1453,6 +1473,83 @@ mod tests {
         }
     }
 
+    /// L-6: Claude Code may list an entry the adapter doesn't fully know:
+    /// one of a kind it has no name for (a future IDE or remote holder,
+    /// say), or one that gives no folder. Its conversation is open all the
+    /// same, so the row it already has stays open. No row is made of such
+    /// an entry, even with a transcript a turn could resume: what holds it,
+    /// or where a row of it would run, isn't known. Here the listings as
+    /// the adapter builds them.
+    #[tokio::test]
+    async fn an_entry_the_adapter_does_not_fully_know_keeps_its_row_open_and_makes_none() {
+        let fx = Fixture::new().await;
+        let config = tempfile::tempdir().expect("a temp dir");
+        let project = config.path().join("projects").join("-home-u-project");
+        std::fs::create_dir_all(&project).expect("the project folder");
+        for conversation in [CONV, OTHER] {
+            std::fs::write(
+                project.join(format!("{conversation}.jsonl")),
+                prompt("u1", "Fix the login page", Some("cli")),
+            )
+            .expect("write the transcript");
+        }
+        // The conversation's row, open in a terminal as an earlier tick
+        // left it.
+        let first = serde_json::json!([{
+            "pid": 4242, "cwd": "/home/u/project", "kind": "interactive",
+            "sessionId": CONV, "status": "idle",
+        }]);
+        let listed = |agents: serde_json::Value| {
+            let sessions = claude::listing_from(
+                agents.to_string().as_bytes(),
+                Some(SYSTEM),
+                config.path(),
+                spawned::since_now(),
+            )
+            .expect("a listing");
+            vec![listing(SYSTEM, Some(sessions))]
+        };
+        let report = fx.tick(&listed(first), t0()).await;
+        assert_eq!(report.created, 1);
+
+        // Now a holder of a kind the adapter has no name for has it, and
+        // another conversation is held by one as well. Its transcript is
+        // where a turn would look, and says someone runs it in a terminal.
+        let later = t0() + Duration::seconds(5);
+        let unknown = serde_json::json!([
+            {"pid": 4242, "cwd": "/home/u/project", "kind": "ide",
+             "sessionId": CONV, "status": "busy"},
+            {"pid": 4343, "cwd": "/home/u/project", "kind": "ide",
+             "sessionId": OTHER, "status": "idle"},
+        ]);
+        let report = fx.tick(&listed(unknown), later).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                updated: 1,
+                ..Default::default()
+            }
+        );
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_state.as_deref(), Some("working"));
+        assert_eq!(row.external_closed_at, None);
+        assert_eq!(row.external_seen_at, Some(later.to_rfc3339()));
+        assert!(fx.rows_for(OTHER).await.is_empty(), "no row is made of it");
+
+        // An entry that gives no folder keeps the row open just as well.
+        let even_later = t0() + Duration::seconds(10);
+        let no_folder = serde_json::json!([{
+            "pid": 4242, "kind": "interactive", "sessionId": CONV, "status": "idle",
+        }]);
+        let report = fx.tick(&listed(no_folder), even_later).await;
+        assert_eq!(report.closed, 0);
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_seen_at, Some(even_later.to_rfc3339()));
+    }
+
     /// R43: Claude Code lists a running `claude -p` like a session in a
     /// terminal. A print-mode or SDK run is a script's or another tool's,
     /// not a conversation someone has open: it gets no row, however long
@@ -1928,6 +2025,7 @@ mod tests {
             name: None,
             account_id: Some(SYSTEM.to_string()),
             transcript: transcript.map(std::path::PathBuf::from),
+            surfaceable: true,
         }
     }
 
@@ -2106,6 +2204,38 @@ mod tests {
             held(Terminal, "/b", None),
         ]);
         assert_eq!(transcript(&got), path("/t/b"));
+    }
+
+    /// L-6: whether a row may be made of a merged conversation goes with
+    /// the entry that says who holds it, like its folder. An entry of a
+    /// kind the adapter has no name for counts as a terminal.
+    #[test]
+    fn collapse_takes_whether_a_row_may_be_made_from_the_entry_that_holds_it() {
+        let merge = |entries: Vec<LiveSession>| {
+            let mut merged = collapse(&[listing(SYSTEM, Some(entries))]);
+            assert_eq!(merged.len(), 1);
+            merged.remove(0)
+        };
+        let unknown = |where_| LiveSession {
+            surfaceable: false,
+            ..entry(CONV, where_, Idle, None)
+        };
+
+        // A holder the adapter doesn't fully know takes over from the
+        // background, in either order.
+        for entries in [
+            vec![entry(CONV, Background, Idle, None), unknown(Terminal)],
+            vec![unknown(Terminal), entry(CONV, Background, Idle, None)],
+        ] {
+            let got = merge(entries);
+            assert_eq!((got.where_, got.surfaceable), (Terminal, false));
+        }
+        // A terminal the adapter knows, listed first, holds it.
+        let got = merge(vec![entry(CONV, Terminal, Idle, None), unknown(Terminal)]);
+        assert!(got.surfaceable);
+        // A background entry without a folder gives way to a terminal.
+        let got = merge(vec![unknown(Background), entry(CONV, Terminal, Idle, None)]);
+        assert_eq!((got.where_, got.surfaceable), (Terminal, true));
     }
 
     #[test]

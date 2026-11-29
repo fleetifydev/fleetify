@@ -595,6 +595,7 @@ mod tests {
             name: None,
             account_id: Some("system".to_string()),
             transcript: None,
+            surfaceable: true,
         }
     }
 
@@ -1608,6 +1609,50 @@ mod tests {
             check_with(&continues, false, async { listings }).await,
             open_in_its_folder("terminal", "working")
         );
+    }
+
+    /// L-6: an entry the adapter doesn't fully know is open all the same:
+    /// one of a kind it has no name for, one without a kind, one that gives
+    /// no folder. A row that continues its conversation is refused while it
+    /// is listed. Here the adapter's own listing.
+    #[tokio::test]
+    async fn a_session_listed_by_an_entry_the_adapter_does_not_fully_know_is_refused() {
+        let pool = pool().await;
+        let s = row(&pool, "mine", "account_id = 'system'").await;
+        let config = tempfile::tempdir().expect("a temp dir");
+        std::fs::create_dir(config.path().join("projects")).expect("the projects folder");
+
+        for (case, entry) in [
+            (
+                "a kind of its own",
+                json!({"pid": 4242, "cwd": "/work/app", "kind": "ide",
+                       "sessionId": UPSTREAM, "status": "busy"}),
+            ),
+            (
+                "no kind",
+                json!({"pid": 4242, "cwd": "/work/app",
+                       "sessionId": UPSTREAM, "status": "busy"}),
+            ),
+            (
+                "no folder",
+                json!({"pid": 4242, "kind": "interactive",
+                       "sessionId": UPSTREAM, "status": "busy"}),
+            ),
+        ] {
+            let sessions = claude::listing_from(
+                json!([entry]).to_string().as_bytes(),
+                Some("system"),
+                config.path(),
+                spawned::since_now(),
+            )
+            .expect("a listing");
+            let listings = vec![listing("system", Some(sessions))];
+            assert_eq!(
+                check_with(&s, false, async { listings }).await,
+                open("terminal", "working", TERMINAL_RELEASE),
+                "{case}"
+            );
+        }
     }
 
     /// R42: a session whose transcript Claude Code keeps under another

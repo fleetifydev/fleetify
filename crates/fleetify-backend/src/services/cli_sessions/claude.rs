@@ -75,6 +75,13 @@ pub fn map_state(status: Option<&str>, state: Option<&str>, waiting_for: bool) -
 /// `spares` names the pool workers that are no conversation at all, from
 /// the account's roster. An entry is read field by field, so a field of an
 /// unexpected type costs that field, never the whole listing.
+///
+/// An entry that names its conversation (`sessionId`) is kept, whatever
+/// else it says or leaves out: that conversation is open, and unknown is
+/// never read as closed. One of a kind this has no name for (a future IDE
+/// or remote holder, say) counts as held by a terminal, and one that gives
+/// no folder has an empty `cwd`. Neither is `surfaceable`: no row is made
+/// of it. Only an entry that names no conversation is dropped.
 pub fn parse_agents_json(
     bytes: &[u8],
     account_id: Option<&str>,
@@ -90,21 +97,21 @@ pub fn parse_agents_json(
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
             };
-            let where_ = match text("kind")? {
-                "interactive" => ExternalWhere::Terminal,
-                "background" => ExternalWhere::Background,
-                _ => return None,
-            };
             let session_id = text("sessionId")?;
-            let cwd = text("cwd")?;
             if spares.contains(session_id) {
                 return None;
             }
+            let (where_, known_kind) = match text("kind") {
+                Some("interactive") => (ExternalWhere::Terminal, true),
+                Some("background") => (ExternalWhere::Background, true),
+                _ => (ExternalWhere::Terminal, false),
+            };
+            let cwd = text("cwd");
             let waiting_for = entry.get("waitingFor").is_some_and(|v| !v.is_null());
             Some(LiveSession {
                 tool: TOOL,
                 upstream_id: session_id.to_string(),
-                cwd: cwd.to_string(),
+                cwd: cwd.unwrap_or_default().to_string(),
                 where_,
                 state: map_state(text("status"), text("state"), waiting_for),
                 pid: entry.get("pid").and_then(Value::as_i64),
@@ -115,6 +122,7 @@ pub fn parse_agents_json(
                     .map(str::to_string),
                 account_id: account_id.map(str::to_string),
                 transcript: None,
+                surfaceable: known_kind && cwd.is_some(),
             })
         })
         .collect();
@@ -377,8 +385,11 @@ fn is_fleetifys_own(session: &LiveSession, since: spawned::Since) -> bool {
 /// (`ClaudeBridge::send_message`). A row for a file kept elsewhere would
 /// mirror the conversation and fail every turn on it. So such a session has
 /// no transcript here, and gets no row.
+///
+/// A session whose listing gave no folder (`cwd` empty) has none either:
+/// there is no project folder of it to look in.
 pub fn transcript_in(config_dir: &Path, upstream_id: &str, cwd: &str) -> Option<PathBuf> {
-    if upstream_id.is_empty() {
+    if upstream_id.is_empty() || cwd.is_empty() {
         return None;
     }
     let trimmed = cwd.trim_end_matches(['/', '\\']);
@@ -548,6 +559,7 @@ mod tests {
                 name: Some(name.to_string()),
                 account_id: Some("acc1".to_string()),
                 transcript: None,
+                surfaceable: true,
             };
         assert_eq!(
             got,
@@ -585,28 +597,75 @@ mod tests {
     }
 
     #[test]
-    fn spares_and_incomplete_entries_are_skipped() {
+    fn the_spare_workers_are_skipped() {
         let spares = HashSet::from([BG.to_string()]);
         let got = parse_agents_json(AGENTS.as_bytes(), None, &spares).expect("a listing");
         let ids: Vec<&str> = got.iter().map(|l| l.upstream_id.as_str()).collect();
         assert_eq!(ids, [BUSY, IDLE]);
+    }
 
+    /// L-6: an entry that names its conversation is open, whatever else it
+    /// says or leaves out. One of a kind the adapter has no name for (a
+    /// future IDE or remote holder, say), or one that gives no folder,
+    /// counts as held by a terminal, with no folder where it gave none.
+    /// Only an entry that names no conversation is dropped.
+    #[test]
+    fn an_entry_is_dropped_only_when_it_names_no_conversation() {
         let s = no_spares();
         let listing = r#"[
             {"pid":1,"cwd":"/a","kind":"interactive","status":"idle"},
             {"pid":2,"kind":"interactive","sessionId":"no-cwd","status":"idle"},
-            {"pid":3,"cwd":"","kind":"interactive","sessionId":"empty-cwd","status":"idle"},
+            {"pid":3,"cwd":"","kind":"background","sessionId":"empty-cwd","state":"blocked"},
             {"pid":4,"cwd":"/a","sessionId":"no-kind","status":"idle"},
             {"pid":5,"cwd":"/a","kind":"daemon","sessionId":"other-kind"},
+            {"pid":6,"cwd":"/a","kind":"interactive","sessionId":"","status":"idle"},
+            {"pid":7,"cwd":"/a","kind":"interactive","sessionId":7,"status":"idle"},
             "not an entry",
-            {"pid":"7","cwd":"/a","kind":"interactive","sessionId":"kept","name":"  ","status":"busy"}
+            {"pid":"8","cwd":"/a","kind":"interactive","sessionId":"kept","name":"  ","status":"busy"}
         ]"#;
         let got = parse_agents_json(listing.as_bytes(), None, &s).expect("a listing");
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].upstream_id, "kept");
+        let seen: Vec<(&str, ExternalWhere, &str, ExternalState, bool)> = got
+            .iter()
+            .map(|l| {
+                let id = l.upstream_id.as_str();
+                (id, l.where_, l.cwd.as_str(), l.state, l.surfaceable)
+            })
+            .collect();
+        use ExternalState::{Idle, Working};
+        use ExternalWhere::{Background, Terminal};
+        // Only an entry whose kind and folder are known can make a row.
+        assert_eq!(
+            seen,
+            [
+                ("no-cwd", Terminal, "", Idle, false),
+                ("empty-cwd", Background, "", Idle, false),
+                ("no-kind", Terminal, "/a", Idle, false),
+                ("other-kind", Terminal, "/a", Working, false),
+                ("kept", Terminal, "/a", Working, true),
+            ]
+        );
         // A field of the wrong type costs only that field.
-        assert_eq!(got[0].pid, None);
-        assert_eq!(got[0].name, None);
+        let kept = &got[4];
+        assert_eq!(kept.pid, None);
+        assert_eq!(kept.name, None);
+    }
+
+    /// An entry that gives no folder has no transcript a turn would find,
+    /// whatever lies about in the config dir.
+    #[test]
+    fn a_session_without_a_folder_has_no_transcript() {
+        let config = tempfile::tempdir().unwrap();
+        let projects = config.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        // A file of its id straight under `projects`, and a project index
+        // that names no folder.
+        std::fs::write(projects.join(format!("{BUSY}.jsonl")), "{}\n").unwrap();
+        let unnamed = projects.join("unnamed");
+        std::fs::create_dir_all(&unnamed).unwrap();
+        std::fs::write(unnamed.join("sessions-index.json"), "{}").unwrap();
+        std::fs::write(unnamed.join(format!("{BUSY}.jsonl")), "{}\n").unwrap();
+
+        assert_eq!(transcript_in(config.path(), BUSY, ""), None);
     }
 
     #[test]
