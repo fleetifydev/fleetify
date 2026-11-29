@@ -609,26 +609,22 @@ async fn stop_before_removal(
     Ok(true)
 }
 
-async fn delete_session(
-    State(st): State<AppState>,
-    AuthUser(user): AuthUser,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let reported = stop_before_removal(st.sm, &st.auth.pool, &id).await?;
-    let s = owned(&st, &id, &user.id).await?;
-    // Tear down the session's git worktree (if any) BEFORE removing the
-    // row — once the DB forgets `worktree_path` we can't reconstruct
-    // where to look. The branch itself is intentionally preserved so
-    // the user can resume the work on another machine or by carving a
-    // new session off the same name.
+/// Take away what Fleetify set up for session `s` to run in: its git
+/// worktree, and a container it provisioned.
+///
+/// This comes BEFORE the row is removed: once the database forgets
+/// `worktree_path`, there is no telling where to look. The worktree's branch
+/// is kept on purpose, so the user can resume the work on another machine,
+/// or carve a new session off the same name.
+async fn tear_down_workspace(s: &Session) {
     if let Some(wt) = s.worktree_path.as_deref() {
         let _ = crate::services::worktree::remove_worktree(&s.project_path, wt).await;
     }
-    // Tear down a container Fleetify provisioned. Deliberately scoped to
-    // `docker-run`: an ATTACHED container is the user's own, and deleting a
-    // Fleetify session must never stop something they started themselves.
-    // A compose stack is the user's too — Fleetify only ever STARTS it, so
-    // delete leaves both the stack and its service containers untouched.
+    // Deliberately scoped to `docker-run`: an ATTACHED container is the
+    // user's own, and deleting a Fleetify session must never stop something
+    // they started themselves. A compose stack is the user's too — Fleetify
+    // only ever STARTS it, so delete leaves both the stack and its service
+    // containers untouched.
     if s.exec_mode == "docker-run" && s.container_source != "compose" {
         if let Some(cid) = s.container_id.as_deref() {
             crate::services::container::lifecycle::teardown_provisioned(cid).await;
@@ -639,6 +635,22 @@ async fn delete_session(
         if s.container_source == "dockerfile" {
             crate::services::container::lifecycle::remove_built_image(&s.id).await;
         }
+    }
+}
+
+async fn delete_session(
+    State(st): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let reported = stop_before_removal(st.sm, &st.auth.pool, &id).await?;
+    let s = owned(&st, &id, &user.id).await?;
+    // A row whose session is open elsewhere right now stays as a dismissal
+    // (`remove_session_row`), and the session goes on where it runs: in the
+    // row's worktree, with what it hasn't committed, and in its container.
+    // Those stay, as an archived row's do.
+    if s.external_where.is_none() {
+        tear_down_workspace(&s).await;
     }
     remove_session_row(&st.auth.pool, &s).await?;
     if reported {
@@ -2315,6 +2327,60 @@ mod tests {
                 assert_eq!(n, 0, "{id}: {table}");
             }
         }
+    }
+
+    /// R54: a row whose session is open in a terminal right now is
+    /// dismissed, not deleted, and the session goes on where it runs: in the
+    /// row's worktree, with whatever it hasn't committed. Delete leaves that
+    /// worktree alone. Once the session has closed, Delete takes the
+    /// worktree with the row, as before.
+    #[tokio::test]
+    async fn deleting_a_row_open_in_a_terminal_leaves_its_worktree_alone() {
+        let st = state().await;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        // No repo is where the project folder would be, so a worktree is
+        // taken away as a plain folder.
+        let project = dir.path().join("gone");
+        for (id, open) in [("open", true), ("closed", false)] {
+            let worktree = dir.path().join(id);
+            std::fs::create_dir(&worktree).expect("the worktree");
+            std::fs::write(worktree.join("edit.rs"), "half done").expect("an edit in it");
+            sqlx::query(
+                "INSERT INTO sessions (id,title,tool,command,created_at,project_path,\
+                 worktree_path,use_worktree,external_seen_at,external_where) \
+                 VALUES (?,?,'claude-code','claude-code','2026-01-01T00:00:00Z',?,?,1,\
+                         '2026-11-27T10:00:00+00:00',?)",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(project.to_str().expect("a UTF-8 path"))
+            .bind(worktree.to_str().expect("a UTF-8 path"))
+            .bind(open.then_some("terminal"))
+            .execute(&st.auth.pool)
+            .await
+            .unwrap();
+
+            let Json(answer) = delete_session(State(st.clone()), me(), Path(id.to_string()))
+                .await
+                .expect("the row is removed");
+
+            assert_eq!(answer["ok"], true, "{id}");
+        }
+
+        assert!(
+            dir.path().join("open").join("edit.rs").is_file(),
+            "the terminal's worktree stays as it was"
+        );
+        assert!(
+            !dir.path().join("closed").exists(),
+            "a closed row's worktree goes with it"
+        );
+        let left: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, archived_by FROM sessions")
+                .fetch_all(&st.auth.pool)
+                .await
+                .unwrap();
+        assert_eq!(left, [("open".to_string(), Some("user".to_string()))]);
     }
 
     /// Archive is a dismissal too, and keeps everything: only Delete
