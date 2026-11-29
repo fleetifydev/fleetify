@@ -130,13 +130,7 @@ fn judge(s: &Session, continues: Continues<'_>, fresh: Option<&[LiveSession]>) -
         if !is_terminal_linked(s) && s.external_where.is_none() {
             return GuardOutcome::Clear;
         }
-        return GuardOutcome::Refuse(ExternalInfo {
-            open: None,
-            where_: s.external_where.clone(),
-            state: s.external_state.clone(),
-            release: "none".to_string(),
-            can_copy: false,
-        });
+        return refused_as_unknown(s);
     };
     match continues {
         Continues::Conversation(upstream) => {
@@ -163,6 +157,19 @@ fn judge(s: &Session, continues: Continues<'_>, fresh: Option<&[LiveSession]>) -
             listed_open(entry, "none", false)
         }
     }
+}
+
+/// The refusal of a turn on `s` that may or may not start: it couldn't be
+/// checked. It carries where the row was last seen, which is not known to
+/// hold now.
+fn refused_as_unknown(s: &Session) -> GuardOutcome {
+    GuardOutcome::Refuse(ExternalInfo {
+        open: None,
+        where_: s.external_where.clone(),
+        state: s.external_state.clone(),
+        release: "none".to_string(),
+        can_copy: false,
+    })
 }
 
 /// The refusal for a session that the listing has as open.
@@ -398,17 +405,20 @@ pub fn refusal_event(session_id: &str, info: &ExternalInfo) -> Value {
 
 /// What comes before a turn Fleetify runs on `s`, whoever asked for it.
 ///
-/// On [`GuardOutcome::Refuse`] nothing was changed, and the turn must not
-/// start. Otherwise:
+/// On [`GuardOutcome::Refuse`] the turn must not start, and the row isn't
+/// adopted. Otherwise:
 ///
-/// - The row counts as adopted. This comes before the turn's first status
-///   change: from there on the row is reported like any other session.
 /// - Its mirror is up to date. [`end_turn`] moves the cursor past
 ///   everything the transcript holds by then, so what a terminal wrote and
 ///   wasn't imported yet would otherwise be skipped for good. While another
 ///   turn of Fleetify's runs on the row, the mirror is left as it is: what
 ///   the transcript gained since is that turn's, and its own `end_turn`
 ///   moves the cursor past both.
+/// - The row counts as adopted. This comes before the turn's first status
+///   change: from there on the row is reported like any other session.
+///
+/// A mirror that can't be brought up to date refuses the turn, as a
+/// listing that failed does: whether it may start is unknown.
 pub async fn begin_turn(pool: &SqlitePool, sm: &SessionManager, s: &Session) -> GuardOutcome {
     let id_is_orphaned = id_is_orphaned(pool, s).await;
     begin_turn_with(pool, sm, s, id_is_orphaned, claude::list_live(pool)).await
@@ -429,14 +439,15 @@ where
     if outcome != GuardOutcome::Clear {
         return outcome;
     }
-    if let Err(e) = mark_adopted(pool, s).await {
-        tracing::warn!(session = %s.id, "could not mark the row as adopted: {e:#}");
-    }
     if let Err(e) = importer::import_session(pool, sm, &s.id).await {
         tracing::warn!(
             session = %s.id,
-            "could not bring the mirror up to date before a turn: {e:#}"
+            "could not bring the mirror up to date before a turn, so it doesn't start: {e:#}"
         );
+        return refused_as_unknown(s);
+    }
+    if let Err(e) = mark_adopted(pool, s).await {
+        tracing::warn!(session = %s.id, "could not mark the row as adopted: {e:#}");
     }
     outcome
 }
@@ -1745,6 +1756,31 @@ mod tests {
         assert!(after.adopted_at.is_some(), "the row is adopted");
         assert_eq!(after.status, s.status, "the status is the flow's to set");
         assert_eq!(imported(&pool, "surfaced").await, ["A", "B"]);
+    }
+
+    /// What the terminal wrote has to be in the mirror before a turn:
+    /// `end_turn` moves the cursor past everything the transcript holds by
+    /// then. When that catch-up fails, the turn doesn't start, as when the
+    /// listing fails, and the user can send again.
+    #[tokio::test]
+    async fn a_turn_whose_mirror_cant_be_caught_up_is_refused_as_unknown() {
+        let pool = pool().await;
+        let sm = SessionManager::for_tests();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let s = surfaced_with_a_transcript(&pool, dir.path()).await;
+        // A folder where the transcript should be: it is there, and can't
+        // be read.
+        let transcript = s.transcript_path.as_deref().expect("a linked row");
+        std::fs::remove_file(transcript).expect("delete the transcript");
+        std::fs::create_dir(transcript).expect("make a folder in its place");
+        let before = serde_json::to_value(&s).expect("a session serializes");
+        let listings = vec![listing("system", Some(Vec::new()))];
+
+        let outcome = begin_turn_with(&pool, &sm, &s, false, async { listings }).await;
+
+        assert_eq!(outcome, unknown(None, None));
+        let after = serde_json::to_value(reload(&pool, "surfaced").await).unwrap();
+        assert_eq!(after, before, "not adopted, no cursor, same status");
     }
 
     #[tokio::test]
