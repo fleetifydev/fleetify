@@ -13,50 +13,150 @@
 //!
 //! A `claude` the user starts in a terminal is never registered, one in
 //! Fleetify's built-in terminal included: that is a terminal session.
+//!
+//! A listing is read a moment after `claude agents` looked at what was
+//! open, up to that listing's timeout later, and a turn can end in between:
+//! its CLI is reaped and taken out of here. So a pid that was let go is
+//! remembered for a while ([`REMEMBERED_FOR`]), and the adapter asks
+//! whether a listed pid was registered at any moment since its listing
+//! started ([`was_spawned_since`]), not only whether it is now.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
-/// Process ids, each with how many registrations hold it.
+/// How long a pid is remembered after its last registration was dropped,
+/// for the listings that were already running then ([`was_spawned_since`]).
+///
+/// A listing that starts after the drop doesn't count the pid, however
+/// recent the drop: by then the pid may be another process's. So this only
+/// has to outlast one listing. `claude agents` gets 8 s before its account
+/// counts as unknown (`LIST_TIMEOUT` in [`super::claude`]), and the listing
+/// loop runs every 5 s unless set otherwise; a minute is well past the two
+/// together, and a pid takes a few bytes.
+pub const REMEMBERED_FOR: Duration = Duration::from_secs(60);
+
+/// The moment a listing started, to ask afterwards which pids were
+/// registered at any moment since ([`was_spawned_since`]).
+///
+/// It is the number of releases that came before it. Registering, letting
+/// go and taking this all happen under one lock, so a release comes either
+/// before this moment or after it, however close the two are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Since {
+    releases: u64,
+}
+
+/// What [`SpawnedPids`] holds.
+struct Registry {
+    /// The pids registered now, each with how many registrations hold it.
+    held: BTreeMap<u32, usize>,
+    /// The pids whose last registration was dropped no longer than
+    /// [`REMEMBERED_FOR`] ago, each with the latest such release.
+    released: BTreeMap<u32, Release>,
+    /// How many releases there have been.
+    releases: u64,
+}
+
+/// A drop of the last registration of a pid.
+struct Release {
+    /// Which release it was, counting from 1.
+    nth: u64,
+    /// When it happened.
+    at: Instant,
+}
+
+/// Whether `release` happened no longer than [`REMEMBERED_FOR`] before
+/// `now`.
+fn remembered(release: &Release, now: Instant) -> bool {
+    now.saturating_duration_since(release.at) < REMEMBERED_FOR
+}
+
+/// The registry: the process ids registered now, each with how many
+/// registrations hold it, and the ones let go lately.
 ///
 /// A count, not a set: a pid is free again the moment its process is reaped,
 /// and the next child may get it before the registration of the last one is
 /// dropped. That drop must not take the new child out.
 pub struct SpawnedPids {
-    pids: Mutex<BTreeMap<u32, usize>>,
+    registry: Mutex<Registry>,
 }
 
 impl SpawnedPids {
     pub const fn new() -> Self {
         Self {
-            pids: Mutex::new(BTreeMap::new()),
+            registry: Mutex::new(Registry {
+                held: BTreeMap::new(),
+                released: BTreeMap::new(),
+                releases: 0,
+            }),
         }
     }
 
-    /// The map. A panic while it was held leaves it as usable as before:
-    /// every change to it is a single insert or remove.
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<u32, usize>> {
-        self.pids.lock().unwrap_or_else(|p| p.into_inner())
+    /// The registry. A panic while it was held leaves it as usable as
+    /// before: nothing that changes it can panic halfway.
+    fn lock(&self) -> MutexGuard<'_, Registry> {
+        self.registry.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn register(&self, pid: u32) {
-        *self.lock().entry(pid).or_insert(0) += 1;
+        *self.lock().held.entry(pid).or_insert(0) += 1;
     }
 
     /// Take back one registration of `pid`. Nothing happens when it has
-    /// none.
+    /// none. When it was the last one, the pid is remembered as let go now.
     pub fn unregister(&self, pid: u32) {
-        let mut pids = self.lock();
-        if let Some(held) = pids.get_mut(&pid) {
-            *held -= 1;
-            if *held == 0 {
-                pids.remove(&pid);
-            }
+        self.unregister_at(pid, Instant::now());
+    }
+
+    /// [`Self::unregister`], at `now`.
+    fn unregister_at(&self, pid: u32, now: Instant) {
+        let mut registry = self.lock();
+        let Some(held) = registry.held.get_mut(&pid) else {
+            return;
+        };
+        *held -= 1;
+        if *held > 0 {
+            return;
+        }
+        registry.held.remove(&pid);
+        registry.releases += 1;
+        let nth = registry.releases;
+        // What is older than the window goes first, so the map never holds
+        // more than the releases of the last `REMEMBERED_FOR`.
+        registry
+            .released
+            .retain(|_, release| remembered(release, now));
+        registry.released.insert(pid, Release { nth, at: now });
+    }
+
+    /// Whether `pid` is registered now.
+    pub fn contains(&self, pid: u32) -> bool {
+        self.lock().held.contains_key(&pid)
+    }
+
+    /// This moment, for [`Self::held_since`].
+    pub fn since_now(&self) -> Since {
+        Since {
+            releases: self.lock().releases,
         }
     }
 
-    pub fn contains(&self, pid: u32) -> bool {
-        self.lock().contains_key(&pid)
+    /// Whether `pid` was registered at any moment since `since`: it is now,
+    /// or its last registration was dropped after `since`, and no longer
+    /// than [`REMEMBERED_FOR`] ago.
+    pub fn held_since(&self, pid: u32, since: Since) -> bool {
+        self.held_since_at(pid, since, Instant::now())
+    }
+
+    /// [`Self::held_since`], at `now`.
+    fn held_since_at(&self, pid: u32, since: Since, now: Instant) -> bool {
+        let registry = self.lock();
+        registry.held.contains_key(&pid)
+            || registry
+                .released
+                .get(&pid)
+                .is_some_and(|release| release.nth > since.releases && remembered(release, now))
     }
 }
 
@@ -66,7 +166,8 @@ impl Default for SpawnedPids {
     }
 }
 
-/// Every `claude` process this process has started and not yet seen exit.
+/// Every `claude` process this process has started and not yet seen exit,
+/// and the ones it saw exit lately.
 static SPAWNED: SpawnedPids = SpawnedPids::new();
 
 /// Record that Fleetify started the `claude` process `pid`. Pair it with
@@ -85,6 +186,19 @@ pub fn unregister_spawned_pid(pid: u32) {
 /// registered.
 pub fn is_spawned_pid(pid: u32) -> bool {
     SPAWNED.contains(pid)
+}
+
+/// This moment, as the start of a listing: take it before `claude agents`
+/// is started, and ask [`was_spawned_since`] about the pids it lists.
+pub fn since_now() -> Since {
+    SPAWNED.since_now()
+}
+
+/// Whether `pid` is a `claude` process Fleetify started that was registered
+/// at any moment since `since`: one that runs, or one that has exited since
+/// and was let go no longer than [`REMEMBERED_FOR`] ago.
+pub fn was_spawned_since(pid: u32, since: Since) -> bool {
+    SPAWNED.held_since(pid, since)
 }
 
 /// A `claude` process Fleetify started, registered for as long as this value
@@ -184,5 +298,89 @@ mod tests {
 
         // A child that was reaped before its pid could be read.
         drop(SpawnedPid::register(None));
+    }
+
+    /// R46: `claude agents` may read what is open while a process of
+    /// Fleetify's runs, and the process may be reaped and its registration
+    /// dropped before the output is read. The listing counts every pid that
+    /// was registered at any moment while it ran.
+    #[test]
+    fn a_pid_counts_for_a_listing_that_ran_while_it_was_registered() {
+        let spawned = SpawnedPids::new();
+
+        // Registered when the listing starts, released before it is read.
+        spawned.register(4242);
+        let listing = spawned.since_now();
+        spawned.unregister(4242);
+        assert!(!spawned.contains(4242), "no longer registered");
+        assert!(spawned.held_since(4242, listing));
+
+        // Registered and released while the listing runs.
+        let listing = spawned.since_now();
+        spawned.register(4343);
+        spawned.unregister(4343);
+        assert!(spawned.held_since(4343, listing));
+
+        // Registered while the listing runs, and still.
+        spawned.register(4444);
+        assert!(spawned.held_since(4444, listing));
+
+        // Never registered.
+        assert!(!spawned.held_since(4545, listing));
+    }
+
+    /// A listing that starts after a process was released doesn't count
+    /// it: by then the kernel may have given its pid to another process,
+    /// one of the user's.
+    #[test]
+    fn a_pid_released_before_a_listing_starts_does_not_count_for_it() {
+        let spawned = SpawnedPids::new();
+        spawned.register(4242);
+        spawned.unregister(4242);
+
+        let listing = spawned.since_now();
+        assert!(!spawned.held_since(4242, listing));
+
+        // The next child of Fleetify's got the pid: that one counts.
+        spawned.register(4242);
+        assert!(spawned.held_since(4242, listing));
+    }
+
+    /// R46: a released pid is remembered for [`REMEMBERED_FOR`], and no
+    /// longer. Then it takes no room either.
+    #[test]
+    fn a_released_pid_is_forgotten_once_it_was_released_longer_ago_than_the_window() {
+        let spawned = SpawnedPids::new();
+        let listing = spawned.since_now();
+        let released = Instant::now();
+        spawned.register(4242);
+        spawned.unregister_at(4242, released);
+
+        let just_in_time = released + REMEMBERED_FOR - Duration::from_millis(1);
+        assert!(spawned.held_since_at(4242, listing, just_in_time));
+        assert!(
+            !spawned.held_since_at(4242, listing, released + REMEMBERED_FOR),
+            "released longer ago than the window: no longer Fleetify's"
+        );
+
+        // The next release lets it go.
+        spawned.register(4343);
+        spawned.unregister_at(4343, released + REMEMBERED_FOR);
+        let remembered: Vec<u32> = spawned.lock().released.keys().copied().collect();
+        assert_eq!(remembered, [4343]);
+    }
+
+    #[test]
+    fn the_process_wide_registry_answers_for_a_listing_what_was_registered_while_it_ran() {
+        let pid = NO_SUCH_PID + 3;
+        let listing = since_now();
+        drop(SpawnedPid::register(Some(pid)));
+
+        assert!(!is_spawned_pid(pid));
+        assert!(was_spawned_since(pid, listing));
+        assert!(
+            !was_spawned_since(pid, since_now()),
+            "a listing started since"
+        );
     }
 }

@@ -485,6 +485,7 @@ async fn archive_untouched(pool: &SqlitePool, now: DateTime<Utc>) -> anyhow::Res
 mod tests {
     use super::*;
     use crate::models::session::Session;
+    use crate::services::cli_sessions::spawned;
     use ExternalState::{Idle, NeedsYou, Working};
     use ExternalWhere::{Background, Terminal};
 
@@ -930,9 +931,13 @@ mod tests {
         // config dir holds no transcript of this conversation.
         let config = tempfile::tempdir().expect("a temp dir");
         std::fs::create_dir(config.path().join("projects")).expect("the projects folder");
-        let sessions =
-            claude::listing_from(agents_json(CONV).as_bytes(), Some(SYSTEM), config.path())
-                .expect("a listing");
+        let sessions = claude::listing_from(
+            agents_json(CONV).as_bytes(),
+            Some(SYSTEM),
+            config.path(),
+            spawned::since_now(),
+        )
+        .expect("a listing");
         let later = t0() + Duration::seconds(5);
         let report = fx.tick(&[listing(SYSTEM, Some(sessions))], later).await;
 
@@ -972,9 +977,13 @@ mod tests {
         // The listing as the adapter builds it: the session runs in
         // `/home/u/project`.
         let listed = || {
-            let sessions =
-                claude::listing_from(agents_json(CONV).as_bytes(), Some(SYSTEM), config.path())
-                    .expect("a listing");
+            let sessions = claude::listing_from(
+                agents_json(CONV).as_bytes(),
+                Some(SYSTEM),
+                config.path(),
+                spawned::since_now(),
+            )
+            .expect("a listing");
             assert_eq!(sessions.len(), 1, "it is listed: {sessions:?}");
             vec![listing(SYSTEM, Some(sessions))]
         };

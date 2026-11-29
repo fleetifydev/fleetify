@@ -227,10 +227,15 @@ async fn list_account(
     (account_id, config_dir, env): (Option<String>, PathBuf, Vec<(String, String)>),
 ) -> AccountListing {
     let sessions = match has_projects(&config_dir) {
-        Some(true) => match agents_json(&env).await {
-            Some(bytes) => listing_from(&bytes, account_id.as_deref(), &config_dir),
-            None => None,
-        },
+        Some(true) => {
+            // Before `claude` starts: a process of Fleetify's that ends
+            // while the listing runs is left out all the same.
+            let since = spawned::since_now();
+            match agents_json(&env).await {
+                Some(bytes) => listing_from(&bytes, account_id.as_deref(), &config_dir, since),
+                None => None,
+            }
+        }
         // No transcript is under this config dir, so it holds no
         // conversation a row could show or a turn of Fleetify's could
         // continue. Not asking also keeps `claude` from being started on a
@@ -298,6 +303,12 @@ async fn agents_json(env: &[(String, String)]) -> Option<Vec<u8>> {
 /// guard read the listing: a running turn would otherwise mark its own row
 /// as open in a terminal, and tie it to one for good.
 ///
+/// `since` is when the listing started, taken before `claude agents` was:
+/// an entry is Fleetify's when its process was registered at any moment
+/// from then on. `claude agents` may read what is open while a turn's CLI
+/// still runs, and the turn may be over, its CLI reaped and no longer
+/// registered, by the time this reads the output.
+///
 /// A session without a transcript stays in the listing. It is open all the
 /// same, and what is open is what the guard and the closing of rows go by:
 /// left out, a conversation a terminal holds would count as closed, and a
@@ -309,13 +320,14 @@ pub(super) fn listing_from(
     bytes: &[u8],
     account_id: Option<&str>,
     config_dir: &Path,
+    since: spawned::Since,
 ) -> Option<Vec<LiveSession>> {
     let spares = spare_session_ids(config_dir);
     let Some(mut sessions) = parse_agents_json(bytes, account_id, &spares) else {
         tracing::debug!("claude agents --json printed something that is not a listing");
         return None;
     };
-    sessions.retain(|session| !is_fleetifys_own(session));
+    sessions.retain(|session| !is_fleetifys_own(session, since));
     for session in &mut sessions {
         session.transcript = transcript_in(config_dir, &session.upstream_id, &session.cwd);
     }
@@ -323,14 +335,14 @@ pub(super) fn listing_from(
 }
 
 /// Whether a listed entry is a `claude` process Fleetify started itself: a
-/// turn it runs, or a helper run. Told by the entry's process id. A
-/// background entry has none, and the supervisor's processes are never
-/// Fleetify's.
-fn is_fleetifys_own(session: &LiveSession) -> bool {
+/// turn it runs, or a helper run, registered at any moment since the
+/// listing started. Told by the entry's process id. A background entry has
+/// none, and the supervisor's processes are never Fleetify's.
+fn is_fleetifys_own(session: &LiveSession, since: spawned::Since) -> bool {
     session
         .pid
         .and_then(|pid| u32::try_from(pid).ok())
-        .is_some_and(spawned::is_spawned_pid)
+        .is_some_and(|pid| spawned::was_spawned_since(pid, since))
 }
 
 /// The transcript of conversation `upstream_id`, started in `cwd`, under one
@@ -742,8 +754,13 @@ mod tests {
         write_transcript(config.path(), "/home/u/started-here", BUSY, &["{}"]);
         // The idle session has no message yet, so no transcript.
 
-        let got =
-            listing_from(AGENTS.as_bytes(), Some("system"), config.path()).expect("a listing");
+        let got = listing_from(
+            AGENTS.as_bytes(),
+            Some("system"),
+            config.path(),
+            spawned::since_now(),
+        )
+        .expect("a listing");
         let found: Vec<(&str, Option<&Path>)> = got
             .iter()
             .map(|l| (l.upstream_id.as_str(), l.transcript.as_deref()))
@@ -757,7 +774,9 @@ mod tests {
             .all(|l| l.account_id.as_deref() == Some("system")));
 
         // Unreadable output stays unknown; it is not an empty listing.
-        assert!(listing_from(b"oops", Some("system"), config.path()).is_none());
+        assert!(
+            listing_from(b"oops", Some("system"), config.path(), spawned::since_now()).is_none()
+        );
     }
 
     /// R39: a session sent to the background writes a transcript of its
@@ -775,8 +794,13 @@ mod tests {
         write_transcript(config.path(), "/home/u/p", ORIGIN, &["{}"]);
         let own = write_transcript(config.path(), "/home/u/p", BG, &["{}"]);
 
-        let got =
-            listing_from(AGENTS.as_bytes(), Some("system"), config.path()).expect("a listing");
+        let got = listing_from(
+            AGENTS.as_bytes(),
+            Some("system"),
+            config.path(),
+            spawned::since_now(),
+        )
+        .expect("a listing");
 
         let background = &got[0];
         assert_eq!(background.where_, ExternalWhere::Background);
@@ -802,12 +826,18 @@ mod tests {
  {{"pid":{theirs},"cwd":"/home/u/p","kind":"interactive","startedAt":1795800000000,"sessionId":"{IDLE}","name":"demo-app-fd","status":"idle"}},
  {{"id":"8e1d2c3b","cwd":"/home/u/p","kind":"background","startedAt":1795008983777,"sessionId":"{BG}","state":"blocked"}}]"#
         );
+        // A listing that starts now.
         let listed = || -> Vec<String> {
-            listing_from(agents.as_bytes(), Some("system"), config.path())
-                .expect("a listing")
-                .into_iter()
-                .map(|session| session.upstream_id)
-                .collect()
+            listing_from(
+                agents.as_bytes(),
+                Some("system"),
+                config.path(),
+                spawned::since_now(),
+            )
+            .expect("a listing")
+            .into_iter()
+            .map(|session| session.upstream_id)
+            .collect()
         };
 
         let turn = spawned::SpawnedPid::register(Some(own));
@@ -815,10 +845,68 @@ mod tests {
         // So does the background one, which has no pid.
         assert_eq!(listed(), [IDLE, BG]);
 
-        // Once the turn's process has exited, an entry with that pid is
-        // whatever the listing says it is.
+        // Once the turn's process has exited, an entry with that pid in a
+        // listing started since is whatever the listing says it is.
         drop(turn);
         assert_eq!(listed(), [BUSY, IDLE, BG]);
+    }
+
+    /// R46: `claude agents` reads what is open while a turn's CLI still
+    /// runs, and the turn ends (its CLI reaped, the registration dropped)
+    /// before Fleetify reads the output. The entry is Fleetify's all the
+    /// same: its process was registered while the listing ran. Kept, it
+    /// would mark the turn's own row as open in a terminal, and tie it to
+    /// one for good.
+    #[test]
+    fn a_turn_that_ends_while_the_listing_runs_is_left_out_all_the_same() {
+        // Pids no process has, so registering them hides nothing real.
+        let (own, theirs): (u32, u32) = (4_100_000_103, 4_100_000_104);
+        let config = tempfile::tempdir().unwrap();
+        let agents = format!(
+            r#"[
+ {{"pid":{own},"cwd":"/home/u/p","kind":"interactive","startedAt":1795945521988,"sessionId":"{BUSY}","name":"scratch-proj-f9","status":"busy"}},
+ {{"pid":{theirs},"cwd":"/home/u/p","kind":"interactive","startedAt":1795800000000,"sessionId":"{IDLE}","name":"demo-app-fd","status":"idle"}}]"#
+        );
+        let parsed = |output: &[u8], since| -> Vec<String> {
+            listing_from(output, Some("system"), config.path(), since)
+                .expect("a listing")
+                .into_iter()
+                .map(|session| session.upstream_id)
+                .collect()
+        };
+
+        // The turn runs as the listing starts, and is over by the time the
+        // output is read.
+        let turn = spawned::SpawnedPid::register(Some(own));
+        let listing = spawned::since_now();
+        let output = agents.clone().into_bytes();
+        drop(turn);
+        assert_eq!(parsed(&output, listing), [IDLE]);
+
+        // A turn that starts and ends while the listing runs.
+        let listing = spawned::since_now();
+        drop(spawned::SpawnedPid::register(Some(own)));
+        assert_eq!(parsed(agents.as_bytes(), listing), [IDLE]);
+
+        // A listing that starts once the turn is over lists what it lists:
+        // by then the pid may be another process's.
+        assert_eq!(
+            parsed(agents.as_bytes(), spawned::since_now()),
+            [BUSY, IDLE]
+        );
+    }
+
+    /// R46: the registry remembers a released pid for longer than a
+    /// listing can run before it counts as unknown, with the listing
+    /// loop's interval on top.
+    #[test]
+    fn a_released_pid_is_remembered_for_longer_than_a_listing_and_a_poll_interval() {
+        let poll = Duration::from_millis(super::super::poller::poll_interval_ms(None));
+        assert!(
+            spawned::REMEMBERED_FOR >= LIST_TIMEOUT + poll,
+            "{:?} < {LIST_TIMEOUT:?} + {poll:?}",
+            spawned::REMEMBERED_FOR
+        );
     }
 
     #[test]

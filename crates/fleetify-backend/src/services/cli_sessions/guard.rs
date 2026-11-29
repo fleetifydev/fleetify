@@ -461,7 +461,7 @@ pub async fn end_turn(pool: &SqlitePool, sm: &SessionManager, session_id: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::cli_sessions::ExternalState;
+    use crate::services::cli_sessions::{spawned, ExternalState};
     use std::path::{Path, PathBuf};
 
     /// The conversation the rows of these tests continue.
@@ -1415,8 +1415,13 @@ mod tests {
             "sessionId": UPSTREAM, "status": "busy",
         }])
         .to_string();
-        let sessions = claude::listing_from(agents.as_bytes(), Some("system"), config.path())
-            .expect("a listing");
+        let sessions = claude::listing_from(
+            agents.as_bytes(),
+            Some("system"),
+            config.path(),
+            spawned::since_now(),
+        )
+        .expect("a listing");
         assert_eq!(sessions.len(), 1, "{sessions:?}");
         assert_eq!(sessions[0].transcript, None);
 
@@ -1451,8 +1456,13 @@ mod tests {
             "sessionId": UPSTREAM, "status": "idle",
         }])
         .to_string();
-        let sessions = claude::listing_from(agents.as_bytes(), Some("system"), config.path())
-            .expect("a listing");
+        let sessions = claude::listing_from(
+            agents.as_bytes(),
+            Some("system"),
+            config.path(),
+            spawned::since_now(),
+        )
+        .expect("a listing");
         assert_eq!(sessions.len(), 1, "{sessions:?}");
         assert_eq!(
             sessions[0].transcript, None,
@@ -1496,8 +1506,13 @@ mod tests {
             "sessionId": UPSTREAM, "status": "busy",
         }])
         .to_string();
-        let sessions = claude::listing_from(agents.as_bytes(), Some("system"), config.path())
-            .expect("a listing");
+        let sessions = claude::listing_from(
+            agents.as_bytes(),
+            Some("system"),
+            config.path(),
+            spawned::since_now(),
+        )
+        .expect("a listing");
         assert_eq!(sessions.len(), 1, "it is listed: {sessions:?}");
         assert_eq!(
             sessions[0].transcript.as_deref(),
