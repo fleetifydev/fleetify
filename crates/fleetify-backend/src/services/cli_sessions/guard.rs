@@ -254,7 +254,9 @@ fn turn_folder(s: &Session) -> &str {
 ///   transcript there the bridge starts a new conversation, which continues
 ///   nothing.
 /// - Any other row: yes, when no transcript of the id is found for the
-///   folder the turn runs in.
+///   folder the turn runs in, under the System account's config dir
+///   (`$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`): a turn with
+///   no account of its own runs `claude` with Fleetify's environment.
 async fn id_is_orphaned(pool: &SqlitePool, s: &Session) -> bool {
     let Some(upstream) = s.claude_session_id.as_deref() else {
         return false;
@@ -272,7 +274,11 @@ async fn id_is_orphaned(pool: &SqlitePool, s: &Session) -> bool {
         s.user_id.as_deref().unwrap_or(""),
     )
     .await;
-    if env.iter().any(|(key, _)| key == claude::CONFIG_DIR_ENV) {
+    let config_dir_var = accounts::config_dir_spec(claude::TOOL).map(|(var, _)| var);
+    if env
+        .iter()
+        .any(|(key, _)| Some(key.as_str()) == config_dir_var)
+    {
         return false;
     }
     // Finding none means reading the index of every project folder.
@@ -1025,7 +1031,8 @@ mod tests {
     /// The home folder pinned to one of the test's own, so the Claude
     /// transcripts looked for are the ones the test made. The crate's
     /// environment lock is held meanwhile, and what was there comes back
-    /// when this is dropped.
+    /// when this is dropped. `CLAUDE_CONFIG_DIR` is unset meanwhile, so the
+    /// System account is `~/.claude` unless a test sets it.
     struct PinnedHome {
         prev: Vec<(&'static str, Option<std::ffi::OsString>)>,
         _lock: std::sync::MutexGuard<'static, ()>,
@@ -1036,12 +1043,13 @@ mod tests {
             let lock = crate::test_support::home_lock()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let prev = ["HOME", "USERPROFILE"]
+            let prev = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"]
                 .into_iter()
                 .map(|key| (key, std::env::var_os(key)))
                 .collect();
             std::env::set_var("HOME", home);
             std::env::set_var("USERPROFILE", home);
+            std::env::remove_var("CLAUDE_CONFIG_DIR");
             Self { prev, _lock: lock }
         }
     }
@@ -1310,6 +1318,38 @@ mod tests {
         assert_eq!(
             check_with(&s, orphaned, async { another_open_in("/work/app") }).await,
             GuardOutcome::Clear
+        );
+    }
+
+    /// L-11: a row of the System account resumes where a `claude` started
+    /// with no account of its own looks: `$CLAUDE_CONFIG_DIR` when
+    /// Fleetify's environment sets it, `~/.claude` otherwise. The orphan
+    /// check looks there too, as the bridge does.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_orphan_check_looks_where_claude_config_dir_points() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let _pin = PinnedHome::new(home.path());
+        let elsewhere = home.path().join("configs").join("work");
+        keep_transcript(&elsewhere, "/work/app", UPSTREAM);
+        let pool = pool().await;
+        let s = row(
+            &pool,
+            "mine",
+            "account_id = 'system', project_path = '/work/app'",
+        )
+        .await;
+
+        std::env::set_var("CLAUDE_CONFIG_DIR", &elsewhere);
+        assert!(
+            !id_is_orphaned(&pool, &s).await,
+            "its transcript is where the variable points"
+        );
+
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        assert!(
+            id_is_orphaned(&pool, &s).await,
+            "without the variable, System is ~/.claude, which has none"
         );
     }
 

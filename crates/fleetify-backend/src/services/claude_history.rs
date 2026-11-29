@@ -9,6 +9,11 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::services::accounts;
+
+/// Claude Code, as the accounts know it ([`accounts::config_dir_spec`]).
+const PROVIDER: &str = "claude-code";
+
 const MAX_RETURNED: usize = 120;
 const SKIP_PREFIXES: &[&str] = &[
     "<local-command-caveat>",
@@ -173,11 +178,21 @@ pub fn encode_project_dir(cwd: &str) -> String {
         .collect()
 }
 
+/// [`resume_conversation_exists_in`] for a `claude` started with no account
+/// of its own: under the System account's config dir, which is where
+/// `CLAUDE_CONFIG_DIR` points when the environment sets it, and `~/.claude`
+/// otherwise ([`accounts::system_config_dir`]). Such a `claude` inherits
+/// the variable. Besides the folder names, it also follows the project
+/// index ([`find_claude_project_dir_in`]).
 pub fn resume_conversation_exists(cwd: &str, claude_session_id: &str) -> bool {
     if claude_session_id.is_empty() {
         return false;
     }
-    let projects_root = home().join(".claude").join("projects");
+    // Claude Code always has one.
+    let Some(config_dir) = accounts::system_config_dir(PROVIDER) else {
+        return false;
+    };
+    let projects_root = config_dir.join("projects");
     let file = format!("{claude_session_id}.jsonl");
 
     // Modern Claude encoding: every non-alphanumeric char → '-'.
@@ -187,7 +202,7 @@ pub fn resume_conversation_exists(cwd: &str, claude_session_id: &str) -> bool {
     }
 
     // Fallback: Fleet's existing resolver (index + legacy encodings).
-    if let Some(dir) = find_claude_project_dir(cwd) {
+    if let Some(dir) = find_claude_project_dir_in(&config_dir, cwd) {
         if dir.join(&file).is_file() {
             return true;
         }
@@ -1311,11 +1326,39 @@ mod tests {
         assert!(rows.is_empty());
     }
 
+    /// Puts the variables it saved back as they were when dropped, however
+    /// the test ends.
+    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl RestoreEnv {
+        fn saving(vars: &[&'static str]) -> Self {
+            Self(
+                vars.iter()
+                    .map(|var| (*var, std::env::var_os(var)))
+                    .collect(),
+            )
+        }
+    }
+
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (var, value) in self.0.drain(..) {
+                match value {
+                    Some(value) => std::env::set_var(var, value),
+                    None => std::env::remove_var(var),
+                }
+            }
+        }
+    }
+
     #[test]
     fn resume_conversation_exists_detects_present_and_orphaned() {
         let _g = crate::test_support::home_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        // The System account is `~/.claude` while the variable is unset.
+        let _restore = RestoreEnv::saving(&["CLAUDE_CONFIG_DIR"]);
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("HOME", tmp.path());
         std::env::set_var("USERPROFILE", tmp.path());
@@ -1337,6 +1380,38 @@ mod tests {
         assert!(!resume_conversation_exists(cwd, "ghost-sid"));
         // Empty id → not resumable.
         assert!(!resume_conversation_exists(cwd, ""));
+    }
+
+    /// L-11: a `claude` started with no account of its own keeps its
+    /// transcripts under `$CLAUDE_CONFIG_DIR` when the environment sets it,
+    /// and under `~/.claude` otherwise. The check for a resumable id looks
+    /// where that `claude` would.
+    #[test]
+    fn resume_conversation_exists_looks_where_claude_config_dir_points() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _restore = RestoreEnv::saving(&["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"]);
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        let cwd = "/work/app";
+        let keep = |config_dir: &Path, id: &str| {
+            let dir = config_dir.join("projects").join(encode_project_dir(cwd));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{id}.jsonl")), "{}").unwrap();
+        };
+        let elsewhere = tmp.path().join("configs").join("work");
+        keep(&tmp.path().join(".claude"), "in-home");
+        keep(&elsewhere, "in-config-dir");
+
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        assert!(resume_conversation_exists(cwd, "in-home"));
+        assert!(!resume_conversation_exists(cwd, "in-config-dir"));
+
+        std::env::set_var("CLAUDE_CONFIG_DIR", &elsewhere);
+        assert!(resume_conversation_exists(cwd, "in-config-dir"));
+        assert!(!resume_conversation_exists(cwd, "in-home"));
     }
 
     #[test]

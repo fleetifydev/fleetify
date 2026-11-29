@@ -242,6 +242,22 @@ pub fn config_dir_spec(provider_id: &str) -> Option<(&'static str, &'static str)
     }
 }
 
+/// The config dir of the System account of a config-dir agent
+/// ([`config_dir_spec`]): the folder the agent's variable names when
+/// Fleetify's environment sets it, else `~/<basename>`. `None` for an agent
+/// that isolates by HOME instead.
+///
+/// The System account runs the agent with no variable of its own
+/// ([`resolve_env`]), so the agent inherits Fleetify's, and keeps its
+/// sessions where this says. A variable set to nothing counts as unset.
+pub fn system_config_dir(provider_id: &str) -> Option<PathBuf> {
+    let (env_var, basename) = config_dir_spec(provider_id)?;
+    Some(match std::env::var_os(env_var) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => fleetify_core::user_home().join(basename),
+    })
+}
+
 /// Prefix that marks a discovered (on-disk, not Fleetify-managed) config-dir
 /// account id: `dir:.claude-2`.
 pub(crate) const DISCOVERED_PREFIX: &str = "dir:";
@@ -613,6 +629,63 @@ mod tests {
         // Kimi/agy isolate via HOME, not a config-dir env var.
         assert!(config_dir_spec("kimi-code").is_none());
         assert!(config_dir_spec("antigravity-cli").is_none());
+    }
+
+    /// L-11: the System account of a config-dir agent is where its variable
+    /// points when Fleetify's environment sets it, and `~/<basename>`
+    /// otherwise, per agent.
+    #[test]
+    fn the_system_config_dir_follows_the_agents_variable() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        /// Puts the variables back as they were, however the test ends.
+        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (var, value) in self.0.drain(..) {
+                    match value {
+                        Some(value) => std::env::set_var(var, value),
+                        None => std::env::remove_var(var),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(
+            ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+                .into_iter()
+                .map(|var| (var, std::env::var_os(var)))
+                .collect(),
+        );
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", home.path());
+        std::env::set_var("USERPROFILE", home.path());
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        std::env::remove_var("CODEX_HOME");
+
+        let claude = home.path().join(".claude");
+        assert_eq!(system_config_dir("claude-code"), Some(claude.clone()));
+        assert_eq!(system_config_dir("claude"), Some(claude.clone()));
+        assert_eq!(
+            system_config_dir("codex-cli"),
+            Some(home.path().join(".codex"))
+        );
+
+        let work = home.path().join("configs").join("work");
+        std::env::set_var("CLAUDE_CONFIG_DIR", &work);
+        assert_eq!(system_config_dir("claude-code"), Some(work));
+        assert_eq!(
+            system_config_dir("codex-cli"),
+            Some(home.path().join(".codex")),
+            "another agent's variable is its own"
+        );
+
+        // Set to nothing is not set.
+        std::env::set_var("CLAUDE_CONFIG_DIR", "");
+        assert_eq!(system_config_dir("claude-code"), Some(claude));
+
+        // An agent that isolates by HOME has no such dir.
+        assert_eq!(system_config_dir("kimi-code"), None);
     }
 
     /// The "set main account" + "no conversation lost" model: the account is

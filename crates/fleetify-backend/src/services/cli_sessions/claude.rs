@@ -23,11 +23,10 @@ use super::{spawned, transcript, AccountListing, ExternalState, ExternalWhere, L
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 use crate::services::{accounts, claude_history};
 
-/// The provider, as in `sessions.tool`, and as the accounts know it.
+/// The provider, as in `sessions.tool`, and as the accounts know it. The
+/// variable that points it at a config dir, and the name of the System
+/// account's, are the accounts' ([`accounts::config_dir_spec`]).
 pub(super) const TOOL: &str = "claude-code";
-
-/// The variable that points Claude Code at an account's config dir.
-pub(super) const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// How long one account's listing may take before it counts as unknown:
 /// for the poller, and for the guard before a turn.
@@ -177,9 +176,11 @@ pub type ClaudeAccount = (Option<String>, PathBuf, Vec<(String, String)>);
 /// what [`accounts::resolve_env`] returns for its id, so a turn Fleetify runs
 /// for a row made from a listing resumes where that listing found it.
 ///
-/// 1. System, the login in `~/.claude`. Its id is explicit, because a row
-///    without an account follows the user's main account, which may be
-///    another one.
+/// 1. System, the login in `~/.claude`, or where `CLAUDE_CONFIG_DIR` points
+///    when Fleetify's environment sets it ([`accounts::system_config_dir`]):
+///    a `claude` started with no account of its own inherits it. Its id is
+///    explicit, because a row without an account follows the user's main
+///    account, which may be another one.
 /// 2. The `~/.claude-<name>` dirs the user made with `CLAUDE_CONFIG_DIR`.
 ///    Looking for them reads the home folder, which is done on the
 ///    blocking pool.
@@ -189,18 +190,18 @@ pub type ClaudeAccount = (Option<String>, PathBuf, Vec<(String, String)>);
 /// is short of them, which no caller may take for "there are none"
 /// ([`list_live`]).
 pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<String>) {
-    let env_for = |dir: &Path| {
-        vec![(
-            CONFIG_DIR_ENV.to_string(),
-            dir.to_string_lossy().into_owned(),
-        )]
+    // What `accounts::resolve_env` sets for an account with a config dir of
+    // its own.
+    let env_for = |dir: &Path| -> Vec<(String, String)> {
+        accounts::config_dir_spec(TOOL)
+            .map(|(env_var, _)| vec![(env_var.to_string(), dir.to_string_lossy().into_owned())])
+            .unwrap_or_default()
     };
 
-    let mut found = vec![(
-        Some(SYSTEM_ACCOUNT_ID.to_string()),
-        fleetify_core::user_home().join(".claude"),
-        Vec::new(),
-    )];
+    let mut found = Vec::new();
+    if let Some(dir) = accounts::system_config_dir(TOOL) {
+        found.push((Some(SYSTEM_ACCOUNT_ID.to_string()), dir, Vec::new()));
+    }
     let mut unread = Vec::new();
     match off_runtime(|| accounts::discovered_config_dirs(TOOL)).await {
         Ok(discovered) => {
@@ -1270,7 +1271,8 @@ mod tests {
 
     /// Points the home folder at a temp dir under the crate's environment
     /// lock, and puts the old values back on drop, before the lock is
-    /// released.
+    /// released. `CLAUDE_CONFIG_DIR` is unset meanwhile, so the System
+    /// account is `~/.claude` unless a test sets it.
     struct PinnedHome {
         prev: Vec<(&'static str, Option<std::ffi::OsString>)>,
         _lock: std::sync::MutexGuard<'static, ()>,
@@ -1281,12 +1283,13 @@ mod tests {
             let lock = crate::test_support::home_lock()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            let prev = ["HOME", "USERPROFILE"]
+            let prev = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"]
                 .into_iter()
                 .map(|key| (key, std::env::var_os(key)))
                 .collect();
             std::env::set_var("HOME", home);
             std::env::set_var("USERPROFILE", home);
+            std::env::remove_var("CLAUDE_CONFIG_DIR");
             Self { prev, _lock: lock }
         }
     }
@@ -1390,6 +1393,40 @@ mod tests {
             None,
             "the System account's own listing closes its row"
         );
+    }
+
+    /// L-11: the System account is where a `claude` started with no
+    /// account of its own keeps its sessions: `$CLAUDE_CONFIG_DIR` when
+    /// Fleetify's environment sets it, which that `claude` inherits, and
+    /// `~/.claude` otherwise. Its listing, roster and transcripts are read
+    /// there.
+    // The lock serialises changes to the environment against the other
+    // tests; the awaited database calls never contend on it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_system_account_is_where_claude_config_dir_points() {
+        let home = tempfile::tempdir().unwrap();
+        let _pin = PinnedHome::new(home.path());
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let system_dir = |accounts: &[ClaudeAccount]| {
+            let (id, dir, env) = accounts.first().cloned().expect("System comes first");
+            assert_eq!(id.as_deref(), Some("system"));
+            assert!(env.is_empty(), "System runs with no variable of its own");
+            dir
+        };
+
+        let (unset, _) = claude_accounts(&pool).await;
+        assert_eq!(system_dir(&unset), home.path().join(".claude"));
+
+        let elsewhere = home.path().join("configs").join("work");
+        std::env::set_var("CLAUDE_CONFIG_DIR", &elsewhere);
+        let (set, _) = claude_accounts(&pool).await;
+        assert_eq!(system_dir(&set), elsewhere);
+
+        // Set to nothing is not set.
+        std::env::set_var("CLAUDE_CONFIG_DIR", "");
+        let (empty, _) = claude_accounts(&pool).await;
+        assert_eq!(system_dir(&empty), home.path().join(".claude"));
     }
 
     // The lock serialises changes to the environment against the other
