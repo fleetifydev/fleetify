@@ -182,6 +182,11 @@ async fn probe_http(name: &str, config: &Value) -> ProbeResult {
         let (st, hint) = classify_http(code, www.as_deref());
         return fail(format!("initialize returned HTTP {code}"), st, hint);
     }
+    // A Streamable-HTTP server may open a session on `initialize`; every
+    // later request must carry its id, or the server rejects it.
+    if let Some(session) = resp.headers().get("Mcp-Session-Id").cloned() {
+        headers.insert("Mcp-Session-Id", session);
+    }
     let body = match resp.text().await {
         Ok(b) => b,
         Err(e) => {
@@ -212,8 +217,19 @@ async fn probe_http(name: &str, config: &Value) -> ProbeResult {
             None,
         );
     }
-    // tools/list (best-effort: connected even if it fails, with 0 tools)
+    // The handshake's last step, before any other request (MCP lifecycle).
+    // Best-effort: a server that doesn't care answers 202 or ignores it.
+    let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    let _ = client
+        .post(&url)
+        .headers(headers.clone())
+        .json(&initialized)
+        .timeout(HTTP_TIMEOUT)
+        .send()
+        .await;
+    // tools/list: connected even if it fails, but say why there are no tools.
     let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} });
+    let mut list_error: Option<String> = None;
     let tools: Vec<ToolDescriptor> = match client
         .post(&url)
         .headers(headers)
@@ -247,14 +263,21 @@ async fn probe_http(name: &str, config: &Value) -> ProbeResult {
                 })
                 .collect()
         }
-        _ => Vec::new(),
+        Ok(r) => {
+            list_error = Some(format!("tools/list returned HTTP {}", r.status().as_u16()));
+            Vec::new()
+        }
+        Err(e) => {
+            list_error = Some(format!("tools/list failed: {e}"));
+            Vec::new()
+        }
     };
     ProbeResult {
         name: name.into(),
         status: McpStatus::Connected,
         tool_count: tools.len(),
         tools,
-        error: None,
+        error: list_error,
         auth_hint: None,
         probed_at: now_rfc(),
     }
@@ -776,6 +799,71 @@ mod tests {
         assert_eq!(r.status, McpStatus::Connected);
         assert_eq!(r.tool_count, 1);
         assert_eq!(r.tools[0].name, "foo");
+    }
+
+    /// Regression: the session id from `initialize` was never sent back, so a
+    /// server that issues one rejected `tools/list`, and the catch-all made
+    /// that a green "connected, 0 tools" with no error.
+    #[tokio::test]
+    async fn probe_http_echoes_the_session_id_and_reports_a_failed_tools_list() {
+        use wiremock::matchers::{body_partial_json, header, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method":"initialize"})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Mcp-Session-Id", "sess-42")
+                    .set_body_json(json!({"jsonrpc":"2.0","id":1,"result":{}})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method":"tools/list"})))
+            .and(header("mcp-session-id", "sess-42"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"foo"}]}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                json!({"method":"notifications/initialized"}),
+            ))
+            .and(header("mcp-session-id", "sess-42"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+        let r = probe("remote", &json!({ "type":"http", "url": server.uri() })).await;
+        assert_eq!(r.status, McpStatus::Connected, "{:?}", r.error);
+        assert_eq!(r.tool_count, 1);
+
+        // Without a session id match, the failed list is reported.
+        let other = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method":"initialize"})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jsonrpc":"2.0","id":1,"result":{}})),
+            )
+            .mount(&other)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&other)
+            .await;
+        let r = probe("remote", &json!({ "type":"http", "url": other.uri() })).await;
+        assert_eq!(r.status, McpStatus::Connected);
+        assert!(
+            r.error.as_deref().is_some_and(|e| e.contains("400")),
+            "{:?}",
+            r.error
+        );
     }
 
     #[tokio::test]
