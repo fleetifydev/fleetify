@@ -1677,6 +1677,7 @@ dependencies = [
  "is-wsl",
  "jsonwebtoken",
  "keyring",
+ "libc",
  "open",
  "parking_lot",
  "portable-pty 0.8.1",
