@@ -320,10 +320,10 @@ impl ListingHealth {
             let why = listing.failure.as_deref().unwrap_or("no reason was given");
             match (before.get(&listing.account_id), failed) {
                 (None | Some(false), true) => match listing.account_id.as_deref() {
-                    Some(account) => tracing::warn!(
+                    Some(id) => tracing::warn!(
                         "could not list Claude Code's sessions under {}, so which of \
                          them are open stays unknown until they can be: {why}",
-                        account_kind(account)
+                        listing_kind(id)
                     ),
                     None => tracing::warn!(
                         "could not read some of the Claude accounts, so which of their \
@@ -331,9 +331,9 @@ impl ListingHealth {
                     ),
                 },
                 (Some(true), false) => match listing.account_id.as_deref() {
-                    Some(account) => tracing::info!(
+                    Some(id) => tracing::info!(
                         "Claude Code's sessions under {} can be listed again",
-                        account_kind(account)
+                        listing_kind(id)
                     ),
                     None => tracing::info!("the Claude accounts can be read again"),
                 },
@@ -346,9 +346,10 @@ impl ListingHealth {
     }
 }
 
-/// An account as the log names it: by its kind, never by its id.
-fn account_kind(account_id: &str) -> &'static str {
-    match account_id {
+/// The account of a listing as the log names it: by its kind, never by its
+/// id.
+fn listing_kind(id: &str) -> &'static str {
+    match id {
         SYSTEM_ACCOUNT_ID => "the System account",
         id if id.starts_with(accounts::DISCOVERED_PREFIX) => "a ~/.claude-<name> account",
         _ => "an account added in Fleetify",

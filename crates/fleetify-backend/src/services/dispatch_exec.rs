@@ -334,15 +334,9 @@ mod tests {
             .unwrap();
         }
 
-        // A caller with an owner, and one without.
-        for user_id in [Some("user-1"), None] {
-            let target = resolve_target(&pool, user_id, "BACKEND").await;
-            assert_eq!(
-                target.map(|s| s.id).as_deref(),
-                Some("agent"),
-                "owner case {}",
-                user_id.is_some()
-            );
+        for (case, owner) in [("with an owner", Some("user-1")), ("without", None)] {
+            let target = resolve_target(&pool, owner, "BACKEND").await;
+            assert_eq!(target.map(|s| s.id).as_deref(), Some("agent"), "{case}");
         }
         let by_id = resolve_target(&pool, Some("user-1"), "surfaced").await;
         assert_eq!(by_id.map(|s| s.id).as_deref(), Some("surfaced"));
