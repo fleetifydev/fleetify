@@ -18,7 +18,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
+use anyhow::Context;
 use chrono::{DateTime, Duration, Utc};
 use sqlx::SqlitePool;
 
@@ -63,8 +65,9 @@ pub struct ReconcileReport {
 /// `running_before` holds the rows that ran a turn of Fleetify's when the
 /// listings were started ([`running_turns`]).
 ///
-/// A listed session whose row can't be written or created is logged and left
-/// for the next tick. It never keeps the other sessions from being handled.
+/// A row that can't be written, created or closed is logged and left for
+/// the next tick. It never keeps the other rows from being handled, nor the
+/// 24 h rule from running.
 pub async fn reconcile(
     pool: &SqlitePool,
     sm: &SessionManager,
@@ -78,38 +81,68 @@ pub async fn reconcile(
     let mut report = ReconcileReport::default();
 
     for session in &live {
-        match surface(pool, sm, cfg, session, running_before, &stamp).await {
-            Ok(Surfaced::Created) => report.created += 1,
-            Ok(Surfaced::Updated) => report.updated += 1,
-            Ok(Surfaced::Revived) => report.revived += 1,
-            Ok(
-                Surfaced::Dismissed
-                | Surfaced::FleetifysTurn
-                | Surfaced::NothingToShow
-                | Surfaced::NotInteractive,
-            ) => {}
-            Err(e) => tracing::warn!(
-                conversation = %session.upstream_id,
-                "could not bring a session open elsewhere into its row: {e}"
-            ),
+        let surfaced = match surface(pool, sm, cfg, session, running_before, &stamp).await {
+            Ok(surfaced) => surfaced,
+            Err(e) => {
+                log_unsurfaced(session, &e);
+                continue;
+            }
+        };
+        unsurfaced().remove(&session.upstream_id);
+        match surfaced {
+            Surfaced::Created => report.created += 1,
+            Surfaced::Updated => report.updated += 1,
+            Surfaced::Revived => report.revived += 1,
+            Surfaced::Dismissed
+            | Surfaced::FleetifysTurn
+            | Surfaced::NothingToShow
+            | Surfaced::NotInteractive => {}
         }
     }
 
-    // A session listed under any account keeps its row open, whatever account
-    // the row has, and whether or not its transcript was found. What closes
-    // a row is `listed_for_certain`: the listings that speak for its account
-    // succeeded, and none has its session.
+    report.closed = close_gone(pool, listings, &live, &stamp).await;
+    report.archived = archive_untouched(pool, now).await?;
+    Ok(report)
+}
+
+/// Close the rows whose session is no longer open elsewhere, as of `stamp`.
+/// Returns how many it closed.
+///
+/// A session listed under any account keeps its row open, whatever account
+/// the row has, and whether or not its transcript was found. What closes a
+/// row is `listed_for_certain`: the listings that speak for its account
+/// succeeded, and none has its session (`live`).
+///
+/// A row that can't be closed is logged and left for the next tick, and the
+/// others are closed all the same. When the open rows can't be read, none
+/// is closed this tick.
+async fn close_gone(
+    pool: &SqlitePool,
+    listings: &[AccountListing],
+    live: &[LiveSession],
+    stamp: &str,
+) -> usize {
     let open: HashSet<(&str, &str)> = live
         .iter()
         .map(|session| (session.tool, session.upstream_id.as_str()))
         .collect();
-    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = match sqlx::query_as(
         "SELECT id, tool, claude_session_id, account_id FROM sessions \
          WHERE external_where IS NOT NULL",
     )
     .fetch_all(pool)
-    .await?;
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!(
+                "could not read the rows of sessions open elsewhere, so none is closed this tick: {e}"
+            );
+            return 0;
+        }
+    };
     let close_one = format!("{CLOSE_SQL} AND id = ?");
+    let mut closed = 0;
     for (id, tool, upstream_id, account_id) in rows {
         let listed = upstream_id
             .as_deref()
@@ -117,16 +150,51 @@ pub async fn reconcile(
         if listed || !listed_for_certain(listings, account_id.as_deref()) {
             continue;
         }
-        let done = sqlx::query(&close_one)
-            .bind(&stamp)
+        match sqlx::query(&close_one)
+            .bind(stamp)
             .bind(&id)
             .execute(pool)
-            .await?;
-        report.closed += done.rows_affected() as usize;
+            .await
+        {
+            Ok(done) => closed += done.rows_affected() as usize,
+            Err(e) => tracing::warn!(
+                session = %id,
+                "could not close the row of a session that is no longer open elsewhere: {e}"
+            ),
+        }
     }
+    closed
+}
 
-    report.archived = archive_untouched(pool, now).await?;
-    Ok(report)
+/// The conversations whose surfacing failed, from the first failure that
+/// was warned about until they surface: what [`log_unsurfaced`] has warned
+/// about. One that is never listed again keeps its entry until the app
+/// stops: a few bytes.
+fn unsurfaced() -> MutexGuard<'static, HashSet<String>> {
+    static UNSURFACED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    // A panic while it was held can't leave it half changed: each change is
+    // one insert or one remove.
+    UNSURFACED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Log that `session` couldn't be brought into its row this tick, and why.
+///
+/// A tick comes every few seconds, and a session whose row can't be
+/// written fails the same way on each. So its first failure is a warning,
+/// and the ones after it go to debug until it surfaces.
+fn log_unsurfaced(session: &LiveSession, error: &anyhow::Error) {
+    let first = unsurfaced().insert(session.upstream_id.clone());
+    if first {
+        tracing::warn!(
+            conversation = %session.upstream_id,
+            "could not bring a session open elsewhere into its row: {error:#}"
+        );
+    } else {
+        tracing::debug!(
+            conversation = %session.upstream_id,
+            "could not bring a session open elsewhere into its row, as on the last tick: {error:#}"
+        );
+    }
 }
 
 /// The rows Fleetify runs a turn on now. Their `status` is `running`, and
@@ -384,7 +452,8 @@ async fn surface(
             };
             let created = sm
                 .create_session(pool, cfg, &new_row(live, title), None)
-                .await?;
+                .await
+                .context("could not make a row for it")?;
             mark_open(pool, &created.id, live, stamp, false).await?;
             tracing::info!(
                 conversation = %live.upstream_id,
@@ -512,7 +581,8 @@ async fn mark_open(
     .bind(live.transcript.as_deref().and_then(|path| path.to_str()))
     .bind(id)
     .execute(pool)
-    .await?;
+    .await
+    .context("could not write what is open into its row")?;
     Ok(())
 }
 
@@ -1019,8 +1089,148 @@ mod tests {
         assert_eq!(dismissed.archived_by.as_deref(), Some("user"));
     }
 
+    /// Refuse every write to row `id`, with `refusal` as the database's
+    /// message, until [`accept_writes`] is called for it.
+    async fn refuse_writes(fx: &Fixture, id: &str, refusal: &str) {
+        sqlx::query(&format!(
+            "CREATE TRIGGER refuse_{id} BEFORE UPDATE ON sessions WHEN OLD.id = '{id}' \
+             BEGIN SELECT RAISE(ABORT, '{refusal}'); END"
+        ))
+        .execute(&fx.pool)
+        .await
+        .expect("make the row refuse writes");
+    }
+
+    /// Take back [`refuse_writes`] for row `id`.
+    async fn accept_writes(fx: &Fixture, id: &str) {
+        sqlx::query(&format!("DROP TRIGGER refuse_{id}"))
+            .execute(&fx.pool)
+            .await
+            .expect("let the row be written again");
+    }
+
+    /// The lines `logs` holds that say a session couldn't be brought into
+    /// its row, for conversation `conversation`, by level.
+    fn unsurfaced_lines(logs: &str, conversation: &str) -> (Vec<String>, Vec<String>) {
+        let lines: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("could not bring a session open elsewhere into its row"))
+            .filter(|line| line.contains(&format!("conversation={conversation}")))
+            .collect();
+        let at = |level: &str| {
+            lines
+                .iter()
+                .filter(|line| line.contains(level))
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+        };
+        (at("WARN"), at("DEBUG"))
+    }
+
+    /// R-5: a tick comes every few seconds, and a session whose row can't be
+    /// written fails the same way on each. It is warned about once, with
+    /// what went wrong, and logged at debug on the ticks after that. Once it
+    /// surfaces, a later failure is warned about again.
+    #[tokio::test]
+    async fn a_session_that_keeps_failing_to_surface_is_warned_about_once() {
+        let logs = crate::test_support::LogCapture::start();
+        let fx = Fixture::new().await;
+        // A conversation of this test's own: what was warned about is kept
+        // for the whole process.
+        let stuck = "dddddddd-6666-4666-8666-666666666666";
+        fx.insert("stuck", None, Some(stuck), Some(SYSTEM)).await;
+        refuse_writes(&fx, "stuck", "the disk is full").await;
+        let listed = [listing(
+            SYSTEM,
+            Some(vec![fx.live(stuck, Terminal, Idle, Some(SYSTEM))]),
+        )];
+
+        for n in 0..3 {
+            fx.tick(&listed, t0() + Duration::seconds(5 * n)).await;
+        }
+
+        let (warned, debug) = unsurfaced_lines(&logs.text(), stuck);
+        assert_eq!((warned.len(), debug.len()), (1, 2), "{}", logs.text());
+        for line in warned.iter().chain(&debug) {
+            assert!(line.contains("the disk is full"), "the cause: {line}");
+        }
+
+        accept_writes(&fx, "stuck").await;
+        let report = fx.tick(&listed, t0() + Duration::seconds(15)).await;
+        assert_eq!(report.updated, 1);
+        refuse_writes(&fx, "stuck", "the disk is full").await;
+        fx.tick(&listed, t0() + Duration::seconds(20)).await;
+
+        let (warned, debug) = unsurfaced_lines(&logs.text(), stuck);
+        assert_eq!((warned.len(), debug.len()), (2, 2), "{}", logs.text());
+    }
+
+    /// R-4: a row that can't be closed is logged and left for the next
+    /// tick. The other rows still close, and the 24 h rule still runs.
+    #[tokio::test]
+    async fn a_row_that_cannot_be_closed_does_not_stop_the_tick() {
+        let logs = crate::test_support::LogCapture::start();
+        let fx = Fixture::new().await;
+        fx.tick(
+            &[listing(
+                SYSTEM,
+                Some(vec![
+                    fx.live(CONV, Terminal, Idle, Some(SYSTEM)),
+                    fx.live(OTHER, Terminal, Idle, Some(SYSTEM)),
+                ]),
+            )],
+            t0(),
+        )
+        .await;
+        // A surfaced row nobody touched, closed more than a day ago.
+        fx.insert(
+            "stale",
+            Some("cli"),
+            Some("stale-conversation"),
+            Some(SYSTEM),
+        )
+        .await;
+        fx.set("stale", "external_closed_at = '2026-11-26T09:00:00+00:00'")
+            .await;
+        // Its id is no name for a trigger.
+        let broken = fx.only_row_for(CONV).await.id;
+        sqlx::query(&format!(
+            "CREATE TRIGGER refuse_close BEFORE UPDATE ON sessions WHEN OLD.id = '{broken}' \
+             BEGIN SELECT RAISE(ABORT, 'this row cannot be closed'); END"
+        ))
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+        let report = fx.tick(&nothing_open(), t0() + Duration::seconds(5)).await;
+
+        assert_eq!(
+            report,
+            ReconcileReport {
+                closed: 1,
+                archived: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            fx.row(&broken).await.external_where.as_deref(),
+            Some("terminal")
+        );
+        assert_eq!(fx.only_row_for(OTHER).await.external_where, None);
+        assert_eq!(fx.row("stale").await.archived_by.as_deref(), Some("auto"));
+        let logged = logs.text();
+        assert!(
+            logged.lines().any(|line| line.contains("WARN")
+                && line.contains(&format!("session={broken}"))
+                && line.contains("this row cannot be closed")),
+            "{logged}"
+        );
+    }
+
     #[tokio::test]
     async fn a_session_that_cannot_be_written_does_not_stop_the_others() {
+        // It reaches the log lines the test above reads.
+        let _logs = crate::test_support::LogCapture::start();
         let fx = Fixture::new().await;
         fx.insert("broken", None, Some(CONV), None).await;
         sqlx::query(
