@@ -1199,10 +1199,20 @@ async fn run_send_flow(
     // running this turn (Claude-Code-style), then continue on the freed
     // context. The compactor sets compact_reseed_pending + nulls
     // claude_session_id, so after a reload the reseed block below seeds this
-    // turn with the summary on a fresh provider session. Skipped when a reseed
-    // is already pending, and on a terminal-linked session, which stays on
-    // its CLI conversation (`should_auto_compact`).
-    if !session.compact_reseed_pending {
+    // turn with the summary on a fresh provider session.
+    //
+    // `should_auto_compact` is the rule. What it is given is asked from cheap
+    // to dear, each part only while the answer can still be yes. First what
+    // the row says: a terminal-linked session stays on its CLI conversation,
+    // and a reseed that is already pending waits for its turn. Then how full
+    // the context is, one query. Last whether the conversation is long
+    // enough to compact, which reads every message. Without that last part a
+    // near-full but very short conversation (e.g. one huge pasted blob) would
+    // trigger a compaction that immediately fails MIN_MESSAGE_COUNT and
+    // surfaces a "too short to compact" error the user never asked for.
+    let terminal_linked = cli_sessions::is_terminal_linked(&session);
+    let reseed_pending = session.compact_reseed_pending;
+    if !terminal_linked && !reseed_pending {
         let fill = crate::services::compactor::context_fill(
             &st.auth.pool,
             &sid,
@@ -1210,17 +1220,11 @@ async fn run_send_flow(
         )
         .await
         .map(f64::from);
-        let reseed_pending = session.compact_reseed_pending;
-        let terminal_linked = cli_sessions::is_terminal_linked(&session);
-        // Only auto-fire when the context is near full AND the conversation is
-        // actually compactable. Without the second guard a near-full but very
-        // short conversation (e.g. one huge pasted blob) would trigger a
-        // compaction that immediately fails MIN_MESSAGE_COUNT and surfaces a
-        // "too short to compact" error the user never asked for.
-        // That guard reads every message of the session, so it is asked only
-        // when nothing else has said no.
-        let compactable = should_auto_compact(fill, true, reseed_pending, terminal_linked)
-            && crate::services::compactor::is_compactable(&st.auth.pool, &sid).await;
+        let full = fill.is_some_and(|fill| {
+            fill >= f64::from(crate::services::compactor::AUTO_COMPACT_THRESHOLD)
+        });
+        let compactable =
+            full && crate::services::compactor::is_compactable(&st.auth.pool, &sid).await;
         if should_auto_compact(fill, compactable, reseed_pending, terminal_linked) {
             run_compaction(&st, &sink, &session, "/compact", "auto").await;
             if let Ok(s) = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
