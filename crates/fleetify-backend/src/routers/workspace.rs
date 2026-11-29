@@ -64,18 +64,25 @@ struct PathQ {
     path: String,
 }
 
+/// The panel polls this every few seconds: read the folder off the async
+/// runtime, where a slow (network-mounted) one stalled a worker thread.
 async fn list_directory(Query(q): Query<PathQ>) -> Json<Value> {
-    let raw = q.path.trim();
+    let listed = tokio::task::spawn_blocking(move || list_directory_sync(&q.path)).await;
+    Json(listed.unwrap_or_else(|_| json!([])))
+}
+
+fn list_directory_sync(raw: &str) -> Value {
+    let raw = raw.trim();
     if raw.is_empty() {
-        return Json(json!([]));
+        return json!([]);
     }
     let p = PathBuf::from(raw);
     let resolved = fleetify_core::canonicalize_or_keep(&p);
     if !resolved.is_dir() {
-        return Json(json!([]));
+        return json!([]);
     }
     let Ok(rd) = std::fs::read_dir(&resolved) else {
-        return Json(json!([]));
+        return json!([]);
     };
     let mut entries: Vec<Value> = rd
         .filter_map(|e| e.ok())
@@ -102,7 +109,7 @@ async fn list_directory(Query(q): Query<PathQ>) -> Json<Value> {
             an.to_lowercase().cmp(&bn.to_lowercase())
         })
     });
-    Json(Value::Array(entries))
+    Value::Array(entries)
 }
 
 /// Largest file the editor and the chat preview open.
@@ -195,12 +202,18 @@ struct DeleteBody {
 }
 
 async fn delete_entry(Json(b): Json<DeleteBody>) -> Json<Value> {
-    let p = std::path::Path::new(&b.path);
-    let res = if p.is_dir() {
-        std::fs::remove_dir_all(p)
-    } else {
-        std::fs::remove_file(p)
-    };
+    // Off the async runtime: deleting a big tree (node_modules) takes
+    // seconds.
+    let res = tokio::task::spawn_blocking(move || {
+        let p = Path::new(&b.path);
+        if p.is_dir() {
+            std::fs::remove_dir_all(p)
+        } else {
+            std::fs::remove_file(p)
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
     match res {
         Ok(_) => Json(json!({ "ok": true })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
