@@ -229,6 +229,29 @@ impl Drop for SpawnedPid {
     }
 }
 
+/// What a Claude Code session sets in the environment of the processes it
+/// starts: `CLAUDE_CODE_ENTRYPOINT`, how its own CLI was started (`cli`
+/// from a terminal), and `CLAUDECODE` (`1`).
+pub const SESSION_ENV: [&str; 2] = ["CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE"];
+
+/// Take [`SESSION_ENV`] out of what `cmd` passes on to the `claude` it
+/// starts. Whoever starts `claude` for a turn or a helper run calls it.
+///
+/// Fleetify may itself run inside a Claude Code session: started from the
+/// terminal of one, or by an agent. A `claude -p` that inherits the
+/// session's entrypoint stamps its transcript with it (`"entrypoint":"cli"`)
+/// in place of its own (`"sdk-cli"`), and so reads as a session someone
+/// runs in a terminal. Where the listing can't tell the run by its pid (a
+/// launcher shim that starts the CLI as its child), that stamp is what
+/// keeps a helper run, which no row has, from getting one
+/// ([`super::claude::is_interactive`]).
+pub fn clear_session_env(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    for var in SESSION_ENV {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,5 +405,33 @@ mod tests {
             !was_spawned_since(pid, since_now()),
             "a listing started since"
         );
+    }
+
+    /// The variables of `cmd` it removes from what the child inherits.
+    fn removed_env(cmd: &tokio::process::Command) -> Vec<String> {
+        cmd.as_std()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// R47: a `claude` Fleetify starts inherits nothing that says it runs
+    /// inside a Claude Code session, whatever Fleetify itself runs in.
+    #[test]
+    fn a_command_cleared_of_the_session_env_passes_none_of_it_on() {
+        let mut cmd = fleetify_core::process::tokio_command("claude");
+        cmd.env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9");
+
+        clear_session_env(&mut cmd);
+
+        let mut removed = removed_env(&cmd);
+        removed.sort();
+        assert_eq!(removed, ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"]);
+        // What the command sets itself stays.
+        assert!(cmd
+            .as_std()
+            .get_envs()
+            .any(|(key, value)| key == "ANTHROPIC_BASE_URL" && value.is_some()));
     }
 }

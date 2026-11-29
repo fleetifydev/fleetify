@@ -77,6 +77,9 @@ pub async fn call_haiku(
         // A run that is given up on (the timeout below) is ended, not left
         // to finish unwatched and unregistered.
         .kill_on_drop(true);
+    // A run of Fleetify's own, whatever Fleetify itself runs in: see
+    // `spawned::clear_session_env`.
+    spawned::clear_session_env(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -191,6 +194,8 @@ where
         .stderr(std::process::Stdio::null())
         // As in `call_haiku`: a run that is given up on is ended.
         .kill_on_drop(true);
+    // As in `call_haiku`: a run of Fleetify's own.
+    spawned::clear_session_env(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -451,6 +456,82 @@ mod tests {
                 !spawned::is_spawned_pid(pid),
                 "streaming={streaming}: the helper stayed registered after it exited"
             );
+        }
+    }
+
+    /// R47: Fleetify may itself run inside a Claude Code session, whose
+    /// environment says so. A helper run inherits none of that: it would
+    /// stamp its transcript as a terminal session's, and a session that no
+    /// row has would get one. Both ways of running one, against a stand-in
+    /// `claude` on PATH that records the names of its variables.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_helper_run_inherits_nothing_of_a_claude_code_session() {
+        use crate::services::cli_sessions::spawned::SESSION_ENV;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _breaker = haiku_breaker::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        haiku_breaker::record_haiku_success();
+        let budget = Some(Duration::from_secs(30));
+        /// Puts the variables back as they were, however the test ends.
+        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (var, value) in self.0.drain(..) {
+                    match value {
+                        Some(value) => std::env::set_var(var, value),
+                        None => std::env::remove_var(var),
+                    }
+                }
+            }
+        }
+        let restore = Restore(
+            SESSION_ENV
+                .iter()
+                .map(|var| (*var, std::env::var_os(var)))
+                .collect(),
+        );
+        // What a Claude Code session started from a terminal sets.
+        std::env::set_var("CLAUDE_CODE_ENTRYPOINT", "cli");
+        std::env::set_var("CLAUDECODE", "1");
+
+        let mut seen = Vec::new();
+        for streaming in [false, true] {
+            let cli = crate::test_support::StandInClaude::new("ok\n");
+            let path = cli.on_path();
+            let call = async {
+                if streaming {
+                    call_model_streaming("claude-haiku-4-5", "hi", None, budget, |_| {}).await
+                } else {
+                    call_haiku("hi", None, budget).await
+                }
+            };
+            let release = async {
+                cli.pid().await;
+                cli.release();
+            };
+            let (answer, ()) = tokio::join!(call, release);
+            drop(path);
+            seen.push((streaming, answer.is_ok(), cli.env_names()));
+        }
+        drop(restore);
+
+        for (streaming, answered, names) in seen {
+            assert!(answered, "streaming={streaming}: the helper run failed");
+            assert!(
+                names.iter().any(|name| name == "PATH"),
+                "streaming={streaming}: the stand-in recorded its environment: {names:?}"
+            );
+            for var in SESSION_ENV {
+                assert!(
+                    !names.iter().any(|name| name == var),
+                    "streaming={streaming}: the helper run inherited {var}"
+                );
+            }
         }
     }
 }

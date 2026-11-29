@@ -59,8 +59,9 @@ impl std::io::Write for CaptureWriter {
 }
 
 /// A stand-in `claude` for tests of the code that starts the CLI: a shell
-/// script that says which process it is, then waits until the test lets it
-/// finish. So a test can look at what holds while the CLI runs.
+/// script that says which process it is and what its environment holds,
+/// then waits until the test lets it finish. So a test can look at what
+/// holds while the CLI runs.
 ///
 /// It is a file named `claude` in a folder of its own ([`Self::bin_dir`]).
 /// Put that folder first on `PATH` (under [`home_lock`]) for code that
@@ -85,9 +86,11 @@ impl StandInClaude {
         std::fs::create_dir_all(&bin).expect("the bin folder");
         std::fs::write(dir.path().join("last-words"), last_words).expect("the last words");
         // The pid is written under another name first, so a reader never
-        // sees the file half-written.
+        // sees the file half-written. The names of the variables in the
+        // environment come before it, without their values.
         let script = format!(
             "#!/bin/sh\n\
+             env | sed 's/=.*//' > '{dir}/env'\n\
              echo $$ > '{dir}/pid.tmp' && mv '{dir}/pid.tmp' '{dir}/pid'\n\
              tries=0\n\
              while [ ! -e '{dir}/release' ] && [ $tries -lt {tries} ]; do\n\
@@ -141,6 +144,16 @@ impl StandInClaude {
     /// Let the script print its last words and exit.
     pub fn release(&self) {
         std::fs::write(self.dir.path().join("release"), "").expect("release the stand-in");
+    }
+
+    /// The names of the variables the script was started with. Read once
+    /// it runs ([`Self::pid`]).
+    pub fn env_names(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("env"))
+            .expect("the stand-in wrote its environment")
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 }
 

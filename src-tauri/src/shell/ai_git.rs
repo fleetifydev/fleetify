@@ -115,6 +115,26 @@ fn is_claude(bin: &str) -> bool {
         .is_some_and(|stem| stem == CLAUDE.0)
 }
 
+/// The command that runs `bin` once in `folder`, with the prompt to come on
+/// stdin.
+fn session_cli_command(folder: &str, bin: &str, args: &[&str]) -> tokio::process::Command {
+    let mut cmd = fleetify_core::process::tokio_command(bin);
+    cmd.args(args)
+        .current_dir(folder)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        // A run that is given up on (the timeout in `spawn_session_cli`) is
+        // ended, not left to finish unwatched.
+        .kill_on_drop(true);
+    if is_claude(bin) {
+        // A run of Fleetify's own, even when Fleetify itself runs inside a
+        // Claude Code session: see `clear_session_env`.
+        fleetify_backend::services::cli_sessions::spawned::clear_session_env(&mut cmd);
+    }
+    cmd
+}
+
 async fn spawn_session_cli(
     folder: &str,
     bin: &str,
@@ -122,15 +142,7 @@ async fn spawn_session_cli(
     prompt: &str,
     timeout: Duration,
 ) -> (bool, String, String, String) {
-    let mut cmd = fleetify_core::process::tokio_command(bin);
-    cmd.args(args)
-        .current_dir(folder)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        // A run that is given up on (the timeout below) is ended, not left
-        // to finish unwatched.
-        .kill_on_drop(true);
+    let mut cmd = session_cli_command(folder, bin, args);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return (false, bin.to_string(), String::new(), format!("{bin}: {e}")),
@@ -1045,6 +1057,42 @@ mod tests {
     #[tokio::test]
     async fn another_clis_one_shot_is_not_registered() {
         assert_eq!(registered_while_and_after("codex").await, (false, false));
+    }
+
+    /// The variables a command takes out of what its child inherits.
+    fn removed_env(cmd: &tokio::process::Command) -> Vec<String> {
+        let mut removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        removed.sort();
+        removed
+    }
+
+    /// R47: the app may itself run inside a Claude Code session, whose
+    /// environment says so. The `claude` behind a commit message or a
+    /// review inherits none of that, or its transcript would read as a
+    /// terminal session's, and get a row. Another CLI's environment stays
+    /// as it is.
+    #[test]
+    fn a_claude_one_shot_inherits_nothing_of_a_claude_code_session() {
+        let folder = std::env::temp_dir();
+        let folder = folder.to_string_lossy();
+        let mut expected: Vec<String> =
+            fleetify_backend::services::cli_sessions::spawned::SESSION_ENV
+                .iter()
+                .map(|var| var.to_string())
+                .collect();
+        expected.sort();
+
+        for bin in ["claude", "/usr/local/bin/claude"] {
+            let cmd = session_cli_command(&folder, bin, &["--print"]);
+            assert_eq!(removed_env(&cmd), expected, "{bin}");
+        }
+        let codex = session_cli_command(&folder, "codex", &["exec", "--quiet"]);
+        assert!(removed_env(&codex).is_empty());
     }
 
     #[test]

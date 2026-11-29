@@ -1137,6 +1137,11 @@ impl ClaudeBridge {
                 pipe_stdin: false,
             },
         )?;
+        // Fleetify may itself run inside a Claude Code session (started from
+        // its terminal, say). The turn is a print-mode run of Fleetify's all
+        // the same, and must not take on that session's entrypoint. In a
+        // container this changes nothing: only the `-e` pairs reach the CLI.
+        crate::services::cli_sessions::spawned::clear_session_env(&mut command);
         // One-line dispatch log so the user can grep `claude bridge spawn`
         // in their terminal and see exactly what got fired off: which model
         // claude-code will request, whether a proxy is in front of
@@ -1471,6 +1476,69 @@ mod tests {
             !spawned::is_spawned_pid(pid),
             "the CLI stayed registered after the turn ended"
         );
+    }
+
+    /// R47: Fleetify may itself run inside a Claude Code session, whose
+    /// environment says so. The CLI of a turn inherits none of that, or it
+    /// would stamp its transcript as a terminal session's (`"entrypoint":
+    /// "cli"`) instead of a print-mode run's. Against a stand-in `claude`
+    /// on PATH that records the names of its variables.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_cli_of_a_turn_inherits_nothing_of_a_claude_code_session() {
+        use crate::services::cli_sessions::spawned::SESSION_ENV;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cli = crate::test_support::StandInClaude::new(
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}\n",
+        );
+
+        let restore = RestoreEnv::saving(&[
+            "HOME",
+            "USERPROFILE",
+            "FLEETIFY_HOME",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDECODE",
+        ]);
+        for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+            std::env::set_var(name, &home);
+        }
+        // What a Claude Code session started from a terminal sets.
+        std::env::set_var("CLAUDE_CODE_ENTRYPOINT", "cli");
+        std::env::set_var("CLAUDECODE", "1");
+        let path = cli.on_path();
+        let bridge = ClaudeBridge::new("session-env-turn", tmp.path().to_string_lossy());
+        let mut events = bridge
+            .send_message("hi", super::super::BridgeContext::default())
+            .await
+            .expect("the turn starts");
+        cli.pid().await;
+        cli.release();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while events.recv().await.is_some() {}
+        })
+        .await
+        .expect("the turn ends");
+        drop(path);
+        drop(restore);
+
+        let names = cli.env_names();
+        assert!(
+            names.iter().any(|name| name == "HOME"),
+            "the stand-in recorded its environment: {names:?}"
+        );
+        for var in SESSION_ENV {
+            assert!(
+                !names.iter().any(|name| name == var),
+                "the turn's CLI inherited {var}"
+            );
+        }
     }
 
     #[test]
