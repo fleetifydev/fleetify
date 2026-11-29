@@ -318,7 +318,7 @@ impl KimiBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "Kimi Code CLI not found ({e}). Install it (see \
                  https://moonshotai.github.io/kimi-cli), then run `kimi` and `/login` to authenticate."

@@ -252,9 +252,8 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    let mut proc = cmd
-        .spawn()
-        .map_err(|e| anyhow!("copilot CLI not found ({e})"))?;
+    let mut proc =
+        super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("copilot CLI not found ({e})"))?;
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -273,12 +272,17 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
     )
     .await
     .map_err(|_| anyhow!("copilot timed out during model discovery"))??;
-    let resp = client
-        .call(
+    // Bounded like `initialize`: a `session/new` that never answers would
+    // otherwise hold the discovery request (and this process) open for good.
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        client.call(
             "session/new",
             serde_json::json!({ "cwd": cwd, "mcpServers": [] }),
-        )
-        .await?;
+        ),
+    )
+    .await
+    .map_err(|_| anyhow!("copilot timed out creating discovery session"))??;
     let models = parse_copilot_models(&resp);
     client.shutdown().await;
     // `proc` drops here → the transient ACP server is killed.
@@ -561,7 +565,7 @@ impl GitHubCopilotBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "GitHub Copilot CLI (`copilot`) not found ({e}). Install with \
                  `npm install -g @github/copilot`, then run `copilot login`. \

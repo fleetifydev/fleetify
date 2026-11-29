@@ -46,6 +46,19 @@ pub type RequestHandler = Arc<
 pub type NotificationHandler =
     Arc<dyn Fn(Value) -> Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
+/// Start an ACP agent process whose lifetime is tied to the returned handle.
+///
+/// A bridge keeps the `Child` next to its [`AcpClient`], and the chat router
+/// builds a fresh bridge for every turn. Dropping a plain `Child` leaves the
+/// process running, so each turn used to leave one idle agent (plus the MCP
+/// servers it started) behind until the app quit. Every bridge spawns through
+/// here so that dropping the handle, on any path, stops the agent.
+pub(crate) fn spawn_agent(
+    cmd: &mut tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    cmd.kill_on_drop(true).spawn()
+}
+
 #[derive(Default)]
 struct Handlers {
     permission: Option<RequestHandler>,
@@ -84,6 +97,17 @@ pub struct AcpClient {
 impl Default for AcpClient {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for AcpClient {
+    /// The read loop holds a clone of the agent's stdin writer. Left running
+    /// after the client is gone, it keeps that stdin open, so an agent that
+    /// outlives its bridge never sees EOF.
+    fn drop(&mut self) {
+        if let Some(task) = self.read_task.get_mut().take() {
+            task.abort();
+        }
     }
 }
 
@@ -621,6 +645,57 @@ mod tests {
             .expect("params present");
         assert_eq!(got["update"]["sessionUpdate"], "available_commands_update");
         client.shutdown().await;
+    }
+
+    /// Dropping the client must release the agent's stdin even while the
+    /// agent is still running (its stdout stays open). The read loop holds a
+    /// clone of the writer, so if it outlived the client the agent would
+    /// never see EOF and would sit idle for the rest of the app's life.
+    #[tokio::test]
+    async fn dropping_the_client_closes_the_agents_stdin() {
+        use tokio::io::AsyncReadExt;
+        let (mut client_to_agent_r, client_to_agent_w) = duplex(4096);
+        // Held open for the whole test: the agent has NOT exited.
+        let (_agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = AcpClient::new();
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        drop(client);
+
+        let mut buf = [0u8; 1];
+        let n = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client_to_agent_r.read(&mut buf),
+        )
+        .await
+        .expect("the agent's stdin is still open after the client was dropped")
+        .unwrap();
+        assert_eq!(n, 0, "expected EOF on the agent's stdin");
+    }
+
+    /// An agent started through `spawn_agent` dies with its handle. Its
+    /// stdout pipe reaches EOF only once the process is gone, which is what
+    /// the read below waits for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawned_agent_is_stopped_when_its_handle_is_dropped() {
+        use tokio::io::AsyncReadExt;
+        let mut cmd = fleetify_core::process::tokio_command("sleep");
+        cmd.arg("30").stdout(std::process::Stdio::piped());
+        let mut child = spawn_agent(&mut cmd).unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+
+        drop(child);
+
+        let mut buf = [0u8; 1];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), stdout.read(&mut buf))
+            .await
+            .expect("the agent is still running after its handle was dropped")
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     /// EOF before a response arrives must fail the future, not hang.

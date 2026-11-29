@@ -145,7 +145,8 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
         cmd.env("XAI_API_KEY", key);
     }
 
-    let mut proc = cmd.spawn().map_err(|e| anyhow!("grok not found ({e})"))?;
+    let mut proc =
+        super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("grok not found ({e})"))?;
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -165,9 +166,14 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
     )
     .await
     .map_err(|_| anyhow!("grok timed out during model discovery"))??;
-    let resp = client
-        .call("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
-        .await?;
+    // Bounded like `initialize`: a `session/new` that never answers would
+    // otherwise hold the discovery request (and this process) open for good.
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        client.call("session/new", json!({ "cwd": cwd, "mcpServers": [] })),
+    )
+    .await
+    .map_err(|_| anyhow!("grok timed out creating discovery session"))??;
     let (_current, models) = parse_session_models(&resp);
     client.shutdown().await;
     // `proc` drops here → the transient ACP server is killed.
@@ -652,7 +658,7 @@ impl GrokCliBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "Grok CLI not found ({e}). Install: curl -fsSL https://x.ai/cli/install.sh | bash"
             )

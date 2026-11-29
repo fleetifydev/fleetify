@@ -522,7 +522,7 @@ impl OpenCodeBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!("OpenCode CLI not found ({e}). Install: npm install -g opencode-ai")
         })?;
 
