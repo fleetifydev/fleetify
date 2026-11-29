@@ -276,67 +276,24 @@ async fn list_dir(Json(req): Json<ListDirReq>) -> Result<Json<Value>, ApiError> 
     } else {
         sh_quote(&remote_path)
     };
-    let script = format!(
-        "cd {cd_target} 2>/dev/null && \
-        for f in $(ls -A); do \
-          printf '%s\\t' \"$f\"; \
-          stat -c '%F\\t%s' -- \"$f\" 2>/dev/null \
-          || stat -f '%HT\\t%z' -- \"$f\" 2>/dev/null \
-          || printf 'unknown\\t0'; \
-          printf '\\n'; \
-        done"
-    );
     let mut cmd = build_ssh_args(&req.target, &home());
-    cmd.push("sh".into());
-    cmd.push("-c".into());
-    cmd.push(script);
+    cmd.push(remote_list_command(&cd_target));
     let (rc, out, err) = run_ssh_cmd(&cmd, 10).await;
     if rc != 0 {
         let short = last_line(&err).unwrap_or_else(|| format!("ssh exited with code {rc}"));
         return Err(ApiError::BadRequest(short));
     }
-    let mut entries: Vec<Value> = Vec::new();
-    for line in out.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let name = parts[0];
-        let kind_raw = parts[1].to_lowercase();
-        let size_raw = parts[2];
-        if name.is_empty() || name == "." || name == ".." {
-            continue;
-        }
-        let kind = if kind_raw.contains("directory") {
-            "folder"
-        } else {
-            "file"
-        };
-        let size: i64 = size_raw.parse().unwrap_or(0);
-        let size_v: Value = if kind == "file" {
-            json!(size)
-        } else {
-            Value::Null
-        };
-        entries.push(json!({
-            "name": name,
-            "type": kind,
-            "size": size_v,
-        }));
-    }
-    // Folders first, then files — simple alpha within each group.
-    entries.sort_by(|a, b| {
-        let a_folder = a["type"] == "folder";
-        let b_folder = b["type"] == "folder";
-        let a_name = a["name"].as_str().unwrap_or("").to_lowercase();
-        let b_name = b["name"].as_str().unwrap_or("").to_lowercase();
-        match (a_folder, b_folder) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a_name.cmp(&b_name),
-        }
-    });
+    let entries = super::parse_dir_listing(&out);
     Ok(Json(json!({ "path": remote_path, "entries": entries })))
+}
+
+/// The remote command that lists `cd_target` (already shell-quoted). ssh
+/// joins the remote argv with spaces and the remote login shell parses
+/// the result again, so `sh`, `-c`, script as three arguments ran just
+/// `sh -c cd` and then the loop in the login folder: every path listed
+/// the home directory. This is one string, quoted for that second parse.
+fn remote_list_command(cd_target: &str) -> String {
+    format!("sh -c {}", sh_quote(&super::list_dir_script(cd_target)))
 }
 
 /// POSIX-style single-quote shell quoter. Wraps `value` in `'…'` and
@@ -444,6 +401,51 @@ mod tests {
         assert_eq!(identity_arg("~"), home.to_string_lossy());
         // A `~` anywhere else is part of the path and stays as written.
         assert_eq!(identity_arg("keys/RUNNER~1/id"), "keys/RUNNER~1/id");
+    }
+
+    /// Runs the command the way the remote login shell would, from
+    /// another folder, against a folder with awkward names.
+    #[cfg(unix)]
+    #[test]
+    fn the_remote_listing_lists_the_asked_folder_with_whole_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("my project");
+        std::fs::create_dir_all(target.join("sub dir")).unwrap();
+        std::fs::write(target.join("a b.txt"), "hi").unwrap();
+        std::fs::write(target.join(".hidden"), "").unwrap();
+        std::fs::write(target.join("it's.md"), "").unwrap();
+        let cmd = remote_list_command(&sh_quote(&target.to_string_lossy()));
+        let out = fleetify_core::process::command("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let entries = super::super::parse_dir_listing(&String::from_utf8_lossy(&out.stdout));
+        let names: Vec<&str> = entries
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["sub dir", ".hidden", "a b.txt", "it's.md"]);
+        assert_eq!(entries[0]["type"], "folder");
+        assert_eq!(entries[2]["type"], "file");
+        assert_eq!(entries[2]["size"], 2);
+
+        let missing = remote_list_command(&sh_quote("/no/such/folder"));
+        let status = fleetify_core::process::command("sh")
+            .arg("-c")
+            .arg(&missing)
+            .status()
+            .unwrap();
+        assert!(
+            !status.success(),
+            "a missing folder is an error, not an empty list"
+        );
     }
 
     #[test]

@@ -232,57 +232,13 @@ async fn list_dir(Json(req): Json<ListDirReq>) -> Result<Json<Value>, ApiError> 
         return Err(ApiError::BadRequest("Docker is not installed.".into()));
     }
     let quoted = sh_quote(&req.path);
-    let script = format!(
-        "cd {quoted} 2>/dev/null && \
-        for f in $(ls -A); do \
-          printf '%s\\t' \"$f\"; \
-          stat -c '%F\\t%s' -- \"$f\" 2>/dev/null \
-          || stat -f '%HT\\t%z' -- \"$f\" 2>/dev/null \
-          || printf 'unknown\\t0'; \
-          printf '\\n'; \
-        done"
-    );
+    let script = super::list_dir_script(&quoted);
     let (rc, out, err) = run_docker(&["exec", &req.container_id, "sh", "-c", &script], 8).await;
     if rc != 0 {
         let short = last_line(&err).unwrap_or_else(|| format!("docker exec exited with code {rc}"));
         return Err(ApiError::BadRequest(short));
     }
-    let mut entries: Vec<Value> = Vec::new();
-    for line in out.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let name = parts[0];
-        let kind_raw = parts[1].to_lowercase();
-        let size_raw = parts[2];
-        if name.is_empty() || name == "." || name == ".." {
-            continue;
-        }
-        let kind = if kind_raw.contains("directory") {
-            "folder"
-        } else {
-            "file"
-        };
-        let size: i64 = size_raw.parse().unwrap_or(0);
-        let size_v: Value = if kind == "file" {
-            json!(size)
-        } else {
-            Value::Null
-        };
-        entries.push(json!({ "name": name, "type": kind, "size": size_v }));
-    }
-    entries.sort_by(|a, b| {
-        let a_folder = a["type"] == "folder";
-        let b_folder = b["type"] == "folder";
-        let a_name = a["name"].as_str().unwrap_or("").to_lowercase();
-        let b_name = b["name"].as_str().unwrap_or("").to_lowercase();
-        match (a_folder, b_folder) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a_name.cmp(&b_name),
-        }
-    });
+    let entries = super::parse_dir_listing(&out);
     Ok(Json(json!({ "path": req.path, "entries": entries })))
 }
 
