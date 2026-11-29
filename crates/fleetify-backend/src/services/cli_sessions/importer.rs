@@ -15,6 +15,11 @@
 //! such a turn runs on it, and [`advance_to_end`] moves the cursor past them
 //! once the turn is over.
 //!
+//! An archive by the 24 h rule, or the user's Delete, takes what a row
+//! mirrored, cursor and all. The tick never reads such a row again
+//! ([`import_listed`]); only the catch-up before a turn on it does
+//! ([`import_session`]).
+//!
 //! Nothing here reports to the activity log or to telemetry.
 
 use std::collections::{HashMap, HashSet};
@@ -124,20 +129,48 @@ fn read(path: &Path, cursor: Option<&Cursor>) -> io::Result<Read> {
 ///
 /// A prompt Fleetify stored ahead of a turn that the transcript doesn't hold
 /// yet is not that newest message: see `newest_own`.
+///
+/// An archived row is read too. This is the import that brings the mirror
+/// up to date before a turn (`guard::begin_turn`), archived row or not, and
+/// the turn's end moves the cursor past everything the transcript holds by
+/// then: what isn't imported now would be skipped for good. The tick's
+/// import leaves an archived row alone ([`import_listed`]).
 pub async fn import_session(
     pool: &SqlitePool,
     sm: &SessionManager,
     session_id: &str,
 ) -> anyhow::Result<usize> {
+    import(pool, sm, session_id, Archived::Read).await
+}
+
+/// What an import does with a row that is archived.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Archived {
+    /// It reads the row like any other ([`import_session`]).
+    Read,
+    /// It leaves the row alone, also when the row is archived while the
+    /// import runs: from then on nothing more is written to it
+    /// ([`import_listed`]).
+    Skip,
+}
+
+/// [`import_session`], doing what `archived` says with an archived row.
+async fn import(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    session_id: &str,
+    archived: Archived,
+) -> anyhow::Result<usize> {
     let Some(Link {
         path,
         cursor: before,
         running,
+        archived: is_archived,
     }) = link(pool, session_id).await?
     else {
         return Ok(0);
     };
-    if running {
+    if running || (is_archived && archived == Archived::Skip) {
         return Ok(0);
     }
     let from = before.clone();
@@ -172,14 +205,22 @@ pub async fn import_session(
         }
     };
 
-    let changed = store(pool, session_id, &abandoned, &messages).await?;
+    let changed = store(pool, session_id, &abandoned, &messages, archived).await?;
+    if changed.cut_short {
+        tracing::debug!(
+            session = %session_id,
+            "the row was archived while its transcript was read: it stays as the archive left it"
+        );
+        return Ok(0);
+    }
     // Most passes find nothing new. They write nothing.
     if before.as_ref() != Some(&cursor)
-        && !move_cursor(pool, session_id, before.as_ref(), &cursor).await?
+        && !move_cursor(pool, session_id, before.as_ref(), &cursor, archived).await?
     {
         tracing::debug!(
             session = %session_id,
-            "the cursor moved while the transcript was read: it stays where it was moved"
+            "the cursor moved, or the row was archived, while the transcript was read: \
+             the cursor stays where it is"
         );
     }
     if changed.stored > 0 || changed.removed > 0 {
@@ -223,9 +264,10 @@ pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Resu
 /// A row Fleetify runs a turn on is skipped, whoever else holds it: what its
 /// transcript gains meanwhile is that turn, which Fleetify stores itself.
 /// `running` in `status` says so, and only a turn of Fleetify's sets it.
-/// The rows are listed without those, and [`import_session`] asks again
+/// The rows are listed without those, and [`import_listed`] asks again
 /// right before it reads each one: a long import of one row gives a turn
-/// time to start on the next.
+/// time to start on the next. So it does for an archived row: the user can
+/// delete a row, or the 24 h rule archive it, after it was listed.
 ///
 /// A row that fails is logged and left for the next pass. It never keeps the
 /// other rows from being read. One that fails the same way on every pass
@@ -252,7 +294,7 @@ pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<U
 
     let mut stored = 0;
     for id in rows {
-        match import_session(pool, sm, &id).await {
+        match import_listed(pool, sm, &id).await {
             Ok(count) => {
                 stored += count;
                 failing().remove(&id);
@@ -261,6 +303,25 @@ pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<U
         }
     }
     stored
+}
+
+/// The import tick's import of one row it listed ([`import_tick`]):
+/// [`import_session`], except that it leaves an archived row alone, also
+/// when the row is archived while it runs.
+///
+/// The 24 h rule and the user's Delete take what a row mirrored with the
+/// archive, cursor and all. A row the tick listed a moment before
+/// would otherwise be read again from the start: it would get its whole
+/// copy back, and its cursor, and no later tick would take them away.
+/// So the row is looked at again before it is read, each batch of writes
+/// asks again under the database's write lock, and the cursor moves only
+/// while the row is not archived.
+pub(crate) async fn import_listed(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    session_id: &str,
+) -> anyhow::Result<usize> {
+    import(pool, sm, session_id, Archived::Skip).await
 }
 
 /// The error each row's import last failed with, from its first failure
@@ -301,24 +362,32 @@ struct Link {
     cursor: Option<Cursor>,
     /// Whether Fleetify runs a turn on the row: its `status` is `running`.
     running: bool,
+    /// Whether the row is archived.
+    archived: bool,
 }
 
 /// What [`link`] reads of a row: `transcript_path`, `transcript_offset`,
-/// `transcript_leaf` and `status`.
-type LinkRow = (Option<String>, Option<i64>, Option<String>, String);
+/// `transcript_leaf`, `status` and `archived_at`.
+type LinkRow = (
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    String,
+    Option<String>,
+);
 
-/// The transcript a row is linked to, its cursor, and whether a turn of
-/// Fleetify's runs on it. `None` when the row is linked to none, or doesn't
-/// exist.
+/// The transcript a row is linked to, its cursor, whether a turn of
+/// Fleetify's runs on it, and whether it is archived. `None` when the row is
+/// linked to none, or doesn't exist.
 async fn link(pool: &SqlitePool, session_id: &str) -> anyhow::Result<Option<Link>> {
     let row: Option<LinkRow> = sqlx::query_as(
-        "SELECT transcript_path, transcript_offset, transcript_leaf, status \
+        "SELECT transcript_path, transcript_offset, transcript_leaf, status, archived_at \
          FROM sessions WHERE id = ?",
     )
     .bind(session_id)
     .fetch_optional(pool)
     .await?;
-    let Some((Some(path), offset, leaf, status)) = row else {
+    let Some((Some(path), offset, leaf, status, archived_at)) = row else {
         return Ok(None);
     };
     let cursor = offset.map(|offset| Cursor {
@@ -330,6 +399,7 @@ async fn link(pool: &SqlitePool, session_id: &str) -> anyhow::Result<Option<Link
         path: PathBuf::from(path),
         cursor,
         running: status == "running",
+        archived: archived_at.is_some(),
     }))
 }
 
@@ -350,19 +420,27 @@ async fn save_cursor(pool: &SqlitePool, session_id: &str, cursor: &Cursor) -> an
 /// The two columns are only ever written together, by this and by
 /// `save_cursor`, so a row without a cursor holds NULL in both, and a
 /// `from` of `None` matches exactly that.
+///
+/// With [`Archived::Skip`] the row also has to be unarchived still: an
+/// archive resets the cursor too, and an import must not undo that.
 async fn move_cursor(
     pool: &SqlitePool,
     session_id: &str,
     from: Option<&Cursor>,
     to: &Cursor,
+    archived: Archived,
 ) -> anyhow::Result<bool> {
     let from_offset = from
         .map(|cursor| i64::try_from(cursor.offset))
         .transpose()?;
-    let moved = sqlx::query(
+    let unarchived = match archived {
+        Archived::Read => "",
+        Archived::Skip => " AND archived_at IS NULL",
+    };
+    let moved = sqlx::query(&format!(
         "UPDATE sessions SET transcript_offset = ?, transcript_leaf = ? \
-         WHERE id = ? AND transcript_offset IS ? AND transcript_leaf IS ?",
-    )
+         WHERE id = ? AND transcript_offset IS ? AND transcript_leaf IS ?{unarchived}"
+    ))
     .bind(i64::try_from(to.offset)?)
     .bind(&to.leaf)
     .bind(session_id)
@@ -467,6 +545,9 @@ struct Changed {
     stored: usize,
     /// Imported messages deleted.
     removed: usize,
+    /// The row was archived before everything was written, and what was
+    /// left wasn't ([`Archived::Skip`]).
+    cut_short: bool,
 }
 
 /// One row to write.
@@ -483,11 +564,17 @@ enum Write<'a> {
 ///
 /// `stored` can be fewer than `messages`: the CLI now and then writes one
 /// entry twice, and an entry the row holds already is skipped.
+///
+/// With [`Archived::Skip`], each batch first asks whether the row is still
+/// unarchived, and stops the import when it isn't (`cut_short`). Its
+/// transaction takes the database's write lock from its start, so the row
+/// can't be archived between that answer and the batch's writes.
 async fn store(
     pool: &SqlitePool,
     session_id: &str,
     abandoned: &[String],
     messages: &[HistoryMessage],
+    archived: Archived,
 ) -> anyhow::Result<Changed> {
     let writes: Vec<Write> = abandoned
         .iter()
@@ -496,7 +583,14 @@ async fn store(
         .collect();
     let mut changed = Changed::default();
     for batch in writes.chunks(BATCH) {
-        let mut tx = pool.begin().await?;
+        let mut tx = match archived {
+            Archived::Read => pool.begin().await?,
+            Archived::Skip => pool.begin_with("BEGIN IMMEDIATE").await?,
+        };
+        if archived == Archived::Skip && !unarchived(&mut tx, session_id).await? {
+            changed.cut_short = true;
+            break;
+        }
         for write in batch {
             match write {
                 Write::Remove(id) => changed.removed += remove(&mut tx, session_id, id).await?,
@@ -508,6 +602,16 @@ async fn store(
         tx.commit().await?;
     }
     Ok(changed)
+}
+
+/// Whether row `session_id` is there and not archived, as `tx` sees it.
+async fn unarchived(tx: &mut Transaction<'_, Sqlite>, session_id: &str) -> anyhow::Result<bool> {
+    let found: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND archived_at IS NULL")
+            .bind(session_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(found.is_some())
 }
 
 /// Delete one imported message. Returns 1, or 0 when it is gone already.
@@ -1183,6 +1287,96 @@ mod tests {
         assert_eq!(fx.cursor(ROW).await, (Some(end), Some("F".to_string())));
         assert_eq!(fx.import(ROW).await, 0);
         assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
+    }
+
+    /// R53: the 24 h rule archives a surfaced row nobody touched, and takes
+    /// its copy of the transcript with it: the imported messages and the
+    /// cursor. A tick that listed the row before must not bring the copy
+    /// back. A turn's catch-up still reads such a row: the turn's end moves
+    /// the cursor past everything the transcript holds by then.
+    #[tokio::test]
+    async fn a_row_the_24h_rule_archived_after_the_tick_listed_it_stays_empty() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        fx.linked(ROW, &lines).await;
+        fx.set(
+            ROW,
+            "origin = 'cli', external_closed_at = '2026-11-26T09:00:00+00:00'",
+        )
+        .await;
+        assert_eq!(import_listed(&fx.pool, &fx.sm, ROW).await.unwrap(), 2);
+        let report =
+            crate::services::cli_sessions::reconcile::close_all_and_archive(&fx.pool, now())
+                .await
+                .expect("the 24 h rule runs");
+        assert_eq!(report.archived, 1);
+
+        let imported = import_listed(&fx.pool, &fx.sm, ROW)
+            .await
+            .expect("the tick reaches the row");
+
+        assert_eq!(imported, 0);
+        assert_eq!(fx.imported(ROW).await, Vec::<String>::new());
+        assert_eq!(fx.cursor(ROW).await, (None, None));
+        // A send to the row all the same: its catch-up reads it whole.
+        assert_eq!(fx.import(ROW).await, 2);
+        assert_eq!(fx.imported(ROW).await, ["A", "B"]);
+    }
+
+    /// The archive can also come while the tick reads the row: here, as if
+    /// the user's Delete committed right after the first batch of a long
+    /// first import. The batches after it write nothing, and the cursor
+    /// stays as the Delete left it.
+    #[tokio::test]
+    async fn a_row_archived_while_the_tick_imports_it_stays_as_the_archive_left_it() {
+        let fx = Fixture::new().await;
+        fx.linked(ROW, &chain(BATCH + 200)).await;
+        let last_of_the_first_batch = format!("u{}", BATCH - 1);
+        sqlx::query(&format!(
+            "CREATE TRIGGER deleted_meanwhile AFTER INSERT ON messages \
+             WHEN NEW.upstream_uuid = '{last_of_the_first_batch}' BEGIN \
+             UPDATE sessions SET archived_at = '2026-11-27T12:00:00+00:00', archived_by = 'user', \
+             transcript_offset = NULL, transcript_leaf = NULL WHERE id = NEW.session_id; \
+             DELETE FROM messages WHERE session_id = NEW.session_id; END"
+        ))
+        .execute(&fx.pool)
+        .await
+        .expect("create the trigger");
+
+        let imported = import_listed(&fx.pool, &fx.sm, ROW)
+            .await
+            .expect("the tick reads the row");
+
+        assert_eq!(imported, 0);
+        assert_eq!(fx.imported(ROW).await, Vec::<String>::new());
+        assert_eq!(fx.cursor(ROW).await, (None, None));
+    }
+
+    /// The archive can come after the tick's last write, before it moves the
+    /// cursor. A first import starts from no cursor, which is also what the
+    /// archive leaves, so only the archive itself can keep the cursor away.
+    #[tokio::test]
+    async fn a_row_archived_after_the_ticks_last_write_gets_no_cursor() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        fx.linked(ROW, &lines).await;
+        sqlx::query(
+            "CREATE TRIGGER deleted_meanwhile AFTER INSERT ON messages \
+             WHEN NEW.upstream_uuid = 'B' BEGIN \
+             UPDATE sessions SET archived_at = '2026-11-27T12:00:00+00:00', archived_by = 'user', \
+             transcript_offset = NULL, transcript_leaf = NULL WHERE id = NEW.session_id; \
+             DELETE FROM messages WHERE session_id = NEW.session_id; END",
+        )
+        .execute(&fx.pool)
+        .await
+        .expect("create the trigger");
+
+        import_listed(&fx.pool, &fx.sm, ROW)
+            .await
+            .expect("the tick reads the row");
+
+        assert_eq!(fx.imported(ROW).await, Vec::<String>::new());
+        assert_eq!(fx.cursor(ROW).await, (None, None));
     }
 
     #[tokio::test]

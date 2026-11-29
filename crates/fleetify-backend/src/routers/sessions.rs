@@ -2383,6 +2383,69 @@ mod tests {
         assert_eq!(left, [("open".to_string(), Some("user".to_string()))]);
     }
 
+    /// A transcript a terminal's `claude` wrote: one exchange, two entries.
+    fn exchange() -> String {
+        let prompt = json!({
+            "type": "user", "uuid": "u1", "parentUuid": null, "isSidechain": false,
+            "timestamp": "2026-11-27T09:59:00.000Z",
+            "message": {"role": "user", "content": "Fix the login page"},
+        });
+        let reply = json!({
+            "type": "assistant", "uuid": "a1", "parentUuid": "u1", "isSidechain": false,
+            "timestamp": "2026-11-27T09:59:30.000Z",
+            "message": {
+                "role": "assistant", "model": "claude-test-1",
+                "content": [{"type": "text", "text": "Done."}],
+            },
+        });
+        format!("{prompt}\n{reply}\n")
+    }
+
+    /// R53: the import tick lists the rows it mirrors, then reads them one
+    /// by one. A row the user deletes in between is reached as Delete left
+    /// it: archived, emptied and without a cursor. The tick must neither
+    /// read the whole transcript into it again nor give it a cursor back.
+    #[tokio::test]
+    async fn a_row_deleted_after_the_import_tick_listed_it_stays_empty() {
+        use crate::services::cli_sessions::importer;
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let sm = SessionManager::for_tests();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let transcript = dir.path().join("conv.jsonl");
+        std::fs::write(&transcript, exchange()).expect("write the transcript");
+        // A row surfaced from a terminal that is still open, mirrored so far.
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,created_at,origin,claude_session_id,\
+             external_where,external_seen_at,transcript_path) \
+             VALUES ('surfaced','surfaced','claude-code','claude-code','2026-11-27T09:00:00Z',\
+                     'cli','conv','terminal','2026-11-27T10:00:00+00:00',?)",
+        )
+        .bind(transcript.to_str().expect("a UTF-8 path"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mirrored = importer::import_listed(&pool, &sm, "surfaced").await;
+        assert_eq!(mirrored.expect("the first import"), 2);
+
+        empty_and_dismiss(&pool, "surfaced")
+            .await
+            .expect("the user's Delete");
+        let imported = importer::import_listed(&pool, &sm, "surfaced")
+            .await
+            .expect("the tick reaches the row");
+
+        assert_eq!(imported, 0);
+        for (table, n) in children(&pool, "surfaced").await {
+            assert_eq!(n, 0, "{table}");
+        }
+        let left = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = 'surfaced'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((left.transcript_offset, left.transcript_leaf), (None, None));
+        assert_eq!(left.archived_by.as_deref(), Some("user"));
+    }
+
     /// Archive is a dismissal too, and keeps everything: only Delete
     /// empties a row.
     #[tokio::test]
