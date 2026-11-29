@@ -206,6 +206,11 @@ pub struct RunSpec {
     pub name: String,
 }
 
+/// Longest a Dockerfile build may run before setup gives up on it. Generous:
+/// a cold build of a large image can take many minutes; this only frees a
+/// session whose build is stuck.
+const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45 * 60);
+
 /// Build the `docker run` argv. Pure — the daemon is not involved.
 pub fn run_argv(spec: &RunSpec) -> Vec<String> {
     let mut v: Vec<String> = vec![
@@ -443,30 +448,62 @@ async fn build_image(
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        // A build abandoned at the timeout below stops instead of running on.
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| anyhow::anyhow!("couldn't run docker build: {e}"))?;
 
-    // Keep a bounded tail of stderr for the failure message while streaming
-    // the step headers out of it.
+    // Read stdout and stderr together, keeping a bounded tail for the failure
+    // message while streaming the step headers out of it. BuildKit writes its
+    // progress to stderr, but the legacy builder (and podman's docker shim)
+    // writes every step to stdout: left unread, a large `RUN` filled that pipe,
+    // docker blocked, stderr never ended, and setup hung for good.
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("docker build: no stdout"))?;
     let stderr = child
         .stderr
         .take()
         .ok_or_else(|| anyhow::anyhow!("docker build: no stderr"))?;
-    let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        if tail.len() >= 30 {
-            tail.pop_front();
+    let stream = async {
+        let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        let mut out_lines = BufReader::new(stdout).lines();
+        let mut err_lines = BufReader::new(stderr).lines();
+        let (mut out_open, mut err_open) = (true, true);
+        while out_open || err_open {
+            // `next_line` is cancel-safe, so the branch that loses the race
+            // loses no data.
+            let line = tokio::select! {
+                l = out_lines.next_line(), if out_open => match l {
+                    Ok(Some(line)) => line,
+                    _ => { out_open = false; continue; }
+                },
+                l = err_lines.next_line(), if err_open => match l {
+                    Ok(Some(line)) => line,
+                    _ => { err_open = false; continue; }
+                },
+            };
+            if tail.len() >= 30 {
+                tail.pop_front();
+            }
+            tail.push_back(line.clone());
+            if let Some(step) = build_step_header(&line) {
+                report(tx, "build", step, None);
+            }
         }
-        tail.push_back(line.clone());
-        if let Some(step) = build_step_header(&line) {
-            report(tx, "build", step, None);
-        }
-    }
-    let status = child
-        .wait()
+        let status = child.wait().await;
+        (tail, status)
+    };
+    let (tail, status) = tokio::time::timeout(BUILD_TIMEOUT, stream)
         .await
-        .map_err(|e| anyhow::anyhow!("docker build: {e}"))?;
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Building the Dockerfile took longer than {} minutes and was stopped",
+                BUILD_TIMEOUT.as_secs() / 60
+            )
+        })?;
+    let status = status.map_err(|e| anyhow::anyhow!("docker build: {e}"))?;
     if !status.success() {
         let detail = tail
             .iter()
