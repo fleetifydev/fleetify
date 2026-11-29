@@ -129,3 +129,40 @@ describe("SessionToolbar — a session only Fleetify has", () => {
     expect(useAppStore.getState().sessions[0]).toMatchObject({ project_path: "/work/elsewhere" });
   });
 });
+
+describe("SessionToolbar — git in the folder of a session", () => {
+  // R45. For a folder the user picked in Fleetify, the toolbar turns a
+  // folder that is no git repo into one on first open (`gitEnsureRepo`:
+  // `git init`, a `.gitignore`, `git add .`, a first commit). A
+  // terminal-linked session lives in a folder the user works in from a
+  // terminal, a home or data folder as likely as a project. Fleetify
+  // changes nothing there: it only reads the branches the folder has.
+
+  const gitEnsureRepo = vi.fn(async () => ({ ok: true }));
+  const listGitBranches = vi.fn(async () => ({ current: "main", local: ["main"], remote: [] }));
+
+  beforeEach(() => {
+    gitEnsureRepo.mockClear();
+    listGitBranches.mockClear();
+    vi.stubGlobal("electronAPI", { openFolderDialog, gitEnsureRepo, listGitBranches });
+  });
+
+  it.each([
+    ["surfaced from a terminal", { origin: "cli" }],
+    ["surfaced from the background supervisor", { origin: "claude-bg" }],
+    ["Fleetify's own, once open in a terminal", { origin: null, external_seen_at: "2026-11-27T10:00:00Z" }],
+  ] as const)("never makes a git repo of the folder of a session %s", async (_, fields) => {
+    await renderToolbar(row(fields));
+
+    expect(gitEnsureRepo).not.toHaveBeenCalled();
+    expect(listGitBranches).toHaveBeenCalledWith("/work/app");
+  });
+
+  it("still does for a session only Fleetify has", async () => {
+    await renderToolbar(row());
+
+    expect(gitEnsureRepo).toHaveBeenCalledTimes(1);
+    expect(gitEnsureRepo.mock.calls[0]?.[0]).toBe("/work/app");
+    expect(listGitBranches).toHaveBeenCalledWith("/work/app");
+  });
+});

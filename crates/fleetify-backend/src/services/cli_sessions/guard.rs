@@ -282,7 +282,7 @@ async fn id_is_orphaned(pool: &SqlitePool, s: &Session) -> bool {
 
 /// Whether a session started in `cwd` is in `folder`, however each of the
 /// two spells its end. A session whose listing gave no folder is in none.
-fn in_folder(cwd: &str, folder: &str) -> bool {
+pub(super) fn in_folder(cwd: &str, folder: &str) -> bool {
     const ENDS: [char; 2] = ['/', '\\'];
     !cwd.is_empty() && cwd.trim_end_matches(ENDS) == folder.trim_end_matches(ENDS)
 }

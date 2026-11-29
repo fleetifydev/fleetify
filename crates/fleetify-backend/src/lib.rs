@@ -277,6 +277,10 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     };
     reset_stale_session_state(&pool).await;
     normalize_legacy_verbatim_project_paths(&pool).await;
+    // The app's shell is asked for git setup by folder alone, and must not
+    // do it in the folder of a session that runs in a terminal: it asks
+    // these rows.
+    services::cli_sessions::attach_pool(&pool);
     // One-shot rewrite of `sessions.model_name` rows whose pinned id was
     // dropped from the provider catalog by Tasks 7+8. Idempotent — once
     // every row points at a live id this becomes a no-op. Runs before

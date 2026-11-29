@@ -1404,7 +1404,10 @@ export function ChatInput({
   const [openDrop, setOpenDrop] = useState<"model" | null>(null);
   // A terminal-linked session stays on its CLI conversation: the backend
   // refuses to move it to another provider, so the picker doesn't offer one.
-  const providerLocked = useAppStore((s) => {
+  // And its folder is the user's own, where Fleetify carves no branch: the
+  // strip above the input plans none (`plannedBranch`) and shows only what
+  // the folder is.
+  const terminalLinked = useAppStore((s) => {
     const row = sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined;
     return !!row && isTerminalLinked(row);
   });
@@ -2723,7 +2726,7 @@ export function ChatInput({
             model={model ?? null}
             effort={effort as UMEffort}
             groups={pickerGroups}
-            providerLock={providerLocked ? PROVIDER_LOCKED : undefined}
+            providerLock={terminalLinked ? PROVIDER_LOCKED : undefined}
             onPickModel={(groupId, modelId) => {
               if (groupId === "auto") {
                 // Auto is Fleet-owned: the backend routes via Fleet's own Not
@@ -2991,7 +2994,8 @@ export function ChatInput({
               controlCenter={controlCenter}
               sessionId={sessionId}
               sessionTitle={sessionTitle}
-              plannedBranch={sessionId ? computeBranchName(sessionTitle, sessionId, projectPath) : null}
+              plannedBranch={sessionId && !terminalLinked ? computeBranchName(sessionTitle, sessionId, projectPath) : null}
+              terminalLinked={terminalLinked}
               isWorktree={!!worktreePath}
               onResolveConflicts={(p) => onSend(p)}
               permissionMode={permissionMode}

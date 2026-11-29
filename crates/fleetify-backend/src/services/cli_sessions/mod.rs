@@ -90,6 +90,69 @@ pub const LINKED_REFUSAL: &str =
 /// row.
 pub const COMPACTION_REFUSAL: &str = "Claude Code compacts this session itself.";
 
+/// Why Fleetify sets up no git repo in the folder of a terminal-linked row
+/// ([`is_terminal_linked_folder`]).
+pub const LINKED_FOLDER_REFUSAL: &str =
+    "A session that runs in a terminal uses this folder. Fleetify doesn't set up git in it.";
+
+/// Whether `folder` is the folder of a terminal-linked row of `pool`,
+/// however each of the two spells its end.
+///
+/// Such a folder is one the user works in from a terminal: a home or data
+/// folder as likely as a project, and not one they picked in Fleetify. So
+/// Fleetify changes nothing in it on its own. It never makes it a git repo
+/// (`worktree::ensure_git_repo`: `git init`, a `.gitignore`, `git add .`, a
+/// first commit), which is what opening a session does for a folder picked
+/// in Fleetify.
+///
+/// Any terminal-linked row counts, an archived one too: the folder is no
+/// more Fleetify's once its row is out of sight.
+pub async fn linked_folder_in(pool: &SqlitePool, folder: &str) -> Result<bool, sqlx::Error> {
+    if folder.is_empty() {
+        return Ok(false);
+    }
+    let folders: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT DISTINCT project_path FROM sessions \
+         WHERE {TERMINAL_LINKED_SQL} AND project_path != ''"
+    ))
+    .fetch_all(pool)
+    .await?;
+    Ok(folders
+        .iter()
+        .any(|linked| guard::in_folder(linked, folder)))
+}
+
+/// [`linked_folder_in`] for the database the running backend has
+/// ([`attach_pool`]), for a caller that has no handle on it: the app's
+/// shell, which is asked for the git setup by folder alone.
+///
+/// - Without a backend there are no sessions, so no folder is one's.
+/// - When the database can't be asked, the answer is yes. What depends on
+///   it is something Fleetify can do without, and must not do to the wrong
+///   folder.
+pub async fn is_terminal_linked_folder(folder: &str) -> bool {
+    let pool = BACKEND_POOL
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let Some(pool) = pool else {
+        return false;
+    };
+    linked_folder_in(&pool, folder).await.unwrap_or_else(|e| {
+        tracing::warn!("could not tell whether a folder is a terminal session's: {e}");
+        true
+    })
+}
+
+/// Give [`is_terminal_linked_folder`] the database to ask. `serve` calls it
+/// once the database is open.
+pub fn attach_pool(pool: &SqlitePool) {
+    *BACKEND_POOL.write().unwrap_or_else(|p| p.into_inner()) = Some(pool.clone());
+}
+
+/// The running backend's database, for [`is_terminal_linked_folder`].
+static BACKEND_POOL: std::sync::RwLock<Option<SqlitePool>> = std::sync::RwLock::new(None);
+
 /// What a patch may do to a row ([`linked_row_patch`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkedPatch {
@@ -457,6 +520,63 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ids, vec!["in-adopted", "in-own", "in-own-closed"]);
+    }
+
+    /// R45: opening a session makes a git repo of a folder that is none,
+    /// for a folder the user picked in Fleetify. The folder of a
+    /// terminal-linked row is told apart by this.
+    #[tokio::test]
+    async fn the_folder_of_a_terminal_linked_row_is_told_apart() {
+        let pool = pool().await;
+        for (id, origin, folder) in [
+            ("surfaced", Some("cli"), "/home/u/notes"),
+            ("background", Some("claude-bg"), "/home/u/bg/"),
+            ("seen-open", None, "/home/u/seen"),
+            ("archived", Some("cli"), "/home/u/archived"),
+            ("own", None, "/home/u/own"),
+            // Fleet's own row has no folder. Linked or not, that is not
+            // "every folder".
+            ("no-folder", Some("cli"), ""),
+        ] {
+            insert_session(&pool, id, origin).await;
+            sqlx::query("UPDATE sessions SET project_path = ? WHERE id = ?")
+                .bind(folder)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .expect("set the folder");
+        }
+        for set in [
+            "external_seen_at = '2026-11-27T00:00:00Z' WHERE id = 'seen-open'",
+            "archived_at = '2026-11-28T00:00:00Z', archived_by = 'auto' WHERE id = 'archived'",
+        ] {
+            sqlx::query(&format!("UPDATE sessions SET {set}"))
+                .execute(&pool)
+                .await
+                .expect("update row");
+        }
+
+        for (folder, linked) in [
+            ("/home/u/notes", true),
+            // However either side spells the end of the path.
+            ("/home/u/notes/", true),
+            ("/home/u/bg", true),
+            ("/home/u/seen", true),
+            ("/home/u/archived", true),
+            // A folder only Fleetify's own sessions use, and one no row has.
+            ("/home/u/own", false),
+            ("/home/u/elsewhere", false),
+            // Not a folder inside one, nor the one it is in.
+            ("/home/u/notes/drafts", false),
+            ("/home/u", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                linked_folder_in(&pool, folder).await.expect("ask the rows"),
+                linked,
+                "{folder:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -653,6 +653,20 @@ const NOAUTH_STUB_EMAIL: &str = "john.doe@fleetify.local";
 pub async fn ensure_repo(folder: &Path, name: Option<&str>, email: Option<&str>) -> Value {
     let path = folder.to_string_lossy().to_string();
 
+    // Never in the folder of a terminal-linked session. That folder is one
+    // the user works in from a terminal, a home or data folder as likely as
+    // a project, and they did not pick it in Fleetify: the auto-init below
+    // would `git init` it and commit whatever it holds, and the identity
+    // seeding would write into a repo that is already there. The renderer
+    // doesn't ask for such a session; this holds whoever asks.
+    if fleetify_backend::services::cli_sessions::is_terminal_linked_folder(&path).await {
+        return json!({
+            "ok": false,
+            "code": "LINKED_TO_CLI",
+            "error": fleetify_backend::services::cli_sessions::LINKED_FOLDER_REFUSAL,
+        });
+    }
+
     // Snapshot the repo's *local* committer identity BEFORE auto-init can
     // seed a placeholder. A non-empty value here means the repo already
     // carries an identity of its own that we must never overwrite. (Global
@@ -3607,6 +3621,56 @@ mod tests {
         let (rc, head, _) = git(&["rev-parse", "--abbrev-ref", "HEAD"], tmp.path()).await;
         assert_eq!(rc, 0);
         assert_eq!(head.trim(), "main");
+    }
+
+    /// R45: the folder of a session that runs in a terminal is one the
+    /// user works in there, and did not pick in Fleetify. Opening the
+    /// session must change nothing in it: no `git init`, no `.gitignore`,
+    /// no commit of whatever it holds. The renderer doesn't ask for it, and
+    /// this is the second lock: the backend's own rows say whose folder it
+    /// is.
+    #[tokio::test]
+    async fn ensure_repo_leaves_the_folder_of_a_terminal_linked_session_alone() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_string_lossy().to_string();
+        std::fs::write(tmp.path().join("notes.txt"), "mine\n").unwrap();
+        // The backend's database, with a row surfaced from a terminal in
+        // that folder. The handle given to the backend keeps it open for
+        // the other tests here, whose folders no row has.
+        let pool = fleetify_backend::db::init_pool("sqlite::memory:")
+            .await
+            .unwrap();
+        let surfaced: fleetify_backend::models::session::SessionCreate =
+            serde_json::from_value(json!({
+                "title": "Say OK",
+                "project_path": folder,
+                "origin": "cli",
+                "use_worktree": false,
+            }))
+            .unwrap();
+        fleetify_backend::session_manager::session_manager()
+            .create_session(
+                &pool,
+                &fleetify_backend::config::AppConfig::load(None).unwrap(),
+                &surfaced,
+                None,
+            )
+            .await
+            .unwrap();
+        fleetify_backend::services::cli_sessions::attach_pool(&pool);
+
+        let v = ensure_repo(tmp.path(), Some("T"), Some("t@x")).await;
+
+        assert_eq!(v["ok"], false, "{v}");
+        assert_eq!(v["code"], "LINKED_TO_CLI", "{v}");
+        let left: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["notes.txt"], "the folder was changed");
     }
 
     #[tokio::test]

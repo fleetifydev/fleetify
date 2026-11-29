@@ -205,16 +205,25 @@ export function SessionToolbar({
       // the initial commit so every project is git-managed from
       // first open. ensureRepo is a no-op when the folder is
       // already a repo, so it's safe to call on every reload.
-      try {
-        let name: string | undefined;
-        let email: string | undefined;
-        const raw = localStorage.getItem("fleet:user");
-        if (raw) {
-          const u = JSON.parse(raw) as { name?: string; email?: string };
-          name = u?.name; email = u?.email;
-        }
-        await window.electronAPI?.gitEnsureRepo?.(projectPath, { name, email });
-      } catch { /* non-fatal — fall through, list will just be empty */ }
+      //
+      // Never for a terminal-linked session. Its folder is one the user
+      // works in from a terminal, a home or data folder as likely as a
+      // project, and they did not pick it in Fleetify: no `git init`, no
+      // `git add .`, no identity written into a repo that is there. The
+      // backend refuses the call for such a folder too. The branches the
+      // folder has are still read below.
+      if (!linked) {
+        try {
+          let name: string | undefined;
+          let email: string | undefined;
+          const raw = localStorage.getItem("fleet:user");
+          if (raw) {
+            const u = JSON.parse(raw) as { name?: string; email?: string };
+            name = u?.name; email = u?.email;
+          }
+          await window.electronAPI?.gitEnsureRepo?.(projectPath, { name, email });
+        } catch { /* non-fatal — fall through, list will just be empty */ }
+      }
       const r = await window.electronAPI.listGitBranches(projectPath);
       // Normalise rather than trusting the shape: `r ?? default` only guards
       // a null result, not one that came back missing its arrays.
@@ -224,7 +233,7 @@ export function SessionToolbar({
     } finally {
       setBranchesLoading(false);
     }
-  }, [projectPath]);
+  }, [projectPath, linked]);
   useEffect(() => {
     setBranches(EMPTY_BRANCHES);
     if (!projectPath) return;

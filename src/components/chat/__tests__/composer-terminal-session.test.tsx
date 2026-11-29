@@ -202,3 +202,52 @@ describe("ChatInput — the provider of a terminal-linked session", () => {
     expect(updateSession).toHaveBeenCalledWith("s1", expect.objectContaining({ tool: "codex-cli", model_name: "gpt-codex" }));
   });
 });
+
+describe("ChatInput — the branch strip of a session", () => {
+  // R45. Above the input, a session of Fleetify's own shows the branch its
+  // work will get: `main ← fleet/<title>-<id>`, dimmed until it exists. A
+  // terminal-linked session gets no such branch. Fleetify carves nothing in
+  // the folder of a session that runs in a terminal, so its strip shows
+  // what that folder is and no more.
+
+  const PLANNED = /fleet\/Fix-the-flaky-test-s1/;
+  const strip = (context: { branch: string | null; baseBranch: string | null }) => {
+    // GitHub is not connected here, so the strip shows branches alone.
+    vi.stubGlobal("electronAPI", {
+      getGitContext: vi.fn(async () => ({ ...context, plus: 0, minus: 0, remoteHttpsUrl: null })),
+      hasGhCli: vi.fn(async () => ({ ok: false, authed: false })),
+    });
+    render(
+      <ChatInput onSend={vi.fn()} sessionId="s1" sessionTitle="Fix the flaky test"
+        projectPath="/work/app" tool="claude-code" model="claude-opus" />,
+    );
+  };
+  const settled = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+  afterEach(() => { vi.unstubAllGlobals(); vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 }))); });
+
+  it("names the branch Fleetify will carve for a session only Fleetify has", async () => {
+    useAppStore.setState({ sessions: [row()] });
+    strip({ branch: null, baseBranch: null });
+
+    await waitFor(() => expect(screen.getByText(PLANNED)).toBeInTheDocument());
+  });
+
+  it("names no such branch for a terminal-linked session in a folder that is no repo", async () => {
+    useAppStore.setState({ sessions: [row({ origin: "cli", external_seen_at: "2026-11-27T10:00:00Z" })] });
+    strip({ branch: null, baseBranch: null });
+    await settled();
+
+    expect(screen.queryByText(PLANNED)).toBeNull();
+    expect(screen.queryByText(/No git/i)).toBeNull();
+  });
+
+  it("shows a terminal-linked session's repo on the branch it is on, and no other", async () => {
+    useAppStore.setState({ sessions: [row({ origin: null, external_seen_at: "2026-11-27T10:00:00Z" })] });
+    strip({ branch: "main", baseBranch: "main" });
+
+    await waitFor(() => expect(screen.getByText("main")).toBeInTheDocument());
+    await settled();
+    expect(screen.queryByText(PLANNED)).toBeNull();
+  });
+});
