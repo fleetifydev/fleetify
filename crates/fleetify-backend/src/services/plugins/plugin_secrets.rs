@@ -23,28 +23,38 @@ fn store_path(home: &Path) -> PathBuf {
 }
 
 fn load(home: &Path) -> Store {
-    match std::fs::read_to_string(store_path(home)) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-        Err(_) => Store::default(),
+    load_for_update(home).unwrap_or_default()
+}
+
+/// The store, for a read-modify-write: an error (not an empty store) when
+/// the file exists but can't be read or parsed, so one malformed entry
+/// can't get every plugin's secrets wiped by the next save.
+fn load_for_update(home: &Path) -> Result<Store, String> {
+    let p = store_path(home);
+    match super::atomic_file::read_existing(&p).map_err(|e| format!("read {}: {e}", p.display()))? {
+        Some(s) if !s.trim().is_empty() => {
+            serde_json::from_str(&s).map_err(|e| format!("parse {}: {e}", p.display()))
+        }
+        _ => Ok(Store::default()),
     }
+}
+
+/// One read-modify-write at a time: concurrent saves would each start from
+/// the same file and the last would drop the other's change.
+fn store_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
 
 fn save(home: &Path, store: &Store) -> Result<(), String> {
     let _ = std::fs::create_dir_all(home);
-    let p = store_path(home);
-    let tmp = p.with_extension("tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_string_pretty(store).map_err(|e| e.to_string())?,
+    let body = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    super::atomic_file::write(
+        &store_path(home),
+        body.as_bytes(),
+        super::atomic_file::Access::Private,
     )
-    .map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    .map_err(|e| e.to_string())
 }
 
 /// The plugin's stored secret map (empty if none).
@@ -58,7 +68,8 @@ pub fn set_all(home: &Path, plugin_id: &str, map: &BTreeMap<String, String>) -> 
     if map.is_empty() {
         return Ok(());
     }
-    let mut store = load(home);
+    let _guard = store_lock().lock().unwrap_or_else(|p| p.into_inner());
+    let mut store = load_for_update(home)?;
     store.insert(plugin_id.to_string(), map.clone());
     save(home, &store)
 }
@@ -67,7 +78,8 @@ pub fn set_all(home: &Path, plugin_id: &str, map: &BTreeMap<String, String>) -> 
 /// that key (clear). If the plugin ends up with no keys, its entry is
 /// dropped entirely.
 pub fn merge(home: &Path, plugin_id: &str, patch: &BTreeMap<String, String>) -> Result<(), String> {
-    let mut store = load(home);
+    let _guard = store_lock().lock().unwrap_or_else(|p| p.into_inner());
+    let mut store = load_for_update(home)?;
     let entry = store.entry(plugin_id.to_string()).or_default();
     for (k, v) in patch {
         if v.is_empty() {
@@ -98,9 +110,18 @@ pub fn status(home: &Path, plugin_id: &str, declared_keys: &[String]) -> Vec<(St
 
 /// Drop a plugin's whole secret entry (uninstall).
 pub fn delete(home: &Path, plugin_id: &str) {
-    let mut store = load(home);
+    let _guard = store_lock().lock().unwrap_or_else(|p| p.into_inner());
+    let mut store = match load_for_update(home) {
+        Ok(store) => store,
+        Err(e) => {
+            tracing::warn!(error = %e, "plugin secrets left as they are");
+            return;
+        }
+    };
     if store.remove(plugin_id).is_some() {
-        let _ = save(home, &store);
+        if let Err(e) = save(home, &store) {
+            tracing::warn!(error = %e, "could not drop a plugin's secrets");
+        }
     }
 }
 
@@ -190,6 +211,38 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         set_all(dir.path(), "p", &map(&[("A", "1")])).unwrap();
         let mode = std::fs::metadata(store_path(dir.path()))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// Regression: a store that failed to parse loaded as empty, so the
+    /// next save replaced every plugin's secrets with one plugin's.
+    #[test]
+    fn a_store_that_does_not_parse_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, r#"{"a": {"K": "v"},}"#).unwrap(); // trailing comma
+        let patch = BTreeMap::from([("K2".to_string(), "v2".to_string())]);
+
+        assert!(merge(dir.path(), "b", &patch).is_err());
+        assert!(set_all(dir.path(), "b", &patch).is_err());
+        delete(dir.path(), "a");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"a": {"K": "v"},}"#
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_store_is_readable_by_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let patch = BTreeMap::from([("K".to_string(), "v".to_string())]);
+        set_all(dir.path(), "a", &patch).unwrap();
+        let mode = std::fs::metadata(dir.path().join(FILE))
             .unwrap()
             .permissions()
             .mode();

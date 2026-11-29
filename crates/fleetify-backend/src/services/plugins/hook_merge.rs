@@ -109,8 +109,10 @@ pub fn unmaterialize_hook(rec: &HookMergeRecord) -> Result<()> {
 // ── JSON helpers ────────────────────────────────────────────────────────────
 
 fn read_json(file: &Path) -> Result<Value> {
-    match std::fs::read_to_string(file) {
-        Ok(s) if !s.trim().is_empty() => {
+    match super::atomic_file::read_existing(file)
+        .map_err(|e| anyhow!("read {}: {e}", file.display()))?
+    {
+        Some(s) if !s.trim().is_empty() => {
             serde_json::from_str(&s).map_err(|e| anyhow!("parse {}: {e}", file.display()))
         }
         _ => Ok(json!({})),
@@ -121,7 +123,11 @@ fn write_json(file: &Path, v: &Value) -> Result<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(file, serde_json::to_string_pretty(v)?)?;
+    super::atomic_file::write(
+        file,
+        serde_json::to_string_pretty(v)?.as_bytes(),
+        super::atomic_file::Access::Inherit,
+    )?;
     Ok(())
 }
 
@@ -324,8 +330,10 @@ fn unmerge_agy(file: &Path, rec: &HookMergeRecord) -> Result<()> {
 // ── Kimi: config.toml → [[hooks]] {event,command,matcher?} ──
 
 fn read_toml(file: &Path) -> Result<toml::Table> {
-    match std::fs::read_to_string(file) {
-        Ok(s) if !s.trim().is_empty() => {
+    match super::atomic_file::read_existing(file)
+        .map_err(|e| anyhow!("read {}: {e}", file.display()))?
+    {
+        Some(s) if !s.trim().is_empty() => {
             toml::from_str(&s).map_err(|e| anyhow!("parse {}: {e}", file.display()))
         }
         _ => Ok(toml::Table::new()),
@@ -336,7 +344,11 @@ fn write_toml(file: &Path, t: &toml::Table) -> Result<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(file, toml::to_string_pretty(t)?)?;
+    super::atomic_file::write(
+        file,
+        toml::to_string_pretty(t)?.as_bytes(),
+        super::atomic_file::Access::Inherit,
+    )?;
     Ok(())
 }
 
@@ -415,6 +427,20 @@ mod tests {
             matcher,
             command,
         }
+    }
+
+    /// Regression: a settings file that couldn't be read (not UTF-8, no
+    /// permission) was treated as `{}`, and the merge wrote just the hook
+    /// over the user's whole settings.
+    #[test]
+    fn a_settings_file_it_cannot_read_is_left_alone() {
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("settings.json");
+        let unreadable: Vec<u8> = vec![0xFF, 0xFE, b'{', 0, b'}', 0];
+        std::fs::write(&file, &unreadable).unwrap();
+
+        assert!(merge_claude(&file, &hook("PreToolUse", None, "echo hi")).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), unreadable);
     }
 
     #[test]
