@@ -373,22 +373,50 @@ where
 /// The user sent to a row from Fleetify, so a row the poller surfaced now
 /// counts as brought into Fleetify. Only the first time is recorded, and
 /// only a surfaced row is marked.
-pub async fn mark_adopted(pool: &SqlitePool, s: &Session) -> anyhow::Result<()> {
+///
+/// From then on telemetry hears of the row like of any other session, so
+/// the adoption sends its session start, once: only the send that marks the
+/// row does. It is named by its folder ([`reported_title`]).
+pub async fn mark_adopted(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    s: &Session,
+) -> anyhow::Result<()> {
     // Most turns run on a row that has nothing to mark. Neither answer can
     // be out of date: where a row came from never changes, and its
     // adoption is never taken back.
     if !is_unadopted(s) {
         return Ok(());
     }
-    sqlx::query(
+    let now = Utc::now();
+    let done = sqlx::query(
         "UPDATE sessions SET adopted_at = ? \
          WHERE id = ? AND origin IN ('cli','claude-bg') AND adopted_at IS NULL",
     )
-    .bind(Utc::now().to_rfc3339())
+    .bind(now.to_rfc3339())
     .bind(&s.id)
     .execute(pool)
     .await?;
+    if done.rows_affected() > 0 {
+        sm.report_session_start(s, reported_title(s), now);
+    }
     Ok(())
+}
+
+/// The title an adopted terminal session is reported under: the name of
+/// its folder, which is what a session made in Fleetify is titled after
+/// unless the user named it.
+///
+/// The row's own title is not sent. It comes from the user's conversation
+/// in the terminal: the title Claude Code gave it, or the start of its
+/// first prompt. Dashboard sync sends no prompt beyond a title the user
+/// set or Fleetify made from a folder (`docs/ANALYTICS.md`).
+fn reported_title(s: &Session) -> Option<&str> {
+    s.project_path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|folder| !folder.is_empty())
 }
 
 /// Why a turn was refused, for a sender that relays it in words: Fleet
@@ -436,7 +464,8 @@ pub fn refusal_event(session_id: &str, info: &ExternalInfo) -> Value {
 ///   the transcript gained since is that turn's, and its own `end_turn`
 ///   moves the cursor past both.
 /// - The row counts as adopted. This comes before the turn's first status
-///   change: from there on the row is reported like any other session.
+///   change: from there on the row is reported like any other session,
+///   starting with its session start ([`mark_adopted`]).
 ///
 /// A mirror that can't be brought up to date refuses the turn, as a
 /// listing that failed does: whether it may start is unknown.
@@ -467,7 +496,7 @@ where
         );
         return refused_as_unknown(s);
     }
-    if let Err(e) = mark_adopted(pool, s).await {
+    if let Err(e) = mark_adopted(pool, sm, s).await {
         tracing::warn!(session = %s.id, "could not mark the row as adopted: {e:#}");
     }
     outcome
@@ -1311,6 +1340,7 @@ mod tests {
     #[tokio::test]
     async fn adoption_marks_surfaced_rows_once() {
         let pool = pool().await;
+        let sm = SessionManager::for_tests();
         let surfaced = row(&pool, "surfaced", "origin = 'cli'").await;
         let background = row(&pool, "background", "origin = 'claude-bg'").await;
         let plain = row(&pool, "plain", "").await;
@@ -1323,7 +1353,9 @@ mod tests {
         .await;
 
         for s in [&surfaced, &background, &plain, &linked] {
-            mark_adopted(&pool, s).await.expect("the row is marked");
+            mark_adopted(&pool, &sm, s)
+                .await
+                .expect("the row is marked");
         }
         let first = reload(&pool, "surfaced").await.adopted_at;
         assert!(first.is_some(), "a surfaced row is adopted");
@@ -1335,9 +1367,57 @@ mod tests {
         // and as it is now: the time of the first send stays.
         tokio::time::sleep(Duration::from_millis(5)).await;
         for s in [&surfaced, &reload(&pool, "surfaced").await] {
-            mark_adopted(&pool, s).await.expect("a second send is fine");
+            mark_adopted(&pool, &sm, s)
+                .await
+                .expect("a second send is fine");
             assert_eq!(reload(&pool, "surfaced").await.adopted_at, first);
         }
+
+        // R57: telemetry hears of a surfaced row from its adoption on,
+        // starting with its session start: one for each, once.
+        let started: Vec<Value> = sm
+            .reported_session_starts()
+            .iter()
+            .map(|start| start["session_id"].clone())
+            .collect();
+        assert_eq!(started, [json!("surfaced"), json!("background")]);
+    }
+
+    /// R57: an adopted row's session start says what one of a session made
+    /// in Fleetify says: its id, tool, model, status and folder, and when,
+    /// which is its adoption. It is named by its folder: the row's own
+    /// title comes from the user's conversation in the terminal (the title
+    /// Claude Code gave it, or the start of its first prompt), and that is
+    /// not sent.
+    #[tokio::test]
+    async fn an_adopted_rows_session_start_names_it_by_its_folder() {
+        let pool = pool().await;
+        let sm = SessionManager::for_tests();
+        let s = row(
+            &pool,
+            "surfaced",
+            "origin = 'cli', title = 'Fix the login page', \
+             project_path = '/home/u/notes/', status = 'idle'",
+        )
+        .await;
+
+        mark_adopted(&pool, &sm, &s)
+            .await
+            .expect("the row is marked");
+
+        let adopted_at = reload(&pool, "surfaced").await.adopted_at;
+        assert_eq!(
+            sm.reported_session_starts(),
+            [json!({
+                "session_id": "surfaced",
+                "tool": "claude-code",
+                "model": null,
+                "status": "idle",
+                "title": "notes",
+                "project_path": "/home/u/notes/",
+                "started_at": adopted_at.expect("it is adopted"),
+            })]
+        );
     }
 
     #[test]
@@ -1857,6 +1937,7 @@ mod tests {
         let after = serde_json::to_value(reload(&pool, "surfaced").await).unwrap();
         assert_eq!(after, before, "not adopted, no cursor, same status");
         assert!(imported(&pool, "surfaced").await.is_empty());
+        assert_eq!(sm.reported_session_starts(), Vec::<Value>::new());
     }
 
     #[tokio::test]
@@ -1874,6 +1955,9 @@ mod tests {
         assert!(after.adopted_at.is_some(), "the row is adopted");
         assert_eq!(after.status, s.status, "the status is the flow's to set");
         assert_eq!(imported(&pool, "surfaced").await, ["A", "B"]);
+        let started = sm.reported_session_starts();
+        assert_eq!(started.len(), 1, "{started:?}");
+        assert_eq!(started[0]["session_id"], "surfaced");
     }
 
     /// What the terminal wrote has to be in the mirror before a turn:
@@ -1899,6 +1983,7 @@ mod tests {
         assert_eq!(outcome, unknown(None, None));
         let after = serde_json::to_value(reload(&pool, "surfaced").await).unwrap();
         assert_eq!(after, before, "not adopted, no cursor, same status");
+        assert_eq!(sm.reported_session_starts(), Vec::<Value>::new());
     }
 
     #[tokio::test]

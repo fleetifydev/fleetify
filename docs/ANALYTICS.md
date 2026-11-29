@@ -68,7 +68,7 @@ leaves the machine:
 
 | Event (`kind`) | When | Fields |
 |---|---|---|
-| `session_start` | A session is created | `local_session_id`, `tool`, `model`, `status`, `session_title`, `project_path`, `occurred_at` |
+| `session_start` | A session is created, or Fleetify sends its first message to a session from a terminal | `local_session_id`, `tool`, `model`, `status`, `session_title`, `project_path`, `occurred_at` |
 | `session_stop` | A session is deleted | `local_session_id`, `tool`, `status` (always `stopped`), `occurred_at` |
 | `cost` | An agent turn reports its usage | `local_session_id`, `model`, `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cost_usd`, `occurred_at`, and `routing_decision_id` when Fleet routed the turn |
 | `status_change` | A session changes state | `local_session_id`, `status` (`running`, `idle`, `error` or `stopped`), `occurred_at` |
@@ -83,7 +83,9 @@ What the fields hold:
 - **`session_title`**: the session's title when it is created, at most
   200 characters: the project folder's name, a name you typed (such as a
   routine's name), or a fixed label such as "Staff Agent" for the Fleet
-  hub's own session. Renaming a session later, by hand or automatically,
+  hub's own session. A session from a terminal is sent with its folder's
+  name, not the title Fleetify shows for it, which comes from the
+  conversation. Renaming a session later, by hand or automatically,
   sends nothing. For a session in your home folder, a title equal to that
   folder's name is sent as `~`.
 - **`project_path`**: the folder name only, such as `fleetify` for
@@ -186,7 +188,7 @@ refuses with a client error (4xx) is dropped at once.
 
 | Event | Trigger | Properties (kept) | What is **dropped** |
 |---|---|---|---|
-| `session_started` | New chat session created | `provider` (tool id), `model`, `status`, `project_id_hash` (SHA-256, 16 chars), `session_id_hash` | `session_title`, raw `project_path` |
+| `session_started` | New chat session created, or Fleetify sends its first message to a session from a terminal | `provider` (tool id), `model`, `status`, `project_id_hash` (SHA-256, 16 chars), `session_id_hash` | `session_title`, raw `project_path` |
 | `session_ended` | Session closed | `provider`, `status`, `session_id_hash` | — |
 | `tokens_used` | Cost event from a bridge | `model`, `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cost_usd`, `session_id_hash` | `routing_decision_id` (internal) |
 | `session_status_changed` | Bridge status transition | `status`, `session_id_hash` | — |

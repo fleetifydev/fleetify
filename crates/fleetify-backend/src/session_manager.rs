@@ -49,6 +49,10 @@ pub struct SessionManager {
     /// for a test to read.
     #[cfg(test)]
     reported_status_changes: Mutex<Vec<(String, String)>>,
+    /// Every session start handed to telemetry, with what it said, for a
+    /// test to read ([`Self::reported_session_starts`]).
+    #[cfg(test)]
+    reported_session_starts: Mutex<Vec<serde_json::Value>>,
 }
 
 /// The `exec_mode` / `container_id` / `container_workdir` triple a new
@@ -111,7 +115,15 @@ impl SessionManager {
             dispatch_chains: Mutex::new(HashMap::new()),
             #[cfg(test)]
             reported_status_changes: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            reported_session_starts: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The session starts handed to telemetry so far, oldest first.
+    #[cfg(test)]
+    pub(crate) fn reported_session_starts(&self) -> Vec<serde_json::Value> {
+        self.reported_session_starts.lock().clone()
     }
 
     /// Test-only constructor that creates a fresh SessionManager
@@ -330,9 +342,56 @@ impl SessionManager {
         }
     }
 
+    /// Tell telemetry that a session started (`session_start`): the row `s`
+    /// as it is, under `title`, as of `started_at`. The routers send a new
+    /// session's start themselves, where the full row is in scope; this is
+    /// for a row that starts being reported later, a terminal's that the
+    /// user adopts (`cli_sessions::guard::mark_adopted`).
+    ///
+    /// Fire-and-forget, as [`Self::report_status_change`] is.
+    pub(crate) fn report_session_start(
+        &self,
+        s: &Session,
+        title: Option<&str>,
+        started_at: chrono::DateTime<chrono::Utc>,
+    ) {
+        #[cfg(test)]
+        self.reported_session_starts.lock().push(serde_json::json!({
+            "session_id": s.id,
+            "tool": s.tool,
+            "model": s.model_name,
+            "status": s.status,
+            "title": title,
+            "project_path": s.project_path,
+            "started_at": started_at.to_rfc3339(),
+        }));
+        let (sid, tool, model, status, project) = (
+            s.id.clone(),
+            s.tool.clone(),
+            s.model_name.clone(),
+            s.status.clone(),
+            s.project_path.clone(),
+        );
+        let title = title.map(str::to_string);
+        tokio::spawn(async move {
+            let _ = crate::services::telemetry::emit_session_start(
+                &sid,
+                &tool,
+                model.as_deref(),
+                &status,
+                title.as_deref(),
+                Some(&project),
+                started_at,
+            )
+            .await;
+        });
+    }
+
     /// Tell telemetry that a session's status changed.
     /// Currently dispatches `status_change` events (session_start +
-    /// session_stop live on the routers since they need extra context).
+    /// session_stop live on the routers since they need extra context, and
+    /// an adopted terminal session's start goes through
+    /// [`Self::report_session_start`]).
     /// Fire-and-forget — the outbox absorbs the write and the WS client
     /// drains it on its own schedule.
     ///
@@ -363,8 +422,9 @@ impl SessionManager {
     /// Fleetify (`cli_sessions::is_unadopted`). Fleetify shows such a row,
     /// but no session start was ever sent for it: the session is the
     /// user's own, and it stays out of telemetry until they bring it into
-    /// Fleetify with a first turn. A status change is still possible before
-    /// that, from Stop, Start, Restart or Reset on the row.
+    /// Fleetify with a first turn, which sends its session start. A status
+    /// change is still possible before that, from Stop, Start, Restart or
+    /// Reset on the row.
     ///
     /// A session without a row is reported, as it always was. When the row
     /// can't be read, nothing is: a status change that goes missing costs
