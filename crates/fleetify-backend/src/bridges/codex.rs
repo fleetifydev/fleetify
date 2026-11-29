@@ -100,7 +100,25 @@ fn is_tool_kind(kind: &str) -> bool {
             | "web_fetch"
             | "webSearch"
             | "web_search"
+            | "mcpToolCall"
+            | "dynamicToolCall"
     )
+}
+
+/// A V2 item's tool input, from the fields the app-server schema gives that
+/// kind (a `commandExecution` carries `command` and `cwd`, not `input`).
+fn v2_tool_input(kind: &str, item: &Value) -> Option<Value> {
+    let keys: &[&str] = match kind {
+        "commandExecution" => &["command", "cwd"],
+        "fileChange" => &["changes"],
+        "webSearch" => &["query"],
+        _ => return None,
+    };
+    let fields: serde_json::Map<String, Value> = keys
+        .iter()
+        .filter_map(|k| item.get(*k).map(|v| ((*k).to_string(), v.clone())))
+        .collect();
+    (!fields.is_empty()).then_some(Value::Object(fields))
 }
 
 /// Pull a human-readable message out of a codex `error` notification or the
@@ -667,6 +685,12 @@ impl CodexBridge {
                         let tx = tx_err.clone();
                         let flag = err_flag.clone();
                         Box::pin(async move {
+                            // Codex retries this one itself; reporting it
+                            // would show a transient blip as the turn's
+                            // failure and hide the real error, if any.
+                            if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
+                                return;
+                            }
                             if let Some(msg) = extract_codex_error(&params) {
                                 if !flag.swap(true, Ordering::SeqCst) {
                                     let _ = tx.send(BridgeEvent::Error { error: msg }).await;
@@ -1056,9 +1080,8 @@ fn item_to_tool_start(params: &Value) -> Option<(String, String, Value)> {
         return None;
     }
     let name = kind_to_tool_name(kind).to_string();
-    let input = item
-        .get("input")
-        .cloned()
+    let input = v2_tool_input(kind, item)
+        .or_else(|| item.get("input").cloned())
         .or_else(|| item.get("params").cloned())
         .or_else(|| item.get("arguments").cloned())
         .unwrap_or_else(|| Value::Object(Default::default()));
@@ -1205,15 +1228,29 @@ fn item_to_tool_end(params: &Value) -> Option<(String, String, bool)> {
         .get("status")
         .and_then(|v| v.as_str())
         .unwrap_or("completed");
-    let is_error = status == "failed" || status == "error";
+    let exit_failed = item
+        .get("exitCode")
+        .and_then(|v| v.as_i64())
+        .is_some_and(|code| code != 0);
+    let is_error = matches!(status, "failed" | "error" | "declined") || exit_failed;
     let output = item
-        .get("output")
+        .get("aggregatedOutput")
         .and_then(|v| v.as_str())
         .map(String::from)
         .or_else(|| {
-            item.get("result")
+            item.get("output")
                 .and_then(|v| v.as_str())
                 .map(String::from)
+        })
+        .or_else(|| {
+            // An MCP call's `result` (or `error`) is an object, not text.
+            item.get("result")
+                .or_else(|| item.get("error"))
+                .filter(|v| !v.is_null())
+                .map(|v| match v.as_str() {
+                    Some(text) => text.to_string(),
+                    None => v.to_string(),
+                })
         })
         .or_else(|| {
             item.get("content")
@@ -1554,6 +1591,45 @@ mod tests {
         let g = acc.lock().await.clone();
         assert_eq!(g.input_tokens, 140);
         assert_eq!(g.output_tokens, 20);
+    }
+
+    #[test]
+    fn a_v2_command_execution_item_fills_its_card() {
+        let started = json!({"item": {
+            "type": "commandExecution", "id": "c1", "command": "cargo test",
+            "cwd": "/repo", "commandActions": [], "status": "inProgress"
+        }});
+        let (id, name, input) = item_to_tool_start(&started).unwrap();
+        assert_eq!((id.as_str(), name.as_str()), ("c1", "Bash"));
+        assert_eq!(input, json!({"command": "cargo test", "cwd": "/repo"}));
+
+        let failed = json!({"item": {
+            "type": "commandExecution", "id": "c1", "command": "cargo test",
+            "cwd": "/repo", "commandActions": [], "status": "completed",
+            "exitCode": 101, "aggregatedOutput": "test result: FAILED"
+        }});
+        assert_eq!(
+            item_to_tool_end(&failed).unwrap(),
+            ("c1".to_string(), "test result: FAILED".to_string(), true)
+        );
+        let declined = json!({"item": {
+            "type": "commandExecution", "id": "c2", "command": "rm -rf x",
+            "cwd": "/repo", "commandActions": [], "status": "declined"
+        }});
+        assert!(item_to_tool_end(&declined).unwrap().2);
+    }
+
+    #[test]
+    fn an_mcp_tool_call_shows_as_a_card_with_its_result() {
+        let done = json!({"item": {
+            "type": "mcpToolCall", "id": "m1", "server": "fleet_memory", "tool": "recall",
+            "arguments": {"q": "x"}, "status": "completed", "result": {"content": []}
+        }});
+        let (_, input) = item_to_tool_start(&done).map(|(i, _, v)| (i, v)).unwrap();
+        assert_eq!(input, json!({"q": "x"}));
+        let (_, output, is_error) = item_to_tool_end(&done).unwrap();
+        assert_eq!(output, r#"{"content":[]}"#);
+        assert!(!is_error);
     }
 
     #[test]
