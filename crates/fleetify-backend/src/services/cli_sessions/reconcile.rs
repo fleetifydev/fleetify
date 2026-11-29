@@ -300,9 +300,10 @@ pub async fn backfill_adopted(pool: &SqlitePool) -> anyhow::Result<u64> {
 ///   when it is the one that holds the conversation, what holds it isn't
 ///   known.
 /// - The transcript is the one filed under that folder, which a row made
-///   from the entry runs in and a turn looks in: that entry's, or the first
-///   one an entry in the same folder has. One found under another folder is
-///   never taken.
+///   from the entry runs in and a turn looks in: that entry's, or else one
+///   another entry in the same folder has. The entries are merged in one
+///   pass, so one the pass met while the conversation was still in another
+///   folder gives none. One found under another folder is never taken.
 pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
     fn busy(state: ExternalState) -> u8 {
         match state {
