@@ -1172,11 +1172,11 @@ mod tests {
 
         // A turn Fleetify runs for a row of that account gets the same env,
         // so it resumes in the config dir the session was listed from.
-        for (id, _, env) in &got {
+        for (n, (id, _, env)) in got.iter().enumerate() {
             assert_eq!(
                 &accounts::resolve_env(&pool, "claude-code", id.as_deref(), "u1").await,
                 env,
-                "{id:?}"
+                "entry {n} of the list above"
             );
         }
     }

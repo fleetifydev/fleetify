@@ -561,14 +561,14 @@ mod tests {
         }
 
         // Both forms of the query: one user's rows, and every row.
-        for user_id in [Some("user-1"), None] {
+        for (form, user_id) in [("one user's rows", Some("user-1")), ("every row", None)] {
             let mut ids: Vec<String> = fetch_agents(&pool, "staff", user_id)
                 .await
                 .into_iter()
                 .map(|s| s.id)
                 .collect();
             ids.sort();
-            assert_eq!(ids, vec!["adopted", "plain"], "user_id: {user_id:?}");
+            assert_eq!(ids, vec!["adopted", "plain"], "{form}");
         }
 
         let prompt = build(&pool, "staff", Some("user-1")).await;

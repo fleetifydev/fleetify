@@ -729,16 +729,12 @@ mod tests {
                 "{id}: to another folder and account"
             );
             // The values it has, patched again, move nothing.
-            for (folder, account) in [
-                (Some("/work/app"), None),
-                (None, Some("system")),
-                (Some("/work/app"), Some("system")),
+            for (case, folder, account) in [
+                ("its folder", Some("/work/app"), None),
+                ("its account", None, Some("system")),
+                ("both", Some("/work/app"), Some("system")),
             ] {
-                assert_eq!(
-                    patch(folder, account),
-                    LinkedPatch::Allow,
-                    "{id}: folder {folder:?}, account {account:?}"
-                );
+                assert_eq!(patch(folder, account), LinkedPatch::Allow, "{id}: {case}");
             }
             // A move is refused as a whole, whatever else the patch holds.
             assert_eq!(
@@ -775,11 +771,11 @@ mod tests {
         );
 
         for folder in [None, Some("/work/app"), Some("/work/other")] {
-            for account in [None, Some("system"), Some("work")] {
+            for (n, account) in [None, Some("system"), Some("work")].into_iter().enumerate() {
                 assert_eq!(
                     linked_row_patch(&plain, None, None, folder, account),
                     LinkedPatch::Allow,
-                    "plain: folder {folder:?}, account {account:?}"
+                    "plain: folder {folder:?}, account case {n}"
                 );
             }
         }
