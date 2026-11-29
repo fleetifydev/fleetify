@@ -255,23 +255,30 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
   // work isn't lost when the session row is removed. Best-effort — any
   // failure (no folder, no git, nothing to commit) is silent and we
   // delete regardless. Deletes only the session/chat, never the folder.
+  //
+  // No snapshot for a terminal-linked session. Its folder is one the user
+  // works in from a terminal, which may be at work in it right now: the
+  // snapshot would commit their half-done edits and every file git doesn't
+  // ignore. Such a row is only dismissed anyway. The shell refuses the
+  // snapshot in such a folder too.
+  const linked = isTerminalLinked(session);
   const doDelete = useCallback(() => {
     const folder = session.project_path;
     const deleteAfter = () => {
       removeSession(session.id);
       deleteSession(session.id).catch(() => {});
     };
-    if (folder) {
+    if (folder && !linked) {
       import("@/lib/git-api").then(async ({ git }) => {
         try {
-          await git.commit(folder, `chore: snapshot before delete (${session.title})`);
+          await git.snapshot(folder, `chore: snapshot before delete (${session.title})`);
         } catch { /* ignore — proceed to delete */ }
         deleteAfter();
       }).catch(deleteAfter);
     } else {
       deleteAfter();
     }
-  }, [session.project_path, session.id, session.title, removeSession]);
+  }, [session.project_path, session.id, session.title, linked, removeSession]);
 
   const cost = stats?.total_cost_usd;
   const costLabel = cost != null && cost > 0

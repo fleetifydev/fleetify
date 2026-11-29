@@ -67,6 +67,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "git_set_base_branch",
     "git_checkout",
     "git_commit",
+    "git_snapshot",
     "git_push",
     "pty_spawn",
     "pty_write",

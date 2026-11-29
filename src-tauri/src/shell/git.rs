@@ -631,6 +631,35 @@ pub async fn commit(folder: &Path, message: &str) -> Value {
     }
 }
 
+/// Why the snapshot before a delete commits nothing in a folder
+/// ([`snapshot`]).
+const LINKED_FOLDER_SNAPSHOT_REFUSAL: &str =
+    "A session that runs in a terminal uses this folder. Fleetify commits nothing in it.";
+
+/// The commit the sidebar makes before it deletes a session: everything in
+/// the session's folder, as [`commit`] commits it, so that what the session
+/// left uncommitted isn't lost with it.
+///
+/// Never in the folder of a terminal-linked session. That folder is one the
+/// user works in from a terminal, and a terminal may be at work in it right
+/// now: `git add .` would commit the user's half-done edits and every file
+/// git doesn't ignore, on whatever branch is checked out. Deleting such a row
+/// only dismisses it anyway. The renderer doesn't ask for such a session;
+/// this holds whoever asks, as in [`ensure_repo`].
+///
+/// A commit the user asks for is [`commit`]'s, which goes where it is told.
+pub async fn snapshot(folder: &Path, message: &str) -> Value {
+    let path = folder.to_string_lossy();
+    if fleetify_backend::services::cli_sessions::is_terminal_linked_folder(&path).await {
+        return json!({
+            "ok": false,
+            "code": "LINKED_TO_CLI",
+            "error": LINKED_FOLDER_SNAPSHOT_REFUSAL,
+        });
+    }
+    commit(folder, message).await
+}
+
 pub async fn push(folder: &Path) -> Value {
     let (rc, out, err) = git(&["push"], folder).await;
     if rc == 0 {
@@ -2799,13 +2828,13 @@ mod tests {
     use super::*;
 
     /// The backend's database is one per process
-    /// (`cli_sessions::attach_pool`), and `ensure_repo` asks it whose folder
-    /// it is given. A test that attaches one holds this lock until it has
-    /// detached it again ([`DetachPool`]), and every test that calls
-    /// `ensure_repo` takes the lock too. Otherwise such a test can ask a
-    /// database another test left behind: an in-memory one is gone with that
-    /// test's runtime, the query fails, and `ensure_repo` refuses, as it does
-    /// whenever it can't tell.
+    /// (`cli_sessions::attach_pool`), and `ensure_repo` and `snapshot` ask it
+    /// whose folder they are given. A test that attaches one holds this lock
+    /// until it has detached it again ([`DetachPool`]), and every test that
+    /// calls `ensure_repo` or `snapshot` takes the lock too. Otherwise such a
+    /// test can ask a database another test left behind: an in-memory one is
+    /// gone with that test's runtime, the query fails, and the call refuses,
+    /// as it does whenever it can't tell.
     static BACKEND_POOL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Detaches the backend's database when dropped, so a test that attached
@@ -3697,6 +3726,67 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(left, ["notes.txt"], "the folder was changed");
+    }
+
+    /// I-1: before the sidebar deletes a session, it commits what the
+    /// session left in its folder (`snapshot`). Never in the folder of a
+    /// session that runs in a terminal: a terminal may be at work in it, and
+    /// `git add .` would commit the user's half-done edits and every file
+    /// git doesn't ignore. Any other folder is committed as before.
+    #[tokio::test]
+    async fn the_snapshot_before_a_delete_commits_nothing_in_a_terminal_sessions_folder() {
+        if !git_available() {
+            return;
+        }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let (linked, other) = (tmp.path().join("linked"), tmp.path().join("other"));
+        for repo in [&linked, &other] {
+            std::fs::create_dir_all(repo).unwrap();
+            fresh_repo(repo).await;
+            std::fs::write(repo.join("half-done.txt"), "work in progress\n").unwrap();
+        }
+        // The backend's database, with a row surfaced from a terminal in one
+        // of the two folders.
+        let pool = fleetify_backend::db::init_pool("sqlite::memory:")
+            .await
+            .unwrap();
+        let surfaced: fleetify_backend::models::session::SessionCreate =
+            serde_json::from_value(json!({
+                "title": "Say OK",
+                "project_path": linked.to_string_lossy(),
+                "origin": "cli",
+                "use_worktree": false,
+            }))
+            .unwrap();
+        fleetify_backend::session_manager::session_manager()
+            .create_session(
+                &pool,
+                &fleetify_backend::config::AppConfig::load(None).unwrap(),
+                &surfaced,
+                None,
+            )
+            .await
+            .unwrap();
+        fleetify_backend::services::cli_sessions::attach_pool(&pool);
+        let _detach = DetachPool;
+        let message = "chore: snapshot before delete (Say OK)";
+
+        let refused = snapshot(&linked, message).await;
+        let committed = snapshot(&other, message).await;
+
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(refused["code"], "LINKED_TO_CLI", "{refused}");
+        let (_, log, _) = git(&["log", "--format=%s"], &linked).await;
+        assert_eq!(log.trim(), "init", "a commit landed in the folder");
+        let (_, status, _) = git(&["status", "--porcelain"], &linked).await;
+        assert_eq!(status.trim(), "?? half-done.txt", "the folder was changed");
+
+        assert_eq!(committed["ok"], true, "{committed}");
+        let (_, log, _) = git(&["log", "-1", "--format=%s"], &other).await;
+        assert_eq!(log.trim(), message);
+        let (_, status, _) = git(&["status", "--porcelain"], &other).await;
+        assert_eq!(status.trim(), "", "the work was left uncommitted");
     }
 
     #[tokio::test]

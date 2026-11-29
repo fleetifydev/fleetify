@@ -55,6 +55,7 @@ permissions = [
   "allow-git-set-base-branch",
   "allow-git-checkout",
   "allow-git-commit",
+  "allow-git-snapshot",
   "allow-git-push",
   "allow-pty-spawn",
   "allow-pty-write",
