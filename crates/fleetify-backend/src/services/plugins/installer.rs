@@ -68,20 +68,7 @@ pub async fn install_from_git(
     let plugins = plugins_dir();
     std::fs::create_dir_all(&plugins)?;
     let tmp = plugins.join(format!(".staging-{}", uuid::Uuid::new_v4()));
-    let clone_res = run_cmd(
-        "git",
-        &[
-            "clone",
-            "--depth",
-            "1",
-            "--single-branch",
-            repo_url,
-            tmp.to_str().unwrap(),
-        ],
-        None,
-        Duration::from_secs(90),
-    )
-    .await;
+    let clone_res = clone_shallow(repo_url, &tmp).await;
     if !clone_res.ok {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(InstallError::Clone(format!(
@@ -230,20 +217,7 @@ pub async fn update_from_git(
     // 1. Clone to staging FIRST — only touch the installed dir after success.
     std::fs::create_dir_all(&plugins)?;
     let tmp = plugins.join(format!(".staging-{}", uuid::Uuid::new_v4()));
-    let clone_res = run_cmd(
-        "git",
-        &[
-            "clone",
-            "--depth",
-            "1",
-            "--single-branch",
-            repo_url,
-            tmp.to_str().unwrap(),
-        ],
-        None,
-        Duration::from_secs(90),
-    )
-    .await;
+    let clone_res = clone_shallow(repo_url, &tmp).await;
     if !clone_res.ok {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(InstallError::Clone(format!(
@@ -388,19 +362,22 @@ struct RunOutput {
     stderr: String,
 }
 
-async fn run_cmd(
-    bin: &str,
-    args: &[&str],
-    cwd: Option<&std::path::Path>,
-    timeout: Duration,
-) -> RunOutput {
-    let mut cmd = fleetify_core::process::tokio_command(bin);
-    cmd.args(args);
-    if let Some(c) = cwd {
-        cmd.current_dir(c);
-    }
-    let fut = cmd.output();
-    match tokio::time::timeout(timeout, fut).await {
+/// `git clone --depth 1 --single-branch -- <repo_url> <dest>`, run so it
+/// can't hang or outlive its timeout: the update sweep runs it unattended.
+/// No terminal prompt (a private or deleted repo fails instead of waiting
+/// on a credential question; the system credential helper still serves
+/// private repos), and the clone is killed when its 90 s are up, rather
+/// than writing on into a staging dir the caller has already removed. The
+/// URL follows `--`, and the destination goes in as a path, not a string.
+async fn clone_shallow(repo_url: &str, dest: &std::path::Path) -> RunOutput {
+    let mut cmd = fleetify_core::process::tokio_command("git");
+    cmd.args(["clone", "--depth", "1", "--single-branch", "--"])
+        .arg(repo_url)
+        .arg(dest)
+        .stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(90), cmd.output()).await {
         Ok(Ok(o)) => RunOutput {
             ok: o.status.success(),
             stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -414,7 +391,7 @@ async fn run_cmd(
         Err(_) => RunOutput {
             ok: false,
             stdout: String::new(),
-            stderr: format!("{bin} timed out"),
+            stderr: "git clone timed out".into(),
         },
     }
 }
@@ -641,5 +618,30 @@ mod tests {
             std::fs::read_to_string(b.join("nested/inner.txt")).unwrap(),
             "I"
         );
+    }
+
+    /// The clone takes the URL after `--` and the destination as a path.
+    #[tokio::test]
+    async fn clone_shallow_clones_a_repo_into_the_staging_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let git = |args: &[&str]| {
+            let ok = fleetify_core::process::command("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&source)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init"]);
+        git(&["commit", "--allow-empty", "-m", "one"]);
+
+        let dest = root.path().join(".staging-a");
+        let out = clone_shallow(&source.to_string_lossy(), &dest).await;
+        assert!(out.ok, "{}", out.stderr);
+        assert!(dest.join(".git").exists());
     }
 }
