@@ -405,7 +405,10 @@ pub fn refusal_event(session_id: &str, info: &ExternalInfo) -> Value {
 ///   change: from there on the row is reported like any other session.
 /// - Its mirror is up to date. [`end_turn`] moves the cursor past
 ///   everything the transcript holds by then, so what a terminal wrote and
-///   wasn't imported yet would otherwise be skipped for good.
+///   wasn't imported yet would otherwise be skipped for good. While another
+///   turn of Fleetify's runs on the row, the mirror is left as it is: what
+///   the transcript gained since is that turn's, and its own `end_turn`
+///   moves the cursor past both.
 pub async fn begin_turn(pool: &SqlitePool, sm: &SessionManager, s: &Session) -> GuardOutcome {
     let id_is_orphaned = id_is_orphaned(pool, s).await;
     begin_turn_with(pool, sm, s, id_is_orphaned, claude::list_live(pool)).await

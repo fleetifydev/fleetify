@@ -11,8 +11,9 @@
 //!
 //! Fleetify's own turns on such a row end up in the same transcript, written
 //! by the CLI Fleetify runs. Fleetify stores those messages itself while they
-//! stream, so the importer must not take them: [`advance_to_end`] moves the
-//! cursor past them once the turn is over.
+//! stream, so the importer must not take them: no import reads a row while
+//! such a turn runs on it, and [`advance_to_end`] moves the cursor past them
+//! once the turn is over.
 //!
 //! Nothing here reports to the activity log or to telemetry.
 
@@ -86,6 +87,16 @@ fn read(path: &Path, cursor: Option<&Cursor>) -> Read {
 /// A row that is linked to no transcript, or whose transcript is missing, is
 /// left as it is.
 ///
+/// So is a row Fleetify runs a turn on, whoever asks: what its transcript
+/// gains meanwhile is that turn, which Fleetify stores itself, and the
+/// turn's end moves the cursor past it ([`advance_to_end`]). `running` in
+/// `status` says so, and only a turn of Fleetify's sets it.
+///
+/// The cursor moves only from where this import found it. When something
+/// else moved it in the meantime, it stays where that put it: the end of a
+/// turn may have moved it past lines this import never read, and going back
+/// would hand those lines to the next import.
+///
 /// Three cases:
 ///
 /// - The row has a cursor and the lines after it continue the conversation:
@@ -113,9 +124,17 @@ pub async fn import_session(
     sm: &SessionManager,
     session_id: &str,
 ) -> anyhow::Result<usize> {
-    let Some((path, before)) = link(pool, session_id).await? else {
+    let Some(Link {
+        path,
+        cursor: before,
+        running,
+    }) = link(pool, session_id).await?
+    else {
         return Ok(0);
     };
+    if running {
+        return Ok(0);
+    }
     let from = before.clone();
     let read = tokio::task::spawn_blocking(move || read(&path, from.as_ref())).await?;
 
@@ -150,8 +169,13 @@ pub async fn import_session(
 
     let changed = store(pool, session_id, &abandoned, &messages).await?;
     // Most passes find nothing new. They write nothing.
-    if before.as_ref() != Some(&cursor) {
-        save_cursor(pool, session_id, &cursor).await?;
+    if before.as_ref() != Some(&cursor)
+        && !move_cursor(pool, session_id, before.as_ref(), &cursor).await?
+    {
+        tracing::debug!(
+            session = %session_id,
+            "the cursor moved while the transcript was read: it stays where it was moved"
+        );
     }
     if changed.stored > 0 || changed.removed > 0 {
         sm.send_to_session_ws(
@@ -173,8 +197,11 @@ pub async fn import_session(
 ///
 /// A row that is linked to no transcript, or whose transcript is missing, is
 /// left as it is.
+///
+/// The row's status doesn't matter here, and the cursor moves from wherever
+/// it is: a turn's end comes while the status is still `running`.
 pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Result<()> {
-    let Some((path, _)) = link(pool, session_id).await? else {
+    let Some(Link { path, .. }) = link(pool, session_id).await? else {
         return Ok(());
     };
     let end = tokio::task::spawn_blocking(move || transcript::end_cursor(&path)).await?;
@@ -190,6 +217,9 @@ pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Resu
 /// A row Fleetify runs a turn on is skipped, whoever else holds it: what its
 /// transcript gains meanwhile is that turn, which Fleetify stores itself.
 /// `running` in `status` says so, and only a turn of Fleetify's sets it.
+/// The rows are listed without those, and [`import_session`] asks again
+/// right before it reads each one: a long import of one row gives a turn
+/// time to start on the next.
 ///
 /// A row that fails is logged and left for the next pass. It never keeps the
 /// other rows from being read.
@@ -223,30 +253,47 @@ pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<U
     stored
 }
 
-/// The transcript a row is linked to, and its cursor. `None` when the row is
-/// linked to none, or doesn't exist. A row that was never imported has no
-/// cursor.
-async fn link(
-    pool: &SqlitePool,
-    session_id: &str,
-) -> anyhow::Result<Option<(PathBuf, Option<Cursor>)>> {
-    let row: Option<(Option<String>, Option<i64>, Option<String>)> = sqlx::query_as(
-        "SELECT transcript_path, transcript_offset, transcript_leaf FROM sessions WHERE id = ?",
+/// What [`link`] finds for a row linked to a transcript.
+struct Link {
+    /// The transcript.
+    path: PathBuf,
+    /// How far it has been read. A row that was never imported has none.
+    cursor: Option<Cursor>,
+    /// Whether Fleetify runs a turn on the row: its `status` is `running`.
+    running: bool,
+}
+
+/// What [`link`] reads of a row: `transcript_path`, `transcript_offset`,
+/// `transcript_leaf` and `status`.
+type LinkRow = (Option<String>, Option<i64>, Option<String>, String);
+
+/// The transcript a row is linked to, its cursor, and whether a turn of
+/// Fleetify's runs on it. `None` when the row is linked to none, or doesn't
+/// exist.
+async fn link(pool: &SqlitePool, session_id: &str) -> anyhow::Result<Option<Link>> {
+    let row: Option<LinkRow> = sqlx::query_as(
+        "SELECT transcript_path, transcript_offset, transcript_leaf, status \
+         FROM sessions WHERE id = ?",
     )
     .bind(session_id)
     .fetch_optional(pool)
     .await?;
-    let Some((Some(path), offset, leaf)) = row else {
+    let Some((Some(path), offset, leaf, status)) = row else {
         return Ok(None);
     };
     let cursor = offset.map(|offset| Cursor {
-        // Never negative: only `save_cursor` writes it.
+        // Never negative: only `save_cursor` and `move_cursor` write it.
         offset: u64::try_from(offset).unwrap_or(0),
         leaf,
     });
-    Ok(Some((PathBuf::from(path), cursor)))
+    Ok(Some(Link {
+        path: PathBuf::from(path),
+        cursor,
+        running: status == "running",
+    }))
 }
 
+/// Set the row's cursor, wherever it is.
 async fn save_cursor(pool: &SqlitePool, session_id: &str, cursor: &Cursor) -> anyhow::Result<()> {
     sqlx::query("UPDATE sessions SET transcript_offset = ?, transcript_leaf = ? WHERE id = ?")
         .bind(i64::try_from(cursor.offset)?)
@@ -255,6 +302,35 @@ async fn save_cursor(pool: &SqlitePool, session_id: &str, cursor: &Cursor) -> an
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// Move the row's cursor from `from` to `to`, only if it is still `from`.
+/// Returns whether it moved.
+///
+/// The two columns are only ever written together, by this and by
+/// `save_cursor`, so a row without a cursor holds NULL in both, and a
+/// `from` of `None` matches exactly that.
+async fn move_cursor(
+    pool: &SqlitePool,
+    session_id: &str,
+    from: Option<&Cursor>,
+    to: &Cursor,
+) -> anyhow::Result<bool> {
+    let from_offset = from
+        .map(|cursor| i64::try_from(cursor.offset))
+        .transpose()?;
+    let moved = sqlx::query(
+        "UPDATE sessions SET transcript_offset = ?, transcript_leaf = ? \
+         WHERE id = ? AND transcript_offset IS ? AND transcript_leaf IS ?",
+    )
+    .bind(i64::try_from(to.offset)?)
+    .bind(&to.leaf)
+    .bind(session_id)
+    .bind(from_offset)
+    .bind(from.and_then(|cursor| cursor.leaf.as_deref()))
+    .execute(pool)
+    .await?;
+    Ok(moved.rows_affected() > 0)
 }
 
 /// Compare the whole conversation with what the row imported before.
@@ -997,6 +1073,76 @@ mod tests {
 
         assert_eq!(fx.imported(ROW).await, ["A", "B", "G"]);
         assert_eq!(fx.own(ROW).await, ["prompt", "reply"]);
+    }
+
+    /// Fleetify runs a turn on the row, so what its transcript gains
+    /// meanwhile is that turn, which Fleetify stores itself. Whoever asks
+    /// for the import, the tick or the guard before another turn, it takes
+    /// none of it, and the cursor stays for `advance_to_end` to move.
+    #[tokio::test]
+    async fn a_row_fleetify_runs_a_turn_on_is_not_imported() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+        let cursor = fx.cursor(ROW).await;
+        fx.set(ROW, "status = 'running'").await;
+        append(
+            &transcript,
+            &[
+                user("E", Some("B"), "10:05"),
+                assistant("F", Some("E"), "10:06"),
+            ],
+        );
+        let mut events = fx.sm.subscribe_session(ROW);
+
+        assert_eq!(fx.import(ROW).await, 0);
+
+        assert_eq!(fx.imported(ROW).await, ["A", "B"]);
+        assert_eq!(fx.cursor(ROW).await, cursor);
+        assert!(events.try_recv().is_err());
+
+        // The same for a row that was never imported.
+        fx.linked("row-2", &lines).await;
+        fx.set("row-2", "status = 'running'").await;
+        assert_eq!(fx.import("row-2").await, 0);
+        assert!(fx.imported("row-2").await.is_empty());
+        assert_eq!(fx.cursor("row-2").await, (None, None));
+    }
+
+    /// A turn of Fleetify's can start and end while an import of the row is
+    /// under way, and the turn's end moves the cursor past the turn
+    /// (`advance_to_end`). The import doesn't move it back to where its own
+    /// read ended: the next import would take the turn for the terminal's.
+    #[tokio::test]
+    async fn an_import_leaves_a_cursor_that_moved_while_it_ran() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+        // The terminal writes C. While the import stores it, a turn of
+        // Fleetify's writes E and F and ends, which moves the cursor past F.
+        append(&transcript, &[user("C", Some("B"), "10:02")]);
+        let turn = [
+            user("E", Some("C"), "10:05"),
+            assistant("F", Some("E"), "10:06"),
+        ];
+        let end = len(&transcript) + turn.concat().len() as i64;
+        sqlx::query(&format!(
+            "CREATE TRIGGER turn_ends AFTER INSERT ON messages WHEN NEW.upstream_uuid = 'C' \
+             BEGIN UPDATE sessions SET transcript_offset = {end}, transcript_leaf = 'F' \
+             WHERE id = NEW.session_id; END"
+        ))
+        .execute(&fx.pool)
+        .await
+        .expect("create the trigger");
+
+        assert_eq!(fx.import(ROW).await, 1);
+        append(&transcript, &turn);
+
+        assert_eq!(fx.cursor(ROW).await, (Some(end), Some("F".to_string())));
+        assert_eq!(fx.import(ROW).await, 0);
+        assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
     }
 
     #[tokio::test]
