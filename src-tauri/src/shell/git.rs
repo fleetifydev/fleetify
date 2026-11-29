@@ -15,6 +15,10 @@ pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i3
         let out = tokio_command(bin)
             .args(args)
             .current_dir(cwd)
+            // Nothing can answer a prompt here: fail fast instead of waiting
+            // out the timeout on a credential or passphrase question.
+            .stdin(std::process::Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0")
             .output()
             .await;
         match out {
@@ -35,6 +39,10 @@ pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i3
 async fn git(args: &[&str], cwd: &Path) -> (i32, String, String) {
     run("git", args, cwd, Duration::from_secs(8)).await
 }
+
+/// Budget for git commands that go over the network (fetch): the 8 s local
+/// default cut ordinary fetches of a big repo or on a slow link short.
+const NETWORK_GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The MAIN repo working-tree root for `folder`. For a linked git worktree
 /// this is the PRIMARY checkout (resolved via the shared common git dir),
@@ -318,7 +326,13 @@ async fn gh(args: &[&str], cwd: &Path) -> (i32, String, String) {
     });
 
     let mut cmd = tokio_command(gh_bin());
-    cmd.args(args).current_dir(cwd);
+    cmd.args(args)
+        .current_dir(cwd)
+        // No one can answer an interactive prompt (gh's own, or one from the
+        // git it runs): fail fast instead of hanging until the timeout.
+        .stdin(std::process::Stdio::null())
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
     if let Some(t) = token {
         cmd.env("GH_TOKEN", t);
     }
@@ -2678,7 +2692,11 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
     let prev = current_branch_str(folder)
         .await
         .unwrap_or_else(|| "HEAD".to_string());
-    let (rcf, _o, errf) = git(&["fetch", "origin"], folder).await;
+    // All the network work happens here, before any checkout. A `pull`
+    // between the two checkouts went to the network again under the 8 s
+    // local cap; on a timeout the restoring checkout then ran while the
+    // pull was still going.
+    let (rcf, _o, errf) = run("git", &["fetch", "origin"], folder, NETWORK_GIT_TIMEOUT).await;
     if rcf != 0 {
         return json!({ "ok": false, "error": format!("fetch: {}", errf.trim()) });
     }
@@ -2686,10 +2704,11 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
     if rcc != 0 {
         return json!({ "ok": false, "error": format!("checkout {base}: {}", errc.trim()) });
     }
-    let (rcp, _o, errp) = git(&["pull", "--ff-only", "origin", base], folder).await;
+    let upstream = format!("origin/{base}");
+    let (rcp, _o, errp) = git(&["merge", "--ff-only", &upstream], folder).await;
     if rcp != 0 {
         let _ = git(&["checkout", &prev], folder).await; // restore
-        return json!({ "ok": false, "error": format!("pull --ff-only: {}", errp.trim()) });
+        return json!({ "ok": false, "error": format!("merge --ff-only {upstream}: {}", errp.trim()) });
     }
     let _ = git(&["checkout", &prev], folder).await;
     json!({ "ok": true, "base": base, "prevBranch": prev })
@@ -2860,6 +2879,57 @@ mod tests {
             .expect("the link path refuses");
         assert_eq!(refused["code"], "INSIDE_REPO", "{refused}");
         assert!(!sub.join(".git").exists(), "no nested repo was created");
+    }
+
+    /// Sync brings the base up to date with origin and puts the user back
+    /// on the branch they were on.
+    #[tokio::test]
+    async fn sync_main_fast_forwards_the_base_and_returns_to_the_branch() {
+        async fn git_in(dir: &Path, args: &[&str]) {
+            let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            full.extend_from_slice(args);
+            let (rc, _, err) = run("git", &full, dir, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = (root.path().join("origin"), root.path().join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        git_in(&origin, &["init", "-b", "main"]).await;
+        git_in(&origin, &["commit", "--allow-empty", "-m", "one"]).await;
+        let (rc, _, err) = run(
+            "git",
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+            root.path(),
+            Duration::from_secs(15),
+        )
+        .await;
+        assert_eq!(rc, 0, "{err}");
+        git_in(&local, &["switch", "-c", "feature"]).await;
+        git_in(&origin, &["commit", "--allow-empty", "-m", "two"]).await;
+
+        let answer = sync_main(&local, "main").await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(current_branch_str(&local).await.as_deref(), Some("feature"));
+        let (_, local_main, _) = run(
+            "git",
+            &["rev-parse", "main"],
+            &local,
+            Duration::from_secs(5),
+        )
+        .await;
+        let (_, origin_main, _) = run(
+            "git",
+            &["rev-parse", "main"],
+            &origin,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(local_main.trim(), origin_main.trim());
     }
 
     #[tokio::test]
