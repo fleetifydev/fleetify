@@ -2,7 +2,7 @@
 //! handlers. Each #[tauri::command] in `shell::ipc` is a thin wrapper
 //! around a pure helper here (testable with real git in a tempdir).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fleetify_core::process::tokio_command;
@@ -1064,6 +1064,46 @@ pub async fn create_pr(
     })
 }
 
+/// The repo `folder` sits inside when it isn't that repo's root: `git init`
+/// there would nest a new repo in the existing one, and the PR flow would
+/// then create a GitHub repo for the subfolder. A session opened on a
+/// subfolder (or, under `tauri dev`, a fallback to the process cwd,
+/// `src-tauri/`) did exactly that. `None` when the folder is a repo root
+/// or isn't in a repo at all.
+async fn enclosing_repo(folder: &Path) -> Option<PathBuf> {
+    if folder.join(".git").exists() {
+        return None;
+    }
+    let (rc, out, _) = run(
+        "git",
+        &["rev-parse", "--show-toplevel"],
+        folder,
+        Duration::from_secs(5),
+    )
+    .await;
+    if rc != 0 {
+        return None;
+    }
+    let top = PathBuf::from(out.trim());
+    let same = match (std::fs::canonicalize(&top), std::fs::canonicalize(folder)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => top == folder,
+    };
+    (!same).then_some(top)
+}
+
+fn inside_repo_failure(folder: &Path, top: &Path) -> Value {
+    json!({
+        "ok": false,
+        "code": "INSIDE_REPO",
+        "error": format!(
+            "{} is inside the git repository {}; open the repository's root folder to create a pull request",
+            folder.display(),
+            top.display()
+        )
+    })
+}
+
 /// Pre-flight a folder before the link-path REST flow: `git init`,
 /// identity seed, initial commit (when no HEAD), feature-branch
 /// carve, and auto-commit of dirty working tree. Same pattern as
@@ -1084,6 +1124,9 @@ async fn ensure_repo_for_link(
             "code": "NO_FOLDER",
             "error": format!("folder doesn't exist: {}", folder.display())
         }));
+    }
+    if let Some(top) = enclosing_repo(folder).await {
+        return Some(inside_repo_failure(folder, &top));
     }
     // git init when missing.
     if !folder.join(".git").exists() {
@@ -1383,6 +1426,11 @@ pub async fn create_pr_via_gh(
     };
 
     note("folder", true, &folder.display().to_string());
+
+    if let Some(top) = enclosing_repo(folder).await {
+        note("inside-repo", false, &top.display().to_string());
+        return inside_repo_failure(folder, &top);
+    }
 
     // 1. git init (if needed) + write .gitignore template.
     let owns_repo = folder.join(".git").exists();
@@ -2783,6 +2831,42 @@ fn ssh_to_https(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: the PR flow decided "not a repo yet" by looking for
+    /// `<folder>/.git`, so a subfolder of a repo got `git init`ed, committed
+    /// and pushed to a brand-new GitHub repo named after the subfolder.
+    #[tokio::test]
+    async fn a_subfolder_of_a_repo_is_never_treated_as_a_repo_to_create() {
+        let repo = tempfile::tempdir().unwrap();
+        let (rc, _, err) = run("git", &["init"], repo.path(), Duration::from_secs(15)).await;
+        assert_eq!(rc, 0, "{err}");
+        let sub = repo.path().join("src-tauri");
+        std::fs::create_dir(&sub).unwrap();
+
+        let top = enclosing_repo(&sub)
+            .await
+            .expect("the subfolder is inside the repo");
+        assert_eq!(
+            std::fs::canonicalize(top).unwrap(),
+            std::fs::canonicalize(repo.path()).unwrap()
+        );
+        assert!(
+            enclosing_repo(repo.path()).await.is_none(),
+            "the root is the repo itself"
+        );
+
+        let refused = ensure_repo_for_link(&sub, "t", None, None, None, false)
+            .await
+            .expect("the link path refuses");
+        assert_eq!(refused["code"], "INSIDE_REPO", "{refused}");
+        assert!(!sub.join(".git").exists(), "no nested repo was created");
+    }
+
+    #[tokio::test]
+    async fn a_folder_outside_any_repo_is_not_inside_one() {
+        let plain = tempfile::tempdir().unwrap();
+        assert!(enclosing_repo(plain.path()).await.is_none());
+    }
 
     #[test]
     fn a_pr_page_a_remote_crafted_is_refused_not_opened() {
