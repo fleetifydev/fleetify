@@ -29,8 +29,9 @@ pub(super) const TOOL: &str = "claude-code";
 /// The variable that points Claude Code at an account's config dir.
 pub(super) const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 
-/// How long one account's listing may take before it counts as unknown.
-const LIST_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long one account's listing may take before it counts as unknown:
+/// for the poller, and for the guard before a turn.
+pub(super) const LIST_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// A first prompt longer than this is cut when it becomes a title.
 const TITLE_PROMPT_CHARS: usize = 60;

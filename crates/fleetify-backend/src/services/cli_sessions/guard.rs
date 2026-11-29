@@ -43,9 +43,16 @@ use crate::session_manager::SessionManager;
 ///   and continues in the row's folder instead: see [`id_is_orphaned`].
 const GUARDED_TOOLS: [&str; 2] = [claude::TOOL, "auto"];
 
-/// How long the fresh listing may take before the answer is "unknown". A
-/// listing takes about 0.1 s, and a send waits for this.
-const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the fresh listing may take before the answer is "unknown".
+///
+/// The listing gets the time the poller gives it: each account's run of
+/// `claude agents` has [`claude::LIST_TIMEOUT`], and one that takes longer
+/// counts as unknown on its own, as in the poller. A listing usually takes
+/// about 0.1 s. The second on top is for what comes before those runs (the
+/// accounts are read first), so that the guard doesn't give up on the whole
+/// listing a moment before a hung account's run does: the accounts that
+/// answered still count. A send waits this long while `claude agents` hangs.
+const CHECK_TIMEOUT: Duration = claude::LIST_TIMEOUT.saturating_add(Duration::from_secs(1));
 
 /// How a session stands outside Fleetify: what a refusal carries, and what
 /// `GET /sessions/{id}/external` answers.
@@ -1632,6 +1639,49 @@ mod tests {
         assert!(allowed.contains(&waited), "waited {waited:?}");
         assert_eq!(
             check_with(&plain, false, std::future::pending()).await,
+            GuardOutcome::Clear
+        );
+    }
+
+    /// R58: a send waits for the listing as long as the poller does. A
+    /// listing that is slow, on a slow disk or under an antivirus that scans
+    /// each start, but done within the time the poller gives it, is an
+    /// answer, not "unknown".
+    #[tokio::test]
+    async fn a_listing_as_slow_as_the_poller_allows_is_waited_for() {
+        let pool = pool().await;
+        let surfaced = row(&pool, "surfaced", "origin = 'cli', account_id = 'system'").await;
+        tokio::time::pause();
+        let slow = async {
+            tokio::time::sleep(claude::LIST_TIMEOUT - Duration::from_millis(1)).await;
+            vec![listing("system", Some(Vec::new()))]
+        };
+
+        assert_eq!(
+            check_with(&surfaced, false, slow).await,
+            GuardOutcome::Clear
+        );
+    }
+
+    /// An account whose `claude agents` hangs counts as unknown once its
+    /// run has had the listing's time, as in the poller. The runs start a
+    /// moment after the guard begins to wait, and the accounts that
+    /// answered still count: a row one of them speaks for gets its answer.
+    #[tokio::test]
+    async fn an_account_whose_listing_hangs_leaves_the_other_accounts_answers() {
+        let pool = pool().await;
+        let surfaced = row(&pool, "surfaced", "origin = 'cli', account_id = 'system'").await;
+        tokio::time::pause();
+        let one_hung = async {
+            tokio::time::sleep(claude::LIST_TIMEOUT + Duration::from_millis(5)).await;
+            vec![
+                listing("system", Some(Vec::new())),
+                listing("dir:.claude-hung", None),
+            ]
+        };
+
+        assert_eq!(
+            check_with(&surfaced, false, one_hung).await,
             GuardOutcome::Clear
         );
     }
