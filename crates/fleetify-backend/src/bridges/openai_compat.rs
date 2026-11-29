@@ -248,14 +248,29 @@ impl OpenAICompatBridge {
                 "cache_read_tokens":0,"cache_write_tokens":0
             });
 
+            let mut finished = false;
             'outer: while let Some(chunk) = stream.next().await {
                 if aborted.load(std::sync::atomic::Ordering::SeqCst) {
+                    finished = true;
                     break;
                 }
-                let Ok(bytes) = chunk else { break };
+                let bytes = match chunk {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        // A dropped connection used to end the turn as if
+                        // the reply were complete.
+                        let _ = tx
+                            .send(BridgeEvent::Error {
+                                error: format!("the response stream broke off: {e}"),
+                            })
+                            .await;
+                        finished = true;
+                        break;
+                    }
+                };
                 buffer.extend_from_slice(&bytes);
-                while let Some(pos) = find_double_newline(&buffer) {
-                    let raw: Vec<u8> = buffer.drain(..pos + 2).collect();
+                while let Some((pos, sep)) = super::sse::next_event_end(&buffer) {
+                    let raw: Vec<u8> = buffer.drain(..pos + sep).collect();
                     let event_str = String::from_utf8_lossy(&raw);
                     for ev in parse_sse_event(&event_str, &mut assistant_text, &mut usage) {
                         let stop = matches!(ev, SseStep::Done);
@@ -265,8 +280,18 @@ impl OpenAICompatBridge {
                             }
                         }
                         if stop {
+                            finished = true;
                             break 'outer;
                         }
+                    }
+                }
+            }
+            // A last event with no blank line after it is still an event.
+            if !finished && !buffer.iter().all(u8::is_ascii_whitespace) {
+                let event_str = String::from_utf8_lossy(&buffer).into_owned();
+                for ev in parse_sse_event(&event_str, &mut assistant_text, &mut usage) {
+                    if let SseStep::Event(e) = ev {
+                        let _ = tx.send(e).await;
                     }
                 }
             }
@@ -314,10 +339,6 @@ enum SseStep {
     Done,
 }
 
-fn find_double_newline(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|w| w == b"\n\n")
-}
-
 /// Parse one SSE block. Pure — testable without HTTP. Identical to the
 /// legacy `openai.rs` parser; kept here so `openai.rs` can stay
 /// unchanged until Phase 7 retires it.
@@ -342,6 +363,11 @@ fn parse_sse_event(block: &str, assistant_text: &mut String, usage: &mut Value) 
     let Ok(v) = serde_json::from_str::<Value>(&data) else {
         return out;
     };
+    if let Some(error) = super::sse::inband_error(&v) {
+        out.push(SseStep::Event(BridgeEvent::Error { error }));
+        out.push(SseStep::Done);
+        return out;
+    }
     if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
         if let Some(text) = choices
             .first()
@@ -456,5 +482,21 @@ mod tests {
             build_url("http://localhost:11434"),
             "http://localhost:11434/v1/chat/completions"
         );
+    }
+
+    #[test]
+    fn an_error_inside_a_200_stream_is_reported_and_ends_the_turn() {
+        let mut text = String::new();
+        let mut usage = json!({});
+        let steps = parse_sse_event(
+            "data: {\"error\":{\"message\":\"model 'x' not found\"}}\n\n",
+            &mut text,
+            &mut usage,
+        );
+        assert!(matches!(
+            steps.first(),
+            Some(SseStep::Event(BridgeEvent::Error { error })) if error == "model 'x' not found"
+        ));
+        assert!(matches!(steps.last(), Some(SseStep::Done)));
     }
 }

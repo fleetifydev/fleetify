@@ -23,6 +23,7 @@ pub mod openai_compat_tools;
 pub mod opencode;
 pub mod permission;
 pub mod perplexity;
+pub mod sse;
 
 use std::sync::Arc;
 
