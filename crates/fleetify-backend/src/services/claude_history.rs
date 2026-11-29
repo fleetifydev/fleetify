@@ -679,8 +679,8 @@ pub fn parse_line(d: &Value) -> Option<HistoryMessage> {
     if msg_type == "user" && is_cli_authored(d) {
         return None;
     }
-    let msg = d.get("message").cloned().unwrap_or(Value::Null);
-    let content_raw = msg.get("content").cloned().unwrap_or(Value::Null);
+    let msg = d.get("message");
+    let content_raw = msg.and_then(|m| m.get("content")).unwrap_or(&Value::Null);
     let timestamp = d
         .get("timestamp")
         .and_then(|x| x.as_str())
@@ -694,7 +694,7 @@ pub fn parse_line(d: &Value) -> Option<HistoryMessage> {
 
     match msg_type {
         "user" => {
-            let mut blocks = user_blocks(&content_raw);
+            let mut blocks = user_blocks(content_raw);
             let interrupted = blocks.iter().find_map(block_interruption);
             blocks.retain(|block| block_interruption(block).is_none());
             let (role, content) = match (blocks.is_empty(), interrupted) {
@@ -712,20 +712,26 @@ pub fn parse_line(d: &Value) -> Option<HistoryMessage> {
             })
         }
         "assistant" => {
-            let blocks = assistant_blocks(&content_raw);
+            let blocks = assistant_blocks(content_raw);
             if blocks.is_empty() {
                 return None;
             }
-            let model = msg.get("model").and_then(|x| x.as_str()).map(String::from);
-            let usage = msg.get("usage").filter(|v| v.is_object()).map(|u| {
-                let g = |k: &str| u.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
-                json!({
-                    "input_tokens": g("input_tokens"),
-                    "output_tokens": g("output_tokens"),
-                    "cache_read_tokens": g("cache_read_input_tokens"),
-                    "cache_write_tokens": g("cache_creation_input_tokens"),
-                })
-            });
+            let model = msg
+                .and_then(|m| m.get("model"))
+                .and_then(|x| x.as_str())
+                .map(String::from);
+            let usage = msg
+                .and_then(|m| m.get("usage"))
+                .filter(|v| v.is_object())
+                .map(|u| {
+                    let g = |k: &str| u.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
+                    json!({
+                        "input_tokens": g("input_tokens"),
+                        "output_tokens": g("output_tokens"),
+                        "cache_read_tokens": g("cache_read_input_tokens"),
+                        "cache_write_tokens": g("cache_creation_input_tokens"),
+                    })
+                });
             Some(HistoryMessage {
                 id,
                 role: "assistant".into(),
@@ -770,7 +776,7 @@ fn user_blocks(content_raw: &Value) -> Vec<Value> {
                         }
                     }
                     "tool_result" => {
-                        let inner = obj.get("content").cloned().unwrap_or(Value::Null);
+                        let inner = obj.get("content").unwrap_or(&Value::Null);
                         let output = if let Some(arr) = inner.as_array() {
                             arr.iter()
                                 .map(|b| {
