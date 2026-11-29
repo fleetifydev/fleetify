@@ -1153,6 +1153,14 @@ impl ClaudeBridge {
             "claude bridge spawn"
         );
         let mut child = command.spawn()?;
+        // Claude Code lists a running `claude -p` like a session in one of
+        // the user's terminals. This one is Fleetify's own, and says so
+        // until it has exited, so the listing of sessions open elsewhere
+        // leaves it out. In a container the child is the `docker exec`
+        // client, and the CLI behind it has a process id of its own.
+        let own_process = crate::services::cli_sessions::spawned::SpawnedPid::register(
+            child.id().filter(|_| !in_container),
+        );
         // Graceful instead of .expect("piped stdout"): a missing stdout pipe
         // (e.g. Windows handle/pipe exhaustion when ~100 child processes are
         // live under a heavy fleet) fails THIS turn with a surfaced error
@@ -1232,8 +1240,10 @@ impl ClaudeBridge {
                     None
                 }
             };
-            // The CLI has exited: its MCP config goes now.
+            // The CLI has exited: its MCP config goes now, and its process
+            // id is no longer Fleetify's.
             drop(mcp_config);
+            drop(own_process);
             if code.unwrap_or(0) != 0 {
                 if let Some(mut e) = stderr {
                     let mut buf = String::new();
@@ -1412,6 +1422,55 @@ mod tests {
             "{config:?}"
         );
         assert!(!config.exists(), "{config:?} outlived the turn");
+    }
+
+    /// R43: Claude Code lists a running `claude -p` like a session in a
+    /// terminal, and that is how a turn runs. The turn's process is
+    /// registered as Fleetify's own from the moment it is started until it
+    /// has exited, so the listing can leave it out: against a stand-in
+    /// `claude` on PATH that waits to be let go.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_cli_of_a_turn_is_registered_as_fleetifys_own_until_it_has_exited() {
+        use crate::services::cli_sessions::spawned;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cli = crate::test_support::StandInClaude::new(
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}\n",
+        );
+
+        let restore = RestoreEnv::saving(&["HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+        for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+            std::env::set_var(name, &home);
+        }
+        let path = cli.on_path();
+        let bridge = ClaudeBridge::new("own-process-turn", tmp.path().to_string_lossy());
+        let mut events = bridge
+            .send_message("hi", super::super::BridgeContext::default())
+            .await
+            .expect("the turn starts");
+        let pid = cli.pid().await;
+        let while_running = spawned::is_spawned_pid(pid);
+        cli.release();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while events.recv().await.is_some() {}
+        })
+        .await
+        .expect("the turn ends");
+        drop(path);
+        drop(restore);
+
+        assert!(while_running, "the running turn's CLI was not registered");
+        assert!(
+            !spawned::is_spawned_pid(pid),
+            "the CLI stayed registered after the turn ended"
+        );
     }
 
     #[test]

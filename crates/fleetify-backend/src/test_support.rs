@@ -57,3 +57,103 @@ impl std::io::Write for CaptureWriter {
         Ok(())
     }
 }
+
+/// A stand-in `claude` for tests of the code that starts the CLI: a shell
+/// script that says which process it is, then waits until the test lets it
+/// finish. So a test can look at what holds while the CLI runs.
+///
+/// It is a file named `claude` in a folder of its own ([`Self::bin_dir`]).
+/// Put that folder first on `PATH` (under [`home_lock`]) for code that
+/// looks the CLI up by name, or start [`Self::program`] directly.
+#[cfg(unix)]
+pub struct StandInClaude {
+    dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl StandInClaude {
+    /// How long the script waits to be released before it gives up, so a
+    /// failed test never leaves it running.
+    const GIVES_UP_AFTER_SECS: u64 = 60;
+
+    /// `last_words` is what the script prints before it exits: the output
+    /// the caller under test expects of the CLI.
+    pub fn new(last_words: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("the bin folder");
+        std::fs::write(dir.path().join("last-words"), last_words).expect("the last words");
+        // The pid is written under another name first, so a reader never
+        // sees the file half-written.
+        let script = format!(
+            "#!/bin/sh\n\
+             echo $$ > '{dir}/pid.tmp' && mv '{dir}/pid.tmp' '{dir}/pid'\n\
+             tries=0\n\
+             while [ ! -e '{dir}/release' ] && [ $tries -lt {tries} ]; do\n\
+             sleep 0.1\n\
+             tries=$((tries + 1))\n\
+             done\n\
+             cat '{dir}/last-words'\n",
+            dir = dir.path().display(),
+            tries = Self::GIVES_UP_AFTER_SECS * 10,
+        );
+        let program = bin.join("claude");
+        std::fs::write(&program, script).expect("the script");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("make the script executable");
+        Self { dir }
+    }
+
+    /// The folder that holds the script, for `PATH`.
+    pub fn bin_dir(&self) -> std::path::PathBuf {
+        self.dir.path().join("bin")
+    }
+
+    /// The script itself.
+    pub fn program(&self) -> std::path::PathBuf {
+        self.bin_dir().join("claude")
+    }
+
+    /// Put the script first on `PATH`, until what this returns is dropped.
+    /// Hold [`home_lock`] from before the call until after that drop.
+    pub fn on_path(&self) -> RestorePath {
+        let before = std::env::var_os("PATH");
+        let mut dirs = vec![self.bin_dir()];
+        dirs.extend(std::env::split_paths(before.as_deref().unwrap_or_default()));
+        std::env::set_var("PATH", std::env::join_paths(dirs).expect("a PATH"));
+        RestorePath(before)
+    }
+
+    /// The process id of the script, once it runs. Panics when it hasn't
+    /// started within 30 s.
+    pub async fn pid(&self) -> u32 {
+        let file = self.dir.path().join("pid");
+        for _ in 0..1500 {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                return text.trim().parse().expect("a process id");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the stand-in claude was never started");
+    }
+
+    /// Let the script print its last words and exit.
+    pub fn release(&self) {
+        std::fs::write(self.dir.path().join("release"), "").expect("release the stand-in");
+    }
+}
+
+/// Puts `PATH` back as it was when dropped ([`StandInClaude::on_path`]).
+#[cfg(unix)]
+pub struct RestorePath(Option<std::ffi::OsString>);
+
+#[cfg(unix)]
+impl Drop for RestorePath {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+    }
+}

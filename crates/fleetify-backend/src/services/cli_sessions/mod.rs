@@ -10,6 +10,7 @@ pub mod guard;
 pub mod importer;
 pub mod poller;
 pub mod reconcile;
+pub mod spawned;
 pub mod transcript;
 
 use std::path::PathBuf;

@@ -5,6 +5,11 @@
 //! against 2.1.332): a JSON array with one entry per session. An interactive
 //! entry carries `pid` and `status`; a background entry carries `id` (its
 //! short id) and `state`.
+//!
+//! A print-mode run (`claude -p`) is listed too while it runs, as an
+//! interactive entry that is `busy`. Fleetify's own turns and helper runs
+//! are such runs: the listing leaves them out by their process id
+//! ([`spawned`]).
 
 use std::collections::HashSet;
 use std::io::BufRead;
@@ -14,7 +19,7 @@ use std::time::Duration;
 use serde_json::Value;
 use sqlx::SqlitePool;
 
-use super::{AccountListing, ExternalState, ExternalWhere, LiveSession};
+use super::{spawned, AccountListing, ExternalState, ExternalWhere, LiveSession};
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 use crate::services::{accounts, claude_history};
 
@@ -278,6 +283,13 @@ async fn agents_json(env: &[(String, String)]) -> Option<Vec<u8>> {
 /// session in it, each with its transcript under `config_dir` when one is
 /// found there.
 ///
+/// Every session of the user's, that is. Claude Code also lists a running
+/// `claude -p` as one, with `"kind":"interactive"`, and that is how
+/// Fleetify runs its own turns and helper runs. An entry whose process
+/// Fleetify started ([`spawned`]) is left out here, before the rows and the
+/// guard read the listing: a running turn would otherwise mark its own row
+/// as open in a terminal, and tie it to one for good.
+///
 /// A session without a transcript stays in the listing. It is open all the
 /// same, and what is open is what the guard and the closing of rows go by:
 /// left out, a conversation a terminal holds would count as closed, and a
@@ -295,10 +307,22 @@ pub(super) fn listing_from(
         tracing::debug!("claude agents --json printed something that is not a listing");
         return None;
     };
+    sessions.retain(|session| !is_fleetifys_own(session));
     for session in &mut sessions {
         session.transcript = transcript_in(config_dir, &session.upstream_id, &session.cwd);
     }
     Some(sessions)
+}
+
+/// Whether a listed entry is a `claude` process Fleetify started itself: a
+/// turn it runs, or a helper run. Told by the entry's process id. A
+/// background entry has none, and the supervisor's processes are never
+/// Fleetify's.
+fn is_fleetifys_own(session: &LiveSession) -> bool {
+    session
+        .pid
+        .and_then(|pid| u32::try_from(pid).ok())
+        .is_some_and(spawned::is_spawned_pid)
 }
 
 /// The transcript of conversation `upstream_id`, started in `cwd`, under one
@@ -725,6 +749,41 @@ mod tests {
         assert_eq!(background.short_id.as_deref(), Some("8e1d2c3b"));
         assert_eq!(background.transcript.as_deref(), Some(own.as_path()));
         assert!(got.iter().all(|l| l.upstream_id != ORIGIN), "{got:?}");
+    }
+
+    /// R43: Claude Code lists a `claude -p` like a session in a terminal
+    /// for as long as it runs, and that is how Fleetify runs its own turns
+    /// and helper runs. An entry whose process Fleetify started is no
+    /// session of the user's: it is left out before anything reads the
+    /// listing. Here, the entry as it was listed during a turn on 2.1.332.
+    #[test]
+    fn a_listing_leaves_out_the_claude_processes_fleetify_started() {
+        // Pids no process has, so registering them hides nothing real.
+        let (own, theirs): (u32, u32) = (4_100_000_101, 4_100_000_102);
+        let config = tempfile::tempdir().unwrap();
+        let agents = format!(
+            r#"[
+ {{"pid":{own},"cwd":"/home/u/p","kind":"interactive","startedAt":1795945521988,"sessionId":"{BUSY}","name":"scratch-proj-f9","status":"busy"}},
+ {{"pid":{theirs},"cwd":"/home/u/p","kind":"interactive","startedAt":1795800000000,"sessionId":"{IDLE}","name":"demo-app-fd","status":"idle"}},
+ {{"id":"8e1d2c3b","cwd":"/home/u/p","kind":"background","startedAt":1795008983777,"sessionId":"{BG}","state":"blocked"}}]"#
+        );
+        let listed = || -> Vec<String> {
+            listing_from(agents.as_bytes(), Some("system"), config.path())
+                .expect("a listing")
+                .into_iter()
+                .map(|session| session.upstream_id)
+                .collect()
+        };
+
+        let turn = spawned::SpawnedPid::register(Some(own));
+        // The terminal session keeps its place: its pid is not Fleetify's.
+        // So does the background one, which has no pid.
+        assert_eq!(listed(), [IDLE, BG]);
+
+        // Once the turn's process has exited, an entry with that pid is
+        // whatever the listing says it is.
+        drop(turn);
+        assert_eq!(listed(), [BUSY, IDLE, BG]);
     }
 
     #[test]
