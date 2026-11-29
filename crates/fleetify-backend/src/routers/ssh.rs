@@ -122,8 +122,12 @@ fn build_ssh_args(t: &SshTarget, home: &Path) -> Vec<String> {
 async fn run_ssh_cmd(cmd: &[String], timeout_secs: u64) -> (i32, String, String) {
     let child = match fleetify_core::process::tokio_command("ssh")
         .args(cmd)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        // Killed when the timeout drops it: left running, every timed-out
+        // call (a poll against a hung daemon or host) stayed behind.
+        .kill_on_drop(true)
         .spawn()
     {
         Ok(c) => c,

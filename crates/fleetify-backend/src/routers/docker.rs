@@ -52,8 +52,12 @@ pub(crate) async fn run_docker(cmd: &[&str], timeout_secs: u64) -> (i32, String,
     let logged = sanitize_docker_argv(cmd);
     let child = match fleetify_core::process::tokio_command("docker")
         .args(cmd)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        // Killed when the timeout drops it: left running, every timed-out
+        // call (a poll against a hung daemon or host) stayed behind.
+        .kill_on_drop(true)
         .spawn()
     {
         Ok(c) => c,
