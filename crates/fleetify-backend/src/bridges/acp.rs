@@ -59,6 +59,22 @@ pub(crate) fn spawn_agent(
     cmd.kill_on_drop(true).spawn()
 }
 
+/// The file an ACP agent's `fs/read_text_file` or `fs/write_text_file`
+/// names, resolved and refused unless it lies inside the project. The check
+/// was a string prefix test, so `<project>/../x` and `<project>-other/x`
+/// passed; this compares canonical paths by component (through symlinks,
+/// and through the deepest existing ancestor for a file not yet written).
+/// Without a project folder there is no root to hold the agent to, as
+/// before.
+pub(crate) fn resolve_in_project(project: &str, path: &str) -> anyhow::Result<std::path::PathBuf> {
+    if project.is_empty() {
+        return Ok(std::path::PathBuf::from(path));
+    }
+    crate::agentic::Workspace::new(project)?
+        .resolve(path)
+        .map_err(|_| anyhow::anyhow!("path outside project: {path}"))
+}
+
 #[derive(Default)]
 struct Handlers {
     permission: Option<RequestHandler>,
@@ -696,6 +712,27 @@ mod tests {
             .expect("the agent is still running after its handle was dropped")
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_file_request_outside_the_project_is_refused_by_path_not_by_prefix() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("app");
+        let sibling = root.path().join("app-secrets");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(sibling.join(".env"), "KEY=1").unwrap();
+        let p = project.to_string_lossy();
+
+        assert!(resolve_in_project(&p, &project.join("src/main.rs").to_string_lossy()).is_ok());
+        assert!(resolve_in_project(&p, "src/new_file.rs").is_ok());
+        for outside in [
+            sibling.join(".env").to_string_lossy().into_owned(),
+            format!("{p}/../app-secrets/.env"),
+            "/etc/hostname".to_string(),
+        ] {
+            assert!(resolve_in_project(&p, &outside).is_err(), "{outside}");
+        }
     }
 
     /// EOF before a response arrives must fail the future, not hang.
