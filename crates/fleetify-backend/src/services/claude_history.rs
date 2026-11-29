@@ -498,9 +498,27 @@ fn find_claude_project_dirs_prefix(config_dir: &Path, path: &str) -> Vec<PathBuf
 /// the chat. A conversation that goes on after a compaction starts with
 /// the summary of what came before, and that would be its preview, and the
 /// title of the row that shows it.
+///
+/// The file is read a line at a time, and only up to the first prompt: a
+/// transcript runs to tens of megabytes, and its first prompt is near the
+/// start. A line that isn't UTF-8 or isn't JSON is skipped. This reads the
+/// file: call it from a blocking task.
 pub fn first_user_text(jsonl_path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(jsonl_path).ok()?;
-    for raw in text.lines() {
+    use std::io::BufRead;
+
+    let mut reader = std::io::BufReader::new(std::fs::File::open(jsonl_path).ok()?);
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match reader.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {}
+        }
+        // A line cut in the middle of a character says nothing about the
+        // lines after it.
+        let Ok(raw) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
         let line = raw.trim();
         if line.is_empty() {
             continue;
@@ -542,7 +560,6 @@ pub fn first_user_text(jsonl_path: &Path) -> Option<String> {
             return Some(t.chars().take(120).collect());
         }
     }
-    None
 }
 
 /// Tail size read when hydrating a transcript. Comfortably holds the last
@@ -1249,6 +1266,26 @@ mod tests {
             r#"{"type":"user","isMeta":true,"message":{"content":"a note for the model"}}"#,
         ]);
         assert_eq!(first_user_text(f.path()), None);
+    }
+
+    /// One line that isn't UTF-8, such as a character the CLI was cut off
+    /// in the middle of writing, says nothing about the lines after it.
+    #[test]
+    fn first_user_text_reads_past_a_line_that_is_not_utf8() {
+        let mut f = tmp_jsonl(&[]);
+        // The first byte of a two-byte character, and no second.
+        f.write_all(b"{\"type\":\"user\",\"message\":{\"content\":\"broken \xC3\"}}\n")
+            .unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"user","message":{{"content":"the first prompt"}}}}"#
+        )
+        .unwrap();
+
+        assert_eq!(
+            first_user_text(f.path()).as_deref(),
+            Some("the first prompt")
+        );
     }
 
     #[test]

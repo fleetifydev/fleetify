@@ -345,10 +345,12 @@ async fn surface(
             let Some(transcript) = live.transcript.clone() else {
                 return Ok(Surfaced::NothingToShow);
             };
-            if live.where_ == ExternalWhere::Terminal && !is_interactive(transcript).await {
+            let Some(title) = new_row_title(live, transcript).await else {
                 return Ok(Surfaced::NotInteractive);
-            }
-            let created = sm.create_session(pool, cfg, &new_row(live), None).await?;
+            };
+            let created = sm
+                .create_session(pool, cfg, &new_row(live, title), None)
+                .await?;
             mark_open(pool, &created.id, live, stamp, false).await?;
             tracing::info!(
                 conversation = %live.upstream_id,
@@ -360,24 +362,35 @@ async fn surface(
     }
 }
 
-/// [`claude::is_interactive`], which reads the transcript, off the async
-/// runtime. A read that could not be finished says nothing, so no row.
-async fn is_interactive(transcript: PathBuf) -> bool {
-    tokio::task::spawn_blocking(move || claude::is_interactive(&transcript))
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("could not read how a session's CLI was started: {e}");
-            false
-        })
+/// The title of a new row for `live`, from its transcript
+/// ([`claude::title_for`]), read off the async runtime. It reads the whole
+/// transcript, so only a new row gets one: a tick that updates a row never
+/// reads it for a title again.
+///
+/// `None` when no row is to be made: the session is listed in a terminal,
+/// and its transcript says no one runs it there ([`claude::is_interactive`]).
+/// A read that could not be finished says nothing, so no row either.
+async fn new_row_title(live: &LiveSession, transcript: PathBuf) -> Option<String> {
+    let ask_how_started = live.where_ == ExternalWhere::Terminal;
+    let (name, cwd) = (live.name.clone(), live.cwd.clone());
+    tokio::task::spawn_blocking(move || {
+        if ask_how_started && !claude::is_interactive(&transcript) {
+            return None;
+        }
+        Some(claude::title_for(Some(&transcript), name.as_deref(), &cwd))
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("could not read a session's transcript for its row: {e}");
+        None
+    })
 }
 
 /// The row for a conversation that has none: a plain row in the session's
 /// folder, under the account that listed it, marked with where it came from.
-fn new_row(live: &LiveSession) -> SessionCreate {
+fn new_row(live: &LiveSession, title: String) -> SessionCreate {
     SessionCreate {
-        // Read from the whole transcript, so only here: never on a tick that
-        // updates a row.
-        title: claude::title_for(live.transcript.as_deref(), live.name.as_deref(), &live.cwd),
+        title,
         project_path: live.cwd.clone(),
         tool: live.tool.to_string(),
         group_path: String::new(),
@@ -737,7 +750,7 @@ mod tests {
         let fx = Fixture::new().await;
         let terminal = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
         let background = fx.live(OTHER, Background, Working, Some(SYSTEM));
-        let mut ordinary = new_row(&terminal);
+        let mut ordinary = new_row(&terminal, "Ordinary".to_string());
 
         fx.tick(&[listing(SYSTEM, Some(vec![terminal, background]))], t0())
             .await;
