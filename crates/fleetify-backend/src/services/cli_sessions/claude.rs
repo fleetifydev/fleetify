@@ -19,7 +19,7 @@ use std::time::Duration;
 use serde_json::Value;
 use sqlx::SqlitePool;
 
-use super::{spawned, AccountListing, ExternalState, ExternalWhere, LiveSession};
+use super::{spawned, transcript, AccountListing, ExternalState, ExternalWhere, LiveSession};
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 use crate::services::{accounts, claude_history};
 
@@ -34,6 +34,14 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// A first prompt longer than this is cut when it becomes a title.
 const TITLE_PROMPT_CHARS: usize = 60;
+
+/// What Claude Code stamps on the transcript entries of a session someone
+/// runs in a terminal (`entrypoint`).
+const INTERACTIVE_ENTRYPOINT: &str = "cli";
+
+/// What it stamps on those of a print-mode or SDK run: `claude -p`, a
+/// script, another tool.
+const PRINT_ENTRYPOINT: &str = "sdk-cli";
 
 /// What a session is doing, from the `status` (interactive) or `state`
 /// (background) of its entry. `waiting_for` says the entry names something
@@ -358,6 +366,33 @@ pub fn transcript_in(config_dir: &Path, upstream_id: &str, cwd: &str) -> Option<
                 .join(format!("{upstream_id}.jsonl"));
             file.is_file().then_some(file)
         })
+}
+
+/// Whether `transcript` is that of a session someone runs in a terminal,
+/// going by the newest entry that says how its CLI was started
+/// ([`transcript::newest_entrypoint`]). Not so for a print-mode or SDK run
+/// ([`PRINT_ENTRYPOINT`] and the like), and not for a transcript that
+/// doesn't say.
+///
+/// A row is made only for such a session ([`super::reconcile`]). Claude
+/// Code lists a running `claude -p` beside the sessions in terminals, as
+/// one of them, and a script's or another tool's run is no conversation
+/// someone has open. Fleetify's own runs never get this far: the listing
+/// leaves them out by process id ([`spawned`]).
+///
+/// This reads the transcript: call it from a blocking task.
+pub fn is_interactive(transcript: &Path) -> bool {
+    match transcript::newest_entrypoint(transcript).as_deref() {
+        Some(INTERACTIVE_ENTRYPOINT) => true,
+        Some(PRINT_ENTRYPOINT) | None => false,
+        Some(other) => {
+            tracing::debug!(
+                entrypoint = other,
+                "a transcript says its CLI was started another way than from a terminal"
+            );
+            false
+        }
+    }
 }
 
 /// The title of the row that shows a session. The first that exists wins:

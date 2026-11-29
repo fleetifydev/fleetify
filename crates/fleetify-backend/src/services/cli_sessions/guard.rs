@@ -1466,6 +1466,51 @@ mod tests {
         );
     }
 
+    /// R43: a print-mode run that nobody registered as Fleetify's own (a
+    /// script's or another tool's `claude -p --resume`) gets no row of its
+    /// own, but it is open: Claude Code lists it, and it writes the
+    /// transcript. A row that continues its conversation is refused while
+    /// it runs. Here the adapter's own listing, with the run's transcript
+    /// where a turn would look for it.
+    #[tokio::test]
+    async fn a_print_mode_run_on_the_rows_conversation_is_refused() {
+        let pool = pool().await;
+        let s = row(&pool, "mine", "account_id = 'system'").await;
+        let config = tempfile::tempdir().expect("a temp dir");
+        let project = config
+            .path()
+            .join("projects")
+            .join(claude_history::encode_project_dir("/work/app"));
+        std::fs::create_dir_all(&project).expect("the project folder");
+        let transcript = project.join(format!("{UPSTREAM}.jsonl"));
+        std::fs::write(
+            &transcript,
+            json!({"type": "user", "uuid": "u1", "entrypoint": "sdk-cli",
+                   "message": {"content": "from a script"}})
+            .to_string()
+                + "\n",
+        )
+        .expect("write the transcript");
+        let agents = json!([{
+            "pid": 4242, "cwd": "/work/app", "kind": "interactive",
+            "sessionId": UPSTREAM, "status": "busy",
+        }])
+        .to_string();
+        let sessions = claude::listing_from(agents.as_bytes(), Some("system"), config.path())
+            .expect("a listing");
+        assert_eq!(sessions.len(), 1, "it is listed: {sessions:?}");
+        assert_eq!(
+            sessions[0].transcript.as_deref(),
+            Some(transcript.as_path())
+        );
+
+        let listings = vec![listing("system", Some(sessions))];
+        assert_eq!(
+            check_with(&s, false, async { listings }).await,
+            open("terminal", "working", TERMINAL_RELEASE)
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_listing_of_the_rows_account_counts_as_unknown() {
         let pool = pool().await;

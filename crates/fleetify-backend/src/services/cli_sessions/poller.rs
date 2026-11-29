@@ -483,8 +483,21 @@ mod tests {
     async fn an_enabled_tick_brings_the_rows_in_line_with_the_listing() {
         let fx = Fixture::new().await;
         fx.open_row("gone", OTHER).await;
+        // A row is made for a session whose transcript says that someone
+        // runs it in a terminal, so this one has a transcript on disk.
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let transcript = dir.path().join(format!("{CONV}.jsonl"));
+        let prompt = serde_json::json!({
+            "type": "user", "uuid": "u1", "entrypoint": "cli",
+            "message": {"content": "Fix the login page"},
+        });
+        std::fs::write(&transcript, format!("{prompt}\n")).expect("write the transcript");
+        let session = LiveSession {
+            transcript: Some(transcript),
+            ..in_a_terminal(CONV)
+        };
 
-        let asked = fx.tick(t0(), listed(vec![in_a_terminal(CONV)])).await;
+        let asked = fx.tick(t0(), listed(vec![session])).await;
 
         assert!(asked);
         let surfaced: Session =

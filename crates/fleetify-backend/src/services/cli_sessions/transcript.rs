@@ -294,6 +294,52 @@ pub fn end_cursor(path: &Path) -> Option<Cursor> {
     })
 }
 
+/// How the CLI that wrote the newest entry of a transcript was started: the
+/// `entrypoint` of the newest chain entry that carries one. `None` when no
+/// entry does, or the file is missing or unreadable.
+///
+/// Claude Code stamps it on the entries it writes: `cli` for a session
+/// someone runs in a terminal, `sdk-cli` for a print-mode or SDK run
+/// (`claude -p`, a script, another tool). One conversation can hold both:
+/// whoever continues it stamps what they add, so the newest stamp says who
+/// has it now.
+pub fn newest_entrypoint(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+
+    // As in `end_cursor`: the newest entry is almost always near the end,
+    // and the tail starts inside a line.
+    let start = len.saturating_sub(TAIL_BYTES);
+    if start > 0 {
+        let tail = read_from(&mut file, start)?;
+        if let Some(first) = tail.iter().position(|&b| b == b'\n') {
+            let found = last_entrypoint(complete_lines(&tail[first + 1..]));
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+
+    let bytes = read_from(&mut file, 0)?;
+    last_entrypoint(complete_lines(&bytes))
+}
+
+/// `entrypoint` of the last chain entry among complete lines that carries
+/// one as a string.
+fn last_entrypoint(bytes: &[u8]) -> Option<String> {
+    const KEY: &[u8] = b"\"entrypoint\"";
+    lines(bytes).rev().find_map(|line| {
+        // A line runs to megabytes, so only one that names the key is
+        // parsed.
+        if !line.windows(KEY.len()).any(|window| window == KEY) {
+            return None;
+        }
+        let d = parse(line)?;
+        entry(&d)?;
+        d.get("entrypoint")?.as_str().map(str::to_string)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1112,5 +1158,115 @@ mod tests {
         std::fs::remove_file(&t.path).unwrap();
 
         assert_eq!(end_cursor(&t.path), None);
+    }
+
+    /// `line` as the CLI started this way stamps it.
+    fn stamped(line: &str, entrypoint: &str) -> String {
+        with(line, "entrypoint", json!(entrypoint))
+    }
+
+    #[test]
+    fn the_newest_entrypoint_is_that_of_the_newest_entry_that_carries_one() {
+        // Started with `claude -p`, then continued in a terminal.
+        let t = Transcript::new(&[
+            stamped(&line("A", None, "user", "from a script"), "sdk-cli"),
+            stamped(&line("B", Some("A"), "assistant", "done"), "sdk-cli"),
+            stamped(&line("C", Some("B"), "user", "and now by hand"), "cli"),
+        ]);
+        assert_eq!(newest_entrypoint(&t.path).as_deref(), Some("cli"));
+
+        // And the other way round: a script continues what a terminal began.
+        t.append(&format!(
+            "{}\n",
+            stamped(
+                &line("D", Some("C"), "user", "from a script again"),
+                "sdk-cli"
+            )
+        ));
+        assert_eq!(newest_entrypoint(&t.path).as_deref(), Some("sdk-cli"));
+    }
+
+    #[test]
+    fn the_newest_entrypoint_skips_what_carries_none_and_what_is_no_entry() {
+        let t = Transcript::new(&[
+            stamped(&line("A", None, "user", "hello"), "cli"),
+            // Chain entries without a stamp, of every kind.
+            line("B", Some("A"), "assistant", "hi"),
+            attachment("C", Some("B")),
+            system("D", Some("C")),
+            // A stamp of the wrong type is none.
+            with(
+                &line("E", Some("D"), "user", "more"),
+                "entrypoint",
+                json!(7),
+            ),
+            // A record the CLI keeps for itself is no entry, stamp or not.
+            stamped(&record("last-prompt"), "sdk-cli"),
+            // Nor is a subagent's line.
+            with(
+                &stamped(&line("F", Some("E"), "assistant", "aside"), "sdk-cli"),
+                "isSidechain",
+                json!(true),
+            ),
+            // A reply that only mentions the word.
+            line(
+                "G",
+                Some("E"),
+                "assistant",
+                r#"it sets "entrypoint":"sdk-cli""#,
+            ),
+        ]);
+        // A line the CLI is still writing is not read.
+        let h = stamped(&line("H", Some("G"), "user", "being written"), "sdk-cli");
+        t.append(&h[..h.len() - 1]);
+
+        assert_eq!(newest_entrypoint(&t.path).as_deref(), Some("cli"));
+    }
+
+    #[test]
+    fn a_transcript_without_a_stamped_entry_has_no_entrypoint() {
+        let unstamped = a_then_b();
+        assert_eq!(newest_entrypoint(&unstamped.path), None);
+
+        // A session that has just started: records only.
+        let records = Transcript::new(&[record("mode"), record("permission-mode")]);
+        assert_eq!(newest_entrypoint(&records.path), None);
+
+        let empty = Transcript::new(&[]);
+        assert_eq!(newest_entrypoint(&empty.path), None);
+
+        std::fs::remove_file(&empty.path).unwrap();
+        assert_eq!(newest_entrypoint(&empty.path), None);
+    }
+
+    #[test]
+    fn the_newest_entrypoint_is_found_however_far_from_the_end_it_is() {
+        // Within the tail that is read first, behind entries without a
+        // stamp.
+        let padding = "x".repeat(16 * 1024);
+        let mut lines = vec![stamped(&line("0", None, "user", &padding), "sdk-cli")];
+        for i in 1..40 {
+            let entry = line(
+                &i.to_string(),
+                Some(&(i - 1).to_string()),
+                "assistant",
+                &padding,
+            );
+            lines.push(if i == 35 {
+                stamped(&entry, "cli")
+            } else {
+                entry
+            });
+        }
+        let t = Transcript::new(&lines);
+        assert!(t.len() > 2 * TAIL_BYTES);
+        assert_eq!(newest_entrypoint(&t.path).as_deref(), Some("cli"));
+
+        // Before that tail: the whole file is read when the tail has none.
+        let t = Transcript::new(&[stamped(&line("A", None, "user", "hello"), "cli")]);
+        let mut big = json!({"type": "file-history-snapshot", "messageId": "A"});
+        big["snapshot"] = json!("x".repeat(TAIL_BYTES as usize + 1024));
+        t.append(&format!("{big}\n"));
+        assert_eq!(newest_entrypoint(&t.path).as_deref(), Some("cli"));
     }
 }

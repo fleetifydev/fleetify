@@ -11,9 +11,13 @@
 //!
 //! Whether a session is open is the listing's word alone. Its transcript
 //! only decides whether a row is made for it: a row that has one stays open
-//! for as long as its session is listed, found transcript or not.
+//! for as long as its session is listed, found transcript or not. A row is
+//! made for a session that has a transcript where a turn would look for it,
+//! and that someone runs in a terminal: Claude Code also lists print-mode
+//! runs (`claude -p`), which are a script's or another tool's.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use chrono::{DateTime, Duration, Utc};
 use sqlx::SqlitePool;
@@ -72,7 +76,7 @@ pub async fn reconcile(
             Ok(Surfaced::Created) => report.created += 1,
             Ok(Surfaced::Updated) => report.updated += 1,
             Ok(Surfaced::Revived) => report.revived += 1,
-            Ok(Surfaced::Dismissed | Surfaced::NothingToShow) => {}
+            Ok(Surfaced::Dismissed | Surfaced::NothingToShow | Surfaced::NotInteractive) => {}
             Err(e) => tracing::warn!(
                 conversation = %session.upstream_id,
                 "could not bring a session open elsewhere into its row: {e}"
@@ -282,6 +286,9 @@ enum Surfaced {
     /// It has no row and no transcript, so there is nothing to make a row
     /// of yet.
     NothingToShow,
+    /// It has no row, and its transcript doesn't say that someone runs it
+    /// in a terminal: a print-mode or SDK run.
+    NotInteractive,
 }
 
 /// Bring one session open elsewhere into the row of its conversation.
@@ -296,6 +303,16 @@ enum Surfaced {
 /// sent a message to. Or Claude Code keeps its file under another project
 /// folder, where no turn of Fleetify's would find it: a row for it could
 /// be looked at and never continued.
+///
+/// And it gets one only when someone runs it in a terminal. Claude Code
+/// lists a running `claude -p` as an interactive session too, so an entry
+/// listed as one needs a transcript whose newest entry says it was started
+/// from a terminal ([`claude::is_interactive`]). A script's or another
+/// tool's run gets no row, however long it runs. It is open all the same:
+/// a row its conversation already has is marked open above, and the guard
+/// counts it. A background entry is the supervisor's own session, never
+/// such a run, and what its worker stamps depends on who started the
+/// supervisor, so it is not asked.
 async fn surface(
     pool: &SqlitePool,
     sm: &SessionManager,
@@ -324,8 +341,13 @@ async fn surface(
         }
         // Archived by the user, or before `archived_by` existed.
         Some(_) => Ok(Surfaced::Dismissed),
-        None if live.transcript.is_none() => Ok(Surfaced::NothingToShow),
         None => {
+            let Some(transcript) = live.transcript.clone() else {
+                return Ok(Surfaced::NothingToShow);
+            };
+            if live.where_ == ExternalWhere::Terminal && !is_interactive(transcript).await {
+                return Ok(Surfaced::NotInteractive);
+            }
             let created = sm.create_session(pool, cfg, &new_row(live), None).await?;
             mark_open(pool, &created.id, live, stamp, false).await?;
             tracing::info!(
@@ -336,6 +358,17 @@ async fn surface(
             Ok(Surfaced::Created)
         }
     }
+}
+
+/// [`claude::is_interactive`], which reads the transcript, off the async
+/// runtime. A read that could not be finished says nothing, so no row.
+async fn is_interactive(transcript: PathBuf) -> bool {
+    tokio::task::spawn_blocking(move || claude::is_interactive(&transcript))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("could not read how a session's CLI was started: {e}");
+            false
+        })
 }
 
 /// The row for a conversation that has none: a plain row in the session's
@@ -481,6 +514,20 @@ mod tests {
         serde_json::to_value(row).expect("a session serializes")
     }
 
+    /// One prompt of a transcript, with its newline: a chain entry, stamped
+    /// with how the CLI that wrote it was started when `entrypoint` says so.
+    fn prompt(uuid: &str, text: &str, entrypoint: Option<&str>) -> String {
+        let mut entry = serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "message": {"content": text},
+        });
+        if let Some(entrypoint) = entrypoint {
+            entry["entrypoint"] = entrypoint.into();
+        }
+        format!("{entry}\n")
+    }
+
     struct Fixture {
         pool: SqlitePool,
         sm: SessionManager,
@@ -500,8 +547,9 @@ mod tests {
             }
         }
 
-        /// A session open elsewhere whose transcript is a temp file. A
-        /// terminal session has a pid, a background one a short id.
+        /// A session open elsewhere whose transcript is a temp file, as a
+        /// `claude` someone runs in a terminal writes it. A terminal
+        /// session has a pid, a background one a short id.
         fn live(
             &self,
             id: &str,
@@ -509,12 +557,22 @@ mod tests {
             state: ExternalState,
             account: Option<&str>,
         ) -> LiveSession {
+            self.live_started_as(id, where_, state, account, Some("cli"))
+        }
+
+        /// [`Self::live`] for a CLI that stamps its entries `entrypoint`,
+        /// or doesn't stamp them at all.
+        fn live_started_as(
+            &self,
+            id: &str,
+            where_: ExternalWhere,
+            state: ExternalState,
+            account: Option<&str>,
+            entrypoint: Option<&str>,
+        ) -> LiveSession {
             let transcript = self.dir.path().join(format!("{id}.jsonl"));
-            std::fs::write(
-                &transcript,
-                "{\"type\":\"user\",\"message\":{\"content\":\"Fix the login page\"}}\n",
-            )
-            .expect("write the transcript");
+            std::fs::write(&transcript, prompt("u1", "Fix the login page", entrypoint))
+                .expect("write the transcript");
             let background = where_ == Background;
             LiveSession {
                 tool: "claude-code",
@@ -908,7 +966,7 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).expect("the other project folder");
         std::fs::write(
             elsewhere.join(format!("{CONV}.jsonl")),
-            "{\"type\":\"user\",\"message\":{\"content\":\"Fix the login page\"}}\n",
+            prompt("u1", "Fix the login page", Some("cli")),
         )
         .expect("write the transcript");
         // The listing as the adapter builds it: the session runs in
@@ -945,6 +1003,124 @@ mod tests {
             assert_eq!(row.external_seen_at, Some(now.to_rfc3339()));
             assert_eq!(row.external_closed_at, None);
             assert_eq!(row.transcript_path, None, "nothing to mirror from");
+        }
+    }
+
+    /// R43: Claude Code lists a running `claude -p` like a session in a
+    /// terminal. A print-mode or SDK run is a script's or another tool's,
+    /// not a conversation someone has open: it gets no row, however long
+    /// it runs.
+    #[tokio::test]
+    async fn a_print_mode_run_gets_no_row() {
+        let fx = Fixture::new().await;
+        let run = fx.live_started_as(CONV, Terminal, Working, Some(SYSTEM), Some("sdk-cli"));
+
+        for seconds in [0, 5, 10] {
+            let now = t0() + Duration::seconds(seconds);
+            let report = fx
+                .tick(&[listing(SYSTEM, Some(vec![run.clone()]))], now)
+                .await;
+            assert_eq!(report, ReconcileReport::default());
+            assert!(fx.rows_for(CONV).await.is_empty(), "no row is made for it");
+        }
+    }
+
+    /// A transcript that doesn't say how its CLI was started doesn't say
+    /// that someone runs it in a terminal either.
+    #[tokio::test]
+    async fn a_session_whose_transcript_has_no_entrypoint_gets_no_row() {
+        let fx = Fixture::new().await;
+        let unstamped = fx.live_started_as(CONV, Terminal, Idle, Some(SYSTEM), None);
+
+        let report = fx
+            .tick(&[listing(SYSTEM, Some(vec![unstamped]))], t0())
+            .await;
+
+        assert_eq!(report, ReconcileReport::default());
+        assert!(fx.rows_for(CONV).await.is_empty());
+    }
+
+    /// The run is open all the same. When it continues a conversation that
+    /// already has a row, that row is marked open for as long as the run is
+    /// listed, so the guard and the row agree: on the safe side, whoever
+    /// runs it.
+    #[tokio::test]
+    async fn a_print_mode_run_keeps_the_row_its_conversation_already_has_open() {
+        let fx = Fixture::new().await;
+        fx.insert("mine", None, Some(CONV), Some(SYSTEM)).await;
+        let run = fx.live_started_as(CONV, Terminal, Working, Some(SYSTEM), Some("sdk-cli"));
+
+        for seconds in [0, 5] {
+            let now = t0() + Duration::seconds(seconds);
+            let report = fx
+                .tick(&[listing(SYSTEM, Some(vec![run.clone()]))], now)
+                .await;
+            assert_eq!(
+                report,
+                ReconcileReport {
+                    updated: 1,
+                    ..Default::default()
+                }
+            );
+            let row = fx.only_row_for(CONV).await;
+            assert_eq!(row.id, "mine");
+            assert_eq!(row.external_where.as_deref(), Some("terminal"));
+            assert_eq!(row.external_state.as_deref(), Some("working"));
+            assert_eq!(row.external_seen_at, Some(now.to_rfc3339()));
+        }
+
+        // The run ends: the row closes like any other.
+        let report = fx.tick(&nothing_open(), t0() + Duration::seconds(10)).await;
+        assert_eq!(report.closed, 1);
+        assert_eq!(fx.only_row_for(CONV).await.external_where, None);
+    }
+
+    /// Whoever continues a conversation stamps what they add. Once someone
+    /// takes what a script began into a terminal, the newest entry says so,
+    /// and the session gets its row.
+    #[tokio::test]
+    async fn a_conversation_a_script_began_gets_its_row_once_a_terminal_continues_it() {
+        let fx = Fixture::new().await;
+        let live = fx.live_started_as(CONV, Terminal, Idle, Some(SYSTEM), Some("sdk-cli"));
+        let transcript = live.transcript.clone().expect("it has a transcript");
+
+        let report = fx
+            .tick(&[listing(SYSTEM, Some(vec![live.clone()]))], t0())
+            .await;
+        assert_eq!(report.created, 0);
+
+        let mut lines = std::fs::read_to_string(&transcript).expect("read the transcript");
+        lines.push_str(&prompt("u2", "and now by hand", Some("cli")));
+        std::fs::write(&transcript, lines).expect("extend the transcript");
+        let report = fx
+            .tick(
+                &[listing(SYSTEM, Some(vec![live]))],
+                t0() + Duration::seconds(5),
+            )
+            .await;
+
+        assert_eq!(report.created, 1);
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.origin.as_deref(), Some("cli"));
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+    }
+
+    /// The rule is for the entries Claude Code lists as interactive, which
+    /// is where a print-mode run shows up. A background entry is the
+    /// supervisor's own session, never such a run, and what its worker
+    /// stamps depends on who started the supervisor: it gets its row
+    /// whatever its transcript says.
+    #[tokio::test]
+    async fn a_background_session_gets_its_row_whatever_its_transcript_says() {
+        for (conversation, entrypoint) in [(CONV, Some("sdk-cli")), (OTHER, None)] {
+            let fx = Fixture::new().await;
+            let live = fx.live_started_as(conversation, Background, Idle, Some(SYSTEM), entrypoint);
+
+            let report = fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+
+            assert_eq!(report.created, 1, "{entrypoint:?}");
+            let row = fx.only_row_for(conversation).await;
+            assert_eq!(row.origin.as_deref(), Some("claude-bg"));
         }
     }
 
