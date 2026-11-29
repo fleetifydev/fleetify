@@ -127,6 +127,12 @@ fn extract_codex_error(obj: &Value) -> Option<String> {
     Some(raw.to_string())
 }
 
+/// How long a turn may go without a single frame from the app-server (and
+/// with no approval waiting on the user) before it is treated as hung.
+/// Stop ends a turn at any time; this only frees a session whose
+/// app-server went silent.
+const CODEX_TURN_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 struct State {
     client: Arc<CodexClient>,
     _proc: Child,
@@ -384,6 +390,9 @@ impl CodexBridge {
                 pipe_stdin: true,
             },
         )?;
+        // The bridge (and with it this handle) lives for one turn: without
+        // this the app-server and its MCP sidecars outlived every turn.
+        cmd.kill_on_drop(true);
 
         let mut proc = cmd.spawn().map_err(|e| {
             anyhow!(
@@ -835,24 +844,39 @@ impl CodexBridge {
             };
             tracing::info!(target: "codex", session_id = %session_id, turn_start_ok = turn_res.is_ok(), "codex: turn/start returned — waiting for turn/completed");
 
-            // Wait for turn/completed, abort, or a 90s ceiling. The old
-            // 5-minute ceiling left back-to-back sends frozen for the
-            // entire ceiling when Codex's app-server hung mid-turn,
-            // since the queued send couldn't drain until the in-flight
-            // turn's run_send_flow returned. 90s is generous for the
-            // model's actual response time but short enough that a
-            // truly hung app-server doesn't lock the session out for
-            // five whole minutes.
-            tokio::select! {
-                _ = turn_done.notified() => {}
-                _ = tokio::time::sleep(std::time::Duration::from_secs(90)) => {
-                    tracing::warn!(
-                        target: "codex",
-                        session_id = %session_id,
-                        "codex: turn/completed never fired within 90s — emitting Status:done so the session unlocks"
-                    );
+            // Wait for turn/completed, abort, the app-server going away, or
+            // a long silence. A wall-clock ceiling (it was 90 s) declared
+            // long turns done while Codex was still running tests or
+            // waiting on an approval, and its output was then lost. The
+            // idle clock restarts with every frame Codex sends and stands
+            // still while an approval waits on the user. Nothing to wait
+            // for if turn/start itself failed.
+            if turn_res.is_ok() {
+                loop {
+                    tokio::select! {
+                        _ = turn_done.notified() => break,
+                        _ = wait_aborted(aborted.clone()) => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                            if !client.is_running().await {
+                                tracing::warn!(
+                                    target: "codex",
+                                    session_id = %session_id,
+                                    "codex: app-server exited before turn/completed"
+                                );
+                                break;
+                            }
+                            if client.idle_for() >= CODEX_TURN_IDLE_LIMIT {
+                                tracing::warn!(
+                                    target: "codex",
+                                    session_id = %session_id,
+                                    idle_secs = CODEX_TURN_IDLE_LIMIT.as_secs(),
+                                    "codex: no frame from the app-server for too long — ending the turn so the session unlocks"
+                                );
+                                break;
+                            }
+                        }
+                    }
                 }
-                _ = wait_aborted(aborted.clone()) => {}
             }
 
             let final_usage = usage_acc.lock().await.clone();
