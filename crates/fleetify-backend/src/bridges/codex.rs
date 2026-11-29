@@ -998,55 +998,41 @@ impl UsageAcc {
     }
 }
 
-/// Fold whichever shape Codex sent (V2's `tokenUsage.last` /
-/// `tokenUsage.total` or a flat `usage`/root payload) into the per-turn
-/// accumulator. Faithful with Python's `_accumulate_usage`.
+/// Fold one usage report into the per-turn accumulator, from exactly one
+/// source: V2's `tokenUsage.last` (this request), else a flat `usage`, else
+/// the payload itself. V2 sends `last` and the running `total` together on
+/// every update; adding both (and the root) counted each request several
+/// times over.
 async fn accumulate_usage(acc: &Arc<Mutex<UsageAcc>>, params: &Value) {
+    let src = params
+        .get("tokenUsage")
+        .and_then(|t| t.get("last"))
+        .filter(|v| v.is_object())
+        .or_else(|| params.get("usage").filter(|v| v.is_object()))
+        .unwrap_or(params);
+    if !src.is_object() {
+        return;
+    }
+    let first = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| src.get(*k).and_then(Value::as_u64))
+    };
     let mut guard = acc.lock().await;
-    let candidates: Vec<&Value> = vec![
-        params,
-        params.get("usage").unwrap_or(&Value::Null),
-        params
-            .get("tokenUsage")
-            .and_then(|t| t.get("last"))
-            .unwrap_or(&Value::Null),
-        params
-            .get("tokenUsage")
-            .and_then(|t| t.get("total"))
-            .unwrap_or(&Value::Null),
-    ];
-    for src in candidates {
-        if !src.is_object() {
-            continue;
-        }
-        for key in ["inputTokens", "input_tokens"] {
-            if let Some(v) = src.get(key).and_then(|v| v.as_u64()) {
-                guard.input_tokens += v;
-                break;
-            }
-        }
-        for key in ["outputTokens", "output_tokens"] {
-            if let Some(v) = src.get(key).and_then(|v| v.as_u64()) {
-                guard.output_tokens += v;
-                break;
-            }
-        }
-        for key in [
-            "cachedInputTokens",
-            "cached_input_tokens",
-            "cache_read_tokens",
-        ] {
-            if let Some(v) = src.get(key).and_then(|v| v.as_u64()) {
-                guard.cache_read_tokens += v;
-                break;
-            }
-        }
-        for key in ["reasoningOutputTokens", "reasoning_output_tokens"] {
-            if let Some(v) = src.get(key).and_then(|v| v.as_u64()) {
-                guard.output_tokens += v;
-                break;
-            }
-        }
+    if let Some(v) = first(&["inputTokens", "input_tokens"]) {
+        guard.input_tokens += v;
+    }
+    if let Some(v) = first(&["outputTokens", "output_tokens"]) {
+        guard.output_tokens += v;
+    }
+    if let Some(v) = first(&[
+        "cachedInputTokens",
+        "cached_input_tokens",
+        "cache_read_tokens",
+    ]) {
+        guard.cache_read_tokens += v;
+    }
+    if let Some(v) = first(&["reasoningOutputTokens", "reasoning_output_tokens"]) {
+        guard.output_tokens += v;
     }
 }
 
@@ -1543,6 +1529,31 @@ mod tests {
         assert_eq!(g.input_tokens, 105);
         assert_eq!(g.output_tokens, 207);
         assert_eq!(g.cache_read_tokens, 11);
+    }
+
+    /// Regression: every `thread/tokenUsage/updated` carries both `last`
+    /// (this request) and `total` (the running sum), and both were added,
+    /// so a turn's cost grew with every request in it.
+    #[tokio::test]
+    async fn a_token_usage_update_is_counted_once_from_its_last_breakdown() {
+        let acc = Arc::new(Mutex::new(UsageAcc::default()));
+        for (last_in, total_in) in [(100, 100), (40, 140)] {
+            let update = json!({
+                "threadId": "t", "turnId": "u",
+                "tokenUsage": {
+                    "last": { "inputTokens": last_in, "outputTokens": 10,
+                              "cachedInputTokens": 0, "reasoningOutputTokens": 0,
+                              "totalTokens": last_in + 10 },
+                    "total": { "inputTokens": total_in, "outputTokens": 20,
+                               "cachedInputTokens": 0, "reasoningOutputTokens": 0,
+                               "totalTokens": total_in + 20 }
+                }
+            });
+            accumulate_usage(&acc, &update).await;
+        }
+        let g = acc.lock().await.clone();
+        assert_eq!(g.input_tokens, 140);
+        assert_eq!(g.output_tokens, 20);
     }
 
     #[test]
