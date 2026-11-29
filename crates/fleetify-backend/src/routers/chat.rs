@@ -1045,6 +1045,10 @@ const ENHANCE_MARKER: &str = "[fleet:enhance-prompt]";
 /// rest asks the agent of a new session what the project is.
 const AUTO_INTRO_MARKER: &str = "[fleet:auto-intro]";
 
+/// The hidden marker the renderer starts a `/compact` the user typed with:
+/// Fleetify's compactor runs instead of a turn ([`run_compaction`]).
+const COMPACTION_MARKER: &str = "[fleet:compaction]";
+
 /// Whether a send gets a turn ([`admit_send`]).
 #[derive(Debug, PartialEq)]
 enum Admission {
@@ -1069,6 +1073,11 @@ enum Admission {
 ///   asked for it. This comes before the guard, which treats a turn that may
 ///   start as the user's send: it adopts the row and brings its mirror up
 ///   to date.
+/// - A `/compact` gets none on a terminal-linked row either (R66), before
+///   the guard too. Fleetify's compaction takes a row off its CLI
+///   conversation, and Claude Code compacts that conversation itself. The
+///   composer gets the failed compaction it ends its wait on, with the
+///   reason (`cli_sessions::COMPACTION_REFUSAL`).
 /// - A session that is open elsewhere, or that can't be checked, gets none
 ///   (`guard::begin_turn`). The composer takes the message back.
 async fn admit_send(
@@ -1093,6 +1102,18 @@ async fn admit_send(
                 "auto-intro dropped: the session mirrors a CLI conversation of the user's"
             );
             return Admission::Dropped;
+        }
+        if text.starts_with(COMPACTION_MARKER) {
+            tracing::info!(
+                target: "fleet-backend",
+                session_id = %session.id,
+                "compaction refused: the session mirrors a CLI conversation of the user's"
+            );
+            return Admission::Refused(crate::services::compactor::compaction_failed_event(
+                &session.id,
+                &session.tool,
+                cli_sessions::COMPACTION_REFUSAL,
+            ));
         }
     }
     if let GuardOutcome::Refuse(info) = guard::begin_turn(pool, sm, session).await {
@@ -1259,7 +1280,7 @@ async fn run_send_flow(
             persist_user = false;
         }
     }
-    if text.starts_with("[fleet:compaction]") {
+    if text.starts_with(COMPACTION_MARKER) {
         // App-owned compactor — manual /compact. Streams status → progress* →
         // done onto the sink, then short-circuits BEFORE forwarding to the
         // bridge.
@@ -4885,21 +4906,22 @@ mod tests {
     /// The prompt the renderer's auto-intro sends.
     const AUTO_INTRO: &str = "[fleet:auto-intro]\nQuickly identify this project.";
 
-    /// R52: Enhance's rewrite and the auto-intro are prompts of Fleetify's
-    /// own. On a terminal-linked row they would run in the user's own CLI
-    /// conversation, and show there in the terminal from then on. Neither
-    /// gets a turn there. Enhance is told why; nobody waits for the
-    /// auto-intro. Neither counts as the user's send either: the row isn't
-    /// adopted, nothing of its transcript is imported, and nothing is
-    /// reported.
-    #[tokio::test]
-    async fn enhance_and_the_auto_intro_get_no_turn_on_a_terminal_linked_row() {
-        let _log = crate::test_support::LogCapture::start();
-        let pool = fresh_pool().await;
-        let sm = crate::session_manager::SessionManager::for_tests();
-        insert_surfaced_session(&pool, "surfaced", "Say hi", false).await;
-        // Its transcript holds a prompt and a reply the mirror hasn't
-        // imported yet, which a turn would bring in first.
+    /// What the renderer sends for a `/compact` the user typed.
+    const COMPACT: &str = "[fleet:compaction]/compact";
+
+    /// Two terminal-linked rows, as `sessions` holds them:
+    ///
+    /// - `surfaced`, surfaced from a terminal and never sent to, whose
+    ///   transcript holds a prompt and a reply the mirror hasn't imported
+    ///   yet, which a turn would bring in first;
+    /// - `seen`, a session of Fleetify's own that was once open in a
+    ///   terminal, and was seen there last.
+    ///
+    /// The transcript lives as long as the folder this returns.
+    async fn terminal_linked_rows(
+        pool: &sqlx::SqlitePool,
+    ) -> (tempfile::TempDir, Session, Session) {
+        insert_surfaced_session(pool, "surfaced", "Say hi", false).await;
         let dir = tempfile::tempdir().unwrap();
         let transcript = dir.path().join("conversation.jsonl");
         let lines = [
@@ -4914,23 +4936,56 @@ mod tests {
         std::fs::write(&transcript, lines.map(|line| format!("{line}\n")).concat()).unwrap();
         sqlx::query("UPDATE sessions SET transcript_path = ? WHERE id = 'surfaced'")
             .bind(transcript.to_str().unwrap())
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
-        // A session of Fleetify's own that was once open in a terminal, and
-        // was seen there last.
-        insert_minimal_session(&pool, "seen", "Fix login").await;
+        insert_minimal_session(pool, "seen", "Fix login").await;
         sqlx::query(
             "UPDATE sessions SET external_seen_at = '2026-11-27T09:00:00+00:00', \
              external_where = 'terminal', external_state = 'idle' WHERE id = 'seen'",
         )
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
-        let (surfaced, seen) = (
-            session(&pool, "surfaced").await,
-            session(&pool, "seen").await,
+        (
+            dir,
+            session(pool, "surfaced").await,
+            session(pool, "seen").await,
+        )
+    }
+
+    /// Whether anything of a send that got no turn stayed: the surfaced row
+    /// adopted, a message stored, a session start reported.
+    async fn assert_nothing_of_the_send_stayed(
+        pool: &sqlx::SqlitePool,
+        sm: &crate::session_manager::SessionManager,
+    ) {
+        assert_eq!(
+            session(pool, "surfaced").await.adopted_at,
+            None,
+            "the row was adopted"
         );
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0, "messages were stored");
+        assert_eq!(sm.reported_session_starts(), Vec::<Value>::new());
+    }
+
+    /// R52: Enhance's rewrite and the auto-intro are prompts of Fleetify's
+    /// own. On a terminal-linked row they would run in the user's own CLI
+    /// conversation, and show there in the terminal from then on. Neither
+    /// gets a turn there. Enhance is told why; nobody waits for the
+    /// auto-intro. Neither counts as the user's send either: the row isn't
+    /// adopted, nothing of its transcript is imported, and nothing is
+    /// reported.
+    #[tokio::test]
+    async fn enhance_and_the_auto_intro_get_no_turn_on_a_terminal_linked_row() {
+        let _log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let (_transcript, surfaced, seen) = terminal_linked_rows(&pool).await;
 
         let enhance = admit_send(&pool, &sm, &surfaced, &enhance_prompt("fix the test")).await;
         let intro = admit_send(&pool, &sm, &surfaced, AUTO_INTRO).await;
@@ -4958,29 +5013,65 @@ mod tests {
             refusal("seen", Some("terminal"), Some("idle"))
         );
         assert_eq!(intro, Admission::Dropped);
-        assert_eq!(
-            session(&pool, "surfaced").await.adopted_at,
-            None,
-            "the row was adopted"
-        );
-        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(stored, 0, "messages were stored");
-        assert_eq!(sm.reported_session_starts(), Vec::<Value>::new());
+        assert_nothing_of_the_send_stayed(&pool, &sm).await;
     }
 
-    /// Anywhere else Enhance and the auto-intro run like any send.
+    /// R66: Fleetify doesn't compact a terminal-linked row: Claude Code
+    /// compacts the conversation itself. A `/compact` the user asks for
+    /// there gets no turn, and is refused before the guard, as Enhance is:
+    /// it doesn't count as the user's send. The row isn't adopted, which
+    /// would put it in Fleet's roster and report it from then on; nothing
+    /// of its transcript is imported, and nothing is reported, no session
+    /// start and no status change. The composer gets the failed compaction
+    /// it ends its wait on, with the reason.
     #[tokio::test]
-    async fn enhance_and_the_auto_intro_get_their_turn_on_a_session_only_fleetify_has() {
+    async fn a_compaction_the_user_asks_for_gets_no_turn_on_a_terminal_linked_row() {
+        let _log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let (_transcript, surfaced, seen) = terminal_linked_rows(&pool).await;
+        let mut statuses = sm.subscribe_status();
+
+        let compact = admit_send(&pool, &sm, &surfaced, COMPACT).await;
+        let compact_seen = admit_send(&pool, &sm, &seen, COMPACT).await;
+
+        let refusal = |id: &str| {
+            Admission::Refused(json!({
+                "type": "compaction_done",
+                "session_id": id,
+                "provider": "claude-code",
+                "pre_chars": null,
+                "post_chars": null,
+                "pre_message_count": null,
+                "compact_at": null,
+                "model": null,
+                "trigger": "manual",
+                "summary": null,
+                "summary_message_id": null,
+                "error": "Claude Code compacts this session itself.",
+            }))
+        };
+        assert_eq!(compact, refusal("surfaced"));
+        assert_eq!(compact_seen, refusal("seen"));
+        assert_nothing_of_the_send_stayed(&pool, &sm).await;
+        assert!(matches!(
+            statuses.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    /// Anywhere else Enhance, the auto-intro and a `/compact` run like any
+    /// send.
+    #[tokio::test]
+    async fn enhance_the_auto_intro_and_a_compaction_get_their_turn_on_a_session_only_fleetify_has()
+    {
         let _log = crate::test_support::LogCapture::start();
         let pool = fresh_pool().await;
         let sm = crate::session_manager::SessionManager::for_tests();
         insert_minimal_session(&pool, "native", "Fix login").await;
         let native = session(&pool, "native").await;
 
-        for text in [enhance_prompt("fix the test").as_str(), AUTO_INTRO] {
+        for text in [enhance_prompt("fix the test").as_str(), AUTO_INTRO, COMPACT] {
             assert_eq!(
                 admit_send(&pool, &sm, &native, text).await,
                 Admission::Turn,
