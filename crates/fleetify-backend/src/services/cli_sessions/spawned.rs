@@ -78,12 +78,18 @@ fn remembered(release: &Release, now: Instant) -> bool {
 /// A count, not a set: a pid is free again the moment its process is reaped,
 /// and the next child may get it before the registration of the last one is
 /// dropped. That drop must not take the new child out.
-pub struct SpawnedPids {
+///
+/// Private, like the functions that register and unregister one pid: a
+/// registration nothing takes back would keep its pid Fleetify's for good,
+/// and once the OS gives that pid to a `claude` in one of the user's
+/// terminals, that session would drop out of the listing. Outside this
+/// module a registration is a [`SpawnedPid`], which takes itself back.
+struct SpawnedPids {
     registry: Mutex<Registry>,
 }
 
 impl SpawnedPids {
-    pub const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             registry: Mutex::new(Registry {
                 held: BTreeMap::new(),
@@ -99,13 +105,13 @@ impl SpawnedPids {
         self.registry.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn register(&self, pid: u32) {
+    fn register(&self, pid: u32) {
         *self.lock().held.entry(pid).or_insert(0) += 1;
     }
 
     /// Take back one registration of `pid`. Nothing happens when it has
     /// none. When it was the last one, the pid is remembered as let go now.
-    pub fn unregister(&self, pid: u32) {
+    fn unregister(&self, pid: u32) {
         self.unregister_at(pid, Instant::now());
     }
 
@@ -131,12 +137,12 @@ impl SpawnedPids {
     }
 
     /// Whether `pid` is registered now.
-    pub fn contains(&self, pid: u32) -> bool {
+    fn contains(&self, pid: u32) -> bool {
         self.lock().held.contains_key(&pid)
     }
 
     /// This moment, for [`Self::held_since`].
-    pub fn since_now(&self) -> Since {
+    fn since_now(&self) -> Since {
         Since {
             releases: self.lock().releases,
         }
@@ -145,7 +151,7 @@ impl SpawnedPids {
     /// Whether `pid` was registered at any moment since `since`: it is now,
     /// or its last registration was dropped after `since`, and no longer
     /// than [`REMEMBERED_FOR`] ago.
-    pub fn held_since(&self, pid: u32, since: Since) -> bool {
+    fn held_since(&self, pid: u32, since: Since) -> bool {
         self.held_since_at(pid, since, Instant::now())
     }
 
@@ -160,25 +166,19 @@ impl SpawnedPids {
     }
 }
 
-impl Default for SpawnedPids {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Every `claude` process this process has started and not yet seen exit,
 /// and the ones it saw exit lately.
 static SPAWNED: SpawnedPids = SpawnedPids::new();
 
-/// Record that Fleetify started the `claude` process `pid`. Pair it with
-/// [`unregister_spawned_pid`] once the process has exited, or hold a
-/// [`SpawnedPid`] instead, which can't forget to.
-pub fn register_spawned_pid(pid: u32) {
+/// Record that Fleetify started the `claude` process `pid`, until
+/// [`unregister_spawned_pid`] takes it back. Only [`SpawnedPid`] calls the
+/// two, so that nothing can register a pid and forget it.
+fn register_spawned_pid(pid: u32) {
     SPAWNED.register(pid);
 }
 
 /// Take back one [`register_spawned_pid`] of `pid`.
-pub fn unregister_spawned_pid(pid: u32) {
+fn unregister_spawned_pid(pid: u32) {
     SPAWNED.unregister(pid);
 }
 
