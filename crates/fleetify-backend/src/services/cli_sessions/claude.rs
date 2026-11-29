@@ -165,9 +165,13 @@ pub(crate) fn spare_session_ids(config_dir: &Path) -> HashSet<String> {
     set
 }
 
-/// Every Claude account as `(account_id, config_dir, env)`: the id as in
+/// One Claude account as `(account_id, config_dir, env)`: the id as in
 /// `sessions.account_id`, the folder its transcripts and roster are in, and
 /// what to add to the environment so `claude` runs under it.
+pub type ClaudeAccount = (Option<String>, PathBuf, Vec<(String, String)>);
+
+/// Every Claude account ([`ClaudeAccount`]), and why some couldn't be read
+/// when they couldn't.
 ///
 /// Claude accounts are config dirs, not home folders. Each entry's `env` is
 /// what [`accounts::resolve_env`] returns for its id, so a turn Fleetify runs
@@ -177,10 +181,10 @@ pub(crate) fn spare_session_ids(config_dir: &Path) -> HashSet<String> {
 ///    without an account follows the user's main account, which may be
 ///    another one.
 /// 2. The `~/.claude-<name>` dirs the user made with `CLAUDE_CONFIG_DIR`.
-/// 3. The accounts added in Fleetify.
-pub async fn claude_accounts(
-    pool: &SqlitePool,
-) -> Vec<(Option<String>, PathBuf, Vec<(String, String)>)> {
+/// 3. The accounts added in Fleetify. When they can't be read, the reason
+///    comes second: the list is short of them, which no caller may take for
+///    "there are none" ([`list_live`]).
+pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<String>) {
     let env_for = |dir: &Path| {
         vec![(
             CONFIG_DIR_ENV.to_string(),
@@ -201,23 +205,27 @@ pub async fn claude_accounts(
             env,
         ));
     }
-    let managed: Vec<(String, String)> = sqlx::query_as(
+    let managed: Result<Vec<(String, String)>, _> = sqlx::query_as(
         "SELECT id, home_dir FROM accounts \
          WHERE provider_id IN ('claude','claude-code') AND home_dir IS NOT NULL \
          ORDER BY created_at, id",
     )
     .fetch_all(pool)
-    .await
-    .unwrap_or_else(|e| {
-        tracing::debug!("could not read the Claude accounts: {e}");
-        Vec::new()
-    });
+    .await;
+    let managed = match managed {
+        Ok(managed) => managed,
+        Err(e) => {
+            let why = format!("could not read the Claude accounts added in Fleetify: {e}");
+            tracing::debug!("{why}");
+            return (found, Some(why));
+        }
+    };
     for (id, home_dir) in managed {
         let dir = PathBuf::from(home_dir);
         let env = env_for(&dir);
         found.push((Some(id), dir, env));
     }
-    found
+    (found, None)
 }
 
 /// What is open outside Fleetify under every Claude account: one listing per
@@ -226,17 +234,31 @@ pub async fn claude_accounts(
 /// Every session Claude Code lists is in it, with its transcript where one
 /// is found ([`listing_from`]). A listing that fails for any reason is
 /// `sessions: None`: unknown, which is never "nothing is open".
+///
+/// When some accounts couldn't be read, one more listing comes last: one
+/// that speaks for no account in particular, unknown, and says why. A row
+/// of such an account has no listing of its own, and neither has a row
+/// that follows the main account. Without it, every listing would count as
+/// succeeded, which closes such a row and clears a turn on it
+/// (`reconcile::listed_for_certain`). With it, what is open for those rows
+/// is unknown, as it is.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
-    let accounts = claude_accounts(pool).await;
-    futures_util::future::join_all(accounts.into_iter().map(list_account)).await
+    let (accounts, unread) = claude_accounts(pool).await;
+    let mut listings = futures_util::future::join_all(accounts.into_iter().map(list_account)).await;
+    if let Some(why) = unread {
+        listings.push(AccountListing {
+            account_id: None,
+            sessions: None,
+            failure: Some(why),
+        });
+    }
+    listings
 }
 
 /// One account's listing, from a run of `claude agents --json` under it.
 /// A listing that fails says why ([`AccountListing::failure`]), on every
 /// run at debug level: the poller says it louder when it starts to fail.
-async fn list_account(
-    (account_id, config_dir, env): (Option<String>, PathBuf, Vec<(String, String)>),
-) -> AccountListing {
+async fn list_account((account_id, config_dir, env): ClaudeAccount) -> AccountListing {
     match sessions_under(account_id.as_deref(), &config_dir, &env).await {
         Ok(sessions) => AccountListing {
             account_id,
@@ -1244,6 +1266,96 @@ mod tests {
         }
     }
 
+    /// L-3: when the accounts added in Fleetify can't be read, the round
+    /// says so with a listing that speaks for no account in particular and
+    /// is unknown. Read as an account list that is complete, it would let
+    /// every listing count as succeeded: the rows of those accounts, and the
+    /// rows that follow the main account, would close while a terminal may
+    /// have them open. The System account's own listing still counts.
+    // The lock serialises changes to the environment against the other
+    // tests; the awaited database calls never contend on it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn accounts_that_cannot_be_read_leave_their_rows_unknown_not_closed() {
+        let home = tempfile::tempdir().unwrap();
+        let _pin = PinnedHome::new(home.path());
+        // No transcript is under the System config dir, so its listing is
+        // known, and starts no `claude`.
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        for (id, account) in [
+            ("managed", Some("acc-0123")),
+            ("follows-main", None),
+            ("system-row", Some("system")),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions (id,title,tool,command,created_at,origin,\
+                 claude_session_id,account_id,external_where,external_state,external_seen_at) \
+                 VALUES (?,?,'claude-code','claude-code','2026-11-27T09:00:00Z','cli',\
+                 ?,?,'terminal','idle','2026-11-27T09:59:55+00:00')",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(format!("conversation-of-{id}"))
+            .bind(account)
+            .execute(&pool)
+            .await
+            .expect("insert session row");
+        }
+        sqlx::query("ALTER TABLE accounts RENAME TO accounts_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let listings = list_live(&pool).await;
+
+        assert_eq!(listings.len(), 2, "the System account's, and one more");
+        assert_eq!(listings[0].sessions, Some(Vec::new()), "System's is known");
+        let unread = &listings[1];
+        assert_eq!(unread.account_id, None);
+        assert_eq!(unread.sessions, None, "unknown, not empty");
+        assert!(
+            unread
+                .failure
+                .as_deref()
+                .is_some_and(|why| why.starts_with("could not read the Claude accounts")),
+            "it says why"
+        );
+
+        let now: chrono::DateTime<chrono::Utc> = "2026-11-27T10:00:00Z".parse().unwrap();
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let cfg = crate::config::AppConfig::load(None).expect("the built-in config");
+        super::super::reconcile::reconcile(&pool, &sm, &cfg, &listings, &HashSet::new(), now)
+            .await
+            .expect("the tick succeeds");
+        let open_elsewhere = |id: &'static str| {
+            let pool = &pool;
+            async move {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT external_where FROM sessions WHERE id = ?",
+                )
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .expect("the row exists")
+            }
+        };
+        assert_eq!(
+            open_elsewhere("managed").await.as_deref(),
+            Some("terminal"),
+            "a row of an account added in Fleetify stays as it was"
+        );
+        assert_eq!(
+            open_elsewhere("follows-main").await.as_deref(),
+            Some("terminal"),
+            "a row that follows the main account stays as it was"
+        );
+        assert_eq!(
+            open_elsewhere("system-row").await,
+            None,
+            "the System account's own listing closes its row"
+        );
+    }
+
     // The lock serialises changes to the environment against the other
     // tests; the awaited database calls never contend on it.
     #[allow(clippy::await_holding_lock)]
@@ -1302,7 +1414,8 @@ mod tests {
                 dir.to_string_lossy().into_owned(),
             )]
         };
-        let got = claude_accounts(&pool).await;
+        let (got, unread) = claude_accounts(&pool).await;
+        assert_eq!(unread, None, "every account could be read");
         assert_eq!(
             got,
             vec![

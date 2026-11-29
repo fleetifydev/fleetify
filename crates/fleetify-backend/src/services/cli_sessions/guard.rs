@@ -1242,6 +1242,52 @@ mod tests {
         );
     }
 
+    /// L-3: while the accounts added in Fleetify can't be read, no listing
+    /// speaks for their rows, nor for a row that follows the main account.
+    /// A turn on such a row tied to a terminal is refused as unknown. The
+    /// System account's own listing still answers for its rows, and a row
+    /// never seen open elsewhere stays clear (R41).
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_linked_row_is_unknown_while_the_accounts_cannot_be_read() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let _pin = PinnedHome::new(home.path());
+        let pool = pool().await;
+        let managed = row(&pool, "managed", "origin = 'cli', account_id = 'acc-0123'").await;
+        let follows = row(&pool, "follows", "origin = 'cli', account_id = NULL").await;
+        let system = row(&pool, "system-row", "origin = 'cli', account_id = 'system'").await;
+        let plain = row(&pool, "plain", "account_id = 'acc-0123'").await;
+        sqlx::query("ALTER TABLE accounts RENAME TO accounts_away")
+            .execute(&pool)
+            .await
+            .expect("hide the accounts");
+
+        for (case, s, expected) in [
+            (
+                "linked, of an account added in Fleetify",
+                &managed,
+                unknown(None, None),
+            ),
+            (
+                "linked, following the main account",
+                &follows,
+                unknown(None, None),
+            ),
+            (
+                "linked, of the System account",
+                &system,
+                GuardOutcome::Clear,
+            ),
+            ("never seen open elsewhere", &plain, GuardOutcome::Clear),
+        ] {
+            assert_eq!(
+                check_with(s, false, claude::list_live(&pool)).await,
+                expected,
+                "{case}"
+            );
+        }
+    }
+
     /// The usual row: Claude Code can resume its id, so only that
     /// conversation being open is in the way.
     #[allow(clippy::await_holding_lock)]

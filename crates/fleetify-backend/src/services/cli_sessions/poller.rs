@@ -307,35 +307,51 @@ impl ListingHealth {
     /// pass, where it is made (`claude::list_live`).
     ///
     /// An account is named by its kind, never by its id.
+    ///
+    /// The listing of no account in particular stands for the accounts that
+    /// couldn't be read (`claude::list_live`). It is there only while they
+    /// can't be, so its going away is when they can be read again.
     fn note(&self, listings: &[AccountListing]) {
         let mut failing = self.failing.lock().unwrap_or_else(|p| p.into_inner());
         let before = std::mem::take(&mut *failing);
         for listing in listings {
             let failed = listing.sessions.is_none();
             failing.insert(listing.account_id.clone(), failed);
-            let account = account_kind(listing.account_id.as_deref());
+            let why = listing.failure.as_deref().unwrap_or("no reason was given");
             match (before.get(&listing.account_id), failed) {
-                (None | Some(false), true) => tracing::warn!(
-                    "could not list Claude Code's sessions under {account}, so which of \
-                     them are open stays unknown until they can be: {}",
-                    listing.failure.as_deref().unwrap_or("no reason was given")
-                ),
-                (Some(true), false) => {
-                    tracing::info!("Claude Code's sessions under {account} can be listed again");
-                }
+                (None | Some(false), true) => match listing.account_id.as_deref() {
+                    Some(account) => tracing::warn!(
+                        "could not list Claude Code's sessions under {}, so which of \
+                         them are open stays unknown until they can be: {why}",
+                        account_kind(account)
+                    ),
+                    None => tracing::warn!(
+                        "could not read some of the Claude accounts, so which of their \
+                         sessions are open stays unknown until they can be: {why}"
+                    ),
+                },
+                (Some(true), false) => match listing.account_id.as_deref() {
+                    Some(account) => tracing::info!(
+                        "Claude Code's sessions under {} can be listed again",
+                        account_kind(account)
+                    ),
+                    None => tracing::info!("the Claude accounts can be read again"),
+                },
                 _ => {}
             }
+        }
+        if before.get(&None) == Some(&true) && !failing.contains_key(&None) {
+            tracing::info!("the Claude accounts can be read again");
         }
     }
 }
 
 /// An account as the log names it: by its kind, never by its id.
-fn account_kind(account_id: Option<&str>) -> &'static str {
+fn account_kind(account_id: &str) -> &'static str {
     match account_id {
-        Some(SYSTEM_ACCOUNT_ID) => "the System account",
-        Some(id) if id.starts_with(accounts::DISCOVERED_PREFIX) => "a ~/.claude-<name> account",
-        Some(_) => "an account added in Fleetify",
-        None => "accounts Fleetify could not read",
+        SYSTEM_ACCOUNT_ID => "the System account",
+        id if id.starts_with(accounts::DISCOVERED_PREFIX) => "a ~/.claude-<name> account",
+        _ => "an account added in Fleetify",
     }
 }
 
@@ -737,6 +753,54 @@ mod tests {
         assert!(
             lines.iter().all(|line| !line.contains(managed)),
             "an account is never named by its id"
+        );
+    }
+
+    /// L-3: when the accounts Fleetify keeps can't be read, the round has a
+    /// listing for them that is unknown. That is said like a listing that
+    /// starts to fail, with why, and so is the moment they can be read
+    /// again: then that listing is gone, and each account has its own.
+    #[tokio::test]
+    async fn accounts_that_cannot_be_read_are_said_when_they_cannot_and_when_they_can_again() {
+        let logs = crate::test_support::LogCapture::start();
+        let fx = Fixture::new().await;
+        let why = "could not read the Claude accounts added in Fleetify: database is locked";
+        let unread = || AccountListing {
+            account_id: None,
+            sessions: None,
+            failure: Some(why.to_string()),
+        };
+        let passes = [
+            vec![nothing_open(SYSTEM), unread()],
+            vec![nothing_open(SYSTEM), unread()],
+            vec![nothing_open(SYSTEM), nothing_open("acc-0123")],
+            vec![nothing_open(SYSTEM), nothing_open("acc-0123")],
+            vec![nothing_open(SYSTEM), unread()],
+        ];
+
+        for (n, listings) in passes.into_iter().enumerate() {
+            let at = t0() + chrono::Duration::seconds(5 * n as i64);
+            assert!(fx.tick(at, listings).await, "pass {n}");
+        }
+
+        let lines: Vec<String> = logs
+            .text()
+            .lines()
+            .filter(|line| line.contains("the Claude accounts"))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(
+            lines[0].contains("WARN") && lines[0].contains(why),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[1].contains("INFO") && lines[1].contains("can be read again"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[2].contains("WARN") && lines[2].contains(why),
+            "{lines:#?}"
         );
     }
 
