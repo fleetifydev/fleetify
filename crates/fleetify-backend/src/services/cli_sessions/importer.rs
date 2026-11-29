@@ -17,8 +17,10 @@
 //!
 //! Nothing here reports to the activity log or to telemetry.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
@@ -39,7 +41,7 @@ const FINAL_PASS_SECS: i64 = 30;
 
 /// What a transcript holds for its row.
 enum Read {
-    /// Nothing: the file is missing or can't be read.
+    /// Nothing: the file is missing.
     Missing,
     /// The lines after the cursor continue the conversation.
     Appended {
@@ -58,22 +60,24 @@ enum Read {
 
 /// Read `path` from `cursor` on, or all of it for a row that has none.
 /// Blocking file work.
-fn read(path: &Path, cursor: Option<&Cursor>) -> Read {
-    let whole = |stale| match transcript::rebuild(path) {
-        Some((messages, cursor)) => Read::Whole {
-            messages,
-            cursor,
-            stale,
-        },
-        None => Read::Missing,
+fn read(path: &Path, cursor: Option<&Cursor>) -> io::Result<Read> {
+    let whole = |stale| {
+        Ok(match transcript::rebuild(path)? {
+            Some((messages, cursor)) => Read::Whole {
+                messages,
+                cursor,
+                stale,
+            },
+            None => Read::Missing,
+        })
     };
     let Some(cursor) = cursor else {
         return whole(false);
     };
-    match transcript::read_since(path, cursor) {
-        ReadOutcome::Appended { messages, cursor } => Read::Appended { messages, cursor },
+    match transcript::read_since(path, cursor)? {
+        ReadOutcome::Appended { messages, cursor } => Ok(Read::Appended { messages, cursor }),
         ReadOutcome::Rebuild => whole(true),
-        ReadOutcome::Missing => Read::Missing,
+        ReadOutcome::Missing => Ok(Read::Missing),
     }
 }
 
@@ -85,7 +89,8 @@ fn read(path: &Path, cursor: Option<&Cursor>) -> Read {
 /// (`removed`).
 ///
 /// A row that is linked to no transcript, or whose transcript is missing, is
-/// left as it is.
+/// left as it is. A transcript that is there and can't be read is an error,
+/// and the row is left as it is too.
 ///
 /// So is a row Fleetify runs a turn on, whoever asks: what its transcript
 /// gains meanwhile is that turn, which Fleetify stores itself, and the
@@ -136,7 +141,7 @@ pub async fn import_session(
         return Ok(0);
     }
     let from = before.clone();
-    let read = tokio::task::spawn_blocking(move || read(&path, from.as_ref())).await?;
+    let read = tokio::task::spawn_blocking(move || read(&path, from.as_ref())).await??;
 
     let (abandoned, messages, cursor) = match read {
         Read::Missing => return Ok(0),
@@ -196,7 +201,8 @@ pub async fn import_session(
 /// Fleetify stored that turn's messages itself.
 ///
 /// A row that is linked to no transcript, or whose transcript is missing, is
-/// left as it is.
+/// left as it is. A transcript that is there and can't be read is an error,
+/// and the row is left as it is too.
 ///
 /// The row's status doesn't matter here, and the cursor moves from wherever
 /// it is: a turn's end comes while the status is still `running`.
@@ -204,7 +210,7 @@ pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Resu
     let Some(Link { path, .. }) = link(pool, session_id).await? else {
         return Ok(());
     };
-    let end = tokio::task::spawn_blocking(move || transcript::end_cursor(&path)).await?;
+    let end = tokio::task::spawn_blocking(move || transcript::end_cursor(&path)).await??;
     match end {
         Some(cursor) => save_cursor(pool, session_id, &cursor).await,
         None => Ok(()),
@@ -222,7 +228,8 @@ pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Resu
 /// time to start on the next.
 ///
 /// A row that fails is logged and left for the next pass. It never keeps the
-/// other rows from being read.
+/// other rows from being read. One that fails the same way on every pass
+/// is warned about once (`log_failure`).
 pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<Utc>) -> usize {
     // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
     let final_pass_from = (now - Duration::seconds(FINAL_PASS_SECS)).to_rfc3339();
@@ -246,11 +253,44 @@ pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<U
     let mut stored = 0;
     for id in rows {
         match import_session(pool, sm, &id).await {
-            Ok(count) => stored += count,
-            Err(e) => tracing::warn!(session = %id, "could not mirror a transcript: {e:#}"),
+            Ok(count) => {
+                stored += count;
+                failing().remove(&id);
+            }
+            Err(e) => log_failure(&id, &e),
         }
     }
     stored
+}
+
+/// The error each row's import last failed with, from its first failure
+/// until it imports again: what [`import_tick`] has warned about. A row
+/// that never imports again keeps its entry until the app stops.
+fn failing() -> MutexGuard<'static, HashMap<String, String>> {
+    static FAILING: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+    // A panic while it was held can't leave the map half changed: each
+    // change is one insert or one remove.
+    FAILING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Log that a row's import failed with `error`.
+///
+/// The tick reads each row every second, and a row that can't be read
+/// fails the same way each time. So a failure is a warning when it is the
+/// row's first, or another than its last, and goes to debug when it is
+/// the same again.
+fn log_failure(session_id: &str, error: &anyhow::Error) {
+    let error = format!("{error:#}");
+    let mut failing = failing();
+    if failing.get(session_id) == Some(&error) {
+        tracing::debug!(
+            session = %session_id,
+            "could not mirror a transcript, as on the last pass: {error}"
+        );
+    } else {
+        tracing::warn!(session = %session_id, "could not mirror a transcript: {error}");
+        failing.insert(session_id.to_string(), error);
+    }
 }
 
 /// What [`link`] finds for a row linked to a transcript.
@@ -1326,6 +1366,38 @@ mod tests {
         assert_eq!(fx.row(ROW).await, before);
     }
 
+    /// A folder where the transcript should be: it is there, and can't be
+    /// read.
+    fn unreadable(transcript: &Path) {
+        std::fs::remove_file(transcript).expect("delete the transcript");
+        std::fs::create_dir(transcript).expect("make a folder in its place");
+    }
+
+    /// A transcript that is there and can't be read is not a missing one.
+    /// Reading it fails, so whoever asked logs why, and the row is left as
+    /// it is.
+    #[tokio::test]
+    async fn a_transcript_that_cant_be_read_is_an_error() {
+        let fx = Fixture::new().await;
+        let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
+        let transcript = fx.linked(ROW, &lines).await;
+        fx.import(ROW).await;
+        let before = fx.row(ROW).await;
+        unreadable(&transcript);
+
+        assert!(import_session(&fx.pool, &fx.sm, ROW).await.is_err());
+        assert!(advance_to_end(&fx.pool, ROW).await.is_err());
+
+        assert_eq!(fx.imported(ROW).await, ["A", "B"]);
+        assert_eq!(fx.row(ROW).await, before);
+
+        // The same for a row that was never imported.
+        let never = fx.linked("row-2", &lines).await;
+        unreadable(&never);
+        assert!(import_session(&fx.pool, &fx.sm, "row-2").await.is_err());
+        assert_eq!(fx.cursor("row-2").await, (None, None));
+    }
+
     #[tokio::test]
     async fn a_row_linked_to_no_transcript_is_left_alone() {
         let fx = Fixture::new().await;
@@ -1462,6 +1534,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_row_that_fails_does_not_stop_the_tick() {
+        // Another test reads what the tick logs about a failing row.
+        let _logs = crate::test_support::LogCapture::start();
         let fx = Fixture::new().await;
         let lines = [user("A", None, "10:00"), assistant("B", Some("A"), "10:01")];
         for id in ["refused", "fine"] {
@@ -1481,5 +1555,67 @@ mod tests {
 
         assert_eq!(fx.imported("fine").await, ["A", "B"]);
         assert!(fx.imported("refused").await.is_empty());
+    }
+
+    /// A row that fails the same way on every pass is warned about once,
+    /// and at debug level on the passes after that. It is warned about
+    /// again when it fails another way, and when it fails after it
+    /// imported.
+    #[tokio::test]
+    async fn a_row_that_keeps_failing_the_same_way_is_warned_about_once() {
+        // An id of its own: what the tick has warned about is kept for the
+        // whole process, and other tests use `ROW`.
+        const FAILING: &str = "keeps-failing";
+        let logs = crate::test_support::LogCapture::start();
+        let fx = Fixture::new().await;
+        let transcript = fx.linked(FAILING, &[user("A", None, "10:00")]).await;
+        fx.set(FAILING, "external_where = 'terminal'").await;
+        // How many lines the tick logged about the row's failures so far:
+        // warnings, and the lines at debug level.
+        let logged = || {
+            let text = logs.text();
+            let count = |level: &str| {
+                text.lines()
+                    .filter(|line| line.contains(level) && line.contains(FAILING))
+                    .filter(|line| line.contains("could not mirror a transcript"))
+                    .count()
+            };
+            (count(" WARN "), count("DEBUG "))
+        };
+        let refuse_its_messages = || async {
+            sqlx::query(&format!(
+                "CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN NEW.session_id = '{FAILING}' \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            ))
+            .execute(&fx.pool)
+            .await
+            .expect("create the trigger");
+        };
+
+        unreadable(&transcript);
+        for _ in 0..3 {
+            import_tick(&fx.pool, &fx.sm, now()).await;
+        }
+        assert_eq!(logged(), (1, 2), "the same failure three times");
+
+        // The file is back, and the database refuses its messages.
+        std::fs::remove_dir(&transcript).expect("remove the folder");
+        std::fs::write(&transcript, user("A", None, "10:00")).expect("write the transcript");
+        refuse_its_messages().await;
+        for _ in 0..2 {
+            import_tick(&fx.pool, &fx.sm, now()).await;
+        }
+        assert_eq!(logged(), (2, 3), "another failure, twice");
+
+        // It imports, and then fails the same way again.
+        sqlx::query("DROP TRIGGER refuse")
+            .execute(&fx.pool)
+            .await
+            .expect("drop the trigger");
+        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 1);
+        append(&transcript, &[assistant("B", Some("A"), "10:01")]);
+        refuse_its_messages().await;
+        import_tick(&fx.pool, &fx.sm, now()).await;
+        assert_eq!(logged(), (3, 3), "the same failure after an import");
     }
 }

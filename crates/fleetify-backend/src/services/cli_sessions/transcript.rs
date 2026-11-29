@@ -17,10 +17,14 @@
 //!
 //! Everything here reads the file synchronously: call it from a blocking
 //! task.
+//!
+//! For the mirror ([`rebuild`], [`read_since`], [`end_cursor`]), a
+//! transcript that isn't there is no error: it reads as missing. Any other
+//! failure to read it is one, and comes back as it is.
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::Value;
@@ -54,7 +58,7 @@ pub enum ReadOutcome {
     /// shorter, or the cursor does not sit after a newline in it. Call
     /// [`rebuild`].
     Rebuild,
-    /// The file is missing or can't be read.
+    /// The file is missing.
     Missing,
 }
 
@@ -137,12 +141,22 @@ fn parse(line: &[u8]) -> Option<Value> {
     serde_json::from_slice(line).ok()
 }
 
+/// What opening or reading a file gave, with a file that isn't there as
+/// `None` instead of an error.
+fn unless_missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The file's bytes from `offset` to its end.
-fn read_from(file: &mut File, offset: u64) -> Option<Vec<u8>> {
-    file.seek(SeekFrom::Start(offset)).ok()?;
+fn read_from(file: &mut File, offset: u64) -> io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// `uuid` of the last chain entry among complete lines.
@@ -165,9 +179,11 @@ struct Kept<'a> {
 }
 
 /// Read the whole transcript: the messages of its conversation, oldest first,
-/// and the cursor at its end. `None` means the file is missing or unreadable.
-pub fn rebuild(path: &Path) -> Option<(Vec<HistoryMessage>, Cursor)> {
-    let bytes = std::fs::read(path).ok()?;
+/// and the cursor at its end. `None` means the file is missing.
+pub fn rebuild(path: &Path) -> io::Result<Option<(Vec<HistoryMessage>, Cursor)>> {
+    let Some(bytes) = unless_missing(std::fs::read(path))? else {
+        return Ok(None);
+    };
     let bytes = complete_lines(&bytes);
 
     let mut kept: Vec<Kept> = Vec::new();
@@ -212,29 +228,25 @@ pub fn rebuild(path: &Path) -> Option<(Vec<HistoryMessage>, Cursor)> {
         offset: bytes.len() as u64,
         leaf: kept.last().map(|last| last.uuid.clone()),
     };
-    Some((messages, cursor))
+    Ok(Some((messages, cursor)))
 }
 
 /// Read the complete lines after `cursor`. A line the CLI is still writing
 /// stays for the next call.
-pub fn read_since(path: &Path, cursor: &Cursor) -> ReadOutcome {
-    let Ok(mut file) = File::open(path) else {
-        return ReadOutcome::Missing;
+pub fn read_since(path: &Path, cursor: &Cursor) -> io::Result<ReadOutcome> {
+    let Some(mut file) = unless_missing(File::open(path))? else {
+        return Ok(ReadOutcome::Missing);
     };
-    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
-        return ReadOutcome::Missing;
-    };
+    let len = file.metadata()?.len();
     if len < cursor.offset {
-        return ReadOutcome::Rebuild;
+        return Ok(ReadOutcome::Rebuild);
     }
     // A cursor sits just after a newline. Read that byte too: if it is not
     // a newline, this is not the file the cursor was taken from.
     let before = usize::from(cursor.offset > 0);
-    let Some(bytes) = read_from(&mut file, cursor.offset - before as u64) else {
-        return ReadOutcome::Missing;
-    };
+    let bytes = read_from(&mut file, cursor.offset - before as u64)?;
     if before == 1 && bytes.first() != Some(&b'\n') {
-        return ReadOutcome::Rebuild;
+        return Ok(ReadOutcome::Rebuild);
     }
     let bytes = complete_lines(&bytes[before..]);
 
@@ -249,25 +261,27 @@ pub fn read_since(path: &Path, cursor: &Cursor) -> ReadOutcome {
         };
         // What a branch drops lies before the cursor, out of reach here.
         if entry.is_branch(leaf.as_deref()) {
-            return ReadOutcome::Rebuild;
+            return Ok(ReadOutcome::Rebuild);
         }
         leaf = Some(entry.uuid);
         messages.extend(parse_line(&d));
     }
-    ReadOutcome::Appended {
+    Ok(ReadOutcome::Appended {
         messages,
         cursor: Cursor {
             offset: cursor.offset + bytes.len() as u64,
             leaf,
         },
-    }
+    })
 }
 
 /// The cursor at the transcript's end, without its messages: the cursor
-/// [`rebuild`] would return. `None` means the file is missing or unreadable.
-pub fn end_cursor(path: &Path) -> Option<Cursor> {
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+/// [`rebuild`] would return. `None` means the file is missing.
+pub fn end_cursor(path: &Path) -> io::Result<Option<Cursor>> {
+    let Some(mut file) = unless_missing(File::open(path))? else {
+        return Ok(None);
+    };
+    let len = file.metadata()?.len();
 
     // The newest chain entry is almost always near the end.
     let start = len.saturating_sub(TAIL_BYTES);
@@ -278,20 +292,20 @@ pub fn end_cursor(path: &Path) -> Option<Cursor> {
             let skipped = first + 1;
             let bytes = complete_lines(&tail[skipped..]);
             if let Some(leaf) = last_leaf(bytes) {
-                return Some(Cursor {
+                return Ok(Some(Cursor {
                     offset: start + (skipped + bytes.len()) as u64,
                     leaf: Some(leaf),
-                });
+                }));
             }
         }
     }
 
     let bytes = read_from(&mut file, 0)?;
     let bytes = complete_lines(&bytes);
-    Some(Cursor {
+    Ok(Some(Cursor {
         offset: bytes.len() as u64,
         leaf: last_leaf(bytes),
-    })
+    }))
 }
 
 /// How the CLI that wrote the newest entry of a transcript was started: the
@@ -311,7 +325,7 @@ pub fn newest_entrypoint(path: &Path) -> Option<String> {
     // and the tail starts inside a line.
     let start = len.saturating_sub(TAIL_BYTES);
     if start > 0 {
-        let tail = read_from(&mut file, start)?;
+        let tail = read_from(&mut file, start).ok()?;
         if let Some(first) = tail.iter().position(|&b| b == b'\n') {
             let found = last_entrypoint(complete_lines(&tail[first + 1..]));
             if found.is_some() {
@@ -320,7 +334,7 @@ pub fn newest_entrypoint(path: &Path) -> Option<String> {
         }
     }
 
-    let bytes = read_from(&mut file, 0)?;
+    let bytes = read_from(&mut file, 0).ok()?;
     last_entrypoint(complete_lines(&bytes))
 }
 
@@ -480,6 +494,22 @@ mod tests {
             ReadOutcome::Appended { messages, cursor } => (messages, cursor),
             other => panic!("expected Appended, got {other:?}"),
         }
+    }
+
+    // The functions under test, for a transcript that reads: an I/O error
+    // fails the test. A missing file is still no error. The tests of what an
+    // I/O error does call `super::` directly.
+
+    fn rebuild(path: &Path) -> Option<(Vec<HistoryMessage>, Cursor)> {
+        super::rebuild(path).expect("the transcript reads")
+    }
+
+    fn read_since(path: &Path, cursor: &Cursor) -> ReadOutcome {
+        super::read_since(path, cursor).expect("the transcript reads")
+    }
+
+    fn end_cursor(path: &Path) -> Option<Cursor> {
+        super::end_cursor(path).expect("the transcript reads")
     }
 
     /// A→B, the transcript most tests start from.
@@ -887,6 +917,18 @@ mod tests {
         std::fs::remove_file(&t.path).unwrap();
 
         assert_eq!(rebuild(&t.path), None);
+    }
+
+    /// A transcript that is there and can't be read is not a missing one:
+    /// each read gives the error. Here a folder stands where the file
+    /// should be.
+    #[test]
+    fn a_transcript_that_cant_be_read_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(super::rebuild(dir.path()).is_err());
+        assert!(super::read_since(dir.path(), &Cursor::default()).is_err());
+        assert!(super::end_cursor(dir.path()).is_err());
     }
 
     #[test]
