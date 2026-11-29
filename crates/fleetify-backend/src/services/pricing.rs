@@ -1,6 +1,14 @@
-//! Model pricing table (USD per 1M tokens), from `app/utils/pricing.py`.
-//! Lookups match exactly after removing known decorations (see `lookup`);
-//! 0.0 when no row matches.
+//! Model prices (USD per 1M tokens). The models catalog (fleetifydev/models)
+//! is the source: each model there carries its `cost`. Prices come from the
+//! snapshot embedded at build time, replaced by the live catalog as each
+//! provider's lineup is fetched (`record_catalog`). The table below is only
+//! the fallback for a model the catalog doesn't list. Lookups match exactly
+//! after removing known decorations (see `lookup`); 0.0 when nothing does.
+
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
+
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy)]
 struct Prices {
@@ -10,9 +18,9 @@ struct Prices {
     cache_write: f64,
 }
 
-/// Claude rows: Anthropic's first-party API prices (per 1M tokens) as of
-/// 2026-11; a 5-minute cache write is 1.25× input. Re-check them when a
-/// model is added.
+/// Fallback for models the catalog doesn't list. Claude rows: Anthropic's
+/// first-party API prices as of 2026-11 (a 5-minute cache write is 1.25×
+/// input).
 const PRICING: &[(&str, Prices)] = &[
     (
         "claude-opus-5-5",
@@ -237,6 +245,110 @@ fn exact(model: &str) -> Option<Prices> {
     PRICING.iter().find(|(k, _)| *k == model).map(|(_, p)| *p)
 }
 
+/// A catalog price, with where it came from: when one model id appears
+/// under several providers, a first-party API provider's price wins over an
+/// agent's or aggregator's, and only the same provider replaces its own.
+struct CatalogPrice {
+    first_party: bool,
+    provider: String,
+    prices: Prices,
+}
+
+/// Model id or alias → its catalog price.
+fn catalog() -> &'static RwLock<HashMap<String, CatalogPrice>> {
+    static CATALOG: OnceLock<RwLock<HashMap<String, CatalogPrice>>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let mut map = HashMap::new();
+        if let Some(providers) = crate::providers::catalog_snapshot::snapshot_providers() {
+            for (id, provider) in providers {
+                let first_party = provider.get("kind").and_then(Value::as_str) == Some("api");
+                if let Some(models) = provider.get("models").and_then(Value::as_array) {
+                    insert_catalog_models(&mut map, id, first_party, models);
+                }
+            }
+        }
+        RwLock::new(map)
+    })
+}
+
+fn prices_from_cost(cost: &Value) -> Option<Prices> {
+    let field = |k: &str| cost.get(k).and_then(Value::as_f64);
+    Some(Prices {
+        input: field("input")?,
+        output: field("output")?,
+        cache_read: field("cache_read").unwrap_or(0.0),
+        cache_write: field("cache_write").unwrap_or(0.0),
+    })
+}
+
+fn insert_catalog_models(
+    map: &mut HashMap<String, CatalogPrice>,
+    provider: &str,
+    first_party: bool,
+    models: &[Value],
+) {
+    for model in models {
+        let Some(id) = model.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(prices) = model.get("cost").and_then(prices_from_cost) else {
+            continue;
+        };
+
+        let aliases = model
+            .get("aliases")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        for key in std::iter::once(id).chain(aliases) {
+            match map.get(key) {
+                Some(held) if held.provider != provider && (held.first_party || !first_party) => {}
+                _ => {
+                    map.insert(
+                        key.to_string(),
+                        CatalogPrice {
+                            first_party,
+                            provider: provider.to_string(),
+                            prices,
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Take the prices from a live catalog payload for `provider_id` (the
+/// serving API's `{models}` or the CDN file's `{provider: {models}}`), so
+/// costs follow the catalog without waiting for an app release.
+pub fn record_catalog(provider_id: &str, body: &Value) {
+    let Some(models) = body
+        .get("models")
+        .or_else(|| body.get("provider").and_then(|p| p.get("models")))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    let first_party = crate::providers::catalog_snapshot::snapshot_providers()
+        .and_then(|p| p.get(provider_id))
+        .and_then(|p| p.get("kind"))
+        .and_then(Value::as_str)
+        == Some("api");
+    if let Ok(mut map) = catalog().write() {
+        insert_catalog_models(&mut map, provider_id, first_party, models);
+    }
+}
+
+fn catalog_price(model: &str) -> Option<Prices> {
+    catalog().read().ok()?.get(model).map(|c| c.prices)
+}
+
+/// The price for one candidate name: the catalog's, else the fallback table's.
+fn price_of(name: &str) -> Option<Prices> {
+    catalog_price(name).or_else(|| exact(name))
+}
+
 /// The price row for `model`, matched exactly after removing decorations
 /// that don't change the model: a `/meta-<kind>` label, a `provider/`
 /// routing prefix, a trailing `-YYYYMMDD` snapshot date, and the alias
@@ -248,21 +360,24 @@ fn lookup(model: &str) -> Option<Prices> {
     if model.is_empty() {
         return None;
     }
-    let base = model.split("/meta-").next().unwrap_or(model);
-    let base = base.rsplit('/').next().unwrap_or(base);
-    if let Some(p) = exact(base) {
+    let unlabelled = model.split("/meta-").next().unwrap_or(model);
+    if let Some(p) = price_of(unlabelled) {
+        return Some(p);
+    }
+    let base = unlabelled.rsplit('/').next().unwrap_or(unlabelled);
+    if let Some(p) = price_of(base) {
         return Some(p);
     }
     let undated = match base.rsplit_once('-') {
         Some((head, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => head,
         _ => base,
     };
-    if let Some(p) = exact(undated) {
+    if let Some(p) = price_of(undated) {
         return Some(p);
     }
     ["-latest", "-thinking"]
         .iter()
-        .find_map(|suffix| undated.strip_suffix(suffix).and_then(exact))
+        .find_map(|suffix| undated.strip_suffix(suffix).and_then(price_of))
 }
 
 pub fn calculate_cost(
@@ -307,8 +422,15 @@ mod tests {
     #[test]
     fn a_model_is_never_billed_at_another_models_rate() {
         assert_eq!(calculate_cost("", 1_000_000, 1_000_000, 0, 0), 0.0);
-        assert_eq!(calculate_cost("gpt-5", 1_000_000, 0, 0, 0), 0.0);
-        assert_eq!(calculate_cost("gpt-5.4-mini", 1_000_000, 0, 0, 0), 0.0);
+        // Each at its own catalog price, not at gpt-5.2's or gpt-5.4's.
+        let gpt5 = calculate_cost("gpt-5", 1_000_000, 0, 0, 0);
+        assert!((gpt5 - 1.25).abs() < 1e-6, "got {gpt5}");
+        let mini = calculate_cost("gpt-5.4-mini", 1_000_000, 0, 0, 0);
+        assert!((mini - 0.75).abs() < 1e-6, "got {mini}");
+        assert_eq!(
+            calculate_cost("no-such-model-anywhere", 1_000_000, 0, 0, 0),
+            0.0
+        );
         let routed = calculate_cost("openrouter/claude-sonnet-4-6", 1_000_000, 0, 0, 0);
         assert!((routed - 3.0).abs() < 1e-6, "got {routed}");
         let dated = calculate_cost("claude-haiku-4-5-20251001", 1_000_000, 0, 0, 0);
@@ -351,5 +473,43 @@ mod tests {
         // an alias variant prices as its base model.
         let alias = calculate_cost("grok-4.3-latest", 1_000_000, 0, 0, 0);
         assert!((alias - 1.25).abs() < 1e-6, "got {alias}");
+    }
+
+    /// Prices come from the models catalog: a model the fallback table
+    /// never listed is priced from the embedded snapshot.
+    #[test]
+    fn a_model_only_the_catalog_lists_is_priced_from_it() {
+        let c = calculate_cost("gpt-5.4-mini", 1_000_000, 1_000_000, 0, 0);
+        assert!((c - (0.75 + 4.5)).abs() < 1e-6, "got {c}");
+    }
+
+    #[test]
+    fn a_first_party_price_wins_over_an_agents_for_the_same_id() {
+        let mut map = HashMap::new();
+        let agent = serde_json::json!([{"id": "m", "cost": {"input": 1.0, "output": 2.0}}]);
+        let api = serde_json::json!([{"id": "m", "cost": {"input": 3.0, "output": 4.0}}]);
+        insert_catalog_models(&mut map, "some-cli", false, agent.as_array().unwrap());
+        insert_catalog_models(&mut map, "some-api", true, api.as_array().unwrap());
+        assert!((map["m"].prices.input - 3.0).abs() < 1e-9);
+        // An agent listed later doesn't replace it either.
+        insert_catalog_models(&mut map, "other-cli", false, agent.as_array().unwrap());
+        assert!((map["m"].prices.input - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_live_catalog_replaces_the_snapshots_price() {
+        let body = serde_json::json!({"models": [
+            {"id": "pricing-test-model", "aliases": ["pricing-test-alias"],
+             "cost": {"input": 7.0, "output": 9.0}}
+        ]});
+        record_catalog("pricing-test-provider", &body);
+        let c = calculate_cost("pricing-test-alias", 1_000_000, 0, 0, 0);
+        assert!((c - 7.0).abs() < 1e-6, "got {c}");
+        let body = serde_json::json!({"models": [
+            {"id": "pricing-test-model", "cost": {"input": 8.0, "output": 9.0}}
+        ]});
+        record_catalog("pricing-test-provider", &body);
+        let c = calculate_cost("pricing-test-model", 1_000_000, 0, 0, 0);
+        assert!((c - 8.0).abs() < 1e-6, "got {c}");
     }
 }

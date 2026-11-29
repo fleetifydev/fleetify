@@ -1014,7 +1014,7 @@ async fn fetch_remote_catalog_uncached(id: &str) -> ProviderModelList {
             models_api_base().trim_end_matches('/'),
             id
         );
-        if let Some(models) = try_fetch_catalog(&client, &api_url).await {
+        if let Some(models) = try_fetch_catalog(&client, id, &api_url).await {
             return models;
         }
     }
@@ -1027,14 +1027,18 @@ async fn fetch_remote_catalog_uncached(id: &str) -> ProviderModelList {
         version.tag.as_deref().unwrap_or(&models_cdn_tag()),
         id
     );
-    try_fetch_catalog(&client, &cdn_url)
+    try_fetch_catalog(&client, id, &cdn_url)
         .await
         .unwrap_or_default()
 }
 
 /// GET one catalog URL and parse it. `None` on any network/parse failure OR an
 /// empty model list, so the caller can try the next source in the chain.
-async fn try_fetch_catalog(client: &reqwest::Client, url: &str) -> Option<ProviderModelList> {
+async fn try_fetch_catalog(
+    client: &reqwest::Client,
+    provider_id: &str,
+    url: &str,
+) -> Option<ProviderModelList> {
     let body: Value = match client.get(url).send().await {
         Ok(r) if r.status().is_success() => r.json().await.ok()?,
         _ => return None,
@@ -1043,6 +1047,8 @@ async fn try_fetch_catalog(client: &reqwest::Client, url: &str) -> Option<Provid
     if models.is_empty() {
         None
     } else {
+        // The same payload carries each model's price; costs follow it.
+        crate::services::pricing::record_catalog(provider_id, &body);
         Some(models)
     }
 }

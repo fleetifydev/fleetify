@@ -9,6 +9,17 @@ use std::sync::OnceLock;
 
 const SNAPSHOT: &str = include_str!("../../assets/models-snapshot.json");
 
+/// The snapshot's `providers` object (provider id → entry), parsed once.
+/// `None` only if the embedded file doesn't parse.
+pub fn snapshot_providers() -> Option<&'static serde_json::Map<String, serde_json::Value>> {
+    static PARSED: OnceLock<Option<serde_json::Value>> = OnceLock::new();
+    PARSED
+        .get_or_init(|| serde_json::from_str::<serde_json::Value>(SNAPSHOT).ok())
+        .as_ref()
+        .and_then(|v| v.get("providers"))
+        .and_then(|p| p.as_object())
+}
+
 /// (provider_catalog_id, model_id) → effort, parsed once from the snapshot.
 pub fn snapshot_effort(provider_id: &str, model_id: &str) -> EffortCapability {
     static MAP: OnceLock<HashMap<(String, String), EffortCapability>> = OnceLock::new();
