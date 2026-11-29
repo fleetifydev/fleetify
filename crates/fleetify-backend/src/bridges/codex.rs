@@ -434,20 +434,17 @@ impl CodexBridge {
                 let handler = perm_handler.clone();
                 Box::pin(async move {
                     if bypass {
-                        // Approval shape varies per method; the safest
-                        // shared shape is `{ decision: "approved" }`.
-                        return Ok(serde_json::json!({ "decision": "approved" }));
+                        return Ok(approval_response(&method, &params, true));
                     }
                     if let Some(h) = handler {
                         let approved = h(method.clone(), params.clone()).await;
-                        let decision = if approved { "approved" } else { "denied" };
-                        return Ok(serde_json::json!({ "decision": decision }));
+                        return Ok(approval_response(&method, &params, approved));
                     }
                     tracing::warn!(
                         target: "codex.approval",
                         "auto-denied approval for {method} — no permission_handler wired"
                     );
-                    Ok(serde_json::json!({ "decision": "denied" }))
+                    Ok(approval_response(&method, &params, false))
                 })
             }))
             .await;
@@ -1217,6 +1214,30 @@ fn item_to_tool_end(params: &Value) -> Option<(String, String, bool)> {
     Some((id, output, is_error))
 }
 
+/// The reply to one of the app-server's approval requests. Each method has
+/// its own vocabulary (codex app-server protocol schema): the V2 command and
+/// file-change approvals take `accept`/`decline` and reject anything else
+/// ("unknown variant `approved`"), so the approved command never ran; the
+/// permissions approval grants a profile; only the legacy
+/// `execCommandApproval`/`applyPatchApproval` take `approved`/`denied`.
+fn approval_response(method: &str, params: &Value, approved: bool) -> Value {
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            json!({ "decision": if approved { "accept" } else { "decline" } })
+        }
+        // Grant exactly what was asked for, for this turn; deny = grant nothing.
+        "item/permissions/requestApproval" => {
+            if approved {
+                let requested = params.get("permissions").cloned().unwrap_or(json!({}));
+                json!({ "permissions": requested, "scope": "turn" })
+            } else {
+                json!({ "permissions": {} })
+            }
+        }
+        _ => json!({ "decision": if approved { "approved" } else { "denied" } }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1609,5 +1630,49 @@ mod tests {
         });
         let (_, _, is_error) = item_to_tool_end(&p_fail).unwrap();
         assert!(is_error);
+    }
+
+    #[test]
+    fn approval_replies_use_each_methods_own_vocabulary() {
+        let none = json!({});
+        for (method, approved, want) in [
+            (
+                "item/commandExecution/requestApproval",
+                true,
+                json!({"decision": "accept"}),
+            ),
+            (
+                "item/commandExecution/requestApproval",
+                false,
+                json!({"decision": "decline"}),
+            ),
+            (
+                "item/fileChange/requestApproval",
+                true,
+                json!({"decision": "accept"}),
+            ),
+            (
+                "item/fileChange/requestApproval",
+                false,
+                json!({"decision": "decline"}),
+            ),
+            ("execCommandApproval", true, json!({"decision": "approved"})),
+            ("applyPatchApproval", false, json!({"decision": "denied"})),
+        ] {
+            assert_eq!(approval_response(method, &none, approved), want, "{method}");
+        }
+    }
+
+    #[test]
+    fn a_permissions_approval_grants_what_was_requested_for_the_turn() {
+        let params = json!({"permissions": {"network": {"enabled": true}}});
+        assert_eq!(
+            approval_response("item/permissions/requestApproval", &params, true),
+            json!({"permissions": {"network": {"enabled": true}}, "scope": "turn"})
+        );
+        assert_eq!(
+            approval_response("item/permissions/requestApproval", &params, false),
+            json!({"permissions": {}})
+        );
     }
 }
