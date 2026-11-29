@@ -26,7 +26,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{manifest, materializers, mcp_materialize, providers};
+use super::{manifest, materializers, mcp_materialize};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
@@ -250,7 +250,7 @@ pub async fn update_from_git(
     // 2. Unmaterialize the OLD install (components + MCP), preserving secrets.
     if let Ok(old) = manifest::parse_plugin(&install_path) {
         for provider in &old.providers {
-            unmaterialize_by_prefix(provider, install_id);
+            unmaterialize_plugin(&old.name, &install_path, provider);
         }
     }
     mcp_materialize::unmaterialize_mcp(&install_path);
@@ -310,9 +310,7 @@ pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
     // entries the user installed alongside this plugin.
     if let Ok(m) = super::manifest::parse_plugin(&dir) {
         for provider in &m.providers {
-            // Walk each provider's config home for the `<plugin>-` prefix
-            // and remove the artifacts this plugin materialized.
-            unmaterialize_by_prefix(provider, install_id);
+            unmaterialize_plugin(&m.name, &dir, provider);
         }
     }
     // Drop this plugin's MCP servers from the shared registry (re-reads the
@@ -323,35 +321,19 @@ pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Remove every materialized artifact whose name starts with the plugin's
-/// `<plugin>-` prefix under the provider's config-home component dirs.
-/// Uses the provider registry for the (per-OS, non-naive) home + subpaths.
-fn unmaterialize_by_prefix(provider: &str, install_id: &str) {
-    let Some(home) = providers::provider_home(provider) else {
-        return; // antigravity-sdk / no home → nothing to clean
-    };
-    let prefix = providers::cleanup_prefix(install_id);
-    // `plugins` covers OpenCode's `.ts` hook modules; `hooks` covers
-    // Copilot `.json` + Hermes hook dirs.
-    for subdir in [
-        "skills", "commands", "prompts", "agents", "hooks", "plugins",
-    ] {
-        let d = home.join(subdir);
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for ent in rd.flatten() {
-            let name = ent.file_name().to_string_lossy().to_string();
-            if !name.starts_with(&prefix) {
-                continue;
-            }
-            let p = ent.path();
-            if p.is_dir() {
-                let _ = std::fs::remove_dir_all(&p);
-            } else if p.is_file() {
-                let _ = std::fs::remove_file(&p);
-            }
+/// Remove what this install materialized for `provider`: exactly the paths
+/// materializing `install_path` writes (computed without writing), so the
+/// user's own skills and commands, and other plugins' files, stay put even
+/// when their names start with this plugin's.
+fn unmaterialize_plugin(plugin_name: &str, install_path: &std::path::Path, provider: &str) {
+    match materializers::planned_paths(plugin_name, install_path, provider) {
+        Ok(plan) => {
+            let _ = materializers::unmaterialize(&plan);
         }
+        Err(e) => tracing::warn!(
+            target: "plugins.installer",
+            "unmaterialize.{provider} for {plugin_name}: couldn't list its files: {e}"
+        ),
     }
 }
 

@@ -42,6 +42,34 @@ pub fn materialize(
     install_path: &Path,
     provider: &str,
 ) -> Result<MaterializationResult> {
+    materialize_with(plugin_name, install_path, provider, Write::Files)
+}
+
+/// The paths `materialize` writes for this install, without writing any.
+/// Uninstall and update remove exactly these: matching every entry that
+/// merely starts with `<plugin>-` also deleted the user's own skills and
+/// commands (`git-workflow` for a plugin named `git`) and other plugins'.
+pub fn planned_paths(
+    plugin_name: &str,
+    install_path: &Path,
+    provider: &str,
+) -> Result<MaterializationResult> {
+    materialize_with(plugin_name, install_path, provider, Write::Nothing)
+}
+
+/// Whether a materialization pass copies files or only records the paths.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    Files,
+    Nothing,
+}
+
+fn materialize_with(
+    plugin_name: &str,
+    install_path: &Path,
+    provider: &str,
+    write: Write,
+) -> Result<MaterializationResult> {
     let mut r = MaterializationResult {
         provider: provider.to_string(),
         ..Default::default()
@@ -50,7 +78,7 @@ pub fn materialize(
     // ── Skills ── (universal; fan-out from any provider dir the plugin ships)
     if let Some(dst_root) = providers::skills_dir(provider) {
         if let Some(src) = component_source(install_path, provider, "skills") {
-            materialize_skills(plugin_name, &src, &dst_root, &mut r)?;
+            materialize_skills(plugin_name, &src, &dst_root, write, &mut r)?;
         }
     }
 
@@ -67,14 +95,14 @@ pub fn materialize(
         let src = dir_if_exists(&install_path.join(format!(".{vendor}")).join(plugin_sub))
             .or_else(|| dir_if_exists(&install_path.join(".claude").join("commands")));
         if let Some(src) = src {
-            materialize_flat(plugin_name, &src, &dst, "md", &mut r)?;
+            materialize_flat(plugin_name, &src, &dst, "md", write, &mut r)?;
         }
     }
 
     // ── Sub-agents ── (markdown agent file per agent)
     if let Some((dst, ext)) = providers::agents_dir(provider) {
         if let Some(src) = component_source(install_path, provider, "agents") {
-            materialize_flat(plugin_name, &src, &dst, ext, &mut r)?;
+            materialize_flat(plugin_name, &src, &dst, ext, write, &mut r)?;
         }
     }
 
@@ -92,13 +120,33 @@ pub fn materialize(
         if let Some(home) = providers::provider_home(provider) {
             match providers::hook_strategy(provider) {
                 providers::HookStrategy::CopyJsonFile => {
-                    copy_ext_files(plugin_name, &hooks_src, &home.join("hooks"), "json", &mut r)?;
+                    copy_ext_files(
+                        plugin_name,
+                        &hooks_src,
+                        &home.join("hooks"),
+                        "json",
+                        write,
+                        &mut r,
+                    )?;
                 }
                 providers::HookStrategy::CopyTsPlugin => {
-                    copy_ext_files(plugin_name, &hooks_src, &home.join("plugins"), "ts", &mut r)?;
+                    copy_ext_files(
+                        plugin_name,
+                        &hooks_src,
+                        &home.join("plugins"),
+                        "ts",
+                        write,
+                        &mut r,
+                    )?;
                 }
                 providers::HookStrategy::CopyDir => {
-                    copy_named_subdirs(plugin_name, &hooks_src, &home.join("hooks"), &mut r)?;
+                    copy_named_subdirs(
+                        plugin_name,
+                        &hooks_src,
+                        &home.join("hooks"),
+                        write,
+                        &mut r,
+                    )?;
                 }
                 providers::HookStrategy::MergeJson { .. }
                 | providers::HookStrategy::MergeToml { .. }
@@ -404,9 +452,12 @@ fn materialize_skills(
     plugin: &str,
     src_root: &Path,
     dst_root: &Path,
+    write: Write,
     r: &mut MaterializationResult,
 ) -> Result<()> {
-    std::fs::create_dir_all(dst_root)?;
+    if write == Write::Files {
+        std::fs::create_dir_all(dst_root)?;
+    }
     for ent in std::fs::read_dir(src_root)? {
         let ent = ent?;
         if !ent.file_type()?.is_dir() {
@@ -422,10 +473,12 @@ fn materialize_skills(
         let skill = ent.file_name().to_string_lossy().to_string();
         let id = providers::namespaced_id(plugin, &skill);
         let target = dst_root.join(&id);
-        copy_dir_recursive(&src, &target)?;
-        // Rewrite SKILL.md `name` to equal the dir id — OpenCode/Cursor
-        // require name == directory and forbid underscores.
-        let _ = rewrite_skill_name(&target.join("SKILL.md"), &id);
+        if write == Write::Files {
+            copy_dir_recursive(&src, &target)?;
+            // Rewrite SKILL.md `name` to equal the dir id — OpenCode/Cursor
+            // require name == directory and forbid underscores.
+            let _ = rewrite_skill_name(&target.join("SKILL.md"), &id);
+        }
         r.paths.push(target.to_string_lossy().into_owned());
     }
     Ok(())
@@ -546,9 +599,12 @@ fn materialize_flat(
     src: &Path,
     dst: &Path,
     ext: &str,
+    write: Write,
     r: &mut MaterializationResult,
 ) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
+    if write == Write::Files {
+        std::fs::create_dir_all(dst)?;
+    }
     for ent in std::fs::read_dir(src)? {
         let ent = ent?;
         let from = ent.path();
@@ -568,7 +624,9 @@ fn materialize_flat(
         }
         let id = providers::namespaced_id(plugin, &stem);
         let target = dst.join(format!("{id}.{ext}"));
-        std::fs::copy(&from, &target)?;
+        if write == Write::Files {
+            std::fs::copy(&from, &target)?;
+        }
         r.paths.push(target.to_string_lossy().into_owned());
     }
     Ok(())
@@ -581,9 +639,12 @@ fn copy_ext_files(
     src: &Path,
     dst: &Path,
     ext: &str,
+    write: Write,
     r: &mut MaterializationResult,
 ) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
+    if write == Write::Files {
+        std::fs::create_dir_all(dst)?;
+    }
     for ent in std::fs::read_dir(src)? {
         let ent = ent?;
         let from = ent.path();
@@ -595,7 +656,9 @@ fn copy_ext_files(
         };
         let id = providers::namespaced_id(plugin, stem);
         let target = dst.join(format!("{id}.{ext}"));
-        std::fs::copy(&from, &target)?;
+        if write == Write::Files {
+            std::fs::copy(&from, &target)?;
+        }
         r.paths.push(target.to_string_lossy().into_owned());
     }
     Ok(())
@@ -607,9 +670,12 @@ fn copy_named_subdirs(
     plugin: &str,
     src: &Path,
     dst: &Path,
+    write: Write,
     r: &mut MaterializationResult,
 ) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
+    if write == Write::Files {
+        std::fs::create_dir_all(dst)?;
+    }
     for ent in std::fs::read_dir(src)? {
         let ent = ent?;
         if !ent.file_type()?.is_dir() {
@@ -618,7 +684,9 @@ fn copy_named_subdirs(
         let name = ent.file_name().to_string_lossy().to_string();
         let id = providers::namespaced_id(plugin, &name);
         let target = dst.join(&id);
-        copy_dir_recursive(&ent.path(), &target)?;
+        if write == Write::Files {
+            copy_dir_recursive(&ent.path(), &target)?;
+        }
         r.paths.push(target.to_string_lossy().into_owned());
     }
     Ok(())
@@ -731,6 +799,53 @@ mod tests {
             // Command flattened + namespaced.
             assert!(home.join(".claude/commands/my-plugin-run.md").is_file());
             assert_eq!(r.skipped.len(), 1);
+        });
+    }
+
+    /// Regression: uninstall and update removed every entry that started
+    /// with `<plugin>-`, so plugin `git` deleted the user's own
+    /// `skills/git-workflow/` and `commands/git-commit.md`. They now remove
+    /// exactly what materializing the install writes.
+    #[test]
+    fn planned_paths_are_exactly_what_materialize_writes() {
+        let tmp = tempdir().unwrap();
+        let install = tmp.path().join("install/git");
+        let claude = install.join(".claude");
+        std::fs::create_dir_all(claude.join("skills/blame")).unwrap();
+        std::fs::write(
+            claude.join("skills/blame/SKILL.md"),
+            b"---\nname: blame\n---\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(claude.join("commands")).unwrap();
+        std::fs::write(claude.join("commands/log.md"), b"## /log").unwrap();
+
+        let home = tmp.path().join("home");
+        with_home(&home, || {
+            // The user's own files that share the prefix.
+            let own_skill = home.join(".claude/skills/git-workflow");
+            std::fs::create_dir_all(&own_skill).unwrap();
+            std::fs::write(own_skill.join("SKILL.md"), b"mine").unwrap();
+            let own_command = home.join(".claude/commands/git-commit.md");
+            std::fs::create_dir_all(own_command.parent().unwrap()).unwrap();
+            std::fs::write(&own_command, b"mine").unwrap();
+
+            let plan = planned_paths("git", &install, "claude-code").unwrap();
+            assert!(
+                !home.join(".claude/skills/git-blame").exists(),
+                "planning writes nothing"
+            );
+            let written = materialize("git", &install, "claude-code").unwrap();
+            assert_eq!(plan.paths, written.paths);
+
+            unmaterialize(&plan).unwrap();
+            assert!(!home.join(".claude/skills/git-blame").exists());
+            assert!(!home.join(".claude/commands/git-log.md").exists());
+            assert!(
+                own_skill.join("SKILL.md").is_file(),
+                "the user's skill stays"
+            );
+            assert!(own_command.is_file(), "the user's command stays");
         });
     }
 
