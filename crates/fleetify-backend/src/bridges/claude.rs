@@ -31,6 +31,11 @@ pub struct ParseState {
     streamed_tool_ids: HashSet<String>,
     tool_input_buffers: HashMap<i64, ToolBuf>,
     tool_states: HashMap<String, Value>, // tool_id → last input
+    /// Text of a `<synthetic>` assistant message (one the CLI writes itself,
+    /// such as "API Error: …"), held until the `result` says whether the
+    /// turn failed: an error is reported once as an error, anything else is
+    /// shown as text.
+    synthetic_text: Option<String>,
 }
 
 impl ParseState {
@@ -44,6 +49,7 @@ impl ParseState {
             streamed_tool_ids: HashSet::new(),
             tool_input_buffers: HashMap::new(),
             tool_states: HashMap::new(),
+            synthetic_text: None,
         }
     }
 }
@@ -82,6 +88,33 @@ fn drop_resume(mut cmd: Vec<String>) -> Vec<String> {
         }
     }
     cmd
+}
+
+/// Most of claude's stderr kept for the error the turn reports.
+const STDERR_KEEP: usize = 64 * 1024;
+
+/// Read the CLI's stderr to EOF so it never blocks on a full pipe, keeping
+/// the last [`STDERR_KEEP`] bytes: the line that explains a failure comes
+/// at the end.
+async fn read_stderr_capped(mut pipe: tokio::process::ChildStderr) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                kept.extend_from_slice(&chunk[..n]);
+                if kept.len() > 2 * STDERR_KEEP {
+                    kept.drain(..kept.len() - STDERR_KEEP);
+                }
+            }
+        }
+    }
+    if kept.len() > STDERR_KEEP {
+        kept.drain(..kept.len() - STDERR_KEEP);
+    }
+    String::from_utf8_lossy(&kept).into_owned()
 }
 
 /// Parse one stream-json event → normalized events (1:1 with `_parse_event`).
@@ -201,8 +234,18 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
                 .and_then(|c| c.as_array())
                 .cloned()
                 .unwrap_or_default();
+            let synthetic = event
+                .get("message")
+                .and_then(|m| m.get("model"))
+                .and_then(|m| m.as_str())
+                == Some("<synthetic>");
             for block in blocks {
                 match block.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                    "text" if synthetic => {
+                        if let Some(text) = s(&block, "text").filter(|t| !t.is_empty()) {
+                            st.synthetic_text = Some(text);
+                        }
+                    }
                     "text" => {
                         if st.streamed_any_text {
                             continue;
@@ -354,6 +397,21 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
                 cost_usd,
                 model: st.model.clone().unwrap_or_else(|| "unknown".into()),
             });
+            let synthetic = st.synthetic_text.take();
+            if event.get("is_error").and_then(|x| x.as_bool()) == Some(true) {
+                // The CLI exits 1 with an empty stderr after this, so this
+                // is the only place the reason shows up.
+                let error = s(event, "result")
+                    .filter(|r| !r.trim().is_empty())
+                    .or(synthetic)
+                    .unwrap_or_else(|| {
+                        let subtype = s(event, "subtype").unwrap_or_else(|| "error".into());
+                        format!("Claude Code ended the turn with an error ({subtype})")
+                    });
+                out.push(BridgeEvent::Error { error });
+            } else if let Some(text) = synthetic.filter(|_| !st.streamed_any_text) {
+                out.push(BridgeEvent::MessageDelta { text });
+            }
         }
         _ => {}
     }
@@ -1116,11 +1174,31 @@ impl ClaudeBridge {
                     status: "running".into(),
                 })
                 .await;
+            // Drain stderr while the CLI runs. Read only after it exited, a
+            // CLI that writes more than a pipe buffer there blocks on the
+            // full pipe, never closes stdout, and the turn hangs.
+            let stderr_task = stderr.map(|pipe| tokio::spawn(read_stderr_capped(pipe)));
             let mut st = ParseState::new(our_id);
             let mut lines = BufReader::new(stdout).lines();
             let mut buffer = String::new();
             let mut logged_ttf = false;
-            while let Ok(Some(raw)) = lines.next_line().await {
+            let mut reached_eof = false;
+            loop {
+                let raw = match lines.next_line().await {
+                    Ok(Some(raw)) => raw,
+                    Ok(None) => {
+                        reached_eof = true;
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            target: "fleetify::bridges::claude",
+                            error = %e,
+                            "reading claude's stdout failed"
+                        );
+                        break;
+                    }
+                };
                 if aborted.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
@@ -1158,20 +1236,33 @@ impl ClaudeBridge {
                     }
                 }
             }
-            let code = {
-                let mut guard = child_h.lock().await;
-                if let Some(c) = guard.as_mut() {
+            // Take the child out rather than waiting under the lock, which
+            // `abort` needs. If we stopped reading before EOF (Stop, a read
+            // error), nobody drains stdout any more: kill it instead of
+            // waiting on a CLI that may block on a full pipe.
+            let child = child_h.lock().await.take();
+            let code = match child {
+                Some(mut c) => {
+                    if !reached_eof {
+                        let _ = c.start_kill();
+                    }
                     c.wait().await.ok().and_then(|s| s.code())
-                } else {
-                    None
                 }
+                None => None,
             };
             // The CLI has exited: its MCP config goes now.
             drop(mcp_config);
             if code.unwrap_or(0) != 0 {
-                if let Some(mut e) = stderr {
-                    let mut buf = String::new();
-                    let _ = tokio::io::AsyncReadExt::read_to_string(&mut e, &mut buf).await;
+                // A process the CLI left behind can keep stderr open; don't
+                // wait on it for long.
+                let buf = match stderr_task {
+                    Some(task) => tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                        .await
+                        .ok()
+                        .and_then(Result::ok),
+                    None => None,
+                };
+                if let Some(buf) = buf {
                     let t = buf.trim();
                     if !t.is_empty() {
                         // Surface the raw stderr to the dev terminal so
@@ -1434,6 +1525,39 @@ mod tests {
         assert!(!args.contains("first bullet"), "{args}");
     }
 
+    /// Regression: stderr was read only after the CLI exited. A CLI that
+    /// writes more than a pipe buffer to stderr before it finishes blocked on
+    /// the full pipe, never closed stdout, and the turn hung for good.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_cli_that_floods_stderr_still_finishes_its_turn() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let cli = StandInClaude::install(
+            "cat > /dev/null\n\
+             head -c 200000 /dev/zero | tr '\\0' x >&2\n\
+             echo 'final: upstream refused' >&2\n\
+             exit 1\n",
+        );
+        let bridge = ClaudeBridge::new("stderr-flood", cli.tmp.path().to_string_lossy());
+        let events = cli.turn(&bridge, "hi").await;
+
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                BridgeEvent::Error { error } if error.ends_with("final: upstream refused")
+                    && error.len() <= STDERR_KEEP
+            )),
+            "the failure is reported, ending with its last line"
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::Status { status } if status == "done")));
+    }
+
     /// Regression: stderr can quote Turkish text (the prompt, a path, an
     /// upstream error). A byte-2048 cut inside a letter panicked the task
     /// that reports the error, so the session never heard about it.
@@ -1615,6 +1739,87 @@ mod tests {
                 model: "claude-opus-4-7".into()
             }]
         );
+    }
+
+    /// Regression: on an API failure the CLI ends the turn with a synthetic
+    /// assistant message ("API Error: …", model `<synthetic>`, not streamed)
+    /// and a `result` with `is_error: true`, exits 1 and writes nothing to
+    /// stderr. After any streamed text the synthetic text was deduped away
+    /// and `is_error` ignored, so the turn just stopped. The error must
+    /// reach the user once, as an error.
+    #[test]
+    fn an_api_error_after_streamed_text_is_reported_once_as_an_error() {
+        let mut st = ParseState::new("s");
+        let mut events = parse_event(
+            &json!({"type": "stream_event", "event": {
+                "type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "Looking at it"}
+            }}),
+            &mut st,
+        );
+        events.extend(parse_event(
+            &json!({"type": "assistant", "message": {
+                "model": "<synthetic>",
+                "content": [{"type": "text", "text": "API Error: 529 overloaded"}]
+            }}),
+            &mut st,
+        ));
+        events.extend(parse_event(
+            &json!({"type": "result", "subtype": "success", "is_error": true,
+                    "result": "API Error: 529 overloaded"}),
+            &mut st,
+        ));
+
+        let errors: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                BridgeEvent::Error { error } => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, ["API Error: 529 overloaded"]);
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            BridgeEvent::MessageDelta { text } if text.contains("API Error")
+        )));
+    }
+
+    #[test]
+    fn a_synthetic_error_message_before_any_text_is_reported_as_an_error_only() {
+        let mut st = ParseState::new("s");
+        let mut events = parse_event(
+            &json!({"type": "assistant", "message": {
+                "model": "<synthetic>",
+                "content": [{"type": "text", "text": "API Error: Connection error."}]
+            }}),
+            &mut st,
+        );
+        events.extend(parse_event(
+            &json!({"type": "result", "is_error": true, "result": "API Error: Connection error."}),
+            &mut st,
+        ));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::MessageDelta { .. })));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, BridgeEvent::Error { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_successful_result_adds_no_error() {
+        let mut st = ParseState::new("s");
+        let events = parse_event(
+            &json!({"type": "result", "subtype": "success", "is_error": false, "result": "done"}),
+            &mut st,
+        );
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::Error { .. })));
     }
 
     #[test]
