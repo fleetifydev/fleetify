@@ -1582,15 +1582,7 @@ async fn working_python_path() -> Option<String> {
         let Some(path) = candidate else { continue };
         // Verify the candidate actually runs — the Store stub on Windows
         // passes `which` but exits 9009 when there is no real interpreter.
-        let ok = tokio_command(&path)
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
+        if runs_version(&path, VERSION_PROBE_TIMEOUT).await {
             return Some(path);
         }
     }
@@ -1616,8 +1608,11 @@ pub async fn python_module_installed(module: &str) -> PythonProbe {
         std::time::Duration::from_secs(5),
         tokio_command(&py)
             .args(["-c", &format!("import {module}")])
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
+            // Without it a timed-out import kept running in the background.
+            .kill_on_drop(true)
             .status(),
     )
     .await
@@ -1639,22 +1634,34 @@ pub async fn python_module_installed(module: &str) -> PythonProbe {
 async fn cli_path(bin: &str) -> Option<String> {
     // 1. `which` honours PATHEXT — finds codex.cmd / claude.cmd / etc.
     if let Ok(p) = which::which(bin) {
-        // 2. Verify with `--version` against the absolute path so we
-        //    don't claim "installed" for a broken shim. Best-effort:
-        //    when `--version` fails (some pre-release builds don't
-        //    implement it) we still report the path — the user sees
-        //    "installed" instead of a misleading "not installed".
-        let _ = tokio_command(&p).arg("--version").output().await;
+        // 2. Found is installed. This used to run `--version` too and
+        //    ignore what it said, with no time limit: one CLI that
+        //    hung (waiting on a prompt, a stuck update check) held the
+        //    whole providers scan, and each scan spawned a dozen CLIs.
         return Some(p.to_string_lossy().into_owned());
     }
     // 3. Last-ditch Unix fallback: bare-name spawn (which might fail
     //    if `which` itself isn't on PATH but the binary still is).
-    let out = tokio_command(bin).arg("--version").output().await.ok()?;
-    if out.status.success() {
-        Some(bin.to_string())
-    } else {
-        None
-    }
+    runs_version(bin, VERSION_PROBE_TIMEOUT)
+        .await
+        .then(|| bin.to_string())
+}
+
+/// Longest a `--version` probe may take.
+const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether `program --version` exits successfully within `timeout`. Stdin
+/// is closed and the child is killed when time runs out, so a program
+/// that waits for input or hangs can't stall the caller.
+async fn runs_version(program: &str, timeout: std::time::Duration) -> bool {
+    let status = tokio_command(program)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    matches!(tokio::time::timeout(timeout, status).await, Ok(Ok(s)) if s.success())
 }
 
 async fn check_claude_cli() -> Value {
@@ -2671,6 +2678,26 @@ mod tests {
             ScanProbe::PythonModule { module } => assert_eq!(module, "google.antigravity"),
             other => panic!("expected PythonModule probe, got {:?}", other),
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hanging_version_probe_gives_up_on_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join("stuck-cli");
+        std::fs::write(&stuck, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let ok = runs_version(
+            stuck.to_str().unwrap(),
+            std::time::Duration::from_millis(200),
+        )
+        .await;
+        assert!(!ok);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let missing = dir.path().join("no-such-cli");
+        assert!(!runs_version(missing.to_str().unwrap(), VERSION_PROBE_TIMEOUT).await);
     }
 
     #[allow(clippy::await_holding_lock)]
