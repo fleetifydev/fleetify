@@ -327,8 +327,10 @@ interface Window {
     ptyResize: (id: string, cols: number, rows: number) => Promise<boolean>;
     ptyKill:   (id: string) => Promise<boolean>;
     /** Full output a PTY has emitted so far (capped tail) — used to recover
-     *  early output dropped by an async `pty:data` listener registration. */
-    ptyBuffer: (id: string) => Promise<{ ok: boolean; data: string }>;
+     *  early output dropped by an async `pty:data` listener registration.
+     *  `ok:false` once it exited; for a while after it exited on its own,
+     *  `exited` + `exitCode` and its last output still come back. */
+    ptyBuffer: (id: string) => Promise<{ ok: boolean; data: string; exited?: boolean; exitCode?: number }>;
 
     // ── Git branch picker ──
     listGitBranches: (folder: string) => Promise<{

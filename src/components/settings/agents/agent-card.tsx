@@ -18,7 +18,9 @@ import {
   type AgentScanEntry,
   type ProviderSpec,
 } from "@/lib/providers-api";
-import { LoginTerminalModal } from "@/components/settings/shared/login-terminal-modal";
+import { CliLoginPanel } from "@/components/cli-login/cli-login-panel";
+import { ProviderKeyForm } from "@/components/cli-login/provider-key-form";
+import { isSigningIn, loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import { Toggle } from "@/components/settings/general/_primitives";
@@ -152,17 +154,27 @@ export function AgentCard({
   const signInRequired = scan?.auth_required ?? true;
   const installHint = scan?.install_hint || spec.install_hint;
   const loginHint = scan?.login_hint || spec.login_hint;
-  const [loginPty, setLoginPty] = useState<string | null>(null);
-  const [loginError, setLoginError] = useState<string | null>(null);
+  const loginKind = scan?.login_kind ?? null;
+  // The System account's sign-in, if one is running (it runs out of sight;
+  // this card shows its progress).
+  const login = useCliLoginStore((s) => s.logins[loginKey(spec.id)]);
+  const startLogin = useCliLoginStore((s) => s.start);
+  const signingIn = isSigningIn(login);
+  // A cancelled sign-in goes back to the Sign in button.
+  const shownLogin = login && login.phase !== "cancelled" ? login : undefined;
 
-  const status = !scan
+  const status = signingIn
+    ? ("testing" as const)
+    : !scan
     ? ("needs_setup" as const)
     : !installed
     ? ("needs_setup" as const)
     : !authenticated
     ? ("error" as const)
     : ("connected" as const);
-  const statusLabel = !scan
+  const statusLabel = signingIn
+    ? "Signing in…"
+    : !scan
     ? scanFailed
       ? "Couldn't check"
       : "Checking…"
@@ -174,13 +186,11 @@ export function AgentCard({
     ? "Signed in"
     : "Ready";
 
-  // Sign the System account (the real HOME, where chat sessions read the
-  // login) in, in a terminal the user watches.
-  const onSignIn = async () => {
-    setLoginError(null);
-    const res = await providersApi.openAccountLogin(spec.id, "system");
-    if (res.ok) setLoginPty(res.pty_id);
-    else setLoginError(res.error || "The sign-in couldn't start.");
+  // Sign the System account in: the real HOME, where chat sessions read the
+  // login. The agent's own login runs out of sight; the card shows the rest.
+  const onSignIn = () => {
+    setExpanded(true);
+    void startLogin(spec.id);
   };
 
   const onCopyInstall = async () => {
@@ -225,6 +235,8 @@ export function AgentCard({
       setTimeout(() => {
         onChanged();
         setSavingKey(false);
+        // A chat turn waiting on the key resumes.
+        useCliLoginStore.getState().markSignedIn("antigravity-sdk");
       }, 250);
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : String(e));
@@ -285,7 +297,7 @@ export function AgentCard({
               CLI agent
             </div>
           </div>
-          <ConnectionStatusPill status={status} label={statusLabel} />
+          <ConnectionStatusPill status={status} label={statusLabel} busy={signingIn} />
           <span
             style={{
               marginLeft: 6,
@@ -338,6 +350,10 @@ export function AgentCard({
               providerId={spec.id}
               kind="cli"
               providerName={spec.display_name}
+              loginKind={loginKind}
+              keyProviders={scan?.key_providers}
+              // Signed out, the card's own Sign in block below shows it.
+              systemSignInShownAbove={!authenticated && !!loginKind}
               onChanged={onChanged}
             />
           )}
@@ -471,40 +487,46 @@ export function AgentCard({
             </div>
           )}
 
-          {!isSdk && installed && !authenticated && (
+          {!isSdk && installed && !authenticated && loginKind && (
             <div>
-              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-high)", marginBottom: 6 }}>
-                {signInRequired ? "Sign in" : "Connect a provider (optional)"}
+              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-high)", marginBottom: 8 }}>
+                {loginKind === "provider_key" ? "Connect a model provider" : "Sign in"}
               </div>
-              {!signInRequired && (
-                <div style={{ fontSize: 11.5, color: "var(--c-low)", marginBottom: 8 }}>
-                  {spec.display_name} works without signing in. Sign in to add a
-                  paid provider's models.
-                </div>
+              {loginKind === "provider_key" ? (
+                <ProviderKeyForm
+                  agentId={spec.id}
+                  name={spec.display_name}
+                  providers={scan?.key_providers ?? []}
+                  onSignedIn={onChanged}
+                />
+              ) : shownLogin ? (
+                <CliLoginPanel
+                  login={shownLogin}
+                  name={spec.display_name}
+                  onRetry={() => void startLogin(spec.id)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  style={{
+                    ...primaryBtn,
+                    width: "100%",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 8,
+                  }}
+                >
+                  <LogIn size={12} /> Sign in to {spec.display_name}
+                </button>
               )}
-              <button
-                type="button"
-                onClick={() => void onSignIn()}
-                style={{
-                  ...primaryBtn,
-                  width: "100%",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 8,
-                }}
-              >
-                <LogIn size={12} /> Sign in to {spec.display_name}
-              </button>
-              {loginError && (
-                <div role="alert" style={{ fontSize: 11, color: "rgb(248,113,113)", marginTop: 6 }}>
-                  {loginError}
-                </div>
-              )}
-              {loginHint && (
+              {loginHint && !signingIn && (
                 <>
                   <div style={{ fontSize: 11, color: "var(--c-dim)", margin: "10px 0 6px" }}>
-                    Or run this in your own terminal:
+                    {loginKind === "provider_key"
+                      ? "For other providers, run this in your own terminal:"
+                      : "Or run this in your own terminal:"}
                   </div>
                   <div className="s-cmd">
                     <code>{loginHint}</code>
@@ -521,23 +543,17 @@ export function AgentCard({
             </div>
           )}
 
-          {loginPty && (
-            <LoginTerminalModal
-              ptyId={loginPty}
-              title={spec.display_name}
-              onExit={() => onChanged()}
-              onClose={() => {
-                setLoginPty(null);
-                onChanged();
-              }}
-            />
-          )}
-
           {installed && authenticated && !showKeyEditor && (
             <div style={{ fontSize: 11.5, color: "var(--c-low)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
               <span>
                 Ready to use. Pick this agent from the chat composer's
                 tool chip or the New Agent dialog.
+                {!signInRequired && loginHint && (
+                  <>
+                    {" "}Its free models need no sign-in; to add a paid provider,
+                    run <code>{loginHint}</code> in your terminal.
+                  </>
+                )}
               </span>
               {/* SDK key rotation — opens the inline editor without
                   losing the existing key until the user saves a new one. */}

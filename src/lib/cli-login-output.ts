@@ -13,6 +13,10 @@
  *   kimi login          "Opening browser for Kimi device login: <url>\n
  *                        If the browser did not open, paste the URL above and enter code: <code>"
  *   copilot login       "To authenticate, visit https://github.com/login/device and enter code 1234-5678"
+ *   agy -p … (no login subcommand; a print run signs in first)
+ *                       "Authentication required. Please visit the URL to log in:\n  <accounts.google.com URL>
+ *                        Waiting for authentication (timeout 60s)...
+ *                        Or, paste the authorization code here and press Enter:"
  *
  * The CLIs open the browser themselves; the card offers the URL in case that
  * didn't work.
@@ -28,7 +32,10 @@ const URL_RE = /https?:\/\/[^\s"'<>]+/gi;
 const CODE_IN_URL_RE = /[?&]user_code=([A-Za-z0-9-]+)/i;
 const CODE_AFTER_PROMPT_RE = /enter (?:the )?code:?\s+([A-Za-z0-9][A-Za-z0-9-]{3,})/i;
 const CODE_LINE_RE = /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/;
-const PASTE_PROMPT_RE = /paste (?:the |your )?code/i;
+const PASTE_PROMPT_RE = /paste (?:the |your )?(?:authorization |auth )?code/i;
+// The prompt itself, through its ">" or ":" — what follows it on the same line
+// was printed after it (an error on stderr lands there).
+const PROMPT_PREFIX_RE = /^.*?paste (?:the |your )?(?:authorization |auth )?code[^>:]*[>:]\s*/i;
 const SIGNED_IN_AS_RE = /signed in (?:successfully )?as\s+(\S+)/i;
 
 export interface LoginOutput {
@@ -65,10 +72,13 @@ export function parseLoginOutput(raw: string): LoginOutput {
       break;
     }
   }
+  // A code in the text is looked for outside URLs: an OAuth URL's PKCE
+  // challenge can hold a run that looks like one ("…-K9QF-2BQ7-…").
+  const prose = text.replace(URL_RE, " ");
   const code =
     (url ? url.match(CODE_IN_URL_RE)?.[1] : undefined) ??
-    text.match(CODE_AFTER_PROMPT_RE)?.[1] ??
-    text.match(CODE_LINE_RE)?.[1] ??
+    prose.match(CODE_AFTER_PROMPT_RE)?.[1] ??
+    prose.match(CODE_LINE_RE)?.[1] ??
     null;
   return {
     url,
@@ -76,4 +86,23 @@ export function parseLoginOutput(raw: string): LoginOutput {
     asksForCode: PASTE_PROMPT_RE.test(text),
     signedInAs: text.match(SIGNED_IN_AS_RE)?.[1]?.replace(/[.,]+$/, "") ?? null,
   };
+}
+
+/** The last thing the login printed, for an error message: escapes
+ *  stripped; prompts, "waiting" notices and bare URLs skipped. */
+export function lastOutputLine(raw: string): string | null {
+  const lines = raw
+    .replace(ANSI_RE, " ")
+    .split(/\r?\n|\r/)
+    // A prompt's own words go; anything printed after it on its line stays.
+    .map((l) => l.replace(PROMPT_PREFIX_RE, "").trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (PASTE_PROMPT_RE.test(line) || /^waiting for/i.test(line) || /^https?:\/\//i.test(line)) {
+      continue;
+    }
+    return line.length > 160 ? `${line.slice(0, 157)}…` : line;
+  }
+  return null;
 }

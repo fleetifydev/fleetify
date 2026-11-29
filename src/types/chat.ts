@@ -198,10 +198,9 @@ export interface AuthRequiredBlock {
 /**
  * Surfaces when a session's CLI agent can't answer because it isn't signed in
  * (the backend's `login_required` event). The renderer's CliLoginCard signs
- * it in — the agent's browser / device login, its login command in a
- * terminal, or an API key field — then re-sends the user's prompt. Pushed by
- * `pushCliLogin`; the card records its progress here so a remount re-attaches
- * to the running login instead of starting another.
+ * it in — the agent's own browser / device login run out of sight, or a key
+ * field — and the prompt is re-sent once it is signed in. Pushed by
+ * `pushCliLogin`; the result is recorded here.
  */
 export interface CliLoginBlock {
   type: "cli_login";
@@ -213,14 +212,13 @@ export interface CliLoginBlock {
   account_id?: string;
   /** What the agent said ("Not logged in · Please run /login"). */
   detail?: string;
-  /** How to sign it in (`cli_auth::LoginKind`). */
-  login_kind?: "browser" | "terminal" | "api_key";
-  /** The running login process, once started. */
-  pty_id?: string;
-  /** Why the login couldn't start. */
-  error?: string;
+  /** How to sign it in (`cli_auth::LoginKind`); absent when Fleetify can't
+   *  sign it in in place (OpenCode's paid providers). */
+  login_kind?: "browser" | "api_key" | "provider_key";
   /** Set once the sign-in succeeded; the card then shows a one-line result. */
   signed_in?: boolean;
+  /** False when there was no prompt left to resume (send it again). */
+  resumed?: boolean;
 }
 
 export type ContentBlock =
@@ -370,7 +368,7 @@ export interface WSLoginRequired {
   detail?: string;
   /** The session's account, when it isn't System. */
   account_id?: string;
-  login_kind?: "browser" | "terminal" | "api_key";
+  login_kind?: "browser" | "api_key" | "provider_key";
 }
 
 export interface WSDispatchAck {

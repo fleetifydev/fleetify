@@ -1,7 +1,15 @@
 import { createSessionsWebSocket } from "@/lib/api";
 import { awaitConfigPatch } from "@/lib/session-config-sync";
 import { errorType } from "@/lib/log";
-import { useChatStore, pushChatAuthRequired, markAuthSignedIn, pushChatError, pushCliLogin } from "@/stores/chat-store";
+import {
+  useChatStore,
+  pushChatAuthRequired,
+  markAuthSignedIn,
+  pushChatError,
+  pushCliLogin,
+  updateCliLogin,
+} from "@/stores/chat-store";
+import { loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import { useAppStore } from "@/stores/app-store";
 import type { WSServerMessage, ImageBlock } from "@/types/chat";
 import type { Attachment } from "@/components/chat/chat-input";
@@ -1670,12 +1678,13 @@ class WSManager {
           break;
         }
         const kind = data.login_kind;
+        this.watchSignIns();
         pushCliLogin(sessionId, {
           provider,
           detail: typeof data.detail === "string" ? data.detail : undefined,
           accountId: typeof data.account_id === "string" ? data.account_id : undefined,
           loginKind:
-            kind === "browser" || kind === "terminal" || kind === "api_key" ? kind : undefined,
+            kind === "browser" || kind === "api_key" || kind === "provider_key" ? kind : undefined,
         });
         break;
       }
@@ -1807,6 +1816,43 @@ class WSManager {
    *  a 2nd `login_required` for the same turn surfaces a normal error instead.
    *  Cleared on the next user-initiated `send`. */
   private loginRetried = new Set<string>();
+  private watchingSignIns = false;
+
+  /** Resume every session waiting on an agent's sign-in the moment it
+   *  succeeds, wherever it happened — the chat card, a provider card in
+   *  Settings or onboarding, a saved key — and whether or not the session's
+   *  card is on screen. Started with the first sign-in card. */
+  private watchSignIns() {
+    if (this.watchingSignIns) return;
+    this.watchingSignIns = true;
+    useCliLoginStore.subscribe((state, prev) => {
+      for (const login of Object.values(state.logins)) {
+        if (login.phase !== "success" || prev.logins[login.key]?.phase === "success") continue;
+        void this.resumeSignedIn(login.key);
+      }
+    });
+  }
+
+  /** Resume the sessions whose sign-in card waits on this agent and account
+   *  (`loginKey`), marking each card signed in. */
+  private async resumeSignedIn(key: string) {
+    const sessions = useChatStore.getState().sessions;
+    for (const [sessionId, session] of Object.entries(sessions)) {
+      let provider: string | null = null;
+      for (const m of session.messages) {
+        for (const c of m.content) {
+          if (c.type === "cli_login" && !c.signed_in && loginKey(c.provider, c.account_id) === key) {
+            provider = c.provider;
+          }
+        }
+      }
+      if (!provider) continue;
+      updateCliLogin(sessionId, provider, { signed_in: true });
+      if (!(await this.resumeAfterLogin(sessionId))) {
+        updateCliLogin(sessionId, provider, { resumed: false });
+      }
+    }
+  }
 
   async send(sessionId: string, text: string, attachments?: Attachment[]) {
     const store = useChatStore.getState();

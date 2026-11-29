@@ -134,6 +134,7 @@ pub fn router() -> Router<AppState> {
         .route("/providers/catalog", get(providers_catalog))
         .route("/providers/health", get(http_health))
         .route("/agents/scan", get(scan_agents_cached))
+        .route("/agents/{id}/auth", get(agent_auth_status))
         .route("/agents/{id}/models", get(list_agent_models))
         .route("/providers/{id}/models", get(list_provider_models))
         .route(
@@ -1396,6 +1397,14 @@ pub async fn scan_all_agents() -> HashMap<String, Value> {
             )
             .await;
             let login = cli_auth::login_spec(spec.id);
+            // The providers a key-based sign-in offers (Hermes).
+            let key_providers: Vec<Value> = match login.map(|l| l.kind) {
+                Some(cli_auth::LoginKind::ProviderKey) => cli_auth::HERMES_KEY_PROVIDERS
+                    .iter()
+                    .map(|(id, label)| json!({ "id": id, "label": label }))
+                    .collect(),
+                _ => Vec::new(),
+            };
             (
                 spec.id.to_string(),
                 json!({
@@ -1409,14 +1418,41 @@ pub async fn scan_all_agents() -> HashMap<String, Value> {
                     "path": path,
                     "install_hint": resolve_install_hint(spec),
                     "login_hint": spec.login_hint,
-                    // How Fleetify signs it in: "browser" | "terminal" | "api_key".
+                    // How Fleetify signs it in: "browser" | "api_key" |
+                    // "provider_key"; null when it needs no sign-in.
                     "login_kind": login.map(|l| l.kind),
+                    "key_providers": key_providers,
                 }),
             )
         },
     ))
     .await;
     rows.into_iter().collect()
+}
+
+#[derive(Deserialize)]
+struct AuthQuery {
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+/// GET /agents/{id}/auth?account_id= — is this one agent installed and
+/// signed in, for that account (System when absent)? A running sign-in polls
+/// it, so it checks just this agent rather than rescanning all of them.
+async fn agent_auth_status(
+    Path(id): Path<String>,
+    Query(q): Query<AuthQuery>,
+) -> Result<Json<Value>, crate::routers::ApiError> {
+    let spec = crate::providers::find_agent(&id)
+        .ok_or_else(|| crate::routers::ApiError::NotFound(format!("unknown CLI agent {id}")))?;
+    let installed = cli_auth::detect_install(spec).await.is_some();
+    let authenticated = installed
+        && crate::services::accounts::account_signed_in(spec.id, q.account_id.as_deref()).await;
+    Ok(Json(json!({
+        "id": spec.id,
+        "installed": installed,
+        "authenticated": authenticated,
+    })))
 }
 
 /// How long a scan stays fresh. Signing in or out happens outside Fleetify
@@ -1708,12 +1744,15 @@ fn providers_scan_payload(agents: &HashMap<String, Value>, ollama: Value) -> Val
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         };
+        let field = |key: &str| row.and_then(|r| r.get(key)).cloned().unwrap_or(Value::Null);
         out.insert(
             spec.id.replace('-', "_"),
             json!({
                 "installed": flag("installed"),
                 "authenticated": flag("authenticated"),
-                "path": row.and_then(|r| r.get("path")).cloned().unwrap_or(Value::Null),
+                "path": field("path"),
+                "login_kind": field("login_kind"),
+                "key_providers": field("key_providers"),
             }),
         );
     }
@@ -2132,7 +2171,7 @@ mod tests {
         let mut agents = HashMap::new();
         agents.insert(
             "kimi-code".to_string(),
-            json!({"installed": true, "authenticated": true, "path": "/usr/bin/kimi"}),
+            json!({"installed": true, "authenticated": true, "path": "/usr/bin/kimi", "login_kind": "browser"}),
         );
         agents.insert(
             "antigravity-cli".to_string(),
@@ -2142,6 +2181,8 @@ mod tests {
         assert_eq!(v["kimi_code"]["installed"], true);
         assert_eq!(v["kimi_code"]["authenticated"], true);
         assert_eq!(v["kimi_code"]["path"], "/usr/bin/kimi");
+        // Onboarding signs agents in the same way Settings does.
+        assert_eq!(v["kimi_code"]["login_kind"], "browser");
         assert_eq!(v["antigravity_cli"]["installed"], true);
         assert_eq!(v["antigravity_cli"]["authenticated"], false);
         // Every CLI agent has a bucket, scanned or not.
@@ -2156,6 +2197,24 @@ mod tests {
         assert_eq!(v["claude_code"]["installed"], false);
         assert!(v.get("ollama").is_some());
         assert!(v.get("env_keys").is_some());
+    }
+
+    #[tokio::test]
+    async fn agent_auth_status_answers_for_one_agent() {
+        let Json(v) = agent_auth_status(
+            Path("claude-code".to_string()),
+            Query(AuthQuery { account_id: None }),
+        )
+        .await
+        .expect("known agent");
+        assert_eq!(v["id"], "claude-code");
+        assert!(v["installed"].is_boolean() && v["authenticated"].is_boolean());
+        assert!(agent_auth_status(
+            Path("not-an-agent".to_string()),
+            Query(AuthQuery { account_id: None }),
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]
@@ -2174,8 +2233,14 @@ mod tests {
         assert_eq!(snapshot["opencode"]["auth_required"], false);
         assert_eq!(snapshot["claude-code"]["auth_required"], true);
         assert_eq!(snapshot["claude-code"]["login_kind"], "browser");
-        assert_eq!(snapshot["hermes-agent"]["login_kind"], "terminal");
+        assert_eq!(snapshot["antigravity-cli"]["login_kind"], "browser");
+        assert_eq!(snapshot["hermes-agent"]["login_kind"], "provider_key");
+        assert_eq!(
+            snapshot["hermes-agent"]["key_providers"][0]["id"],
+            "openrouter"
+        );
         assert_eq!(snapshot["antigravity-sdk"]["login_kind"], "api_key");
+        assert!(snapshot["opencode"]["login_kind"].is_null());
         assert_eq!(snapshot["claude-code"]["login_hint"], "claude auth login");
     }
 

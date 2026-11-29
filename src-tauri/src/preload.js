@@ -317,18 +317,28 @@ document.addEventListener("mousedown", function (e) {
             accountId: String(accountId || ""),
           });
         },
-        openAccountLogin: function (id, accountId) {
-          return invoke("providers_open_account_login", {
-            id: String(id || ""),
-            accountId: String(accountId || ""),
-          });
-        },
-        // Run an agent's browser / device login without a terminal — the
-        // in-chat sign-in card. `accountId` is the session's account: absent
-        // or "system" signs in the real HOME, a saved account its own dir.
+        // Start an agent's own sign-in out of sight (no terminal). `accountId`
+        // picks the account: absent or "system" signs in the real HOME, a
+        // saved account its own dir.
         startAgentLogin: function (id, accountId) {
           return invoke("agent_login_default", {
             id: String(id || ""),
+            accountId: accountId ? String(accountId) : null,
+          });
+        },
+        // Answer a running sign-in's prompt (a code pasted from the browser).
+        submitLoginInput: function (ptyId, text) {
+          return invoke("agent_login_submit", {
+            ptyId: String(ptyId || ""),
+            text: String(text || ""),
+          });
+        },
+        // Sign Hermes in with one of its providers' keys.
+        addProviderKey: function (id, provider, key, accountId) {
+          return invoke("agent_add_provider_key", {
+            id: String(id || ""),
+            provider: String(provider || ""),
+            key: String(key || ""),
             accountId: accountId ? String(accountId) : null,
           });
         },

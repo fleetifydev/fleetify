@@ -1,12 +1,12 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const loginModal = vi.hoisted(() => ({ props: null as null | { ptyId: string; title: string } }));
-vi.mock("@/components/settings/shared/login-terminal-modal", () => ({
-  LoginTerminalModal: (p: { ptyId: string; title: string }) => {
-    loginModal.props = p;
-    return <div role="dialog">login {p.ptyId}</div>;
-  },
+// The sign-in's status checks and the scan refresh go to the backend.
+const apiFetch = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  apiFetch,
+  backendFetch: apiFetch,
 }));
 // The accounts list has its own tests; keep it out of these.
 vi.mock("@/components/settings/shared/accounts-manager", () => ({
@@ -15,6 +15,7 @@ vi.mock("@/components/settings/shared/accounts-manager", () => ({
 
 import { AgentCard, type AgentScanEntry } from "../agent-card";
 import type { ProviderSpec } from "@/lib/providers-api";
+import { resetCliLoginStoreForTests } from "@/stores/cli-login-store";
 
 const spec: ProviderSpec = {
   id: "claude-code",
@@ -47,15 +48,27 @@ const uninstalledScan: AgentScanEntry = {
   path: null,
 };
 
-const openAccountLogin = vi.fn();
+const startAgentLogin = vi.fn();
+const addProviderKey = vi.fn();
+const ptyBuffer = vi.fn();
 
 beforeEach(() => {
-  loginModal.props = null;
-  openAccountLogin.mockReset().mockResolvedValue({ ok: true, pty_id: "pty-9" });
+  resetCliLoginStoreForTests();
+  startAgentLogin.mockReset().mockResolvedValue({ ok: true, pty_id: "pty-9" });
+  addProviderKey.mockReset().mockResolvedValue({ ok: true });
+  ptyBuffer.mockReset().mockResolvedValue({ ok: true, data: "" });
+  apiFetch.mockReset().mockResolvedValue({
+    ok: true,
+    json: async () => ({ id: "claude-code", installed: true, authenticated: false }),
+  });
   (window as any).electronAPI = {
     installProvider: vi.fn().mockResolvedValue({ success: true }),
+    onPtyExit: () => () => {},
+    ptyBuffer,
+    ptyKill: vi.fn(),
     providers: {
-      openAccountLogin,
+      startAgentLogin,
+      addProviderKey,
       listCatalog: vi.fn().mockResolvedValue({ ok: true, tiles: [] }),
       onChanged: () => () => {},
     },
@@ -177,31 +190,78 @@ describe("AgentCard", () => {
     expect(screen.getByText("Signed in")).toBeInTheDocument();
   });
 
-  it("offers a Sign in button that runs the login in a terminal for the System account", async () => {
-    const onChanged = vi.fn();
+  it("signs the System account in right in the card, with no terminal", async () => {
     render(
       <AgentCard
         spec={spec}
-        scan={{ ...installedScan, authenticated: false }}
-        onChanged={onChanged}
+        scan={{ ...installedScan, authenticated: false, login_kind: "browser" }}
+        onChanged={() => {}}
       />,
     );
     expect(screen.getByText("Sign in required")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Claude Code/ }));
-    // The command users would type is still shown, with the right command.
+    // The command users would type is still offered.
     expect(screen.getByText("claude auth login")).toBeInTheDocument();
+    ptyBuffer.mockResolvedValue({
+      ok: true,
+      data: "If the browser didn't open, visit:\nhttps://claude.ai/oauth/authorize?abc\nPaste code here if prompted > ",
+    });
     fireEvent.click(screen.getByRole("button", { name: /Sign in to Claude Code/ }));
-    await waitFor(() => expect(openAccountLogin).toHaveBeenCalledWith("claude-code", "system"));
-    expect(await screen.findByRole("dialog")).toHaveTextContent("pty-9");
-    expect(loginModal.props?.title).toBe("Claude Code");
+    await waitFor(() => expect(startAgentLogin).toHaveBeenCalledWith("claude-code", null));
+    // The card's own status says so, and the sign-in shows up inside it.
+    expect(await screen.findByText("Signing in…")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: /Open the sign-in page/ })).toHaveAttribute(
+      "href",
+      "https://claude.ai/oauth/authorize?abc",
+    );
+    expect(screen.getByLabelText("Sign-in code")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("shows why a sign-in couldn't start", async () => {
-    openAccountLogin.mockResolvedValue({ ok: false, error: "claude not found" });
-    render(<AgentCard spec={spec} scan={{ ...installedScan, authenticated: false }} onChanged={() => {}} />);
+  it("shows why a sign-in couldn't start, with Try again", async () => {
+    startAgentLogin.mockResolvedValue({ ok: false, error: "claude not found" });
+    render(
+      <AgentCard
+        spec={spec}
+        scan={{ ...installedScan, authenticated: false, login_kind: "browser" }}
+        onChanged={() => {}}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: /Claude Code/ }));
     fireEvent.click(screen.getByRole("button", { name: /Sign in to Claude Code/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("claude not found");
+    fireEvent.click(screen.getByRole("button", { name: /Try again/ }));
+    await waitFor(() => expect(startAgentLogin).toHaveBeenCalledTimes(2));
+  });
+
+  it("connects Hermes with a provider key in the card", async () => {
+    const hermes: ProviderSpec = { ...spec, id: "hermes-agent", display_name: "Hermes Agent", login_hint: "hermes model" };
+    apiFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: "hermes-agent", installed: true, authenticated: true }),
+    });
+    render(
+      <AgentCard
+        spec={hermes}
+        scan={{
+          ...installedScan,
+          id: "hermes-agent",
+          display_name: "Hermes Agent",
+          authenticated: false,
+          login_hint: "hermes model",
+          login_kind: "provider_key",
+          key_providers: [{ id: "openrouter", label: "OpenRouter" }],
+        }}
+        onChanged={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Hermes Agent/ }));
+    expect(screen.queryByRole("button", { name: /Sign in to Hermes/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Hermes Agent provider API key"), { target: { value: "sk-or-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save/ }));
+    await waitFor(() =>
+      expect(addProviderKey).toHaveBeenCalledWith("hermes-agent", "openrouter", "sk-or-1", null),
+    );
   });
 
   it("says it couldn't check instead of claiming Not installed when the scan failed", () => {

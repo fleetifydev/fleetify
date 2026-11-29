@@ -1,9 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/posthog", () => ({ capture: vi.fn() }));
+// A saved key's success refreshes the agent scan.
+vi.mock("@/stores/agent-scan-store", () => ({
+  useAgentScanStore: { getState: () => ({ refresh: vi.fn().mockResolvedValue({}) }) },
+}));
 
 import { wsManager } from "@/services/ws-manager";
 import { useChatStore } from "@/stores/chat-store";
+import { resetCliLoginStoreForTests, useCliLoginStore } from "@/stores/cli-login-store";
 import type { CliLoginBlock } from "@/types/chat";
 
 type Internals = {
@@ -25,6 +30,7 @@ let sent: Record<string, unknown>[] = [];
 
 beforeEach(() => {
   useChatStore.setState({ sessions: {} });
+  resetCliLoginStoreForTests();
   sent = [];
   vi.spyOn(m, "ensureConnected").mockResolvedValue(undefined);
   vi.spyOn(m, "_sendOrQueue").mockImplementation((p) => {
@@ -84,5 +90,38 @@ describe("login_required", () => {
     event("s-d", { type: "status", status: "done" });
     expect(await wsManager.resumeAfterLogin("s-d")).toBe(true);
     expect(sent.at(-1)).toMatchObject({ message: "[fleet:resume]\ndispatch this" });
+  });
+
+  it("carries how the agent signs in, and none for an agent Fleetify can't sign in", () => {
+    event("s-k", { type: "login_required", provider: "hermes-agent", login_kind: "provider_key" });
+    event("s-o", { type: "login_required", provider: "opencode" });
+    expect(cards("s-k")[0]!.login_kind).toBe("provider_key");
+    expect(cards("s-o")[0]!.login_kind).toBeUndefined();
+  });
+});
+
+describe("a sign-in anywhere resumes the waiting sessions", () => {
+  it("resumes every session waiting on that agent and account, card on screen or not", async () => {
+    await wsManager.send("s-1", "first");
+    event("s-1", { type: "login_required", provider: "claude-code" });
+    await wsManager.send("s-2", "second");
+    event("s-2", { type: "login_required", provider: "claude-code" });
+    // A session on another account keeps waiting.
+    await wsManager.send("s-3", "third");
+    event("s-3", { type: "login_required", provider: "claude-code", account_id: "acc-work" });
+
+    // Signed in from Settings, say: no card did anything.
+    useCliLoginStore.getState().markSignedIn("claude-code");
+    await vi.waitFor(() => expect(sent.filter((p) => p.type === "send" && String(p.message).startsWith("[fleet:resume]"))).toHaveLength(2));
+    expect(cards("s-1")[0]!.signed_in).toBe(true);
+    expect(cards("s-2")[0]!.signed_in).toBe(true);
+    expect(cards("s-3")[0]!.signed_in).toBeFalsy();
+  });
+
+  it("marks the card when there was no prompt left to resume", async () => {
+    event("s-4", { type: "login_required", provider: "codex-cli" });
+    useCliLoginStore.getState().markSignedIn("codex-cli");
+    await vi.waitFor(() => expect(cards("s-4")[0]!.resumed).toBe(false));
+    expect(cards("s-4")[0]!.signed_in).toBe(true);
   });
 });

@@ -563,18 +563,23 @@ pub async fn python_module_installed(module: &str) -> PythonProbe {
 
 // ─── Signing in ──────────────────────────────────────────────────────────
 
-/// How Fleetify signs an agent in.
+/// How Fleetify signs an agent in. Nothing here shows a terminal: the
+/// login runs out of sight and the provider's card shows what the user
+/// needs (a link, a device code, a field for a pasted code, a key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoginKind {
-    /// A login command that opens the browser and finishes on its own (a
-    /// localhost callback or a device code). Runs without a terminal; its
-    /// output carries the sign-in URL and, for device flows, a code.
+    /// The agent's own login command. It opens the browser itself and
+    /// finishes on its own (a localhost callback or a device code); its
+    /// output carries the sign-in URL, a device code, or a prompt for a code
+    /// the browser hands back, which the card answers through stdin.
     Browser,
-    /// An interactive command (a menu or a TUI) that needs a terminal.
-    Terminal,
-    /// No login command: the user pastes an API key.
+    /// The user pastes an API key (the Antigravity SDK's Gemini key).
     ApiKey,
+    /// The user picks one of the agent's providers and pastes its key
+    /// (Hermes: `hermes auth add <provider> --api-key <key>`, see
+    /// [`HERMES_KEY_PROVIDERS`]).
+    ProviderKey,
 }
 
 /// The command Fleetify runs to sign an agent in. `argv[0]` is the agent's
@@ -583,28 +588,84 @@ pub enum LoginKind {
 pub struct LoginSpec {
     pub kind: LoginKind,
     pub argv: &'static [&'static str],
+    /// Run it in a hidden pseudo-terminal: the agent prints its sign-in
+    /// prompt only to a terminal (agy writes nothing to a pipe).
+    pub tty: bool,
 }
 
-/// How to sign `id` in. Verified against each CLI's own login command
-/// (2026-11-28): `claude login` is not one (`claude auth login` is), Grok's
-/// device flow prints a URL and code instead of needing a local browser,
-/// `agy` has no login subcommand (its TUI signs in on first run), and
-/// `hermes model` / `opencode auth login` are interactive menus.
+/// How to sign `id` in; `None` when it needs no sign-in (OpenCode runs its
+/// free models without one). Verified against each CLI (2026-11-28/29):
+/// `claude login` is not a command (`claude auth login` is); Grok's device
+/// flow prints a URL and code; `agy` has no login subcommand, but a print
+/// run prints its Google sign-in URL, waits 60 s for the browser callback,
+/// and otherwise asks for the authorization code ("Or, paste the
+/// authorization code here and press Enter:"); Hermes' `hermes model` is an
+/// interactive menu, while `hermes auth add <provider> --api-key` is its
+/// documented non-interactive path. Every browser login here opens the
+/// sign-in page itself (agy too, in its terminal; checked 2026-11-29).
 pub fn login_spec(id: &str) -> Option<LoginSpec> {
-    let (kind, argv): (LoginKind, &'static [&'static str]) = match id {
-        "claude-code" => (LoginKind::Browser, &["claude", "auth", "login"]),
-        "codex-cli" => (LoginKind::Browser, &["codex", "login"]),
-        "kimi-code" => (LoginKind::Browser, &["kimi", "login"]),
-        "github-copilot" => (LoginKind::Browser, &["copilot", "login"]),
-        "cursor-cli" => (LoginKind::Browser, &["cursor-agent", "login"]),
-        "grok-build" => (LoginKind::Browser, &["grok", "login", "--device-auth"]),
-        "opencode" => (LoginKind::Terminal, &["opencode", "auth", "login"]),
-        "hermes-agent" => (LoginKind::Terminal, &["hermes", "model"]),
-        "antigravity-cli" => (LoginKind::Terminal, &["agy"]),
-        "antigravity-sdk" => (LoginKind::ApiKey, &[]),
+    let (kind, argv, tty): (LoginKind, &'static [&'static str], bool) = match id {
+        "claude-code" => (LoginKind::Browser, &["claude", "auth", "login"], false),
+        "codex-cli" => (LoginKind::Browser, &["codex", "login"], false),
+        "kimi-code" => (LoginKind::Browser, &["kimi", "login"], false),
+        "github-copilot" => (LoginKind::Browser, &["copilot", "login"], false),
+        "cursor-cli" => (LoginKind::Browser, &["cursor-agent", "login"], false),
+        "grok-build" => (
+            LoginKind::Browser,
+            &["grok", "login", "--device-auth"],
+            false,
+        ),
+        // Signed in, the prompt would run; the card stops the process as
+        // soon as the login lands, so it never gets that far.
+        "antigravity-cli" => (
+            LoginKind::Browser,
+            &[
+                "agy",
+                "-p",
+                "Reply with the single word OK.",
+                "--print-timeout",
+                "3m",
+            ],
+            true,
+        ),
+        "hermes-agent" => (LoginKind::ProviderKey, &["hermes", "auth", "add"], false),
+        "antigravity-sdk" => (LoginKind::ApiKey, &[], false),
         _ => return None,
     };
-    Some(LoginSpec { kind, argv })
+    Some(LoginSpec { kind, argv, tty })
+}
+
+/// The Hermes providers Fleetify adds a key for (`id`, label): ids from
+/// Hermes' provider registry (`hermes_cli/auth.py`, 2026-11-28) for
+/// key-based providers. OAuth providers stay with `hermes model`.
+pub const HERMES_KEY_PROVIDERS: &[(&str, &str)] = &[
+    ("openrouter", "OpenRouter"),
+    ("anthropic", "Anthropic"),
+    ("openai-api", "OpenAI"),
+    ("deepseek", "DeepSeek"),
+    ("xai", "xAI"),
+    ("zai", "Z.AI / GLM"),
+    ("kimi-coding", "Kimi / Moonshot"),
+    ("nvidia", "NVIDIA NIM"),
+    ("huggingface", "Hugging Face"),
+];
+
+/// The argv that adds `key` for Hermes provider `provider`, or `None` when
+/// the provider isn't one we offer. `hermes auth add` takes the key as an
+/// argument (its documented non-interactive form); the process lives for
+/// a moment and is never logged.
+pub fn hermes_key_argv(provider: &str, key: &str) -> Option<Vec<String>> {
+    let key = key.trim();
+    if key.is_empty() || !HERMES_KEY_PROVIDERS.iter().any(|(id, _)| *id == provider) {
+        return None;
+    }
+    Some(vec![
+        "auth".into(),
+        "add".into(),
+        provider.into(),
+        "--api-key".into(),
+        key.into(),
+    ])
 }
 
 #[cfg(test)]
@@ -944,12 +1005,14 @@ mod tests {
     }
 
     #[test]
-    fn every_cli_agent_has_a_login_spec_and_real_commands() {
+    fn every_agent_that_needs_a_sign_in_has_a_way_to_sign_in() {
         for s in crate::providers::list_cli_agents() {
-            let l = login_spec(s.id).unwrap_or_else(|| panic!("{} has no login spec", s.id));
-            match l.kind {
-                LoginKind::ApiKey => assert!(l.argv.is_empty()),
-                _ => assert!(!l.argv.is_empty(), "{} has an empty login argv", s.id),
+            match login_spec(s.id) {
+                None => assert!(!sign_in_required(s.id), "{} has no login spec", s.id),
+                Some(l) => match l.kind {
+                    LoginKind::ApiKey => assert!(l.argv.is_empty()),
+                    _ => assert!(!l.argv.is_empty(), "{} has an empty login argv", s.id),
+                },
             }
         }
         assert_eq!(
@@ -960,6 +1023,20 @@ mod tests {
             login_spec("grok-build").unwrap().argv,
             &["grok", "login", "--device-auth"]
         );
+        // agy prints its sign-in prompt only to a terminal.
+        let agy = login_spec("antigravity-cli").unwrap();
+        assert!(agy.tty && agy.argv[..2] == ["agy", "-p"]);
+        assert!(login_spec("opencode").is_none());
+    }
+
+    #[test]
+    fn hermes_keys_go_to_known_providers_only() {
+        assert_eq!(
+            hermes_key_argv("openrouter", " sk-or-1 ").unwrap(),
+            ["auth", "add", "openrouter", "--api-key", "sk-or-1"]
+        );
+        assert!(hermes_key_argv("--help", "x").is_none());
+        assert!(hermes_key_argv("openrouter", "  ").is_none());
     }
 
     #[test]

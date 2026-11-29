@@ -50,13 +50,13 @@ describe("pushCliLogin", () => {
 });
 
 describe("updateCliLogin", () => {
-  it("records progress on the newest card for that agent", () => {
+  it("records the result on the newest card for that agent", () => {
     pushCliLogin("s1", { provider: "grok-build" });
     updateCliLogin("s1", "grok-build", { signed_in: true });
     pushCliLogin("s1", { provider: "grok-build" });
-    updateCliLogin("s1", "grok-build", { pty_id: "p2" });
+    updateCliLogin("s1", "grok-build", { signed_in: true, resumed: false });
     const [first, second] = blocks("s1");
-    expect(first!.pty_id).toBeUndefined();
-    expect(second!.pty_id).toBe("p2");
+    expect(first!.resumed).toBeUndefined();
+    expect(second).toMatchObject({ signed_in: true, resumed: false });
   });
 });

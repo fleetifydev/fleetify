@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { act } from "react";
 
@@ -7,33 +7,29 @@ import { act } from "react";
 
 const mocks = vi.hoisted(() => ({
   copyText: vi.fn(),
-  resume: vi.fn(),
   startLogin: vi.fn(),
-  openLogin: vi.fn(),
+  authStatus: vi.fn(),
+  submitInput: vi.fn(),
+  addProviderKey: vi.fn(),
   setKey: vi.fn(),
   backendFetch: vi.fn(),
-  terminalExit: null as ((code: number) => void) | null,
 }));
 vi.mock("@/lib/clipboard", () => ({ copyText: mocks.copyText }));
-vi.mock("@/services/ws-manager", () => ({ wsManager: { resumeAfterLogin: mocks.resume } }));
 vi.mock("@/lib/providers-api", () => ({
   providers: {
     startAgentLogin: mocks.startLogin,
-    openAccountLogin: mocks.openLogin,
+    agentAuthStatus: mocks.authStatus,
+    submitLoginInput: mocks.submitInput,
+    addProviderKey: mocks.addProviderKey,
     setKey: mocks.setKey,
   },
 }));
 vi.mock("@/lib/api", () => ({ backendFetch: mocks.backendFetch }));
-vi.mock("@/components/settings/shared/account-login-terminal", () => ({
-  AccountLoginTerminal: ({ ptyId, onExit }: { ptyId: string; onExit: (c: number) => void }) => {
-    mocks.terminalExit = onExit;
-    return <div data-testid="login-terminal">{ptyId}</div>;
-  },
-}));
 
 import { CliLoginCard } from "../cli-login-card";
 import { useChatStore } from "@/stores/chat-store";
-import { resetAgentScanStoreForTests } from "@/stores/agent-scan-store";
+import { resetAgentScanStoreForTests, useAgentScanStore } from "@/stores/agent-scan-store";
+import { loginKey, resetCliLoginStoreForTests, useCliLoginStore } from "@/stores/cli-login-store";
 import type { CliLoginBlock } from "@/types/chat";
 
 // Real `grok login --device-auth` and `claude auth login` output.
@@ -48,20 +44,11 @@ const CLAUDE_OUTPUT =
 let exitCb: ((info: { exitCode: number }) => void) | null = null;
 const ptyBuffer = vi.fn();
 const ptyKill = vi.fn();
-const ptyWrite = vi.fn();
 let seq = 0;
-let ptyId = "";
-
-function scanResponse(rows: Record<string, { authenticated: boolean }>) {
-  const body: Record<string, unknown> = {};
-  for (const [id, r] of Object.entries(rows)) {
-    body[id] = { id, display_name: id, installed: true, path: "/x", install_hint: "", login_hint: "", ...r };
-  }
-  return { ok: true, json: async () => body };
-}
+let signedIn = false;
 
 /** Put a sign-in block in the transcript and render it the way the
- *  transcript does: from the store, so the card's own updates flow back. */
+ *  transcript does: from the store, so updates to the block flow back. */
 function mount(block: Partial<CliLoginBlock> & { provider: string }) {
   const messageId = `msg-${++seq}`;
   const sessionId = `s-${seq}`;
@@ -81,20 +68,23 @@ function mount(block: Partial<CliLoginBlock> & { provider: string }) {
 
 beforeEach(() => {
   exitCb = null;
-  mocks.terminalExit = null;
+  signedIn = false;
   useChatStore.setState({ sessions: {} });
   resetAgentScanStoreForTests();
-  // A fresh login id per test: the card remembers exits by id across mounts.
-  ptyId = `pty-${++seq}`;
-  mocks.startLogin.mockReset().mockResolvedValue({ ok: true, pty_id: ptyId });
-  mocks.openLogin.mockReset().mockResolvedValue({ ok: true, pty_id: `${ptyId}-t` });
+  resetCliLoginStoreForTests();
+  mocks.startLogin.mockReset().mockResolvedValue({ ok: true, pty_id: `pty-${++seq}` });
+  mocks.authStatus.mockReset().mockImplementation(async (id: string) => ({
+    id,
+    installed: true,
+    authenticated: signedIn,
+  }));
+  mocks.submitInput.mockReset().mockResolvedValue({ ok: true });
+  mocks.addProviderKey.mockReset().mockResolvedValue({ ok: true });
   mocks.setKey.mockReset().mockResolvedValue({ ok: true });
   mocks.copyText.mockReset().mockResolvedValue(true);
-  mocks.resume.mockReset().mockResolvedValue(true);
-  mocks.backendFetch.mockReset().mockResolvedValue(scanResponse({}));
+  mocks.backendFetch.mockReset().mockResolvedValue({ ok: true, json: async () => ({}) });
   ptyBuffer.mockReset().mockResolvedValue({ ok: true, data: "" });
   ptyKill.mockReset();
-  ptyWrite.mockReset().mockResolvedValue(true);
   Object.defineProperty(window, "electronAPI", {
     configurable: true,
     value: {
@@ -104,138 +94,169 @@ beforeEach(() => {
       },
       ptyBuffer,
       ptyKill,
-      ptyWrite,
       openExternal: vi.fn(),
     },
   });
 });
 
-describe("CliLoginCard — browser / device logins", () => {
-  it("starts the agent's login once and shows the device URL and code", async () => {
+afterEach(() => resetCliLoginStoreForTests());
+
+describe("CliLoginCard — the agent's own login, out of sight", () => {
+  it("starts the login by itself, once, and shows the sign-in page and device code", async () => {
     ptyBuffer.mockResolvedValue({ ok: true, data: GROK_OUTPUT });
-    mount({ provider: "grok-build", login_kind: "browser" });
+    const { unmount, Harness } = mount({ provider: "grok-build", login_kind: "browser" });
     await waitFor(() => expect(screen.getByText("42EN-YCNG")).toBeInTheDocument());
     expect(mocks.startLogin).toHaveBeenCalledTimes(1);
     expect(mocks.startLogin).toHaveBeenCalledWith("grok-build", null);
-    expect(screen.getByRole("link").getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: /Open the sign-in page/ }).getAttribute("href")).toBe(
       "https://accounts.x.ai/oauth2/device?user_code=42EN-YCNG",
     );
     fireEvent.click(screen.getByRole("button", { name: /Copy/i }));
     expect(mocks.copyText).toHaveBeenCalledWith("42EN-YCNG");
-  });
-
-  it("checks the agent after a clean exit, then resumes the prompt", async () => {
-    mocks.backendFetch.mockResolvedValue(scanResponse({ "claude-code": { authenticated: true } }));
-    const { sessionId } = mount({ provider: "claude-code", login_kind: "browser" });
-    await waitFor(() => expect(exitCb).not.toBeNull());
-    await act(async () => exitCb!({ exitCode: 0 }));
-
-    await waitFor(() => expect(screen.getByText(/Signed in to claude-code/)).toBeInTheDocument());
-    expect(mocks.backendFetch).toHaveBeenCalledWith("/api/agents/scan?refresh=1", expect.anything());
-    expect(mocks.resume).toHaveBeenCalledWith(sessionId);
-    // The block remembers the result, so a remount shows the result line.
-    const block = useChatStore.getState().sessions[sessionId]!.messages[0]!.content[0] as CliLoginBlock;
-    expect(block.signed_in).toBe(true);
-  });
-
-  it("doesn't resume when the login exited but the agent still isn't signed in", async () => {
-    mocks.backendFetch.mockResolvedValue(scanResponse({ "codex-cli": { authenticated: false } }));
-    mount({ provider: "codex-cli", login_kind: "browser" });
-    await waitFor(() => expect(exitCb).not.toBeNull());
-    await act(async () => exitCb!({ exitCode: 0 }));
-    await waitFor(() => expect(screen.getByText(/still isn’t signed in/)).toBeInTheDocument());
-    expect(mocks.resume).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: /Try again/i })).toBeInTheDocument();
-  });
-
-  it("shows an error with Try again on a failed exit", async () => {
-    mount({ provider: "grok-build", login_kind: "browser" });
-    await waitFor(() => expect(exitCb).not.toBeNull());
-    await act(async () => exitCb!({ exitCode: 1 }));
-    expect(screen.getByText(/Couldn.t sign in to grok-build|Couldn.t sign in to Grok Build/)).toBeInTheDocument();
-    expect(screen.getByText(/exited with code 1/)).toBeInTheDocument();
-    expect(mocks.resume).not.toHaveBeenCalled();
-  });
-
-  it("quotes what the agent said without Fleetify's ACP plumbing", async () => {
-    mount({
-      provider: "grok-build",
-      login_kind: "browser",
-      detail: "session/new failed: ACP error -32000: Authentication required — no auth method id provided",
-    });
-    expect(
-      await screen.findByText(/said: “Authentication required — no auth method id provided”/),
-    ).toBeInTheDocument();
-  });
-
-  it("shows why the login couldn't start", async () => {
-    mocks.startLogin.mockResolvedValue({ ok: false, error: "grok not found" });
-    mount({ provider: "grok-build", login_kind: "browser" });
-    await waitFor(() => expect(screen.getByText(/grok not found/)).toBeInTheDocument());
-    expect(mocks.resume).not.toHaveBeenCalled();
-  });
-
-  it("passes a pasted code to Claude Code's login", async () => {
-    ptyBuffer.mockResolvedValue({ ok: true, data: CLAUDE_OUTPUT });
-    mount({ provider: "claude-code", login_kind: "browser" });
-    const input = await screen.findByLabelText("Sign-in code");
-    fireEvent.change(input, { target: { value: "abc#def" } });
-    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
-    await waitFor(() => expect(ptyWrite).toHaveBeenCalledWith(ptyId, "abc#def\n"));
-    expect(await screen.findByText(/Code sent/)).toBeInTheDocument();
-  });
-
-  it("signs in the session's account and trusts a clean exit for it", async () => {
-    mocks.backendFetch.mockResolvedValue(scanResponse({ "claude-code": { authenticated: false } }));
-    mount({ provider: "claude-code", login_kind: "browser", account_id: "acc-1" });
-    await waitFor(() => expect(exitCb).not.toBeNull());
-    expect(mocks.startLogin).toHaveBeenCalledWith("claude-code", "acc-1");
-    await act(async () => exitCb!({ exitCode: 0 }));
-    // The scan only sees the System account, so it can't veto this one.
-    await waitFor(() => expect(mocks.resume).toHaveBeenCalled());
-  });
-
-  it("re-attaches to the running login after a remount instead of starting another", async () => {
-    const first = mount({ provider: "grok-build", login_kind: "browser" });
-    await waitFor(() => expect(mocks.startLogin).toHaveBeenCalledTimes(1));
-    await waitFor(() => {
-      const b = useChatStore.getState().sessions[first.sessionId]!.messages[0]!.content[0] as CliLoginBlock;
-      expect(b.pty_id).toBe(ptyId);
-    });
-    first.unmount();
-    render(<first.Harness />);
-    await waitFor(() => expect(ptyBuffer).toHaveBeenCalledWith(ptyId));
+    // No terminal anywhere.
+    expect(screen.queryByTestId("login-terminal")).toBeNull();
+    // A remount joins the running login instead of starting another.
+    unmount();
+    render(<Harness />);
+    await waitFor(() => expect(screen.getByText("42EN-YCNG")).toBeInTheDocument());
     expect(mocks.startLogin).toHaveBeenCalledTimes(1);
   });
 
-  it("says to send again when there's nothing to resume", async () => {
-    mocks.resume.mockResolvedValue(false);
-    mocks.backendFetch.mockResolvedValue(scanResponse({ "grok-build": { authenticated: true } }));
-    mount({ provider: "grok-build", login_kind: "browser" });
+  it("asks for a code only once the agent does, and passes it to the login", async () => {
+    mount({ provider: "claude-code", login_kind: "browser" });
+    await waitFor(() => expect(mocks.startLogin).toHaveBeenCalled());
+    expect(screen.queryByLabelText("Sign-in code")).toBeNull();
+    ptyBuffer.mockResolvedValue({ ok: true, data: CLAUDE_OUTPUT });
+    const input = await screen.findByLabelText("Sign-in code");
+    fireEvent.change(input, { target: { value: "abc#123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(mocks.submitInput).toHaveBeenCalledWith(expect.stringMatching(/^pty-/), "abc#123"));
+    expect(await screen.findByText(/Code sent/)).toBeInTheDocument();
+  });
+
+  it("shows the result once the sign-in lands and the block records it", async () => {
+    const { sessionId } = mount({ provider: "claude-code", login_kind: "browser" });
     await waitFor(() => expect(exitCb).not.toBeNull());
+    signedIn = true;
     await act(async () => exitCb!({ exitCode: 0 }));
-    await waitFor(() => expect(screen.getByText(/Send your message again/)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(useCliLoginStore.getState().logins[loginKey("claude-code")]?.phase).toBe("success"),
+    );
+    // The WS manager resumes the prompt and marks the block; the card shows it.
+    act(() => {
+      const msgs = useChatStore.getState().sessions[sessionId]!.messages;
+      useChatStore.getState().setMessages(sessionId, [
+        { ...msgs[0]!, content: [{ ...(msgs[0]!.content[0] as CliLoginBlock), signed_in: true }] },
+      ]);
+    });
+    expect(screen.getByText(/Signed in to Claude Code — resuming your message/)).toBeInTheDocument();
+  });
+
+  it("says to send again when there was nothing to resume", () => {
+    mount({ provider: "claude-code", login_kind: "browser", signed_in: true, resumed: false });
+    expect(screen.getByText(/Send your message again/)).toBeInTheDocument();
+    expect(mocks.startLogin).not.toHaveBeenCalled();
+  });
+
+  it("shows why a login failed, with Try again", async () => {
+    mount({ provider: "codex-cli", login_kind: "browser" });
+    await waitFor(() => expect(exitCb).not.toBeNull());
+    ptyBuffer.mockResolvedValue({ ok: false, exited: true, exitCode: 1, data: "Error: the sign-in was denied\n" });
+    await act(async () => exitCb!({ exitCode: 1 }));
+    expect(await screen.findByText(/The sign-in stopped: Error: the sign-in was denied/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Try again/ }));
+    await waitFor(() => expect(mocks.startLogin).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows why a login couldn't start", async () => {
+    mocks.startLogin.mockResolvedValue({ ok: false, error: "grok not found" });
+    mount({ provider: "grok-build", login_kind: "browser" });
+    expect(await screen.findByText(/grok not found/)).toBeInTheDocument();
+    expect(screen.getByText(/Settings → Providers/)).toBeInTheDocument();
+  });
+
+  it("stops the login on Cancel and doesn't restart it on a remount", async () => {
+    const { unmount, Harness } = mount({ provider: "claude-code", login_kind: "browser" });
+    await waitFor(() => expect(exitCb).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(ptyKill).toHaveBeenCalled();
+    expect(await screen.findByText(/Sign-in cancelled/)).toBeInTheDocument();
+    unmount();
+    render(<Harness />);
+    expect(screen.getByText(/Sign-in cancelled/)).toBeInTheDocument();
+    expect(mocks.startLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it("signs in the session's account, not System", async () => {
+    mount({ provider: "claude-code", login_kind: "browser", account_id: "acc-work" });
+    await waitFor(() => expect(mocks.startLogin).toHaveBeenCalledWith("claude-code", "acc-work"));
+    expect(useCliLoginStore.getState().logins[loginKey("claude-code", "acc-work")]).toBeDefined();
   });
 });
 
-describe("CliLoginCard — interactive and API-key sign-ins", () => {
-  it("runs an interactive login in a terminal and resumes after it", async () => {
-    mocks.backendFetch.mockResolvedValue(scanResponse({ "hermes-agent": { authenticated: true } }));
-    const { sessionId } = mount({ provider: "hermes-agent", login_kind: "terminal" });
-    await waitFor(() => expect(screen.getByTestId("login-terminal")).toHaveTextContent(`${ptyId}-t`));
-    expect(mocks.openLogin).toHaveBeenCalledWith("hermes-agent", "system");
-    expect(mocks.startLogin).not.toHaveBeenCalled();
-    await act(async () => mocks.terminalExit!(0));
-    await waitFor(() => expect(mocks.resume).toHaveBeenCalledWith(sessionId));
-  });
-
-  it("asks the Antigravity SDK for a Gemini key and resumes once it's saved", async () => {
-    mocks.backendFetch.mockResolvedValue(scanResponse({ "antigravity-sdk": { authenticated: true } }));
-    const { sessionId } = mount({ provider: "antigravity-sdk", login_kind: "api_key" });
+describe("CliLoginCard — keys and commands", () => {
+  it("asks the Antigravity SDK for a Gemini key and records the sign-in once it's saved", async () => {
+    mount({ provider: "antigravity-sdk", login_kind: "api_key" });
     expect(mocks.startLogin).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("Gemini API key"), { target: { value: "AIza-test" } });
-    fireEvent.click(screen.getByRole("button", { name: /Save and continue/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Save and continue/ }));
     await waitFor(() => expect(mocks.setKey).toHaveBeenCalledWith("antigravity-sdk", "AIza-test"));
-    await waitFor(() => expect(mocks.resume).toHaveBeenCalledWith(sessionId));
+    await waitFor(() =>
+      expect(useCliLoginStore.getState().logins[loginKey("antigravity-sdk")]?.phase).toBe("success"),
+    );
+  });
+
+  const seedHermesScan = () =>
+    useAgentScanStore.setState({
+      status: "ready",
+      scan: {
+        "hermes-agent": {
+          id: "hermes-agent",
+          display_name: "Hermes Agent",
+          installed: true,
+          authenticated: false,
+          path: "/x",
+          install_hint: "",
+          login_hint: "hermes model",
+          login_kind: "provider_key",
+          key_providers: [
+            { id: "openrouter", label: "OpenRouter" },
+            { id: "anthropic", label: "Anthropic" },
+          ],
+        },
+      },
+    });
+
+  it("lets Hermes pick a provider and add its key", async () => {
+    seedHermesScan();
+    mount({ provider: "hermes-agent", login_kind: "provider_key" });
+    expect(screen.getByText("Connect a model provider for Hermes Agent")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Model provider"), { target: { value: "anthropic" } });
+    fireEvent.change(screen.getByLabelText("Hermes Agent provider API key"), { target: { value: "sk-ant-1" } });
+    signedIn = true;
+    fireEvent.click(screen.getByRole("button", { name: /Save/ }));
+    await waitFor(() =>
+      expect(mocks.addProviderKey).toHaveBeenCalledWith("hermes-agent", "anthropic", "sk-ant-1", undefined),
+    );
+    await waitFor(() =>
+      expect(useCliLoginStore.getState().logins[loginKey("hermes-agent")]?.phase).toBe("success"),
+    );
+  });
+
+  it("says when Hermes rejects a key", async () => {
+    mocks.addProviderKey.mockResolvedValue({ ok: false, error: "invalid API key" });
+    seedHermesScan();
+    mount({ provider: "hermes-agent", login_kind: "provider_key" });
+    fireEvent.change(screen.getByLabelText("Hermes Agent provider API key"), { target: { value: "bad" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("invalid API key");
+  });
+
+  it("gives OpenCode's own command when Fleetify can't sign it in", async () => {
+    mount({ provider: "opencode" });
+    expect(screen.getByText("opencode auth login")).toBeInTheDocument();
+    expect(mocks.startLogin).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /signed in — send it again/ }));
+    expect(useCliLoginStore.getState().logins[loginKey("opencode")]?.phase).toBe("success");
   });
 });

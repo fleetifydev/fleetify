@@ -72,18 +72,28 @@ fn assistant_text(event: &Value) -> String {
 /// `claude auth login` fixes it)? A bad *external* credential
 /// (`ANTHROPIC_API_KEY`: "Invalid API key · Fix external API key") is the
 /// same error code, but signing in doesn't fix it, so it doesn't count.
+/// Neither does a rejected key ("401 invalid x-api-key").
 fn asks_to_sign_in(text: &str) -> bool {
-    !text.contains("Fix external")
-        && (text.contains("/login")
-            || text.contains("claude auth login")
-            || text.contains("Sign in again"))
+    if text.contains("Fix external") {
+        return false;
+    }
+    let t = text.to_ascii_lowercase();
+    t.contains("/login")
+        || t.contains("claude auth login")
+        || t.contains("sign in again")
+        // A claude.ai login that expired or was revoked and couldn't be
+        // refreshed: "OAuth session expired and could not be refreshed"
+        // (it names no fix, but a new sign-in is the fix).
+        || (t.contains("oauth") && (t.contains("expired") || t.contains("revoked")))
 }
 
 /// The text of a Claude Code sign-in failure, or `None`. Claude Code reports
 /// it as a synthetic assistant message flagged
 /// `"error": "authentication_failed"` (with `is_api_error_message`), e.g.
 /// "Not logged in · Please run /login", "Login expired · Please run /login",
-/// "OAuth token revoked · Please run /login" (verified on Claude Code 2.1).
+/// "OAuth token revoked · Please run /login" (verified on Claude Code 2.1),
+/// "Failed to authenticate: OAuth session expired and could not be
+/// refreshed" (2.1.332).
 pub fn sign_in_failure(event: &Value) -> Option<String> {
     let flagged = event.get("error").and_then(|e| e.as_str()) == Some("authentication_failed")
         || event.get("is_api_error_message").and_then(|b| b.as_bool()) == Some(true);
@@ -1359,6 +1369,8 @@ mod tests {
             "Login expired \u{b7} Please run /login",
             "OAuth token revoked \u{b7} Please run /login",
             "Authentication required \u{b7} Sign in again to continue",
+            // A claude.ai login whose refresh failed (captured 2026-11-29).
+            "Failed to authenticate: OAuth session expired and could not be refreshed",
         ] {
             let ev = json!({
                 "type": "assistant",
@@ -1367,6 +1379,13 @@ mod tests {
             });
             assert!(sign_in_failure(&ev).is_some(), "{text}");
         }
+        // A rejected API key is not fixed by signing in, OAuth or not.
+        let bad_key = json!({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "Failed to authenticate. API Error: 401 invalid x-api-key"}]},
+            "error": "authentication_failed",
+        });
+        assert!(sign_in_failure(&bad_key).is_none());
         // An ordinary reply that happens to mention /login is not flagged.
         let reply = json!({
             "type": "assistant",

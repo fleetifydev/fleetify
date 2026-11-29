@@ -225,6 +225,33 @@ async fn cli_authenticated(provider_id: &str, env: Vec<(String, String)>) -> boo
     cli_auth::agent_signed_in(spec, bin.as_deref(), &ctx).await
 }
 
+/// Where a CLI account's agent keeps its login, and the env that points the
+/// agent there; `None` for the System account (the real HOME and the
+/// inherited environment). A discovered account (`dir:.claude-2`) is that
+/// dir; a managed one lives under `fleetify_home()/accounts/`. Used to run an
+/// account's login and to check it, matching [`resolve_env`] at dispatch.
+pub fn login_target(
+    provider_id: &str,
+    account_id: Option<&str>,
+) -> Option<(PathBuf, Vec<(String, String)>)> {
+    let id = account_id.filter(|a| !is_system(Some(a)))?;
+    let home = match id.strip_prefix(DISCOVERED_PREFIX) {
+        Some(name) => fleetify_core::user_home().join(name),
+        None => account_home_dir(provider_id, id),
+    };
+    let env = account_dir_env(provider_id, &home);
+    Some((home, env))
+}
+
+/// Is `provider_id`'s agent signed in for `account_id` (System when `None`)?
+/// One agent, one account: what a running sign-in polls.
+pub async fn account_signed_in(provider_id: &str, account_id: Option<&str>) -> bool {
+    let env = login_target(provider_id, account_id)
+        .map(|(_, env)| env)
+        .unwrap_or_default();
+    cli_authenticated(provider_id, env).await
+}
+
 /// The env a CLI account's agent runs with, from its home dir: the config-dir
 /// env var for Claude / Codex (the dir IS the config dir), else the full
 /// HOME/XDG bundle. Mirrors [`resolve_env`].
@@ -577,6 +604,28 @@ pub async fn set_default(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_target_points_each_account_at_its_own_home() {
+        assert!(login_target("claude-code", None).is_none());
+        assert!(login_target("claude-code", Some("system")).is_none());
+        // A discovered config dir is passed to Claude as its config dir.
+        let (home, env) = login_target("claude-code", Some("dir:.claude-2")).unwrap();
+        assert!(home.ends_with(".claude-2"));
+        assert_eq!(
+            env,
+            vec![(
+                "CLAUDE_CONFIG_DIR".to_string(),
+                home.to_string_lossy().into_owned()
+            )]
+        );
+        // A HOME-isolated agent gets the whole HOME bundle.
+        let (home, env) = login_target("grok-build", Some("acc-1")).unwrap();
+        assert!(home.ends_with("accounts/grok-build/acc-1"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "HOME" && *v == home.to_string_lossy()));
+    }
 
     #[test]
     fn account_env_relocates_home_and_xdg() {

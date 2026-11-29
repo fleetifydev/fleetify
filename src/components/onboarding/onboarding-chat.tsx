@@ -34,9 +34,11 @@ import {
 } from "lucide-react";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { ProviderLogo } from "@/components/ui/provider-logo";
-import { apiScanProviders, checkPythonRuntime, type ProviderScan, type AuthUser } from "@/lib/api";
+import { apiScanProviders, checkPythonRuntime, type CliScanBucket, type ProviderScan, type AuthUser } from "@/lib/api";
 import { providers as providersApi } from "@/lib/providers-api";
-import { LoginTerminalModal } from "@/components/settings/shared/login-terminal-modal";
+import { CliLoginPanel } from "@/components/cli-login/cli-login-panel";
+import { ProviderKeyForm } from "@/components/cli-login/provider-key-form";
+import { isSigningIn, loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import type { ProviderTile } from "@/lib/providers-api";
 import { modelsForTile } from "@/lib/picker-groups";
 import type { PickerModel } from "@/lib/picker-groups";
@@ -1537,19 +1539,15 @@ function ScanWidget({
   onContinue?: () => void;
 }) {
   const [states, setStates] = useState<Record<string, ProviderState>>({});
-  // Track which provider rows are currently signing in so concurrent
-  // clicks don't double-spawn the auth PTY.
-  const signingInRef = useRef<Set<string>>(new Set());
   // Same idea for install: prevents a double-click while npm install
   // is already in flight — that would queue two long-running spawns
   // back-to-back and confuse the row's state machine.
   const installingRef = useRef<Set<string>>(new Set());
-  // The sign-in running in a terminal dialog, if any.
-  const [loginDialog, setLoginDialog] = useState<{ provider: ProviderDef; ptyId: string } | null>(null);
-  // Stops the scan poll of the sign-in in progress.
-  const loginPollStop = useRef<(() => void) | null>(null);
-  // The open sign-in's final check (set by handleSignIn).
-  const loginFinishRef = useRef<(() => Promise<void>) | null>(null);
+  // Sign-ins run out of sight (cli-login-store); each row shows its own.
+  const logins = useCliLoginStore((s) => s.logins);
+  const startLogin = useCliLoginStore((s) => s.start);
+  // The row whose provider-key form is open (Hermes).
+  const [keyFormFor, setKeyFormFor] = useState<string | null>(null);
   // Provider ids the user has just saved a key/URL for in this
   // session. The scan probes env vars (PATH-bound) and Ollama's
   // running daemon — neither flips immediately after a
@@ -1563,7 +1561,23 @@ function ScanWidget({
     onKeySaved?.(id);
   };
 
-  useEffect(() => () => loginPollStop.current?.(), []);
+  // A row's sign-in succeeded (here, or a key saved anywhere): it's ready.
+  useEffect(
+    () =>
+      useCliLoginStore.subscribe((state, prev) => {
+        const ready = providers.filter((p) => {
+          const k = loginKey(p.id);
+          return state.logins[k]?.phase === "success" && prev.logins[k]?.phase !== "success";
+        });
+        if (!ready.length) return;
+        setStates((cur) => {
+          const next = { ...cur };
+          for (const p of ready) next[p.id] = { status: "ok", detail: "Ready" };
+          return next;
+        });
+      }),
+    [providers],
+  );
 
   useEffect(() => {
     if (frozen) return;
@@ -1653,57 +1667,19 @@ function ScanWidget({
   }, [providers, scan, frozen]);
 
   // ── Sign-in handler ──
-  // Runs the agent's own login (the catalog's command) in a terminal dialog
-  // against the real HOME, where sessions read it. The scan is the source of
-  // truth: it's polled every 2 s while the dialog is open (a login can finish
-  // in the browser), checked once more when the login exits or the dialog
-  // closes, and the row flips to ✓ Ready as soon as it says signed in.
-  const handleSignIn = async (p: ProviderDef) => {
+  // Starts the agent's own sign-in out of sight, against the real HOME where
+  // sessions read it. The row shows its progress — the sign-in page, a
+  // device code, a field for a pasted code — and flips to ✓ Ready the moment
+  // the agent reports signed in. An agent that takes a provider key (Hermes)
+  // opens its key form under the row instead.
+  const handleSignIn = (p: ProviderDef) => {
     if (!p.scanKey) return;
-    if (signingInRef.current.has(p.id)) return;
-    signingInRef.current.add(p.id);
-
-    const setRow = (status: ScanStatus, detail: string) =>
-      setStates((prev) => ({ ...prev, [p.id]: { status, detail } }));
-    setRow("running", "Signing in…");
-
-    const res = await providersApi.openAccountLogin(p.id, "system");
-    if (!res.ok) {
-      signingInRef.current.delete(p.id);
-      setRow("warn", res.error || "Sign-in couldn't start");
+    const kind = (scan?.[p.scanKey] as CliScanBucket | undefined)?.login_kind;
+    if (kind === "provider_key") {
+      setKeyFormFor((cur) => (cur === p.id ? null : p.id));
       return;
     }
-
-    let settled = false;
-    const isSignedIn = async () => {
-      const fresh = await apiScanProviders().catch(() => null);
-      const s = fresh && p.scanKey ? fresh[p.scanKey] : undefined;
-      return !!(s?.installed && s.authenticated);
-    };
-    const settle = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearInterval(timer);
-      loginPollStop.current = null;
-      signingInRef.current.delete(p.id);
-      if (ok) {
-        setRow("ok", "Ready");
-        setLoginDialog(null);
-      } else {
-        setRow("warn", "Not signed in yet");
-      }
-    };
-    const timer = setInterval(() => {
-      void isSignedIn().then((ok) => ok && settle(true));
-    }, 2000);
-    loginPollStop.current = () => settle(false);
-
-    setLoginDialog({
-      provider: p,
-      ptyId: res.pty_id,
-    });
-    // Exposed to the dialog: a last check when the login exits or closes.
-    loginFinishRef.current = async () => settle(await isSignedIn());
+    void startLogin(p.id);
   };
   // ── Install handler ──
   // Race-based completion detection. We start TWO signals in parallel:
@@ -2074,15 +2050,45 @@ function ScanWidget({
           );
         }
 
+        const login = logins[loginKey(p.id)];
+        const signing = isSigningIn(login);
+        // Progress, an error to retry; a success shows as the row's ✓.
+        const shownLogin =
+          login && login.phase !== "cancelled" && login.phase !== "success" ? login : undefined;
+        const bucket = p.scanKey ? (scan?.[p.scanKey] as CliScanBucket | undefined) : undefined;
         return (
-          <ScanRow
-            key={p.id}
-            provider={p}
-            state={st}
-            onSignIn={!frozen && p.scanKey ? () => handleSignIn(p) : undefined}
-            onInstall={!frozen && p.scanKey ? () => handleInstall(p) : undefined}
-            onDownload={!frozen && p.ollama ? () => handleDownloadOllama(p) : undefined}
-          />
+          <div key={p.id} style={{ display: "flex", flexDirection: "column" }}>
+            <ScanRow
+              provider={p}
+              state={signing ? { status: "running", detail: "Signing in…" } : st}
+              onSignIn={!frozen && p.scanKey ? () => handleSignIn(p) : undefined}
+              onInstall={!frozen && p.scanKey ? () => handleInstall(p) : undefined}
+              onDownload={!frozen && p.ollama ? () => handleDownloadOllama(p) : undefined}
+            />
+            {shownLogin && !frozen && (
+              <div style={rowDetail}>
+                <CliLoginPanel
+                  login={shownLogin}
+                  name={p.label}
+                  hideStatus
+                  onRetry={() => void startLogin(p.id)}
+                />
+              </div>
+            )}
+            {keyFormFor === p.id && !frozen && (
+              <div style={rowDetail}>
+                <ProviderKeyForm
+                  agentId={p.id}
+                  name={p.label}
+                  providers={bucket?.key_providers ?? []}
+                  onSignedIn={() => {
+                    setKeyFormFor(null);
+                    setStates((prev) => ({ ...prev, [p.id]: { status: "ok", detail: "Ready" } }));
+                  }}
+                />
+              </div>
+            )}
+          </div>
         );
       })}
       {!frozen && onContinue && (
@@ -2091,17 +2097,6 @@ function ScanWidget({
           // Settings → Providers — so Continue is always available.
           enabled
           onContinue={onContinue}
-        />
-      )}
-      {loginDialog && (
-        <LoginTerminalModal
-          ptyId={loginDialog.ptyId}
-          title={loginDialog.provider.label}
-          onExit={() => void loginFinishRef.current?.()}
-          onClose={() => {
-            setLoginDialog(null);
-            void loginFinishRef.current?.();
-          }}
         />
       )}
     </div>
@@ -2153,6 +2148,9 @@ function ContinueRow({
     </div>
   );
 }
+
+/** The sign-in details under a verify row, indented to the label. */
+const rowDetail: React.CSSProperties = { padding: "2px 9px 10px 34px" };
 
 function ScanRow({
   provider,

@@ -3091,11 +3091,19 @@ pub async fn pty_kill(id: String) -> serde_json::Value {
 /// All output a PTY has emitted so far. The in-chat login card polls this to
 /// recover the device-OAuth URL/code that a child prints in the first few ms —
 /// before an async `pty:data:<id>` listener has finished registering, so those
-/// events would otherwise be dropped. `ok:false` once the child has exited.
+/// events would otherwise be dropped. `ok:false` once the child has exited;
+/// for a while after it exited on its own, `exited` + `exitCode` and its last
+/// output still come back (a sign-in reads why it failed from them).
 #[tauri::command]
 pub async fn pty_buffer(id: String) -> serde_json::Value {
     match pty::snapshot(&id) {
-        Some(data) => serde_json::json!({ "ok": true, "data": data }),
+        Some(pty::Output::Running(data)) => serde_json::json!({ "ok": true, "data": data }),
+        Some(pty::Output::Exited { output, code }) => serde_json::json!({
+            "ok": false,
+            "data": output,
+            "exited": true,
+            "exitCode": code,
+        }),
         None => serde_json::json!({ "ok": false, "data": "" }),
     }
 }
@@ -3828,163 +3836,166 @@ pub async fn providers_delete_account_key(
     serde_json::json!({ "ok": true })
 }
 
-/// The command that signs agent `id` in (`cli_auth::login_spec`), with its
-/// binary resolved the way the agent's bridge resolves it, so login,
-/// detection and spawn agree (off-PATH installs of agy, grok, cursor, hermes
-/// and copilot included). Errors are IPC replies.
-fn agent_login_command(
+/// Agent `id`'s login spec and resolved binary (the bridge's own resolver,
+/// so login, detection and spawn agree, off-PATH installs of agy, grok,
+/// cursor, hermes and copilot included). Errors are IPC replies.
+fn agent_login_target(
     id: &str,
-) -> Result<
-    (
-        String,
-        Vec<String>,
-        fleetify_backend::providers::cli_auth::LoginKind,
-    ),
-    serde_json::Value,
-> {
-    use fleetify_backend::providers::cli_auth::{self, LoginKind};
+) -> Result<(fleetify_backend::providers::cli_auth::LoginSpec, String), serde_json::Value> {
+    use fleetify_backend::providers::cli_auth;
     let Some(spec) = fleetify_backend::providers::find_agent(id) else {
         return Err(
             serde_json::json!({ "ok": false, "code": "NOT_CLI_AGENT", "error": format!("{id} is not a CLI agent") }),
         );
     };
     let Some(login) = cli_auth::login_spec(id) else {
-        return Err(
-            serde_json::json!({ "ok": false, "code": "NO_LOGIN", "error": "no login command for this agent" }),
-        );
-    };
-    if login.kind == LoginKind::ApiKey || login.argv.is_empty() {
         return Err(serde_json::json!({
             "ok": false,
-            "code": "API_KEY",
-            "error": format!("{} signs in with an API key, not a login command", spec.display_name),
+            "code": "NO_LOGIN",
+            "error": format!("{} doesn't need a sign-in", spec.display_name),
         }));
-    }
-    let program =
-        cli_auth::resolve_bin(spec.id, spec.bin).unwrap_or_else(|| login.argv[0].to_string());
-    let args = login.argv[1..].iter().map(|a| a.to_string()).collect();
-    Ok((program, args, login.kind))
+    };
+    let program = cli_auth::resolve_bin(spec.id, spec.bin)
+        .or_else(|| login.argv.first().map(|b| b.to_string()))
+        .unwrap_or_else(|| spec.bin.to_string());
+    Ok((login, program))
 }
 
-/// Where a CLI account's login writes its credentials, and the env that
-/// points the agent there. `None` for the System account: the real HOME and
-/// the inherited environment, which is what the chat bridge uses for it.
-/// A discovered account (`dir:.claude-2`) is the existing `~/.claude-2`; a
-/// managed one gets a dir under ~/.fleetify/accounts/. Config-dir agents
-/// (claude/codex) isolate via their native env var (CLAUDE_CONFIG_DIR /
-/// CODEX_HOME) pointed at that dir; others get the full HOME/XDG bundle.
-/// Matches services::accounts::resolve_env at dispatch.
-/// Where an account's login runs: its home dir (the cwd) and the env that
-/// points the agent there.
-struct LoginTarget {
-    home: PathBuf,
-    env: HashMap<String, String>,
-}
-
-fn account_login_target(
+/// The cwd and env for running agent `id`'s login for `account_id`: the
+/// account's own dir (created if missing) and the env that points the agent
+/// there, or the real HOME with the inherited env for the System account.
+/// See `services::accounts::login_target`.
+fn account_login_env(
     id: &str,
-    account_id: &str,
-) -> Result<Option<LoginTarget>, serde_json::Value> {
-    if fleetify_backend::services::accounts::is_system(Some(account_id)) {
-        return Ok(None);
-    }
-    let home = match account_id.strip_prefix("dir:") {
-        Some(name) => fleetify_core::user_home().join(name),
-        None => fleetify_backend::services::accounts::account_home_dir(id, account_id),
-    };
-    if let Err(e) = std::fs::create_dir_all(&home) {
-        return Err(serde_json::json!({ "ok": false, "code": "MKDIR", "error": e.to_string() }));
-    }
-    let env: HashMap<String, String> =
-        match fleetify_backend::services::accounts::config_dir_spec(id) {
-            Some((env_var, _)) => {
-                std::iter::once((env_var.to_string(), home.to_string_lossy().into_owned()))
-                    .collect()
+    account_id: Option<&str>,
+) -> Result<(PathBuf, Option<HashMap<String, String>>), serde_json::Value> {
+    match fleetify_backend::services::accounts::login_target(id, account_id) {
+        None => Ok((fleetify_core::user_home(), None)),
+        Some((home, env)) => {
+            if let Err(e) = std::fs::create_dir_all(&home) {
+                return Err(
+                    serde_json::json!({ "ok": false, "code": "MKDIR", "error": e.to_string() }),
+                );
             }
-            None => fleetify_backend::services::accounts::account_env(&home)
-                .into_iter()
-                .collect(),
-        };
-    Ok(Some(LoginTarget { home, env }))
-}
-
-/// Launch a CLI agent's own login flow in a PTY the renderer binds to a
-/// terminal view (the user completes the OAuth / device-code flow or the
-/// agent's menu there). For a saved account, HOME (+XDG/Windows equivalents)
-/// or the agent's config-dir env var point at the account's isolated dir, so
-/// the agent writes its credentials into that account. For the System
-/// account (`"system"`) it runs in the real HOME, where the chat bridge reads
-/// them. Returns a `pty_id`; on exit the renderer refreshes the scan so the
-/// account flips to signed in. CLI agents only — HTTP providers use
-/// `providers_set_account_key`, and the Antigravity SDK takes an API key.
-#[tauri::command]
-pub async fn providers_open_account_login(
-    app: tauri::AppHandle,
-    id: String,
-    account_id: String,
-) -> serde_json::Value {
-    let (program, args, _) = match agent_login_command(&id) {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    let (cwd, mut env) = match account_login_target(&id, &account_id) {
-        Ok(Some(t)) => (t.home, t.env),
-        Ok(None) => (fleetify_core::user_home(), HashMap::new()),
-        Err(e) => return e,
-    };
-    // Force a sane TERM so the agent's prompts render predictably under ConPTY.
-    env.insert("TERM".into(), "xterm-256color".into());
-
-    match pty::spawn_argv(
-        app,
-        program,
-        args,
-        Some(cwd.to_string_lossy().into_owned()),
-        Some(env),
-        None,
-        None,
-    ) {
-        Ok(pty_id) => serde_json::json!({ "ok": true, "pty_id": pty_id }),
-        Err(e) => serde_json::json!({ "ok": false, "code": "SPAWN", "error": e }),
+            Ok((home, Some(env.into_iter().collect())))
+        }
     }
 }
 
-/// Run a CLI agent's browser / device login without a terminal, for the
-/// in-chat sign-in card (shown when a session's agent turns out to be signed
-/// out). `account_id` is the session's account: `None` / `"system"` signs in
-/// the real HOME, a saved account signs in its own dir, so the chat bridge
-/// finds the login on the retry either way.
+/// Start a CLI agent's own sign-in out of sight, for the provider cards in
+/// Settings and onboarding and the in-chat sign-in card. `account_id` picks
+/// the account (`None` / `"system"` = the real HOME, where chat sessions
+/// read the login; a saved account signs in its own dir).
 ///
-/// Piped (NOT a PTY): these logins print their URL / device code and need no
-/// TTY, and piped output is clean — a ConPTY wraps it in cursor escape codes
-/// that mangle the URL. Stdin stays open: Claude Code's login can fall back
-/// to a pasted code. Interactive logins (`login_kind` "terminal") go through
-/// [`providers_open_account_login`] instead. Returns a `pty_id` the renderer
-/// polls via `pty_buffer` and binds `pty:exit` to.
+/// Nothing is shown as a terminal: the renderer polls the output
+/// (`pty_buffer`) for the sign-in URL, a device code or a prompt for a
+/// pasted code, answers through [`agent_login_submit`], and stops the
+/// process once the agent reports signed in. Most logins run piped (clean
+/// output, no TTY needed); agy prints its prompt only to a terminal, so it
+/// gets a hidden pseudo-terminal, wide enough that its long sign-in URL
+/// isn't wrapped. Returns a `pty_id`; `pty:exit:<id>` fires when it ends.
 #[tauri::command]
 pub async fn agent_login_default(
     app: tauri::AppHandle,
     id: String,
     account_id: Option<String>,
 ) -> serde_json::Value {
-    let (program, args, _) = match agent_login_command(&id) {
-        Ok(c) => c,
+    use fleetify_backend::providers::cli_auth::LoginKind;
+    let (login, program) = match agent_login_target(&id) {
+        Ok(t) => t,
         Err(e) => return e,
     };
-    let (cwd, env) = match account_login_target(&id, account_id.as_deref().unwrap_or("system")) {
-        Ok(Some(t)) => (t.home, Some(t.env)),
-        Ok(None) => (fleetify_core::user_home(), None),
+    if login.kind != LoginKind::Browser {
+        return serde_json::json!({
+            "ok": false,
+            "code": "NOT_A_LOGIN_COMMAND",
+            "error": "this agent signs in with a key, not a login command",
+        });
+    }
+    let (cwd, env) = match account_login_env(&id, account_id.as_deref()) {
+        Ok(t) => t,
         Err(e) => return e,
     };
-    match pty::spawn_piped(
-        app,
-        program,
-        args,
-        Some(cwd.to_string_lossy().into_owned()),
-        env,
-    ) {
+    let args: Vec<String> = login.argv[1..].iter().map(|a| a.to_string()).collect();
+    let cwd = Some(cwd.to_string_lossy().into_owned());
+    let spawned = if login.tty {
+        pty::spawn_argv(app, program, args, cwd, env, Some(1000), Some(40))
+    } else {
+        pty::spawn_piped(app, program, args, cwd, env)
+    };
+    match spawned {
         Ok(pty_id) => serde_json::json!({ "ok": true, "pty_id": pty_id }),
         Err(e) => serde_json::json!({ "ok": false, "code": "SPAWN", "error": e }),
+    }
+}
+
+/// Answer a running sign-in's prompt with a line of text (a code pasted
+/// back from the browser), ended the way that process reads a line: Enter
+/// (`\r`) for a pseudo-terminal, a newline for a pipe.
+#[tauri::command]
+pub async fn agent_login_submit(pty_id: String, text: String) -> serde_json::Value {
+    match pty::submit_line(&pty_id, text.trim()) {
+        Ok(()) => serde_json::json!({ "ok": true }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    }
+}
+
+/// Sign Hermes in with a provider key: `hermes auth add <provider>
+/// --api-key <key>` (its documented non-interactive form), for `account_id`.
+/// Only the providers in `cli_auth::HERMES_KEY_PROVIDERS` are accepted. The
+/// key is never logged; Hermes' own error text comes back on failure.
+#[tauri::command]
+pub async fn agent_add_provider_key(
+    id: String,
+    provider: String,
+    key: String,
+    account_id: Option<String>,
+) -> serde_json::Value {
+    use fleetify_backend::providers::cli_auth::{self, LoginKind};
+    let (login, program) = match agent_login_target(&id) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    if login.kind != LoginKind::ProviderKey {
+        return serde_json::json!({ "ok": false, "code": "NO_PROVIDER_KEYS", "error": "this agent doesn't take provider keys" });
+    }
+    let Some(args) = cli_auth::hermes_key_argv(&provider, &key) else {
+        return serde_json::json!({ "ok": false, "code": "BAD_PROVIDER", "error": "pick a provider and paste its key" });
+    };
+    let (cwd, env) = match account_login_env(&id, account_id.as_deref()) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    let mut cmd = fleetify_core::process::tokio_command(&program);
+    cmd.args(&args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(env) = env {
+        cmd.envs(env);
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => serde_json::json!({ "ok": true }),
+        Ok(Ok(out)) => {
+            let text = String::from_utf8_lossy(&out.stderr);
+            let text = if text.trim().is_empty() {
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            } else {
+                text.into_owned()
+            };
+            let last = text
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("Hermes didn't accept the key.");
+            serde_json::json!({ "ok": false, "code": "REJECTED", "error": last.trim() })
+        }
+        Ok(Err(e)) => serde_json::json!({ "ok": false, "code": "SPAWN", "error": e.to_string() }),
+        Err(_) => {
+            serde_json::json!({ "ok": false, "code": "TIMEOUT", "error": "Hermes didn't answer within 60 s" })
+        }
     }
 }
 

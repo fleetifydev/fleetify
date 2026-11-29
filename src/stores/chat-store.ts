@@ -1372,14 +1372,14 @@ export function pushCliLogin(
 }
 
 /**
- * Record a sign-in card's progress (its login process, its result) on the
- * newest `cli_login` block for `provider` in the session, so a remounted card
- * picks up where it left off.
+ * Record a sign-in card's result on the newest `cli_login` block for
+ * `provider` in the session. (The sign-in itself lives in `cli-login-store`,
+ * which outlives the card.)
  */
 export function updateCliLogin(
   sessionId: string,
   provider: string,
-  patch: Partial<Pick<CliLoginBlock, "pty_id" | "error" | "signed_in">>,
+  patch: Partial<Pick<CliLoginBlock, "signed_in" | "resumed">>,
 ): void {
   const state = useChatStore.getState();
   const messages = state.sessions[sessionId]?.messages;

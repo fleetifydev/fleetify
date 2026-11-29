@@ -1,8 +1,12 @@
 /**
  * AccountsManager — manage the multiple logins/keys a provider or CLI agent
- * can have. Shared by Settings → Agents (CLI: config-dir / HOME-isolated logins
- * via a PTY `… login` flow) and Settings → Models (HTTP: labeled keychain API
- * keys).
+ * can have. Shared by Settings → Providers (CLI: config-dir / HOME-isolated
+ * logins) and Settings → Models (HTTP: labeled keychain API keys).
+ *
+ * A CLI account signs in right in its row: the agent's own login runs out of
+ * sight, and the row shows its progress (the sign-in page, a device code, a
+ * field for a pasted code) — or, for an agent that takes a provider key
+ * (Hermes), a provider picker and key field.
  *
  * The synthetic "System" account (the user's pre-existing login / legacy key)
  * is always listed first and can't be removed. Auto-detected config dirs
@@ -10,9 +14,15 @@
  * default; new sessions use it unless they pick another.
  */
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, Trash2, Plus, TerminalSquare } from "lucide-react";
-import { providers as providersApi, type AccountInfo } from "@/lib/providers-api";
-import { LoginTerminalModal } from "./login-terminal-modal";
+import { Loader2, LogIn, Trash2, Plus } from "lucide-react";
+import {
+  providers as providersApi,
+  type AccountInfo,
+  type AgentLoginKind,
+} from "@/lib/providers-api";
+import { CliLoginPanel } from "@/components/cli-login/cli-login-panel";
+import { ProviderKeyForm } from "@/components/cli-login/provider-key-form";
+import { isSigningIn, loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 
 /** First letter for the monogram avatar (email → "G", label → first char). */
 function initial(s: string): string {
@@ -23,23 +33,41 @@ function initial(s: string): string {
 interface Props {
   providerId: string;
   kind: "cli" | "http";
-  /** Display name for the sign-in dialog ("Claude Code"). */
+  /** The agent's display name ("Claude Code"). */
   providerName?: string;
+  /** How the CLI agent signs in; null/absent = no sign-in to offer. */
+  loginKind?: AgentLoginKind | null;
+  /** For `provider_key` agents: the providers a key can be added for. */
+  keyProviders?: { id: string; label: string }[];
+  /** The card around this list shows the System account's sign-in itself;
+   *  the System row then shows only its status, not a second copy. */
+  systemSignInShownAbove?: boolean;
   /** Called after any change so the parent can refresh its own auth pill. */
   onChanged?: () => void;
 }
 
-export function AccountsManager({ providerId, kind, providerName, onChanged }: Props) {
+export function AccountsManager({
+  providerId,
+  kind,
+  providerName,
+  loginKind,
+  keyProviders,
+  systemSignInShownAbove = false,
+  onChanged,
+}: Props) {
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [newLabel, setNewLabel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [login, setLogin] = useState<{ ptyId: string; label: string } | null>(null);
-  const [loginError, setLoginError] = useState<string | null>(null);
   const [keyDraft, setKeyDraft] = useState<Record<string, string>>({});
+  // The account whose provider-key form is open (Hermes).
+  const [keyFormFor, setKeyFormFor] = useState<string | null>(null);
+  const logins = useCliLoginStore((s) => s.logins);
+  const startLogin = useCliLoginStore((s) => s.start);
+  const name = providerName ?? providerId;
 
-  // Only the first load shows "Loading…"; later reloads keep the rows on
-  // screen so an open sign-in dialog (and the user's place) survives.
+  // Only the first load shows "Loading…"; later reloads keep the rows (and
+  // any sign-in in progress) on screen.
   const load = useCallback(async () => {
     const list = await providersApi.listAccounts(providerId);
     setAccounts(list);
@@ -55,6 +83,28 @@ export function AccountsManager({ providerId, kind, providerName, onChanged }: P
     onChanged?.();
   }, [load, onChanged]);
 
+  // A sign-in for one of these accounts just succeeded: show it.
+  useEffect(
+    () =>
+      useCliLoginStore.subscribe((state, prev) => {
+        const signedIn = Object.values(state.logins).some(
+          (l) =>
+            l.provider === providerId &&
+            l.phase === "success" &&
+            prev.logins[l.key]?.phase !== "success",
+        );
+        if (signedIn) void refresh();
+      }),
+    [providerId, refresh],
+  );
+
+  const accountArg = (acc: AccountInfo) => (acc.system ? undefined : acc.id);
+
+  function signIn(acc: AccountInfo) {
+    if (loginKind === "provider_key") setKeyFormFor((cur) => (cur === acc.id ? null : acc.id));
+    else void startLogin(providerId, accountArg(acc));
+  }
+
   async function addAccount() {
     const label = newLabel.trim();
     if (!label) return;
@@ -63,18 +113,11 @@ export function AccountsManager({ providerId, kind, providerName, onChanged }: P
     setBusy(null);
     setNewLabel("");
     if (res.ok && res.account) {
-      // Open the sign-in first: the new row shows up on the next load, and
-      // the parent hears about it when the dialog closes.
-      if (kind === "cli") await startLogin(res.account.id, label);
+      // A new login starts signing in right away, in its row.
+      if (kind === "cli" && loginKind === "browser") void startLogin(providerId, res.account.id);
+      if (kind === "cli" && loginKind === "provider_key") setKeyFormFor(res.account.id);
       await (kind === "cli" ? load() : refresh());
     }
-  }
-
-  async function startLogin(accountId: string, label: string) {
-    setLoginError(null);
-    const res = await providersApi.openAccountLogin(providerId, accountId);
-    if (res.ok) setLogin({ ptyId: res.pty_id, label });
-    else setLoginError(res.error || "The sign-in couldn't start.");
   }
 
   async function makeDefault(acc: AccountInfo) {
@@ -135,66 +178,107 @@ export function AccountsManager({ providerId, kind, providerName, onChanged }: P
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           {accounts.map((acc) => {
             const managed = !acc.system && !acc.id.startsWith("dir:");
+            const login = logins[loginKey(providerId, accountArg(acc))];
+            const signing = isSigningIn(login);
+            const shownLogin =
+              login && login.phase !== "cancelled" && !(acc.system && systemSignInShownAbove)
+                ? login
+                : undefined;
             return (
-              <div key={acc.id} className={`acct-row${acc.is_default ? " is-default" : ""}`}>
-                <div className={`acct-avatar${acc.authenticated ? "" : " off"}`}>
-                  {initial(acc.label)}
-                  <span className={`acct-presence${acc.authenticated ? " on" : ""}`} />
-                </div>
-
-                <div className="acct-meta">
-                  <div className="acct-name-row">
-                    <span className="acct-name">{acc.label}</span>
-                    {acc.is_default && <span className="acct-main">Main</span>}
+              <div key={acc.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div className={`acct-row${acc.is_default ? " is-default" : ""}`}>
+                  <div className={`acct-avatar${acc.authenticated ? "" : " off"}`}>
+                    {initial(acc.label)}
+                    {signing ? (
+                      <Loader2 size={10} className="animate-spin acct-presence-spin" aria-label="Signing in" />
+                    ) : (
+                      <span className={`acct-presence${acc.authenticated ? " on" : ""}`} />
+                    )}
                   </div>
-                  {(acc.detail || !acc.authenticated) && (
-                    <span className="acct-detail">
-                      {acc.detail}
-                      {!acc.authenticated && (acc.detail ? " · not signed in" : "Not signed in")}
-                    </span>
-                  )}
-                </div>
 
-                <div className="acct-actions">
-                  {kind === "http" && managed && (
-                    <>
-                      <input
-                        type="password"
-                        className="acct-key"
-                        placeholder={acc.authenticated ? "Replace key…" : "API key…"}
-                        value={keyDraft[acc.id] ?? ""}
-                        onChange={(e) => setKeyDraft((d) => ({ ...d, [acc.id]: e.target.value }))}
-                      />
-                      <button className="acct-btn" disabled={busy === acc.id} onClick={() => void saveKey(acc.id)}>
-                        {busy === acc.id ? <Loader2 size={12} className="animate-spin" /> : "Save"}
+                  <div className="acct-meta">
+                    <div className="acct-name-row">
+                      <span className="acct-name">{acc.label}</span>
+                      {acc.is_default && <span className="acct-main">Main</span>}
+                    </div>
+                    {(acc.detail || !acc.authenticated || signing) && (
+                      <span className="acct-detail">
+                        {acc.detail}
+                        {signing
+                          ? acc.detail ? " · signing in…" : "Signing in…"
+                          : !acc.authenticated && (acc.detail ? " · not signed in" : "Not signed in")}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="acct-actions">
+                    {kind === "http" && managed && (
+                      <>
+                        <input
+                          type="password"
+                          className="acct-key"
+                          placeholder={acc.authenticated ? "Replace key…" : "API key…"}
+                          value={keyDraft[acc.id] ?? ""}
+                          onChange={(e) => setKeyDraft((d) => ({ ...d, [acc.id]: e.target.value }))}
+                        />
+                        <button className="acct-btn" disabled={busy === acc.id} onClick={() => void saveKey(acc.id)}>
+                          {busy === acc.id ? <Loader2 size={12} className="animate-spin" /> : "Save"}
+                        </button>
+                      </>
+                    )}
+
+                    {kind === "cli" && loginKind && !signing && !(acc.system && systemSignInShownAbove) && (
+                      <button className="acct-btn" onClick={() => signIn(acc)}>
+                        <LogIn size={13} />
+                        {acc.authenticated ? "Sign in again" : "Sign in"}
                       </button>
-                    </>
-                  )}
+                    )}
 
-                  {kind === "cli" && (
-                    <button className="acct-btn" onClick={() => void startLogin(acc.id, acc.label)}>
-                      <TerminalSquare size={13} />
-                      {acc.authenticated ? "Re-login" : "Sign in"}
-                    </button>
-                  )}
+                    {!acc.is_default && (
+                      <button className="acct-btn" disabled={busy === acc.id} onClick={() => void makeDefault(acc)}>
+                        Set main
+                      </button>
+                    )}
 
-                  {!acc.is_default && (
-                    <button className="acct-btn" disabled={busy === acc.id} onClick={() => void makeDefault(acc)}>
-                      Set main
-                    </button>
-                  )}
-
-                  {managed && (
-                    <button
-                      className="acct-btn danger"
-                      disabled={busy === acc.id}
-                      onClick={() => void remove(acc)}
-                      title="Remove account"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
+                    {managed && (
+                      <button
+                        className="acct-btn danger"
+                        disabled={busy === acc.id}
+                        onClick={() => void remove(acc)}
+                        title="Remove account"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {kind === "cli" && loginKind === "browser" && shownLogin && (
+                  <div className="acct-login">
+                    <CliLoginPanel
+                      login={shownLogin}
+                      name={name}
+                      onRetry={() => void startLogin(providerId, accountArg(acc))}
+                    />
+                  </div>
+                )}
+                {kind === "cli" &&
+                  loginKind === "provider_key" &&
+                  keyFormFor === acc.id &&
+                  !(acc.system && systemSignInShownAbove) && (
+                  <div className="acct-login">
+                    <ProviderKeyForm
+                      agentId={providerId}
+                      name={name}
+                      providers={keyProviders ?? []}
+                      accountId={accountArg(acc)}
+                      onSignedIn={() => {
+                        setKeyFormFor(null);
+                        void refresh();
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
@@ -217,26 +301,6 @@ export function AccountsManager({ providerId, kind, providerName, onChanged }: P
           Add
         </button>
       </div>
-
-      {loginError && (
-        <div className="acct-error" role="alert">
-          {loginError}
-        </div>
-      )}
-
-      {/* CLI login terminal. A login can also finish in the browser after the
-          process is gone, so closing the dialog refreshes too. */}
-      {login && (
-        <LoginTerminalModal
-          ptyId={login.ptyId}
-          title={providerName ? `${providerName} · ${login.label}` : login.label}
-          onExit={() => void refresh()}
-          onClose={() => {
-            setLogin(null);
-            void refresh();
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -318,5 +382,9 @@ const accountsCss = `
 .acct-add-input:focus { border-color: var(--c-brd2); }
 .acct-add-input::placeholder { color: var(--c-ghost); }
 
-.acct-error { font-size: 11.5px; color: rgb(248,113,113); }
+.acct-presence-spin {
+  position: absolute; right: -2px; bottom: -2px; color: var(--c-med);
+  background: var(--card, #0C0C0C); border-radius: 50%;
+}
+.acct-login { padding: 2px 10px 8px 49px; }
 `;
