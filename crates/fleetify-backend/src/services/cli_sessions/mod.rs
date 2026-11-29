@@ -184,6 +184,12 @@ pub fn attach_pool(pool: &SqlitePool) {
 /// Forget the database [`attach_pool`] gave. The backend attaches its own
 /// once and keeps it; this is for a test in another crate that attached one
 /// and must not leave it to the tests after it.
+///
+/// Only tests have it: this crate's, and those of a crate that turns on the
+/// `test-util` feature from its `[dev-dependencies]`. A normal build has
+/// nothing that could take the backend's database away from the folder
+/// check.
+#[cfg(any(test, feature = "test-util"))]
 pub fn detach_pool() {
     *BACKEND_POOL.write().unwrap_or_else(|p| p.into_inner()) = None;
 }
