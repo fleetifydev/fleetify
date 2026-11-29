@@ -1,7 +1,6 @@
-//! Model pricing table (USD per 1M tokens) — faithful port of
-//! `app/utils/pricing.py`. Falls back to partial-key match when the
-//! caller passes a versioned variant (e.g. "claude-opus-4-7/meta-…"
-//! matches "claude-opus-4-7"); 0.0 when no match.
+//! Model pricing table (USD per 1M tokens), from `app/utils/pricing.py`.
+//! Lookups match exactly after removing known decorations (see `lookup`);
+//! 0.0 when no row matches.
 
 #[derive(Debug, Clone, Copy)]
 struct Prices {
@@ -11,23 +10,54 @@ struct Prices {
     cache_write: f64,
 }
 
+/// Claude rows: Anthropic's first-party API prices (per 1M tokens) as of
+/// 2026-11; a 5-minute cache write is 1.25× input. Re-check them when a
+/// model is added.
 const PRICING: &[(&str, Prices)] = &[
+    (
+        "claude-opus-5-5",
+        Prices {
+            input: 4.0,
+            output: 20.0,
+            cache_read: 0.2,
+            cache_write: 5.0,
+        },
+    ),
+    (
+        "claude-sonnet-5-5",
+        Prices {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.1,
+            cache_write: 2.5,
+        },
+    ),
+    (
+        // Up to 100K-token prompts (longer ones are billed higher).
+        "claude-haiku-5-5",
+        Prices {
+            input: 0.1,
+            output: 0.5,
+            cache_read: 0.01,
+            cache_write: 0.125,
+        },
+    ),
     (
         "claude-opus-4-7",
         Prices {
-            input: 15.0,
-            output: 75.0,
-            cache_read: 1.5,
-            cache_write: 18.75,
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.5,
+            cache_write: 6.25,
         },
     ),
     (
         "claude-opus-4-6",
         Prices {
-            input: 15.0,
-            output: 75.0,
-            cache_read: 1.5,
-            cache_write: 18.75,
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.5,
+            cache_write: 6.25,
         },
     ),
     (
@@ -42,10 +72,10 @@ const PRICING: &[(&str, Prices)] = &[
     (
         "claude-haiku-4-5",
         Prices {
-            input: 0.8,
-            output: 4.0,
-            cache_read: 0.08,
-            cache_write: 1.0,
+            input: 1.0,
+            output: 5.0,
+            cache_read: 0.1,
+            cache_write: 1.25,
         },
     ),
     (
@@ -203,17 +233,36 @@ const PRICING: &[(&str, Prices)] = &[
     ),
 ];
 
+fn exact(model: &str) -> Option<Prices> {
+    PRICING.iter().find(|(k, _)| *k == model).map(|(_, p)| *p)
+}
+
+/// The price row for `model`, matched exactly after removing decorations
+/// that don't change the model: a `/meta-<kind>` label, a `provider/`
+/// routing prefix, a trailing `-YYYYMMDD` snapshot date, and the alias
+/// suffixes `-latest` / `-thinking`. A substring match used to bill
+/// `gpt-5.4-mini` as `gpt-5.4`, `gpt-5` as `gpt-5.2`, and an empty model as
+/// the first row; an unknown model now costs 0, as documented.
 fn lookup(model: &str) -> Option<Prices> {
-    if let Some((_, p)) = PRICING.iter().find(|(k, _)| *k == model) {
-        return Some(*p);
+    let model = model.trim();
+    if model.is_empty() {
+        return None;
     }
-    // Partial match: key contains model, or model contains key. Mirrors the
-    // Python `if key in model or model in key` fallback so meta-cost
-    // variants like "claude-haiku-4-5/meta-enricher" still price correctly.
-    PRICING
+    let base = model.split("/meta-").next().unwrap_or(model);
+    let base = base.rsplit('/').next().unwrap_or(base);
+    if let Some(p) = exact(base) {
+        return Some(p);
+    }
+    let undated = match base.rsplit_once('-') {
+        Some((head, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => base,
+    };
+    if let Some(p) = exact(undated) {
+        return Some(p);
+    }
+    ["-latest", "-thinking"]
         .iter()
-        .find(|(k, _)| k.contains(model) || model.contains(*k))
-        .map(|(_, p)| *p)
+        .find_map(|suffix| undated.strip_suffix(suffix).and_then(exact))
 }
 
 pub fn calculate_cost(
@@ -239,7 +288,31 @@ mod tests {
     #[test]
     fn opus_pricing_matches_python_formula() {
         let c = calculate_cost("claude-opus-4-7", 1_000_000, 1_000_000, 0, 0);
-        assert!((c - (15.0 + 75.0)).abs() < 1e-6, "got {c}");
+        assert!((c - (5.0 + 25.0)).abs() < 1e-6, "got {c}");
+    }
+
+    /// Regression: compaction runs on Opus 5.5, which had no row (cost 0).
+    #[test]
+    fn the_current_claude_models_are_priced() {
+        let opus = calculate_cost("claude-opus-5-5", 1_000_000, 1_000_000, 0, 0);
+        assert!((opus - 24.0).abs() < 1e-6, "got {opus}");
+        let meta = calculate_cost("claude-opus-5-5/meta-compactor", 1_000_000, 0, 0, 0);
+        assert!((meta - 4.0).abs() < 1e-6, "got {meta}");
+        let sonnet = calculate_cost("claude-sonnet-5-5", 0, 1_000_000, 0, 0);
+        assert!((sonnet - 10.0).abs() < 1e-6, "got {sonnet}");
+    }
+
+    /// Regression: a substring match billed a model at another model's
+    /// rate, and an empty model at the first row's.
+    #[test]
+    fn a_model_is_never_billed_at_another_models_rate() {
+        assert_eq!(calculate_cost("", 1_000_000, 1_000_000, 0, 0), 0.0);
+        assert_eq!(calculate_cost("gpt-5", 1_000_000, 0, 0, 0), 0.0);
+        assert_eq!(calculate_cost("gpt-5.4-mini", 1_000_000, 0, 0, 0), 0.0);
+        let routed = calculate_cost("openrouter/claude-sonnet-4-6", 1_000_000, 0, 0, 0);
+        assert!((routed - 3.0).abs() < 1e-6, "got {routed}");
+        let dated = calculate_cost("claude-haiku-4-5-20251001", 1_000_000, 0, 0, 0);
+        assert!((dated - 1.0).abs() < 1e-6, "got {dated}");
     }
 
     #[test]
@@ -253,8 +326,8 @@ mod tests {
         // base model via the partial-match rule.
         let c = calculate_cost("claude-haiku-4-5/meta-enricher", 1_000_000, 0, 0, 0);
         assert!(
-            (c - 0.8).abs() < 1e-6,
-            "expected 0.8 for haiku base, got {c}"
+            (c - 1.0).abs() < 1e-6,
+            "expected 1.0 for haiku base, got {c}"
         );
     }
 
@@ -275,7 +348,7 @@ mod tests {
         // grok-build-0.1 coding rates: $1.00 in / $2.00 out.
         let b = calculate_cost("grok-build-0.1", 1_000_000, 1_000_000, 0, 0);
         assert!((b - (1.0 + 2.0)).abs() < 1e-6, "got {b}");
-        // an alias variant prices via the substring fallback.
+        // an alias variant prices as its base model.
         let alias = calculate_cost("grok-4.3-latest", 1_000_000, 0, 0, 0);
         assert!((alias - 1.25).abs() < 1e-6, "got {alias}");
     }

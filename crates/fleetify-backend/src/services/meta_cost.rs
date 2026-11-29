@@ -36,6 +36,7 @@ pub async fn track_meta_call(
     pool: &SqlitePool,
     kind: &str, // 'enricher' | 'planner' | 'expander' | 'summarizer' | 'dump'
     parent_session_id: &str,
+    model: &str,
     prompt_text: &str,
     output_text: &str,
 ) -> Result<()> {
@@ -44,9 +45,12 @@ pub async fn track_meta_call(
     }
     let in_tokens = estimate_tokens(prompt_text);
     let out_tokens = estimate_tokens(output_text);
-    let cost_usd = calculate_cost(HAIKU_MODEL, in_tokens, out_tokens, 0, 0);
+    // Priced and labelled as the model that actually ran: compaction runs
+    // on Opus, and costing it as Haiku put a fraction of its spend on the
+    // session's budget.
+    let cost_usd = calculate_cost(model, in_tokens, out_tokens, 0, 0);
 
-    let model_label = format!("{HAIKU_MODEL}/meta-{kind}");
+    let model_label = format!("{model}/meta-{kind}");
     let event_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     let write_res = sqlx::query(
