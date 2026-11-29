@@ -1132,6 +1132,22 @@ fn enhance_refusal(session: &Session) -> Value {
     event
 }
 
+/// Store the upstream id a turn on `session_id` reported
+/// (`cli_sessions::store_turn_upstream`), for the turn's end in the chat and
+/// in a dispatch alike.
+///
+/// A write that fails leaves the row with the id it had: its next turn
+/// resumes that conversation, or continues the newest one in its folder
+/// when that one is gone. So the failure is logged.
+async fn store_reported_upstream(pool: &sqlx::SqlitePool, session_id: &str, reported: &str) {
+    if let Err(e) = cli_sessions::store_turn_upstream(pool, session_id, reported).await {
+        tracing::warn!(
+            session = %session_id,
+            "could not store the upstream id a turn reported, so the row keeps the one it had: {e}"
+        );
+    }
+}
+
 async fn run_send_flow(
     st: AppState,
     sink: Sink,
@@ -2582,7 +2598,7 @@ async fn run_send_flow(
     if let Some(cs) = new_claude_sid {
         if session.claude_session_id.as_deref() != Some(cs.as_str()) {
             // A terminal-linked session keeps the id it has.
-            let _ = cli_sessions::store_turn_upstream(&st.auth.pool, &sid, &cs).await;
+            store_reported_upstream(&st.auth.pool, &sid, &cs).await;
         }
     }
 
@@ -4042,7 +4058,7 @@ async fn run_dispatched_task(
     if let Some(cs) = new_claude_sid {
         if target.claude_session_id.as_deref() != Some(cs.as_str()) {
             // A terminal-linked session keeps the id it has.
-            let _ = cli_sessions::store_turn_upstream(&pool, &target_id, &cs).await;
+            store_reported_upstream(&pool, &target_id, &cs).await;
         }
     }
     if cost_usd > 0.0 {
@@ -4914,6 +4930,27 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// I-6: when the upstream id a turn reported can't be stored, the row
+    /// keeps the one it had, and its next turn resumes that conversation.
+    /// That is said at warn, with the session it happened to.
+    #[tokio::test]
+    async fn an_upstream_id_that_cannot_be_stored_is_logged_with_its_session() {
+        let log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        insert_minimal_session(&pool, "turn-1", "Fix login").await;
+        pool.close().await;
+
+        store_reported_upstream(&pool, "turn-1", "conv-2").await;
+
+        let text = log.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("could not store the upstream id"))
+            .expect("the failure is logged");
+        assert!(line.contains(" WARN "), "the failure is logged below warn");
+        assert!(line.contains("session=turn-1"), "the line names no session");
     }
 
     #[tokio::test]
