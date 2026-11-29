@@ -73,6 +73,7 @@ pub struct ExternalInfo {
 }
 
 /// What the guard says about a turn on a row.
+#[must_use = "a refused turn must not start"]
 #[derive(Debug, Clone, PartialEq)]
 pub enum GuardOutcome {
     /// The turn may start.
@@ -98,12 +99,25 @@ impl GuardOutcome {
     }
 }
 
-/// Whether a turn may start on `s`, given what a fresh listing says is open:
-/// one entry per conversation. `fresh` is `None` when the listing that
-/// speaks for the row is unknown.
+/// [`judge`] for a row whose id is taken at its word: as one Claude Code can
+/// resume. A row no turn of Claude Code's can run on, or one whose turn
+/// would continue no upstream conversation, is always clear.
 ///
-/// - A row no turn of Claude Code's can run on, or one whose turn would
-///   continue no upstream conversation, is always clear.
+/// Whether the id can be resumed is a question for the disk, which
+/// [`check`] asks first (`id_is_orphaned`). So only the tests judge a row
+/// this way: every sender goes through [`check`] or [`begin_turn`].
+#[cfg(test)]
+fn decide(s: &Session, fresh: Option<&[LiveSession]>) -> GuardOutcome {
+    match continues(s, false) {
+        Some(continues) => judge(s, continues, fresh),
+        None => GuardOutcome::Clear,
+    }
+}
+
+/// Whether a turn may start on `s`, whose turn would continue `continues`,
+/// given what a fresh listing says is open: one entry per conversation.
+/// `fresh` is `None` when the listing that speaks for the row is unknown.
+///
 /// - With a listing, a row that continues a conversation by its id is
 ///   refused exactly when that conversation is in it.
 /// - With a listing, a row whose first turn would continue the newest
@@ -113,18 +127,6 @@ impl GuardOutcome {
 /// - Without a listing, a row is refused when it is tied to a terminal or
 ///   was last seen open. Any other row is clear: nothing ever said it was
 ///   open anywhere but in Fleetify.
-///
-/// The row's id is taken at its word here: as one Claude Code can resume.
-/// Whether it can is a question for the disk, which [`check`] asks first
-/// (`id_is_orphaned`).
-pub fn decide(s: &Session, fresh: Option<&[LiveSession]>) -> GuardOutcome {
-    match continues(s, false) {
-        Some(continues) => judge(s, continues, fresh),
-        None => GuardOutcome::Clear,
-    }
-}
-
-/// [`decide`] for a row whose turn would continue `continues`.
 fn judge(s: &Session, continues: Continues<'_>, fresh: Option<&[LiveSession]>) -> GuardOutcome {
     let Some(live) = fresh else {
         if !is_terminal_linked(s) && s.external_where.is_none() {
