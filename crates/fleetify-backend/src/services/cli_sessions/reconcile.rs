@@ -95,6 +95,7 @@ pub async fn reconcile(
             Surfaced::Revived => report.revived += 1,
             Surfaced::Dismissed
             | Surfaced::FleetifysTurn
+            | Surfaced::HeldByAuto
             | Surfaced::NothingToShow
             | Surfaced::NotInteractive => {}
         }
@@ -378,6 +379,9 @@ enum Surfaced {
     /// What is listed may be the CLI of a turn Fleetify runs on its row, so
     /// nothing is written.
     FleetifysTurn,
+    /// Its conversation is held by a row set to Auto, which is not marked
+    /// open, so nothing is written.
+    HeldByAuto,
     /// It has no row and no transcript, so there is nothing to make a row
     /// of yet.
     NothingToShow,
@@ -391,6 +395,12 @@ enum Surfaced {
 /// That row is the oldest one that isn't archived. Only when every row of
 /// the conversation is archived does the oldest of those decide: one the
 /// 24 h rule archived comes back, one the user archived stays away.
+///
+/// A row set to Auto can hold the conversation too: it keeps the id of its
+/// last Claude turn, and the guard covers it by that id. When only such a
+/// row has the conversation, that is its row, and nothing is written: no
+/// row is made beside it, and it is not marked open, which would tie it to
+/// a terminal for good. The provider's own rows come first.
 ///
 /// A conversation without a row gets one only once it has a transcript in
 /// the project folder of its own `cwd` ([`claude::transcript_in`]). Without
@@ -423,8 +433,8 @@ async fn surface(
 ) -> anyhow::Result<Surfaced> {
     let row: Option<Session> = sqlx::query_as(
         "SELECT * FROM sessions \
-         WHERE tool = ? AND claude_session_id = ? \
-         ORDER BY (archived_at IS NOT NULL), created_at, rowid LIMIT 1",
+         WHERE tool IN (?, 'auto') AND claude_session_id = ? \
+         ORDER BY tool = 'auto', (archived_at IS NOT NULL), created_at, rowid LIMIT 1",
     )
     .bind(live.tool)
     .bind(&live.upstream_id)
@@ -432,6 +442,7 @@ async fn surface(
     .await?;
 
     match row {
+        Some(row) if row.tool == "auto" => Ok(Surfaced::HeldByAuto),
         Some(row) if is_fleetifys_turn(&row, running_before) => Ok(Surfaced::FleetifysTurn),
         Some(row) if row.archived_at.is_none() => {
             mark_open(pool, &row.id, live, stamp, false).await?;
@@ -1049,6 +1060,41 @@ mod tests {
         .await;
 
         assert_eq!(fx.only_row_for(CONV).await.title, "Fix the login page");
+    }
+
+    /// R-9: an Auto row keeps the Claude conversation of its last Claude
+    /// turn, and the guard covers it by that id. Resumed in a terminal, the
+    /// conversation is the Auto row's: no second row is made for it, and
+    /// the Auto row is left as it is. A Claude Code row of the conversation
+    /// is its row all the same, however new.
+    #[tokio::test]
+    async fn a_conversation_an_auto_row_holds_gets_no_row_of_its_own() {
+        let fx = Fixture::new().await;
+        fx.insert("auto", None, Some(CONV), Some(SYSTEM)).await;
+        fx.set("auto", "tool = 'auto'").await;
+        let before = snapshot(&fx.row("auto").await);
+        let listed = [listing(
+            SYSTEM,
+            Some(vec![fx.live(CONV, Terminal, Idle, Some(SYSTEM))]),
+        )];
+
+        let report = fx.tick(&listed, t0()).await;
+
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(fx.rows_for(CONV).await.len(), 1, "no second row");
+        assert_eq!(snapshot(&fx.row("auto").await), before);
+
+        fx.insert("claude", None, Some(CONV), Some(SYSTEM)).await;
+        fx.set("claude", "created_at = '2026-02-01T00:00:00Z'")
+            .await;
+        let report = fx.tick(&listed, t0() + Duration::seconds(5)).await;
+
+        assert_eq!(report.updated, 1);
+        assert_eq!(
+            fx.row("claude").await.external_where.as_deref(),
+            Some("terminal")
+        );
+        assert_eq!(snapshot(&fx.row("auto").await), before);
     }
 
     #[tokio::test]
