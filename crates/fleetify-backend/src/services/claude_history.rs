@@ -621,11 +621,48 @@ fn is_cli_authored(d: &Value) -> bool {
         .any(|flag| d.get(*flag).and_then(Value::as_bool) == Some(true))
 }
 
+/// What Claude Code writes into the conversation when the user stops it, as
+/// the text of a `user` entry, each with what the chat says in its place.
+/// The second is written when a tool call is stopped: at its permission
+/// prompt, or while it runs. Nobody typed either.
+const INTERRUPTIONS: [(&str, &str); 2] = [
+    ("[Request interrupted by user]", "Interrupted by the user"),
+    (
+        "[Request interrupted by user for tool use]",
+        "Interrupted by the user during a tool call",
+    ),
+];
+
+/// What the chat says for `text` when it is, as a whole, one of the CLI's
+/// [`INTERRUPTIONS`].
+fn interruption_notice(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    INTERRUPTIONS
+        .iter()
+        .find(|(marker, _)| *marker == text)
+        .map(|(_, notice)| *notice)
+}
+
+/// [`interruption_notice`] for a block of a parsed message: a text block
+/// that is one of the CLI's interruptions.
+fn block_interruption(block: &Value) -> Option<&'static str> {
+    if block.get("type").and_then(Value::as_str) != Some("text") {
+        return None;
+    }
+    interruption_notice(block.get("text")?.as_str()?)
+}
+
 /// Map one parsed transcript line to a Fleet-shaped message. `None` for a
 /// line that is no message of the main conversation: a subagent's sidechain
 /// line, any type but `user` / `assistant`, a `user` entry the CLI wrote
 /// itself ([`is_cli_authored`]), or a message left with no blocks once CLI
 /// plumbing is dropped.
+///
+/// A `user` entry that is only the CLI's word that the user stopped it
+/// ([`INTERRUPTIONS`]) becomes a `system` notice: the chat shows that as a
+/// muted line, where a `user` message would be a bubble the user typed.
+/// Beside other blocks (the result of the tool call that was stopped), the
+/// words are dropped and the rest stays.
 ///
 /// This says what is shown, and nothing else. Whether a line continues the
 /// conversation is another question, which the mirror answers from the
@@ -657,14 +694,18 @@ pub fn parse_line(d: &Value) -> Option<HistoryMessage> {
 
     match msg_type {
         "user" => {
-            let blocks = user_blocks(&content_raw);
-            if blocks.is_empty() {
-                return None;
-            }
+            let mut blocks = user_blocks(&content_raw);
+            let interrupted = blocks.iter().find_map(block_interruption);
+            blocks.retain(|block| block_interruption(block).is_none());
+            let (role, content) = match (blocks.is_empty(), interrupted) {
+                (false, _) => ("user", blocks),
+                (true, Some(notice)) => ("system", vec![json!({"type": "text", "text": notice})]),
+                (true, None) => return None,
+            };
             Some(HistoryMessage {
                 id,
-                role: "user".into(),
-                content: blocks,
+                role: role.into(),
+                content,
                 timestamp,
                 model: None,
                 usage: None,
@@ -746,6 +787,14 @@ fn user_blocks(content_raw: &Value) -> Vec<Value> {
                         } else {
                             inner.to_string()
                         };
+                        // A call the user stopped did not run to its end,
+                        // whatever its entry flags: a result that is the
+                        // CLI's word for that is an error.
+                        let is_error = obj
+                            .get("is_error")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false)
+                            || interruption_notice(&output).is_some();
                         blocks.push(json!({
                             "type": "tool_result",
                             "tool_id": obj
@@ -753,10 +802,7 @@ fn user_blocks(content_raw: &Value) -> Vec<Value> {
                                 .and_then(|x| x.as_str())
                                 .unwrap_or(""),
                             "output": output,
-                            "is_error": obj
-                                .get("is_error")
-                                .and_then(|x| x.as_bool())
-                                .unwrap_or(false),
+                            "is_error": is_error,
                         }));
                     }
                     _ => {}
@@ -1045,6 +1091,95 @@ mod tests {
             reply[flag] = json!(true);
             assert_eq!(parse_line(&reply).map(|m| m.id), Some("a1".to_string()));
         }
+    }
+
+    /// When the user stops Claude Code, it writes that into the
+    /// conversation as a `user` entry of its own words. Nobody typed them:
+    /// they are shown as a notice, not as a bubble of the user's.
+    #[test]
+    fn parse_line_shows_an_interruption_as_a_notice_not_as_a_prompt() {
+        for (marker, notice) in [
+            ("[Request interrupted by user]", "Interrupted by the user"),
+            (
+                "[Request interrupted by user for tool use]",
+                "Interrupted by the user during a tool call",
+            ),
+        ] {
+            // As blocks, which is how the CLI writes it, and as a string.
+            for content in [json!([{"type": "text", "text": marker}]), json!(marker)] {
+                let mut line = user_line("i1", "", None);
+                line["message"]["content"] = content;
+                let shown = parse_line(&line).unwrap_or_else(|| panic!("{marker}: it is shown"));
+                assert_eq!(shown.id, "i1");
+                assert_eq!(shown.timestamp, "2026-11-27T10:00:00.000Z");
+                assert_eq!(shown.role, "system", "{marker}");
+                assert_eq!(shown.content, [json!({"type": "text", "text": notice})]);
+            }
+        }
+
+        // A prompt that only quotes the words is the user's own.
+        let quoted = "what does [Request interrupted by user] mean?";
+        let shown = parse_line(&user_line("u1", quoted, None)).expect("the prompt is shown");
+        assert_eq!(shown.role, "user");
+        assert_eq!(shown.content, [json!({"type": "text", "text": quoted})]);
+    }
+
+    /// The words can come in the entry that carries the result of the tool
+    /// call they stopped. The result stays, for the tool's row, and the
+    /// words make no bubble.
+    #[test]
+    fn parse_line_drops_the_interruption_words_beside_a_tool_result() {
+        let mut line = user_line("r1", "", None);
+        line["message"]["content"] = json!([
+            {"type": "tool_result", "tool_use_id": "t-1", "content": "stopped", "is_error": true},
+            {"type": "text", "text": "[Request interrupted by user for tool use]"},
+        ]);
+
+        let shown = parse_line(&line).expect("the result is kept");
+
+        assert_eq!(shown.role, "user");
+        assert_eq!(
+            shown.content,
+            [
+                json!({"type": "tool_result", "tool_id": "t-1", "output": "stopped", "is_error": true})
+            ]
+        );
+    }
+
+    /// A tool call the user stopped did not run to its end, whatever its
+    /// result entry flags: the result that is the CLI's interruption words
+    /// counts as an error, so the tool's row doesn't read as done.
+    #[test]
+    fn a_tool_result_that_is_an_interruption_is_an_error() {
+        let result = |content: Value, is_error: Option<bool>| {
+            let mut block =
+                json!({"type": "tool_result", "tool_use_id": "t-1", "content": content});
+            if let Some(flag) = is_error {
+                block["is_error"] = json!(flag);
+            }
+            let mut line = user_line("r1", "", None);
+            line["message"]["content"] = json!([block]);
+            parse_line(&line).expect("the result is kept").content[0]["is_error"].clone()
+        };
+        let marker = "[Request interrupted by user for tool use]";
+
+        assert_eq!(result(json!(marker), None), true);
+        assert_eq!(result(json!(marker), Some(false)), true);
+        assert_eq!(
+            result(json!([{"type": "text", "text": marker}]), None),
+            true
+        );
+        assert_eq!(result(json!("[Request interrupted by user]"), None), true);
+        // What the CLI writes when the user says no to a tool call: flagged
+        // by the CLI itself.
+        let rejected = "The user doesn't want to proceed with this tool use. The tool use was \
+                        rejected (eg. if it was a file edit, the new_string was NOT written to \
+                        the file).";
+        assert_eq!(result(json!(rejected), Some(true)), true);
+        // Any other result is what its entry says it is.
+        assert_eq!(result(json!("all good"), None), false);
+        assert_eq!(result(json!("all good"), Some(false)), false);
+        assert_eq!(result(json!(format!("grep: {marker}")), None), false);
     }
 
     #[test]

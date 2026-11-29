@@ -195,6 +195,55 @@ describe("ChatView — the history of a terminal-linked session", () => {
   });
 });
 
+describe("ChatView — a tool call the terminal user said no to", () => {
+  // The mirror stores a transcript entry by entry: the call in an assistant
+  // message, its result in the user message after it, and the CLI's word
+  // that the user stopped it as a notice. The row of the call says how it
+  // ended. It must not read as done: in the real-app run, a write the user
+  // had rejected showed as "Wrote e2e.txt +2", with no file on disk.
+  const stored = (id: string, role: string, content: unknown[]) => ({
+    id, session_id: "row-1", role, timestamp: `2026-11-27T10:00:0${id.slice(1)}Z`,
+    content: JSON.stringify(content),
+  });
+  const REJECTED = [
+    stored("m1", "user", [{ type: "text", text: "write e2e.txt" }]),
+    stored("m2", "assistant", [{
+      type: "tool_use", tool_id: "toolu_1", tool_name: "Write",
+      input: { file_path: "/work/app/e2e.txt", content: "a\nb" },
+    }]),
+    stored("m3", "user", [{
+      type: "tool_result", tool_id: "toolu_1", is_error: true,
+      output: "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+    }]),
+    stored("m4", "system", [{ type: "text", text: "Interrupted by the user during a tool call" }]),
+  ];
+
+  it("shows the call as failed", async () => {
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce(REJECTED);
+    await openChat(row({ claude_session_id: "c0ffee" }));
+
+    const call = screen.getByText(/Wrote e2e\.txt/);
+    expect(call.closest("button")).toHaveTextContent("failed");
+  });
+
+  it("shows a call that went through without that word", async () => {
+    const done = REJECTED.slice(0, 2).concat(stored("m3", "user", [{
+      type: "tool_result", tool_id: "toolu_1", is_error: false, output: "File created",
+    }]));
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce(done);
+    await openChat(row({ claude_session_id: "c0ffee" }));
+
+    expect(screen.getByText(/Wrote e2e\.txt/).closest("button")).not.toHaveTextContent("failed");
+  });
+
+  it("shows the interruption as a notice", async () => {
+    vi.mocked(api.fetchMessages).mockResolvedValueOnce(REJECTED);
+    await openChat(row({ claude_session_id: "c0ffee" }));
+
+    expect(screen.getByText("Interrupted by the user during a tool call")).toBeInTheDocument();
+  });
+});
+
 describe("ChatView — Clear chat on a terminal-linked session", () => {
   const STORED = [{
     id: "m1", session_id: "row-1", role: "user", timestamp: "2026-11-27T10:00:00Z",

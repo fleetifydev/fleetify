@@ -15,6 +15,7 @@ import { SessionToolbar } from "./session-toolbar";
 import { ExternalStatusLine } from "./external-status-line";
 import { fetchMessages, fetchClaudeHistory, createSession, clearSessionMessages, updateSession as apiUpdateSession, stopSession, restartSession, analyzeFleetResponse, fetchAgentModels, planFleet, delegateFleet, type PlanDispatch } from "@/lib/api";
 import { parseStoredMessage } from "@/lib/session-messages";
+import { attachToolResults } from "@/lib/tool-results";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
@@ -122,11 +123,15 @@ const MessageList = memo(function MessageList({
   // was created before the backend skip-persistence fix landed (those
   // rows still live in the DB). Belt-and-suspenders so the
   // [fleet:auto-intro] payload never shows in chat.
-  const visible = useMemo(() => messages.filter(m => {
+  //
+  // Then each tool call gets the result that came in a later message, which
+  // is how a conversation mirrored from the CLI is stored: without it, a
+  // call the terminal user rejected reads like one that went through.
+  const visible = useMemo(() => attachToolResults(messages.filter(m => {
     if (m.role !== "user") return true;
     const firstText = m.content.find(b => (b as { type: string }).type === "text") as { text?: string } | undefined;
     return !firstText?.text?.startsWith("[fleet:auto-intro]");
-  }), [messages]);
+  })), [messages]);
 
   const hiddenCount = Math.max(0, visible.length - windowCount);
   const shown = hiddenCount > 0 ? visible.slice(-windowCount) : visible;
