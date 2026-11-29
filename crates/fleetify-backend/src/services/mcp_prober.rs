@@ -18,11 +18,19 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(15);
 const TOOLS_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// How much of a stdio server's stderr a failed probe reports: the last
+/// 8 KiB, enough for a stack trace or a package manager's closing lines.
+const STDERR_TAIL_BYTES: usize = 8 * 1024;
+/// How long a failed probe waits for the killed server's stderr to end. A
+/// process the server started (the real server behind `npx` or `uvx`) can
+/// hold the pipe open; the probe reports what it has read by then.
+const STDERR_CLOSE_WAIT: Duration = Duration::from_millis(250);
 
 /// Shared HTTP client so repeated probes reuse the connection pool and
 /// TLS session cache (the Tier-2 background loop re-probes on an interval).
@@ -328,7 +336,10 @@ async fn probe_stdio(name: &str, config: &Value) -> ProbeResult {
     cmd.args(&args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        // `tokio_command` leaves this off. A probe dropped before the
+        // server answers (its request went away) must not leave it running.
+        .kill_on_drop(true);
     for (k, v) in &env_pairs {
         cmd.env(k, v);
     }
@@ -378,7 +389,35 @@ async fn probe_stdio(name: &str, config: &Value) -> ProbeResult {
         }
     };
 
-    let result = handshake_and_list_tools(stdin, stdout).await;
+    let mut stderr = match child.stderr.take() {
+        Some(s) => s,
+        None => {
+            let _ = child.kill().await;
+            return ProbeResult {
+                name: name.into(),
+                status: McpStatus::Failed,
+                tool_count: 0,
+                tools: Vec::new(),
+                error: Some("no stderr pipe on MCP subprocess".into()),
+                auth_hint: None,
+                probed_at: now_rfc(),
+            };
+        }
+    };
+
+    // Read stderr for as long as the handshake runs. `npx -y`, `uvx` and
+    // `docker run` print their install or pull progress there: with nothing
+    // reading, a server that writes more than the pipe holds blocks on the
+    // write and never answers.
+    let mut stderr_tail = Vec::new();
+    let result = tokio::select! {
+        r = handshake_and_list_tools(stdin, stdout) => r,
+        () = async {
+            read_stderr_tail(&mut stderr, &mut stderr_tail).await;
+            // stderr ended; the handshake decides the result.
+            std::future::pending::<()>().await
+        } => unreachable!("pending never completes"),
+    };
     let _ = child.kill().await;
     match result {
         Ok(tools) => ProbeResult {
@@ -390,15 +429,49 @@ async fn probe_stdio(name: &str, config: &Value) -> ProbeResult {
             auth_hint: None,
             probed_at: now_rfc(),
         },
-        Err(e) => ProbeResult {
-            name: name.into(),
-            status: McpStatus::Failed,
-            tool_count: 0,
-            tools: Vec::new(),
-            error: Some(e.to_string()),
-            auth_hint: None,
-            probed_at: now_rfc(),
-        },
+        Err(e) => {
+            // The rest of what the server printed: usually why it exited.
+            let _ = tokio::time::timeout(
+                STDERR_CLOSE_WAIT,
+                read_stderr_tail(&mut stderr, &mut stderr_tail),
+            )
+            .await;
+            ProbeResult {
+                name: name.into(),
+                status: McpStatus::Failed,
+                tool_count: 0,
+                tools: Vec::new(),
+                error: Some(with_stderr_tail(e.to_string(), &stderr_tail)),
+                auth_hint: None,
+                probed_at: now_rfc(),
+            }
+        }
+    }
+}
+
+/// Read `stderr` to its end, keeping its last `STDERR_TAIL_BYTES` in `tail`.
+async fn read_stderr_tail<R: AsyncRead + Unpin>(stderr: &mut R, tail: &mut Vec<u8>) {
+    let mut chunk = [0u8; 4096];
+    loop {
+        match stderr.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                tail.extend_from_slice(&chunk[..n]);
+                let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+                tail.drain(..excess);
+            }
+        }
+    }
+}
+
+/// `error`, then what the server printed on stderr, when it printed anything.
+fn with_stderr_tail(error: String, stderr_tail: &[u8]) -> String {
+    let printed = String::from_utf8_lossy(stderr_tail);
+    let printed = printed.trim();
+    if printed.is_empty() {
+        error
+    } else {
+        format!("{error}\nstderr: {printed}")
     }
 }
 
@@ -545,6 +618,113 @@ mod tests {
         let r = probe("weird", &json!({ "type": "smtp" })).await;
         assert_eq!(r.status, McpStatus::Failed);
         assert!(r.error.unwrap().contains("unknown MCP type"));
+    }
+
+    // --- probe_stdio against a shell script standing in for the server ---
+
+    /// A stdio server config that runs `script` with `sh`.
+    #[cfg(unix)]
+    fn sh_server(script: &str) -> Value {
+        json!({ "type": "stdio", "command": "sh", "args": ["-c", script] })
+    }
+
+    /// Answers `initialize` and `tools/list` with one tool, `t`.
+    #[cfg(unix)]
+    const ANSWER: &str = r#"read line; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read line; read line; echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"t"}]}}'"#;
+
+    /// Regression: nothing read the server's stderr, so one that printed
+    /// more than a pipe holds before it answered (a package manager's
+    /// install progress) blocked on the write and the probe reported
+    /// "initialize timed out" for a healthy server.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_probe_reads_a_server_that_floods_stderr_first() {
+        let script = format!("head -c 300000 /dev/zero | tr '\\0' x >&2; {ANSWER}");
+        let r = probe("chatty", &sh_server(&script)).await;
+        assert_eq!(r.status, McpStatus::Connected, "{:?}", r.error);
+        assert_eq!(r.tool_count, 1);
+        assert!(r.error.is_none());
+    }
+
+    /// Regression: a server that died took its error text with it; the
+    /// probe said only that stdout closed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_probe_reports_what_a_dying_server_printed() {
+        let r = probe(
+            "broken",
+            &sh_server("echo 'ModuleNotFoundError: No module named mcp' >&2; exit 1"),
+        )
+        .await;
+        assert_eq!(r.status, McpStatus::Failed);
+        let err = r.error.unwrap();
+        assert!(err.contains("ModuleNotFoundError"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn stderr_tail_keeps_only_the_end() {
+        let mut printed = vec![b'x'; 3 * STDERR_TAIL_BYTES];
+        printed.extend_from_slice(b"the last line");
+        let mut tail = Vec::new();
+        read_stderr_tail(&mut printed.as_slice(), &mut tail).await;
+        assert_eq!(tail.len(), STDERR_TAIL_BYTES);
+        assert!(tail.ends_with(b"the last line"));
+    }
+
+    #[test]
+    fn stderr_tail_is_added_only_when_the_server_printed_something() {
+        assert_eq!(
+            with_stderr_tail("initialize timed out".into(), b"  pulling image\n"),
+            "initialize timed out\nstderr: pulling image"
+        );
+        assert_eq!(
+            with_stderr_tail("initialize timed out".into(), b" \n"),
+            "initialize timed out"
+        );
+    }
+
+    /// Regression: a probe that was dropped before the server answered (its
+    /// request went away) left the server running.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dropped_stdio_probe_stops_its_server() {
+        let alive = |pid: &str| {
+            fleetify_core::process::command("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let pidfile = tmp.path().join("pid");
+        // Never answers. `exec` keeps the pid the probe started.
+        let mut config = sh_server("echo $$ > \"$PIDFILE\"; exec sleep 30");
+        config["env"] = json!({ "PIDFILE": pidfile.to_string_lossy() });
+        let probing = tokio::spawn(async move { probe("silent", &config).await });
+
+        let mut pid = String::new();
+        for _ in 0..200 {
+            pid = std::fs::read_to_string(&pidfile).unwrap_or_default();
+            if pid.ends_with('\n') {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let pid = pid.trim().to_string();
+        assert!(!pid.is_empty(), "the server never started");
+        assert!(alive(&pid));
+
+        probing.abort();
+        let _ = probing.await;
+        for _ in 0..100 {
+            if !alive(&pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = fleetify_core::process::command("kill").arg(&pid).status();
+        panic!("the server outlived its probe");
     }
 
     // --- classify_http unit tests ---
