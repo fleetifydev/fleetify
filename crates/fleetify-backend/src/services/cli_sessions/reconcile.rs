@@ -22,9 +22,12 @@ use std::path::PathBuf;
 use chrono::{DateTime, Duration, Utc};
 use sqlx::SqlitePool;
 
-use super::{claude, AccountListing, ExternalState, ExternalWhere, LiveSession, UNTOUCHED_SQL};
+use super::{
+    claude, is_terminal_linked, AccountListing, ExternalState, ExternalWhere, LiveSession,
+    UNTOUCHED_SQL,
+};
 use crate::config::AppConfig;
-use crate::models::session::SessionCreate;
+use crate::models::session::{Session, SessionCreate};
 use crate::session_manager::SessionManager;
 
 /// A surfaced row the user never touched is archived this long after its
@@ -57,6 +60,8 @@ pub struct ReconcileReport {
 }
 
 /// One tick: bring the rows in line with `listings`, as of `now`.
+/// `running_before` holds the rows that ran a turn of Fleetify's when the
+/// listings were started ([`running_turns`]).
 ///
 /// A listed session whose row can't be written or created is logged and left
 /// for the next tick. It never keeps the other sessions from being handled.
@@ -65,6 +70,7 @@ pub async fn reconcile(
     sm: &SessionManager,
     cfg: &AppConfig,
     listings: &[AccountListing],
+    running_before: &HashSet<String>,
     now: DateTime<Utc>,
 ) -> anyhow::Result<ReconcileReport> {
     let stamp = now.to_rfc3339();
@@ -72,11 +78,16 @@ pub async fn reconcile(
     let mut report = ReconcileReport::default();
 
     for session in &live {
-        match surface(pool, sm, cfg, session, &stamp).await {
+        match surface(pool, sm, cfg, session, running_before, &stamp).await {
             Ok(Surfaced::Created) => report.created += 1,
             Ok(Surfaced::Updated) => report.updated += 1,
             Ok(Surfaced::Revived) => report.revived += 1,
-            Ok(Surfaced::Dismissed | Surfaced::NothingToShow | Surfaced::NotInteractive) => {}
+            Ok(
+                Surfaced::Dismissed
+                | Surfaced::FleetifysTurn
+                | Surfaced::NothingToShow
+                | Surfaced::NotInteractive,
+            ) => {}
             Err(e) => tracing::warn!(
                 conversation = %session.upstream_id,
                 "could not bring a session open elsewhere into its row: {e}"
@@ -116,6 +127,17 @@ pub async fn reconcile(
 
     report.archived = archive_untouched(pool, now).await?;
     Ok(report)
+}
+
+/// The rows Fleetify runs a turn on now. Their `status` is `running`, and
+/// only a turn of Fleetify's sets that. The listing loop asks before it
+/// starts the listings, for [`reconcile`]: a turn that ends while they run
+/// may still be in them.
+pub async fn running_turns(pool: &SqlitePool) -> anyhow::Result<HashSet<String>> {
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions WHERE status = 'running'")
+        .fetch_all(pool)
+        .await?;
+    Ok(ids.into_iter().collect())
 }
 
 /// Close every row that is open elsewhere, then apply the 24 h rule. This is
@@ -285,6 +307,9 @@ enum Surfaced {
     Revived,
     /// Its row was dismissed, so nothing is written.
     Dismissed,
+    /// What is listed may be the CLI of a turn Fleetify runs on its row, so
+    /// nothing is written.
+    FleetifysTurn,
     /// It has no row and no transcript, so there is nothing to make a row
     /// of yet.
     NothingToShow,
@@ -315,15 +340,21 @@ enum Surfaced {
 /// counts it. A background entry is the supervisor's own session, never
 /// such a run, and what its worker stamps depends on who started the
 /// supervisor, so it is not asked.
+///
+/// A row that isn't terminal-linked yet is not marked open while Fleetify
+/// runs a turn on it, or ran one when the listings started
+/// (`running_before`): what is listed may be that turn's CLI
+/// ([`is_fleetifys_turn`]).
 async fn surface(
     pool: &SqlitePool,
     sm: &SessionManager,
     cfg: &AppConfig,
     live: &LiveSession,
+    running_before: &HashSet<String>,
     stamp: &str,
 ) -> anyhow::Result<Surfaced> {
-    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT id, archived_at, archived_by FROM sessions \
+    let row: Option<Session> = sqlx::query_as(
+        "SELECT * FROM sessions \
          WHERE tool = ? AND claude_session_id = ? \
          ORDER BY (archived_at IS NOT NULL), created_at, rowid LIMIT 1",
     )
@@ -333,12 +364,13 @@ async fn surface(
     .await?;
 
     match row {
-        Some((id, None, _)) => {
-            mark_open(pool, &id, live, stamp, false).await?;
+        Some(row) if is_fleetifys_turn(&row, running_before) => Ok(Surfaced::FleetifysTurn),
+        Some(row) if row.archived_at.is_none() => {
+            mark_open(pool, &row.id, live, stamp, false).await?;
             Ok(Surfaced::Updated)
         }
-        Some((id, Some(_), Some(archived_by))) if archived_by == "auto" => {
-            mark_open(pool, &id, live, stamp, true).await?;
+        Some(row) if row.archived_by.as_deref() == Some("auto") => {
+            mark_open(pool, &row.id, live, stamp, true).await?;
             Ok(Surfaced::Revived)
         }
         // Archived by the user, or before `archived_by` existed.
@@ -362,6 +394,26 @@ async fn surface(
             Ok(Surfaced::Created)
         }
     }
+}
+
+/// Whether what a listing has for `row`'s conversation may be the CLI of a
+/// turn Fleetify runs on the row, which no row is to be marked open for.
+///
+/// Fleetify knows its own CLIs by the pid of the process it started
+/// (`spawned`). Where the `claude` on PATH is a launcher that starts the
+/// CLI as its child instead of becoming it, the pid it registered is the
+/// launcher's, and the turn's CLI is listed like a terminal session. Marked
+/// open, a row of Fleetify's own would be tied to a terminal for good
+/// (`external_seen_at` stays). So a row that isn't terminal-linked yet
+/// counts as running a turn of Fleetify's while its status is `running`,
+/// and when it was so as the listings started (`running_before`): a turn
+/// that ended while they ran may be in them.
+///
+/// A row that is terminal-linked already has no tie left to make, and is
+/// marked open as ever. A terminal that opens a row's conversation during
+/// a turn is marked open once the turn is over.
+fn is_fleetifys_turn(row: &Session, running_before: &HashSet<String>) -> bool {
+    !is_terminal_linked(row) && (row.status == "running" || running_before.contains(&row.id))
 }
 
 /// The title of a new row for `live`, from its transcript
@@ -517,7 +569,6 @@ async fn archive_untouched(pool: &SqlitePool, now: DateTime<Utc>) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::session::Session;
     use crate::services::cli_sessions::{importer, spawned};
     use ExternalState::{Idle, NeedsYou, Working};
     use ExternalWhere::{Background, Terminal};
@@ -623,7 +674,19 @@ mod tests {
         }
 
         async fn tick(&self, listings: &[AccountListing], now: DateTime<Utc>) -> ReconcileReport {
-            reconcile(&self.pool, &self.sm, &self.cfg, listings, now)
+            self.tick_after(listings, &[], now).await
+        }
+
+        /// [`Self::tick`] over listings that were started while the rows
+        /// `running` ran a turn of Fleetify's.
+        async fn tick_after(
+            &self,
+            listings: &[AccountListing],
+            running: &[&str],
+            now: DateTime<Utc>,
+        ) -> ReconcileReport {
+            let running = running.iter().map(|id| id.to_string()).collect();
+            reconcile(&self.pool, &self.sm, &self.cfg, listings, &running, now)
                 .await
                 .expect("the tick succeeds")
         }
@@ -2069,8 +2132,13 @@ mod tests {
     async fn running_status_is_not_overwritten() {
         let fx = Fixture::new().await;
         fx.insert("mine", None, Some(CONV), None).await;
-        // A turn Fleetify itself runs on the row.
-        fx.set("mine", "status = 'running'").await;
+        // A turn Fleetify itself runs on a row that a terminal had open
+        // before.
+        fx.set(
+            "mine",
+            "status = 'running', external_seen_at = '2026-11-27T09:00:00+00:00'",
+        )
+        .await;
         let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
 
         fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
@@ -2085,6 +2153,85 @@ mod tests {
         let row = fx.row("mine").await;
         assert_eq!(row.external_where, None);
         assert_eq!(row.status, "running");
+    }
+
+    /// R55: where the `claude` on PATH is a launcher that starts the CLI as
+    /// its child instead of becoming it, Fleetify registers the launcher's
+    /// pid, and the CLI of its own turn is listed like a terminal's. Marked
+    /// open, the row would be tied to a terminal for good. So a row that
+    /// isn't terminal-linked yet is not marked open while Fleetify runs a
+    /// turn on it, and no second row is made for what is listed.
+    #[tokio::test]
+    async fn a_row_running_a_turn_of_fleetifys_is_not_marked_open() {
+        let fx = Fixture::new().await;
+        fx.insert("mine", None, Some(CONV), Some(SYSTEM)).await;
+        fx.set("mine", "status = 'running'").await;
+        let turn = fx.live(CONV, Terminal, Working, Some(SYSTEM));
+
+        let report = fx.tick(&[listing(SYSTEM, Some(vec![turn]))], t0()).await;
+
+        assert_eq!(report, ReconcileReport::default());
+        let row = fx.only_row_for(CONV).await;
+        assert_eq!(row.external_seen_at, None);
+        assert_eq!(row.external_where, None);
+        assert_eq!(row.status, "running");
+    }
+
+    /// The listing may have caught the CLI of a turn that ended while it
+    /// ran: the row was running when the listing started, and is idle by
+    /// now. A listing started after the turn marks it open: then a
+    /// terminal has the conversation.
+    #[tokio::test]
+    async fn a_row_whose_turn_ended_while_the_listing_ran_is_not_marked_open() {
+        let fx = Fixture::new().await;
+        fx.insert("mine", None, Some(CONV), Some(SYSTEM)).await;
+        let listed = [listing(
+            SYSTEM,
+            Some(vec![fx.live(CONV, Terminal, Working, Some(SYSTEM))]),
+        )];
+
+        let report = fx.tick_after(&listed, &["mine"], t0()).await;
+
+        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(fx.row("mine").await.external_seen_at, None);
+
+        let later = t0() + Duration::seconds(5);
+        let report = fx.tick(&listed, later).await;
+
+        assert_eq!(report.updated, 1);
+        let row = fx.row("mine").await;
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
+        assert_eq!(row.external_seen_at, Some(later.to_rfc3339()));
+    }
+
+    /// A row that is terminal-linked already is marked open whatever runs
+    /// on it: there is no tie left to make.
+    #[tokio::test]
+    async fn a_linked_row_is_marked_open_while_fleetify_runs_a_turn_on_it() {
+        let fx = Fixture::new().await;
+        fx.insert("surfaced", Some("cli"), Some(CONV), Some(SYSTEM))
+            .await;
+        fx.set("surfaced", "status = 'running'").await;
+        fx.insert("seen", None, Some(OTHER), Some(SYSTEM)).await;
+        fx.set("seen", "external_seen_at = '2026-11-27T09:00:00+00:00'")
+            .await;
+        let listed = [listing(
+            SYSTEM,
+            Some(vec![
+                fx.live(CONV, Terminal, Idle, Some(SYSTEM)),
+                fx.live(OTHER, Terminal, Idle, Some(SYSTEM)),
+            ]),
+        )];
+
+        let report = fx.tick_after(&listed, &["surfaced", "seen"], t0()).await;
+
+        assert_eq!(report.updated, 2);
+        for (id, status) in [("surfaced", "running"), ("seen", "idle")] {
+            let row = fx.row(id).await;
+            assert_eq!(row.external_where.as_deref(), Some("terminal"), "{id}");
+            assert_eq!(row.external_seen_at, Some(t0().to_rfc3339()), "{id}");
+            assert_eq!(row.status, status, "{id}");
+        }
     }
 
     // `running` means Fleetify runs a turn on the row. A terminal at work is

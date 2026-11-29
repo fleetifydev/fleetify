@@ -284,7 +284,11 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
 /// One pass of the listing loop, as of `now`. `list` asks the adapters what
 /// is open.
 ///
-/// - Switch on: the rows are brought in line with what `list` answers.
+/// - Switch on: the rows are brought in line with what `list` answers. The
+///   rows Fleetify runs a turn on are noted before `list` starts
+///   ([`reconcile::running_turns`]): a turn that ends while it runs may be
+///   in what it answers. When they can't be read, the pass changes
+///   nothing.
 /// - Switch off: nothing is listed, and every row that is open elsewhere is
 ///   closed. The rows stay until the 24 h rule archives them.
 /// - Switch unreadable: unknown, like a listing that failed. Nothing is
@@ -301,8 +305,18 @@ async fn listing_tick<L, F>(
 {
     let done = match read_enabled(pool).await {
         Ok(true) => {
+            let running = match reconcile::running_turns(pool).await {
+                Ok(running) => running,
+                Err(e) => {
+                    tracing::warn!(
+                        "could not tell which sessions run a turn of Fleetify's, \
+                         so this pass changes nothing: {e:#}"
+                    );
+                    return;
+                }
+            };
             let listings = list().await;
-            reconcile::reconcile(pool, sm, cfg, &listings, now).await
+            reconcile::reconcile(pool, sm, cfg, &listings, &running, now).await
         }
         Ok(false) => reconcile::close_all_and_archive(pool, now).await,
         Err(e) => {
@@ -529,6 +543,48 @@ mod tests {
         let row = fx.row("row").await;
         assert_eq!(row.external_where.as_deref(), Some("terminal"));
         assert_eq!(row.external_closed_at, None);
+        assert_eq!(row.external_seen_at, Some(later.to_rfc3339()));
+    }
+
+    /// R55: the rows Fleetify runs a turn on are noted before the listing
+    /// starts. `claude agents` may catch the CLI of a turn that ends while
+    /// it runs, after which the turn's row is idle. Taken for a terminal
+    /// session, that CLI would tie Fleetify's own row to a terminal for
+    /// good. A pass started after the turn marks the row open.
+    #[tokio::test]
+    async fn a_turn_that_ends_while_the_listing_runs_leaves_its_row_unlinked() {
+        let fx = Fixture::new().await;
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,status,created_at,claude_session_id,\
+             account_id) \
+             VALUES ('mine','mine','claude-code','claude-code','running',\
+                     '2026-11-27T09:00:00Z',?,'system')",
+        )
+        .bind(CONV)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        let pool = &fx.pool;
+        let list = || async move {
+            // The turn ends while the listing runs.
+            sqlx::query("UPDATE sessions SET status = 'idle' WHERE id = 'mine'")
+                .execute(pool)
+                .await
+                .unwrap();
+            listed(vec![in_a_terminal(CONV)])
+        };
+
+        listing_tick(&fx.pool, &fx.sm, &fx.cfg, t0(), list).await;
+
+        let row = fx.row("mine").await;
+        assert_eq!(row.external_seen_at, None);
+        assert_eq!(row.external_where, None);
+        assert_eq!(row.status, "idle");
+
+        let later = t0() + chrono::Duration::seconds(5);
+        fx.tick(later, listed(vec![in_a_terminal(CONV)])).await;
+        let row = fx.row("mine").await;
+        assert_eq!(row.external_where.as_deref(), Some("terminal"));
         assert_eq!(row.external_seen_at, Some(later.to_rfc3339()));
     }
 
