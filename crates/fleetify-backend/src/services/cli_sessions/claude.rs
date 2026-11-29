@@ -232,54 +232,71 @@ pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
 }
 
 /// One account's listing, from a run of `claude agents --json` under it.
+/// A listing that fails says why ([`AccountListing::failure`]), on every
+/// run at debug level: the poller says it louder when it starts to fail.
 async fn list_account(
     (account_id, config_dir, env): (Option<String>, PathBuf, Vec<(String, String)>),
 ) -> AccountListing {
-    let sessions = match has_projects(&config_dir) {
-        Some(true) => {
-            // Before `claude` starts: a process of Fleetify's that ends
-            // while the listing runs is left out all the same.
-            let since = spawned::since_now();
-            match agents_json(&env).await {
-                Some(bytes) => listing_from(&bytes, account_id.as_deref(), &config_dir, since),
-                None => None,
+    match sessions_under(account_id.as_deref(), &config_dir, &env).await {
+        Ok(sessions) => AccountListing {
+            account_id,
+            sessions: Some(sessions),
+            failure: None,
+        },
+        Err(why) => {
+            tracing::debug!("a listing of Claude Code's sessions failed: {why}");
+            AccountListing {
+                account_id,
+                sessions: None,
+                failure: Some(why),
             }
         }
+    }
+}
+
+/// The sessions open under one account, or why they can't be listed.
+async fn sessions_under(
+    account_id: Option<&str>,
+    config_dir: &Path,
+    env: &[(String, String)],
+) -> Result<Vec<LiveSession>, String> {
+    if !has_projects(config_dir)? {
         // No transcript is under this config dir, so it holds no
         // conversation a row could show or a turn of Fleetify's could
         // continue. Not asking also keeps `claude` from being started on a
         // `~/.claude-<name>` folder that is no account at all.
-        Some(false) => Some(Vec::new()),
-        None => None,
-    };
-    AccountListing {
-        account_id,
-        sessions,
+        return Ok(Vec::new());
     }
+    // Before `claude` starts: a process of Fleetify's that ends while the
+    // listing runs is left out all the same.
+    let since = spawned::since_now();
+    let bytes = agents_json(env).await?;
+    listing_from(&bytes, account_id, config_dir, since)
+        .ok_or_else(|| "`claude agents --json` printed something that is not a listing".to_string())
 }
 
 /// Whether a config dir has the `projects` folder transcripts are kept in.
-/// `None` when that can't be told, which is not the same as having none.
-fn has_projects(config_dir: &Path) -> Option<bool> {
+/// An error when that can't be told, which is not the same as having none.
+fn has_projects(config_dir: &Path) -> Result<bool, String> {
     match std::fs::metadata(config_dir.join("projects")) {
-        Ok(meta) => Some(meta.is_dir()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
-        Err(e) => {
-            tracing::debug!("could not look for transcripts in a Claude config dir: {e}");
-            None
-        }
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "could not look for transcripts in its config dir: {e}"
+        )),
     }
 }
 
 /// The output of `claude agents --json` run with `env` added to the
-/// environment. `None` when `claude` can't be started, fails, or takes too long.
+/// environment, or why there is none: `claude` can't be started, fails, or
+/// takes too long.
 ///
 /// Only its stdout is read. Its stderr goes nowhere: `Command::output`
 /// would pipe it into memory whatever the command said, so the child is
 /// spawned and waited for instead. Like every `claude` Fleetify starts, it
 /// inherits nothing that says Fleetify runs inside a Claude Code session
 /// ([`spawned::clear_session_env`]). One that takes too long is killed.
-async fn agents_json(env: &[(String, String)]) -> Option<Vec<u8>> {
+async fn agents_json(env: &[(String, String)]) -> Result<Vec<u8>, String> {
     let mut cmd = fleetify_core::process::tokio_command("claude");
     cmd.args(["agents", "--json"])
         .envs(env.iter().map(|(key, value)| (key, value)))
@@ -288,31 +305,29 @@ async fn agents_json(env: &[(String, String)]) -> Option<Vec<u8>> {
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     spawned::clear_session_env(&mut cmd);
-    let child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            tracing::debug!("claude agents --json failed to spawn: {e}");
-            return None;
-        }
-    };
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("`claude agents --json` could not be started: {e}"))?;
 
     // On a timeout the child is dropped with the future, and killed.
     let out = match tokio::time::timeout(LIST_TIMEOUT, child.wait_with_output()).await {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => {
-            tracing::debug!("claude agents --json could not be waited for: {e}");
-            return None;
+            return Err(format!(
+                "`claude agents --json` could not be waited for: {e}"
+            ))
         }
         Err(_) => {
-            tracing::debug!("claude agents --json timed out");
-            return None;
+            return Err(format!(
+                "`claude agents --json` took longer than {} s",
+                LIST_TIMEOUT.as_secs()
+            ))
         }
     };
     if !out.status.success() {
-        tracing::debug!("claude agents --json exited {:?}", out.status.code());
-        return None;
+        return Err(format!("`claude agents --json` ended with {}", out.status));
     }
-    Some(out.stdout)
+    Ok(out.stdout)
 }
 
 /// One account's listing from the output of `claude agents --json`: every
@@ -346,10 +361,7 @@ pub(super) fn listing_from(
     since: spawned::Since,
 ) -> Option<Vec<LiveSession>> {
     let spares = spare_session_ids(config_dir);
-    let Some(mut sessions) = parse_agents_json(bytes, account_id, &spares) else {
-        tracing::debug!("claude agents --json printed something that is not a listing");
-        return None;
-    };
+    let mut sessions = parse_agents_json(bytes, account_id, &spares)?;
     sessions.retain(|session| !is_fleetifys_own(session, since));
     for session in &mut sessions {
         session.transcript = transcript_in(config_dir, &session.upstream_id, &session.cwd);
@@ -1041,7 +1053,7 @@ mod tests {
         drop(path);
         drop(restore);
 
-        assert_eq!(output.as_deref(), Some(&b"[]\n"[..]));
+        assert_eq!(output.as_deref(), Ok(&b"[]\n"[..]));
         let names = cli.env_names();
         assert!(
             names.iter().any(|name| name == "CLAUDE_CONFIG_DIR"),
@@ -1062,15 +1074,15 @@ mod tests {
     fn only_a_config_dir_with_a_projects_folder_can_hold_sessions() {
         let config = tempfile::tempdir().unwrap();
         // A `~/.claude-<name>` folder that is no account, or one never used.
-        assert_eq!(has_projects(config.path()), Some(false));
-        assert_eq!(has_projects(&config.path().join("missing")), Some(false));
+        assert_eq!(has_projects(config.path()), Ok(false));
+        assert_eq!(has_projects(&config.path().join("missing")), Ok(false));
 
         std::fs::write(config.path().join("projects"), "").unwrap();
-        assert_eq!(has_projects(config.path()), Some(false));
+        assert_eq!(has_projects(config.path()), Ok(false));
 
         std::fs::remove_file(config.path().join("projects")).unwrap();
         std::fs::create_dir(config.path().join("projects")).unwrap();
-        assert_eq!(has_projects(config.path()), Some(true));
+        assert_eq!(has_projects(config.path()), Ok(true));
     }
 
     #[test]

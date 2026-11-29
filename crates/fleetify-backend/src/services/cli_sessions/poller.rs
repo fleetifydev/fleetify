@@ -26,6 +26,7 @@
 //! (`guard::check`).
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +40,8 @@ use tokio::time::MissedTickBehavior;
 
 use super::{claude, importer, reconcile, AccountListing};
 use crate::config::AppConfig;
+use crate::models::account::SYSTEM_ACCOUNT_ID;
+use crate::services::accounts;
 use crate::session_manager::SessionManager;
 
 /// The `app_flags` key of "Show sessions from terminals".
@@ -118,10 +121,15 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
     let listing_pool = pool.clone();
     tokio::spawn(async move {
         let pool = listing_pool;
+        let health = ListingHealth::default();
         listing_loop(
             listing_period,
             || reconcile::backfill_adopted(&pool),
-            || listing_tick(&pool, sm, &cfg, Utc::now(), || claude::list_live(&pool)),
+            || {
+                listing_tick(&pool, sm, &cfg, &health, Utc::now(), || {
+                    claude::list_live(&pool)
+                })
+            },
         )
         .await;
     });
@@ -281,6 +289,56 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
         .unwrap_or("no message")
 }
 
+/// How each account's listing went on the listing loop's last pass, so
+/// that one that fails is said at the default log level when it starts to,
+/// and not on every pass ([`Self::note`]).
+#[derive(Default)]
+struct ListingHealth {
+    /// Per account, whether its last listing failed. An account that
+    /// wasn't listed on the last pass isn't in it.
+    failing: std::sync::Mutex<HashMap<Option<String>, bool>>,
+}
+
+impl ListingHealth {
+    /// Note how each of a pass's listings went, and say so where that
+    /// changed: a warning, with why, the first time an account's listing
+    /// fails and each time it goes from working to failing; a line when it
+    /// works again. Every failed listing is also logged at debug, on every
+    /// pass, where it is made (`claude::list_live`).
+    ///
+    /// An account is named by its kind, never by its id.
+    fn note(&self, listings: &[AccountListing]) {
+        let mut failing = self.failing.lock().unwrap_or_else(|p| p.into_inner());
+        let before = std::mem::take(&mut *failing);
+        for listing in listings {
+            let failed = listing.sessions.is_none();
+            failing.insert(listing.account_id.clone(), failed);
+            let account = account_kind(listing.account_id.as_deref());
+            match (before.get(&listing.account_id), failed) {
+                (None | Some(false), true) => tracing::warn!(
+                    "could not list Claude Code's sessions under {account}, so which of \
+                     them are open stays unknown until they can be: {}",
+                    listing.failure.as_deref().unwrap_or("no reason was given")
+                ),
+                (Some(true), false) => {
+                    tracing::info!("Claude Code's sessions under {account} can be listed again");
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// An account as the log names it: by its kind, never by its id.
+fn account_kind(account_id: Option<&str>) -> &'static str {
+    match account_id {
+        Some(SYSTEM_ACCOUNT_ID) => "the System account",
+        Some(id) if id.starts_with(accounts::DISCOVERED_PREFIX) => "a ~/.claude-<name> account",
+        Some(_) => "an account added in Fleetify",
+        None => "accounts Fleetify could not read",
+    }
+}
+
 /// One pass of the listing loop, as of `now`. `list` asks the adapters what
 /// is open.
 ///
@@ -288,7 +346,7 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
 ///   rows Fleetify runs a turn on are noted before `list` starts
 ///   ([`reconcile::running_turns`]): a turn that ends while it runs may be
 ///   in what it answers. When they can't be read, the pass changes
-///   nothing.
+///   nothing. How each account's listing went is noted in `health`.
 /// - Switch off: nothing is listed, and every row that is open elsewhere is
 ///   closed. The rows stay until the 24 h rule archives them.
 /// - Switch unreadable: unknown, like a listing that failed. Nothing is
@@ -297,6 +355,7 @@ async fn listing_tick<L, F>(
     pool: &SqlitePool,
     sm: &SessionManager,
     cfg: &AppConfig,
+    health: &ListingHealth,
     now: DateTime<Utc>,
     list: L,
 ) where
@@ -316,6 +375,7 @@ async fn listing_tick<L, F>(
                 }
             };
             let listings = list().await;
+            health.note(&listings);
             reconcile::reconcile(pool, sm, cfg, &listings, &running, now).await
         }
         Ok(false) => reconcile::close_all_and_archive(pool, now).await,
@@ -369,6 +429,7 @@ mod tests {
         vec![AccountListing {
             account_id: Some(SYSTEM.to_string()),
             sessions: Some(sessions),
+            failure: None,
         }]
     }
 
@@ -396,6 +457,7 @@ mod tests {
         pool: SqlitePool,
         sm: SessionManager,
         cfg: AppConfig,
+        health: ListingHealth,
     }
 
     impl Fixture {
@@ -406,6 +468,7 @@ mod tests {
                     .expect("open in-memory db"),
                 sm: SessionManager::for_tests(),
                 cfg: AppConfig::load(None).expect("the built-in config"),
+                health: ListingHealth::default(),
             }
         }
 
@@ -444,7 +507,7 @@ mod tests {
                 was_asked.store(true, Ordering::SeqCst);
                 listings
             };
-            listing_tick(&self.pool, &self.sm, &self.cfg, now, list).await;
+            listing_tick(&self.pool, &self.sm, &self.cfg, &self.health, now, list).await;
             asked.load(Ordering::SeqCst)
         }
     }
@@ -575,7 +638,7 @@ mod tests {
             listed(vec![in_a_terminal(CONV)])
         };
 
-        listing_tick(&fx.pool, &fx.sm, &fx.cfg, t0(), list).await;
+        listing_tick(&fx.pool, &fx.sm, &fx.cfg, &fx.health, t0(), list).await;
 
         let row = fx.row("mine").await;
         assert_eq!(row.external_seen_at, None);
@@ -587,6 +650,94 @@ mod tests {
         let row = fx.row("mine").await;
         assert_eq!(row.external_where.as_deref(), Some("terminal"));
         assert_eq!(row.external_seen_at, Some(later.to_rfc3339()));
+    }
+
+    /// One account's listing that failed, and why.
+    fn failed(account: &str, why: &str) -> AccountListing {
+        AccountListing {
+            account_id: Some(account.to_string()),
+            sessions: None,
+            failure: Some(why.to_string()),
+        }
+    }
+
+    /// One account's listing that found nothing open.
+    fn nothing_open(account: &str) -> AccountListing {
+        AccountListing {
+            account_id: Some(account.to_string()),
+            sessions: Some(Vec::new()),
+            failure: None,
+        }
+    }
+
+    /// The lines the listing loop logged about whether listings fail, each
+    /// with its level.
+    fn health_lines(logs: &crate::test_support::LogCapture) -> Vec<String> {
+        logs.text()
+            .lines()
+            .filter(|line| line.contains("Claude Code's sessions under"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// L-4: a listing that fails says so at the default log level, and
+    /// why: on its account's first failure, and again each time it goes
+    /// from working to failing. When it works again, that is said too. The
+    /// passes in between add nothing above debug, and each account has its
+    /// own story. The account is named by its kind, never by its id.
+    #[tokio::test]
+    async fn a_failing_listing_is_said_when_it_starts_to_fail_and_when_it_works_again() {
+        let logs = crate::test_support::LogCapture::start();
+        let fx = Fixture::new().await;
+        let not_started = "`claude agents --json` could not be started: no such file";
+        let too_long = "`claude agents --json` took longer than 8 s";
+        let managed = "acc-0123";
+        let passes = [
+            // The System login fails from the first pass on.
+            vec![failed(SYSTEM, not_started), nothing_open(managed)],
+            vec![failed(SYSTEM, not_started), nothing_open(managed)],
+            // It works again, and an account added in Fleetify starts to
+            // fail.
+            vec![nothing_open(SYSTEM), failed(managed, too_long)],
+            vec![nothing_open(SYSTEM), failed(managed, too_long)],
+            // The System login fails again.
+            vec![failed(SYSTEM, not_started), failed(managed, too_long)],
+        ];
+
+        for (n, listings) in passes.into_iter().enumerate() {
+            let at = t0() + chrono::Duration::seconds(5 * n as i64);
+            assert!(fx.tick(at, listings).await, "pass {n}");
+        }
+
+        let lines = health_lines(&logs);
+        assert_eq!(lines.len(), 4, "{lines:#?}");
+        let said = |line: &str, level: &str, words: &[&str]| {
+            line.contains(level) && words.iter().all(|word| line.contains(word))
+        };
+        assert!(
+            said(&lines[0], "WARN", &["the System account", not_started]),
+            "{lines:#?}"
+        );
+        assert!(
+            said(&lines[1], "INFO", &["the System account", "listed again"]),
+            "{lines:#?}"
+        );
+        assert!(
+            said(
+                &lines[2],
+                "WARN",
+                &["an account added in Fleetify", too_long]
+            ),
+            "{lines:#?}"
+        );
+        assert!(
+            said(&lines[3], "WARN", &["the System account", not_started]),
+            "{lines:#?}"
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains(managed)),
+            "an account is never named by its id"
+        );
     }
 
     /// A message of `session`: a prompt Fleetify stored itself when it has

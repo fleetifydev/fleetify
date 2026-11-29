@@ -603,6 +603,7 @@ mod tests {
     fn listing(account: &str, sessions: Option<Vec<LiveSession>>) -> AccountListing {
         AccountListing {
             account_id: Some(account.to_string()),
+            failure: sessions.is_none().then(|| "the listing failed".to_string()),
             sessions,
         }
     }

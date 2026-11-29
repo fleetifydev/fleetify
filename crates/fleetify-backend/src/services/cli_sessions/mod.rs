@@ -397,6 +397,10 @@ pub struct AccountListing {
     /// account is unknown. That is not the same as `Some` of an empty list,
     /// which says nothing is open.
     pub sessions: Option<Vec<LiveSession>>,
+    /// Why the listing could not be read, in words, when `sessions` is
+    /// `None`: what the poller says when an account's listing starts to
+    /// fail ([`poller`]). `None` when it was read.
+    pub failure: Option<String>,
 }
 
 #[cfg(test)]
