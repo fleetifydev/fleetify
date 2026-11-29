@@ -3163,20 +3163,16 @@ async fn run_dispatched_task(
 ) {
     let target_id = target.id.clone();
 
-    // A target that is open elsewhere, or that can't be checked, gets no
-    // turn, whichever sender this is. The caller gets the reason, as for
-    // any run that failed.
-    if let GuardOutcome::Refuse(info) = guard::begin_turn(&pool, sm, &target).await {
-        report_dispatch_refused(
-            &pool,
-            sm,
-            &staff_sid,
-            &target,
-            &info,
-            &task_for_card,
-            &task_message_id,
-        )
-        .await;
+    if !admit_dispatch(
+        &pool,
+        sm,
+        &staff_sid,
+        &target,
+        &task_for_card,
+        &task_message_id,
+    )
+    .await
+    {
         return;
     }
 
@@ -4074,21 +4070,66 @@ async fn run_dispatched_task(
     );
 }
 
+/// Whether a dispatched turn may start on `target`, whichever sender this
+/// is. When it may not, the caller has been told why, as for any run that
+/// failed, and nothing of the dispatch is left on the target.
+///
+/// - A session that was only surfaced from a terminal gets none
+///   (`cli_sessions::is_unadopted`): it is not part of Fleetify until the
+///   user sends to it themselves. This comes first, because the guard's
+///   check counts a turn that may start as that send.
+/// - A target that is open elsewhere, or that can't be checked, gets none
+///   (`guard::begin_turn`).
+///
+/// The user's own send, from the composer or the palette, does not come
+/// through here (`run_send_flow`): that is what brings such a row in.
+async fn admit_dispatch(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    staff_sid: &str,
+    target: &Session,
+    task_for_card: &str,
+    task_message_id: &str,
+) -> bool {
+    if cli_sessions::is_unadopted(target) {
+        tracing::warn!(
+            target: "dispatch",
+            session_id = %target.id,
+            staff = %staff_sid,
+            "dispatch refused: the target was surfaced from a terminal and the user has not sent to it",
+        );
+        report_dispatch_without_a_turn(
+            pool,
+            sm,
+            staff_sid,
+            target,
+            &cli_sessions::unadopted_reason(&target.title),
+            task_for_card,
+            task_message_id,
+        )
+        .await;
+        return false;
+    }
+    if let GuardOutcome::Refuse(info) = guard::begin_turn(pool, sm, target).await {
+        report_dispatch_refused(
+            pool,
+            sm,
+            staff_sid,
+            target,
+            &info,
+            task_for_card,
+            task_message_id,
+        )
+        .await;
+        return false;
+    }
+    true
+}
+
 /// Tell a dispatch's caller that the target got no turn: its session is
 /// open outside Fleetify, or that couldn't be checked. `info` is the guard's
 /// refusal, and the reason given says which it is
-/// (`guard::refusal_reason`). It is the report a run that timed out or
-/// failed ends with: the result card on the caller's transcript, which the
-/// dispatch tool and the batches read the outcome from, and the live
-/// `dispatch_result`.
-///
-/// Nothing of the dispatch stays on the target. Every dispatch path stores
-/// the task as a message of the target before the run, and
-/// `task_message_id` names it: it is deleted, so the target's chat doesn't
-/// show a prompt nobody answered. A row surfaced from a terminal would
-/// otherwise also count as one the user sent to, at the next start.
-/// Whoever has the target's chat open is told the task failed, which ends
-/// their wait for a reply.
+/// (`guard::refusal_reason`).
 async fn report_dispatch_refused(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
@@ -4107,6 +4148,39 @@ async fn report_dispatch_refused(
         held_by = ?info.where_,
         "dispatch refused: the target is open outside Fleetify, or that could not be checked",
     );
+    report_dispatch_without_a_turn(
+        pool,
+        sm,
+        staff_sid,
+        target,
+        &summary,
+        task_for_card,
+        task_message_id,
+    )
+    .await;
+}
+
+/// Tell a dispatch's caller that the target got no turn, and why
+/// (`summary`). It is the report a run that timed out or failed ends with:
+/// the result card on the caller's transcript, which the dispatch tool and
+/// the batches read the outcome from, and the live `dispatch_result`.
+///
+/// Nothing of the dispatch stays on the target. Every dispatch path stores
+/// the task as a message of the target before the run, and
+/// `task_message_id` names it: it is deleted, so the target's chat doesn't
+/// show a prompt nobody answered. A row surfaced from a terminal would
+/// otherwise also count as one the user sent to, at the next start.
+/// Whoever has the target's chat open is told the task failed, which ends
+/// their wait for a reply.
+async fn report_dispatch_without_a_turn(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    staff_sid: &str,
+    target: &Session,
+    summary: &str,
+    task_for_card: &str,
+    task_message_id: &str,
+) {
     if let Err(e) = sqlx::query("DELETE FROM messages WHERE id = ? AND session_id = ?")
         .bind(task_message_id)
         .bind(&target.id)
@@ -4134,7 +4208,7 @@ async fn report_dispatch_refused(
         Some(&target.title),
         task_for_card,
         false,
-        &summary,
+        summary,
         Some(&target.project_path),
     )
     .await;
@@ -4506,6 +4580,134 @@ mod tests {
                     .expect("the target's viewers are told")["error"],
                 reason
             );
+        }
+    }
+
+    /// A row the poller surfaced from a terminal, as `sessions` holds it:
+    /// `adopted` says the user has sent to it from Fleetify.
+    ///
+    /// It names no upstream conversation, which a surfaced row always
+    /// does. That keeps these tests off the CLI: with an id, the guard
+    /// would ask Claude Code what is open before a turn. Whether the row
+    /// was brought into Fleetify doesn't depend on the id.
+    async fn insert_surfaced_session(
+        pool: &sqlx::SqlitePool,
+        id: &str,
+        title: &str,
+        adopted: bool,
+    ) {
+        insert_minimal_session(pool, id, title).await;
+        sqlx::query(
+            "UPDATE sessions SET origin = 'cli', use_worktree = 0, adopted_at = ? WHERE id = ?",
+        )
+        .bind(adopted.then_some("2026-11-27T09:00:00+00:00"))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn session(pool: &sqlx::SqlitePool, id: &str) -> Session {
+        sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// R44: a session that was only surfaced from a terminal is not
+    /// Fleet's to use. Fleet is not told about it, and a dispatch that
+    /// names it all the same (by an id from an earlier turn, an @mention,
+    /// the dispatch tool) gets no turn: the conversation is the user's
+    /// until they send to it themselves.
+    #[tokio::test]
+    async fn a_dispatch_to_a_surfaced_session_nobody_sent_to_gets_no_turn() {
+        const REASON: &str = "Say hi isn't part of Fleetify yet. Open it and send a message first.";
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        insert_surfaced_session(&pool, "target-2", "Say hi", false).await;
+        let target = session(&pool, "target-2").await;
+        // The task's message is stored, as every dispatch path does before
+        // the run.
+        sqlx::query(
+            "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+             VALUES ('task-msg','target-2','user',?,0.0,'2026-11-27T11:00:00+00:00')",
+        )
+        .bind(json!([{"type":"text","text":"reply PONG"}]).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sm.set_dispatch_chain("target-2", vec!["staff-1".to_string()]);
+        let mut live = sm.subscribe_session("staff-1");
+        let mut target_live = sm.subscribe_session("target-2");
+        let mut statuses = sm.subscribe_status();
+
+        let admitted =
+            admit_dispatch(&pool, &sm, "staff-1", &target, "reply PONG", "task-msg").await;
+
+        assert!(!admitted, "the dispatch got a turn");
+        // The row is as it was: a dispatch is not the user sending to it.
+        assert_eq!(session(&pool, "target-2").await.adopted_at, None);
+        // The caller is told, the way it is told of any run that failed.
+        let outcome =
+            crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
+                .await
+                .expect("a result on the caller's transcript");
+        assert!(!outcome.success);
+        assert_eq!(outcome.summary, REASON);
+        assert_eq!(
+            live.try_recv().expect("the live result"),
+            json!({
+                "type": "dispatch_result",
+                "session_id": "staff-1",
+                "target_id": "target-2",
+                "target_name": "Say hi",
+                "task": "reply PONG",
+                "success": false,
+                "summary": REASON,
+                "project_path": "/tmp/target-2",
+            })
+        );
+        // Nothing of the dispatch stays on the target.
+        let stored: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM messages WHERE session_id = 'target-2'")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(stored.is_empty(), "{stored:?}");
+        assert_eq!(
+            target_live
+                .try_recv()
+                .expect("the target's viewers are told"),
+            json!({"type": "error", "session_id": "target-2", "error": REASON})
+        );
+        assert!(matches!(
+            statuses.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(sm.get_dispatch_chain("target-2").is_empty());
+    }
+
+    /// Once the user has sent to a surfaced session, it is part of
+    /// Fleetify like any other, and so is every session Fleetify made.
+    #[tokio::test]
+    async fn a_dispatch_to_a_session_that_is_part_of_fleetify_is_admitted() {
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        insert_surfaced_session(&pool, "adopted", "Say hi", true).await;
+        insert_minimal_session(&pool, "native", "Fix login").await;
+
+        for id in ["adopted", "native"] {
+            let target = session(&pool, id).await;
+            let mut live = sm.subscribe_session("staff-1");
+
+            let admitted =
+                admit_dispatch(&pool, &sm, "staff-1", &target, "reply PONG", "task-msg").await;
+
+            assert!(admitted, "{id}");
+            assert!(live.try_recv().is_err(), "{id}: nothing is reported");
         }
     }
 

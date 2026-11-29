@@ -69,6 +69,18 @@ pub fn is_unadopted(s: &Session) -> bool {
     matches!(s.origin.as_deref(), Some("cli" | "claude-bg")) && s.adopted_at.is_none()
 }
 
+/// Why a dispatch to an unadopted row ([`is_unadopted`]) gets no turn, for
+/// a sender that relays it in words: Fleet, an @mention, a plan or delegate
+/// batch, the dispatch tool.
+///
+/// A session that was only surfaced from a terminal is the user's own, and
+/// not Fleet's to use: Fleet is not told about it, and a dispatch that
+/// names it all the same is turned down. It becomes part of Fleetify when
+/// the user sends to it themselves, which is what the reason says to do.
+pub fn unadopted_reason(title: &str) -> String {
+    format!("{title} isn't part of Fleetify yet. Open it and send a message first.")
+}
+
 /// What the user is told when a terminal-linked row refuses Clear, or a move
 /// to another provider, folder or account.
 pub const LINKED_REFUSAL: &str =

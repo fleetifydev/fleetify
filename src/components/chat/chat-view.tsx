@@ -21,7 +21,7 @@ import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
 import { useMarkViewed } from "@/hooks/use-mark-viewed";
-import { isTerminalLinked } from "@/lib/cli-sessions";
+import { isTerminalLinked, isRosterEligible } from "@/lib/cli-sessions";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
 import { providers } from "@/lib/providers-api";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -1333,13 +1333,20 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // So: we send the user's RAW text plus a status snapshot and let the
     // staff Claude do its job. No more frontend regex, no more autoPlan
     // round-trip, no more hallucinated dispatch confirmations.
-    const statusLines = currentAgentSessions.map(s => {
+    //
+    // The snapshot lists the roster the backend gives Fleet
+    // (`isRosterEligible`), not every agent session: nothing of a session
+    // that is open in a terminal right now, and nothing of one that was only
+    // surfaced from a terminal, which the user has not brought into Fleetify.
+    // Fleet picks the agents it gives work to from this block, by id.
+    const rosterSessions = currentAgentSessions.filter(isRosterEligible);
+    const statusLines = rosterSessions.map(s => {
       const folder = s.project_path
         ? (folderName(s.project_path) || s.project_path)
         : "none";
       return `- ${s.title} (id: ${s.id}, project: ${folder}, status: ${s.status ?? "idle"})`;
     }).join("\n");
-    const statusSnapshot = currentAgentSessions.length > 0
+    const statusSnapshot = rosterSessions.length > 0
       ? `\n\n---\n[FLEET STATUS]\n${statusLines}\n[END STATUS]`
       : "";
     const finalText = isCompactionPayload
@@ -1347,13 +1354,16 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
       : ((fleetAutoMode && text.trim() ? `[AUTO MODE] ${text}` : text) + statusSnapshot);
 
     // ── Broadcast shortcut (kept — pure UI feature, not dispatch logic) ──
+    // "All agents" are the ones Fleet may use, as above: a broadcast from
+    // Fleet's chat never writes into a terminal conversation the user has
+    // not brought into Fleetify.
     const broadcastPhrases = /\ball agents\b|tüm agentlar|hepsi\b|everyone\b|herkese\b/i;
     const isBroadcast = broadcastPhrases.test(text) || text.trim().startsWith("/broadcast");
-    if (isBroadcast && currentAgentSessions.length > 0) {
+    if (isBroadcast && rosterSessions.length > 0) {
       const broadcastText = text.trim().startsWith("/broadcast")
         ? text.trim().replace(/^\/broadcast\s*/, "").trim()
         : text;
-      currentAgentSessions.forEach(agent => {
+      rosterSessions.forEach(agent => {
         wsManager.sendInternal(agent.id, broadcastText).catch(err =>
           console.error(`Broadcast to ${agent.title} failed:`, err)
         );
