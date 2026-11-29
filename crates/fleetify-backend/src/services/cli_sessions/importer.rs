@@ -25,7 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
@@ -273,12 +273,18 @@ pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Resu
 ///
 /// A row that fails is logged and left for the next pass. It never keeps the
 /// other rows from being read. One that fails the same way on every pass
-/// is warned about once (`log_failure`).
-pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<Utc>) -> usize {
+/// is warned about once: `failures` holds what was warned about, and the
+/// import loop keeps it from pass to pass ([`Failures`]).
+pub async fn import_tick(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    failures: &Failures,
+    now: DateTime<Utc>,
+) -> usize {
     // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
     let final_pass_from = (now - Duration::seconds(FINAL_PASS_SECS)).to_rfc3339();
-    let rows: Vec<String> = match sqlx::query_scalar(
-        "SELECT id FROM sessions \
+    let rows: Vec<(String, Option<i64>, Option<String>)> = match sqlx::query_as(
+        "SELECT id, transcript_offset, transcript_leaf FROM sessions \
          WHERE transcript_path IS NOT NULL AND archived_at IS NULL \
          AND (external_where IS NOT NULL OR external_closed_at >= ?) \
          AND status <> 'running'",
@@ -295,13 +301,13 @@ pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<U
     };
 
     let mut stored = 0;
-    for id in rows {
+    for (id, offset, leaf) in rows {
         match import_listed(pool, sm, &id).await {
             Ok(count) => {
                 stored += count;
-                failing().remove(&id);
+                failures.forget(&id);
             }
-            Err(e) => log_failure(&id, &e),
+            Err(e) => failures.note(&id, &e, (offset, leaf)),
         }
     }
     stored
@@ -332,33 +338,70 @@ pub(crate) async fn import_listed(
     import(pool, sm, session_id, Archived::Skip).await
 }
 
-/// The error each row's import last failed with, from its first failure
-/// until it imports again: what [`import_tick`] has warned about. A row
-/// that never imports again keeps its entry until the app stops.
-fn failing() -> MutexGuard<'static, HashMap<String, String>> {
-    static FAILING: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
-    // A panic while it was held can't leave the map half changed: each
-    // change is one insert or one remove.
-    FAILING.lock().unwrap_or_else(|e| e.into_inner())
+/// What the import tick has warned about: how each row's import last
+/// failed, from its first failure until it imports again. The import loop
+/// holds it from pass to pass ([`import_tick`]). A row that never imports
+/// again keeps its entry for as long as the loop runs.
+#[derive(Default)]
+pub struct Failures {
+    rows: Mutex<HashMap<String, Failure>>,
 }
 
-/// Log that a row's import failed with `error`.
-///
-/// The tick reads each row every second, and a row that can't be read
-/// fails the same way each time. So a failure is a warning when it is the
-/// row's first, or another than its last, and goes to debug when it is
-/// the same again.
-fn log_failure(session_id: &str, error: &anyhow::Error) {
-    let error = format!("{error:#}");
-    let mut failing = failing();
-    if failing.get(session_id) == Some(&error) {
-        tracing::debug!(
-            session = %session_id,
-            "could not mirror a transcript, as on the last pass: {error}"
-        );
-    } else {
-        tracing::warn!(session = %session_id, "could not mirror a transcript: {error}");
-        failing.insert(session_id.to_string(), error);
+/// How a row's import failed, as [`Failures`] keeps it.
+#[derive(PartialEq)]
+struct Failure {
+    /// The error, with its causes.
+    error: String,
+    /// The row's cursor when the tick listed it: `transcript_offset` and
+    /// `transcript_leaf`.
+    cursor: (Option<i64>, Option<String>),
+}
+
+impl Failures {
+    /// Log that row `session_id`'s import failed with `error`. `cursor` is
+    /// the row's, as the tick listed it before the import.
+    ///
+    /// The tick reads each row every second, and a row that can't be read
+    /// fails the same way each time. So a failure is a warning when it is
+    /// the row's first, or another than its last, and goes to debug when it
+    /// is the same again.
+    ///
+    /// It isn't the same again when the row imported since. A pass of the
+    /// tick that imports it forgets its failure. The catch-up before a turn
+    /// imports it too ([`import_session`]), but only the cursor tells the
+    /// tick: what imports something moves it, and so does a turn's end. A
+    /// failure on a row whose cursor moved is warned about again.
+    fn note(&self, session_id: &str, error: &anyhow::Error, cursor: (Option<i64>, Option<String>)) {
+        let failure = Failure {
+            error: format!("{error:#}"),
+            cursor,
+        };
+        let mut rows = self.rows();
+        if rows.get(session_id) == Some(&failure) {
+            tracing::debug!(
+                session = %session_id,
+                "could not mirror a transcript, as on the last pass: {}",
+                failure.error
+            );
+        } else {
+            tracing::warn!(
+                session = %session_id,
+                "could not mirror a transcript: {}",
+                failure.error
+            );
+            rows.insert(session_id.to_string(), failure);
+        }
+    }
+
+    /// Forget how row `session_id` failed: it imported.
+    fn forget(&self, session_id: &str) {
+        self.rows().remove(session_id);
+    }
+
+    fn rows(&self) -> std::sync::MutexGuard<'_, HashMap<String, Failure>> {
+        // A panic while it was held can't leave the map half changed: each
+        // change is one insert or one remove.
+        self.rows.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -778,6 +821,8 @@ mod tests {
     struct Fixture {
         pool: SqlitePool,
         sm: SessionManager,
+        /// What the import loop would hold from tick to tick.
+        failures: Failures,
         dir: tempfile::TempDir,
     }
 
@@ -788,6 +833,7 @@ mod tests {
                     .await
                     .expect("open in-memory db"),
                 sm: SessionManager::for_tests(),
+                failures: Failures::default(),
                 dir: tempfile::tempdir().expect("a temp dir"),
             }
         }
@@ -1688,19 +1734,19 @@ mod tests {
         )
         .await;
 
-        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 2);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await, 2);
         assert_eq!(fx.imported(ROW).await, ["A", "B"]);
 
         // Half a minute after it closed is still within the final pass.
         append(&transcript, &[user("C", Some("B"), "10:02")]);
         let last = closed + Duration::seconds(30);
-        assert_eq!(import_tick(&fx.pool, &fx.sm, last).await, 1);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, &fx.failures, last).await, 1);
         assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
 
         // After that nothing reads it any more.
         append(&transcript, &[assistant("D", Some("C"), "10:03")]);
         let late = closed + Duration::seconds(60);
-        assert_eq!(import_tick(&fx.pool, &fx.sm, late).await, 0);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, &fx.failures, late).await, 0);
         assert_eq!(fx.imported(ROW).await, ["A", "B", "C"]);
     }
 
@@ -1723,7 +1769,7 @@ mod tests {
             .await;
         fx.set("unlinked", "external_where = 'terminal'").await;
 
-        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 4);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await, 4);
 
         assert_eq!(fx.imported("terminal").await, ["A", "B"]);
         assert_eq!(fx.imported("background").await, ["A", "B"]);
@@ -1747,7 +1793,7 @@ mod tests {
             transcripts.push(fx.linked(id, &lines).await);
             fx.set(id, held).await;
         }
-        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 4);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await, 4);
 
         // Fleetify runs a turn on both. Its own CLI writes the new lines,
         // and Fleetify stores that turn itself.
@@ -1755,7 +1801,7 @@ mod tests {
             fx.set(id, "status = 'running'").await;
             append(transcript, &[user("C", Some("B"), "10:02")]);
         }
-        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 0);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await, 0);
         for (id, _) in &rows {
             assert_eq!(fx.imported(id).await, ["A", "B"], "{id} was read");
         }
@@ -1764,7 +1810,7 @@ mod tests {
         for (id, _) in &rows {
             fx.set(id, "status = 'idle'").await;
         }
-        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 2);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await, 2);
         for (id, _) in &rows {
             assert_eq!(fx.imported(id).await, ["A", "B", "C"], "{id} was not read");
         }
@@ -1789,7 +1835,7 @@ mod tests {
         .expect("create the trigger");
         assert!(import_session(&fx.pool, &fx.sm, "refused").await.is_err());
 
-        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 2);
+        assert_eq!(import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await, 2);
 
         assert_eq!(fx.imported("fine").await, ["A", "B"]);
         assert!(fx.imported("refused").await.is_empty());
@@ -1798,23 +1844,21 @@ mod tests {
     /// A row that fails the same way on every pass is warned about once,
     /// and at debug level on the passes after that. It is warned about
     /// again when it fails another way, and when it fails after it
-    /// imported.
+    /// imported: in a pass of the tick, or in the catch-up before a turn
+    /// (A-r3).
     #[tokio::test]
     async fn a_row_that_keeps_failing_the_same_way_is_warned_about_once() {
-        // An id of its own: what the tick has warned about is kept for the
-        // whole process, and other tests use `ROW`.
-        const FAILING: &str = "keeps-failing";
         let logs = crate::test_support::LogCapture::start();
         let fx = Fixture::new().await;
-        let transcript = fx.linked(FAILING, &[user("A", None, "10:00")]).await;
-        fx.set(FAILING, "external_where = 'terminal'").await;
+        let transcript = fx.linked(ROW, &[user("A", None, "10:00")]).await;
+        fx.set(ROW, "external_where = 'terminal'").await;
         // How many lines the tick logged about the row's failures so far:
         // warnings, and the lines at debug level.
         let logged = || {
             let text = logs.text();
             let count = |level: &str| {
                 text.lines()
-                    .filter(|line| line.contains(level) && line.contains(FAILING))
+                    .filter(|line| line.contains(level) && line.contains(ROW))
                     .filter(|line| line.contains("could not mirror a transcript"))
                     .count()
             };
@@ -1822,17 +1866,23 @@ mod tests {
         };
         let refuse_its_messages = || async {
             sqlx::query(&format!(
-                "CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN NEW.session_id = '{FAILING}' \
+                "CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN NEW.session_id = '{ROW}' \
                  BEGIN SELECT RAISE(ABORT, 'refused'); END"
             ))
             .execute(&fx.pool)
             .await
             .expect("create the trigger");
         };
+        let accept_its_messages = || async {
+            sqlx::query("DROP TRIGGER refuse")
+                .execute(&fx.pool)
+                .await
+                .expect("drop the trigger");
+        };
 
         unreadable(&transcript);
         for _ in 0..3 {
-            import_tick(&fx.pool, &fx.sm, now()).await;
+            import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await;
         }
         assert_eq!(logged(), (1, 2), "the same failure three times");
 
@@ -1841,19 +1891,25 @@ mod tests {
         std::fs::write(&transcript, user("A", None, "10:00")).expect("write the transcript");
         refuse_its_messages().await;
         for _ in 0..2 {
-            import_tick(&fx.pool, &fx.sm, now()).await;
+            import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await;
         }
         assert_eq!(logged(), (2, 3), "another failure, twice");
 
         // It imports, and then fails the same way again.
-        sqlx::query("DROP TRIGGER refuse")
-            .execute(&fx.pool)
-            .await
-            .expect("drop the trigger");
-        assert_eq!(import_tick(&fx.pool, &fx.sm, now()).await, 1);
+        accept_its_messages().await;
+        assert_eq!(import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await, 1);
         append(&transcript, &[assistant("B", Some("A"), "10:01")]);
         refuse_its_messages().await;
-        import_tick(&fx.pool, &fx.sm, now()).await;
+        import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await;
         assert_eq!(logged(), (3, 3), "the same failure after an import");
+
+        // The catch-up before a turn imports it, and then it fails the same
+        // way again.
+        accept_its_messages().await;
+        assert_eq!(fx.import(ROW).await, 1);
+        append(&transcript, &[user("C", Some("B"), "10:02")]);
+        refuse_its_messages().await;
+        import_tick(&fx.pool, &fx.sm, &fx.failures, now()).await;
+        assert_eq!(logged(), (4, 3), "the same failure after a catch-up");
     }
 }

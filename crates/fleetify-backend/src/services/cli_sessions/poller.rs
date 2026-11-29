@@ -136,7 +136,11 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
 
     tokio::spawn(async move {
         let period = Duration::from_millis(IMPORT_INTERVAL_MS);
-        every("import", period, || import_pass(&pool, sm, Utc::now())).await;
+        let failures = importer::Failures::default();
+        every("import", period, || {
+            import_pass(&pool, sm, &failures, Utc::now())
+        })
+        .await;
     });
 }
 
@@ -417,10 +421,16 @@ async fn listing_tick<L, F>(
 
 /// One pass of the import loop, as of `now`: how many messages it stored.
 /// Nothing is read while the switch is off. Nor while it can't be read,
-/// which the listing loop reports.
-async fn import_pass(pool: &SqlitePool, sm: &SessionManager, now: DateTime<Utc>) -> usize {
+/// which the listing loop reports. `failures` is what the loop's passes
+/// have warned about ([`importer::Failures`]).
+async fn import_pass(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    failures: &importer::Failures,
+    now: DateTime<Utc>,
+) -> usize {
     match read_enabled(pool).await {
-        Ok(true) => importer::import_tick(pool, sm, now).await,
+        Ok(true) => importer::import_tick(pool, sm, failures, now).await,
         Ok(false) | Err(_) => 0,
     }
 }
@@ -475,6 +485,7 @@ mod tests {
         sm: SessionManager,
         cfg: AppConfig,
         health: ListingHealth,
+        import_failures: importer::Failures,
     }
 
     impl Fixture {
@@ -486,6 +497,7 @@ mod tests {
                 sm: SessionManager::for_tests(),
                 cfg: AppConfig::load(None).expect("the built-in config"),
                 health: ListingHealth::default(),
+                import_failures: importer::Failures::default(),
             }
         }
 
@@ -912,7 +924,10 @@ mod tests {
 
         assert!(!asked);
         assert_eq!(serde_json::to_value(fx.row("row").await).unwrap(), before);
-        assert_eq!(import_pass(&fx.pool, &fx.sm, t0()).await, 0);
+        assert_eq!(
+            import_pass(&fx.pool, &fx.sm, &fx.import_failures, t0()).await,
+            0
+        );
         assert!(enabled(&fx.pool).await, "on until the user turns it off");
 
         // The same pass once the switch can be read again.
@@ -957,11 +972,17 @@ mod tests {
         };
 
         set_enabled(&fx.pool, false).await.unwrap();
-        assert_eq!(import_pass(&fx.pool, &fx.sm, t0()).await, 0);
+        assert_eq!(
+            import_pass(&fx.pool, &fx.sm, &fx.import_failures, t0()).await,
+            0
+        );
         assert_eq!(mirrored().await, 0);
 
         set_enabled(&fx.pool, true).await.unwrap();
-        assert_eq!(import_pass(&fx.pool, &fx.sm, t0()).await, 2);
+        assert_eq!(
+            import_pass(&fx.pool, &fx.sm, &fx.import_failures, t0()).await,
+            2
+        );
         assert_eq!(mirrored().await, 2);
     }
     /// The loop never has two passes running. After a slow pass the one that

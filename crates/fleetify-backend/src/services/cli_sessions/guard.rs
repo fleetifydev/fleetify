@@ -2390,7 +2390,8 @@ mod tests {
                 .expect("read the probe");
         assert_eq!(probe, [("idle".to_string(), Some(end))]);
         // The mirror is let back in, and finds nothing of the turn to take.
-        assert_eq!(importer::import_tick(&pool, &sm, now).await, 0);
+        let failures = importer::Failures::default();
+        assert_eq!(importer::import_tick(&pool, &sm, &failures, now).await, 0);
         assert_eq!(imported(&pool, "mine").await, ["A", "B"]);
     }
 
