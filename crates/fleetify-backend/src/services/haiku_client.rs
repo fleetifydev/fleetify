@@ -477,24 +477,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         haiku_breaker::record_haiku_success();
         let budget = Some(Duration::from_secs(30));
-        /// Puts the variables back as they were, however the test ends.
-        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                for (var, value) in self.0.drain(..) {
-                    match value {
-                        Some(value) => std::env::set_var(var, value),
-                        None => std::env::remove_var(var),
-                    }
-                }
-            }
-        }
-        let restore = Restore(
-            SESSION_ENV
-                .iter()
-                .map(|var| (*var, std::env::var_os(var)))
-                .collect(),
-        );
+        let restore = crate::test_support::RestoreEnv::saving(&SESSION_ENV);
         // What a Claude Code session started from a terminal sets.
         std::env::set_var("CLAUDE_CODE_ENTRYPOINT", "cli");
         std::env::set_var("CLAUDECODE", "1");

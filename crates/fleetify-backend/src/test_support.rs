@@ -14,6 +14,65 @@ pub fn home_lock() -> &'static std::sync::Mutex<()> {
     M.get_or_init(|| std::sync::Mutex::new(()))
 }
 
+/// Puts the environment variables it saved back as they were when it is
+/// dropped, however the test ends: the value each had, or none. Hold
+/// [`home_lock`] from before it is made until after it is dropped.
+pub struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl RestoreEnv {
+    /// Save `names` as they are now.
+    pub fn saving(names: &[&'static str]) -> Self {
+        Self(
+            names
+                .iter()
+                .map(|name| (*name, std::env::var_os(name)))
+                .collect(),
+        )
+    }
+}
+
+impl Drop for RestoreEnv {
+    fn drop(&mut self) {
+        for (name, value) in self.0.drain(..) {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+}
+
+/// The home folder pinned to a folder of the test's own, under
+/// [`home_lock`], which it holds for as long as it lives. What was there
+/// comes back when it is dropped, before the lock is released.
+///
+/// `CLAUDE_CONFIG_DIR` is unset meanwhile. Claude Code's System account is
+/// where that variable points when it is set (`accounts::system_config_dir`),
+/// so a developer who exports it would otherwise have the test read their
+/// own config dir. Without it, System is `<home>/.claude`, unless the test
+/// sets the variable itself.
+pub struct PinnedHome {
+    // Declared first, so it is dropped first: the variables come back while
+    // the lock is still held.
+    _restore: RestoreEnv,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl PinnedHome {
+    /// Pin `HOME` and `USERPROFILE` to `home`, and unset `CLAUDE_CONFIG_DIR`.
+    pub fn new(home: &std::path::Path) -> Self {
+        let lock = home_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let restore = RestoreEnv::saving(&["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"]);
+        std::env::set_var("HOME", home);
+        std::env::set_var("USERPROFILE", home);
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        Self {
+            _restore: restore,
+            _lock: lock,
+        }
+    }
+}
+
 /// Everything logged on this thread while it lives, as plain text. Tests
 /// use it to pin what a log line says, and what it never says.
 ///

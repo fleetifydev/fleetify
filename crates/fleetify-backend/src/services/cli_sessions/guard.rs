@@ -621,6 +621,7 @@ pub async fn end_turn(pool: &SqlitePool, sm: &SessionManager, session_id: &str, 
 mod tests {
     use super::*;
     use crate::services::cli_sessions::{spawned, ExternalState};
+    use crate::test_support::PinnedHome;
     use std::path::{Path, PathBuf};
 
     /// The conversation the rows of these tests continue.
@@ -1115,43 +1116,6 @@ mod tests {
         // terminal, and not against the other.
         assert_eq!(decide(&auto, None), GuardOutcome::Clear);
         assert_eq!(decide(&once_open, None), unknown(None, None));
-    }
-
-    /// The home folder pinned to one of the test's own, so the Claude
-    /// transcripts looked for are the ones the test made. The crate's
-    /// environment lock is held meanwhile, and what was there comes back
-    /// when this is dropped. `CLAUDE_CONFIG_DIR` is unset meanwhile, so the
-    /// System account is `~/.claude` unless a test sets it.
-    struct PinnedHome {
-        prev: Vec<(&'static str, Option<std::ffi::OsString>)>,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl PinnedHome {
-        fn new(home: &Path) -> Self {
-            let lock = crate::test_support::home_lock()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let prev = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"]
-                .into_iter()
-                .map(|key| (key, std::env::var_os(key)))
-                .collect();
-            std::env::set_var("HOME", home);
-            std::env::set_var("USERPROFILE", home);
-            std::env::remove_var("CLAUDE_CONFIG_DIR");
-            Self { prev, _lock: lock }
-        }
-    }
-
-    impl Drop for PinnedHome {
-        fn drop(&mut self) {
-            for (key, value) in self.prev.drain(..) {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
     }
 
     /// The transcript of conversation `id`, started in `folder`, where the
@@ -2164,6 +2128,9 @@ mod tests {
 
     /// Forget the guard's latest listing, so a test's checks list what its
     /// own setup has. Another test's listing could otherwise answer them.
+    /// Only the tests against a stand-in `claude` poll the real listing,
+    /// and those run where the stand-in, a shell script, does.
+    #[cfg(unix)]
     async fn forget_the_shared_listing() {
         let mut latest = LATEST.lock().await;
         latest.running = None;

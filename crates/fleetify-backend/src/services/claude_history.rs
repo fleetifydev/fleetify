@@ -1326,42 +1326,11 @@ mod tests {
         assert!(rows.is_empty());
     }
 
-    /// Puts the variables it saved back as they were when dropped, however
-    /// the test ends.
-    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-    impl RestoreEnv {
-        fn saving(vars: &[&'static str]) -> Self {
-            Self(
-                vars.iter()
-                    .map(|var| (*var, std::env::var_os(var)))
-                    .collect(),
-            )
-        }
-    }
-
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (var, value) in self.0.drain(..) {
-                match value {
-                    Some(value) => std::env::set_var(var, value),
-                    None => std::env::remove_var(var),
-                }
-            }
-        }
-    }
-
     #[test]
     fn resume_conversation_exists_detects_present_and_orphaned() {
-        let _g = crate::test_support::home_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        // The System account is `~/.claude` while the variable is unset.
-        let _restore = RestoreEnv::saving(&["CLAUDE_CONFIG_DIR"]);
-        std::env::remove_var("CLAUDE_CONFIG_DIR");
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("HOME", tmp.path());
-        std::env::set_var("USERPROFILE", tmp.path());
+        // The System account is `<home>/.claude`: the variable is unset.
+        let _pin = crate::test_support::PinnedHome::new(tmp.path());
 
         // Windows-style cwd encoded via the modern non-alphanumeric→'-'
         // rule: C:\Users\me → C--Users-me.
@@ -1388,13 +1357,8 @@ mod tests {
     /// where that `claude` would.
     #[test]
     fn resume_conversation_exists_looks_where_claude_config_dir_points() {
-        let _g = crate::test_support::home_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let _restore = RestoreEnv::saving(&["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"]);
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("HOME", tmp.path());
-        std::env::set_var("USERPROFILE", tmp.path());
+        let _pin = crate::test_support::PinnedHome::new(tmp.path());
         let cwd = "/work/app";
         let keep = |config_dir: &Path, id: &str| {
             let dir = config_dir.join("projects").join(encode_project_dir(cwd));
@@ -1405,7 +1369,7 @@ mod tests {
         keep(&tmp.path().join(".claude"), "in-home");
         keep(&elsewhere, "in-config-dir");
 
-        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        // Unset, as the pin leaves it.
         assert!(resume_conversation_exists(cwd, "in-home"));
         assert!(!resume_conversation_exists(cwd, "in-config-dir"));
 

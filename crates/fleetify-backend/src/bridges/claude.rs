@@ -1335,35 +1335,6 @@ mod tests {
         assert!(!path.exists(), "the MCP config outlived its turn");
     }
 
-    /// Puts environment variables back as they were, also when the test
-    /// fails. Use it under `home_lock`.
-    #[cfg(unix)]
-    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-    #[cfg(unix)]
-    impl RestoreEnv {
-        fn saving(names: &[&'static str]) -> Self {
-            Self(
-                names
-                    .iter()
-                    .map(|name| (*name, std::env::var_os(name)))
-                    .collect(),
-            )
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (name, value) in &self.0 {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
-            }
-        }
-    }
-
     /// A whole turn against a stand-in `claude` on PATH, which records the
     /// mode and path of the `--mcp-config` file it was given.
     #[cfg(unix)]
@@ -1396,7 +1367,12 @@ mod tests {
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let restore = RestoreEnv::saving(&["PATH", "HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+        let restore = crate::test_support::RestoreEnv::saving(&[
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "FLEETIFY_HOME",
+        ]);
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs = vec![bin.clone()];
         dirs.extend(std::env::split_paths(&path));
@@ -1450,7 +1426,8 @@ mod tests {
             "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}\n",
         );
 
-        let restore = RestoreEnv::saving(&["HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+        let restore =
+            crate::test_support::RestoreEnv::saving(&["HOME", "USERPROFILE", "FLEETIFY_HOME"]);
         for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
             std::env::set_var(name, &home);
         }
@@ -1499,7 +1476,7 @@ mod tests {
             "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}\n",
         );
 
-        let restore = RestoreEnv::saving(&[
+        let restore = crate::test_support::RestoreEnv::saving(&[
             "HOME",
             "USERPROFILE",
             "FLEETIFY_HOME",
@@ -1593,7 +1570,13 @@ mod tests {
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let restore = RestoreEnv::saving(&["PATH", "HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+        let restore = crate::test_support::RestoreEnv::saving(&[
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "FLEETIFY_HOME",
+            "CLAUDE_CONFIG_DIR",
+        ]);
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs = vec![bin.clone()];
         dirs.extend(std::env::split_paths(&path));
@@ -1601,6 +1584,10 @@ mod tests {
         for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
             std::env::set_var(name, &home);
         }
+        // A session with no account of its own resumes from the System
+        // account's config dir, which is `<home>/.claude` only while
+        // `CLAUDE_CONFIG_DIR` is unset.
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
         // One turn on a session whose conversation is `gone`, and what came
         // of it: the turn's events, and the arguments the CLI was started
         // with, if it was started.

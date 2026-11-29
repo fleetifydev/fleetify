@@ -636,31 +636,10 @@ mod tests {
     /// otherwise, per agent.
     #[test]
     fn the_system_config_dir_follows_the_agents_variable() {
-        let _g = crate::test_support::home_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        /// Puts the variables back as they were, however the test ends.
-        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                for (var, value) in self.0.drain(..) {
-                    match value {
-                        Some(value) => std::env::set_var(var, value),
-                        None => std::env::remove_var(var),
-                    }
-                }
-            }
-        }
-        let _restore = Restore(
-            ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]
-                .into_iter()
-                .map(|var| (var, std::env::var_os(var)))
-                .collect(),
-        );
         let home = tempfile::tempdir().unwrap();
-        std::env::set_var("HOME", home.path());
-        std::env::set_var("USERPROFILE", home.path());
-        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        // `CLAUDE_CONFIG_DIR` is unset by the pin, and Codex's variable here.
+        let _pin = crate::test_support::PinnedHome::new(home.path());
+        let _codex = crate::test_support::RestoreEnv::saving(&["CODEX_HOME"]);
         std::env::remove_var("CODEX_HOME");
 
         let claude = home.path().join(".claude");

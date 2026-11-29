@@ -1055,31 +1055,6 @@ mod tests {
         );
     }
 
-    /// Puts the variables it saved back as they were when dropped, however
-    /// the test ends.
-    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-    impl RestoreEnv {
-        fn saving(vars: &[&'static str]) -> Self {
-            Self(
-                vars.iter()
-                    .map(|var| (*var, std::env::var_os(var)))
-                    .collect(),
-            )
-        }
-    }
-
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (var, value) in self.0.drain(..) {
-                match value {
-                    Some(value) => std::env::set_var(var, value),
-                    None => std::env::remove_var(var),
-                }
-            }
-        }
-    }
-
     /// R47, L-5: the `claude` a listing starts inherits nothing that says
     /// it runs inside a Claude Code session, like every other `claude`
     /// Fleetify starts, and gets the account's own variables. Only its
@@ -1093,7 +1068,7 @@ mod tests {
         let _env = crate::test_support::home_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let restore = RestoreEnv::saving(&spawned::SESSION_ENV);
+        let restore = crate::test_support::RestoreEnv::saving(&spawned::SESSION_ENV);
         // What a Claude Code session started from a terminal sets.
         std::env::set_var("CLAUDE_CODE_ENTRYPOINT", "cli");
         std::env::set_var("CLAUDECODE", "1");
@@ -1269,42 +1244,6 @@ mod tests {
         assert_eq!(title_for(None, None, "/"), "Terminal session");
     }
 
-    /// Points the home folder at a temp dir under the crate's environment
-    /// lock, and puts the old values back on drop, before the lock is
-    /// released. `CLAUDE_CONFIG_DIR` is unset meanwhile, so the System
-    /// account is `~/.claude` unless a test sets it.
-    struct PinnedHome {
-        prev: Vec<(&'static str, Option<std::ffi::OsString>)>,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl PinnedHome {
-        fn new(home: &Path) -> Self {
-            let lock = crate::test_support::home_lock()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let prev = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"]
-                .into_iter()
-                .map(|key| (key, std::env::var_os(key)))
-                .collect();
-            std::env::set_var("HOME", home);
-            std::env::set_var("USERPROFILE", home);
-            std::env::remove_var("CLAUDE_CONFIG_DIR");
-            Self { prev, _lock: lock }
-        }
-    }
-
-    impl Drop for PinnedHome {
-        fn drop(&mut self) {
-            for (key, value) in self.prev.drain(..) {
-                match value {
-                    Some(v) => std::env::set_var(key, v),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-
     /// L-3: when the accounts added in Fleetify can't be read, the round
     /// says so with a listing that speaks for no account in particular and
     /// is unknown. Read as an account list that is complete, it would let
@@ -1317,7 +1256,7 @@ mod tests {
     #[tokio::test]
     async fn accounts_that_cannot_be_read_leave_their_rows_unknown_not_closed() {
         let home = tempfile::tempdir().unwrap();
-        let _pin = PinnedHome::new(home.path());
+        let _pin = crate::test_support::PinnedHome::new(home.path());
         // No transcript is under the System config dir, so its listing is
         // known, and starts no `claude`.
         let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
@@ -1406,7 +1345,7 @@ mod tests {
     #[tokio::test]
     async fn the_system_account_is_where_claude_config_dir_points() {
         let home = tempfile::tempdir().unwrap();
-        let _pin = PinnedHome::new(home.path());
+        let _pin = crate::test_support::PinnedHome::new(home.path());
         let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
         let system_dir = |accounts: &[ClaudeAccount]| {
             let (id, dir, env) = accounts.first().cloned().expect("System comes first");
@@ -1435,7 +1374,7 @@ mod tests {
     #[tokio::test]
     async fn claude_accounts_lists_system_discovered_and_managed_accounts() {
         let home = tempfile::tempdir().unwrap();
-        let _pin = PinnedHome::new(home.path());
+        let _pin = crate::test_support::PinnedHome::new(home.path());
         // Two config dirs the user made with CLAUDE_CONFIG_DIR, and a file
         // that only looks like one.
         std::fs::create_dir_all(home.path().join(".claude-work")).unwrap();
