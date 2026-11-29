@@ -482,7 +482,8 @@ fn prompt_title(prompt: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The real output observed on 2026-11-27, with the path shortened.
+    /// The real output observed on 2026-11-27, with the path shortened and
+    /// the ids and names invented.
     const AGENTS: &str = r#"[
  {"id":"8e1d2c3b","cwd":"/home/u/p","kind":"background","startedAt":1795008983777,"sessionId":"8e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b","name":"nightly docs refresh","state":"blocked"},
  {"pid":11764,"cwd":"/home/u/p","kind":"interactive","startedAt":1795777741443,"sessionId":"4f2a9c1e-7b3d-4e8a-9c21-5d6e7f8a9b0c","name":"demo-app-07","status":"busy"},
