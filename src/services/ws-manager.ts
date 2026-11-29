@@ -38,11 +38,14 @@ const lastSends = new Map<string, { optimisticId: string; text: string; attachme
 /** What the chat says about a refused send: what is true of the session,
  *  and what the user can do about it.
  *
- *  A refusal that couldn't check says so, whatever it carries besides: its
- *  `where` is then what the row last showed, which is not known to hold now.
- *  The backend's reason for other senders follows the same order
- *  (`refusal_reason` in `cli_sessions/guard.rs`). */
+ *  A refusal that gives its own reason says that: where the session is open
+ *  has nothing to do with it. Otherwise, a refusal that couldn't check says
+ *  so, whatever it carries besides: its `where` is then what the row last
+ *  showed, which is not known to hold now. The backend's reason for other
+ *  senders tells those apart in the same order (`refusal_reason` in
+ *  `cli_sessions/guard.rs`). */
 function refusalText(refusal: WSExternalOpen): string {
+  if (typeof refusal.reason === "string" && refusal.reason) return refusal.reason;
   if (refusal.open === null) return UNKNOWN_REFUSAL;
   return refusal.where === "background" ? BACKGROUND_REFUSAL : COMPOSER_REFUSAL;
 }

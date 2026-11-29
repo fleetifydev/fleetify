@@ -90,6 +90,12 @@ pub const LINKED_REFUSAL: &str =
 /// row.
 pub const COMPACTION_REFUSAL: &str = "Claude Code compacts this session itself.";
 
+/// What the user is told when they ask for Enhance on a terminal-linked row:
+/// its prompt would go into the CLI conversation the row mirrors. The
+/// renderer turns Enhance off there, with the same words
+/// (`ENHANCE_UNAVAILABLE` in `src/lib/cli-sessions.ts`).
+pub const ENHANCE_REFUSAL: &str = "Enhance isn't available for a session from a terminal.";
+
 /// Why Fleetify sets up no git repo in the folder of a terminal-linked row
 /// ([`is_terminal_linked_folder`]).
 pub const LINKED_FOLDER_REFUSAL: &str =

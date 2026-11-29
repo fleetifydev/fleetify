@@ -1037,6 +1037,101 @@ async fn run_compaction(
     }
 }
 
+/// The hidden marker the renderer's prompt rewrite (Enhance) starts its
+/// send with: the rest asks the session's agent to rewrite the user's draft.
+const ENHANCE_MARKER: &str = "[fleet:enhance-prompt]";
+
+/// The hidden marker the renderer's auto-intro starts its send with: the
+/// rest asks the agent of a new session what the project is.
+const AUTO_INTRO_MARKER: &str = "[fleet:auto-intro]";
+
+/// Whether a send gets a turn ([`admit_send`]).
+#[derive(Debug, PartialEq)]
+enum Admission {
+    /// The turn starts.
+    Turn,
+    /// It gets none, and the event tells the sender why.
+    Refused(Value),
+    /// It gets none, and nothing is said.
+    Dropped,
+}
+
+/// Whether a send of `text` to `session` gets a turn, asked before anything
+/// of the turn happens. A send that gets none changes nothing: no message
+/// is stored, and the status stays as it is.
+///
+/// - Enhance's rewrite and the auto-intro get none on a terminal-linked row
+///   (R52). They are prompts of Fleetify's own, and the row's conversation
+///   is the user's: the CLI would write them into it, and the terminal would
+///   show them from then on, in the context of every later turn too.
+///   Enhance is told why ([`enhance_refusal`]). The auto-intro is dropped
+///   without a word: the renderer sends none for such a row, and nobody
+///   asked for it. This comes before the guard, which treats a turn that may
+///   start as the user's send: it adopts the row and brings its mirror up
+///   to date.
+/// - A session that is open elsewhere, or that can't be checked, gets none
+///   (`guard::begin_turn`). The composer takes the message back.
+async fn admit_send(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    session: &Session,
+    text: &str,
+) -> Admission {
+    if cli_sessions::is_terminal_linked(session) {
+        if text.starts_with(ENHANCE_MARKER) {
+            tracing::info!(
+                target: "fleet-backend",
+                session_id = %session.id,
+                "Enhance refused: the session mirrors a CLI conversation of the user's"
+            );
+            return Admission::Refused(enhance_refusal(session));
+        }
+        if text.starts_with(AUTO_INTRO_MARKER) {
+            tracing::info!(
+                target: "fleet-backend",
+                session_id = %session.id,
+                "auto-intro dropped: the session mirrors a CLI conversation of the user's"
+            );
+            return Admission::Dropped;
+        }
+    }
+    if let GuardOutcome::Refuse(info) = guard::begin_turn(pool, sm, session).await {
+        tracing::info!(
+            target: "fleet-backend",
+            session_id = %session.id,
+            open = ?info.open,
+            "send refused: the session is open outside Fleetify, or that could not be checked"
+        );
+        return Admission::Refused(guard::refusal_event(&session.id, &info));
+    }
+    Admission::Turn
+}
+
+/// What Enhance gets on a terminal-linked row ([`admit_send`]): the refusal
+/// of a send, which ends the composer's wait for the rewrite, with a reason
+/// the renderer shows instead of its own words. Whether the session is open
+/// elsewhere isn't asked, so what the refusal carries of that is what the
+/// row last showed, as for a refusal that couldn't check.
+fn enhance_refusal(session: &Session) -> Value {
+    let mut event = guard::refusal_event(
+        &session.id,
+        &guard::ExternalInfo {
+            open: None,
+            where_: session.external_where.clone(),
+            state: session.external_state.clone(),
+            release: "none".to_string(),
+            can_copy: false,
+        },
+    );
+    if let Some(fields) = event.as_object_mut() {
+        fields.insert(
+            "reason".to_string(),
+            Value::from(cli_sessions::ENHANCE_REFUSAL),
+        );
+    }
+    event
+}
+
 async fn run_send_flow(
     st: AppState,
     sink: Sink,
@@ -1049,24 +1144,22 @@ async fn run_send_flow(
     let sid = session.id.clone();
     let mut session = session;
 
-    // A session that is open elsewhere gets no turn. Nothing is stored and
-    // the status stays as it is: the composer takes the message back.
-    if let GuardOutcome::Refuse(info) = guard::begin_turn(&st.auth.pool, st.sm, &session).await {
-        tracing::info!(
-            target: "fleet-backend",
-            session_id = %sid,
-            open = ?info.open,
-            "send refused: the session is open outside Fleetify, or that could not be checked"
-        );
-        send_json(&sink, guard::refusal_event(&sid, &info)).await;
-        return;
+    // A send that gets no turn stores nothing, and the status stays as it
+    // is (`admit_send`).
+    match admit_send(&st.auth.pool, st.sm, &session, &user_text).await {
+        Admission::Turn => {}
+        Admission::Refused(event) => {
+            send_json(&sink, event).await;
+            return;
+        }
+        Admission::Dropped => return,
     }
 
     // Hidden side-channel markers (parity): auto-intro / enhance are not
     // persisted; compaction app-owned path is Phase 3 (we still strip it).
     let mut text = user_text;
     let mut persist_user = true;
-    for marker in ["[fleet:auto-intro]", "[fleet:enhance-prompt]"] {
+    for marker in [AUTO_INTRO_MARKER, ENHANCE_MARKER] {
         if text.starts_with(marker) {
             text = text
                 .trim_start_matches(marker)
@@ -4708,6 +4801,118 @@ mod tests {
 
             assert!(admitted, "{id}");
             assert!(live.try_recv().is_err(), "{id}: nothing is reported");
+        }
+    }
+
+    /// The prompt the renderer's Enhance sends, around the draft `draft`.
+    fn enhance_prompt(draft: &str) -> String {
+        format!("[fleet:enhance-prompt]\n═══ PROMPT-REWRITE MODE ═══\nDraft prompt to rewrite:\n{draft}")
+    }
+
+    /// The prompt the renderer's auto-intro sends.
+    const AUTO_INTRO: &str = "[fleet:auto-intro]\nQuickly identify this project.";
+
+    /// R52: Enhance's rewrite and the auto-intro are prompts of Fleetify's
+    /// own. On a terminal-linked row they would run in the user's own CLI
+    /// conversation, and show there in the terminal from then on. Neither
+    /// gets a turn there. Enhance is told why; nobody waits for the
+    /// auto-intro. Neither counts as the user's send either: the row isn't
+    /// adopted, nothing of its transcript is imported, and nothing is
+    /// reported.
+    #[tokio::test]
+    async fn enhance_and_the_auto_intro_get_no_turn_on_a_terminal_linked_row() {
+        let _log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_surfaced_session(&pool, "surfaced", "Say hi", false).await;
+        // Its transcript holds a prompt and a reply the mirror hasn't
+        // imported yet, which a turn would bring in first.
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("conversation.jsonl");
+        let lines = [
+            json!({"type": "user", "uuid": "u0", "parentUuid": null, "isSidechain": false,
+                   "timestamp": "2026-11-27T10:00:00.000Z",
+                   "message": {"role": "user", "content": "hi from the terminal"}}),
+            json!({"type": "assistant", "uuid": "u1", "parentUuid": "u0", "isSidechain": false,
+                   "timestamp": "2026-11-27T10:00:05.000Z",
+                   "message": {"role": "assistant", "model": "claude-test-1",
+                               "content": [{"type": "text", "text": "hello"}]}}),
+        ];
+        std::fs::write(&transcript, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+        sqlx::query("UPDATE sessions SET transcript_path = ? WHERE id = 'surfaced'")
+            .bind(transcript.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A session of Fleetify's own that was once open in a terminal, and
+        // was seen there last.
+        insert_minimal_session(&pool, "seen", "Fix login").await;
+        sqlx::query(
+            "UPDATE sessions SET external_seen_at = '2026-11-27T09:00:00+00:00', \
+             external_where = 'terminal', external_state = 'idle' WHERE id = 'seen'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (surfaced, seen) = (
+            session(&pool, "surfaced").await,
+            session(&pool, "seen").await,
+        );
+
+        let enhance = admit_send(&pool, &sm, &surfaced, &enhance_prompt("fix the test")).await;
+        let intro = admit_send(&pool, &sm, &surfaced, AUTO_INTRO).await;
+        let enhance_seen = admit_send(&pool, &sm, &seen, &enhance_prompt("fix the test")).await;
+
+        // The refusal of a send, which ends the composer's wait for the
+        // rewrite at once, with words the composer shows as they are. Where
+        // the session is open isn't asked: what it carries of that is what
+        // the row last showed.
+        let refusal = |id: &str, where_: Option<&str>, state: Option<&str>| {
+            Admission::Refused(json!({
+                "type": "external_open",
+                "session_id": id,
+                "open": null,
+                "where": where_,
+                "state": state,
+                "release": "none",
+                "can_copy": false,
+                "reason": "Enhance isn't available for a session from a terminal.",
+            }))
+        };
+        assert_eq!(enhance, refusal("surfaced", None, None));
+        assert_eq!(
+            enhance_seen,
+            refusal("seen", Some("terminal"), Some("idle"))
+        );
+        assert_eq!(intro, Admission::Dropped);
+        assert_eq!(
+            session(&pool, "surfaced").await.adopted_at,
+            None,
+            "the row was adopted"
+        );
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0, "messages were stored");
+        assert_eq!(sm.reported_session_starts(), Vec::<Value>::new());
+    }
+
+    /// Anywhere else Enhance and the auto-intro run like any send.
+    #[tokio::test]
+    async fn enhance_and_the_auto_intro_get_their_turn_on_a_session_only_fleetify_has() {
+        let _log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "native", "Fix login").await;
+        let native = session(&pool, "native").await;
+
+        for text in [enhance_prompt("fix the test").as_str(), AUTO_INTRO] {
+            assert_eq!(
+                admit_send(&pool, &sm, &native, text).await,
+                Admission::Turn,
+                "{text}"
+            );
         }
     }
 

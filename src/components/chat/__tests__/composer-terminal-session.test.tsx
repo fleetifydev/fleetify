@@ -203,6 +203,57 @@ describe("ChatInput — the provider of a terminal-linked session", () => {
   });
 });
 
+describe("ChatInput — Enhance on a terminal-linked session", () => {
+  // R52. Enhance asks the session's own agent to rewrite the draft, as a
+  // turn of the session's conversation. A terminal-linked session's
+  // conversation is the user's own, and the terminal would show that
+  // exchange from then on, so it has no Enhance.
+  const ENHANCE_UNAVAILABLE = "Enhance isn't available for a session from a terminal.";
+  const DRAFT = "make the flaky test pass";
+  const enhance = () => screen.getByText("Enhance prompt").closest("button")!;
+  /** The composer of the session `fields` makes, with a draft typed and the
+   *  menu that holds Enhance open. */
+  const composerWithDraft = (fields: Partial<Session>) => {
+    useAppStore.setState({ sessions: [row(fields)] });
+    renderComposer();
+    fireEvent.change(input(), { target: { value: DRAFT } });
+    fireEvent.click(screen.getByTitle("More actions"));
+  };
+  const pressShortcut = () => fireEvent.keyDown(input(), { key: "i", ctrlKey: true });
+
+  it("is off and says why, and its shortcut starts no rewrite", () => {
+    const rewrite = vi.spyOn(wsManager, "enhance").mockResolvedValue("rewritten");
+    composerWithDraft({ origin: "cli", external_seen_at: "2026-11-27T10:00:00Z" });
+
+    expect(enhance()).toBeDisabled();
+    // On what wraps it: a disabled button shows no tooltip of its own.
+    expect(enhance().closest("[title]")).toHaveAttribute("title", ENHANCE_UNAVAILABLE);
+    fireEvent.click(enhance());
+    pressShortcut();
+    expect(rewrite).not.toHaveBeenCalled();
+    expect(input().value).toBe(DRAFT);
+  });
+
+  it("is off for a Fleetify session that was once open in a terminal", () => {
+    const rewrite = vi.spyOn(wsManager, "enhance").mockResolvedValue("rewritten");
+    composerWithDraft({ origin: null, external_seen_at: "2026-11-27T10:00:00Z" });
+
+    expect(enhance()).toBeDisabled();
+    pressShortcut();
+    expect(rewrite).not.toHaveBeenCalled();
+  });
+
+  it("works on a session only Fleetify has", () => {
+    const rewrite = vi.spyOn(wsManager, "enhance").mockResolvedValue("rewritten");
+    composerWithDraft({});
+
+    expect(enhance()).toBeEnabled();
+    expect(enhance().closest("[title]")).toBeNull();
+    pressShortcut();
+    expect(rewrite).toHaveBeenCalledWith("s1", DRAFT);
+  });
+});
+
 describe("ChatInput — the branch strip of a session", () => {
   // R45. Above the input, a session of Fleetify's own shows the branch its
   // work will get: `main ← fleet/<title>-<id>`, dimmed until it exists. A

@@ -358,12 +358,13 @@ export interface WSLoginRequired {
 }
 
 /** The backend refused a send: the session is open outside Fleetify, or it
- *  couldn't tell whether it is. No turn started and nothing was stored.
- *  Mirrors `ExternalInfo` in the backend's `cli_sessions/guard.rs`. */
+ *  couldn't tell whether it is, or, with a `reason`, for that reason alone.
+ *  No turn started and nothing was stored. Mirrors `ExternalInfo` in the
+ *  backend's `cli_sessions/guard.rs`. */
 export interface WSExternalOpen {
   type: "external_open";
   session_id: string;
-  /** `true`: open elsewhere. `null`: that could not be checked. */
+  /** `true`: open elsewhere. `null`: that could not be checked, or wasn't. */
   open: boolean | null;
   /** Who holds it. */
   where: "terminal" | "background" | null;
@@ -374,6 +375,10 @@ export interface WSExternalOpen {
   release: "auto" | "guided" | "none";
   /** Whether the conversation can be continued in a copy instead. */
   can_copy: boolean;
+  /** Why the send was refused, when where the session is open has nothing
+   *  to do with it, in words to show as they are: an Enhance on a session
+   *  from a terminal. */
+  reason?: string;
 }
 
 /** The backend mirrored what a terminal wrote to the session's transcript

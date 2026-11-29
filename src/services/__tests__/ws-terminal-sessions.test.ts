@@ -19,6 +19,7 @@ import type { ChatMessage } from "@/types/chat";
 const COMPOSER_REFUSAL = "Open in a terminal. Close it there to continue here.";
 const UNKNOWN_REFUSAL = "Couldn't check whether this session is open in a terminal. Try again.";
 const BACKGROUND_REFUSAL = "Running in the background. Stop it from `claude agents` to continue here.";
+const ENHANCE_UNAVAILABLE = "Enhance isn't available for a session from a terminal.";
 
 type Internals = {
   handleSharedEvent: (evt: MessageEvent) => void;
@@ -209,6 +210,20 @@ describe("external_open — a send to a session that is open elsewhere", () => {
     deliver(sid, refusal({ where: "background" }));
 
     expect(await outcome).toBe(BACKGROUND_REFUSAL);
+  });
+
+  it("ends a prompt rewrite on a session from a terminal at once, with the reason the backend gives", async () => {
+    const sid = "refused-12";
+    const rewrite = wsManager.enhance(sid, "make it better");
+    const outcome = rewrite.then(() => "resolved", (err: Error) => err.message);
+    await settle();
+
+    // What the backend answers Enhance with on a terminal-linked session,
+    // open in a terminal or not: the refusal of a send, with its reason.
+    deliver(sid, refusal({ open: null, where: null, state: null, release: "none", reason: ENHANCE_UNAVAILABLE }));
+
+    expect(await outcome).toBe(ENHANCE_UNAVAILABLE);
+    expect(wsManager.isEnhancing(sid)).toBe(false);
   });
 });
 

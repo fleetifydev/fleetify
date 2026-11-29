@@ -49,6 +49,12 @@ export const PROVIDER_LOCKED = "Started in Claude Code. Start a new session to u
  *  the same words (`LINKED_REFUSAL`). */
 export const LINKED_REFUSAL = "This session mirrors a CLI conversation. Start a new session instead.";
 
+/** Why a terminal-linked session has no Enhance: the rewrite would be an
+ *  exchange in the CLI conversation the session mirrors, which the terminal
+ *  shows. The tooltip of its Enhance control, which is off. The backend
+ *  refuses an Enhance there with the same words (`ENHANCE_REFUSAL`). */
+export const ENHANCE_UNAVAILABLE = "Enhance isn't available for a session from a terminal.";
+
 const EXTERNAL_WHERE_TEXT = {
   terminal: "Open in a terminal",
   background: "Running in the background",
