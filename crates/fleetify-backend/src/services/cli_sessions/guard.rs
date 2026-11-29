@@ -3,9 +3,10 @@
 //!
 //! A CLI in a terminal and a turn of Fleetify's would both write the same
 //! transcript. So right before a turn starts, whoever asked for it, the
-//! adapter's listing is taken afresh ([`check`]). A session that is listed
-//! gets no turn. Neither does one that can't be checked while it is tied to
-//! a terminal: unknown is never read as "closed".
+//! adapter's listing is taken afresh ([`check`]), one for the checks that
+//! want it at about the same time ([`shared_listing`]). A session that is
+//! listed gets no turn. Neither does one that can't be checked while it is
+//! tied to a terminal: unknown is never read as "closed".
 //!
 //! [`begin_turn`] and [`end_turn`] are what a flow that runs turns calls
 //! around each one. They also keep the row and its mirror right: the row
@@ -52,7 +53,94 @@ const GUARDED_TOOLS: [&str; 2] = [claude::TOOL, "auto"];
 /// accounts are read first), so that the guard doesn't give up on the whole
 /// listing a moment before a hung account's run does: the accounts that
 /// answered still count. A send waits this long while `claude agents` hangs.
+///
+/// It is a check's whole wait, the wait for a listing another check started
+/// included ([`shared_listing`]). That listing started before the check
+/// came, so it is over sooner than one of its own would be.
 const CHECK_TIMEOUT: Duration = claude::LIST_TIMEOUT.saturating_add(Duration::from_secs(1));
+
+/// How long a listing that is over still answers the checks that come
+/// after it ([`shared_listing`]).
+const REUSE_FOR: Duration = Duration::from_millis(500);
+
+/// The guard's latest listing ([`shared_listing`]).
+static LATEST: tokio::sync::Mutex<Latest> = tokio::sync::Mutex::const_new(Latest {
+    running: None,
+    done: None,
+});
+
+/// A listing that is over: when it was, and what it found.
+type Listed = (tokio::time::Instant, Vec<AccountListing>);
+
+/// What [`shared_listing`] keeps of the guard's listings.
+struct Latest {
+    /// The task that runs a listing, until a check has taken its answer.
+    /// A check holds the lock while it waits for it, so another check finds
+    /// it here only when the one that waited was given up on (its timeout,
+    /// or its sender gone). It may be over by then.
+    running: Option<tokio::task::JoinHandle<Listed>>,
+    /// The last listing whose answer a check took.
+    done: Option<Listed>,
+}
+
+impl Latest {
+    /// Wait for the listing in [`Self::running`], if there is one, and keep
+    /// its answer in [`Self::done`]. One that could not be finished found
+    /// nothing, which says nothing about any row: unknown.
+    async fn settle(&mut self) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let listed = running.await.unwrap_or_else(|e| {
+            tracing::warn!("the listing for a check before a turn could not be finished: {e}");
+            (tokio::time::Instant::now(), Vec::new())
+        });
+        self.running = None;
+        self.done = Some(listed);
+    }
+
+    /// What the last listing found, for a check that came at `arrived`:
+    /// when that listing was over after it came, or less than
+    /// [`REUSE_FOR`] before.
+    fn answer_for(&self, arrived: tokio::time::Instant) -> Option<Vec<AccountListing>> {
+        let (finished, listings) = self.done.as_ref()?;
+        (arrived.saturating_duration_since(*finished) < REUSE_FOR).then(|| listings.clone())
+    }
+}
+
+/// What is open under every Claude account, for a check before a turn: one
+/// listing for the checks that want one at about the same time. A Fleet
+/// broadcast checks a row for each of its targets at once, and each check
+/// would otherwise start a `claude` per account.
+///
+/// - A check that comes while a listing runs waits for it and takes its
+///   answer.
+/// - So does a check that comes less than [`REUSE_FOR`] after a listing was
+///   over.
+/// - Any other check starts a listing, without waiting for one first.
+///
+/// So no check waits for one listing and then starts another of its own.
+/// The listing runs in a task of its own, and goes on when the check that
+/// started it is given up on: the next check takes its answer, if it is
+/// not over too long before that check came. Each listing takes its own
+/// `since` ([`claude::list_live`]), so what it leaves out as Fleetify's own
+/// processes is what was registered while it ran.
+async fn shared_listing(pool: &SqlitePool) -> Vec<AccountListing> {
+    let arrived = tokio::time::Instant::now();
+    let mut latest = LATEST.lock().await;
+    latest.settle().await;
+    if let Some(listings) = latest.answer_for(arrived) {
+        return listings;
+    }
+    let pool = pool.clone();
+    latest.running = Some(tokio::spawn(async move {
+        let listings = claude::list_live(&pool).await;
+        (tokio::time::Instant::now(), listings)
+    }));
+    latest.settle().await;
+    // Over after this check came, so it is the answer.
+    latest.answer_for(arrived).unwrap_or_default()
+}
 
 /// How a session stands outside Fleetify: what a refusal carries, and what
 /// `GET /sessions/{id}/external` answers.
@@ -345,11 +433,12 @@ fn fresh_for(listings: &[AccountListing], account_id: Option<&str>) -> Option<Ve
 }
 
 /// Whether a turn may start on `s` right now, from a fresh listing of what
-/// is open under every Claude account. The listing gets `CHECK_TIMEOUT`;
+/// is open under every Claude account, which the checks at about the same
+/// time share ([`shared_listing`]). The listing gets `CHECK_TIMEOUT`;
 /// past that, what is open is unknown.
 pub async fn check(pool: &SqlitePool, s: &Session) -> GuardOutcome {
     let id_is_orphaned = id_is_orphaned(pool, s).await;
-    check_with(s, id_is_orphaned, claude::list_live(pool)).await
+    check_with(s, id_is_orphaned, shared_listing(pool)).await
 }
 
 /// [`check`] for a row whose id is or isn't one Claude Code can resume,
@@ -477,7 +566,7 @@ pub fn refusal_event(session_id: &str, info: &ExternalInfo) -> Value {
 /// listing that failed does: whether it may start is unknown.
 pub async fn begin_turn(pool: &SqlitePool, sm: &SessionManager, s: &Session) -> GuardOutcome {
     let id_is_orphaned = id_is_orphaned(pool, s).await;
-    begin_turn_with(pool, sm, s, id_is_orphaned, claude::list_live(pool)).await
+    begin_turn_with(pool, sm, s, id_is_orphaned, shared_listing(pool)).await
 }
 
 /// [`begin_turn`] over the listings `listings` resolves to.
@@ -1968,6 +2057,117 @@ mod tests {
             check_with(&surfaced, false, one_hung).await,
             GuardOutcome::Clear
         );
+    }
+
+    /// L-10: checks that want a listing at about the same time share one.
+    /// A check that comes while a listing runs waits for it, and one that
+    /// comes right after it is over takes its answer: a Fleet broadcast
+    /// checks many rows at once, and each check would otherwise start a
+    /// `claude` per account. A check that comes later lists again. Against
+    /// a stand-in `claude` on PATH, under two accounts.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn checks_at_about_the_same_time_share_one_listing() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let _pin = PinnedHome::new(home.path());
+        // The System account and a ~/.claude-<name> one, both with
+        // transcripts, so each listing runs `claude` under both.
+        for config_dir in [".claude", ".claude-work"] {
+            std::fs::create_dir_all(home.path().join(config_dir).join("projects"))
+                .expect("a projects folder");
+        }
+        let cli = crate::test_support::StandInClaude::new("[]\n");
+        let _path = cli.on_path();
+        forget_the_shared_listing().await;
+        let pool = pool().await;
+        let s = row(&pool, "mine", "origin = 'cli', account_id = 'system'").await;
+
+        // Both checks wait while the listing runs. It is let go once
+        // `claude` has started under both accounts.
+        let release = async {
+            cli.started(2).await;
+            cli.release();
+        };
+        let (first, second, ()) = tokio::join!(check(&pool, &s), check(&pool, &s), release);
+
+        assert_eq!(first, GuardOutcome::Clear);
+        assert_eq!(second, GuardOutcome::Clear);
+        assert_eq!(cli.runs(), 2, "one run per account, for both checks");
+
+        assert_eq!(check(&pool, &s).await, GuardOutcome::Clear);
+        assert_eq!(cli.runs(), 2, "a check right after takes the same answer");
+
+        tokio::time::sleep(REUSE_FOR + Duration::from_millis(100)).await;
+        assert_eq!(check(&pool, &s).await, GuardOutcome::Clear);
+        assert_eq!(cli.runs(), 4, "a check that comes later lists again");
+    }
+
+    /// A check given up on while it waits for its listing (its sender is
+    /// gone, say) leaves that listing running. The next check takes its
+    /// answer instead of starting another after waiting for it. A listing
+    /// left that way and over long before the next check comes is no
+    /// answer for it: that check lists again. Against stand-in `claude`s on
+    /// PATH, which wait until they are let go.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_listing_whose_check_was_given_up_on_answers_the_next_check_while_it_is_fresh() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let _pin = PinnedHome::new(home.path());
+        std::fs::create_dir_all(home.path().join(".claude").join("projects"))
+            .expect("a projects folder");
+        let cli = crate::test_support::StandInClaude::new("[]\n");
+        let _path = cli.on_path();
+        forget_the_shared_listing().await;
+        let pool = pool().await;
+        let s = row(&pool, "mine", "origin = 'cli', account_id = 'system'").await;
+
+        // The first check is given up on once its listing runs.
+        tokio::select! {
+            _ = check(&pool, &s) => panic!("the listing ended before it was let go"),
+            () = cli.started(1) => {}
+        }
+        let release = async {
+            cli.release();
+        };
+        let (next, ()) = tokio::join!(check(&pool, &s), release);
+        assert_eq!(next, GuardOutcome::Clear);
+        assert_eq!(cli.runs(), 1, "the next check took the listing that ran");
+
+        // Again, with a listing that is over long before the next check.
+        // Past the time an answer is taken again, the next check lists.
+        tokio::time::sleep(REUSE_FOR + Duration::from_millis(100)).await;
+        let later = crate::test_support::StandInClaude::new("[]\n");
+        let _later_path = later.on_path();
+        tokio::select! {
+            _ = check(&pool, &s) => panic!("the listing ended before it was let go"),
+            () = later.started(1) => {}
+        }
+        later.release();
+        loop {
+            let over = LATEST
+                .lock()
+                .await
+                .running
+                .as_ref()
+                .is_some_and(|task| task.is_finished());
+            if over {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(REUSE_FOR + Duration::from_millis(100)).await;
+        assert_eq!(check(&pool, &s).await, GuardOutcome::Clear);
+        assert_eq!(later.runs(), 2, "a check that comes later lists again");
+    }
+
+    /// Forget the guard's latest listing, so a test's checks list what its
+    /// own setup has. Another test's listing could otherwise answer them.
+    async fn forget_the_shared_listing() {
+        let mut latest = LATEST.lock().await;
+        latest.running = None;
+        latest.done = None;
     }
 
     #[tokio::test]

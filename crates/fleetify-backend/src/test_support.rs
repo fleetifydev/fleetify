@@ -89,6 +89,7 @@ impl StandInClaude {
         // sees the file half-written. The names of the variables in the
         // environment come before it, without their values, and so does
         // where the script's stderr goes, where the system says (Linux).
+        // Each run then adds its pid to `runs`, so a test can count them.
         // That line redirects nothing: dash would apply a redirection to
         // the shell itself while the command runs, and so to what it reads.
         let script = format!(
@@ -96,6 +97,7 @@ impl StandInClaude {
              env | sed 's/=.*//' > '{dir}/env'\n\
              [ -e /proc/$$/fd/2 ] && readlink /proc/$$/fd/2 > '{dir}/stderr'\n\
              echo $$ > '{dir}/pid.tmp' && mv '{dir}/pid.tmp' '{dir}/pid'\n\
+             echo $$ >> '{dir}/runs'\n\
              tries=0\n\
              while [ ! -e '{dir}/release' ] && [ $tries -lt {tries} ]; do\n\
              sleep 0.1\n\
@@ -145,7 +147,30 @@ impl StandInClaude {
         panic!("the stand-in claude was never started");
     }
 
-    /// Let the script print its last words and exit.
+    /// How many times the script has been started.
+    pub fn runs(&self) -> usize {
+        std::fs::read_to_string(self.dir.path().join("runs"))
+            .map(|runs| runs.lines().count())
+            .unwrap_or(0)
+    }
+
+    /// Wait until the script has been started `n` times. Panics when that
+    /// hasn't happened within 30 s.
+    pub async fn started(&self, n: usize) {
+        for _ in 0..1500 {
+            if self.runs() >= n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!(
+            "the stand-in claude was started {} times, not {n}",
+            self.runs()
+        );
+    }
+
+    /// Let the script print its last words and exit. The runs started
+    /// after this exit at once.
     pub fn release(&self) {
         std::fs::write(self.dir.path().join("release"), "").expect("release the stand-in");
     }
