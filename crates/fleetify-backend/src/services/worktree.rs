@@ -63,12 +63,31 @@ pub fn compute_round_branch(label: Option<&str>, session_id: &str, round: u32) -
     }
 }
 
+/// Longest a worktree git call is waited on. The fetch before a new round
+/// goes over the network, and with no limit a stalled connection (or a
+/// credential prompt) held the request forever. The git process isn't
+/// killed when this runs out: a killed git can leave `index.lock` behind
+/// and wedge the repo; left alone it finishes and cleans up after itself.
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 async fn git(args: &[&str], cwd: &str) -> (i32, String, String) {
-    let out = tokio_command("git")
+    let run = tokio_command("git")
         .args(args)
         .current_dir(cwd)
-        .output()
-        .await;
+        // Nothing can answer a prompt here: fail at once instead.
+        .stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output();
+    let out = match tokio::time::timeout(GIT_TIMEOUT, run).await {
+        Ok(out) => out,
+        Err(_) => {
+            return (
+                -1,
+                String::new(),
+                format!("git {} timed out", args.join(" ")),
+            )
+        }
+    };
     match out {
         Ok(o) => (
             o.status.code().unwrap_or(-1),
