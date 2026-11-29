@@ -150,7 +150,8 @@ enum Archived {
     Read,
     /// It leaves the row alone, also when the row is archived while the
     /// import runs: from then on nothing more is written to it
-    /// ([`import_listed`]).
+    /// ([`import_listed`]). So it does when a turn of Fleetify's starts on
+    /// the row meanwhile.
     Skip,
 }
 
@@ -209,7 +210,8 @@ async fn import(
     if changed.cut_short {
         tracing::debug!(
             session = %session_id,
-            "the row was archived while its transcript was read: it stays as the archive left it"
+            "the row was archived, or a turn of Fleetify's started on it, while its transcript \
+             was read: the rest is not written, and the cursor stays"
         );
         return Ok(0);
     }
@@ -316,6 +318,12 @@ pub async fn import_tick(pool: &SqlitePool, sm: &SessionManager, now: DateTime<U
 /// So the row is looked at again before it is read, each batch of writes
 /// asks again under the database's write lock, and the cursor moves only
 /// while the row is not archived.
+///
+/// Each batch also asks whether a turn of Fleetify's started on the row
+/// since it was looked at: a long first import reads for seconds, and what
+/// the turn's CLI writes meanwhile is the turn's, which Fleetify stores
+/// itself. The import stops there, and leaves the cursor for the turn's
+/// end to move ([`advance_to_end`]).
 pub(crate) async fn import_listed(
     pool: &SqlitePool,
     sm: &SessionManager,
@@ -545,8 +553,9 @@ struct Changed {
     stored: usize,
     /// Imported messages deleted.
     removed: usize,
-    /// The row was archived before everything was written, and what was
-    /// left wasn't ([`Archived::Skip`]).
+    /// The row was archived, or a turn of Fleetify's started on it, before
+    /// everything was written, and what was left wasn't
+    /// ([`Archived::Skip`]).
     cut_short: bool,
 }
 
@@ -566,9 +575,10 @@ enum Write<'a> {
 /// entry twice, and an entry the row holds already is skipped.
 ///
 /// With [`Archived::Skip`], each batch first asks whether the row is still
-/// unarchived, and stops the import when it isn't (`cut_short`). Its
-/// transaction takes the database's write lock from its start, so the row
-/// can't be archived between that answer and the batch's writes.
+/// unarchived and without a turn of Fleetify's ([`still_importable`]), and
+/// stops the import when it isn't (`cut_short`). Its transaction takes the
+/// database's write lock from its start, so neither can change between
+/// that answer and the batch's writes.
 async fn store(
     pool: &SqlitePool,
     session_id: &str,
@@ -587,7 +597,7 @@ async fn store(
             Archived::Read => pool.begin().await?,
             Archived::Skip => pool.begin_with("BEGIN IMMEDIATE").await?,
         };
-        if archived == Archived::Skip && !unarchived(&mut tx, session_id).await? {
+        if archived == Archived::Skip && !still_importable(&mut tx, session_id).await? {
             changed.cut_short = true;
             break;
         }
@@ -604,13 +614,19 @@ async fn store(
     Ok(changed)
 }
 
-/// Whether row `session_id` is there and not archived, as `tx` sees it.
-async fn unarchived(tx: &mut Transaction<'_, Sqlite>, session_id: &str) -> anyhow::Result<bool> {
-    let found: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND archived_at IS NULL")
-            .bind(session_id)
-            .fetch_optional(&mut **tx)
-            .await?;
+/// Whether row `session_id` is there, not archived, and runs no turn of
+/// Fleetify's, as `tx` sees it. A turn sets `running` before its CLI writes
+/// anything.
+async fn still_importable(
+    tx: &mut Transaction<'_, Sqlite>,
+    session_id: &str,
+) -> anyhow::Result<bool> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sessions WHERE id = ? AND archived_at IS NULL AND status <> 'running'",
+    )
+    .bind(session_id)
+    .fetch_optional(&mut **tx)
+    .await?;
     Ok(found.is_some())
 }
 
@@ -1349,6 +1365,34 @@ mod tests {
 
         assert_eq!(imported, 0);
         assert_eq!(fx.imported(ROW).await, Vec::<String>::new());
+        assert_eq!(fx.cursor(ROW).await, (None, None));
+    }
+
+    /// T-1: a turn of Fleetify's can start while the tick imports the row,
+    /// whose status was read before. A long first import reads for seconds,
+    /// and what the turn's CLI writes meanwhile is the turn's, which
+    /// Fleetify stores itself. Here the turn starts right after the first
+    /// batch: the batches after it write nothing, and the cursor stays for
+    /// the turn's end to move (`advance_to_end`).
+    #[tokio::test]
+    async fn a_turn_that_starts_while_the_tick_imports_the_row_stops_the_import() {
+        let fx = Fixture::new().await;
+        fx.linked(ROW, &chain(BATCH + 200)).await;
+        let last_of_the_first_batch = format!("u{}", BATCH - 1);
+        sqlx::query(&format!(
+            "CREATE TRIGGER turn_starts AFTER INSERT ON messages \
+             WHEN NEW.upstream_uuid = '{last_of_the_first_batch}' BEGIN \
+             UPDATE sessions SET status = 'running' WHERE id = NEW.session_id; END"
+        ))
+        .execute(&fx.pool)
+        .await
+        .expect("create the trigger");
+
+        import_listed(&fx.pool, &fx.sm, ROW)
+            .await
+            .expect("the tick reads the row");
+
+        assert_eq!(fx.imported(ROW).await.len(), BATCH);
         assert_eq!(fx.cursor(ROW).await, (None, None));
     }
 
