@@ -1132,6 +1132,81 @@ fn enhance_refusal(session: &Session) -> Value {
     event
 }
 
+/// The auto-compaction gate of a send to `session` that got its turn
+/// ([`admit_send`]), and whether it still gets it.
+///
+/// When the model's context is near full from earlier turns, the row is
+/// compacted before this turn, as Claude Code does, and the turn goes on in
+/// the room that frees. `compact` runs the compaction on a copy of the row.
+/// The compactor sets `compact_reseed_pending` and clears the upstream id,
+/// so `session` is read again: the turn starts a new provider session,
+/// seeded with the summary.
+///
+/// `should_auto_compact` is the rule. What it is given is asked from cheap
+/// to dear, each part only while the answer can still be yes. First what
+/// the row says: a terminal-linked session stays on its CLI conversation,
+/// and a reseed that is already pending waits for its turn. Then how full
+/// the context is, one query. Last whether the conversation is long enough
+/// to compact, which reads every message. Without that last part a
+/// near-full but very short conversation (one huge pasted blob, say) would
+/// trigger a compaction that fails `MIN_MESSAGE_COUNT` at once, with a "too
+/// short to compact" error the user never asked for.
+///
+/// The guard's answer is from before the compaction, a model call of up to
+/// two minutes. The user can open the conversation in a terminal meanwhile,
+/// and the poller then links the row: the compactor leaves such a row on
+/// its conversation (`compactor::compact_session_streaming`), and a turn
+/// would make a second writer of it. So once a compaction ran, whatever
+/// came of it, the turn is asked about again (`guard::begin_turn_over`), on
+/// the row as it is then, over `listings`. A turn it refuses gets none, as
+/// in [`admit_send`]. Without a compaction the listings are never asked for.
+async fn compact_if_full<C, CF, L>(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    session: &mut Session,
+    compact: C,
+    listings: L,
+) -> Admission
+where
+    C: FnOnce(Session) -> CF,
+    CF: std::future::Future<Output = ()>,
+    L: std::future::Future<Output = Vec<cli_sessions::AccountListing>>,
+{
+    use crate::services::compactor;
+    let terminal_linked = cli_sessions::is_terminal_linked(session);
+    let reseed_pending = session.compact_reseed_pending;
+    if terminal_linked || reseed_pending {
+        return Admission::Turn;
+    }
+    let fill = compactor::context_fill(pool, &session.id, session.model_name.as_deref())
+        .await
+        .map(f64::from);
+    let full = fill.is_some_and(|fill| fill >= f64::from(compactor::AUTO_COMPACT_THRESHOLD));
+    let compactable = full && compactor::is_compactable(pool, &session.id).await;
+    if !should_auto_compact(fill, compactable, reseed_pending, terminal_linked) {
+        return Admission::Turn;
+    }
+    compact(session.clone()).await;
+    if let Ok(reloaded) = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+    {
+        *session = reloaded;
+    }
+    if let GuardOutcome::Refuse(info) = guard::begin_turn_over(pool, sm, session, listings).await {
+        tracing::info!(
+            target: "fleet-backend",
+            session_id = %session.id,
+            open = ?info.open,
+            "send refused after its compaction: the session is open outside Fleetify, \
+             or that could not be checked"
+        );
+        return Admission::Refused(guard::refusal_event(&session.id, &info));
+    }
+    Admission::Turn
+}
+
 /// Store the upstream id a turn on `session_id` reported
 /// (`cli_sessions::store_turn_upstream`), for the turn's end in the chat and
 /// in a dispatch alike.
@@ -1194,47 +1269,26 @@ async fn run_send_flow(
         return;
     }
 
-    // ── Auto-compaction gate ──
-    // If the model's context is near full from prior turns, compact BEFORE
-    // running this turn (Claude-Code-style), then continue on the freed
-    // context. The compactor sets compact_reseed_pending + nulls
-    // claude_session_id, so after a reload the reseed block below seeds this
-    // turn with the summary on a fresh provider session.
-    //
-    // `should_auto_compact` is the rule. What it is given is asked from cheap
-    // to dear, each part only while the answer can still be yes. First what
-    // the row says: a terminal-linked session stays on its CLI conversation,
-    // and a reseed that is already pending waits for its turn. Then how full
-    // the context is, one query. Last whether the conversation is long
-    // enough to compact, which reads every message. Without that last part a
-    // near-full but very short conversation (e.g. one huge pasted blob) would
-    // trigger a compaction that immediately fails MIN_MESSAGE_COUNT and
-    // surfaces a "too short to compact" error the user never asked for.
-    let terminal_linked = cli_sessions::is_terminal_linked(&session);
-    let reseed_pending = session.compact_reseed_pending;
-    if !terminal_linked && !reseed_pending {
-        let fill = crate::services::compactor::context_fill(
-            &st.auth.pool,
-            &sid,
-            session.model_name.as_deref(),
-        )
-        .await
-        .map(f64::from);
-        let full = fill.is_some_and(|fill| {
-            fill >= f64::from(crate::services::compactor::AUTO_COMPACT_THRESHOLD)
-        });
-        let compactable =
-            full && crate::services::compactor::is_compactable(&st.auth.pool, &sid).await;
-        if should_auto_compact(fill, compactable, reseed_pending, terminal_linked) {
-            run_compaction(&st, &sink, &session, "/compact", "auto").await;
-            if let Ok(s) = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
-                .bind(&sid)
-                .fetch_one(&st.auth.pool)
-                .await
-            {
-                session = s;
-            }
+    // ── Auto-compaction gate ── (`compact_if_full`)
+    let (st_ref, sink_ref) = (&st, &sink);
+    let compact = move |copy: Session| async move {
+        run_compaction(st_ref, sink_ref, &copy, "/compact", "auto").await;
+    };
+    match compact_if_full(
+        &st.auth.pool,
+        st.sm,
+        &mut session,
+        compact,
+        guard::shared_listing(&st.auth.pool),
+    )
+    .await
+    {
+        Admission::Turn => {}
+        Admission::Refused(event) => {
+            send_json(&sink, event).await;
+            return;
         }
+        Admission::Dropped => return,
     }
 
     // ── DIRECT_DISPATCH pre-processing (parity with chat.py:_handle_direct_dispatches) ──
@@ -4933,6 +4987,155 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// A row of Fleetify's own on conversation `conv-1` whose model's
+    /// context is full, with a conversation long enough to compact: the
+    /// auto-compaction gate compacts it before its next turn. Returns its
+    /// messages' ids, oldest first.
+    #[cfg(unix)]
+    async fn full_row(pool: &sqlx::SqlitePool, id: &str) -> Vec<String> {
+        insert_minimal_session(pool, id, "Fix login").await;
+        sqlx::query(
+            "UPDATE sessions SET claude_session_id = 'conv-1', \
+             model_name = 'claude-sonnet-4-6' WHERE id = ?",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        // 950k of the model's 1M tokens.
+        sqlx::query(
+            "INSERT INTO cost_events (id,session_id,model,input_tokens,timestamp) \
+             VALUES (?,?,'claude-sonnet-4-6',950000,'2026-11-27T10:00:00+00:00')",
+        )
+        .bind(format!("{id}-cost"))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut ids = Vec::new();
+        for n in 0..crate::services::compactor::MIN_MESSAGE_COUNT {
+            let message = format!("{id}-m{n}");
+            let role = if n % 2 == 0 { "user" } else { "assistant" };
+            let text = format!("message {n} of the conversation, ").repeat(30);
+            sqlx::query(
+                "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+                 VALUES (?,?,?,?,0.0,?)",
+            )
+            .bind(&message)
+            .bind(id)
+            .bind(role)
+            .bind(json!([{"type": "text", "text": text}]).to_string())
+            .bind(format!("2026-11-27T09:00:{n:02}+00:00"))
+            .execute(pool)
+            .await
+            .unwrap();
+            ids.push(message);
+        }
+        ids
+    }
+
+    /// I-A: the guard's answer before a turn ([`admit_send`]) comes before
+    /// the auto-compaction gate, and a compaction is a model call of up to
+    /// two minutes. The user can open the conversation in a terminal
+    /// meanwhile, and the poller then links the row: the compactor leaves
+    /// such a row as it is, on its conversation. The send is asked about
+    /// again after the compaction and gets no turn, which would make a
+    /// second writer of the conversation. Nothing of it is stored, and the
+    /// composer takes it back. Against a stand-in summarizer on PATH.
+    #[cfg(unix)]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the locks keep PATH and the breaker to this test while the summarizer runs"
+    )]
+    #[tokio::test]
+    async fn a_send_whose_conversation_a_terminal_opened_during_its_compaction_gets_no_turn() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _breaker = crate::services::haiku_breaker::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        crate::services::haiku_breaker::record_haiku_success();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let messages = full_row(&pool, "full").await;
+        let mut sent_to = session(&pool, "full").await;
+        let delta = json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "delta": {"type": "text_delta", "text": "What was done."},
+            },
+        });
+        let summarizer = crate::test_support::StandInClaude::new(&format!("{delta}\n"));
+        let path = summarizer.on_path();
+        // What is open once the summary is written: the conversation, in
+        // the terminal that opened it.
+        let listings = vec![cli_sessions::AccountListing {
+            account_id: Some("system".to_string()),
+            sessions: Some(vec![cli_sessions::LiveSession {
+                tool: "claude-code",
+                upstream_id: "conv-1".to_string(),
+                cwd: "/tmp/full".to_string(),
+                where_: cli_sessions::ExternalWhere::Terminal,
+                state: cli_sessions::ExternalState::Idle,
+                pid: Some(4242),
+                short_id: None,
+                name: None,
+                account_id: Some("system".to_string()),
+                transcript: None,
+                surfaceable: true,
+            }]),
+            failure: None,
+        }];
+        let db = &pool;
+        let compact = move |copy: Session| async move {
+            let _ = crate::services::compactor::compact_session(db, &copy.id).await;
+        };
+
+        let gate = compact_if_full(&pool, &sm, &mut sent_to, compact, async { listings });
+        let terminal = async {
+            // While the summary is written, the poller finds the
+            // conversation open in a terminal.
+            summarizer.pid().await;
+            sqlx::query(
+                "UPDATE sessions SET external_seen_at = '2026-11-27T10:00:00+00:00', \
+                 external_where = 'terminal', external_state = 'idle' WHERE id = 'full'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            summarizer.release();
+        };
+        let (admission, ()) = tokio::join!(gate, terminal);
+        drop(path);
+
+        assert_eq!(
+            admission,
+            Admission::Refused(json!({
+                "type": "external_open",
+                "session_id": "full",
+                "open": true,
+                "where": "terminal",
+                "state": "idle",
+                "release": "auto",
+                "can_copy": true,
+            }))
+        );
+        let after = session(&pool, "full").await;
+        assert_eq!(after.claude_session_id.as_deref(), Some("conv-1"));
+        assert!(!after.compact_reseed_pending, "a reseed waits");
+        assert_eq!(after.compact_summary, None);
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM messages WHERE session_id = 'full' ORDER BY timestamp, rowid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, messages);
+        assert_eq!(sm.reported_session_starts(), Vec::<Value>::new());
     }
 
     /// I-6: when the upstream id a turn reported can't be stored, the row

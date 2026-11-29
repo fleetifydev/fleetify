@@ -125,7 +125,7 @@ impl Latest {
 /// not over too long before that check came. Each listing takes its own
 /// `since` ([`claude::list_live`]), so what it leaves out as Fleetify's own
 /// processes is what was registered while it ran.
-async fn shared_listing(pool: &SqlitePool) -> Vec<AccountListing> {
+pub(crate) async fn shared_listing(pool: &SqlitePool) -> Vec<AccountListing> {
     let arrived = tokio::time::Instant::now();
     let mut latest = LATEST.lock().await;
     latest.settle().await;
@@ -565,8 +565,24 @@ pub fn refusal_event(session_id: &str, info: &ExternalInfo) -> Value {
 /// A mirror that can't be brought up to date refuses the turn, as a
 /// listing that failed does: whether it may start is unknown.
 pub async fn begin_turn(pool: &SqlitePool, sm: &SessionManager, s: &Session) -> GuardOutcome {
+    begin_turn_over(pool, sm, s, shared_listing(pool)).await
+}
+
+/// [`begin_turn`] over the listings `listings` resolves to, which a sender
+/// passes on: [`shared_listing`], or what its tests stand in for it. They
+/// are never asked for when the row is one the guard has nothing to say
+/// about.
+pub(crate) async fn begin_turn_over<L>(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    s: &Session,
+    listings: L,
+) -> GuardOutcome
+where
+    L: Future<Output = Vec<AccountListing>>,
+{
     let id_is_orphaned = id_is_orphaned(pool, s).await;
-    begin_turn_with(pool, sm, s, id_is_orphaned, shared_listing(pool)).await
+    begin_turn_with(pool, sm, s, id_is_orphaned, listings).await
 }
 
 /// [`begin_turn`] over the listings `listings` resolves to.
