@@ -150,6 +150,13 @@ pub fn attach_pool(pool: &SqlitePool) {
     *BACKEND_POOL.write().unwrap_or_else(|p| p.into_inner()) = Some(pool.clone());
 }
 
+/// Forget the database [`attach_pool`] gave. The backend attaches its own
+/// once and keeps it; this is for a test in another crate that attached one
+/// and must not leave it to the tests after it.
+pub fn detach_pool() {
+    *BACKEND_POOL.write().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 /// The running backend's database, for [`is_terminal_linked_folder`].
 static BACKEND_POOL: std::sync::RwLock<Option<SqlitePool>> = std::sync::RwLock::new(None);
 

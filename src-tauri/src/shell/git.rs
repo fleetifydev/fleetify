@@ -2798,6 +2798,26 @@ fn ssh_to_https(url: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The backend's database is one per process
+    /// (`cli_sessions::attach_pool`), and `ensure_repo` asks it whose folder
+    /// it is given. A test that attaches one holds this lock until it has
+    /// detached it again ([`DetachPool`]), and every test that calls
+    /// `ensure_repo` takes the lock too. Otherwise such a test can ask a
+    /// database another test left behind: an in-memory one is gone with that
+    /// test's runtime, the query fails, and `ensure_repo` refuses, as it does
+    /// whenever it can't tell.
+    static BACKEND_POOL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Detaches the backend's database when dropped, so a test that attached
+    /// one leaves none behind, also when one of its assertions fails.
+    struct DetachPool;
+
+    impl Drop for DetachPool {
+        fn drop(&mut self) {
+            fleetify_backend::services::cli_sessions::detach_pool();
+        }
+    }
+
     #[test]
     fn a_pr_page_a_remote_crafted_is_refused_not_opened() {
         // A remote URL can carry a `"` into the host; on Windows the old
@@ -2943,6 +2963,7 @@ mod tests {
         if !git_available() {
             return;
         }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("proj");
         std::fs::create_dir_all(&repo).unwrap();
@@ -2968,6 +2989,7 @@ mod tests {
         if !git_available() {
             return;
         }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("proj");
         std::fs::create_dir_all(&repo).unwrap();
@@ -2989,6 +3011,7 @@ mod tests {
         if !git_available() {
             return;
         }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("proj");
         std::fs::create_dir_all(&repo).unwrap();
@@ -3608,6 +3631,7 @@ mod tests {
         if !git_available() {
             return;
         }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         // Some Windows/CI envs have a `.git` at $HOME or above %TEMP%,
         // making the tempdir already "inside" a repo — ensure_repo then
@@ -3634,12 +3658,13 @@ mod tests {
         if !git_available() {
             return;
         }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().to_string_lossy().to_string();
         std::fs::write(tmp.path().join("notes.txt"), "mine\n").unwrap();
         // The backend's database, with a row surfaced from a terminal in
-        // that folder. The handle given to the backend keeps it open for
-        // the other tests here, whose folders no row has.
+        // that folder. The backend asks it until this test ends: the lock
+        // keeps the other `ensure_repo` tests out until then.
         let pool = fleetify_backend::db::init_pool("sqlite::memory:")
             .await
             .unwrap();
@@ -3661,6 +3686,7 @@ mod tests {
             .await
             .unwrap();
         fleetify_backend::services::cli_sessions::attach_pool(&pool);
+        let _detach = DetachPool;
 
         let v = ensure_repo(tmp.path(), Some("T"), Some("t@x")).await;
 
