@@ -2101,7 +2101,12 @@ async fn run_send_flow(
         home_override,
         account_env,
         account_id: session.account_id.clone(),
-        ..Default::default()
+        // Written out, not `..Default::default()`: that left this `false` on
+        // the user's own turns, so "Mount my credentials" never took effect
+        // and every turn failed the credential pre-flight.
+        container_mount_credentials: mounts_credentials(&session),
+        base_url_override: None,
+        extra_headers: http::HeaderMap::new(),
     };
     if st.routing.enabled() {
         if let Some((url, headers)) = st.routing.proxy_for(provider_for_proxy) {
@@ -2371,7 +2376,7 @@ async fn run_send_flow(
         let blob = Value::Array(content).to_string();
         let turn_blob_bytes = blob.len();
         let persist_t = std::time::Instant::now();
-        let _ = sqlx::query(
+        let persisted = sqlx::query(
             "UPDATE messages SET content = ?, model = ?, usage_json = ?, \
              cost_usd = ?, timestamp = ? WHERE id = ?",
         )
@@ -2387,13 +2392,24 @@ async fn run_send_flow(
         .bind(&assistant_msg_id)
         .execute(&st.auth.pool)
         .await;
-        tracing::info!(
-            target: "persist",
-            turn_blob_bytes,
-            block_count,
-            persist_ms = persist_t.elapsed().as_millis() as u64,
-            "assistant turn persisted (chat)"
-        );
+        // Logged as persisted only when it was: on a pool timeout or a busy
+        // database the answer was lost while the log said it was saved.
+        match persisted {
+            Ok(_) => tracing::info!(
+                target: "persist",
+                turn_blob_bytes,
+                block_count,
+                persist_ms = persist_t.elapsed().as_millis() as u64,
+                "assistant turn persisted (chat)"
+            ),
+            Err(e) => tracing::error!(
+                target: "persist",
+                message_id = %assistant_msg_id,
+                turn_blob_bytes,
+                error = %e,
+                "assistant turn NOT persisted (chat)"
+            ),
+        }
     }
 
     if cost_usd > 0.0 {
@@ -2462,11 +2478,21 @@ async fn run_send_flow(
 
     if let Some(cs) = new_claude_sid {
         if session.claude_session_id.as_deref() != Some(cs.as_str()) {
-            let _ = sqlx::query("UPDATE sessions SET claude_session_id = ? WHERE id = ?")
+            // Losing this silently makes the next turn start a fresh
+            // conversation: say so in the log.
+            if let Err(e) = sqlx::query("UPDATE sessions SET claude_session_id = ? WHERE id = ?")
                 .bind(&cs)
                 .bind(&sid)
                 .execute(&st.auth.pool)
-                .await;
+                .await
+            {
+                tracing::error!(
+                    target: "persist",
+                    session_id = %sid,
+                    error = %e,
+                    "couldn't save the agent's conversation id; the next turn won't resume it"
+                );
+            }
         }
     }
 
@@ -3088,14 +3114,6 @@ pub(crate) async fn run_dispatched_task_internal(
             "message": "Dispatched",
         }),
     );
-    // Admission control: cap how many dispatched / spawned / delegated agent
-    // CLI turns run at once. The dispatch_ack above already created the UI
-    // card, so an over-cap agent shows as live and simply WAITS here for a
-    // slot instead of launching its 150-400 MB CLI immediately and OOM-ing a
-    // low-RAM box. Held across the whole turn; freed when this fn returns.
-    // The user's own foreground turn (run_send_flow) is intentionally NOT
-    // gated, so direct interaction stays responsive.
-    let _permit = crate::services::admission::acquire_agent_permit().await;
     run_dispatched_task(
         pool,
         sm,
@@ -3164,33 +3182,20 @@ async fn run_dispatched_task(
                 "Budget exhausted: ${:.2} of ${:.2} used. Raise the cap on the target agent to retry.",
                 target.budget_used, limit
             );
-            persist_dispatch_result(
-                &pool,
-                &staff_sid,
-                &target_id,
-                Some(&target.title),
-                &task_for_card,
-                false,
-                &summary,
-            )
-            .await;
-            sm.clear_dispatch_chain(&target_id);
-            sm.send_to_session_ws(
-                &staff_sid,
-                json!({
-                    "type": "dispatch_result",
-                    "session_id": staff_sid,
-                    "target_id": target_id,
-                    "target_name": target.title,
-                    "project_path": target.project_path,
-                    "task": task_for_card,
-                    "success": false,
-                    "summary": summary,
-                }),
-            );
+            fail_dispatch(&pool, sm, &staff_sid, &target, &task_for_card, &summary).await;
             return;
         }
     }
+
+    // Admission control: cap how many dispatched / spawned / delegated agent
+    // CLI turns run at once, on every dispatch path (staff `[[DISPATCH]]`
+    // tokens and @mentions call this directly, so a permit taken only in the
+    // MCP/spawn wrapper let one staff reply start any number of CLIs). The
+    // dispatch card already shows the agent as live; an over-cap one simply
+    // WAITS here for a slot instead of launching its 150-400 MB CLI at once
+    // and OOM-ing a low-RAM box. Held across the whole turn. The user's own
+    // foreground turn (run_send_flow) is intentionally NOT gated.
+    let _permit = crate::services::admission::acquire_agent_permit().await;
 
     let _ = sm.update_status(&pool, &target_id, "running").await;
 
@@ -3202,6 +3207,31 @@ async fn run_dispatched_task(
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| target.project_path.clone());
+    // A container session runs in its container on every path. Only
+    // `ensure_ready` turns its host folder into the `docker://` marker the
+    // bridges choose their exec target from, and only the user's own turn
+    // called it, so a dispatched turn ran the agent on the host.
+    let target_cwd = match crate::services::container::lifecycle::ensure_ready(
+        &pool,
+        &target,
+        &target_cwd,
+        None,
+    )
+    .await
+    {
+        Ok(Some(marker)) => marker,
+        Ok(None) => target_cwd,
+        Err(e) => {
+            tracing::warn!(
+                target: "fleetify::container",
+                session_id = %target_id,
+                "dispatch: container provisioning failed: {e}"
+            );
+            let summary = format!("The agent's container couldn't be started: {e}");
+            fail_dispatch(&pool, sm, &staff_sid, &target, &task_for_card, &summary).await;
+            return;
+        }
+    };
     let any_bridge: AnyBridge = match target.tool.as_str() {
         "claude-code" => {
             let mut b = ClaudeBridge::new(target_id.clone(), target_cwd.clone());
@@ -3231,7 +3261,8 @@ async fn run_dispatched_task(
         | "cloudflare-workers-ai" => {
             let pid = target.tool.as_str();
             let Some(spec) = crate::providers::find_provider(pid) else {
-                let _ = sm.update_status(&pool, &target_id, "idle").await;
+                let summary = format!("Cannot dispatch: no provider `{pid}` is available.");
+                fail_dispatch(&pool, sm, &staff_sid, &target, &task_for_card, &summary).await;
                 return;
             };
             let model = target.model_name.clone().unwrap_or_else(|| {
@@ -3250,7 +3281,10 @@ async fn run_dispatched_task(
                 match cloudflare_base_url() {
                     Some(u) => b.base_url = u,
                     None => {
-                        let _ = sm.update_status(&pool, &target_id, "idle").await;
+                        let summary =
+                            "Cannot dispatch: Cloudflare Workers AI has no account ID set.";
+                        fail_dispatch(&pool, sm, &staff_sid, &target, &task_for_card, summary)
+                            .await;
                         return;
                     }
                 }
@@ -3490,11 +3524,7 @@ async fn run_dispatched_task(
         home_override,
         account_env,
         account_id: target.account_id.clone(),
-        // Compose owns the service's mounts, so a credential mount can never
-        // actually be applied there — claiming it was would make the
-        // pre-flight report credentials as bridged when nothing crossed.
-        container_mount_credentials: target.container_mount_credentials
-            && target.container_source != "compose",
+        container_mount_credentials: mounts_credentials(&target),
     };
     tracing::info!(
         target: "fleetify::routing::dispatch",
@@ -3873,7 +3903,7 @@ async fn run_dispatched_task(
         let blob = Value::Array(content).to_string();
         let turn_blob_bytes = blob.len();
         let persist_t = std::time::Instant::now();
-        let _ = sqlx::query(
+        let persisted = sqlx::query(
             "UPDATE messages SET content = ?, model = ?, usage_json = ?, \
              cost_usd = ?, timestamp = ? WHERE id = ?",
         )
@@ -3889,21 +3919,42 @@ async fn run_dispatched_task(
         .bind(&assistant_msg_id)
         .execute(&pool)
         .await;
-        tracing::info!(
-            target: "persist",
-            turn_blob_bytes,
-            block_count,
-            persist_ms = persist_t.elapsed().as_millis() as u64,
-            "assistant turn persisted (dispatch)"
-        );
+        // Logged as persisted only when it was: on a pool timeout or a busy
+        // database the answer was lost while the log said it was saved.
+        match persisted {
+            Ok(_) => tracing::info!(
+                target: "persist",
+                turn_blob_bytes,
+                block_count,
+                persist_ms = persist_t.elapsed().as_millis() as u64,
+                "assistant turn persisted (dispatch)"
+            ),
+            Err(e) => tracing::error!(
+                target: "persist",
+                message_id = %assistant_msg_id,
+                turn_blob_bytes,
+                error = %e,
+                "assistant turn NOT persisted (dispatch)"
+            ),
+        }
     }
     if let Some(cs) = new_claude_sid {
         if target.claude_session_id.as_deref() != Some(cs.as_str()) {
-            let _ = sqlx::query("UPDATE sessions SET claude_session_id = ? WHERE id = ?")
+            // Losing this silently makes the next turn start a fresh
+            // conversation: say so in the log.
+            if let Err(e) = sqlx::query("UPDATE sessions SET claude_session_id = ? WHERE id = ?")
                 .bind(&cs)
                 .bind(&target_id)
                 .execute(&pool)
-                .await;
+                .await
+            {
+                tracing::error!(
+                    target: "persist",
+                    session_id = %target_id,
+                    error = %e,
+                    "couldn't save the agent's conversation id; the next turn won't resume it"
+                );
+            }
         }
     }
     if cost_usd > 0.0 {
@@ -4028,6 +4079,52 @@ async fn run_dispatched_task(
 /// session's transcript. Used in early-exit paths where the target's
 /// project_path isn't readily available — see
 /// [`persist_dispatch_result_with_path`] for the regular path.
+/// Whether a turn in `session` mounts the provider's own credential
+/// directory into its container. Compose owns the service's mounts, so a
+/// credential mount can never actually be applied there; claiming it was
+/// would make the pre-flight report credentials as bridged when nothing
+/// crossed.
+fn mounts_credentials(session: &Session) -> bool {
+    session.container_mount_credentials && session.container_source != "compose"
+}
+
+/// End a dispatch that can't run: the target goes back to idle, and the
+/// caller's pending card resolves with `summary` instead of spinning on.
+async fn fail_dispatch(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    staff_sid: &str,
+    target: &Session,
+    task_for_card: &str,
+    summary: &str,
+) {
+    let _ = sm.update_status(pool, &target.id, "idle").await;
+    persist_dispatch_result(
+        pool,
+        staff_sid,
+        &target.id,
+        Some(&target.title),
+        task_for_card,
+        false,
+        summary,
+    )
+    .await;
+    sm.clear_dispatch_chain(&target.id);
+    sm.send_to_session_ws(
+        staff_sid,
+        json!({
+            "type": "dispatch_result",
+            "session_id": staff_sid,
+            "target_id": target.id,
+            "target_name": target.title,
+            "project_path": target.project_path,
+            "task": task_for_card,
+            "success": false,
+            "summary": summary,
+        }),
+    );
+}
+
 async fn persist_dispatch_result(
     pool: &sqlx::SqlitePool,
     staff_sid: &str,
