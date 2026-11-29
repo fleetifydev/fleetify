@@ -205,10 +205,14 @@ impl AcpClient {
             g.session_update = Some(h.clone());
             std::mem::take(&mut g.session_update_pending)
         };
-        for params in pending {
-            let h = h.clone();
+        // One task, in arrival order (not a task per update, which runs
+        // them in any order). Not awaited here: the consumer of what the
+        // handler emits may only start once cold start returns.
+        if !pending.is_empty() {
             tokio::spawn(async move {
-                h(params).await;
+                for params in pending {
+                    h(params).await;
+                }
             });
         }
     }
@@ -547,9 +551,12 @@ async fn handle_inbound_notification(method: String, msg: Value, handlers: Arc<M
         let mut g = handlers.lock().await;
         if let Some(h) = g.session_update.clone() {
             drop(g);
-            tokio::spawn(async move {
-                h(params).await;
-            });
+            // Awaited in the read loop, so updates are handled in the order
+            // the agent sent them. A task per update ran them in any order
+            // (swapped text chunks, a tool's end before its start), and the
+            // turn's `session/prompt` answer, handled inline, could overtake
+            // queued updates, which were then dropped with the turn.
+            h(params).await;
         } else if g.session_update_pending.len() < 128 {
             // No handler yet (cold_start) — buffer so `on_session_update` can
             // replay it, instead of dropping the initial advertisement.
@@ -561,9 +568,7 @@ async fn handle_inbound_notification(method: String, msg: Value, handlers: Arc<M
     // `cursor/update_todos` / `cursor/task` / `cursor/generate_image`).
     let generic = handlers.lock().await.generic_notify.get(&method).cloned();
     if let Some(h) = generic {
-        tokio::spawn(async move {
-            h(params).await;
-        });
+        h(params).await;
         return;
     }
     tracing::debug!(target: "acp", "notification_unhandled method={method}");
@@ -733,6 +738,53 @@ mod tests {
         ] {
             assert!(resolve_in_project(&p, &outside).is_err(), "{outside}");
         }
+    }
+
+    /// Regression: each `session/update` ran in its own task, so a burst of
+    /// text chunks could reach the handler out of order.
+    #[tokio::test]
+    async fn session_updates_reach_the_handler_in_the_order_sent() {
+        let (_client_to_agent_r, client_to_agent_w) = duplex(1 << 16);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(1 << 16);
+        let client = AcpClient::new();
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<i64>::new()));
+        let seen_h = seen.clone();
+        client
+            .on_session_update(Arc::new(move |params: Value| {
+                let seen = seen_h.clone();
+                Box::pin(async move {
+                    // Uneven work per update: a spawned task per update
+                    // would finish these out of order.
+                    let n = params["n"].as_i64().unwrap();
+                    if n % 3 == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    seen.lock().await.push(n);
+                })
+            }))
+            .await;
+
+        let mut burst = Vec::new();
+        for n in 0..50 {
+            let msg = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"n": n}});
+            burst.extend(serde_json::to_vec(&msg).unwrap());
+            burst.push(b'\n');
+        }
+        agent_to_client_w.write_all(&burst).await.unwrap();
+        agent_to_client_w.flush().await.unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while seen.lock().await.len() < 50 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("all 50 updates handled");
+        assert_eq!(*seen.lock().await, (0..50).collect::<Vec<_>>());
     }
 
     /// EOF before a response arrives must fail the future, not hang.
