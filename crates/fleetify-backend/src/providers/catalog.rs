@@ -1085,7 +1085,9 @@ const CURSOR_CLI_INDICATORS: &[AuthIndicator] = &[
     },
 ];
 
-/// Cursor treats a token as expired five minutes early.
+/// Cursor treats a token as expired five minutes early. (macOS reads no
+/// token, see below.)
+#[cfg(not(target_os = "macos"))]
 const CURSOR_TOKEN_MIN_TTL_SECS: u64 = 300;
 
 #[cfg(windows)]

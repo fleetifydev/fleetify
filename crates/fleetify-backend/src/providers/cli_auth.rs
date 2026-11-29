@@ -1145,7 +1145,9 @@ mod tests {
     }
 
     /// A JWT whose payload expires `secs` from now. Nothing here checks the
-    /// signature, so it's a placeholder.
+    /// signature, so it's a placeholder. (macOS keeps Cursor's tokens in the
+    /// keychain, so its tests read none.)
+    #[cfg(not(target_os = "macos"))]
     fn jwt_expiring_in(secs: i64) -> String {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         let now = std::time::SystemTime::now()
