@@ -47,10 +47,31 @@ pub fn materialize_item(item: &LibraryItem, payload: &Path) -> Result<Materializ
     let mut materialized = Vec::new();
     let mut hooks = Vec::new();
     let mut rules = Vec::new();
+    // All or nothing: when one provider fails (a config that doesn't parse,
+    // a path that is taken), undo what the earlier providers got. Returning
+    // the error alone dropped their records, so nothing could remove them.
+    if let Err(e) = materialize_into(item, payload, &mut materialized, &mut hooks, &mut rules) {
+        unmaterialize_item(&materialized, &hooks, &rules);
+        return Err(e);
+    }
+    Ok(MaterializeOutcome {
+        materialized,
+        hook_merge: hooks,
+        rule_merge: rules,
+    })
+}
+
+fn materialize_into(
+    item: &LibraryItem,
+    payload: &Path,
+    materialized: &mut Vec<Materialized>,
+    hooks: &mut Vec<HookMergeRecord>,
+    rules: &mut Vec<RuleMergeRecord>,
+) -> Result<()> {
     match item.kind {
         LibraryKind::Prompt => {
             let r = materializers::materialize_prompt_item(payload, &item.slug)?;
-            push_paths(&mut materialized, &r.provider, r.paths);
+            push_paths(materialized, &r.provider, r.paths);
         }
         LibraryKind::Skill => {
             // `description` is injected into SKILL.md frontmatter so the
@@ -59,16 +80,16 @@ pub fn materialize_item(item: &LibraryItem, payload: &Path) -> Result<Materializ
             let desc = item.description.as_deref();
             for provider in &item.providers {
                 let r = materializers::materialize_skill_item(payload, &item.slug, provider, desc)?;
-                push_paths(&mut materialized, provider, r.paths);
+                push_paths(materialized, provider, r.paths);
             }
             // Also write the shared ~/.agents/skills/ copy (the interoperable
             // open-standard location read by Codex, Gemini, Copilot, Cursor and
             // Kimi) so the skill is discoverable cross-tool.
             let shared = materializers::materialize_skill_shared(payload, &item.slug, desc)?;
-            push_paths(&mut materialized, &shared.provider, shared.paths);
+            push_paths(materialized, &shared.provider, shared.paths);
         }
         LibraryKind::Hook => match &item.hook_spec {
-            Some(spec) => materialize_hook_spec(item, spec, &mut materialized, &mut hooks)?,
+            Some(spec) => materialize_hook_spec(item, spec, materialized, hooks)?,
             None => {
                 // Legacy hooks: the hook.json payload holds {event,matcher,command}.
                 let legacy: LegacyHook = serde_json::from_str(&std::fs::read_to_string(payload)?)?;
@@ -91,7 +112,7 @@ pub fn materialize_item(item: &LibraryItem, payload: &Path) -> Result<Materializ
             for provider in &item.providers {
                 let r =
                     materializers::materialize_subagent_item(payload, &item.slug, provider, desc)?;
-                push_paths(&mut materialized, provider, r.paths);
+                push_paths(materialized, provider, r.paths);
             }
         }
         LibraryKind::Rule => {
@@ -121,7 +142,7 @@ pub fn materialize_item(item: &LibraryItem, payload: &Path) -> Result<Materializ
                             spec.globs.as_deref(),
                             &body,
                         )?;
-                        push_paths(&mut materialized, &r.provider, r.paths);
+                        push_paths(materialized, &r.provider, r.paths);
                     }
                 }
                 RuleFormat::Copilot => {
@@ -137,7 +158,7 @@ pub fn materialize_item(item: &LibraryItem, payload: &Path) -> Result<Materializ
                             let r = materializers::materialize_rule_copilot_instructions(
                                 &github, &item.slug, globs, desc, &body,
                             )?;
-                            push_paths(&mut materialized, &r.provider, r.paths);
+                            push_paths(materialized, &r.provider, r.paths);
                         }
                         _ => {
                             let merged = prepend_description(desc, &body);
@@ -154,11 +175,7 @@ pub fn materialize_item(item: &LibraryItem, payload: &Path) -> Result<Materializ
         // Templates are app-level metadata, surfaced via runtime templates.
         LibraryKind::Template => {}
     }
-    Ok(MaterializeOutcome {
-        materialized,
-        hook_merge: hooks,
-        rule_merge: rules,
-    })
+    Ok(())
 }
 
 /// Reverse a materialization: delete standalone artifacts, un-merge hooks, and
@@ -228,6 +245,7 @@ fn materialize_hook_spec(
                     continue;
                 };
                 let dest = dir.join(format!("{}.ts", item.slug));
+                materializers::ensure_vacant(&dest)?;
                 copy_into(&item_dir.join(handler), &dest)?;
                 materialized.push(Materialized {
                     provider: provider.clone(),
@@ -250,6 +268,7 @@ fn materialize_hook_spec(
                     continue;
                 };
                 let dir = home.join("hooks").join(&item.slug);
+                materializers::ensure_vacant(&dir)?;
                 std::fs::create_dir_all(&dir)?;
                 std::fs::write(
                     dir.join("HOOK.yaml"),
@@ -277,6 +296,7 @@ fn materialize_hook_spec(
                         let Some(hdir) = providers::hooks_dir(provider, folder.as_deref()) else {
                             continue;
                         };
+                        materializers::ensure_vacant(&hdir.join(&item.slug))?;
                         let dest = hdir.join(&item.slug).join(handler);
                         copy_into(&item_dir.join(handler), &dest)?;
                         materialized.push(Materialized {
@@ -367,6 +387,7 @@ fn write_copilot_hook(
         "hooks": { event: [serde_json::Value::Object(handler)] }
     });
     let file = dir.join(format!("{slug}.json"));
+    materializers::ensure_vacant(&file)?;
     std::fs::write(&file, serde_json::to_string_pretty(&doc)?)?;
     Ok(Some(file.to_string_lossy().into_owned()))
 }
@@ -486,6 +507,57 @@ mod tests {
             created_at: "t0".into(),
             updated_at: "t0".into(),
         }
+    }
+
+    /// Regression: a Library skill whose slug matched a skill the user
+    /// already had copied over it, and deleting the item later removed the
+    /// user's whole directory.
+    #[test]
+    fn a_skill_item_never_writes_over_a_skill_the_user_already_has() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        with_test_home(&home, || {
+            let own = home.join(".claude/skills/code-review");
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("SKILL.md"), b"mine").unwrap();
+            std::fs::write(own.join("script.sh"), b"mine too").unwrap();
+
+            let it = item(LibraryKind::Skill, "code-review", &["claude-code"]);
+            let payload = store::item_dir(&it.id).join("skill");
+            std::fs::create_dir_all(&payload).unwrap();
+            std::fs::write(payload.join("SKILL.md"), b"---\nname: x\n---\nbody").unwrap();
+
+            assert!(materialize_item(&it, &payload).is_err());
+            assert_eq!(std::fs::read(own.join("SKILL.md")).unwrap(), b"mine");
+            assert!(own.join("script.sh").is_file());
+        });
+    }
+
+    /// Regression: when a later provider failed, the earlier providers'
+    /// artifacts stayed but their records were dropped, so nothing could
+    /// ever remove them. A failed materialization now leaves nothing.
+    #[test]
+    fn a_failed_materialization_undoes_what_earlier_providers_got() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        with_test_home(&home, || {
+            // Kimi's AGENTS.md can't be read as text, so its merge fails
+            // after Claude's CLAUDE.md already got the block.
+            let kimi_rules = rule_merge::rule_file("kimi-code").unwrap();
+            std::fs::create_dir_all(kimi_rules.parent().unwrap()).unwrap();
+            std::fs::write(&kimi_rules, [0xFF, 0xFE, b'x', 0]).unwrap();
+            let claude_rules = rule_merge::rule_file("claude-code").unwrap();
+            std::fs::create_dir_all(claude_rules.parent().unwrap()).unwrap();
+            std::fs::write(&claude_rules, "# mine\n").unwrap();
+
+            let it = item(LibraryKind::Rule, "style", &["claude-code", "kimi-code"]);
+            let payload = store::item_dir(&it.id).join("rule.md");
+            std::fs::create_dir_all(payload.parent().unwrap()).unwrap();
+            std::fs::write(&payload, "Use tabs.").unwrap();
+
+            assert!(materialize_item(&it, &payload).is_err());
+            assert_eq!(std::fs::read_to_string(&claude_rules).unwrap(), "# mine\n");
+        });
     }
 
     #[test]

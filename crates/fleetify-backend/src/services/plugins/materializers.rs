@@ -171,6 +171,21 @@ pub fn unmaterialize(result: &MaterializationResult) -> Result<()> {
     Ok(())
 }
 
+/// Refuse to write a Library item's artifact where something already is.
+/// An item's own earlier files are removed before it is (re)materialized,
+/// so anything still there belongs to the user, another tool or another
+/// item: copying over it replaced the user's own skill, and deleting the
+/// item later removed their whole directory.
+pub fn ensure_vacant(target: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(target).is_ok() {
+        anyhow::bail!(
+            "{} already exists and isn't managed by this Library item; rename the item or move that file first",
+            target.display()
+        );
+    }
+    Ok(())
+}
+
 // ── library-authored single items ──────────────────────────────────────────
 // Unlike plugin materialization, the bare `slug` IS the on-disk id (no
 // `<plugin>-` namespacing) and the payload path is passed explicitly — the
@@ -188,6 +203,7 @@ pub fn materialize_prompt_item(payload_md: &Path, slug: &str) -> Result<Material
     let dst_dir = fleetify_core::fleetify_home().join("prompts");
     std::fs::create_dir_all(&dst_dir)?;
     let target = dst_dir.join(format!("{slug}.md"));
+    ensure_vacant(&target)?;
     std::fs::copy(payload_md, &target)?;
     r.paths.push(target.to_string_lossy().into_owned());
     Ok(r)
@@ -211,6 +227,7 @@ pub fn materialize_skill_item(
         return Ok(r);
     };
     let target = skills_root.join(slug);
+    ensure_vacant(&target)?;
     copy_dir_recursive(payload_dir, &target)?;
     let _ = rewrite_skill_frontmatter(&target.join("SKILL.md"), slug, description);
     r.paths.push(target.to_string_lossy().into_owned());
@@ -235,6 +252,7 @@ pub fn materialize_skill_shared(
         return Ok(r);
     };
     let target = root.join(slug);
+    ensure_vacant(&target)?;
     copy_dir_recursive(payload_dir, &target)?;
     let _ = rewrite_skill_frontmatter(&target.join("SKILL.md"), slug, description);
     r.paths.push(target.to_string_lossy().into_owned());
@@ -264,6 +282,7 @@ pub fn materialize_subagent_item(
         let dir = home.join("agents");
         std::fs::create_dir_all(&dir)?;
         let target = dir.join(format!("{slug}.toml"));
+        ensure_vacant(&target)?;
         write_codex_agent(payload_md, slug, description, &target)?;
         r.paths.push(target.to_string_lossy().into_owned());
         return Ok(r);
@@ -273,6 +292,7 @@ pub fn materialize_subagent_item(
     };
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(format!("{slug}.{ext}"));
+    ensure_vacant(&target)?;
     std::fs::copy(payload_md, &target)?;
     let _ = rewrite_skill_frontmatter(&target, slug, description);
     r.paths.push(target.to_string_lossy().into_owned());
@@ -336,6 +356,7 @@ pub fn materialize_rule_cursor(
         body.trim_end()
     );
     let target = rules_dir.join(format!("{slug}.mdc"));
+    ensure_vacant(&target)?;
     std::fs::write(&target, mdc)?;
     r.paths.push(target.to_string_lossy().into_owned());
     Ok(r)
@@ -398,6 +419,7 @@ pub fn materialize_rule_copilot_instructions(
     fm.push_str("---");
     let content = format!("{fm}\n\n{}\n", body.trim_end());
     let target = dir.join(format!("{slug}.instructions.md"));
+    ensure_vacant(&target)?;
     std::fs::write(&target, content)?;
     r.paths.push(target.to_string_lossy().into_owned());
     Ok(r)
