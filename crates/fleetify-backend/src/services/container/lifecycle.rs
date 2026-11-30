@@ -197,7 +197,9 @@ pub struct RunSpec {
     pub host_workdir: String,
     /// Extra `-v host:container` specs (Tier B credential mounts).
     pub mounts: Vec<String>,
-    pub envs: Vec<(String, String)>,
+    // No env field on purpose: values passed to `docker run` would sit on
+    // its command line. Turns get theirs per `docker exec`, by name (see
+    // `services::exec_target::build_argv`).
     /// Linux does not resolve `host.docker.internal` without an explicit
     /// mapping; Docker Desktop provides it automatically.
     pub add_host_gateway: bool,
@@ -236,10 +238,6 @@ pub fn run_argv(spec: &RunSpec) -> Vec<String> {
     for m in &spec.mounts {
         v.push("-v".into());
         v.push(m.clone());
-    }
-    for (k, val) in &spec.envs {
-        v.push("-e".into());
-        v.push(format!("{k}={val}"));
     }
     if spec.add_host_gateway {
         v.push("--add-host".into());
@@ -793,7 +791,6 @@ pub async fn ensure_ready(
         image: image.to_string(),
         host_workdir: host_workdir.to_string(),
         mounts: creds.mounts,
-        envs: Vec::new(),
         // Docker Desktop resolves host.docker.internal on its own; Linux
         // needs the explicit mapping, and adding it where it already works is
         // harmless.
@@ -1066,7 +1063,6 @@ mod tests {
             image: "node:22".into(),
             host_workdir: "/home/me/repo/.claude/worktrees/feat-x".into(),
             mounts: vec![],
-            envs: vec![],
             add_host_gateway: true,
             name: "fleetify-abc123".into(),
         }
@@ -1131,18 +1127,9 @@ mod tests {
     fn every_flag_precedes_the_image() {
         let mut s = spec();
         s.mounts = vec!["/home/me/.codex:/root/.codex".into()];
-        s.envs = vec![("OPENAI_API_KEY".into(), "sk-x".into())];
         let argv = run_argv(&s);
         let image_at = argv.iter().position(|a| a == "node:22").unwrap();
-        for flag in [
-            "-v",
-            "-e",
-            "--add-host",
-            "-w",
-            "--name",
-            "-d",
-            "--entrypoint",
-        ] {
+        for flag in ["-v", "--add-host", "-w", "--name", "-d", "--entrypoint"] {
             if let Some(at) = argv.iter().rposition(|a| a == flag) {
                 assert!(at < image_at, "{flag} must precede the image: {argv:?}");
             }
