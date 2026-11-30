@@ -250,7 +250,8 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
         .current_dir(&cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
 
     let mut proc = cmd
         .spawn()
@@ -267,22 +268,18 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
     let client = Arc::new(AcpClient::new());
     client.attach(stdout, stdin).await?;
     let caps = serde_json::json!({ "fs": { "readTextFile": false, "writeTextFile": false } });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-        client.initialize(caps),
-    )
-    .await
-    .map_err(|_| anyhow!("copilot timed out during model discovery"))??;
-    let resp = client
-        .call(
-            "session/new",
-            serde_json::json!({ "cwd": cwd, "mcpServers": [] }),
+    // Hang up whatever Copilot answers (signed out, it refuses the session),
+    // then end its process tree: the npm install runs it through a `.cmd`
+    // shim on Windows (see `end_process_tree`).
+    let result = client
+        .probe_session(
+            caps,
+            &cwd,
+            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
         )
-        .await?;
-    let models = parse_copilot_models(&resp);
-    client.shutdown().await;
-    // `proc` drops here → the transient ACP server is killed.
-    Ok(models)
+        .await;
+    super::end_process_tree(&mut proc).await;
+    Ok(parse_copilot_models(&result?))
 }
 
 /// Backfill an empty `env` array on every **stdio** entry (one with a
@@ -749,10 +746,13 @@ impl GitHubCopilotBridge {
                 match bridge_self.cold_start(bridge_tx.clone(), account_env).await {
                     Ok(v) => v,
                     Err(e) => {
+                        let err = e.to_string();
                         let _ = bridge_tx
-                            .send(BridgeEvent::Error {
-                                error: e.to_string(),
-                            })
+                            .send(BridgeEvent::sign_in_or_error(
+                                "github-copilot",
+                                &err,
+                                err.clone(),
+                            ))
                             .await;
                         let _ = bridge_tx
                             .send(BridgeEvent::Status {
@@ -779,10 +779,13 @@ impl GitHubCopilotBridge {
                         .await;
                 }
                 Err(e) => {
+                    let err = e.to_string();
                     let _ = bridge_tx
-                        .send(BridgeEvent::Error {
-                            error: e.to_string(),
-                        })
+                        .send(BridgeEvent::sign_in_or_error(
+                            "github-copilot",
+                            &err,
+                            err.clone(),
+                        ))
                         .await;
                     let _ = bridge_tx
                         .send(BridgeEvent::Status {

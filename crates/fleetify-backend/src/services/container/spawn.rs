@@ -232,8 +232,10 @@ pub async fn preflight(
 /// `Local` keeps every host-only behaviour — working directory, env on the
 /// `Command`, and the canonical-PATH fix that stops cmd.exe's 8191-character
 /// truncation from stripping `node`/`git` out of a `.cmd` shim. A container
-/// keeps none of them: the working directory rides `-w`, the env rides `-e`,
-/// and the host's PATH is irrelevant to a process on the other side.
+/// keeps only the env: the working directory rides `-w`, each env name rides
+/// `-e NAME`, and its value sits on the docker client's own environment,
+/// where `docker exec` copies it from, so no value appears on a command line.
+/// The host's PATH is irrelevant to a process on the other side.
 pub fn command(req: &SpawnRequest) -> anyhow::Result<tokio::process::Command> {
     let argv = argv_for(req)?;
     let mut cmd = fleetify_core::process::tokio_command(&argv[0]);
@@ -243,12 +245,12 @@ pub fn command(req: &SpawnRequest) -> anyhow::Result<tokio::process::Command> {
     if req.pipe_stdin {
         cmd.stdin(std::process::Stdio::piped());
     }
+    for (k, v) in req.envs {
+        cmd.env(k, v);
+    }
     if matches!(req.target, ExecTarget::Local) {
         if !req.cwd.is_empty() {
             cmd.current_dir(req.cwd);
-        }
-        for (k, v) in req.envs {
-            cmd.env(k, v);
         }
         crate::bridges::apply_clean_path(&mut cmd);
     }
@@ -340,9 +342,8 @@ mod tests {
         assert_eq!(argv, s(&["/usr/local/bin/codex", "app-server"]));
     }
 
-    /// Env must reach the process INSIDE the container, which means `-e`
-    /// flags ahead of the id. Set on the Command instead, they would attach
-    /// to the docker client — a silent failure where the agent simply runs
+    /// Env must reach the process INSIDE the container, which means an `-e`
+    /// flag per name ahead of the id. Without it the agent silently runs
     /// unauthenticated.
     #[test]
     fn container_env_becomes_dash_e_flags_before_the_id() {
@@ -352,7 +353,46 @@ mod tests {
         let id_at = argv.iter().position(|a| a == "c1").unwrap();
         let e_at = argv.iter().position(|a| a == "-e").unwrap();
         assert!(e_at < id_at, "every -e must precede the id: {argv:?}");
-        assert!(argv.contains(&"OPENAI_API_KEY=sk-x".to_string()));
+        assert_eq!(argv[e_at + 1], "OPENAI_API_KEY");
+    }
+
+    /// `docker exec -e NAME` copies NAME's value from the docker client's
+    /// own environment, so that is where the values go: on the Command,
+    /// intact, and never on the command line, which every local user can
+    /// read while the turn runs.
+    #[test]
+    fn container_env_values_ride_the_docker_clients_environment() {
+        let t = container();
+        let envs = vec![
+            ("OPENAI_API_KEY".to_string(), "sk-secret".to_string()),
+            (
+                "ANTHROPIC_CUSTOM_HEADERS".to_string(),
+                "A: 1\nB: 2".to_string(),
+            ),
+            ("TOKEN".to_string(), "a=b=c".to_string()),
+        ];
+        let cmd = command(&req(&t, "codex-cli", "codex", &[], &envs)).unwrap();
+        let std = cmd.as_std();
+        let set: Vec<(String, Option<String>)> = std
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for (k, v) in &envs {
+            assert!(
+                set.contains(&(k.clone(), Some(v.clone()))),
+                "{k} must reach the docker client intact: {set:?}"
+            );
+        }
+        assert!(
+            !std.get_args()
+                .any(|a| a.to_string_lossy().contains("sk-secret")),
+            "a value reached the command line"
+        );
     }
 
     #[test]
@@ -459,7 +499,7 @@ mod tests {
     /// must be byte-identical to what PR #278 produced, so migrating
     /// claude.rs onto this helper is provably behaviour-preserving.
     #[test]
-    fn claude_container_argv_matches_the_pre_refactor_shape() {
+    fn claude_container_argv_has_the_expected_shape() {
         let t = ExecTarget::Container {
             id: "abc123".into(),
             workdir: "/work".into(),
@@ -476,7 +516,7 @@ mod tests {
                 "-w",
                 "/work",
                 "-e",
-                "ANTHROPIC_BASE_URL=http://x",
+                "ANTHROPIC_BASE_URL",
                 "abc123",
                 "claude",
                 "-p",

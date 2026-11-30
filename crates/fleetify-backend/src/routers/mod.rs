@@ -109,7 +109,12 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden(m) => (StatusCode::FORBIDDEN, m).into_response(),
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m).into_response(),
             ApiError::Conflict(v) => (StatusCode::CONFLICT, axum::Json(v)).into_response(),
-            ApiError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m).into_response(),
+            ApiError::Internal(m) => {
+                // The one place every 500 passes: without this line a failed
+                // request left no trace in the log.
+                tracing::error!(target: "fleet-backend", error = %m, "request failed (500)");
+                (StatusCode::INTERNAL_SERVER_ERROR, m).into_response()
+            }
         }
     }
 }

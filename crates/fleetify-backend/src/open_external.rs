@@ -529,7 +529,8 @@ fn running_under_wsl() -> bool {
 
 /// The one call into the system opener. On Windows, `ShellExecuteExW`
 /// (`that_detached` with `shellexecute-on-windows`), never `cmd`. Elsewhere
-/// `open::that`, which reports a launcher's failed exit status.
+/// `open::that`, which reports a launcher's failed exit status, waited on
+/// for at most `LAUNCH_WAIT`.
 #[allow(clippy::disallowed_methods)]
 fn launch(target: impl AsRef<OsStr>) -> io::Result<()> {
     #[cfg(windows)]
@@ -538,13 +539,59 @@ fn launch(target: impl AsRef<OsStr>) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        open::that(target)
+        let target = target.as_ref().to_owned();
+        wait_for_launch(move || open::that(target), LAUNCH_WAIT)
+    }
+}
+
+/// How long to wait for the system opener to report how it went.
+#[cfg(not(windows))]
+const LAUNCH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Run an opener on its own thread and wait at most `wait` for its result.
+/// One still running by then has started the app: xdg-open without a
+/// desktop environment runs the browser in the foreground and returns only
+/// when it exits, which blocked the caller (an async worker, a Tauri
+/// command) for as long as the browser stayed open.
+#[cfg_attr(windows, allow(dead_code))]
+fn wait_for_launch(
+    open: impl FnOnce() -> io::Result<()> + Send + 'static,
+    wait: std::time::Duration,
+) -> io::Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(open());
+    });
+    match rx.recv_timeout(wait) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(()),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(io::Error::other("the system opener stopped unexpectedly"))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opener_still_running_counts_as_launched_and_fast_failures_still_show() {
+        let wait = std::time::Duration::from_millis(100);
+        let started = std::time::Instant::now();
+        let slow = wait_for_launch(
+            || {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                Ok(())
+            },
+            wait,
+        );
+        assert!(slow.is_ok());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+        let failed = wait_for_launch(|| Err(io::Error::other("no handler")), wait);
+        assert_eq!(failed.unwrap_err().to_string(), "no handler");
+    }
 
     /// The links an app link opener must open: web pages and mail.
     const ACCEPTED: [&str; 3] = [

@@ -75,12 +75,7 @@ pub async fn drive_agentic_loop(
         // Stop click eventually terminates within one round-trip rather
         // than running the full MAX_TURNS budget.
         if aborted.load(Ordering::SeqCst) {
-            let _ = sink
-                .send(TurnEvent::Error {
-                    message: format!("aborted by user after turn {turn}"),
-                })
-                .await;
-            return Err(anyhow!("aborted"));
+            return abort_loop(&sink, format!("aborted by user after turn {turn}")).await;
         }
 
         let outcome = match adapter.execute_turn(&history, catalog, &sink).await {
@@ -113,8 +108,26 @@ pub async fn drive_agentic_loop(
 
         let mut results = Vec::with_capacity(outcome.tool_calls.len());
         for call in &outcome.tool_calls {
+            // Stop can land while the provider is still streaming this
+            // turn. Check before every call, so none of the turn's
+            // writes or commands start once the user asked to stop.
+            if aborted.load(Ordering::SeqCst) {
+                return abort_loop(&sink, format!("aborted by user during turn {turn}")).await;
+            }
             let _ = sink.send(TurnEvent::ToolStart { call: call.clone() }).await;
-            let result = execute(call, workspace, mode, gate).await;
+            // A running tool (a long `run_command`, a permission prompt)
+            // stops as soon as the user aborts: dropping the future kills
+            // the command's process tree.
+            let result = tokio::select! {
+                result = execute(call, workspace, mode, gate) => result,
+                () = abort_requested(&aborted) => {
+                    return abort_loop(
+                        &sink,
+                        format!("aborted by user while `{}` was running", call.name),
+                    )
+                    .await;
+                }
+            };
             let _ = sink
                 .send(TurnEvent::ToolEnd {
                     result: result.clone(),
@@ -134,6 +147,21 @@ pub async fn drive_agentic_loop(
         })
         .await;
     Err(anyhow!(msg))
+}
+
+/// Emit the abort as the loop's final event and end it.
+async fn abort_loop(sink: &mpsc::Sender<TurnEvent>, message: String) -> Result<()> {
+    let _ = sink.send(TurnEvent::Error { message }).await;
+    Err(anyhow!("aborted"))
+}
+
+/// Resolve once `aborted` is set. The flag is a plain atomic shared with
+/// the bridge, so poll it; a tenth of a second is quick enough for a Stop
+/// click and costs nothing next to the tool it races.
+async fn abort_requested(aborted: &AtomicBool) {
+    while !aborted.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 #[cfg(test)]
@@ -468,6 +496,129 @@ mod tests {
         assert!(
             !dir.path().join("x.txt").exists(),
             "Chat-mode refusal must not actually write"
+        );
+    }
+
+    /// Adapter whose single turn ends with the given tool calls, and which
+    /// sets the abort flag while it "streams" — a Stop click landing mid-turn.
+    struct StopDuringTurn {
+        aborted: Arc<AtomicBool>,
+        tool_calls: Vec<ToolCall>,
+    }
+
+    #[async_trait::async_trait]
+    impl ToolAdapter for StopDuringTurn {
+        fn init_history(&self, _system: &str, _user: &str) -> AdapterHistory {
+            AdapterHistory::default()
+        }
+
+        async fn execute_turn(
+            &self,
+            _history: &AdapterHistory,
+            _catalog: &[Tool],
+            _sink: &mpsc::Sender<TurnEvent>,
+        ) -> Result<TurnOutcome> {
+            self.aborted.store(true, Ordering::SeqCst);
+            Ok(TurnOutcome {
+                text: String::new(),
+                tool_calls: self.tool_calls.clone(),
+                usage: None,
+            })
+        }
+
+        fn append_assistant(&self, _history: &mut AdapterHistory, _outcome: &TurnOutcome) {}
+
+        fn append_tool_results(&self, _history: &mut AdapterHistory, _results: &[ToolResult]) {}
+    }
+
+    #[tokio::test]
+    async fn abort_during_a_turn_skips_that_turns_tool_calls() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let aborted = Arc::new(AtomicBool::new(false));
+        let adapter = StopDuringTurn {
+            aborted: aborted.clone(),
+            tool_calls: vec![mk_call(
+                "write_file",
+                json!({"path": "after-stop.txt", "content": "x"}),
+            )],
+        };
+        let (tx, mut rx) = mpsc::channel(32);
+
+        let err = drive_agentic_loop(
+            &adapter,
+            &ws,
+            Mode::Autonomous,
+            &StaticGate(true),
+            "sys",
+            "user".into(),
+            &catalog_v1(),
+            tx,
+            aborted,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.to_string().contains("aborted"));
+        assert!(
+            !dir.path().join("after-stop.txt").exists(),
+            "a tool call from the turn the user stopped must not run"
+        );
+        let mut saw_tool_start = false;
+        while let Some(e) = rx.recv().await {
+            saw_tool_start |= matches!(e, TurnEvent::ToolStart { .. });
+        }
+        assert!(!saw_tool_start, "no tool should have started after Stop");
+    }
+
+    #[tokio::test]
+    async fn abort_stops_a_running_command_promptly() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let aborted = Arc::new(AtomicBool::new(false));
+        let command = if cfg!(windows) {
+            r"%SystemRoot%\System32\ping.exe -n 30 127.0.0.1 >NUL"
+        } else {
+            "sleep 30"
+        };
+        let adapter = MockAdapter {
+            scripted_turns: Mutex::new(vec![TurnOutcome {
+                text: String::new(),
+                tool_calls: vec![mk_call(
+                    "run_command",
+                    json!({"command": command, "timeout_secs": 60}),
+                )],
+                usage: None,
+            }]),
+            recorded_results: Arc::new(Mutex::new(Vec::new())),
+            recorded_assistants: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (tx, _rx) = mpsc::channel(32);
+
+        let flag = aborted.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let err = drive_agentic_loop(
+            &adapter,
+            &ws,
+            Mode::Autonomous,
+            &StaticGate(true),
+            "sys",
+            "user".into(),
+            &catalog_v1(),
+            tx,
+            aborted,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.to_string().contains("aborted"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "Stop should end a running command, not wait out its 30 s"
         );
     }
 }

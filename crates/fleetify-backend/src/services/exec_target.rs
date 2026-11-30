@@ -160,9 +160,13 @@ pub fn build_argv(
                 "-w".to_string(),
                 workdir.clone(),
             ];
-            for (k, val) in envs {
+            // Names only. The values are often credentials, and anything on
+            // a command line is readable by every local user while the turn
+            // runs. `docker exec -e NAME` copies NAME from the docker
+            // client's environment, where `spawn::command` puts the values.
+            for (k, _) in envs {
                 v.push("-e".to_string());
-                v.push(format!("{k}={val}"));
+                v.push(k.clone());
             }
             v.push(id.clone());
             v.push(program.to_string());
@@ -371,9 +375,9 @@ mod tests {
                 "-w",
                 "/work",
                 "-e",
-                "ANTHROPIC_BASE_URL=http://x",
+                "ANTHROPIC_BASE_URL",
                 "-e",
-                "FOO=bar",
+                "FOO",
                 "abc123",
                 "claude",
                 "-p",
@@ -390,31 +394,38 @@ mod tests {
         );
     }
 
+    /// Values are often credentials, and a command line is readable by
+    /// every local user for as long as the process runs. Only the names go
+    /// on it; `spawn::command` hands docker the values in its environment.
     #[test]
-    fn env_values_with_newlines_survive_intact() {
-        // ANTHROPIC_CUSTOM_HEADERS is newline-separated `Name: Value`
-        // pairs. argv is NUL-delimited so newlines pass through untouched.
+    fn container_argv_carries_env_names_but_never_their_values() {
         let target = ExecTarget::Container {
             id: "c1".into(),
             workdir: "/w".into(),
         };
-        let envs = vec![(
-            "ANTHROPIC_CUSTOM_HEADERS".to_string(),
-            "A: 1\nB: 2".to_string(),
-        )];
-        let argv = build_argv(&target, "claude", &[], &envs).unwrap();
-        assert!(argv.contains(&"ANTHROPIC_CUSTOM_HEADERS=A: 1\nB: 2".to_string()));
-    }
-
-    #[test]
-    fn env_values_containing_equals_are_not_split() {
-        let target = ExecTarget::Container {
-            id: "c1".into(),
-            workdir: "/w".into(),
-        };
-        let envs = vec![("TOKEN".to_string(), "a=b=c".to_string())];
-        let argv = build_argv(&target, "claude", &[], &envs).unwrap();
-        assert!(argv.contains(&"TOKEN=a=b=c".to_string()));
+        let envs = vec![
+            ("OPENAI_API_KEY".to_string(), "sk-secret".to_string()),
+            (
+                "ANTHROPIC_CUSTOM_HEADERS".to_string(),
+                "A: 1\nB: 2".to_string(),
+            ),
+        ];
+        let argv = build_argv(&target, "codex", &[], &envs).unwrap();
+        assert!(
+            argv.windows(2).any(|w| w == ["-e", "OPENAI_API_KEY"]),
+            "{argv:?}"
+        );
+        assert!(
+            argv.windows(2)
+                .any(|w| w == ["-e", "ANTHROPIC_CUSTOM_HEADERS"]),
+            "{argv:?}"
+        );
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a.contains("sk-secret") || a.contains("A: 1")),
+            "a value reached the command line: {argv:?}"
+        );
     }
 
     #[test]

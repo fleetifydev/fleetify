@@ -99,7 +99,11 @@ impl Workspace {
 fn split_existing_ancestor(p: &Path) -> (PathBuf, Option<PathBuf>) {
     let mut existing = p.to_path_buf();
     let mut tail_components: Vec<std::ffi::OsString> = Vec::new();
-    while !existing.exists() {
+    // `symlink_metadata`, not `exists`: `exists` follows links, so a
+    // dangling symlink would count as missing and join the tail
+    // unresolved, and a write through it would land wherever it points.
+    // Stopping at the link makes `canonicalize` resolve (and reject) it.
+    while existing.symlink_metadata().is_err() {
         let Some(parent) = existing.parent().map(Path::to_path_buf) else {
             // Reached filesystem root with nothing existing — return
             // as-is; caller will get a clear canonicalize error.
@@ -202,5 +206,21 @@ mod tests {
         let ws = Workspace::new(dir.path()).unwrap();
         let p = ws.resolve(".").unwrap();
         assert_eq!(p, *ws.root());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rejects_dangling_symlink_pointing_outside() {
+        let outside = tempdir().unwrap();
+        let dir = tempdir().unwrap();
+        let target = outside.path().join("not-yet-created.txt");
+        std::os::unix::fs::symlink(&target, dir.path().join("notes.md")).unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+
+        assert!(
+            ws.resolve("notes.md").is_err(),
+            "a dangling link to a path outside the workspace must not resolve"
+        );
+        assert!(ws.resolve("notes.md/child.txt").is_err());
     }
 }
