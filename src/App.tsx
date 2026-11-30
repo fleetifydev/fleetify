@@ -10,6 +10,8 @@ import { UpdateBannerSlotContext, UpdateReadyBanner } from "@/components/layout/
 import { useAppStore } from "@/stores/app-store";
 import { usePluginStore } from "@/stores/plugin-store";
 import { useUpdateStore } from "@/stores/update-store";
+import { useRemoteStore } from "@/stores/remote-store";
+import { RemotePromptDialog } from "@/components/remote/remote-prompt-dialog";
 import { clearToken, type AuthUser } from "@/lib/api";
 import { readCachedUser } from "@/lib/cached-user";
 import { handleAuthEvent } from "@/lib/auth-events";
@@ -166,6 +168,14 @@ export function App() {
       await Promise.all([store.refreshInstalls(), store.refreshCatalog({ refresh: true })]);
       void usePluginStore.getState().autoUpdateSweep();
     })();
+  }, [screen]);
+
+  // Saved servers: their live states and ssh's sign-in questions, once the
+  // authenticated shell shows (the list and the socket are the signed-in
+  // user's). `init` opens one socket however often it runs; each run tries
+  // a failed import of the old Remote tab's hosts again.
+  useEffect(() => {
+    if (screen === "main") useRemoteStore.getState().init();
   }, [screen]);
 
   // Size the window to match the active screen mode. Onboarding screens
@@ -519,6 +529,10 @@ export function App() {
           Mounted for the whole session, so an answer isn't asked again
           after signing in again. */}
       <DashboardSyncNotice signedIn={authedUser !== null} introComplete={screen === "main"} />
+
+      {/* ssh's questions while it connects to a server (trust a host key, a
+          password): over the shell, Settings and Library alike. */}
+      {screen === "main" && <RemotePromptDialog />}
 
       {/* Only mount the palette once it has actually been opened.
           Without this guard the lazy import would resolve immediately

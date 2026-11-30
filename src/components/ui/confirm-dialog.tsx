@@ -1,10 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 
 /* In-app confirm modal — replaces the OS-native window.confirm so the
    dialog matches the rest of the theme (dark surface, app font, app
    button shapes). Scrim-click and Escape both cancel; Enter confirms;
-   the primary action focuses on open.
+   the primary action focuses on open, unless a field inside took focus
+   (autoFocus). `children` go under the message: a field, a detail block.
 
    Extracted from WorkflowsPage so any destructive surface (sidebar
    session delete, routine delete, …) shares one polished confirmation. */
@@ -16,6 +17,8 @@ export function ConfirmDialog({
   destructive,
   onConfirm,
   onCancel,
+  children,
+  zIndex = 200,
 }: {
   title: string;
   message?: string;
@@ -24,9 +27,16 @@ export function ConfirmDialog({
   destructive?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  children?: ReactNode;
+  /** Raised to show over another dialog. */
+  zIndex?: number;
 }) {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { confirmRef.current?.focus(); }, []);
+  useEffect(() => {
+    if (!panelRef.current?.contains(document.activeElement)) confirmRef.current?.focus();
+  }, []);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       // Claim it: cancelling must not also stop a stream or deny a card.
@@ -41,7 +51,7 @@ export function ConfirmDialog({
     <div
       onClick={onCancel}
       style={{
-        position: "fixed", inset: 0, zIndex: 200,
+        position: "fixed", inset: 0, zIndex,
         background: "rgba(0,0,0,0.55)",
         display: "flex", alignItems: "center", justifyContent: "center",
         padding: 20,
@@ -56,10 +66,11 @@ export function ConfirmDialog({
         }
       `}</style>
       <div
+        ref={panelRef}
         onClick={e => e.stopPropagation()}
         role="alertdialog"
         aria-modal="true"
-        aria-labelledby="rt-confirm-title"
+        aria-labelledby={titleId}
         style={{
           width: "100%", maxWidth: 380,
           background: "var(--sidebar)",
@@ -72,7 +83,7 @@ export function ConfirmDialog({
         }}
       >
         <h2
-          id="rt-confirm-title"
+          id={titleId}
           style={{
             margin: 0,
             fontSize: 14, fontWeight: 600,
@@ -88,6 +99,7 @@ export function ConfirmDialog({
             lineHeight: 1.5,
           }}>{message}</p>
         )}
+        {children}
         <div style={{
           display: "flex", justifyContent: "flex-end", gap: 6,
           marginTop: 18,
