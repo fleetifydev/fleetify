@@ -390,12 +390,36 @@ pub async fn ensure_git_repo(project_path: &str) -> bool {
     true
 }
 
+/// `Err` when `name`, a branch from the request, isn't a branch name git
+/// takes, or is one it would take for an option.
+fn check_branch_name(name: &str) -> Result<(), WorktreeError> {
+    if fleetify_core::git::is_valid_branch_name(name) {
+        Ok(())
+    } else {
+        Err(WorktreeError(format!(
+            "{name:?} isn't a valid git branch name"
+        )))
+    }
+}
+
+/// [`check_branch_name`] for a base to start from, which may also be `HEAD`.
+fn check_base_name(name: &str) -> Result<(), WorktreeError> {
+    if name == "HEAD" {
+        Ok(())
+    } else {
+        check_branch_name(name)
+    }
+}
+
 pub async fn ensure_session_branch(
     project_path: &str,
     session_id: &str,
     label: Option<&str>,
     base_branch: Option<&str>,
 ) -> Result<String, WorktreeError> {
+    if let Some(b) = base_branch {
+        check_base_name(b)?;
+    }
     ensure_git_repo(project_path).await;
     if !is_git_repo(project_path).await {
         return Err(WorktreeError(format!(
@@ -421,7 +445,11 @@ pub async fn ensure_session_branch(
     )
     .await;
     if rc == 0 {
-        let (rc_c, _, err) = git(&["checkout", &branch], project_path).await;
+        let (rc_c, _, err) = git(
+            &["checkout", "--end-of-options", &branch, "--"],
+            project_path,
+        )
+        .await;
         if rc_c != 0 {
             return Err(WorktreeError(format!(
                 "branch '{branch}' exists but checkout failed: {err}"
@@ -445,7 +473,11 @@ pub async fn ensure_session_branch(
         }
     };
 
-    let (rc, _, err) = git(&["checkout", "-b", &branch, &base], project_path).await;
+    let (rc, _, err) = git(
+        &["checkout", "-b", &branch, "--end-of-options", &base, "--"],
+        project_path,
+    )
+    .await;
     if rc != 0 {
         return Err(WorktreeError(format!(
             "git checkout -b {branch} {base} failed: {err}"
@@ -492,7 +524,10 @@ pub async fn delete_local_branch(repo_root: &str, branch: &str) -> bool {
     if branch.is_empty() {
         return true;
     }
-    let (rc, _, _) = git(&["branch", "-D", branch], repo_root).await;
+    if check_branch_name(branch).is_err() {
+        return false;
+    }
+    let (rc, _, _) = git(&["branch", "-D", "--end-of-options", branch], repo_root).await;
     rc == 0
 }
 
@@ -510,6 +545,9 @@ pub async fn carve_next_round_worktree(
     current_branch: Option<&str>,
     base_branch: Option<&str>,
 ) -> Result<(String, String), WorktreeError> {
+    if let Some(b) = base_branch {
+        check_base_name(b)?;
+    }
     ensure_git_repo(project_path).await;
     if !is_git_repo(project_path).await {
         return Err(WorktreeError(format!(
@@ -530,7 +568,7 @@ pub async fn carve_next_round_worktree(
     };
     // Refresh origin/<base> so the new round starts current; failure is
     // non-fatal (offline / no remote) — we fall back to the local base.
-    let _ = git(&["fetch", "origin", &base], &cwd).await;
+    let _ = git(&["fetch", "--end-of-options", "origin", &base], &cwd).await;
     let from = {
         let (rc_ref, _, _) = git(
             &[
@@ -586,6 +624,7 @@ pub async fn carve_next_round_worktree(
                 "--no-track",
                 "-b",
                 &new_branch,
+                "--end-of-options",
                 &wt_str,
                 &from,
             ],
@@ -611,6 +650,13 @@ pub async fn ensure_worktree(
     base_branch: Option<&str>,
     checkout: Option<&str>,
 ) -> Result<(String, String), WorktreeError> {
+    let checkout = checkout.map(str::trim).filter(|b| !b.is_empty());
+    if let Some(b) = base_branch {
+        check_base_name(b)?;
+    }
+    if let Some(b) = checkout {
+        check_branch_name(b)?;
+    }
     ensure_git_repo(project_path).await;
     if !is_git_repo(project_path).await {
         return Err(WorktreeError(format!(
@@ -665,14 +711,20 @@ pub async fn ensure_worktree(
     let cwd = repo_root.to_string_lossy().to_string();
 
     // Git-mode direct checkout (see doc comment).
-    if let Some(b) = checkout.map(str::trim).filter(|b| !b.is_empty()) {
+    if let Some(b) = checkout {
         let (rc_show, _, _) =
             git(&["show-ref", "--verify", &format!("refs/heads/{b}")], &cwd).await;
         if rc_show != 0 {
             // Remote-only pick — materialise the local tracking branch.
-            let _ = git(&["branch", "--track", b, &format!("origin/{b}")], &cwd).await;
+            let upstream = format!("origin/{b}");
+            let _ = git(
+                &["branch", "--track", "--end-of-options", b, &upstream],
+                &cwd,
+            )
+            .await;
         }
-        let (rc_add, _, err_add) = git(&["worktree", "add", &wt_str, b], &cwd).await;
+        let (rc_add, _, err_add) =
+            git(&["worktree", "add", "--end-of-options", &wt_str, b], &cwd).await;
         if rc_add == 0 {
             return Ok((wt_str, b.to_string()));
         }
@@ -685,7 +737,19 @@ pub async fn ensure_worktree(
             fallback = %branch,
             "worktree.checkout_branch busy — carving fleet branch based on it"
         );
-        let (rc_fb, _, err_fb) = git(&["worktree", "add", "-b", &branch, &wt_str, b], &cwd).await;
+        let (rc_fb, _, err_fb) = git(
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &branch,
+                "--end-of-options",
+                &wt_str,
+                b,
+            ],
+            &cwd,
+        )
+        .await;
         if rc_fb != 0 {
             return Err(WorktreeError(format!("git worktree add failed: {err_fb}")));
         }
@@ -697,11 +761,27 @@ pub async fn ensure_worktree(
         None => resolve_base(project_path).await?,
     };
 
-    let (rc, _, err) = git(&["worktree", "add", "-b", &branch, &wt_str, &base], &cwd).await;
+    let (rc, _, err) = git(
+        &[
+            "worktree",
+            "add",
+            "-b",
+            &branch,
+            "--end-of-options",
+            &wt_str,
+            &base,
+        ],
+        &cwd,
+    )
+    .await;
     if rc != 0 {
         let lerr = err.to_lowercase();
         if lerr.contains("already exists") || lerr.contains("already used") {
-            let (rc2, _, err2) = git(&["worktree", "add", &wt_str, &branch], &cwd).await;
+            let (rc2, _, err2) = git(
+                &["worktree", "add", "--end-of-options", &wt_str, &branch],
+                &cwd,
+            )
+            .await;
             if rc2 != 0 {
                 return Err(WorktreeError(format!(
                     "git worktree add failed: {}",
@@ -964,6 +1044,43 @@ mod tests {
         assert!(remove_worktree(repo, &next).await);
         assert!(delete_local_branch(repo, &next_branch).await);
         trap.assert_untouched("the teardown");
+    }
+
+    /// A base or branch name from the request that git would take for an
+    /// option is refused before git sees it.
+    #[tokio::test]
+    async fn a_branch_name_git_could_take_for_an_option_is_refused() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(&tmp.path().join("t"));
+        let repo = trap.repo.to_str().unwrap();
+        let marker = tmp.path().join("option");
+        let evil = format!(
+            "--upload-pack=touch '{}'; git-upload-pack",
+            marker.to_string_lossy().replace('\\', "/")
+        );
+
+        let carve = carve_next_round_worktree(repo, "sess-cccc", Some("x"), None, Some(&evil));
+        assert!(carve.await.is_err());
+        assert!(
+            ensure_worktree(repo, "sess-dddd", Some("x"), Some(&evil), None)
+                .await
+                .is_err()
+        );
+        assert!(
+            ensure_worktree(repo, "sess-eeee", Some("x"), None, Some("-b"))
+                .await
+                .is_err()
+        );
+        assert!(
+            ensure_session_branch(repo, "sess-ffff", Some("x"), Some(&evil))
+                .await
+                .is_err()
+        );
+        assert!(!delete_local_branch(repo, "--all").await);
+        assert!(!marker.exists(), "a name ran as an option");
     }
 
     #[tokio::test]

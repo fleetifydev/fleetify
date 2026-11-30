@@ -925,9 +925,10 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
             "ok · skip local cleanup · #{pr_number} (worktree → next-round cleans up)"
         );
     } else {
+        // The names come from the PR on GitHub.
         let _ = run(
             "git",
-            &["checkout", &base_ref],
+            &["checkout", "--end-of-options", &base_ref, "--"],
             folder,
             Duration::from_secs(20),
         )
@@ -935,7 +936,7 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
         if let Some(branch) = &head_ref {
             let _ = run(
                 "git",
-                &["branch", "-D", branch],
+                &["branch", "-D", "--end-of-options", branch],
                 folder,
                 Duration::from_secs(10),
             )
