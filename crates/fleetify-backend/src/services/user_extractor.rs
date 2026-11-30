@@ -71,16 +71,17 @@ pub async fn maybe_extract_user_facts(
         return Ok(0);
     }
 
-    // Compact transcript: role + concatenated text blocks, oldest first.
+    // Compact transcript of the latest messages: role + concatenated text
+    // blocks, oldest first.
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT role, content FROM messages WHERE session_id = ? ORDER BY timestamp ASC",
+        "SELECT role, content FROM messages WHERE session_id = ? \
+         ORDER BY timestamp DESC LIMIT 200",
     )
     .bind(session_id)
     .fetch_all(pool)
     .await?;
     let mut parts: Vec<String> = Vec::new();
-    let mut running: usize = 0;
-    for (role, content_raw) in rows {
+    for (role, content_raw) in rows.into_iter().rev() {
         let Ok(blocks) = serde_json::from_str::<Value>(&content_raw) else {
             continue;
         };
@@ -102,17 +103,9 @@ pub async fn maybe_extract_user_facts(
             continue;
         }
         let capped: String = text_parts.join(" ").chars().take(TURN_CAP).collect();
-        let part = format!("{role}: {capped}");
-        running += part.len();
-        parts.push(part);
-        if running > TOTAL_CAP {
-            while running > TOTAL_CAP && parts.len() > 1 {
-                let removed = parts.remove(0);
-                running = running.saturating_sub(removed.len());
-            }
-            break;
-        }
+        parts.push(format!("{role}: {capped}"));
     }
+    let parts = crate::services::session_summarizer::newest_turns(parts, TOTAL_CAP);
     if parts.is_empty() {
         return Ok(0);
     }

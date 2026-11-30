@@ -81,9 +81,64 @@ export interface ProviderExtras {
   supports_streaming?: boolean;
 }
 
+/** Mirrors `providers::catalog::AuthIndicator` (backend evaluates these;
+ *  the renderer only reads them). */
 export type AuthIndicator =
   | { kind: "home_dir"; path: string }
-  | { kind: "env_var"; name: string };
+  | { kind: "env_var"; name: string }
+  | { kind: "json_field_present"; path: string; field: string }
+  | {
+      kind: "config_file";
+      env: string;
+      env_subdir: string;
+      home_dir: string;
+      file: string;
+      field: string | null;
+    }
+  | { kind: "provider_key"; env: string; home_dir: string; file: string; names: string[] }
+  | { kind: "yaml_local_endpoint"; env: string; home_dir: string; file: string; section: string }
+  | { kind: "os_credential"; service: string; user: string }
+  | { kind: "fleetify_key"; provider: string }
+  | {
+      kind: "jwt_in_file";
+      env: string;
+      env_subdir: string;
+      home_dir: string;
+      file: string;
+      field: string;
+      with: string[];
+      min_ttl_secs: number;
+    };
+
+/** How Fleetify signs a CLI agent in (`cli_auth::LoginKind`), never in a
+ *  visible terminal: the agent's own browser / device login running out of
+ *  sight, an API key, or one of the agent's providers plus its key. */
+export type AgentLoginKind = "browser" | "api_key" | "provider_key";
+
+/** One row of `GET /api/agents/scan`. */
+export interface AgentScanEntry {
+  id: string;
+  display_name: string;
+  installed: boolean;
+  authenticated: boolean;
+  /** False for agents that work without a sign-in (OpenCode's free models). */
+  auth_required?: boolean;
+  path: string | null;
+  install_hint: string;
+  /** The login command to show users (what they'd type in a terminal). */
+  login_hint: string;
+  /** Null when the agent needs no sign-in. */
+  login_kind?: AgentLoginKind | null;
+  /** For `provider_key`: the providers Fleetify can add a key for. */
+  key_providers?: { id: string; label: string }[];
+}
+
+/** One agent's sign-in state for one account (`GET /api/agents/{id}/auth`). */
+export interface AgentAuthStatus {
+  id: string;
+  installed: boolean;
+  authenticated: boolean;
+}
 
 export interface InstallHints {
   windows: string;
@@ -252,10 +307,18 @@ interface ProvidersAPI {
   setAccountKey: (id: string, accountId: string, key: string) => Promise<ProvidersSetKeyResult>;
   getAccountKeyPreview: (id: string, accountId: string) => Promise<ProvidersKeyPreviewResult>;
   deleteAccountKey: (id: string, accountId: string) => Promise<ProvidersMutationResult>;
-  openAccountLogin: (id: string, accountId: string) => Promise<ProvidersOpenLoginResult>;
-  /** Log in to the agent's real HOME (System/default account) — the in-chat
-   *  login-recovery flow (e.g. `grok login`). Returns a PTY id to bind to. */
-  startAgentLogin: (id: string) => Promise<ProvidersOpenLoginResult>;
+  /** Start the agent's own sign-in out of sight, for `accountId` (absent =
+   *  System). Returns a PTY id whose output `ptyBuffer` reads. */
+  startAgentLogin: (id: string, accountId?: string | null) => Promise<ProvidersOpenLoginResult>;
+  /** Answer a running sign-in's prompt with a line (a pasted code). */
+  submitLoginInput: (ptyId: string, text: string) => Promise<ProvidersMutationResult>;
+  /** Sign Hermes in with one of its providers' keys. */
+  addProviderKey: (
+    id: string,
+    provider: string,
+    key: string,
+    accountId?: string | null,
+  ) => Promise<ProvidersMutationResult>;
   setEnabled: (id: string, enabled: boolean) => Promise<ProvidersMutationResult>;
   setDefault: (id: string, model?: string | null) => Promise<ProvidersMutationResult & { default_model?: string | null }>;
   setConnectedBulk: (
@@ -298,8 +361,9 @@ function api(): ProvidersAPI {
       setAccountKey: async () => ({ ok: false, code: "KEYCHAIN", error: "electron unavailable" }),
       getAccountKeyPreview: async () => ({ ok: true, preview: null }),
       deleteAccountKey: async () => ({ ok: false, error: "electron unavailable" }),
-      openAccountLogin: async () => ({ ok: false, error: "electron unavailable" }),
       startAgentLogin: async () => ({ ok: false, error: "electron unavailable" }),
+      submitLoginInput: async () => ({ ok: false, error: "electron unavailable" }),
+      addProviderKey: async () => ({ ok: false, error: "electron unavailable" }),
       setEnabled: async () => ({ ok: false, error: "electron unavailable" }),
       setDefault: async (_id: string, _model?: string | null) => ({ ok: false, error: "electron unavailable" }),
       setConnectedBulk: async () => ({ ok: false, error: "electron unavailable" }),
@@ -446,8 +510,23 @@ export const providers = {
   getAccountKeyPreview: (id: string, accountId: string) =>
     api().getAccountKeyPreview(id, accountId),
   deleteAccountKey: (id: string, accountId: string) => api().deleteAccountKey(id, accountId),
-  openAccountLogin: (id: string, accountId: string) => api().openAccountLogin(id, accountId),
-  startAgentLogin: (id: string) => api().startAgentLogin(id),
+  startAgentLogin: (id: string, accountId?: string | null) =>
+    api().startAgentLogin(id, accountId ?? null),
+  submitLoginInput: (ptyId: string, text: string) => api().submitLoginInput(ptyId, text),
+  addProviderKey: (id: string, provider: string, key: string, accountId?: string | null) =>
+    api().addProviderKey(id, provider, key, accountId ?? null),
+  /** Is one agent signed in for an account (absent = System)? Polled while a
+   *  sign-in runs. `null` when the backend couldn't answer. REST. */
+  agentAuthStatus: async (id: string, accountId?: string | null): Promise<AgentAuthStatus | null> => {
+    try {
+      const qs = accountId ? `?account_id=${encodeURIComponent(accountId)}` : "";
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(id)}/auth${qs}`);
+      if (!res.ok) return null;
+      return (await res.json()) as AgentAuthStatus;
+    } catch {
+      return null;
+    }
+  },
   setEnabled: (id: string, enabled: boolean) => api().setEnabled(id, enabled),
   setDefault: (id: string, model?: string | null) => api().setDefault(id, model ?? null),
   setConnectedBulk: (connected: Record<string, boolean>, enabledAgents?: string[] | null) =>

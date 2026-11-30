@@ -485,6 +485,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
                 .unwrap_or(5000)
                 .max(2000);
             let mut tick = tokio::time::interval(std::time::Duration::from_millis(ms));
+            // A pass that runs long (the CLI can take up to its 8 s timeout)
+            // must not be followed by back-to-back catch-up passes.
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
                 match crate::services::claude_agents::reconcile_once(

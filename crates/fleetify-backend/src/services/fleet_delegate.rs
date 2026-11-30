@@ -122,18 +122,21 @@ pub fn batch_belongs_to(batch_id: &str, user_id: Option<&str>) -> bool {
     }
 }
 
-/// Transition a single dispatch's status (matched by the original `target_id`
-/// the plan carried). Empty `summary`/`error` leave the existing value.
+/// Transition a single dispatch's status, by its position in the batch. A
+/// plan can give one agent two tasks: matched by `target_id`, both updated
+/// the first row, the second stayed queued, and the batch never finished
+/// (its card polled forever). Empty `summary`/`error` leave the existing
+/// value.
 pub fn set_status(
     batch_id: &str,
-    target_id: &str,
+    index: usize,
     status: DispatchStatus,
     summary: &str,
     error: &str,
 ) {
     let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(b) = reg.get_mut(batch_id) {
-        if let Some(d) = b.dispatches.iter_mut().find(|d| d.target_id == target_id) {
+        if let Some(d) = b.dispatches.get_mut(index) {
             d.status = status;
             if !summary.is_empty() {
                 d.summary = summary.into();
@@ -146,10 +149,10 @@ pub fn set_status(
     }
 }
 
-fn set_title(batch_id: &str, target_id: &str, title: &str) {
+fn set_title(batch_id: &str, index: usize, title: &str) {
     let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(b) = reg.get_mut(batch_id) {
-        if let Some(d) = b.dispatches.iter_mut().find(|d| d.target_id == target_id) {
+        if let Some(d) = b.dispatches.get_mut(index) {
             d.target_title = title.into();
         }
     }
@@ -171,7 +174,7 @@ pub fn start_batch(
         .collect();
     let batch_id = register_batch(user_id, seed);
 
-    for d in dispatches {
+    for (idx, d) in dispatches.into_iter().enumerate() {
         let bid = batch_id.clone();
         let caller = caller_session_id.to_string();
         let st = st.clone();
@@ -180,36 +183,28 @@ pub fn start_batch(
             task: d.task.clone(),
         };
         tokio::spawn(async move {
-            set_status(&bid, &d.target_id, DispatchStatus::Running, "", "");
+            set_status(&bid, idx, DispatchStatus::Running, "", "");
             match dispatch_one(&st, &caller, &spec).await {
                 Ok((target, join)) => {
-                    set_title(&bid, &d.target_id, &target.title);
+                    set_title(&bid, idx, &target.title);
                     // Wait for the bridge run to finish, then read its outcome
                     // back from the persisted dispatch_result on the caller.
                     let _ = join.await;
                     match read_dispatch_outcome(&st.auth.pool, &caller, &target.id).await {
                         Some(o) if o.success => {
-                            set_status(&bid, &d.target_id, DispatchStatus::Done, &o.summary, "")
+                            set_status(&bid, idx, DispatchStatus::Done, &o.summary, "")
                         }
-                        Some(o) => {
-                            set_status(&bid, &d.target_id, DispatchStatus::Failed, "", &o.summary)
-                        }
+                        Some(o) => set_status(&bid, idx, DispatchStatus::Failed, "", &o.summary),
                         None => set_status(
                             &bid,
-                            &d.target_id,
+                            idx,
                             DispatchStatus::Failed,
                             "",
                             "agent produced no result",
                         ),
                     }
                 }
-                Err(e) => set_status(
-                    &bid,
-                    &d.target_id,
-                    DispatchStatus::Failed,
-                    "",
-                    &format!("{e:?}"),
-                ),
+                Err(e) => set_status(&bid, idx, DispatchStatus::Failed, "", &format!("{e:?}")),
             }
         });
     }
@@ -234,13 +229,13 @@ mod tests {
         assert_eq!(got.dispatches[0].status, DispatchStatus::Queued);
         assert!(!got.done);
 
-        set_status(&id, "t1", DispatchStatus::Done, "ok", "");
+        set_status(&id, 0, DispatchStatus::Done, "ok", "");
         let got = get_batch(&id).unwrap();
         assert_eq!(got.dispatches[0].status, DispatchStatus::Done);
         assert_eq!(got.dispatches[0].summary, "ok");
         assert!(!got.done); // t2 still queued
 
-        set_status(&id, "t2", DispatchStatus::Failed, "", "budget");
+        set_status(&id, 1, DispatchStatus::Failed, "", "budget");
         let got = get_batch(&id).unwrap();
         assert_eq!(got.dispatches[1].error, "budget");
         assert!(got.done); // all terminal
@@ -257,5 +252,21 @@ mod tests {
         assert!(batch_belongs_to(&id, Some("owner")));
         assert!(!batch_belongs_to(&id, Some("intruder")));
         assert!(!batch_belongs_to("nope", Some("owner")));
+    }
+
+    #[test]
+    fn two_tasks_for_one_agent_both_finish_the_batch() {
+        let id = register_batch(
+            Some("user-1"),
+            vec![
+                DispatchState::queued("same", "Alpha", "first"),
+                DispatchState::queued("same", "Alpha", "second"),
+            ],
+        );
+        set_status(&id, 0, DispatchStatus::Done, "one", "");
+        set_status(&id, 1, DispatchStatus::Done, "two", "");
+        let batch = get_batch(&id).expect("batch");
+        assert!(batch.done, "both rows are finished");
+        assert_eq!(batch.dispatches[1].summary, "two");
     }
 }

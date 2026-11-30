@@ -281,6 +281,34 @@ impl AcpClient {
             .await
     }
 
+    /// Open a throwaway session (model discovery) and hang up, whatever the
+    /// agent answered: closing its stdin ends an agent spawned for the probe,
+    /// so one that refused the session (signed out) isn't left running.
+    /// `session/new` is bounded like `initialize`: one that never answers
+    /// would otherwise hold the discovery request (and the agent) open for
+    /// good.
+    pub async fn probe_session(
+        &self,
+        client_capabilities: Value,
+        cwd: &str,
+        init_timeout: std::time::Duration,
+    ) -> Result<Value> {
+        let result = async {
+            tokio::time::timeout(init_timeout, self.initialize(client_capabilities))
+                .await
+                .map_err(|_| anyhow!("no answer to initialize in {}s", init_timeout.as_secs()))??;
+            tokio::time::timeout(
+                init_timeout,
+                self.call("session/new", json!({ "cwd": cwd, "mcpServers": [] })),
+            )
+            .await
+            .map_err(|_| anyhow!("no answer to session/new in {}s", init_timeout.as_secs()))?
+        }
+        .await;
+        self.shutdown().await;
+        result
+    }
+
     pub async fn session_new(&self, cwd: &str, mcp_servers: Value) -> Result<String> {
         let r = self
             .call(
@@ -421,6 +449,36 @@ fn extract_error_detail(data: &Value) -> Option<&str> {
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
     })
+}
+
+/// Does an agent's error mean "sign in first"? ACP reserves `-32000` for
+/// auth-required, worded "Authentication required" (Grok, Kimi, Cursor);
+/// neither half is enough alone, since Fleetify's own handler errors use
+/// `-32000` too and "407 Proxy Authentication Required" isn't the agent's
+/// login. Outside that code agents say "Not authenticated" (Cursor), "No
+/// authentication information found" (Copilot) or "Not logged in" (Codex),
+/// and Hermes' equivalent is having no model provider configured (`hermes
+/// model` fixes it). Matched on the formatted error text so every ACP bridge
+/// can use it on start-up and prompt errors. Fleetify's own wrappers (Kimi's
+/// "Kimi authentication failed (…)") don't count by themselves: the agent's
+/// words inside them decide.
+pub fn is_sign_in_error(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    if m.contains("-32000") && m.contains("authentication required") {
+        return true;
+    }
+    [
+        "not authenticated",
+        "unauthenticated",
+        "no authentication information found",
+        "not logged in",
+        "login required",
+        "please log in",
+        "please login",
+        "no llm provider configured",
+    ]
+    .iter()
+    .any(|phrase| m.contains(phrase))
 }
 
 /// Format a JSON-RPC `error` object into a human-readable string.
@@ -909,6 +967,137 @@ mod tests {
         assert_eq!(resp["id"], 7);
         assert_eq!(resp["result"]["outcome"]["outcome"], "accepted");
         client.shutdown().await;
+    }
+
+    /// Model discovery spawns the agent just for this probe. When the agent
+    /// refuses the session (signed out), the probe must still hang up, or
+    /// every discovery of a signed-out agent leaves one running.
+    #[tokio::test]
+    async fn a_refused_probe_still_closes_the_agents_stdin() {
+        let (client_to_agent_r, client_to_agent_w) = duplex(4096);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = Arc::new(AcpClient::new());
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        let agent = tokio::spawn(async move {
+            let mut reader = BufReader::new(client_to_agent_r);
+            let reply = |line: &str, body: Value| {
+                let id = serde_json::from_str::<Value>(line).unwrap()["id"].clone();
+                let mut msg = json!({ "jsonrpc": "2.0", "id": id });
+                msg.as_object_mut()
+                    .unwrap()
+                    .extend(body.as_object().unwrap().clone());
+                format!("{msg}\n")
+            };
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap(); // initialize
+            let out = reply(&line, json!({ "result": { "protocolVersion": 1 } }));
+            agent_to_client_w.write_all(out.as_bytes()).await.unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap(); // session/new
+            let out = reply(
+                &line,
+                json!({ "error": { "code": -32000, "message": "Authentication required" } }),
+            );
+            agent_to_client_w.write_all(out.as_bytes()).await.unwrap();
+            // Now the client must hang up: end of file on the agent's stdin.
+            line.clear();
+            let read = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                reader.read_line(&mut line),
+            )
+            .await;
+            (read, agent_to_client_w)
+        });
+
+        let res = client
+            .probe_session(json!({}), "/work", std::time::Duration::from_secs(5))
+            .await;
+        assert!(res.is_err(), "the agent refused the session");
+        let (read, _still_open) = agent.await.unwrap();
+        let n = read
+            .expect("the probe left the agent's stdin open")
+            .unwrap();
+        assert_eq!(n, 0, "expected end of file, got more input");
+    }
+
+    /// A `session/new` that never gets an answer is bounded like
+    /// `initialize`: the probe gives up and hangs up instead of holding the
+    /// discovery request, and the agent, open for good.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_whose_session_never_opens_gives_up_and_hangs_up() {
+        let (client_to_agent_r, client_to_agent_w) = duplex(4096);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = Arc::new(AcpClient::new());
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        let agent = tokio::spawn(async move {
+            let mut reader = BufReader::new(client_to_agent_r);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap(); // initialize
+            let id = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
+            let out = json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": 1 } });
+            agent_to_client_w
+                .write_all(format!("{out}\n").as_bytes())
+                .await
+                .unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap(); // session/new, never answered
+            line.clear();
+            let n = reader.read_line(&mut line).await.unwrap();
+            (n, agent_to_client_w)
+        });
+
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            client.probe_session(json!({}), "/work", std::time::Duration::from_secs(5)),
+        )
+        .await
+        .expect("the probe waited on session/new for good");
+        let err = res.expect_err("session/new never answered");
+        assert!(err.to_string().contains("session/new"), "{err}");
+        let (n, _still_open) = agent.await.unwrap();
+        assert_eq!(n, 0, "expected end of file on the agent's stdin");
+    }
+
+    #[test]
+    fn sign_in_errors_are_recognised_across_agents() {
+        for msg in [
+            // Grok / Kimi session/new, as cold_start formats it.
+            "session/new failed: ACP error -32000: Authentication required — no auth method id provided",
+            "Kimi authentication failed (ACP error -32000: Authentication required). Run `kimi` in a terminal and `/login` first.",
+            // Cursor's documented wording, Copilot's, and Hermes' equivalent.
+            "session/new failed: ACP error -32603: Not authenticated",
+            "session/new failed: ACP error -32603: Internal error — Error: No authentication information found",
+            "session/new failed: ACP error -32603: Internal error — No LLM provider configured. Run `hermes model` to select a provider.",
+            // Grok's prompt-time expiry.
+            "Grok prompt failed: ACP error -32000: Authentication required — your session has expired",
+            // Cursor's own words when signed out (model discovery's probe).
+            "ACP error -32000: Authentication required — Authentication required. Please run 'agent login' first, then call authenticate() with methodId 'cursor_login'.",
+        ] {
+            assert!(is_sign_in_error(msg), "{msg}");
+        }
+        // A different -32000 (Fleetify's own handler error) and plain failures
+        // must NOT turn into a sign-in card, nor count as the agent saying
+        // it's signed out.
+        for msg in [
+            "session/new failed: ACP error -32000: Invalid params",
+            "Grok CLI not found. Install: …",
+            "Cursor prompt failed: ACP error -32603: Internal error",
+            // Kimi's own wrapper around a crash during `authenticate`.
+            "Kimi authentication failed (ACP stream closed). Run `kimi` in a terminal and `/login` first.",
+            // Look-alikes that signing in to the agent doesn't fix.
+            "MCP server `linear` failed: OAuth required",
+            "request failed: 407 Proxy Authentication Required",
+        ] {
+            assert!(!is_sign_in_error(msg), "{msg}");
+        }
     }
 
     #[test]

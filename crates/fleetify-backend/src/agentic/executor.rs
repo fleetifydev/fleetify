@@ -13,12 +13,16 @@
 //!     "is this tool allowed in this mode?", not who clicked what in the
 //!     renderer.
 
+use std::fmt::Write as _;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::permissions::{Disposition, Mode, PermissionGate};
 use super::workspace::Workspace;
@@ -101,9 +105,38 @@ pub async fn execute(
     };
 
     match outcome {
-        Ok(content) => make_result(content, false),
-        Err(e) => make_result(format!("Tool error: {e}"), true),
+        Ok(content) => make_result(cap_output(content), false),
+        Err(e) => make_result(cap_output(format!("Tool error: {e}")), true),
     }
+}
+
+/// Most bytes of one tool result. The result goes to the renderer and back
+/// to the provider with every later turn of the loop, so one huge command
+/// output or minified line would bloat memory and each request after it.
+const MAX_TOOL_OUTPUT: usize = 100 * 1024;
+
+/// Largest file `read_file` loads. It reads the whole file to number its
+/// lines, so a multi-gigabyte log would be pulled into memory for a
+/// 2000-line window; the model can page through such a file with
+/// `run_command` (`sed -n`, `tail`) or search it with `grep`.
+const MAX_READ_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Cut `content` to [`MAX_TOOL_OUTPUT`] bytes (on a char boundary) and say so.
+fn cap_output(mut content: String) -> String {
+    if content.len() <= MAX_TOOL_OUTPUT {
+        return content;
+    }
+    let total = content.len();
+    let mut cut = MAX_TOOL_OUTPUT;
+    while !content.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    content.truncate(cut);
+    let _ = write!(
+        content,
+        "\n[output truncated: showing the first {cut} of {total} bytes]"
+    );
+    content
 }
 
 // ----- per-tool implementations ---------------------------------------
@@ -117,6 +150,16 @@ async fn exec_read_file(input: &Value, ws: &Workspace) -> Result<String> {
     let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000) as usize;
 
     let resolved = ws.resolve(path)?;
+    let size = tokio::fs::metadata(&resolved)
+        .await
+        .map_err(|e| anyhow!("read {}: {e}", resolved.display()))?
+        .len();
+    if size > MAX_READ_FILE_BYTES {
+        return Err(anyhow!(
+            "{path} is {size} bytes, over the {MAX_READ_FILE_BYTES}-byte read_file limit; \
+             search it with grep or read part of it with run_command (e.g. sed -n '1,200p')"
+        ));
+    }
     let bytes = tokio::fs::read(&resolved)
         .await
         .map_err(|e| anyhow!("read {}: {e}", resolved.display()))?;
@@ -130,18 +173,20 @@ async fn exec_read_file(input: &Value, ws: &Workspace) -> Result<String> {
 
     // Prefix each line with its 1-indexed number so subsequent edit_file
     // calls can refer back unambiguously when picking old_string.
-    let mut out = String::with_capacity(bytes.len() + slice.len() * 8);
+    let slice_bytes: usize = slice.iter().map(|line| line.len() + 8).sum();
+    let mut out = String::with_capacity(slice_bytes.min(MAX_TOOL_OUTPUT + 1024));
     for (i, line) in slice.iter().enumerate() {
         let lineno = start + i + 1;
-        out.push_str(&format!("{lineno:>6}\t{line}\n"));
+        let _ = writeln!(out, "{lineno:>6}\t{line}");
     }
     if end < total {
-        out.push_str(&format!(
-            "\n[truncated: showing lines {}–{} of {}; pass offset+limit to read more]\n",
+        let _ = writeln!(
+            out,
+            "\n[truncated: showing lines {}–{} of {}; pass offset+limit to read more]",
             start + 1,
             end,
             total
-        ));
+        );
     }
     if total == 0 {
         out.push_str("(empty file)\n");
@@ -171,6 +216,15 @@ async fn exec_edit_file(input: &Value, ws: &Workspace) -> Result<String> {
     let content = tokio::fs::read_to_string(&resolved)
         .await
         .map_err(|e| anyhow!("read {}: {e}", resolved.display()))?;
+
+    // An empty `old_string` matches between every pair of characters: with
+    // `replace_all` it would splice `new_string` throughout the file. Only
+    // an empty file has exactly one such spot, so allow it there alone.
+    if old_string.is_empty() && !content.is_empty() {
+        return Err(anyhow!(
+            "`old_string` must not be empty; quote the text to replace, or use write_file to rewrite {path}"
+        ));
+    }
 
     let count = content.matches(old_string).count();
     if count == 0 {
@@ -428,47 +482,187 @@ async fn exec_run_command(input: &Value, ws: &Workspace) -> Result<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // On drop (tokio's kill_on_drop), kill the shell this spawned
-        // (`cmd` or `sh`), so a timed-out command doesn't keep it running.
-        // Only that process: it isn't a process group, so what the shell
-        // started can outlive it.
+        // Belt and braces for the shell itself; `ProcessTree` below stops
+        // what the shell started.
         .kill_on_drop(true);
+    // Lead a process group of its own, so a timeout or Stop can kill what
+    // the shell started (a dev server, a build), not just the shell.
+    #[cfg(unix)]
+    cmd.process_group(0);
     // cmd.exe truncates an inherited PATH over 8191 chars, after which not
     // even System32 programs are found; the dev launch chain grows PATH past
     // that. Give the shell the user's canonical PATH. No-op off Windows.
     crate::bridges::apply_clean_path(&mut cmd);
 
-    let child = cmd.spawn().map_err(|e| anyhow!("spawn failed: {e}"))?;
-    let out = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
-        .await
-        .map_err(|_| anyhow!("command timed out after {timeout_secs}s"))?
-        .map_err(|e| anyhow!("command failed: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| anyhow!("spawn failed: {e}"))?;
+    // Declared after `child`, so it drops (and kills the tree) first, while
+    // the shell is still unreaped and its pid still names the group.
+    let tree = ProcessTree::new(child.id());
+    let stdout = Arc::new(Mutex::new(Captured::default()));
+    let stderr = Arc::new(Mutex::new(Captured::default()));
+    let mut readers = Readers(Vec::with_capacity(2));
+    if let Some(pipe) = child.stdout.take() {
+        readers.0.push(tokio::spawn(capture(pipe, stdout.clone())));
+    }
+    if let Some(pipe) = child.stderr.take() {
+        readers.0.push(tokio::spawn(capture(pipe, stderr.clone())));
+    }
 
-    let mut s = String::new();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    if !stdout.is_empty() {
-        s.push_str("stdout:\n");
-        s.push_str(&stdout);
-        if !stdout.ends_with('\n') {
-            s.push('\n');
+    // Wait for the shell, not for EOF on its pipes: a process it put in the
+    // background keeps them open and would hold the call to the timeout.
+    let status = match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
+        Ok(status) => status.map_err(|e| anyhow!("command failed: {e}"))?,
+        Err(_) => {
+            drop(tree);
+            readers.settle(Duration::from_millis(500)).await;
+            let partial = render_output(&stdout.lock(), &stderr.lock());
+            return Err(anyhow!(
+                "command timed out after {timeout_secs}s; it and the processes it started were stopped\n{partial}"
+            ));
         }
-    }
-    if !stderr.is_empty() {
-        s.push_str("stderr:\n");
-        s.push_str(&stderr);
-        if !stderr.ends_with('\n') {
-            s.push('\n');
-        }
-    }
-    s.push_str(&format!(
-        "exit code: {}\n",
-        out.status
-            .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "(signal)".into())
-    ));
+    };
+    // The shell finished on its own: leave anything it deliberately put in
+    // the background running, and give the pipes a moment to drain.
+    tree.disarm();
+    readers.settle(Duration::from_secs(1)).await;
+
+    let mut s = render_output(&stdout.lock(), &stderr.lock());
+    let code = status
+        .code()
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "(signal)".into());
+    let _ = writeln!(s, "exit code: {code}");
     Ok(s)
+}
+
+/// What `run_command` keeps of one output stream: the first
+/// [`MAX_TOOL_OUTPUT`] bytes, plus a count of what it dropped after that.
+#[derive(Default)]
+struct Captured {
+    bytes: Vec<u8>,
+    dropped: usize,
+}
+
+impl Captured {
+    fn push(&mut self, data: &[u8]) {
+        let keep = MAX_TOOL_OUTPUT
+            .saturating_sub(self.bytes.len())
+            .min(data.len());
+        self.bytes.extend_from_slice(&data[..keep]);
+        self.dropped += data.len() - keep;
+    }
+}
+
+/// Read `pipe` to EOF into `into`. Past the cap it keeps reading and
+/// discards, so the child never blocks on a full pipe.
+async fn capture(mut pipe: impl AsyncRead + Unpin, into: Arc<Mutex<Captured>>) {
+    let mut chunk = vec![0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => into.lock().push(&chunk[..n]),
+        }
+    }
+}
+
+fn render_output(stdout: &Captured, stderr: &Captured) -> String {
+    let mut s = String::new();
+    for (label, stream) in [("stdout", stdout), ("stderr", stderr)] {
+        if stream.bytes.is_empty() && stream.dropped == 0 {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&stream.bytes);
+        let _ = writeln!(s, "{label}:");
+        s.push_str(&text);
+        if !text.ends_with('\n') {
+            s.push('\n');
+        }
+        if stream.dropped > 0 {
+            let _ = writeln!(
+                s,
+                "[{label} truncated: {} more bytes not shown]",
+                stream.dropped
+            );
+        }
+    }
+    s
+}
+
+/// The pipe readers of one `run_command`. Dropping it aborts them, so a
+/// background process that keeps a pipe open can't keep a task alive.
+struct Readers(Vec<tokio::task::JoinHandle<()>>);
+
+impl Readers {
+    /// Wait up to `grace` for the readers to reach EOF.
+    async fn settle(&mut self, grace: Duration) {
+        let _ = tokio::time::timeout(grace, async {
+            for reader in &mut self.0 {
+                let _ = reader.await;
+            }
+        })
+        .await;
+    }
+}
+
+impl Drop for Readers {
+    fn drop(&mut self) {
+        for reader in &self.0 {
+            reader.abort();
+        }
+    }
+}
+
+/// Kills a `run_command` shell and every process it started when dropped,
+/// unless disarmed first: on a timeout, and when the agent loop drops the
+/// call because the user pressed Stop. `kill_on_drop` alone reaches only
+/// the shell, and a build or dev server it started would keep running.
+struct ProcessTree {
+    pid: Option<u32>,
+}
+
+impl ProcessTree {
+    fn new(pid: Option<u32>) -> Self {
+        Self { pid }
+    }
+
+    /// The shell exited by itself; kill nothing.
+    fn disarm(mut self) {
+        self.pid = None;
+    }
+}
+
+impl Drop for ProcessTree {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid {
+            kill_process_tree(pid);
+        }
+    }
+}
+
+/// The shell leads its own process group (`process_group(0)`), whose id is
+/// its pid: signal the whole group.
+#[cfg(unix)]
+fn kill_process_tree(pid: u32) {
+    let Ok(group) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    // SAFETY: `killpg` takes plain integers and touches none of our memory.
+    // The shell is not reaped yet (we only get here before `wait` returned),
+    // so `group` still names the group it leads, not a recycled id.
+    unsafe {
+        libc::killpg(group, libc::SIGKILL);
+    }
+}
+
+/// `taskkill /T` walks the child-process tree from the shell down.
+#[cfg(windows)]
+fn kill_process_tree(pid: u32) {
+    let _ = fleetify_core::process::command("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 /// Centralised noise-dir filter for grep + glob walks. Skipping these
@@ -857,5 +1051,173 @@ mod tests {
         assert!(!r.is_error);
         assert!(r.content.contains("ok.txt"));
         assert!(!r.content.contains("node_modules"));
+    }
+
+    #[tokio::test]
+    async fn edit_file_rejects_empty_old_string_on_a_non_empty_file() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "abc").unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let r = ex(
+            &call(
+                "edit_file",
+                serde_json::json!({
+                    "path": "a.txt", "old_string": "", "new_string": "x", "replace_all": true
+                }),
+            ),
+            &ws,
+            Mode::Autonomous,
+        )
+        .await;
+        assert!(r.is_error, "got: {}", r.content);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "abc"
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_file_with_empty_old_string_fills_an_empty_file() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "").unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let r = ex(
+            &call(
+                "edit_file",
+                serde_json::json!({"path": "a.txt", "old_string": "", "new_string": "hello"}),
+            ),
+            &ws,
+            Mode::Autonomous,
+        )
+        .await;
+        assert!(!r.is_error, "got: {}", r.content);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "hello"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_file_refuses_a_file_over_the_size_limit() {
+        let dir = tempdir().unwrap();
+        let big = std::fs::File::create(dir.path().join("big.log")).unwrap();
+        big.set_len(MAX_READ_FILE_BYTES + 1).unwrap(); // sparse: no real disk use
+        let ws = Workspace::new(dir.path()).unwrap();
+        let r = ex(
+            &call("read_file", serde_json::json!({"path": "big.log"})),
+            &ws,
+            Mode::Autonomous,
+        )
+        .await;
+        assert!(r.is_error, "got: {}", r.content);
+        assert!(r.content.contains("read_file limit"), "got: {}", r.content);
+    }
+
+    #[test]
+    fn cap_output_truncates_on_a_char_boundary_and_says_so() {
+        let long = "ş".repeat(MAX_TOOL_OUTPUT); // 2 bytes each: twice the cap
+        let capped = cap_output(long);
+        assert!(capped.len() < MAX_TOOL_OUTPUT + 100);
+        assert!(
+            capped.contains("[output truncated"),
+            "{}",
+            &capped[capped.len() - 80..]
+        );
+        assert_eq!(cap_output("short".into()), "short");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_caps_a_huge_output() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let r = ex(
+            &call(
+                "run_command",
+                serde_json::json!({"command": "head -c 5000000 /dev/zero | tr '\\0' a"}),
+            ),
+            &ws,
+            Mode::Autonomous,
+        )
+        .await;
+        assert!(
+            !r.is_error,
+            "got: {}",
+            &r.content[..200.min(r.content.len())]
+        );
+        assert!(
+            r.content.len() <= MAX_TOOL_OUTPUT + 200,
+            "len {}",
+            r.content.len()
+        );
+        assert!(r.content.contains("truncated"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_returns_when_the_shell_exits_despite_a_background_process() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let started = std::time::Instant::now();
+        let r = ex(
+            &call(
+                "run_command",
+                serde_json::json!({"command": "sleep 30 & echo started", "timeout_secs": 20}),
+            ),
+            &ws,
+            Mode::Autonomous,
+        )
+        .await;
+        assert!(!r.is_error, "got: {}", r.content);
+        assert!(r.content.contains("started"), "got: {}", r.content);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "waited {:?} for a pipe the background sleep held open",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_timeout_kills_what_the_shell_started() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let r = ex(
+            &call(
+                "run_command",
+                serde_json::json!({
+                    "command": "sleep 30 & echo $! > bg.pid; wait",
+                    "timeout_secs": 1
+                }),
+            ),
+            &ws,
+            Mode::Autonomous,
+        )
+        .await;
+        assert!(
+            r.is_error && r.content.contains("timed out"),
+            "got: {}",
+            r.content
+        );
+
+        let pid = std::fs::read_to_string(dir.path().join("bg.pid")).unwrap();
+        let pid = pid.trim();
+        let mut alive = true;
+        for _ in 0..40 {
+            alive = fleetify_core::process::command("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            !alive,
+            "the backgrounded sleep (pid {pid}) outlived the timeout"
+        );
     }
 }

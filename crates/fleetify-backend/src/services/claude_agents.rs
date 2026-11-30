@@ -73,6 +73,21 @@ impl LiveAgent {
     }
 }
 
+/// Claude's background-agent supervisor roster.
+fn roster_path() -> std::path::PathBuf {
+    fleetify_core::user_home()
+        .join(".claude")
+        .join("daemon")
+        .join("roster.json")
+}
+
+/// Whether a reconcile pass can skip listing agents altogether: no roster
+/// means no background agent, and with no mirrored row there is nothing to
+/// update or retire either.
+fn nothing_to_reconcile(roster_exists: bool, mirrored_rows: i64) -> bool {
+    !roster_exists && mirrored_rows == 0
+}
+
 /// Run `claude agents --json` and return the **backgrounded** sessions only.
 ///
 /// Returns `Some(list)` ONLY on an authoritative success (the command ran, exited
@@ -159,10 +174,7 @@ fn origin_id_from_path(s: &str) -> Option<String> {
 /// Missing/unreadable roster → empty map (callers fall back to the fork id).
 fn origin_conversation_map() -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let roster = fleetify_core::user_home()
-        .join(".claude")
-        .join("daemon")
-        .join("roster.json");
+    let roster = roster_path();
     let Ok(bytes) = std::fs::read(&roster) else {
         return map;
     };
@@ -198,10 +210,7 @@ fn origin_conversation_map() -> HashMap<String, String> {
 /// they spawned themselves.
 fn spare_session_ids() -> HashSet<String> {
     let mut set = HashSet::new();
-    let roster = fleetify_core::user_home()
-        .join(".claude")
-        .join("daemon")
-        .join("roster.json");
+    let roster = roster_path();
     let Ok(bytes) = std::fs::read(&roster) else {
         return set;
     };
@@ -236,6 +245,20 @@ pub async fn reconcile_once(
     sm: &'static SessionManager,
     cfg: &AppConfig,
 ) -> anyhow::Result<usize> {
+    // Without Claude's supervisor roster no background agent exists, and when
+    // Fleetify mirrors none either there is nothing to reconcile: don't spawn
+    // the CLI (a Node cold start every 5 s, for every user, including those
+    // who never background a session).
+    if !roster_path().exists() {
+        let mirrored: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sessions WHERE origin = 'claude-bg' AND archived_at IS NULL",
+        )
+        .fetch_one(pool)
+        .await?;
+        if nothing_to_reconcile(false, mirrored) {
+            return Ok(0);
+        }
+    }
     // `None` ⇒ the listing failed (timeout, no binary, parse error). Skip the
     // whole pass — never archive live rows on a transient hiccup. Only an
     // authoritative `Some` (possibly empty) drives reconciliation.
@@ -426,6 +449,16 @@ pub async fn reconcile_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_spawns_the_cli_only_when_there_is_something_to_reconcile() {
+        assert!(nothing_to_reconcile(false, 0), "no roster, no rows: skip");
+        assert!(!nothing_to_reconcile(true, 0), "a roster may list agents");
+        assert!(
+            !nothing_to_reconcile(false, 2),
+            "mirrored rows must be retired"
+        );
+    }
 
     #[test]
     fn filters_to_background_with_ids() {

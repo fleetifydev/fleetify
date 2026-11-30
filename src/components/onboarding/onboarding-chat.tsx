@@ -21,7 +21,6 @@ import { type CSSProperties, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { markdownLinkComponents } from "@/components/markdown-link";
-import { openExternalUrl } from "@/lib/links";
 import {
   ArrowRight,
   Check,
@@ -35,16 +34,18 @@ import {
 } from "lucide-react";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { ProviderLogo } from "@/components/ui/provider-logo";
-import { apiScanProviders, checkPythonRuntime, type ProviderScan, type AuthUser } from "@/lib/api";
-import { getPlatform } from "@/lib/utils";
-import { formatShortcut } from "@/lib/keyboard-shortcuts";
+import { apiScanProviders, checkPythonRuntime, type CliScanBucket, type ProviderScan, type AuthUser } from "@/lib/api";
 import { providers as providersApi } from "@/lib/providers-api";
+import { CliLoginPanel } from "@/components/cli-login/cli-login-panel";
+import { ProviderKeyForm } from "@/components/cli-login/provider-key-form";
+import { isSigningIn, loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import type { ProviderTile } from "@/lib/providers-api";
 import { modelsForTile } from "@/lib/picker-groups";
 import type { PickerModel } from "@/lib/picker-groups";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
 import { buildSelectionPersist } from "@/components/onboarding/provider-selection";
 import { isProviderInstalled, type ScanCliKey } from "@/components/onboarding/provider-install-state";
+import { scanAfterLiveSignInCheck } from "@/components/onboarding/sign-in-check";
 import { STUDIO_ENABLED } from "@/lib/feature-flags";
 import { useThemeStore, type ThemeMode } from "@/stores/theme-store";
 import { ThemeModeCards } from "@/components/theme/theme-mode-cards";
@@ -475,9 +476,10 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
     scanContinueResolverRef.current = null;
     resolveLastWidget();
 
-    // Re-scan once more — picks up any auto-install that happened
-    // inside the widget. Falls back to the original scan on failure.
-    const finalScan = (await apiScanProviders().catch(() => null)) ?? scan;
+    // Re-scan once more — picks up any auto-install or sign-in that happened
+    // inside the widget (forced: the backend's cached scan may predate them).
+    // Falls back to the original scan on failure.
+    const finalScan = (await apiScanProviders(true).catch(() => null)) ?? scan;
     if (finalScan !== scan) setSelections((s) => ({ ...s, scan: finalScan }));
 
     // ── Step 4: Studio setup/verify (skipped when nothing was picked) ──
@@ -1539,19 +1541,15 @@ function ScanWidget({
   onContinue?: () => void;
 }) {
   const [states, setStates] = useState<Record<string, ProviderState>>({});
-  // Track which provider rows are currently signing in so concurrent
-  // clicks don't double-spawn the auth PTY.
-  const signingInRef = useRef<Set<string>>(new Set());
   // Same idea for install: prevents a double-click while npm install
   // is already in flight — that would queue two long-running spawns
   // back-to-back and confuse the row's state machine.
   const installingRef = useRef<Set<string>>(new Set());
-  // Captured OAuth URLs, keyed by toolKey ("claude_code"
-  // / "codex_cli"). Pushed from main.cjs's auth-pty as soon as it
-  // spots the URL in the CLI's output. ScanRow surfaces a clickable
-  // "re-open browser" icon while the URL is known, so the user can
-  // recover if they accidentally close the auth tab.
-  const [authUrls, setAuthUrls] = useState<Record<string, string>>({});
+  // Sign-ins run out of sight (cli-login-store); each row shows its own.
+  const logins = useCliLoginStore((s) => s.logins);
+  const startLogin = useCliLoginStore((s) => s.start);
+  // The row whose provider-key form is open (Hermes).
+  const [keyFormFor, setKeyFormFor] = useState<string | null>(null);
   // Provider ids the user has just saved a key/URL for in this
   // session. The scan probes env vars (PATH-bound) and Ollama's
   // running daemon — neither flips immediately after a
@@ -1565,13 +1563,23 @@ function ScanWidget({
     onKeySaved?.(id);
   };
 
-  useEffect(() => {
-    if (!window.electronAPI?.onAuthUrl) return;
-    const off = window.electronAPI.onAuthUrl(({ toolKey, url }) => {
-      setAuthUrls((prev) => ({ ...prev, [toolKey]: url }));
-    });
-    return off;
-  }, []);
+  // A row's sign-in succeeded (here, or a key saved anywhere): it's ready.
+  useEffect(
+    () =>
+      useCliLoginStore.subscribe((state, prev) => {
+        const ready = providers.filter((p) => {
+          const k = loginKey(p.id);
+          return state.logins[k]?.phase === "success" && prev.logins[k]?.phase !== "success";
+        });
+        if (!ready.length) return;
+        setStates((cur) => {
+          const next = { ...cur };
+          for (const p of ready) next[p.id] = { status: "ok", detail: "Ready" };
+          return next;
+        });
+      }),
+    [providers],
+  );
 
   useEffect(() => {
     if (frozen) return;
@@ -1607,6 +1615,15 @@ function ScanWidget({
       const verifyOne = async (p: ProviderDef): Promise<void> => {
         let result = resolveProvider(p, scan);
 
+        // The scan reads credential files, which can outlive a sign-in (an
+        // expired Grok or Cursor session stays on disk). Where the agent can
+        // be asked, ask it before calling the row ready.
+        if (result.status === "ok" && scan) {
+          const checked = await scanAfterLiveSignInCheck(p.id, scan);
+          if (cancelled) return;
+          result = resolveProvider(p, checked);
+        }
+
         // ── Auto-install for missing npm CLIs ──
         // Gated on `p.autoInstall === true` so non-npm installers
         // (Antigravity CLI's remote shell installer, Antigravity SDK's
@@ -1630,7 +1647,7 @@ function ScanWidget({
             const installRes = await window.electronAPI.installProvider(p.id);
             if (cancelled) return;
             if (installRes?.success) {
-              const fresh = await apiScanProviders().catch(() => null);
+              const fresh = await apiScanProviders(true).catch(() => null);
               if (cancelled) return;
               if (fresh) result = resolveProvider(p, fresh);
             } else {
@@ -1661,98 +1678,20 @@ function ScanWidget({
   }, [providers, scan, frozen]);
 
   // ── Sign-in handler ──
-  // Spawns the CLI's auth flow via electronAPI.authProvider (which
-  // runs the binary in a hidden PTY and auto-opens the OAuth URL it
-  // prints). Concurrently polls /providers/scan every 2 s; the row
-  // flips to ✓ Ready as soon as the auth flag turns true. Whichever
-  // arrives first — PTY exit or the scan flip — wins. Hard timeout
-  // at 120 s so a half-completed browser flow doesn't spin forever.
-  const handleSignIn = async (p: ProviderDef) => {
+  // Starts the agent's own sign-in out of sight, against the real HOME where
+  // sessions read it. The row shows its progress — the sign-in page, a
+  // device code, a field for a pasted code — and flips to ✓ Ready the moment
+  // the agent reports signed in. An agent that takes a provider key (Hermes)
+  // opens its key form under the row instead.
+  const handleSignIn = (p: ProviderDef) => {
     if (!p.scanKey) return;
-    if (signingInRef.current.has(p.id)) return;
-    signingInRef.current.add(p.id);
-
-    setStates((prev) => ({
-      ...prev,
-      [p.id]: { status: "running", detail: "Authenticating…" },
-    }));
-
-    let resolved = false;
-    let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-    const flipReady = () => {
-      if (resolved) return;
-      resolved = true;
-      if (pollTimer) clearInterval(pollTimer);
-      signingInRef.current.delete(p.id);
-      setStates((prev) => ({
-        ...prev,
-        [p.id]: { status: "ok", detail: "Ready" },
-      }));
-    };
-
-    const flipFail = (detail: string) => {
-      if (resolved) return;
-      resolved = true;
-      if (pollTimer) clearInterval(pollTimer);
-      signingInRef.current.delete(p.id);
-      setStates((prev) => ({
-        ...prev,
-        [p.id]: { status: "warn", detail },
-      }));
-    };
-
-    // Poll the scan API every 2 s — the source of truth for auth.
-    pollTimer = setInterval(async () => {
-      const fresh = await apiScanProviders().catch(() => null);
-      if (!fresh || !p.scanKey) return;
-      const s = fresh[p.scanKey];
-      if (s.installed && s.authenticated) flipReady();
-    }, 2000);
-
-    // Hard timeout — main.cjs also kills the PTY at 120 s, but cap
-    // the UI side here too so we always settle within ~125 s.
-    const timeout = setTimeout(() => flipFail("Try Settings to finish"), 120_000);
-
-    // Defensive: if main.cjs hasn't loaded the new shell:authProvider
-    // handler (i.e. the user hot-reloaded the renderer but didn't
-    // restart the Electron main process), authProvider will be
-    // undefined and the optional-chain call would silently no-op.
-    // Surface that as a real error rather than leaving the row
-    // stuck on "Complete in your browser…" while nothing happens.
-    if (!window.electronAPI?.authProvider) {
-      clearTimeout(timeout);
-      console.warn("[fleet] electronAPI.authProvider missing — main process needs restart");
-      // Quit shortcut is OS-specific: ⌘Q on macOS, Alt+F4 on Windows, Ctrl+Q elsewhere.
-      const quitHint = getPlatform() === "windows" ? "Alt+F4" : formatShortcut(["Mod", "Q"]);
-      flipFail(`Restart Fleet (${quitHint}) to enable Sign in`);
+    const kind = (scan?.[p.scanKey] as CliScanBucket | undefined)?.login_kind;
+    if (kind === "provider_key") {
+      setKeyFormFor((cur) => (cur === p.id ? null : p.id));
       return;
     }
-
-    try {
-      console.log("[fleet] authProvider →", p.scanKey);
-      const result = await window.electronAPI.authProvider(p.scanKey);
-      console.log("[fleet] authProvider result:", result);
-      if (!result?.ok) {
-        clearTimeout(timeout);
-        flipFail(result?.error || "Couldn't open Terminal");
-        return;
-      }
-      // CLI is running in a hidden PTY; main.cjs already opened
-      // the OAuth URL it printed. We keep the label as
-      // "Authenticating…" the whole way through — once the URL
-      // has been pushed via fleet:auth-url, the row also surfaces
-      // a clickable re-open icon so the user can recover if they
-      // close the browser tab. The poll watches /providers/scan
-      // for the auth flag flipping true and resolves the row.
-      // No label change needed here.
-    } catch (e) {
-      clearTimeout(timeout);
-      console.error("[fleet] authProvider threw:", e);
-      flipFail(e instanceof Error ? e.message : "Sign-in failed");
-    }
+    void startLogin(p.id);
   };
-
   // ── Install handler ──
   // Race-based completion detection. We start TWO signals in parallel:
   //
@@ -1858,9 +1797,9 @@ function ScanWidget({
         flipFail(detail);
         return;
       }
-      // IPC says success, poll hasn't caught up yet (rare): re-scan
-      // once more to grab fresh state for resolveProvider.
-      const fresh = await apiScanProviders().catch(() => null);
+      // IPC says success, poll hasn't caught up yet: re-scan once more,
+      // forced (the cached scan predates the install), for resolveProvider.
+      const fresh = await apiScanProviders(true).catch(() => null);
       flipReady(fresh);
     } catch (e) {
       console.error("[fleet] installProvider threw:", e);
@@ -1997,11 +1936,6 @@ function ScanWidget({
     >
       {providers.map((p) => {
         const st = states[p.id] ?? { status: "pending" as ScanStatus, detail: "" };
-        // Each row reads ONLY its own provider's URL — keyed by
-        // scanKey ("claude_code" / "codex_cli") so
-        // simultaneous sign-ins for two providers each get their
-        // own re-open icon pointing at the right URL.
-        const authUrl = p.scanKey ? authUrls[p.scanKey] : undefined;
 
         // Antigravity SDK rolls up into the same single-row visual as
         // the CLI rows. Per-state mapping:
@@ -2127,16 +2061,45 @@ function ScanWidget({
           );
         }
 
+        const login = logins[loginKey(p.id)];
+        const signing = isSigningIn(login);
+        // Progress, an error to retry; a success shows as the row's ✓.
+        const shownLogin =
+          login && login.phase !== "cancelled" && login.phase !== "success" ? login : undefined;
+        const bucket = p.scanKey ? (scan?.[p.scanKey] as CliScanBucket | undefined) : undefined;
         return (
-          <ScanRow
-            key={p.id}
-            provider={p}
-            state={st}
-            authUrl={authUrl}
-            onSignIn={!frozen && p.scanKey ? () => handleSignIn(p) : undefined}
-            onInstall={!frozen && p.scanKey ? () => handleInstall(p) : undefined}
-            onDownload={!frozen && p.ollama ? () => handleDownloadOllama(p) : undefined}
-          />
+          <div key={p.id} style={{ display: "flex", flexDirection: "column" }}>
+            <ScanRow
+              provider={p}
+              state={signing ? { status: "running", detail: "Signing in…" } : st}
+              onSignIn={!frozen && p.scanKey ? () => handleSignIn(p) : undefined}
+              onInstall={!frozen && p.scanKey ? () => handleInstall(p) : undefined}
+              onDownload={!frozen && p.ollama ? () => handleDownloadOllama(p) : undefined}
+            />
+            {shownLogin && !frozen && (
+              <div style={rowDetail}>
+                <CliLoginPanel
+                  login={shownLogin}
+                  name={p.label}
+                  hideStatus
+                  onRetry={() => void startLogin(p.id)}
+                />
+              </div>
+            )}
+            {keyFormFor === p.id && !frozen && (
+              <div style={rowDetail}>
+                <ProviderKeyForm
+                  agentId={p.id}
+                  name={p.label}
+                  providers={bucket?.key_providers ?? []}
+                  onSignedIn={() => {
+                    setKeyFormFor(null);
+                    setStates((prev) => ({ ...prev, [p.id]: { status: "ok", detail: "Ready" } }));
+                  }}
+                />
+              </div>
+            )}
+          </div>
         );
       })}
       {!frozen && onContinue && (
@@ -2197,23 +2160,18 @@ function ContinueRow({
   );
 }
 
+/** The sign-in details under a verify row, indented to the label. */
+const rowDetail: React.CSSProperties = { padding: "2px 9px 10px 34px" };
+
 function ScanRow({
   provider,
   state,
-  authUrl,
   onSignIn,
   onInstall,
   onDownload,
 }: {
   provider: ProviderDef;
   state: ProviderState;
-  /** OAuth URL captured by main.cjs's auth-pty for this provider —
-   *  populated only while a Sign in flow is in flight. When set,
-   *  StatusPill renders a clickable ExternalLink icon (left of the
-   *  "Authenticating…" label) that re-opens the URL in the browser
-   *  via shell.openExternal. Lets the user recover from accidentally
-   *  closing the auth tab without re-spawning the whole PTY. */
-  authUrl?: string;
   onSignIn?: () => void;
   onInstall?: () => void;
   onDownload?: () => void;
@@ -2239,12 +2197,6 @@ function ScanRow({
   const showDownload = !!onDownload && state.status === "fail";
   const showSignIn   = !!onSignIn   && state.status === "warn" && !showInstall && !showDownload;
 
-  // Show the re-open icon only while we're actively waiting on a
-  // sign-in (status running) AND main has handed us a URL. Once the
-  // row flips to ok / warn / fail the icon disappears with the
-  // running spinner.
-  const reopenUrl = authUrl && state.status === "running" ? authUrl : null;
-
   return (
     <div
       style={{
@@ -2268,7 +2220,7 @@ function ScanRow({
         {showInstall  && <ActionButton label="Install"  onClick={onInstall!}  />}
         {showDownload && <ActionButton label="Download" onClick={onDownload!} />}
         {showSignIn   && <ActionButton label="Sign in"  onClick={onSignIn!}   />}
-        <StatusPill state={state} reopenUrl={reopenUrl} />
+        <StatusPill state={state} />
       </div>
     </div>
   );
@@ -2307,14 +2259,8 @@ function ActionButton({ label, onClick }: { label: string; onClick: () => void }
 
 function StatusPill({
   state,
-  reopenUrl,
 }: {
   state: ProviderState;
-  /** Set while a sign-in is in progress AND main has handed us the
-   *  captured OAuth URL. When set, we replace the "running" spinner
-   *  with a clickable ExternalLink so the user can re-open the auth
-   *  tab if they closed it by accident. */
-  reopenUrl?: string | null;
 }) {
   const { status, detail } = state;
   // Neutral text, only the leading dot/icon carries the colour cue.
@@ -2343,48 +2289,11 @@ function StatusPill({
         whiteSpace: "nowrap",
       }}
     >
-      {reopenUrl
-        ? <ReopenAuthButton url={reopenUrl} />
-        : <StatusDot status={status} />}
+      <StatusDot status={status} />
       {/* Ready needs no words — the green check says it, matching the picker.
           Other states keep their explanatory detail. */}
       {status !== "ok" && <span>{label}</span>}
     </span>
-  );
-}
-
-// Small icon button shown in place of the running spinner once the
-// auth-pty has handed us the OAuth URL. Click → re-open the same URL
-// in the user's default browser. The hover treatment makes it
-// obvious this is interactive even at 11 px.
-function ReopenAuthButton({ url }: { url: string }) {
-  const [hover, setHover] = useState(false);
-  return (
-    <button
-      type="button"
-      title="Re-open sign-in in browser"
-      aria-label="Re-open sign-in in browser"
-      onClick={() => openExternalUrl(url)}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        width: 16,
-        height: 16,
-        padding: 0,
-        borderRadius: 4,
-        background: hover ? "rgba(255,255,255,0.10)" : "transparent",
-        border: "none",
-        color: hover ? "var(--m-text)" : "var(--m-text-2)",
-        cursor: "pointer",
-        flexShrink: 0,
-        transition: "background 0.12s ease, color 0.12s ease",
-      }}
-    >
-      <ExternalLink size={10} strokeWidth={2.2} />
-    </button>
   );
 }
 

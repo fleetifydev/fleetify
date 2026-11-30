@@ -505,19 +505,83 @@ pub enum BridgeEvent {
         /// open. Bridge always emits false.
         opened_in_browser: bool,
     },
-    /// The agent failed to start because it isn't signed in, and recovery
-    /// is a CLI login command (not an in-chat OOB code like `AuthRequired`).
-    /// Emitted instead of `Error` for that specific case. The renderer runs
-    /// the provider's `<bin> login` in a PTY, surfaces its device-flow output
-    /// as a card, and re-sends the user's prompt once login succeeds.
+    /// The agent can't answer because it isn't signed in, and recovery is a
+    /// sign-in outside the chat (not an in-chat OOB code like `AuthRequired`):
+    /// the agent's login command, or an API key for the Antigravity SDK.
+    /// Emitted instead of `Error` (or, for Claude Code, instead of the
+    /// "Not logged in · Please run /login" reply). The renderer shows a
+    /// sign-in card for the provider and re-sends the user's prompt once the
+    /// sign-in succeeds.
     LoginRequired {
-        /// Logical provider id (`"grok-build"` today) — selects the login
-        /// command + branding on the renderer.
+        /// Catalog id of the CLI agent (`"claude-code"`, `"grok-build"`, …):
+        /// selects the login command (`cli_auth::login_spec`) and branding.
         provider: String,
+        /// What the agent said, when it said something (shown on the card).
+        detail: Option<String>,
     },
 }
 
+/// End `child` and everything it started. On Windows an agent installed as a
+/// `.cmd` shim runs as cmd → powershell → node, and killing cmd (all that
+/// `kill_on_drop` does) leaves the rest running. Closing the agent's stdin
+/// should end it, and does from a console process, but inside the app Cursor's
+/// node lived on until the app quit. `taskkill /T` ends the whole tree while
+/// cmd still ties it together. Elsewhere the child is the agent itself.
+pub(crate) async fn end_process_tree(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let _ = fleetify_core::process::tokio_command(format!(r"{root}\System32\taskkill.exe"))
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.start_kill();
+}
+
+/// The sign-in verdict of a turn so far, after one more event: `Some(false)`
+/// once the agent has asked for a sign-in (that wins, even after output: a
+/// session can lapse mid-turn), else `Some(true)` once the model answered.
+pub fn turn_sign_in(verdict: Option<bool>, ev: &BridgeEvent) -> Option<bool> {
+    match (verdict, ev.sign_in_evidence()) {
+        (Some(false), _) => Some(false),
+        (verdict, None) => verdict,
+        (_, evidence) => evidence,
+    }
+}
+
 impl BridgeEvent {
+    /// What this event says about the agent's sign-in: `Some(false)` when it
+    /// asks for one, `Some(true)` when the model is answering (a signed-out
+    /// agent never gets that far), else `None`. `Init` says nothing: Claude
+    /// Code announces a session before it finds out it's signed out.
+    pub fn sign_in_evidence(&self) -> Option<bool> {
+        match self {
+            BridgeEvent::LoginRequired { .. } => Some(false),
+            BridgeEvent::MessageDelta { .. }
+            | BridgeEvent::Thinking { .. }
+            | BridgeEvent::ToolStart { .. } => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The event for an agent that failed with `err`: a sign-in card when the
+    /// agent says it isn't signed in (`acp::is_sign_in_error`), else
+    /// `fallback` as an error.
+    pub fn sign_in_or_error(provider: &str, err: &str, fallback: String) -> Self {
+        if acp::is_sign_in_error(err) {
+            BridgeEvent::LoginRequired {
+                provider: provider.to_string(),
+                detail: Some(err.to_string()),
+            }
+        } else {
+            BridgeEvent::Error { error: fallback }
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         match self {
             BridgeEvent::Status { status } => json!({"type": "status", "status": status}),
@@ -618,10 +682,16 @@ impl BridgeEvent {
                 "url": url,
                 "opened_in_browser": opened_in_browser,
             }),
-            BridgeEvent::LoginRequired { provider } => json!({
-                "type": "login_required",
-                "provider": provider,
-            }),
+            BridgeEvent::LoginRequired { provider, detail } => {
+                let mut v = json!({
+                    "type": "login_required",
+                    "provider": provider,
+                });
+                if let Some(d) = detail {
+                    v["detail"] = json!(d);
+                }
+                v
+            }
         }
     }
 }
@@ -640,11 +710,135 @@ mod tests {
     fn login_required_serialises_to_wire_shape() {
         let ev = BridgeEvent::LoginRequired {
             provider: "grok-build".into(),
+            detail: None,
         };
         assert_eq!(
             ev.to_json(),
             serde_json::json!({"type": "login_required", "provider": "grok-build"})
         );
+        let ev = BridgeEvent::LoginRequired {
+            provider: "claude-code".into(),
+            detail: Some("Not logged in · Please run /login".into()),
+        };
+        assert_eq!(
+            ev.to_json(),
+            serde_json::json!({
+                "type": "login_required",
+                "provider": "claude-code",
+                "detail": "Not logged in · Please run /login",
+            })
+        );
+    }
+
+    /// A Windows system program by absolute path. Other tests pad PATH past
+    /// cmd's limit while they run, so nothing here may depend on it.
+    #[cfg(windows)]
+    fn system32(program: &str) -> String {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        format!(r"{root}\System32\{program}")
+    }
+
+    /// How many `ping`s to `addr` are running (Windows).
+    #[cfg(windows)]
+    fn pings_to(addr: &str) -> usize {
+        let query = format!(
+            "@(Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | Where-Object {{ $_.CommandLine -match '{}' }}).Count",
+            addr.replace('.', "\\.")
+        );
+        let out =
+            fleetify_core::process::command(system32(r"WindowsPowerShell\v1.0\powershell.exe"))
+                .args(["-NoProfile", "-Command", &query])
+                .output()
+                .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0)
+    }
+
+    /// Poll `done` until it holds or `secs` of wall-clock time pass.
+    #[cfg(windows)]
+    async fn within(secs: u64, done: impl Fn() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        done()
+    }
+
+    /// An agent installed as a `.cmd` shim runs as cmd → powershell → node.
+    /// Killing cmd, which is what kill_on_drop does, leaves the rest running.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ending_a_process_takes_everything_it_started() {
+        // The grandchild pings an address no other test uses, so it can be
+        // told apart from every other process on the machine, for far longer
+        // than the test waits.
+        let addr = format!("127.13.{}.7", std::process::id() % 250);
+        // Unquoted: Rust escapes inner quotes as `\"`, which cmd doesn't read,
+        // and a System32 path has no spaces.
+        let ping = system32("PING.EXE");
+        let mut child = fleetify_core::process::tokio_command(system32("cmd.exe"))
+            .args(["/C", &format!("{ping} -n 600 {addr} >NUL")])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        assert!(
+            within(15, || pings_to(&addr) > 0).await,
+            "cmd never started the grandchild"
+        );
+
+        end_process_tree(&mut child).await;
+        let gone = within(5, || pings_to(&addr) == 0).await;
+        if !gone {
+            // Don't leave it running for ten minutes after a failure.
+            let _ = fleetify_core::process::command(system32(r"WindowsPowerShell\v1.0\powershell.exe"))
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | Where-Object {{ $_.CommandLine -match '{}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
+                        addr.replace('.', "\\.")
+                    ),
+                ])
+                .output();
+        }
+        assert!(gone, "the grandchild outlived its process tree");
+    }
+
+    #[test]
+    fn a_turns_sign_in_verdict_comes_from_what_the_agent_did() {
+        let init = BridgeEvent::Init {
+            session_id: "s1".into(),
+            claude_session_id: None,
+            model: "m".into(),
+            tools_count: 0,
+        };
+        let asked = BridgeEvent::LoginRequired {
+            provider: "claude-code".into(),
+            detail: Some("Not logged in \u{b7} Please run /login".into()),
+        };
+        let answered = BridgeEvent::MessageDelta { text: "hi".into() };
+        let thought = BridgeEvent::Thinking { text: "hm".into() };
+        let done = BridgeEvent::Status {
+            status: "done".into(),
+        };
+        let verdict = |evs: &[&BridgeEvent]| evs.iter().fold(None, |v, e| turn_sign_in(v, e));
+
+        // Claude Code announces its session before it finds out it's signed out.
+        assert_eq!(verdict(&[&init, &asked, &done]), Some(false));
+        assert_eq!(verdict(&[&init, &answered, &done]), Some(true));
+        assert_eq!(verdict(&[&init, &thought]), Some(true));
+        // Grok's session can lapse mid-turn: the request to sign in wins.
+        assert_eq!(verdict(&[&answered, &asked]), Some(false));
+        // A turn that never reached the model says nothing either way.
+        assert_eq!(verdict(&[&init, &done]), None);
     }
 
     // ── canonical PATH assembly (Windows: see apply_clean_path) ──────────────

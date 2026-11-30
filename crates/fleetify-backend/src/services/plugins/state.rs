@@ -91,18 +91,41 @@ pub struct StateDoc {
 }
 
 pub fn load() -> StateDoc {
-    match std::fs::read_to_string(state_path()) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-        Err(_) => StateDoc::default(),
+    load_for_update().unwrap_or_default()
+}
+
+/// The doc, for a read-modify-write: an error (not an empty doc) when the
+/// file exists but can't be read or parsed, so one malformed entry can't get
+/// every plugin's scopes and provenance wiped by the next save.
+fn load_for_update() -> std::io::Result<StateDoc> {
+    match super::atomic_file::read_existing(&state_path())? {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str(&s)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        _ => Ok(StateDoc::default()),
     }
+}
+
+/// One read-modify-write at a time: concurrent updates would each start
+/// from the same file and the last save would drop the other's change.
+fn update(change: impl FnOnce(&mut StateDoc)) -> std::io::Result<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let mut doc = load_for_update()?;
+    change(&mut doc);
+    save(&doc)
 }
 
 pub fn save(doc: &StateDoc) -> std::io::Result<()> {
     let _ = std::fs::create_dir_all(fleetify_dir());
-    let p = state_path();
-    let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(doc).unwrap_or_default())?;
-    std::fs::rename(&tmp, &p)
+    let body = serde_json::to_string_pretty(doc).map_err(std::io::Error::other)?;
+    super::atomic_file::write(
+        &state_path(),
+        body.as_bytes(),
+        super::atomic_file::Access::Inherit,
+    )
 }
 
 pub fn get(install_id: &str) -> PluginState {
@@ -110,32 +133,36 @@ pub fn get(install_id: &str) -> PluginState {
 }
 
 pub fn set_master_enabled(install_id: &str, enabled: bool) -> std::io::Result<()> {
-    let mut doc = load();
-    let entry = doc.plugins.entry(install_id.to_string()).or_default();
-    entry.master_enabled = enabled;
-    save(&doc)
+    update(|doc| {
+        doc.plugins
+            .entry(install_id.to_string())
+            .or_default()
+            .master_enabled = enabled;
+    })
 }
 
 /// Opt a plugin in/out of the automatic update sweep.
 pub fn set_auto_update(install_id: &str, auto_update: bool) -> std::io::Result<()> {
-    let mut doc = load();
-    let entry = doc.plugins.entry(install_id.to_string()).or_default();
-    entry.auto_update = auto_update;
-    save(&doc)
+    update(|doc| {
+        doc.plugins
+            .entry(install_id.to_string())
+            .or_default()
+            .auto_update = auto_update;
+    })
 }
 
 /// Record the marketplace source + subpath an install came from. An empty
 /// `plugin_path` (single-plugin repo / root manifest) is stored as `None`.
 pub fn set_origin(install_id: &str, source_id: &str, plugin_path: &str) -> std::io::Result<()> {
-    let mut doc = load();
-    let entry = doc.plugins.entry(install_id.to_string()).or_default();
-    entry.source_id = Some(source_id.to_string());
-    entry.plugin_path = if plugin_path.is_empty() {
-        None
-    } else {
-        Some(plugin_path.to_string())
-    };
-    save(&doc)
+    update(|doc| {
+        let entry = doc.plugins.entry(install_id.to_string()).or_default();
+        entry.source_id = Some(source_id.to_string());
+        entry.plugin_path = if plugin_path.is_empty() {
+            None
+        } else {
+            Some(plugin_path.to_string())
+        };
+    })
 }
 
 /// Add or update a `(scope_type, scope_id)` row for a plugin. Replaces
@@ -147,23 +174,23 @@ pub fn upsert_scope(
     scope_id: Option<&str>,
     enabled: bool,
 ) -> std::io::Result<()> {
-    let mut doc = load();
-    let entry = doc.plugins.entry(install_id.to_string()).or_default();
-    let scope_id_owned = scope_id.map(String::from);
-    let pos = entry
-        .scopes
-        .iter()
-        .position(|s| s.scope_type == scope_type && s.scope_id == scope_id_owned);
-    let new = ScopeEntry {
-        scope_type: scope_type.to_string(),
-        scope_id: scope_id_owned,
-        enabled,
-    };
-    match pos {
-        Some(i) => entry.scopes[i] = new,
-        None => entry.scopes.push(new),
-    }
-    save(&doc)
+    update(|doc| {
+        let entry = doc.plugins.entry(install_id.to_string()).or_default();
+        let scope_id_owned = scope_id.map(String::from);
+        let pos = entry
+            .scopes
+            .iter()
+            .position(|s| s.scope_type == scope_type && s.scope_id == scope_id_owned);
+        let new = ScopeEntry {
+            scope_type: scope_type.to_string(),
+            scope_id: scope_id_owned,
+            enabled,
+        };
+        match pos {
+            Some(i) => entry.scopes[i] = new,
+            None => entry.scopes.push(new),
+        }
+    })
 }
 
 /// Remove a scope row entirely (renderer's "unscope" action).
@@ -172,15 +199,15 @@ pub fn remove_scope(
     scope_type: &str,
     scope_id: Option<&str>,
 ) -> std::io::Result<()> {
-    let mut doc = load();
-    let Some(entry) = doc.plugins.get_mut(install_id) else {
-        return Ok(()); // nothing to remove → silent success
-    };
-    let scope_id_owned = scope_id.map(String::from);
-    entry
-        .scopes
-        .retain(|s| !(s.scope_type == scope_type && s.scope_id == scope_id_owned));
-    save(&doc)
+    update(|doc| {
+        // Nothing to remove → silent success.
+        if let Some(entry) = doc.plugins.get_mut(install_id) {
+            let scope_id_owned = scope_id.map(String::from);
+            entry
+                .scopes
+                .retain(|s| !(s.scope_type == scope_type && s.scope_id == scope_id_owned));
+        }
+    })
 }
 
 #[cfg(test)]
@@ -303,6 +330,22 @@ mod tests {
             set_origin("rootplug", "src-2", "").unwrap();
             assert!(get("rootplug").plugin_path.is_none());
             assert_eq!(get("rootplug").source_id.as_deref(), Some("src-2"));
+        });
+    }
+
+    /// Regression: one malformed entry made the whole doc load as empty, and
+    /// the next toggle saved that, wiping every plugin's scopes and origin.
+    #[test]
+    fn a_state_file_that_does_not_parse_is_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            let _ = std::fs::create_dir_all(fleetify_dir());
+            let broken = r#"{"p1": {"master_enabled": true},}"#;
+            std::fs::write(state_path(), broken).unwrap();
+
+            assert!(set_master_enabled("p2", false).is_err());
+            assert!(set_origin("p2", "src", "").is_err());
+            assert_eq!(std::fs::read_to_string(state_path()).unwrap(), broken);
         });
     }
 }

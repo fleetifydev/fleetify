@@ -13,6 +13,8 @@
  *   error       — red. Used for failed test / probe.
  *   testing     — amber. Used during in-flight probes.
  */
+import { Loader2 } from "lucide-react";
+
 export type ConnectionStatus =
   | "activated"
   | "connected"
@@ -23,9 +25,12 @@ export type ConnectionStatus =
 export function ConnectionStatusPill({
   status,
   label,
+  busy = false,
 }: {
   status: ConnectionStatus;
   label?: string;
+  /** A spinner instead of the dot: work the user is waiting on (a sign-in). */
+  busy?: boolean;
 }) {
   // Refined status — a single small status dot carries the colour; the text
   // stays neutral (no green-on-green "monitoring dashboard" look). `pulse` adds
@@ -50,16 +55,20 @@ export function ConnectionStatusPill({
         whiteSpace: "nowrap",
       }}
     >
-      <span
-        style={{
-          width: 7,
-          height: 7,
-          borderRadius: "50%",
-          background: c.dot,
-          flexShrink: 0,
-          animation: c.pulse ? "thinking-wave 1.4s ease-in-out infinite" : undefined,
-        }}
-      />
+      {busy ? (
+        <Loader2 size={12} className="spin" aria-hidden style={{ flexShrink: 0 }} />
+      ) : (
+        <span
+          style={{
+            width: 7,
+            height: 7,
+            borderRadius: "50%",
+            background: c.dot,
+            flexShrink: 0,
+            animation: c.pulse ? "thinking-wave 1.4s ease-in-out infinite" : undefined,
+          }}
+        />
+      )}
       {c.text}
     </span>
   );
