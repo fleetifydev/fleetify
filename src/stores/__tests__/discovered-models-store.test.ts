@@ -6,6 +6,7 @@ import {
   useDiscoveredModelsStore,
   REMOTE_CATALOG_AGENTS,
   LIVE_PROBE_AGENTS,
+  lineupUnverified,
 } from "../discovered-models-store";
 
 vi.mock("@/lib/api", () => ({
@@ -245,5 +246,22 @@ describe("discovered-models-store reconcileFleetDefault", () => {
     ] } });
     await useDiscoveredModelsStore.getState().reconcileFleetDefault();
     expect(setConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe("lineupUnverified", () => {
+  it("holds for a live-probe agent until its lineup is discovered", () => {
+    // Before a picker opens, Kilo's group is only its `default` placeholder:
+    // a session pinned to a live-listed model must not be healed onto it.
+    expect(lineupUnverified("kilo-cli", {})).toBe(true);
+    expect(lineupUnverified("kilo-cli", { "kilo-cli": [] })).toBe(true);
+    expect(
+      lineupUnverified("kilo-cli", {
+        "kilo-cli": [{ id: "kilo/openrouter/free", label: "OpenRouter Free", supports_effort: false }],
+      }),
+    ).toBe(false);
+    // Agents whose lineup isn't probed live are always verifiable.
+    expect(lineupUnverified("claude-code", {})).toBe(false);
+    expect(lineupUnverified("openai", {})).toBe(false);
   });
 });

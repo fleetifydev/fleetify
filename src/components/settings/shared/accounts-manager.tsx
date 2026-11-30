@@ -227,7 +227,11 @@ export function AccountsManager({
                       </>
                     )}
 
-                    {kind === "cli" && loginKind && !signing && !(acc.system && systemSignInShownAbove) && (
+                    {kind === "cli" &&
+                      loginKind &&
+                      loginKind !== "command" &&
+                      !signing &&
+                      !(acc.system && systemSignInShownAbove) && (
                       <button className="acct-btn" onClick={() => signIn(acc)}>
                         <LogIn size={13} />
                         {acc.authenticated ? "Sign in again" : "Sign in"}

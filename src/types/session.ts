@@ -33,7 +33,16 @@ export type AgentTool =
   | "openrouter"
   | "ollama"
   | "ollama-cloud"
-  | "kimi-code";
+  | "kimi-code"
+  // CLI agents added 2026-11-30 (generic ACP bridge; Pi over its RPC mode).
+  | "kilo-cli"
+  | "cline-cli"
+  | "qwen-code"
+  | "goose"
+  | "kiro-cli"
+  | "oh-my-pi"
+  | "pi-agent"
+  | "openclaw";
 
 export interface Session {
   id: string;

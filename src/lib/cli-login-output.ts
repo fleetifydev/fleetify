@@ -17,6 +17,13 @@
  *                       "Authentication required. Please visit the URL to log in:\n  <accounts.google.com URL>
  *                        Waiting for authentication (timeout 60s)...
  *                        Or, paste the authorization code here and press Enter:"
+ *   kilo auth login --provider kilo (2026-11-30)
+ *                       "Go to: https://app.kilo.ai/device-auth?code=N84X-7ECJ
+ *                        Open <same URL> and enter code: <its polling token>"
+ *   cline auth cline    "[auth] Enter this code in your browser: GZWT-DSHS
+ *                        [auth] https://authkit.cline.bot/device?user_code=GZWT-DSHS"
+ *   kiro-cli login      a spinner only ("Opening auth portal and logging in...");
+ *                        it hands its app.kiro.dev URL to the browser and never prints it
  *
  * The CLIs open the browser themselves; the card offers the URL in case that
  * didn't work.
@@ -29,7 +36,10 @@
 const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
 
 const URL_RE = /https?:\/\/[^\s"'<>]+/gi;
-const CODE_IN_URL_RE = /[?&]user_code=([A-Za-z0-9-]+)/i;
+// `user_code=…`, or a plain `code=` holding a code's XXXX-XXXX shape (Kilo's
+// device page, whose "enter code:" line shows its polling token instead).
+// `code_challenge=` and OAuth callbacks' `code=<grant>` don't match.
+const CODE_IN_URL_RE = /[?&](?:user_code=([A-Za-z0-9-]+)|code=([A-Z0-9]{4}-[A-Z0-9]{4})(?:[&#]|$))/i;
 const CODE_AFTER_PROMPT_RE = /enter (?:the )?code:?\s+([A-Za-z0-9][A-Za-z0-9-]{3,})/i;
 const CODE_LINE_RE = /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/;
 const PASTE_PROMPT_RE = /paste (?:the |your )?(?:authorization |auth )?code/i;
@@ -75,8 +85,10 @@ export function parseLoginOutput(raw: string): LoginOutput {
   // A code in the text is looked for outside URLs: an OAuth URL's PKCE
   // challenge can hold a run that looks like one ("…-K9QF-2BQ7-…").
   const prose = text.replace(URL_RE, " ");
+  const inUrl = url?.match(CODE_IN_URL_RE);
   const code =
-    (url ? url.match(CODE_IN_URL_RE)?.[1] : undefined) ??
+    inUrl?.[1] ??
+    inUrl?.[2] ??
     prose.match(CODE_AFTER_PROMPT_RE)?.[1] ??
     prose.match(CODE_LINE_RE)?.[1] ??
     null;

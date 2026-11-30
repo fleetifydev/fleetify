@@ -1043,15 +1043,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         // offline CLI agents. resolveSessionModel then heals a missing/stale
         // model to the provider's FLAGGED default (not just the first model),
         // silently — no notification (fail-open on ok/unverified).
-        const { useDiscoveredModelsStore } = await import("@/stores/discovered-models-store");
+        const { lineupUnverified, useDiscoveredModelsStore } = await import(
+          "@/stores/discovered-models-store"
+        );
         const { resolveSessionModel } = await import("@/lib/model-resolution");
+        const discovered = useDiscoveredModelsStore.getState().models;
         const groups = buildPickerGroups(
           tiles,
           tiles.filter((t) => t.spec.kind === "cli" && t.connected).map((t) => t.spec.id),
-          useDiscoveredModelsStore.getState().models,
+          discovered,
         );
         const provModels = groups.find((g) => g.id === tool)?.models ?? [];
-        if (tool !== "auto" && provModels.length > 0) {
+        // A live agent's undiscovered lineup is only its static fallback: keep
+        // the configured pick rather than heal it onto the placeholder.
+        if (tool !== "auto" && provModels.length > 0 && !lineupUnverified(tool, discovered)) {
           const r = resolveSessionModel(model, provModels);
           if (r.status === "healed") model = r.model;
         }
