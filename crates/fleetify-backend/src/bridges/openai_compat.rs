@@ -25,23 +25,28 @@ use tokio::sync::Mutex;
 
 use super::BridgeEvent;
 
-/// Fleetify's OpenRouter app-attribution values. OpenRouter surfaces the
-/// calling app on its public rankings (`https://openrouter.ai/apps`) when
-/// requests carry `HTTP-Referer` (the app's site) + `X-Title` (its name) —
-/// see <https://openrouter.ai/docs/app-attribution>. Shared with the model
-/// discovery fetch in `routers/providers.rs`.
+/// Fleetify's OpenRouter app-attribution values. OpenRouter credits a request
+/// to an app, and gives the app a public page and a place in its rankings
+/// (`https://openrouter.ai/apps`), only when the request carries
+/// `HTTP-Referer` (the app's site, which is its id there) and
+/// `X-OpenRouter-Title` (its name). `X-OpenRouter-Categories` lists it in the
+/// per-category rankings. See <https://openrouter.ai/docs/app-attribution>.
 pub const OPENROUTER_REFERER: &str = "https://fleetify.dev";
 pub const OPENROUTER_TITLE: &str = "Fleetify";
+pub const OPENROUTER_CATEGORIES: &str = "programming-app";
 
 /// Static app-attribution headers a provider wants on every API call. Only
 /// OpenRouter needs them today; every other OpenAI-compatible provider adds
-/// none. A free fn so it stays unit-testable — the request build is inline in
-/// an async task that would otherwise need a live server to exercise.
-fn attribution_headers(provider_id: &str) -> &'static [(&'static str, &'static str)] {
+/// none, so no other provider learns which app is calling. Every request
+/// Fleetify sends to OpenRouter applies these: the chat bridge here, the
+/// agentic tool loop (`openai_compat_tools`) and the model listing
+/// (`routers/providers.rs`).
+pub(crate) fn attribution_headers(provider_id: &str) -> &'static [(&'static str, &'static str)] {
     match provider_id {
         "openrouter" => &[
             ("HTTP-Referer", OPENROUTER_REFERER),
-            ("X-Title", OPENROUTER_TITLE),
+            ("X-OpenRouter-Title", OPENROUTER_TITLE),
+            ("X-OpenRouter-Categories", OPENROUTER_CATEGORIES),
         ],
         _ => &[],
     }
@@ -418,8 +423,11 @@ mod tests {
     #[test]
     fn openrouter_carries_app_attribution_headers() {
         let h = attribution_headers("openrouter");
-        assert!(h.iter().any(|(k, _)| *k == "HTTP-Referer"));
-        assert!(h.iter().any(|(k, v)| *k == "X-Title" && *v == "Fleetify"));
+        assert!(h.contains(&("HTTP-Referer", "https://fleetify.dev")));
+        // `X-OpenRouter-Title` is the current name; `X-Title` is its legacy alias.
+        assert!(h.contains(&("X-OpenRouter-Title", "Fleetify")));
+        // Lists Fleetify in OpenRouter's per-category rankings.
+        assert!(h.contains(&("X-OpenRouter-Categories", "programming-app")));
         // Other OpenAI-compat providers add nothing.
         assert!(attribution_headers("openai").is_empty());
         assert!(attribution_headers("deepseek").is_empty());
