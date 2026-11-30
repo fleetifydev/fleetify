@@ -225,17 +225,6 @@ pub fn resolve_permission(provider_id: &str, hint: &str) -> Option<&'static str>
     modes.iter().find(|m| m.id == want).map(|m| m.id)
 }
 
-/// Privilege ordering for the worker permission clamp (K3): least → most.
-pub fn perm_rank(mode: &str) -> u8 {
-    match mode {
-        "plan" => 0,
-        "default" => 1,
-        "acceptEdits" => 2,
-        "bypassPermissions" => 3,
-        _ => 1,
-    }
-}
-
 /// True if `id` is a real backend builtin template (so we never set an
 /// invalid `agent_template`). NB: `code_review` is a frontend UX preset,
 /// not a backend template — only `reverse_engineering` validates today.
@@ -691,13 +680,6 @@ mod tests {
             Some("bypassPermissions")
         );
         assert_eq!(resolve_permission("claude-code", "gibberish"), None);
-    }
-
-    #[test]
-    fn perm_rank_orders_least_to_most() {
-        assert!(perm_rank("plan") < perm_rank("default"));
-        assert!(perm_rank("default") < perm_rank("acceptEdits"));
-        assert!(perm_rank("acceptEdits") < perm_rank("bypassPermissions"));
     }
 
     #[test]

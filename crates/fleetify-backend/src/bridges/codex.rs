@@ -31,20 +31,11 @@ use super::BridgeEvent;
 
 const INIT_TIMEOUT_SECS: u64 = 30;
 
-/// Fleet permission_mode → (approvalPolicy, sandbox). Mirrors `_PERM_MAP`.
+/// Fleet permission_mode → (approvalPolicy, sandbox). The table lives in
+/// `capabilities::codex_policy`, which the spawn and dispatch clamps rank
+/// from too; an id Codex doesn't know runs as `untrusted`.
 fn permission_mode_to_codex(mode: &str) -> (&'static str, &'static str) {
-    match mode {
-        "default" => ("untrusted", "workspace-write"),
-        "acceptEdits" => ("on-request", "workspace-write"),
-        "bypassPermissions" | "dontAsk" => ("never", "danger-full-access"),
-        "plan" => ("never", "read-only"),
-        // Native Codex approval-policy passthrough (approval axis only;
-        // sandbox axis deferred to Phase 3).
-        "untrusted" => ("untrusted", "workspace-write"),
-        "on-request" => ("on-request", "workspace-write"),
-        "never" => ("never", "danger-full-access"),
-        _ => ("untrusted", "workspace-write"),
-    }
+    crate::providers::capabilities::codex_policy(mode).unwrap_or(("untrusted", "workspace-write"))
 }
 
 /// Effort picker → Codex model_reasoning_effort. `""` ⇒ don't pass the
@@ -325,9 +316,8 @@ impl CodexBridge {
         // Apply the user-selected sandbox override when it's one of the three
         // known Codex sandbox values. Unknown strings fall back to the derived
         // value so we never pass garbage to the codex CLI.
-        const KNOWN_SANDBOXES: &[&str] = &["read-only", "workspace-write", "danger-full-access"];
         let sandbox: &str = match self.sandbox.as_deref() {
-            Some(s) if KNOWN_SANDBOXES.contains(&s) => s,
+            Some(s) if crate::providers::capabilities::CODEX_SANDBOXES.contains(&s) => s,
             Some(unknown) => {
                 tracing::warn!(
                     target: "codex",

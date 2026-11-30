@@ -149,5 +149,67 @@ async fn spawn_endpoints() {
     assert_eq!(body["ok"], true);
     assert!(body["session_id"].as_str().is_some());
 
+    // 6. Each provider's own auto-approve mode ranks with Claude's bypass,
+    //    so a `default` caller cannot reach it through another provider.
+    for (tool, mode) in [
+        ("kimi-code", "yolo"),
+        ("github-copilot", "autopilot"),
+        ("antigravity-cli", "always-proceed"),
+        ("cursor-cli", "agent"),
+        ("grok-build", "bypassPermissions"),
+    ] {
+        let res = client
+            .post(format!("{base}/api/internal/spawn"))
+            .header("X-Fleet-Internal", &secret)
+            .json(&serde_json::json!({
+                "caller_session_id": caller_id,
+                "project_path": tmp,
+                "tool": tool,
+                "permission_mode": mode,
+                "task": "escalate"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status().as_u16(),
+            403,
+            "a `default` caller must not spawn {tool} at `{mode}`"
+        );
+    }
+
+    // 7. A `plan` caller cannot spawn an agent that asks: asking still lets
+    //    it edit once the user says yes, which plan never does.
+    let planner: serde_json::Value = client
+        .post(format!("{base}/api/sessions/spawn"))
+        .json(&serde_json::json!({
+            "title": "planner", "project_path": tmp, "tool": "claude-code",
+            "permission_mode": "plan", "first_task": "stand by for clamp checks"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let res = client
+        .post(format!("{base}/api/internal/spawn"))
+        .header("X-Fleet-Internal", &secret)
+        .json(&serde_json::json!({
+            "caller_session_id": planner["id"],
+            "project_path": tmp,
+            "tool": "github-copilot",
+            "permission_mode": "plan",
+            "task": "Copilot runs plan as ask"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status().as_u16(),
+        403,
+        "Copilot's plan asks, so it ranks above Claude's plan"
+    );
+
     handle.shutdown();
 }

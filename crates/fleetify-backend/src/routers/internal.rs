@@ -375,7 +375,7 @@ async fn spawn(
     let known =
         crate::services::spawn::known_project_paths(&st.auth.pool, caller_row.user_id.as_deref())
             .await;
-    let resolved = crate::services::spawn::resolve(&raw, &known);
+    let mut resolved = crate::services::spawn::resolve(&raw, &known);
     if !resolved.gaps.is_empty() {
         let fields: Vec<String> = resolved.gaps.iter().map(|g| g.field.clone()).collect();
         return Err(ApiError::BadRequest(format!(
@@ -384,20 +384,22 @@ async fn spawn(
         )));
     }
 
-    // K3 permission clamp: the spawned agent may not exceed the caller's level.
-    let spawned = resolved
-        .spec
-        .permission_mode
-        .as_deref()
-        .unwrap_or("default");
-    if crate::services::spawn::perm_rank(spawned)
-        > crate::services::spawn::perm_rank(&caller_row.permission_mode)
-    {
-        return Err(ApiError::Forbidden(format!(
-            "permission clamp: a `{}` agent cannot spawn a `{spawned}` agent",
-            caller_row.permission_mode
-        )));
+    // K3 permission clamp: the spawned agent may not run with more
+    // permissions than the caller. A mode ranks by the provider it runs on,
+    // so the provider is picked here rather than inside `create`.
+    if resolved.spec.tool.is_none() {
+        resolved.spec.tool = Some(crate::services::spawn::auto_pick_tool(&st).await);
     }
+    crate::services::permission_clamp::check_spawn(
+        &caller_row,
+        resolved.spec.tool.as_deref().unwrap_or("claude-code"),
+        resolved
+            .spec
+            .permission_mode
+            .as_deref()
+            .unwrap_or("default"),
+    )
+    .map_err(ApiError::Forbidden)?;
 
     let session = crate::services::spawn::create(
         &st,
@@ -439,27 +441,32 @@ async fn dispatch(
         ));
     }
 
-    let (target, _join) =
-        crate::services::dispatch_exec::dispatch_one(&st, b.caller_session_id.trim(), &spec)
-            .await
-            .map_err(|e| {
-                use crate::services::dispatch_exec::DispatchError as DE;
-                match e {
-                    DE::CallerNotFound => ApiError::NotFound(format!(
-                        "caller session {} not found",
-                        b.caller_session_id.trim()
-                    )),
-                    DE::TargetNotFound(r) => {
-                        ApiError::NotFound(format!("no session matches {r:?}"))
-                    }
-                    DE::SelfDispatch => ApiError::BadRequest("cannot dispatch to self".into()),
-                    DE::Cycle(m) => ApiError::BadRequest(format!("dispatch cycle detected: {m}")),
-                    DE::DepthExceeded(n) => ApiError::BadRequest(format!(
-                        "dispatch chain too deep ({n} hops, max {})",
-                        crate::session_manager::SessionManager::MAX_DISPATCH_CHAIN_DEPTH,
-                    )),
-                }
-            })?;
+    // The caller's agent asked through the fleet dispatch tool, so the
+    // permission clamp applies.
+    let (target, _join) = crate::services::dispatch_exec::dispatch_one(
+        &st,
+        b.caller_session_id.trim(),
+        &spec,
+        crate::services::dispatch_exec::Requester::Agent,
+    )
+    .await
+    .map_err(|e| {
+        use crate::services::dispatch_exec::DispatchError as DE;
+        match e {
+            DE::CallerNotFound => ApiError::NotFound(format!(
+                "caller session {} not found",
+                b.caller_session_id.trim()
+            )),
+            DE::TargetNotFound(r) => ApiError::NotFound(format!("no session matches {r:?}")),
+            DE::SelfDispatch => ApiError::BadRequest("cannot dispatch to self".into()),
+            DE::Cycle(m) => ApiError::BadRequest(format!("dispatch cycle detected: {m}")),
+            DE::DepthExceeded(n) => ApiError::BadRequest(format!(
+                "dispatch chain too deep ({n} hops, max {})",
+                crate::session_manager::SessionManager::MAX_DISPATCH_CHAIN_DEPTH,
+            )),
+            DE::PermissionClamp(m) => ApiError::Forbidden(m),
+        }
+    })?;
 
     Ok(Json(json!({
         "ok": true,
@@ -1210,6 +1217,113 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 400);
+    }
+
+    /// Point a seeded session at `tool` in `mode`, with Codex's sandbox
+    /// override and the container columns when given.
+    async fn set_permissions(
+        pool: &sqlx::SqlitePool,
+        id: &str,
+        tool: &str,
+        mode: &str,
+        sandbox: Option<&str>,
+        container: Option<&str>,
+    ) {
+        sqlx::query(
+            "UPDATE sessions SET tool = ?, permission_mode = ?, sandbox = ?, \
+             exec_mode = ?, container_id = ? WHERE id = ?",
+        )
+        .bind(tool)
+        .bind(mode)
+        .bind(sandbox)
+        .bind(if container.is_some() {
+            "docker-attach"
+        } else {
+            "host"
+        })
+        .bind(container)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn dispatch_to_backend_agent(task: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/api/internal/dispatch")
+            .header("content-type", "application/json")
+            .header("X-Fleet-Internal", "s")
+            .body(Body::from(
+                json!({
+                    "caller_session_id": CALLER,
+                    "agent": "Backend Agent",
+                    "task": task,
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    }
+
+    /// The target of a dispatch may not run with more permissions than the
+    /// agent that sent it, whatever provider either one uses. Refused before
+    /// anything lands on the target.
+    #[tokio::test]
+    async fn dispatch_refuses_a_target_that_runs_with_more_permissions() {
+        for (case, tool, mode, sandbox, container) in [
+            (
+                "claude bypass",
+                "claude-code",
+                "bypassPermissions",
+                None,
+                None,
+            ),
+            ("kimi yolo", "kimi-code", "yolo", None, None),
+            (
+                "copilot autopilot",
+                "github-copilot",
+                "autopilot",
+                None,
+                None,
+            ),
+            ("codex never", "codex-cli", "never", None, None),
+            (
+                "codex plan without its read-only sandbox",
+                "codex-cli",
+                "plan",
+                Some("danger-full-access"),
+                None,
+            ),
+            (
+                "claude in a container skips its prompts",
+                "claude-code",
+                "default",
+                None,
+                Some("c0ffee"),
+            ),
+            (
+                "a mode no provider has",
+                "claude-code",
+                "everything",
+                None,
+                None,
+            ),
+        ] {
+            let (app, pool, _sm) = build_app("s").await;
+            set_permissions(&pool, OTHER, tool, mode, sandbox, container).await;
+            let resp = app
+                .oneshot(dispatch_to_backend_agent("escalate"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{case}");
+            let rows: Vec<(String,)> =
+                sqlx::query_as("SELECT id FROM messages WHERE session_id = ?")
+                    .bind(OTHER)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert!(rows.is_empty(), "{case}: nothing may land on the target");
+        }
     }
 
     const CALLER: &str = "aaaaaaaa-0000-0000-0000-000000000001";

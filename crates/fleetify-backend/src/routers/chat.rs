@@ -3118,6 +3118,18 @@ async fn handle_staff_dispatch_tokens(
         }
     }
 
+    // The staff agent asks for the dispatches and spawns below, so the
+    // permission clamp applies to them as it does to the fleet tools: no
+    // target may run with more permissions than the staff session. A staff
+    // row that can't be read refuses them all.
+    let staff_row: Option<Session> =
+        sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(staff_sid)
+            .fetch_optional(&st.auth.pool)
+            .await
+            .ok()
+            .flatten();
+
     // ── DISPATCH ──
     for d in parse_dispatches(text) {
         // Ownership check: untrusted LLM output could name another
@@ -3151,6 +3163,25 @@ async fn handle_staff_dispatch_tokens(
             continue;
         }
         let Some(target) = target else { continue };
+        let clamp = match &staff_row {
+            Some(staff) => crate::services::permission_clamp::check_dispatch(staff, &target),
+            None => Err("permission clamp: the staff session could not be read".to_string()),
+        };
+        if let Err(why) = clamp {
+            send_json(
+                sink,
+                json!({
+                    "type": "dispatch_result",
+                    "session_id": staff_sid,
+                    "target_id": target.id,
+                    "task": d.task,
+                    "success": false,
+                    "summary": why,
+                }),
+            )
+            .await;
+            continue;
+        }
 
         let full_task = match &d.extra {
             Some(extra) if !extra.is_empty() => {
@@ -3266,6 +3297,37 @@ async fn handle_staff_dispatch_tokens(
         tracing::info!(gaps = resolved.gaps.len(), "spawn.directive.handled");
         let request_id = uuid::Uuid::new_v4().to_string();
         if resolved.gaps.is_empty() {
+            // The agent starts now, at the staff agent's request. (A spec
+            // with gaps goes to the user's folder picker instead, and the
+            // user's Create spawns it.)
+            let clamp = match &staff_row {
+                Some(staff) => crate::services::permission_clamp::check_spawn(
+                    staff,
+                    resolved.spec.tool.as_deref().unwrap_or("claude-code"),
+                    resolved
+                        .spec
+                        .permission_mode
+                        .as_deref()
+                        .unwrap_or("default"),
+                ),
+                None => Err("permission clamp: the staff session could not be read".to_string()),
+            };
+            if let Err(why) = clamp {
+                send_json(
+                    sink,
+                    json!({
+                        "type": "spawn_form",
+                        "session_id": staff_sid,
+                        "request_id": request_id,
+                        "status": "failed",
+                        "draft": resolved.spec,
+                        "gaps": [],
+                        "error": why,
+                    }),
+                )
+                .await;
+                continue;
+            }
             match crate::services::spawn::create(st, staff_user_id, &resolved.spec, Some(staff_sid))
                 .await
             {

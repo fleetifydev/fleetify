@@ -25,6 +25,26 @@ pub struct ConfigTiming {
 pub struct PermMode {
     pub id: &'static str,
     pub label: &'static str,
+    /// What this mode lets the agent do without asking, for the spawn and
+    /// dispatch clamps. Backend-only: the picker doesn't need it.
+    #[serde(skip)]
+    pub rank: PermissionRank,
+}
+
+/// How much an agent may do without asking the user, least to most. The
+/// spawn and dispatch clamps compare ranks across providers: an agent may
+/// only start, or hand work to, an agent at its own rank or below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PermissionRank {
+    /// Reads only; no edits, no commands.
+    ReadOnly,
+    /// Asks before edits and commands.
+    Ask,
+    /// Edits without asking, or another tier between asking and running
+    /// freely.
+    AcceptEdits,
+    /// Runs tools without asking. Unknown modes rank here too.
+    Auto,
 }
 
 /// A provider's native permission surface.
@@ -94,32 +114,41 @@ const CLAUDE_MODES: &[PermMode] = &[
     PermMode {
         id: "default",
         label: "Ask permissions",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "acceptEdits",
         label: "Accept edits",
+        rank: PermissionRank::AcceptEdits,
     },
     PermMode {
         id: "plan",
         label: "Plan mode",
+        rank: PermissionRank::ReadOnly,
     },
     PermMode {
         id: "bypassPermissions",
         label: "Bypass permissions",
+        rank: PermissionRank::Auto,
     },
 ];
+// The bridge auto-allows every tool in `agent` (`cursor_is_bypass`), and keeps
+// `ask` on Cursor's agent mode behind the approval dialog.
 const CURSOR_MODES: &[PermMode] = &[
     PermMode {
         id: "agent",
         label: "Agent",
+        rank: PermissionRank::Auto,
     },
     PermMode {
         id: "plan",
         label: "Plan",
+        rank: PermissionRank::ReadOnly,
     },
     PermMode {
         id: "ask",
         label: "Ask (read-only)",
+        rank: PermissionRank::Ask,
     },
 ];
 // Grok Build's ACP permission tiers. Mirrors the Claude four — grok's bridge
@@ -131,84 +160,109 @@ const GROK_MODES: &[PermMode] = &[
     PermMode {
         id: "default",
         label: "Ask permissions",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "acceptEdits",
         label: "Accept edits",
+        rank: PermissionRank::AcceptEdits,
     },
     PermMode {
         id: "plan",
         label: "Plan mode",
+        rank: PermissionRank::ReadOnly,
     },
     PermMode {
         id: "bypassPermissions",
         label: "Bypass permissions",
+        rank: PermissionRank::Auto,
     },
 ];
+// Copilot's CLI has no plan flag, so the bridge runs `plan` as `ask`.
 const COPILOT_MODES: &[PermMode] = &[
     PermMode {
         id: "ask",
         label: "Ask permissions",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "plan",
         label: "Plan mode",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "autopilot",
         label: "Autopilot",
+        rank: PermissionRank::Auto,
     },
 ];
+// OpenCode's own config decides whether its agents ask, and by default its
+// `build` agent runs tools without asking, so `build` ranks with the
+// auto-approve modes. Its `plan` agent asks before edits and commands.
 const OPENCODE_MODES: &[PermMode] = &[
     PermMode {
         id: "build",
         label: "Build",
+        rank: PermissionRank::Auto,
     },
     PermMode {
         id: "plan",
         label: "Plan",
+        rank: PermissionRank::Ask,
     },
 ];
+// The bridge has no plan mode for Kimi: `plan` runs as `ask`.
 const KIMI_MODES: &[PermMode] = &[
     PermMode {
         id: "ask",
         label: "Ask permissions",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "plan",
         label: "Plan mode",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "yolo",
         label: "YOLO (bypass)",
+        rank: PermissionRank::Auto,
     },
 ];
+// The three native tiers in order: review asks, proceeding in the sandbox
+// sits between asking and proceeding always.
 const ANTIGRAVITY_MODES: &[PermMode] = &[
     PermMode {
         id: "request-review",
         label: "Request review",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "proceed-in-sandbox",
         label: "Proceed in sandbox",
+        rank: PermissionRank::AcceptEdits,
     },
     PermMode {
         id: "always-proceed",
         label: "Always proceed (YOLO)",
+        rank: PermissionRank::Auto,
     },
 ];
 const HTTP_MODES: &[PermMode] = &[
     PermMode {
         id: "default",
         label: "Ask permissions",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "acceptEdits",
         label: "Accept edits",
+        rank: PermissionRank::AcceptEdits,
     },
     PermMode {
         id: "bypassPermissions",
         label: "Bypass permissions",
+        rank: PermissionRank::Auto,
     },
 ];
 const HERMES_MODES: &[PermMode] = HTTP_MODES;
@@ -223,7 +277,7 @@ pub fn permission_capability(provider_id: &str) -> PermissionCapability {
         },
         "codex-cli" => PermissionCapability::ApprovalSandbox {
             approvals: &["untrusted", "on-request", "never"],
-            sandboxes: &["read-only", "workspace-write", "danger-full-access"],
+            sandboxes: CODEX_SANDBOXES,
         },
         "antigravity-cli" | "antigravity-sdk" => PermissionCapability::Modes {
             modes: ANTIGRAVITY_MODES,
@@ -260,6 +314,112 @@ pub fn permission_capability(provider_id: &str) -> PermissionCapability {
             sandbox: None,
         },
     }
+}
+
+/// The Fleet-canonical ids a provider's bridge still accepts besides its own
+/// (docs/PERMISSIONS.md), ranked by what that bridge does with them. The
+/// bypass ids (`bypassPermissions`, `dontAsk`, …) need no entry, since an id
+/// a provider doesn't list ranks highest.
+fn canonical_mode_ranks(provider_id: &str) -> &'static [(&'static str, PermissionRank)] {
+    use PermissionRank::*;
+    match provider_id {
+        // Their own ids are the canonical ones.
+        "claude-code" | "grok-build" => &[],
+        "cursor-cli" | "github-copilot" | "kimi-code" => {
+            &[("default", Ask), ("acceptEdits", AcceptEdits)]
+        }
+        // The agy CLI has no plan mode, and the SDK runs `plan` as its chat tier.
+        "antigravity-cli" | "antigravity-sdk" => &[
+            ("default", Ask),
+            ("acceptEdits", AcceptEdits),
+            ("plan", Ask),
+        ],
+        // OpenCode runs every id but `plan` in its `build` agent: they rank as
+        // `build` does, which is the unknown-id rank.
+        "opencode" => &[],
+        // Hermes and the agentic runner have no plan mode: `plan` runs as `default`.
+        _ => &[("plan", Ask)],
+    }
+}
+
+/// The rank of `mode` on `provider_id`: what an agent there may do without
+/// asking. Modes come from the provider's own list, then the canonical ids
+/// its bridge accepts; any other id ranks highest. A tool that isn't a
+/// provider (the routing sentinel `auto`, which runs each turn on whichever
+/// provider routing picks) takes the highest rank `mode` has on any of them.
+pub fn permission_rank(provider_id: &str, mode: &str) -> PermissionRank {
+    if crate::providers::find_provider(provider_id).is_none() {
+        return crate::providers::CATALOG
+            .iter()
+            .map(|p| provider_mode_rank(p.id, mode))
+            .max()
+            .unwrap_or(PermissionRank::Auto);
+    }
+    provider_mode_rank(provider_id, mode)
+}
+
+fn provider_mode_rank(provider_id: &str, mode: &str) -> PermissionRank {
+    match permission_capability(provider_id) {
+        // No tools to authorize.
+        PermissionCapability::None => PermissionRank::ReadOnly,
+        PermissionCapability::ApprovalSandbox { .. } => codex_session_rank(mode, None),
+        PermissionCapability::Modes { modes, .. } => modes
+            .iter()
+            .find(|m| m.id == mode)
+            .map(|m| m.rank)
+            .or_else(|| {
+                canonical_mode_ranks(provider_id)
+                    .iter()
+                    .find(|(id, _)| *id == mode)
+                    .map(|(_, rank)| *rank)
+            })
+            .unwrap_or(PermissionRank::Auto),
+    }
+}
+
+/// Codex's sandbox tiers, least to most access.
+pub const CODEX_SANDBOXES: &[&str] = &["read-only", "workspace-write", "danger-full-access"];
+
+/// Codex's approval policy and sandbox for a stored permission mode, or
+/// `None` for an id Codex doesn't know. Codex's own approval ids pass
+/// through; the Fleet-canonical ids map onto both axes.
+pub fn codex_policy(mode: &str) -> Option<(&'static str, &'static str)> {
+    Some(match mode {
+        "default" | "untrusted" => ("untrusted", "workspace-write"),
+        "acceptEdits" | "on-request" => ("on-request", "workspace-write"),
+        "bypassPermissions" | "dontAsk" | "never" => ("never", "danger-full-access"),
+        "plan" => ("never", "read-only"),
+        _ => return None,
+    })
+}
+
+/// The rank of one Codex approval policy in one sandbox.
+pub fn codex_rank(approval: &str, sandbox: &str) -> PermissionRank {
+    use PermissionRank::*;
+    match (approval, sandbox) {
+        // Never asks, and the sandbox blocks every write.
+        ("never", "read-only") => ReadOnly,
+        // Asks before anything but a few known read-only commands.
+        ("untrusted", _) => Ask,
+        // Runs inside the sandbox without asking, and asks to leave it.
+        ("on-request", "read-only") => Ask,
+        ("on-request", "workspace-write") => AcceptEdits,
+        // Never asks outside a read-only sandbox, or runs with no sandbox.
+        _ => Auto,
+    }
+}
+
+/// The rank of a Codex session in `mode`, in the sandbox it gets: the
+/// session's override when Codex knows it, as the bridge applies it, else
+/// the mode's own. An unknown mode ranks highest.
+pub fn codex_session_rank(mode: &str, sandbox_override: Option<&str>) -> PermissionRank {
+    let Some((approval, derived)) = codex_policy(mode) else {
+        return PermissionRank::Auto;
+    };
+    let sandbox = sandbox_override
+        .filter(|s| CODEX_SANDBOXES.contains(s))
+        .unwrap_or(derived);
+    codex_rank(approval, sandbox)
 }
 
 /// Per-tool allow/deny matrix for agents that expose one (§9). Tool
@@ -370,12 +530,147 @@ mod tests {
             modes: &[PermMode {
                 id: "default",
                 label: "Ask permissions",
+                rank: PermissionRank::Ask,
             }],
             sandbox: None,
         };
         let v = serde_json::to_value(cap).unwrap();
         assert_eq!(v["kind"], "modes");
         assert_eq!(v["modes"][0]["id"], "default");
+        // The rank stays in the backend; the picker's payload is unchanged.
+        assert_eq!(
+            v["modes"][0],
+            serde_json::json!({"id": "default", "label": "Ask permissions"})
+        );
+    }
+
+    /// Each provider's own bypass and auto-approve modes rank with Claude's
+    /// `bypassPermissions`, so the clamps can't be stepped around through
+    /// another provider's vocabulary.
+    #[test]
+    fn auto_approve_modes_rank_highest_on_every_provider() {
+        for (provider, mode) in [
+            ("claude-code", "bypassPermissions"),
+            ("grok-build", "bypassPermissions"),
+            ("grok-build", "agent"),
+            ("cursor-cli", "agent"),
+            ("github-copilot", "autopilot"),
+            ("kimi-code", "yolo"),
+            ("antigravity-cli", "always-proceed"),
+            ("antigravity-sdk", "always-proceed"),
+            ("opencode", "build"),
+            ("hermes-agent", "bypassPermissions"),
+            ("codex-cli", "never"),
+            ("codex-cli", "bypassPermissions"),
+            ("openai", "bypassPermissions"),
+        ] {
+            assert_eq!(
+                permission_rank(provider, mode),
+                PermissionRank::Auto,
+                "{provider} {mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_modes_rank_highest() {
+        for provider in [
+            "claude-code",
+            "codex-cli",
+            "cursor-cli",
+            "kimi-code",
+            "openai",
+        ] {
+            for mode in [
+                "",
+                "nope",
+                "dontAsk",
+                "Default",
+                "dangerouslySkipPermissions",
+            ] {
+                assert_eq!(
+                    permission_rank(provider, mode),
+                    PermissionRank::Auto,
+                    "{provider} {mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn modes_rank_by_what_their_bridge_does() {
+        use PermissionRank::*;
+        for (provider, mode, rank) in [
+            ("claude-code", "plan", ReadOnly),
+            ("claude-code", "default", Ask),
+            ("claude-code", "acceptEdits", AcceptEdits),
+            ("cursor-cli", "plan", ReadOnly),
+            ("cursor-cli", "ask", Ask),
+            ("cursor-cli", "default", Ask),
+            // Copilot and Kimi run `plan` as ask; so do Hermes and the
+            // agentic runner, which have no plan mode.
+            ("github-copilot", "plan", Ask),
+            ("github-copilot", "ask", Ask),
+            ("github-copilot", "acceptEdits", AcceptEdits),
+            ("kimi-code", "plan", Ask),
+            ("hermes-agent", "plan", Ask),
+            ("openai", "plan", Ask),
+            ("openai", "default", Ask),
+            ("opencode", "plan", Ask),
+            // OpenCode runs the canonical ids in its `build` agent.
+            ("opencode", "default", Auto),
+            ("antigravity-cli", "request-review", Ask),
+            ("antigravity-cli", "proceed-in-sandbox", AcceptEdits),
+            ("antigravity-cli", "default", Ask),
+            // Codex, by approval policy in the mode's own sandbox.
+            ("codex-cli", "plan", ReadOnly),
+            ("codex-cli", "untrusted", Ask),
+            ("codex-cli", "default", Ask),
+            ("codex-cli", "on-request", AcceptEdits),
+            ("codex-cli", "acceptEdits", AcceptEdits),
+            // No tools at all.
+            ("perplexity", "bypassPermissions", ReadOnly),
+        ] {
+            assert_eq!(permission_rank(provider, mode), rank, "{provider} {mode}");
+        }
+    }
+
+    /// Codex's sandbox override is half of its permission: `never` asks
+    /// nothing, and only the read-only sandbox keeps that harmless.
+    #[test]
+    fn codex_ranks_the_sandbox_it_actually_gets() {
+        use PermissionRank::*;
+        assert_eq!(codex_session_rank("plan", Some("danger-full-access")), Auto);
+        assert_eq!(codex_session_rank("plan", Some("workspace-write")), Auto);
+        assert_eq!(
+            codex_session_rank("on-request", Some("danger-full-access")),
+            Auto
+        );
+        assert_eq!(codex_session_rank("on-request", Some("read-only")), Ask);
+        assert_eq!(codex_session_rank("never", Some("read-only")), ReadOnly);
+        assert_eq!(
+            codex_session_rank("untrusted", Some("danger-full-access")),
+            Ask
+        );
+        // An override Codex doesn't know is ignored, as the bridge ignores it.
+        assert_eq!(codex_session_rank("plan", Some("bogus")), ReadOnly);
+        assert_eq!(codex_session_rank("nope", None), Auto);
+    }
+
+    /// `auto` routes each turn to some provider, so a mode ranks as high as
+    /// it does on any of them.
+    #[test]
+    fn a_tool_that_is_not_a_provider_takes_the_highest_rank_of_any() {
+        use PermissionRank::*;
+        assert_eq!(permission_rank("auto", "default"), Auto);
+        assert_eq!(permission_rank("auto", "plan"), Ask);
+        assert_eq!(permission_rank("auto", "bypassPermissions"), Auto);
+    }
+
+    #[test]
+    fn ranks_order_least_to_most() {
+        use PermissionRank::*;
+        assert!(ReadOnly < Ask && Ask < AcceptEdits && AcceptEdits < Auto);
     }
 
     #[test]

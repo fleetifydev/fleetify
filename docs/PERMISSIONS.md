@@ -106,6 +106,33 @@ applies mid-session:
 
 ---
 
+## Spawn and dispatch clamp
+
+An agent can start another agent (`spawn_agent`, the Staff Agent's spawn directive) or hand one
+a task (`dispatch_to_agent`, the Staff Agent's dispatch directive). Neither may produce an agent
+that runs with more permissions than the one that asked. Each mode has a **rank**, set per
+provider in `capabilities.rs` (`PermMode::rank`, `permission_rank`), by what that provider's
+bridge does with it:
+
+| Rank | Meaning | Examples |
+|---|---|---|
+| read-only | reads, no edits or commands | Claude/Grok/Cursor `plan`, Codex `plan` (`never` + `read-only`), Perplexity |
+| ask | asks before edits and commands | `default`, Cursor/Copilot/Kimi `ask`, Codex `untrusted`, Copilot/Kimi/Hermes/HTTP `plan` (run as ask), OpenCode `plan`, Antigravity `request-review` |
+| accept edits | edits without asking, or a middle tier | `acceptEdits`, Codex `on-request`, Antigravity `proceed-in-sandbox` |
+| auto | runs tools without asking | `bypassPermissions`, Kimi `yolo`, Copilot `autopilot`, Antigravity `always-proceed`, Cursor/Grok `agent`, OpenCode `build`, Codex `never` |
+
+- A mode a provider doesn't list ranks **auto**. A tool that isn't a provider (the `auto`
+  routing sentinel) takes the highest rank the mode has on any provider.
+- Codex ranks its approval policy in the sandbox the session actually gets, so `plan` with a
+  `danger-full-access` sandbox override ranks auto.
+- The caller ranks by what the user granted it. The target ranks by what it will do: in a
+  container Claude and Antigravity skip their prompts and Codex runs without its own sandbox,
+  so those count.
+- A refused spawn or dispatch comes back to the agent as an error; nothing starts. A dispatch the
+  user approves in the Fleet Hub, or sends with an @mention, isn't clamped.
+
+---
+
 ## Storage & dispatch (brief)
 
 - The chosen mode persists to `session.permission_mode`; the sandbox tier to
@@ -117,5 +144,6 @@ applies mid-session:
 
 ---
 
-*Keep this file in sync with `permission_capability`, `tool_matrix`, and `config_timing` in
+*Keep this file in sync with `permission_capability`, the mode ranks (`permission_rank`),
+`tool_matrix`, and `config_timing` in
 `crates/fleetify-backend/src/providers/capabilities.rs`.*

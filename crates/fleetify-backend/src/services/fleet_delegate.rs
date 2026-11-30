@@ -15,7 +15,9 @@ use serde::Serialize;
 
 use crate::routers::AppState;
 use crate::services::auto_planner::PlanDispatch;
-use crate::services::dispatch_exec::{dispatch_one, read_dispatch_outcome, DispatchSpec};
+use crate::services::dispatch_exec::{
+    dispatch_one, read_dispatch_outcome, DispatchSpec, Requester,
+};
 
 /// Keep at most this many batches; evict the oldest (by `created_at`) over cap.
 const MAX_BATCHES: usize = 40;
@@ -184,7 +186,8 @@ pub fn start_batch(
         };
         tokio::spawn(async move {
             set_status(&bid, idx, DispatchStatus::Running, "", "");
-            match dispatch_one(&st, &caller, &spec).await {
+            // The user approved this plan in the Fleet Hub.
+            match dispatch_one(&st, &caller, &spec, Requester::User).await {
                 Ok((target, join)) => {
                     set_title(&bid, idx, &target.title);
                     // Wait for the bridge run to finish, then read its outcome
