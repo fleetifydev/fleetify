@@ -10,8 +10,7 @@
 //! The diff and the repository state reach the CLI on stdin, so it runs in
 //! the user's private helper folder ([`fleetify_core::helper_cwd`]), not in
 //! the repository: a CLI loads settings, hooks, MCP servers and instructions
-//! from the folder it starts in, and a repository's are whatever its authors
-//! committed.
+//! from the folder it starts in, and a helper run loads only the user's own.
 //!
 //! Faithful with main.cjs: same prompts, same diff-prep, same parsing,
 //! same truncation thresholds (30 kB commit diff, 60 kB PR diff,
@@ -34,7 +33,7 @@ use crate::shell::git;
 // `--tools ""` offers none, and `--disallowedTools` denies the ones that read
 // files, run commands or reach the network should any be offered, ahead of
 // any rule of the user's that allows them. The model answers from the prompt
-// alone, which carries a diff anyone could have written.
+// alone.
 const CLAUDE: (&str, &[&str]) = (
     "claude",
     &[
@@ -1876,7 +1875,7 @@ mod tests {
 
     /// The helper CLIs load no project or shared-folder configuration.
     /// Claude Code reads the user's own settings only, with no MCP server
-    /// and no tools: the diff it is handed holds text anyone can write.
+    /// and no tools.
     /// Codex runs read-only, and outside any repository, as the folder it
     /// starts in isn't one.
     #[test]

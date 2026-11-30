@@ -53,11 +53,9 @@ pub async fn call_haiku(
     // ~7 s isolated), so every analyze timed out and tripped the breaker.
     // `--strict-mcp-config` drops MCP servers, `--setting-sources
     // project,local` skips the user's settings/hooks, and the cwd (set
-    // below) is the user's private helper folder, so the project and local
-    // settings it reads, and the CLAUDE.md it discovers, are none: never a
-    // project's, nor a shared folder's such as the temp folder, where any
-    // local account can leave a `.claude/settings.json`. OAuth still
-    // works — only `--bare` disables keychain auth, which we don't pass.
+    // below) is the user's private helper folder, which holds no project or
+    // local settings and no CLAUDE.md. OAuth still works — only `--bare`
+    // disables keychain auth, which we don't pass.
     let mut args: Vec<String> = vec![
         "--print".into(),
         "--strict-mcp-config".into(),
@@ -489,9 +487,7 @@ mod tests {
     }
 
     /// A helper run starts in the user's private helper folder under
-    /// Fleetify's home, never in the shared temp folder, where any local
-    /// account can leave a `.claude/settings.json` or a `CLAUDE.md` for the
-    /// CLI to load. It keeps the flags that load no MCP server and no
+    /// Fleetify's home. It keeps the flags that load no MCP server and no
     /// settings of the user's, and offers the model no tools. Both ways of running one, against a stand-in
     /// `claude` on PATH that records its folder and its arguments.
     #[cfg(unix)]

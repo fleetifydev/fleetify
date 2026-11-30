@@ -169,8 +169,7 @@ fn inventory_command(py: &std::path::Path, cwd: &std::path::Path) -> tokio::proc
 ///
 /// It runs in the user's private helper folder
 /// ([`fleetify_core::helper_cwd`]), not in a project: the inventory is the
-/// same wherever it is read, and the folder a run starts in holds files
-/// (`.env`, modules) that whoever wrote the project chose.
+/// same wherever it is read.
 pub async fn list_provider_models() -> Result<(Vec<ModelInfo>, Option<String>)> {
     let py = resolve_hermes_python().ok_or_else(|| anyhow!("hermes venv python not found"))?;
     let cwd = fleetify_core::helper_cwd::helper_cwd()

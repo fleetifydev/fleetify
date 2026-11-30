@@ -4889,11 +4889,10 @@ mod tests {
         );
     }
 
-    /// A remote a recovery pushes to is a remote the repository has. Git
-    /// takes any other name as a path, and a bare repository committed into
-    /// the project under that name would run its own hooks on the push.
-    /// Here two are, `upstream` and `origin`, in a repository with no
-    /// remote, and their `pre-receive` hooks leave a marker.
+    /// A remote a recovery pushes to is a remote the repository has
+    /// configured, never a folder of the project with that name. Here two
+    /// such folders, `upstream` and `origin`, are bare repositories whose
+    /// `pre-receive` hooks leave a marker, in a repository with no remote.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_recovery_pushes_only_to_a_configured_remote() {

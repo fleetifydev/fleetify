@@ -5,8 +5,7 @@
 //! folders above it: Claude Code its `.claude/` settings and `CLAUDE.md`,
 //! Codex its `AGENTS.md`, Python run with `-c` its modules. A helper run
 //! starts in a folder of the user's own under Fleetify's home, which only the
-//! user can enter. So whatever it reads there is the user's own, never a
-//! project's and never a shared folder's, such as the system temp folder.
+//! user can enter, so the configuration it reads is the user's own.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -176,8 +175,7 @@ mod tests {
         assert_eq!(mode & 0o777, 0o755, "{mode:o}");
     }
 
-    /// A home others may write to is closed to them: they could put a
-    /// folder of their own in place of the helper folder.
+    /// A home others may write to is closed to their writes.
     #[cfg(unix)]
     #[test]
     fn a_home_others_may_write_to_is_closed_to_them() {
