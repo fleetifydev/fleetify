@@ -88,7 +88,7 @@ pub async fn start(server_name: &str, config: &Value) -> Result<String> {
     // A plugin's server always signs in through discovery and its checks:
     // a stored block may be one the plugin shipped (an older build kept it),
     // naming endpoints of the plugin's choosing.
-    let plugin_owned = crate::services::plugins::state::mcp_owner(server_name).is_some();
+    let plugin_owned = crate::services::plugins::state::is_plugin_owned(server_name);
     // Resolve the oauth block — manual or discovered.
     let manual_oauth = config.get("oauth").filter(|_| !plugin_owned).and_then(|o| {
         // Only treat as "complete" if all three required fields are present.

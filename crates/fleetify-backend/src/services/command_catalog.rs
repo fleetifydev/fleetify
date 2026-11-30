@@ -145,7 +145,7 @@ fn plugin_components(
     vendors.sort_unstable();
     vendors.dedup();
 
-    let state = crate::services::plugins::state::load();
+    let state = crate::services::plugins::state::toggles();
     for root in plugin_dirs {
         if !root.is_dir() {
             continue;

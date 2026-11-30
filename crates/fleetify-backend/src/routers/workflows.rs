@@ -33,7 +33,7 @@ async fn list_workflows(State(st): State<AppState>) -> Json<Value> {
         return Json(Value::Array(Vec::new()));
     };
     let mut out: Vec<Value> = Vec::new();
-    let state = crate::services::plugins::state::load();
+    let state = crate::services::plugins::state::toggles();
     for entry in rd.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -114,7 +114,7 @@ async fn run_workflow(
     let wf_path = candidates
         .into_iter()
         .find(|p| p.is_file())
-        .filter(|_| crate::services::plugins::state::load().is_enabled(&install_id));
+        .filter(|_| crate::services::plugins::state::toggles().is_enabled(&install_id));
     let Some(wf_path) = wf_path else {
         let run_id = workflows::allocate_run(&name, &install_id, &user.id, "", &[]);
         workflows::finish_run(

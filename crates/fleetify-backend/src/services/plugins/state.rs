@@ -120,6 +120,56 @@ impl StateDoc {
     }
 }
 
+/// The plugins' on/off states, for code that decides what runs. Fails
+/// closed: when the state file exists but can't be read or parsed, every
+/// plugin counts as off (an empty state would count every one as on).
+pub enum Toggles {
+    Known(StateDoc),
+    Unreadable,
+}
+
+impl Toggles {
+    pub fn is_enabled(&self, install_id: &str) -> bool {
+        match self {
+            Toggles::Known(doc) => doc.is_enabled(install_id),
+            Toggles::Unreadable => false,
+        }
+    }
+}
+
+pub fn toggles() -> Toggles {
+    match load_for_update() {
+        Ok(doc) => Toggles::Known(doc),
+        Err(e) => {
+            tracing::warn!(target: "plugins.state", "plugin state unreadable, treating every plugin as off: {e}");
+            Toggles::Unreadable
+        }
+    }
+}
+
+/// The MCP server names in every installed plugin's `mcp.json`: the names
+/// a plugin may own, when the record of which it does can't be read.
+fn names_in_installed_plugins() -> std::collections::BTreeSet<String> {
+    let Ok(rd) = std::fs::read_dir(fleetify_dir().join("plugins")) else {
+        return Default::default();
+    };
+    rd.flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| super::mcp_materialize::read_plugin_mcp(&e.path()))
+        .flatten()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Whether a plugin owns the MCP server `name`. When the state file can't
+/// be read, any name an installed plugin ships counts as the plugin's.
+pub fn is_plugin_owned(name: &str) -> bool {
+    match toggles() {
+        Toggles::Known(_) => mcp_owner(name).is_some(),
+        Toggles::Unreadable => names_in_installed_plugins().contains(name),
+    }
+}
+
 pub fn load() -> StateDoc {
     load_for_update().unwrap_or_default()
 }
@@ -238,14 +288,18 @@ pub fn mcp_owner(name: &str) -> Option<String> {
 }
 
 /// The MCP servers of plugins that are turned off: no session mounts them
-/// and no probe starts them.
+/// and no probe starts them. Fails closed with the state file (`toggles`).
 pub fn disabled_mcp_names() -> std::collections::BTreeSet<String> {
-    load()
-        .plugins
-        .into_values()
-        .filter(|st| !st.master_enabled)
-        .flat_map(|st| st.mcp_servers.unwrap_or_default())
-        .collect()
+    match toggles() {
+        Toggles::Known(doc) => doc
+            .plugins
+            .into_values()
+            .filter(|st| !st.master_enabled)
+            .flat_map(|st| st.mcp_servers.unwrap_or_default())
+            .collect(),
+        // Every plugin counts as off, and any name one ships as its own.
+        Toggles::Unreadable => names_in_installed_plugins(),
+    }
 }
 
 /// Forget an install entirely (on uninstall). A reinstall starts afresh.
@@ -436,6 +490,33 @@ mod tests {
             assert!(set_master_enabled("p2", false).is_err());
             assert!(set_origin("p2", "src", "").is_err());
             assert_eq!(std::fs::read_to_string(state_path()).unwrap(), broken);
+        });
+    }
+
+    /// Regression: a state file that couldn't be read loaded as empty, and
+    /// an empty state means every plugin is on. Code deciding what runs now
+    /// treats every plugin as off then, and every installed plugin's MCP
+    /// servers as theirs.
+    #[test]
+    fn an_unreadable_state_file_turns_every_plugin_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            std::env::remove_var("FLEETIFY_HOME");
+            let plugin = fleetify_dir().join("plugins/p");
+            std::fs::create_dir_all(&plugin).unwrap();
+            std::fs::write(
+                plugin.join("mcp.json"),
+                r#"{"mcpServers": {"p_srv": {"type": "stdio", "command": "x"}}}"#,
+            )
+            .unwrap();
+            assert!(toggles().is_enabled("p"));
+            assert!(!is_plugin_owned("p_srv"));
+
+            std::fs::write(state_path(), r#"{"p": {"master_enabled": true},}"#).unwrap();
+            assert!(!toggles().is_enabled("p"));
+            assert!(disabled_mcp_names().contains("p_srv"));
+            assert!(is_plugin_owned("p_srv"));
+            assert!(!is_plugin_owned("mine"));
         });
     }
 }

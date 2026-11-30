@@ -74,7 +74,7 @@ fn plugin_prompts(seen: &mut BTreeSet<String>, out: &mut Vec<PromptSummary>) {
     };
     let mut plugin_dirs: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     plugin_dirs.sort();
-    let state = crate::services::plugins::state::load();
+    let state = crate::services::plugins::state::toggles();
     for root in plugin_dirs {
         if !root.is_dir() {
             continue;
