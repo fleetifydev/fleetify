@@ -492,6 +492,10 @@ export interface WSPermissionRequest {
   tool_name: string;
   tool_description?: string;
   command: string;
+  /** Whether the call can be always-allowed, as the backend decided from
+   *  the call itself (never for the browser's eval, nor for a name that is
+   *  only a tool kind or a protocol method). */
+  can_always_allow?: boolean;
 }
 
 /** Emitted by the agentic loop's permission gate when the session's mode

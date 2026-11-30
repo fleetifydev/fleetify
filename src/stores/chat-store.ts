@@ -8,6 +8,9 @@ export interface PermissionRequest {
   tool_name: string;
   tool_description?: string;
   command: string;
+  /** Whether the card offers "Always allow": the backend's decision
+   *  (`can_always_allow` on `tool_permission_request`). Absent means yes. */
+  can_always_allow?: boolean;
   /** Wall-clock millis at which the request was registered. Captured
    *  ONCE in setPermissionRequest so any consumer rendering relative
    *  time ("3s ago", "1m ago") gets a stable origin. Without this,

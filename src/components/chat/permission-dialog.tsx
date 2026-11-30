@@ -70,9 +70,9 @@ export function PermissionDialog({
   const meta = VARIANT_META[variant];
   const isQuestion = variant === "question";
   const isPlan     = variant === "plan";
-  // Questions are answered once; the browser's eval is asked about each
-  // time (canAlwaysAllow).
-  const offerAlways = !isQuestion && canAlwaysAllow(request.tool_name);
+  // Questions are answered once, and so is a call the backend says can't
+  // be always-allowed (canAlwaysAllow).
+  const offerAlways = !isQuestion && canAlwaysAllow(request);
 
   /* Keyboard shortcuts.
    *
@@ -110,7 +110,7 @@ export function PermissionDialog({
       if (!isOnScreen(rootRef.current)) return;
       e.preventDefault();
       if (shortcut === "deny") onDeny(request.id, request.tool_name);
-      // A question, or the browser's eval, can't be always-allowed:
+      // A question, or a call the backend says can't be always-allowed:
       // Mod+Shift+Enter answers it once.
       else if (shortcut === "allowAlways" && offerAlways) onAllowAlways(request.id, request.tool_name);
       else onAllow(request.id, request.tool_name);
@@ -258,8 +258,9 @@ export function PermissionDialog({
                 <kbd style={{ fontFamily: MONO, fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd>
               </button>
 
-              {/* Always allow — hidden for questions and the browser's
-                  eval. Highest weight, bright surface, primary CTA. */}
+              {/* Always allow — hidden for questions and for calls the
+                  backend says can't be always-allowed. Highest weight,
+                  bright surface, primary CTA. */}
               {offerAlways && (
                 <button
                   className="perm-btn"

@@ -1216,9 +1216,9 @@ export function ChatInput({
       if (!isOnScreen(wrapperRef.current)) return;
       e.preventDefault();
       if (shortcut === "deny") onPermissionDeny?.(permissionRequest.id, permissionRequest.tool_name);
-      // The browser's eval can't be always-allowed: Mod+Shift+Enter allows
-      // it once (canAlwaysAllow).
-      else if (shortcut === "allowAlways" && canAlwaysAllow(permissionRequest.tool_name)) onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
+      // A call the backend says can't be always-allowed: Mod+Shift+Enter
+      // allows it once (canAlwaysAllow).
+      else if (shortcut === "allowAlways" && canAlwaysAllow(permissionRequest)) onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
       else onPermissionAllow?.(permissionRequest.id, permissionRequest.tool_name);
     };
     window.addEventListener("keydown", handler);
@@ -3342,7 +3342,7 @@ export function ChatInput({
                       }}
                     >Allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd></button>
 
-                    {canAlwaysAllow(permissionRequest.tool_name) && <button
+                    {canAlwaysAllow(permissionRequest) && <button
                       onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
                       onMouseDown={e => e.preventDefault()}
                       onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}

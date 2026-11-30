@@ -13,32 +13,24 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 import { ChatInput } from "../chat-input";
 import { PermissionDialog } from "../permission-dialog";
-import { canAlwaysAllow } from "@/lib/always-allow";
 import type { PermissionRequest } from "@/stores/chat-store";
 
-// The browser's eval runs any script in whatever page it is on, so the
-// backend asks about it every time; the cards don't offer "Always allow".
+// The backend decides from the call whether it can be always-allowed (never
+// for the browser's eval, however the agent names it) and says so in
+// can_always_allow; the cards follow it rather than the name.
 const evalRequest: PermissionRequest = {
   id: "req-eval",
-  tool_name: "mcp__fleet_browser__eval",
+  tool_name: "eval (fleet_browser MCP Server)",
   command: "{\"script\":\"document.cookie\"}",
+  can_always_allow: false,
 };
-const navigateRequest: PermissionRequest = { ...evalRequest, id: "req-nav", tool_name: "mcp__fleet_browser__navigate" };
+const navigateRequest: PermissionRequest = {
+  ...evalRequest, id: "req-nav", tool_name: "fleet_browser: navigate", can_always_allow: true,
+};
 
 afterEach(() => cleanup());
 
-describe("canAlwaysAllow", () => {
-  it("is false for the browser's eval only, however the agent names it", () => {
-    for (const name of ["mcp__fleet_browser__eval", "MCP__FLEET_BROWSER__EVAL", "fleet_browser.eval", "fleet_browser_eval"]) {
-      expect(canAlwaysAllow(name), name).toBe(false);
-    }
-    for (const name of ["mcp__fleet_browser__navigate", "mcp__fleet_browser__evaluate_later", "mcp__other__eval", "Bash", "eval", ""]) {
-      expect(canAlwaysAllow(name), name).toBe(true);
-    }
-  });
-});
-
-describe("The permission card for the browser's eval", () => {
+describe("A permission card the backend says can't be always-allowed", () => {
   it("has no Always allow button, and Mod+Shift+Enter allows it once", () => {
     const onAllow = vi.fn();
     const onAllowAlways = vi.fn();
@@ -46,12 +38,23 @@ describe("The permission card for the browser's eval", () => {
     expect(screen.queryByText("Always allow")).toBeNull();
     fireEvent.keyDown(window, { key: "Enter", ctrlKey: true, shiftKey: true });
     expect(onAllowAlways).not.toHaveBeenCalled();
-    expect(onAllow).toHaveBeenCalledWith("req-eval", "mcp__fleet_browser__eval");
+    expect(onAllow).toHaveBeenCalledWith("req-eval", "eval (fleet_browser MCP Server)");
   });
 
-  it("keeps Always allow for the other browser tools", () => {
+  it("keeps Always allow when the backend allows it, or doesn't say", () => {
     render(<PermissionDialog request={navigateRequest} onAllow={vi.fn()} onAllowAlways={vi.fn()} onDeny={vi.fn()} />);
     expect(screen.getByText("Always allow")).toBeInTheDocument();
+    cleanup();
+    const { can_always_allow: _omitted, ...unsaid } = navigateRequest;
+    void _omitted;
+    render(<PermissionDialog request={unsaid} onAllow={vi.fn()} onAllowAlways={vi.fn()} onDeny={vi.fn()} />);
+    expect(screen.getByText("Always allow")).toBeInTheDocument();
+  });
+
+  it("follows the flag, not the name", () => {
+    const bash: PermissionRequest = { id: "req-b", tool_name: "Bash", command: "ls", can_always_allow: false };
+    render(<PermissionDialog request={bash} onAllow={vi.fn()} onAllowAlways={vi.fn()} onDeny={vi.fn()} />);
+    expect(screen.queryByText("Always allow")).toBeNull();
   });
 
   it("has no Always allow button inline in the composer either", () => {
@@ -67,6 +70,6 @@ describe("The permission card for the browser's eval", () => {
     expect(screen.queryByText("Always allow")).toBeNull();
     fireEvent.keyDown(window, { key: "Enter", ctrlKey: true, shiftKey: true });
     expect(onAllowAlways).not.toHaveBeenCalled();
-    expect(onAllow).toHaveBeenCalledWith("req-eval", "mcp__fleet_browser__eval");
+    expect(onAllow).toHaveBeenCalledWith("req-eval", "eval (fleet_browser MCP Server)");
   });
 });

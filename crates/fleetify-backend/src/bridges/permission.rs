@@ -83,11 +83,12 @@ impl PermissionSession {
     where
         F: Fn(Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
     {
+        // Whether this call may be always-allowed, decided from the call
+        // itself (can_always_allow). The card offers "Always allow" only when
+        // it may, and the set is consulted only then.
+        let always_ok = can_always_allow(&tool_name, &tool_input);
         // Fast-path: always-allow set hit.
-        if !tool_name.is_empty()
-            && !never_always_allowed(&tool_name)
-            && self.always_allow.lock().await.contains(&tool_name)
-        {
+        if always_ok && self.always_allow.lock().await.contains(&tool_name) {
             tracing::debug!(target: "perm", tool = %tool_name, "auto-allow (always_allow)");
             return true;
         }
@@ -101,6 +102,7 @@ impl PermissionSession {
             "tool_name": tool_name,
             "tool_description": Value::Null,
             "command": format_command(&tool_name, &tool_input),
+            "can_always_allow": always_ok,
         });
         send_payload(payload).await;
 
@@ -131,8 +133,10 @@ impl PermissionSession {
 
     /// Record an always-allow entry. Empty `tool_name` is a no-op
     /// (defensive — the renderer sends `""` when it didn't get the
-    /// name from the bridge in time), and so is a tool that is asked
-    /// about every time ([`never_always_allowed`]).
+    /// name from the bridge in time), and so is a name that rules it out
+    /// ([`never_always_allowed`]). The request itself is checked again
+    /// each time ([`can_always_allow`]), so a recorded name never lets
+    /// the browser's `eval` or an untitled call through.
     pub async fn allow_always(&self, tool_name: &str) {
         if tool_name.is_empty() || never_always_allowed(tool_name) {
             return;
@@ -152,18 +156,124 @@ impl PermissionSession {
     }
 }
 
-/// Whether `tool_name` is asked about every time, whatever "Always allow"
-/// said before: the browser's `eval`, which runs any script in whatever page
-/// the browser is on, so one approval can't stand for the next. Matched as
-/// the agents name it: `mcp__fleet_browser__eval`, `fleet_browser.eval`,
-/// `fleet_browser_eval` and the like, in any letter case.
+/// Whether a name alone rules out "Always allow": the browser's `eval`
+/// however it is spelled ([`label_names_browser_eval`]), an ACP tool kind
+/// (the bridges' stand-in for a missing title), or one of Codex's generic
+/// approval methods. Such a name is never recorded as always-allowed.
 pub fn never_always_allowed(tool_name: &str) -> bool {
-    let name = tool_name.to_ascii_lowercase();
-    let Some(rest) = name.strip_suffix("eval") else {
-        return false;
-    };
-    let server = rest.trim_end_matches(['_', '.', '/', ':', '-']);
-    server.len() < rest.len() && server.ends_with("fleet_browser")
+    label_names_browser_eval(tool_name) || is_acp_kind(tool_name) || is_codex_method(tool_name)
+}
+
+/// Whether the user may "Always allow" this call. Decided from the call
+/// itself, since only Claude names its tools precisely: the ACP bridges pass
+/// the free-form `toolCall.title`, or its kind when there is none, and Codex
+/// passes the JSON-RPC method. So it is false:
+///
+/// - for the browser's `eval`, which runs any script in whatever page the
+///   browser is on, so one approval can't stand for the next. It is
+///   recognised by its name, an ACP call's title and raw input, or a Codex
+///   call's `server` and `tool` ([`is_browser_eval_call`]);
+/// - for a name that says nothing about the tool: an empty one, an ACP call
+///   without a title, an ACP kind, or a Codex approval method.
+///
+/// `tool_permission_request` carries the answer (`can_always_allow`), so the
+/// card offers "Always allow" only when it is true.
+pub fn can_always_allow(tool_name: &str, tool_input: &Value) -> bool {
+    !(tool_name.trim().is_empty()
+        || never_always_allowed(tool_name)
+        || is_browser_eval_call(tool_name, tool_input)
+        || is_acp_call_without_title(tool_input))
+}
+
+/// The words of a label, lowercase: every run of other characters is a
+/// separator, so `mcp__fleet_browser__eval`, `fleet_browser: eval` and
+/// `eval (fleet_browser MCP Server)` all give `fleet`, `browser` and `eval`.
+fn label_words(label: &str) -> Vec<String> {
+    label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Whether the words hold `fleet` followed by `browser`: the server's name,
+/// `fleet_browser` or `fleet-browser`.
+fn names_fleet_browser(words: &[String]) -> bool {
+    words
+        .windows(2)
+        .any(|w| w[0] == "fleet" && w[1] == "browser")
+}
+
+/// Whether a label names the browser server's `eval` tool.
+fn label_names_browser_eval(label: &str) -> bool {
+    let words = label_words(label);
+    names_fleet_browser(&words) && words.iter().any(|w| w == "eval")
+}
+
+/// Whether the call is the browser's `eval`, however its bridge reports it:
+/// - a name or ACP title naming it ([`label_names_browser_eval`]);
+/// - a name or ACP title with the word `eval` and a raw input that carries
+///   a `script` string, as the browser's `eval` takes (another server's
+///   `eval` tool shaped like it is asked about each time too);
+/// - a Codex call whose `server` is the browser's and whose `tool` is `eval`,
+///   at the top of its params or in its `item`.
+fn is_browser_eval_call(tool_name: &str, input: &Value) -> bool {
+    let tool_call = input.get("toolCall");
+    let title = tool_call
+        .and_then(|tc| tc.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if label_names_browser_eval(tool_name) || label_names_browser_eval(title) {
+        return true;
+    }
+    let says_eval = |label: &str| label_words(label).iter().any(|w| w == "eval");
+    let raw_input = tool_call.and_then(|tc| tc.get("rawInput")).unwrap_or(input);
+    let has_script = raw_input.get("script").is_some_and(Value::is_string);
+    if has_script && (says_eval(tool_name) || says_eval(title)) {
+        return true;
+    }
+    [Some(input), input.get("item")]
+        .into_iter()
+        .flatten()
+        .any(|v| {
+            let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+            names_fleet_browser(&label_words(field("server")))
+                && label_words(field("tool")) == ["eval"]
+        })
+}
+
+/// The ACP tool kinds, which the ACP bridges pass as the name when a call
+/// has no title.
+fn is_acp_kind(name: &str) -> bool {
+    matches!(
+        name,
+        "read"
+            | "edit"
+            | "delete"
+            | "move"
+            | "search"
+            | "execute"
+            | "think"
+            | "fetch"
+            | "switch_mode"
+            | "other"
+    )
+}
+
+/// An ACP permission request (it has a `toolCall`) whose call has no title,
+/// so the name the bridge passed is only its kind or a fallback.
+fn is_acp_call_without_title(input: &Value) -> bool {
+    input.get("toolCall").is_some_and(|tc| {
+        tc.get("title")
+            .and_then(Value::as_str)
+            .is_none_or(|title| title.trim().is_empty())
+    })
+}
+
+/// Codex's approval methods, which its bridge passes as the name.
+fn is_codex_method(name: &str) -> bool {
+    name.ends_with("/requestApproval")
+        || matches!(name, "execCommandApproval" | "applyPatchApproval")
 }
 
 /// Human-readable single-line description of what the tool will do.
@@ -353,6 +463,132 @@ mod tests {
         ] {
             assert!(!never_always_allowed(name), "{name}");
         }
+    }
+
+    /// The `tool_permission_request` a call sends, answered with a denial.
+    async fn payload_for(tool_name: &str, tool_input: Value) -> Value {
+        let s = Arc::new(PermissionSession::new());
+        let sent = Arc::new(std::sync::Mutex::new(None::<Value>));
+        let (s2, sent2) = (Arc::clone(&s), Arc::clone(&sent));
+        let h = s.make_handler(move |payload| {
+            *sent2.lock().unwrap() = Some(payload.clone());
+            let s2 = Arc::clone(&s2);
+            Box::pin(async move {
+                let id = payload["id"].as_str().unwrap().to_string();
+                tokio::spawn(async move {
+                    s2.resolve(&id, false).await;
+                });
+            })
+        });
+        h(tool_name.into(), tool_input).await;
+        let payload = sent.lock().unwrap().take().expect("a request was sent");
+        payload
+    }
+
+    /// An ACP `session/request_permission` params object.
+    fn acp(tool_call: Value) -> Value {
+        json!({ "sessionId": "s", "toolCall": tool_call, "options": [] })
+    }
+
+    #[tokio::test]
+    async fn the_request_says_whether_the_call_can_be_always_allowed() {
+        let payload = payload_for("Bash", json!({ "command": "ls" })).await;
+        assert_eq!(payload["can_always_allow"], true, "{payload}");
+        assert_eq!(payload["type"], "tool_permission_request");
+        let payload = payload_for("mcp__fleet_browser__eval", json!({ "script": "1" })).await;
+        assert_eq!(payload["can_always_allow"], false, "{payload}");
+    }
+
+    #[test]
+    fn the_browsers_eval_is_never_always_allowed_however_the_agent_reports_it() {
+        let eval_calls = [
+            // Claude: the MCP tool name.
+            ("mcp__fleet_browser__eval", json!({ "script": "1" })),
+            // ACP agents: a free-form title, sometimes with the raw input.
+            (
+                "fleet_browser: eval",
+                acp(json!({ "title": "fleet_browser: eval", "kind": "other" })),
+            ),
+            (
+                "eval (fleet_browser MCP Server)",
+                acp(json!({ "title": "eval (fleet_browser MCP Server)", "kind": "other" })),
+            ),
+            (
+                "eval",
+                acp(json!({ "title": "eval", "kind": "other", "rawInput": { "script": "1" } })),
+            ),
+            // Codex: the server and tool, beside a generic method.
+            (
+                "mcpServer/toolCall/requestApproval",
+                json!({ "server": "fleet_browser", "tool": "eval", "arguments": { "script": "1" } }),
+            ),
+            (
+                "Run tool",
+                json!({ "item": { "type": "mcpToolCall", "server": "fleet-browser", "tool": "eval" } }),
+            ),
+        ];
+        for (name, input) in eval_calls {
+            assert!(!can_always_allow(name, &input), "{name}: {input}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_only_a_kind_or_a_protocol_method_is_never_always_allowed() {
+        let generic = [
+            // An ACP call without a title: its kind stands in.
+            ("other", acp(json!({ "kind": "other" }))),
+            ("execute", acp(json!({ "kind": "execute", "title": "" }))),
+            ("custom", acp(json!({ "kind": "custom" }))),
+            // Codex's approval methods.
+            (
+                "item/commandExecution/requestApproval",
+                json!({ "command": "ls" }),
+            ),
+            ("item/fileChange/requestApproval", json!({})),
+            ("execCommandApproval", json!({})),
+            ("", json!({})),
+        ];
+        for (name, input) in generic {
+            assert!(!can_always_allow(name, &input), "{name:?}: {input}");
+        }
+        // Calls with a real name still can be.
+        for (name, input) in [
+            ("Bash", json!({ "command": "ls" })),
+            ("Read", json!({ "file_path": "x" })),
+            (
+                "mcp__fleet_browser__navigate",
+                json!({ "url": "https://example.com" }),
+            ),
+            ("mcp__other__eval", json!({ "code": "1" })),
+            (
+                "Run tests",
+                acp(json!({ "title": "Run tests", "kind": "execute" })),
+            ),
+        ] {
+            assert!(can_always_allow(name, &input), "{name}: {input}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kind_or_method_name_is_never_recorded_and_never_skips_the_question() {
+        let s = Arc::new(PermissionSession::new());
+        for name in [
+            "other",
+            "execute",
+            "item/commandExecution/requestApproval",
+            "execCommandApproval",
+        ] {
+            s.allow_always(name).await;
+            assert!(
+                !s.always_allow.lock().await.contains(name),
+                "{name} was recorded"
+            );
+        }
+        // A title an earlier call had recorded doesn't let a call without
+        // one through.
+        s.always_allow.lock().await.insert("other".into());
+        let payload = payload_for("other", acp(json!({ "kind": "other" }))).await;
+        assert_eq!(payload["can_always_allow"], false);
     }
 
     #[tokio::test]
