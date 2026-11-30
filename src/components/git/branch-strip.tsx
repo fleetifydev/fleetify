@@ -1014,6 +1014,11 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     });
 
     if (!folder || !ctx?.branch || !ctx.baseBranch) return;
+    // Only a session's own project gets a PR opened on its behalf. Without a
+    // projectPath the folder is the app's fallback root (under `tauri dev`
+    // the process cwd, `src-tauri/`), and the control-center strip is not
+    // a session's work: neither should ever publish a PR unasked.
+    if (!projectPath || controlCenter) return;
     if (ctx.branch === ctx.baseBranch) return;
     if (!prStatusLoaded) return;
     if (pr) return;
@@ -1118,7 +1123,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       console.warn("[auto-PR] threw (sync)", e);
       autoPrFiredRef.current.delete(folder);
     }
-  }, [folder, ctx?.branch, ctx?.baseBranch, ctx?.plus, ctx?.minus, pr, prStatusLoaded, autoCreating, sessionTitle, githubConnected]);
+  }, [folder, projectPath, controlCenter, ctx?.branch, ctx?.baseBranch, ctx?.plus, ctx?.minus, pr, prStatusLoaded, autoCreating, sessionTitle, githubConnected]);
 
   // Auto-cleanup after merge. When prStatus poll observes the PR
   // flip to MERGED AND we were the ones who triggered the merge

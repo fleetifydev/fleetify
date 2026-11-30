@@ -2,7 +2,7 @@
 //! handlers. Each #[tauri::command] in `shell::ipc` is a thin wrapper
 //! around a pure helper here (testable with real git in a tempdir).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fleetify_core::process::tokio_command;
@@ -15,6 +15,10 @@ pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i3
         let out = tokio_command(bin)
             .args(args)
             .current_dir(cwd)
+            // Nothing can answer a prompt here: fail fast instead of waiting
+            // out the timeout on a credential or passphrase question.
+            .stdin(std::process::Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0")
             .output()
             .await;
         match out {
@@ -35,6 +39,10 @@ pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i3
 async fn git(args: &[&str], cwd: &Path) -> (i32, String, String) {
     run("git", args, cwd, Duration::from_secs(8)).await
 }
+
+/// Budget for git commands that go over the network (fetch): the 8 s local
+/// default cut ordinary fetches of a big repo or on a slow link short.
+const NETWORK_GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The MAIN repo working-tree root for `folder`. For a linked git worktree
 /// this is the PRIMARY checkout (resolved via the shared common git dir),
@@ -318,7 +326,13 @@ async fn gh(args: &[&str], cwd: &Path) -> (i32, String, String) {
     });
 
     let mut cmd = tokio_command(gh_bin());
-    cmd.args(args).current_dir(cwd);
+    cmd.args(args)
+        .current_dir(cwd)
+        // No one can answer an interactive prompt (gh's own, or one from the
+        // git it runs): fail fast instead of hanging until the timeout.
+        .stdin(std::process::Stdio::null())
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
     if let Some(t) = token {
         cmd.env("GH_TOKEN", t);
     }
@@ -1064,6 +1078,46 @@ pub async fn create_pr(
     })
 }
 
+/// The repo `folder` sits inside when it isn't that repo's root: `git init`
+/// there would nest a new repo in the existing one, and the PR flow would
+/// then create a GitHub repo for the subfolder. A session opened on a
+/// subfolder (or, under `tauri dev`, a fallback to the process cwd,
+/// `src-tauri/`) did exactly that. `None` when the folder is a repo root
+/// or isn't in a repo at all.
+async fn enclosing_repo(folder: &Path) -> Option<PathBuf> {
+    if folder.join(".git").exists() {
+        return None;
+    }
+    let (rc, out, _) = run(
+        "git",
+        &["rev-parse", "--show-toplevel"],
+        folder,
+        Duration::from_secs(5),
+    )
+    .await;
+    if rc != 0 {
+        return None;
+    }
+    let top = PathBuf::from(out.trim());
+    let same = match (std::fs::canonicalize(&top), std::fs::canonicalize(folder)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => top == folder,
+    };
+    (!same).then_some(top)
+}
+
+fn inside_repo_failure(folder: &Path, top: &Path) -> Value {
+    json!({
+        "ok": false,
+        "code": "INSIDE_REPO",
+        "error": format!(
+            "{} is inside the git repository {}; open the repository's root folder to create a pull request",
+            folder.display(),
+            top.display()
+        )
+    })
+}
+
 /// Pre-flight a folder before the link-path REST flow: `git init`,
 /// identity seed, initial commit (when no HEAD), feature-branch
 /// carve, and auto-commit of dirty working tree. Same pattern as
@@ -1084,6 +1138,9 @@ async fn ensure_repo_for_link(
             "code": "NO_FOLDER",
             "error": format!("folder doesn't exist: {}", folder.display())
         }));
+    }
+    if let Some(top) = enclosing_repo(folder).await {
+        return Some(inside_repo_failure(folder, &top));
     }
     // git init when missing.
     if !folder.join(".git").exists() {
@@ -1383,6 +1440,11 @@ pub async fn create_pr_via_gh(
     };
 
     note("folder", true, &folder.display().to_string());
+
+    if let Some(top) = enclosing_repo(folder).await {
+        note("inside-repo", false, &top.display().to_string());
+        return inside_repo_failure(folder, &top);
+    }
 
     // 1. git init (if needed) + write .gitignore template.
     let owns_repo = folder.join(".git").exists();
@@ -2630,7 +2692,11 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
     let prev = current_branch_str(folder)
         .await
         .unwrap_or_else(|| "HEAD".to_string());
-    let (rcf, _o, errf) = git(&["fetch", "origin"], folder).await;
+    // All the network work happens here, before any checkout. A `pull`
+    // between the two checkouts went to the network again under the 8 s
+    // local cap; on a timeout the restoring checkout then ran while the
+    // pull was still going.
+    let (rcf, _o, errf) = run("git", &["fetch", "origin"], folder, NETWORK_GIT_TIMEOUT).await;
     if rcf != 0 {
         return json!({ "ok": false, "error": format!("fetch: {}", errf.trim()) });
     }
@@ -2638,10 +2704,11 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
     if rcc != 0 {
         return json!({ "ok": false, "error": format!("checkout {base}: {}", errc.trim()) });
     }
-    let (rcp, _o, errp) = git(&["pull", "--ff-only", "origin", base], folder).await;
+    let upstream = format!("origin/{base}");
+    let (rcp, _o, errp) = git(&["merge", "--ff-only", &upstream], folder).await;
     if rcp != 0 {
         let _ = git(&["checkout", &prev], folder).await; // restore
-        return json!({ "ok": false, "error": format!("pull --ff-only: {}", errp.trim()) });
+        return json!({ "ok": false, "error": format!("merge --ff-only {upstream}: {}", errp.trim()) });
     }
     let _ = git(&["checkout", &prev], folder).await;
     json!({ "ok": true, "base": base, "prevBranch": prev })
@@ -2783,6 +2850,93 @@ fn ssh_to_https(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: the PR flow decided "not a repo yet" by looking for
+    /// `<folder>/.git`, so a subfolder of a repo got `git init`ed, committed
+    /// and pushed to a brand-new GitHub repo named after the subfolder.
+    #[tokio::test]
+    async fn a_subfolder_of_a_repo_is_never_treated_as_a_repo_to_create() {
+        let repo = tempfile::tempdir().unwrap();
+        let (rc, _, err) = run("git", &["init"], repo.path(), Duration::from_secs(15)).await;
+        assert_eq!(rc, 0, "{err}");
+        let sub = repo.path().join("src-tauri");
+        std::fs::create_dir(&sub).unwrap();
+
+        let top = enclosing_repo(&sub)
+            .await
+            .expect("the subfolder is inside the repo");
+        assert_eq!(
+            std::fs::canonicalize(top).unwrap(),
+            std::fs::canonicalize(repo.path()).unwrap()
+        );
+        assert!(
+            enclosing_repo(repo.path()).await.is_none(),
+            "the root is the repo itself"
+        );
+
+        let refused = ensure_repo_for_link(&sub, "t", None, None, None, false)
+            .await
+            .expect("the link path refuses");
+        assert_eq!(refused["code"], "INSIDE_REPO", "{refused}");
+        assert!(!sub.join(".git").exists(), "no nested repo was created");
+    }
+
+    /// Sync brings the base up to date with origin and puts the user back
+    /// on the branch they were on.
+    #[tokio::test]
+    async fn sync_main_fast_forwards_the_base_and_returns_to_the_branch() {
+        async fn git_in(dir: &Path, args: &[&str]) {
+            let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            full.extend_from_slice(args);
+            let (rc, _, err) = run("git", &full, dir, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = (root.path().join("origin"), root.path().join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        git_in(&origin, &["init", "-b", "main"]).await;
+        git_in(&origin, &["commit", "--allow-empty", "-m", "one"]).await;
+        let (rc, _, err) = run(
+            "git",
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+            root.path(),
+            Duration::from_secs(15),
+        )
+        .await;
+        assert_eq!(rc, 0, "{err}");
+        git_in(&local, &["switch", "-c", "feature"]).await;
+        git_in(&origin, &["commit", "--allow-empty", "-m", "two"]).await;
+
+        let answer = sync_main(&local, "main").await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(current_branch_str(&local).await.as_deref(), Some("feature"));
+        let (_, local_main, _) = run(
+            "git",
+            &["rev-parse", "main"],
+            &local,
+            Duration::from_secs(5),
+        )
+        .await;
+        let (_, origin_main, _) = run(
+            "git",
+            &["rev-parse", "main"],
+            &origin,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(local_main.trim(), origin_main.trim());
+    }
+
+    #[tokio::test]
+    async fn a_folder_outside_any_repo_is_not_inside_one() {
+        let plain = tempfile::tempdir().unwrap();
+        assert!(enclosing_repo(plain.path()).await.is_none());
+    }
 
     #[test]
     fn a_pr_page_a_remote_crafted_is_refused_not_opened() {

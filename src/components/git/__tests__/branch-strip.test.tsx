@@ -1881,3 +1881,40 @@ describe("BranchStrip — PR switcher shows fresh status on switch, not the prev
       .toHaveAttribute("title", expect.not.stringMatching(/Failing/));
   });
 });
+
+describe("BranchStrip — auto-PR only for a session's own project", () => {
+  const featureCtx = {
+    branch: "fleet/x-abc12345", baseBranch: "main",
+    plus: 3, minus: 1, remoteHttpsUrl: "https://github.com/u/r",
+  };
+
+  beforeEach(() => {
+    createPRMock.mockReset();
+    createPRMock.mockResolvedValue({ ok: true, prNumber: 3, prUrl: "https://github.com/u/r/pull/3" });
+    gitContextMock.mockResolvedValue(featureCtx);
+  });
+
+  it("opens a draft PR for the session's project once it has a diff", async () => {
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" />);
+    await waitFor(() => expect(createPRMock).toHaveBeenCalledWith("/repo", expect.anything()));
+  });
+
+  // Regression: with no projectPath the strip falls back to the app's
+  // project root (the process cwd under `tauri dev`), and the auto-PR fired
+  // there, publishing a repo nobody asked for.
+  it("never opens one for the fallback root when there is no projectPath", async () => {
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip />);
+    await waitFor(() => expect(gitContextMock).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(createPRMock).not.toHaveBeenCalled();
+  });
+
+  it("never opens one from the control-center strip", async () => {
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" controlCenter />);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(createPRMock).not.toHaveBeenCalled();
+  });
+});

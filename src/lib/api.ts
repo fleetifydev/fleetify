@@ -24,7 +24,8 @@ declare global {
       signOut:        () => Promise<{ ok: boolean }>;
       userinfo:       () => Promise<any>;
       getAccessToken: (opts?: { force?: boolean }) => Promise<{ token: string; expiresAt: number } | null>;
-      getState:       () => Promise<{ signedIn: boolean; user?: any; noAuth?: boolean }>;
+      /** `transient`: the sign-in server was unreachable; the saved sign-in was kept. */
+      getState:       () => Promise<{ signedIn: boolean; user?: any; noAuth?: boolean; transient?: boolean }>;
       /** This run's backend API token (the shell's `backend_api_token` command). */
       getApiToken:    () => Promise<string>;
       // Renderer → main bridge for the sidebar's "Give Feedback" modal.
