@@ -54,6 +54,8 @@ const CHROME_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWe
 struct Inner {
     #[allow(dead_code)]
     browser: Browser,
+    /// The browser's profile ([`new_profile_dir`]), removed when dropped.
+    profile: tempfile::TempDir,
     page: Page,
     #[allow(dead_code)]
     handler: tokio::task::JoinHandle<()>,
@@ -201,6 +203,23 @@ pub async fn set_viewport(width: u32, height: u32, dpr: f64) -> Result<()> {
     Ok(())
 }
 
+/// A new, empty profile dir for one launch of the shared Chromium: a
+/// randomly named directory in the temp dir, that this call creates, and on
+/// Unix readable by this user alone (0700). An existing directory is never
+/// reused. chromiumoxide's default, a fixed `temp/chromiumoxide-runner`,
+/// keeps a `SingletonLock` from a hard-killed Chrome that aborts every later
+/// launch ("Failed to create a ProcessSingleton"); a new dir starts clean.
+fn new_profile_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("fleetify-browser-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
+
 /// How the shared Chromium is launched, with its profile in `profile`.
 fn launch_config(profile: &Path) -> BrowserConfigBuilder {
     // Chrome 132+ dropped the old `--headless`; it hangs the CDP handshake
@@ -226,16 +245,11 @@ async fn ensure() -> Result<()> {
     if g.is_some() {
         return Ok(());
     }
-    // Dedicated, per-process profile dir. chromiumoxide's default is a
-    // FIXED `temp/chromiumoxide-runner`, whose `SingletonLock` survives a
-    // hard-killed Chrome and then aborts every later launch
-    // ("Failed to create a ProcessSingleton"). A per-PID dir wiped up front
-    // guarantees a clean slate.
-    let profile = std::env::temp_dir().join(format!("fleetify-browser-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&profile);
-    let _ = std::fs::create_dir_all(&profile);
+    // A new profile dir for each launch (see new_profile_dir). It lives in
+    // `Inner`, so it goes when the browser does.
+    let profile = new_profile_dir().map_err(|e| anyhow!("browser profile dir: {e}"))?;
 
-    let config = launch_config(&profile)
+    let config = launch_config(profile.path())
         .build()
         .map_err(|e| anyhow!("browser config: {e}"))?;
     tracing::info!(target: "browser", "launching headless Chromium…");
@@ -349,6 +363,7 @@ async fn ensure() -> Result<()> {
 
     *g = Some(Inner {
         browser,
+        profile,
         page,
         handler,
         frames,
@@ -360,10 +375,9 @@ async fn ensure() -> Result<()> {
     // Idle-shutdown watchdog. Reclaims Chrome's ~300-600 MB once the panel is
     // closed AND no agent has driven the page for IDLE_SHUTDOWN. It holds the
     // state lock across teardown so a concurrent `ensure()` can't launch a
-    // second Chrome into the shared per-PID profile dir mid-close. Exactly one
-    // runs at a time: `ensure()` only builds `Inner` (and this task) when state
-    // was None, and the task returns after tearing down — the next `page()`
-    // re-launches lazily.
+    // second Chrome mid-close. Exactly one runs at a time: `ensure()` only
+    // builds `Inner` (and this task) when state was None, and the task
+    // returns after tearing down — the next `page()` re-launches lazily.
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(IDLE_CHECK).await;
@@ -392,6 +406,7 @@ async fn ensure() -> Result<()> {
                 let _ = tokio::time::timeout(Duration::from_secs(5), browser.close()).await;
                 inner.handler.abort();
                 drop(browser); // chromiumoxide's Drop kills the child if close() timed out
+                drop(inner.profile); // removes the profile dir
                 tracing::info!(
                     target: "browser",
                     "idle {IDLE_SHUTDOWN:?} with no watchers — closed headless Chromium to reclaim memory"
@@ -848,6 +863,30 @@ mod tests {
         // and its fields are private: Debug is the one way to read it.
         let shown = format!("{:?}", config_for(Path::new("profile")));
         assert!(shown.contains("ignore_https_errors: false"), "{shown}");
+    }
+
+    #[test]
+    fn each_launch_gets_a_new_profile_dir_of_its_own() {
+        let first = new_profile_dir().expect("a profile dir");
+        let second = new_profile_dir().expect("another profile dir");
+        assert_ne!(first.path(), second.path());
+        assert!(first.path().is_dir());
+        // Created by this call, so empty: nothing left by an earlier run or
+        // anyone else is reused.
+        assert_eq!(std::fs::read_dir(first.path()).unwrap().count(), 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(first.path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "mode {:o}", mode & 0o777);
+        }
+        // Dropping it, as the idle shutdown does, removes it.
+        let path = first.path().to_path_buf();
+        drop(first);
+        assert!(!path.exists());
     }
 
     #[test]
