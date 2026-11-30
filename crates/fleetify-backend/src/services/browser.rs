@@ -82,9 +82,22 @@ impl Profile {
 const PROFILE_PREFIX: &str = "fleetify-browser-";
 /// The file in a profile dir whose lock marks it in use.
 const PROFILE_LOCK: &str = ".fleetify-lock";
-/// A profile dir without a lock file, left by an earlier version or being
-/// created by another instance right now, is swept only once it is this old.
-const UNLOCKED_PROFILE_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// How old a profile dir has to be before the sweep may remove it.
+#[derive(Clone, Copy)]
+struct SweepAges {
+    /// Any dir. A younger one may be another instance's, made a moment ago
+    /// and not locked yet: it creates the dir, then the lock file, then
+    /// takes the lock.
+    fresh: Duration,
+    /// A dir without a lock file, left by an earlier version.
+    unlocked: Duration,
+}
+
+/// The ages the sweep at launch uses.
+const SWEEP_AGES: SweepAges = SweepAges {
+    fresh: Duration::from_secs(60),
+    unlocked: Duration::from_secs(24 * 60 * 60),
+};
 /// How long [`teardown`] waits for Chrome at each step: to close, to exit,
 /// and to exit after a kill.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
@@ -255,13 +268,13 @@ fn new_profile_dir() -> std::io::Result<Profile> {
 }
 
 /// Removes this user's profile dirs that no running browser holds, left by
-/// a crash or a kill: each `fleetify-browser-*` directory in `root` whose
-/// lock file this call can lock, or that has no lock file and is older than
-/// `unlocked_min_age`. A symlink is never followed or removed, a directory
-/// another user owns is left (on Windows the temp dir is the user's own),
-/// and `keep`, this launch's dir, stays. Best-effort: whatever it can't
-/// read or remove is left as it is.
-fn sweep_stale_profiles(root: &Path, keep: &Path, unlocked_min_age: Duration) {
+/// a crash or a kill: each `fleetify-browser-*` directory in `root` older
+/// than `ages.fresh` whose lock file this call can lock, or that has no lock
+/// file and is older than `ages.unlocked`. A symlink is never followed or
+/// removed, a directory another user owns is left (on Windows the temp dir
+/// is the user's own), and `keep`, this launch's dir, stays. Best-effort:
+/// whatever it can't read or remove is left as it is.
+fn sweep_stale_profiles(root: &Path, keep: &Path, ages: SweepAges) {
     let Ok(mine) = std::fs::metadata(keep) else {
         return;
     };
@@ -284,7 +297,7 @@ fn sweep_stale_profiles(root: &Path, keep: &Path, unlocked_min_age: Duration) {
         if !meta.file_type().is_dir() || !same_owner(&meta, &mine) {
             continue;
         }
-        if profile_is_stale(&path, &meta, unlocked_min_age) {
+        if profile_is_stale(&path, &meta, ages) {
             if let Err(e) = std::fs::remove_dir_all(&path) {
                 tracing::debug!(target: "browser", "couldn't remove a stale profile dir: {e}");
             }
@@ -292,16 +305,23 @@ fn sweep_stale_profiles(root: &Path, keep: &Path, unlocked_min_age: Duration) {
     }
 }
 
-/// Whether no browser holds the profile dir at `dir`: its lock file can be
-/// locked, or it has none and is older than `unlocked_min_age`.
-fn profile_is_stale(dir: &Path, meta: &std::fs::Metadata, unlocked_min_age: Duration) -> bool {
+/// Whether no browser holds the profile dir at `dir`: it is older than
+/// `ages.fresh`, and its lock file can be locked, or it has none and is
+/// older than `ages.unlocked`. A dir whose age can't be read is left.
+fn profile_is_stale(dir: &Path, meta: &std::fs::Metadata, ages: SweepAges) -> bool {
+    let Some(age) = meta
+        .modified()
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+    else {
+        return false;
+    };
+    if age < ages.fresh {
+        return false;
+    }
     match std::fs::File::open(dir.join(PROFILE_LOCK)) {
         Ok(lock) => lock.try_lock().is_ok(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => meta
-            .modified()
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age >= unlocked_min_age),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => age >= ages.unlocked,
         Err(_) => false,
     }
 }
@@ -353,7 +373,7 @@ async fn ensure() -> Result<()> {
     {
         let keep = profile.path().to_path_buf();
         tokio::task::spawn_blocking(move || {
-            sweep_stale_profiles(&std::env::temp_dir(), &keep, UNLOCKED_PROFILE_MIN_AGE);
+            sweep_stale_profiles(&std::env::temp_dir(), &keep, SWEEP_AGES);
         });
     }
 
@@ -535,18 +555,49 @@ async fn teardown(inner: Inner) {
     frames.abort();
     urls.abort();
     drop(page);
-    let _ = tokio::time::timeout(CLOSE_WAIT, browser.close()).await;
-    let exited = matches!(
-        tokio::time::timeout(CLOSE_WAIT, browser.wait()).await,
-        Ok(Ok(_))
-    );
-    if !exited {
-        let _ = browser.kill().await;
-        let _ = tokio::time::timeout(CLOSE_WAIT, browser.wait()).await;
-    }
+    stop_chrome(&mut browser).await;
     handler.abort();
     drop(browser);
     drop(profile);
+}
+
+/// What [`stop_chrome`] does to the Chrome process: chromiumoxide's
+/// [`Browser`], or a test's stand-in.
+trait ChromeProcess {
+    /// Asks Chrome to close (CDP `Browser.close`).
+    async fn ask_to_close(&mut self);
+    /// Waits for the process to exit: whether it did.
+    async fn wait_for_exit(&mut self) -> bool;
+    /// Kills the process.
+    async fn kill_now(&mut self);
+}
+
+impl ChromeProcess for Browser {
+    async fn ask_to_close(&mut self) {
+        let _ = self.close().await;
+    }
+    async fn wait_for_exit(&mut self) -> bool {
+        self.wait().await.is_ok()
+    }
+    async fn kill_now(&mut self) {
+        let _ = self.kill().await;
+    }
+}
+
+/// Stops Chrome: asks it to close and gives it [`CLOSE_WAIT`] to exit, and
+/// kills it if it hasn't, with another wait. Each of the four steps is
+/// bounded by [`CLOSE_WAIT`], the kill too: the idle watchdog runs this
+/// holding the state lock, so a hung step would wedge every browser call.
+async fn stop_chrome<P: ChromeProcess>(chrome: &mut P) {
+    let _ = tokio::time::timeout(CLOSE_WAIT, chrome.ask_to_close()).await;
+    let exited = matches!(
+        tokio::time::timeout(CLOSE_WAIT, chrome.wait_for_exit()).await,
+        Ok(true)
+    );
+    if !exited {
+        let _ = tokio::time::timeout(CLOSE_WAIT, chrome.kill_now()).await;
+        let _ = tokio::time::timeout(CLOSE_WAIT, chrome.wait_for_exit()).await;
+    }
 }
 
 /// Closes the shared browser if it is running, and removes its profile dir
@@ -1182,6 +1233,56 @@ mod tests {
         dir
     }
 
+    /// The sweep, with dirs this young (`fresh`) left whatever their lock.
+    fn sweep(root: &Path, keep: &Path, fresh: Duration, unlocked: Duration) {
+        sweep_stale_profiles(root, keep, SweepAges { fresh, unlocked });
+    }
+
+    #[test]
+    fn a_profile_dir_made_a_moment_ago_is_left_before_its_lock_is_taken() {
+        // Another instance creates its dir, then its lock file, then takes
+        // the lock: in between, the lock can be taken by anyone.
+        let root = tempfile::tempdir().unwrap();
+        let keep = profile_in(root.path(), "this-launch");
+        let just_made = profile_in(root.path(), "just-made");
+
+        sweep(root.path(), &keep, Duration::from_secs(60), Duration::ZERO);
+        assert!(just_made.exists(), "a dir made a moment ago was swept");
+
+        sweep(root.path(), &keep, Duration::ZERO, Duration::ZERO);
+        assert!(!just_made.exists(), "an unheld dir past the grace was left");
+    }
+
+    /// A stand-in Chrome that never closes, never exits and never dies.
+    #[derive(Default)]
+    struct StuckChrome {
+        killed: bool,
+    }
+
+    impl ChromeProcess for StuckChrome {
+        async fn ask_to_close(&mut self) {
+            std::future::pending::<()>().await
+        }
+        async fn wait_for_exit(&mut self) -> bool {
+            std::future::pending::<bool>().await
+        }
+        async fn kill_now(&mut self) {
+            self.killed = true;
+            std::future::pending::<()>().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_chrome_is_bounded_even_when_it_never_dies() {
+        let mut chrome = StuckChrome::default();
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(60), stop_chrome(&mut chrome))
+            .await
+            .expect("stopping a stuck Chrome hung");
+        assert!(chrome.killed, "a Chrome that didn't exit wasn't killed");
+        assert_eq!(started.elapsed(), CLOSE_WAIT * 4);
+    }
+
     #[test]
     fn the_sweep_removes_only_this_users_profiles_no_browser_holds() {
         let root = tempfile::tempdir().unwrap();
@@ -1198,7 +1299,7 @@ mod tests {
 
         // A young dir without a lock file may be another instance's, just
         // being created.
-        sweep_stale_profiles(root, &keep, Duration::from_secs(3600));
+        sweep(root, &keep, Duration::ZERO, Duration::from_secs(3600));
         assert!(!stale.exists(), "a profile no browser holds was left");
         assert!(live.join("Cookies").exists(), "a held profile was removed");
         assert!(
@@ -1212,7 +1313,7 @@ mod tests {
         assert!(other.exists(), "a dir with another name was removed");
 
         // An old one is left over from an earlier version.
-        sweep_stale_profiles(root, &keep, Duration::ZERO);
+        sweep(root, &keep, Duration::ZERO, Duration::ZERO);
         assert!(
             !unlocked.exists(),
             "an old dir without a lock file was left"
@@ -1233,7 +1334,7 @@ mod tests {
         let link = root.path().join(format!("{PROFILE_PREFIX}link"));
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        sweep_stale_profiles(root.path(), &keep, Duration::ZERO);
+        sweep(root.path(), &keep, Duration::ZERO, Duration::ZERO);
         assert!(
             target.join("precious").exists(),
             "the sweep followed a symlink"
