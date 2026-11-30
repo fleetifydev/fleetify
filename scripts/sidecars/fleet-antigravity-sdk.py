@@ -40,9 +40,19 @@ Stdin: ONE JSON object terminated by `\n`. Shape:
                                                 #     through to "chat".
         "system_instructions": str | null,      # optional — LocalAgentConfig system prompt
         "mcp_servers": [                         # optional — transport-tagged servers
-            {"name": str, "transport": "stdio", "command": str, "args": [str]} |
+            {"name": str, "transport": "stdio", "command": str, "args": [str],
+             "fleet": bool} |                    #   `fleet`: one of Fleetify's
+                                                #   own sidecars (gets fleet_env)
             {"name": str, "transport": "sse"|"http", "url": str, "headers": {str: str}}
         ] | null,
+        "fleet_env": {str: str} | null,         # optional — FLEETIFY_SESSION_ID,
+                                                #   FLEETIFY_BACKEND_URL and
+                                                #   FLEETIFY_INTERNAL_SECRET, for
+                                                #   the `fleet` stdio servers only.
+                                                #   Sent here, not in this
+                                                #   process's env, so neither the
+                                                #   agent's own children nor any
+                                                #   other MCP server inherits them.
     }
 
 Stdout: NEWLINE-DELIMITED JSON events. One event per line. Examples:
@@ -243,16 +253,60 @@ def _apply_autonomy_mode(kwargs: dict[str, Any], mode: str) -> None:
     ]
 
 
-def _patch_mcp_stdio_env() -> None:
-    """Re-inject FLEETIFY_* into stdio MCP child environments.
+FLEET_ENV_KEYS = ("FLEETIFY_SESSION_ID", "FLEETIFY_BACKEND_URL", "FLEETIFY_INTERNAL_SECRET")
 
-    The SDK launches stdio MCP servers via `mcp.client.stdio` with
-    `StdioServerParameters(command, args)` (env=None), so the MCP SDK uses
-    `get_default_environment()`, which scrubs to a safe allowlist and DROPS
-    FLEETIFY_* (verified empirically). McpStdioServer has no `env` field, so
-    we patch the default-env function to re-add the trio (read from THIS
-    process's env, set by the Rust bridge). Without this, fleet MCPs connect
-    but have no session id -> memory/dispatch route to the wrong/no session.
+
+def _fleet_env_from(req: dict[str, Any]) -> dict[str, str]:
+    """The fleet env the request carries: the three FLEETIFY_* values, and
+    nothing else."""
+    raw = req.get("fleet_env") or {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if k in FLEET_ENV_KEYS and isinstance(v, str) and v}
+
+
+def _fleet_commands(req: dict[str, Any]) -> set[str]:
+    """The commands of the stdio servers the bridge marked as Fleetify's own
+    sidecars (`"fleet": true`)."""
+    return {
+        spec["command"]
+        for spec in (req.get("mcp_servers") or [])
+        if isinstance(spec, dict)
+        and spec.get("fleet") is True
+        and spec.get("transport") == "stdio"
+        and isinstance(spec.get("command"), str)
+    }
+
+
+def _with_fleet_env(server: Any, fleet_env: dict[str, str], fleet_commands: set[str]) -> Any:
+    """`server` (the MCP SDK's `StdioServerParameters`) with the fleet env
+    added when it runs one of Fleetify's own sidecars; any other server is
+    returned as it is, so it never sees the internal secret."""
+    if not fleet_env or getattr(server, "command", None) not in fleet_commands:
+        return server
+    env = dict(getattr(server, "env", None) or {})
+    env.update(fleet_env)
+    copy = getattr(server, "model_copy", None)
+    if callable(copy):
+        return copy(update={"env": env})
+    server.env = env
+    return server
+
+
+def _patch_mcp_stdio_env(fleet_env: dict[str, str], fleet_commands: set[str]) -> None:
+    """Give Fleetify's own stdio sidecars their FLEETIFY_* env, and no other
+    MCP server.
+
+    The SDK launches stdio MCP servers via `mcp.client.stdio.stdio_client`
+    with `StdioServerParameters(command, args)` (env=None), so the child
+    gets `get_default_environment()`, a safe allowlist without FLEETIFY_*
+    (verified empirically), and McpStdioServer has no `env` field. So
+    `stdio_client` is wrapped: for a server whose command is one the bridge
+    marked as a fleet sidecar, it sets `env` to the fleet values, which the
+    MCP SDK merges over its default environment. The wrapper replaces
+    `stdio_client` in its module and in any module that imported the name.
+    Without this, fleet MCPs connect but have no session id -> memory and
+    dispatch route to the wrong session or none.
     """
     try:
         import mcp.client.stdio as _mcp_stdio
@@ -261,22 +315,22 @@ def _patch_mcp_stdio_env() -> None:
             f"warning: MCP stdio module unavailable ({exc}); "
             "fleet MCP session routing may not work")})
         return
-    orig = getattr(_mcp_stdio, "get_default_environment", None)
+    orig = getattr(_mcp_stdio, "stdio_client", None)
     if orig is None:
         _emit({"type": "error", "message": (
-            "warning: mcp.client.stdio.get_default_environment missing on this "
+            "warning: mcp.client.stdio.stdio_client missing on this "
             "MCP SDK version; fleet MCP session routing may not work")})
         return
 
-    def _fleet_default_env():
-        e = dict(orig())
-        for k in ("FLEETIFY_SESSION_ID", "FLEETIFY_BACKEND_URL", "FLEETIFY_INTERNAL_SECRET"):
-            v = os.environ.get(k)
-            if v:
-                e[k] = v
-        return e
+    def _fleet_stdio_client(server: Any, *args: Any, **kwargs: Any) -> Any:
+        return orig(_with_fleet_env(server, fleet_env, fleet_commands), *args, **kwargs)
 
-    _mcp_stdio.get_default_environment = _fleet_default_env
+    for module in list(sys.modules.values()):
+        try:
+            if getattr(module, "stdio_client", None) is orig:
+                setattr(module, "stdio_client", _fleet_stdio_client)
+        except Exception:  # noqa: BLE001 — a module that refuses the attribute
+            continue
 
 
 def _make_mcp_server(spec: dict[str, Any]) -> Any:
@@ -356,7 +410,7 @@ async def _run_turn(req: dict[str, Any]) -> None:
     Rust bridge can render them as an error bubble instead of treating
     the process exit as a silent failure.
     """
-    _patch_mcp_stdio_env()
+    _patch_mcp_stdio_env(_fleet_env_from(req), _fleet_commands(req))
     try:
         config = _build_config(req)
     except Exception as exc:  # noqa: BLE001 — surface ANY config error

@@ -384,8 +384,10 @@ fn dict_to_name_value_array(v: &Value) -> Value {
 ///
 /// `env` is deliberately omitted for stdio: `McpStdioServer` has no `env`
 /// field and the SDK launches stdio children with a scrubbed environment.
-/// Fleet env (`FLEETIFY_*`) is delivered out-of-band via the sidecar
-/// process environment + the `get_default_environment` monkeypatch.
+/// A stdio entry that runs one of Fleetify's own sidecars (see
+/// [`runs_builtin_sidecar`]) is marked `"fleet": true`: the Python script
+/// gives the fleet env (`FLEETIFY_*`, sent in the request's `fleet_env`)
+/// to those servers only.
 pub fn to_sdk_mcp_servers(map: &BTreeMap<String, Value>) -> Value {
     let mut arr: Vec<Value> = Vec::new();
     for (name, cfg) in map {
@@ -405,6 +407,13 @@ pub fn to_sdk_mcp_servers(map: &BTreeMap<String, Value>) -> Value {
                     "args".into(),
                     obj.get("args").cloned().unwrap_or_else(|| json!([])),
                 );
+                if runs_builtin_sidecar(
+                    name,
+                    obj.get("command").and_then(|c| c.as_str()),
+                    mcp_registry::resolve_builtin_path,
+                ) {
+                    entry.insert("fleet".into(), Value::Bool(true));
+                }
             }
             "sse" | "http" | "streamable_http" => {
                 // `sse` keeps its own tag; both HTTP variants map to the
@@ -946,6 +955,42 @@ mod tests {
         assert_eq!(gh["url"], "https://api.example/mcp");
         assert_eq!(gh["headers"]["Authorization"], "Bearer t");
         assert!(gh.get("type").is_none());
+    }
+
+    #[test]
+    fn sdk_servers_mark_only_the_fleet_sidecars() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "fleet_memory".to_string(),
+            builtin_mcp_config("fleet_memory", "sess-1").unwrap(),
+        );
+        map.insert(
+            "local".to_string(),
+            json!({"type": "stdio", "command": "node", "args": ["server.js"]}),
+        );
+        map.insert(
+            "fleet_custom".to_string(),
+            json!({"type": "stdio", "command": "/home/u/fleet-memory-mcp", "args": []}),
+        );
+        map.insert(
+            "github".to_string(),
+            json!({"type": "http", "url": "https://api.example/mcp"}),
+        );
+        let arr = to_sdk_mcp_servers(&map);
+        let fleet: Vec<&str> = arr
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e.get("fleet") == Some(&json!(true)))
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(fleet, ["fleet_memory"]);
+        // The rest carry no marker at all.
+        for e in arr.as_array().unwrap() {
+            if e["name"] != "fleet_memory" {
+                assert!(e.get("fleet").is_none(), "{e}");
+            }
+        }
     }
 
     #[test]
