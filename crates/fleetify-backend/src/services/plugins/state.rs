@@ -67,6 +67,11 @@ pub struct PluginState {
     pub source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_path: Option<String>,
+    /// The paths this install wrote into the agents' homes, so uninstall,
+    /// update and disable remove exactly those. `None` for an install made
+    /// before they were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialized: Option<Vec<String>>,
 }
 
 // Manual Default so master_enabled mirrors the serde `default_true` —
@@ -80,6 +85,7 @@ impl Default for PluginState {
             scopes: Vec::new(),
             source_id: None,
             plugin_path: None,
+            materialized: None,
         }
     }
 }
@@ -162,6 +168,23 @@ pub fn set_origin(install_id: &str, source_id: &str, plugin_path: &str) -> std::
         } else {
             Some(plugin_path.to_string())
         };
+    })
+}
+
+/// Record the paths an install wrote into the agents' homes.
+pub fn set_materialized(install_id: &str, paths: Vec<String>) -> std::io::Result<()> {
+    update(|doc| {
+        doc.plugins
+            .entry(install_id.to_string())
+            .or_default()
+            .materialized = Some(paths);
+    })
+}
+
+/// Forget an install entirely (on uninstall). A reinstall starts afresh.
+pub fn remove(install_id: &str) -> std::io::Result<()> {
+    update(|doc| {
+        doc.plugins.remove(install_id);
     })
 }
 

@@ -184,6 +184,19 @@ pub fn ensure_vacant(target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A plugin component never replaces what is already at its target: the
+/// user's own skill or command, another plugin's, or a second component of
+/// this plugin whose name collapses to the same id. Such a target is
+/// recorded as skipped, and isn't in `paths`, so removing the install later
+/// leaves it alone.
+fn skip_occupied(target: &Path, r: &mut MaterializationResult) -> bool {
+    let taken = ensure_vacant(target).is_err();
+    if taken {
+        r.skipped.push(target.to_string_lossy().into_owned());
+    }
+    taken
+}
+
 // ── library-authored single items ──────────────────────────────────────────
 // Unlike plugin materialization, the bare `slug` IS the on-disk id (no
 // `<plugin>-` namespacing) and the payload path is passed explicitly — the
@@ -501,6 +514,9 @@ fn materialize_skills(
         let id = providers::namespaced_id(plugin, &skill);
         let target = dst_root.join(&id);
         if write == Write::Files {
+            if skip_occupied(&target, r) {
+                continue;
+            }
             copy_dir_recursive(&src, &target)?;
             // Rewrite SKILL.md `name` to equal the dir id — OpenCode/Cursor
             // require name == directory and forbid underscores.
@@ -653,6 +669,9 @@ fn materialize_flat(
         let id = providers::namespaced_id(plugin, &stem);
         let target = dst.join(format!("{id}.{ext}"));
         if write == Write::Files {
+            if skip_occupied(&target, r) {
+                continue;
+            }
             std::fs::copy(&from, &target)?;
         }
         r.paths.push(target.to_string_lossy().into_owned());
@@ -685,6 +704,9 @@ fn copy_ext_files(
         let id = providers::namespaced_id(plugin, stem);
         let target = dst.join(format!("{id}.{ext}"));
         if write == Write::Files {
+            if skip_occupied(&target, r) {
+                continue;
+            }
             std::fs::copy(&from, &target)?;
         }
         r.paths.push(target.to_string_lossy().into_owned());
@@ -713,6 +735,9 @@ fn copy_named_subdirs(
         let id = providers::namespaced_id(plugin, &name);
         let target = dst.join(&id);
         if write == Write::Files {
+            if skip_occupied(&target, r) {
+                continue;
+            }
             copy_dir_recursive(&ent.path(), &target)?;
         }
         r.paths.push(target.to_string_lossy().into_owned());
@@ -912,6 +937,55 @@ mod tests {
             let r = materialize("p", &install, "github-copilot").unwrap();
             assert!(!home.join(".copilot/hooks/p-h.json").exists());
             assert!(!r.paths.iter().any(|p| p.ends_with("p-h.json")));
+        });
+    }
+
+    /// Regression: a plugin skill or command whose namespaced id matched the
+    /// user's own file copied over it, and uninstall then deleted it.
+    #[test]
+    fn materialize_never_writes_over_an_existing_file() {
+        let tmp = tempdir().unwrap();
+        let install = tmp.path().join("install/p");
+        let claude = install.join(".claude");
+        std::fs::create_dir_all(claude.join("skills/s")).unwrap();
+        std::fs::write(
+            claude.join("skills/s/SKILL.md"),
+            b"---\nname: s\n---\nplugin",
+        )
+        .unwrap();
+        std::fs::create_dir_all(claude.join("commands")).unwrap();
+        std::fs::write(claude.join("commands/x.md"), b"plugin").unwrap();
+        std::fs::write(claude.join("commands/y.md"), b"plugin").unwrap();
+
+        let home = tmp.path().join("home");
+        with_home(&home, || {
+            let own_skill = home.join(".claude/skills/p-s");
+            std::fs::create_dir_all(&own_skill).unwrap();
+            std::fs::write(own_skill.join("SKILL.md"), b"mine").unwrap();
+            let own_command = home.join(".claude/commands/p-x.md");
+            std::fs::create_dir_all(own_command.parent().unwrap()).unwrap();
+            std::fs::write(&own_command, b"mine").unwrap();
+
+            let r = materialize("p", &install, "claude-code").unwrap();
+            assert_eq!(std::fs::read(own_skill.join("SKILL.md")).unwrap(), b"mine");
+            assert!(!own_skill.join("asset.txt").exists());
+            assert_eq!(std::fs::read(&own_command).unwrap(), b"mine");
+            let y = home.join(".claude/commands/p-y.md");
+            assert!(y.is_file(), "a free name is still written");
+            assert_eq!(r.paths, vec![y.to_string_lossy().into_owned()]);
+            let skipped = |p: &Path| r.skipped.contains(&p.to_string_lossy().into_owned());
+            assert!(
+                skipped(&own_skill) && skipped(&own_command),
+                "{:?}",
+                r.skipped
+            );
+
+            unmaterialize(&r).unwrap();
+            assert!(
+                own_skill.join("SKILL.md").is_file(),
+                "the user's skill stays"
+            );
+            assert!(own_command.is_file(), "the user's command stays");
         });
     }
 

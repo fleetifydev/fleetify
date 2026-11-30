@@ -145,7 +145,8 @@ pub async fn install_from_git(
     // ~/.codex/ for every provider the manifest declares. Best-effort —
     // a single provider's materialization failure (missing home dir,
     // permission error) logs + continues so the install still completes.
-    let materialization = materialize_providers(&m.name, &install_path, &m.providers);
+    let (materialization, written) = materialize_providers(&m.name, &install_path, &m.providers);
+    record_materialized(&m.name, written);
 
     // Materialize MCP servers into the shared registry — the per-bridge
     // emitters fan them out to every agent at spawn, so this one write
@@ -180,16 +181,18 @@ pub async fn install_from_git(
 
 /// Materialize every provider component the manifest declares. Best-effort:
 /// a single provider failure logs + continues. Returns the per-provider map
-/// for the install/update response.
+/// for the install/update response, and every path written.
 fn materialize_providers(
     plugin_name: &str,
     install_path: &std::path::Path,
     providers: &[String],
-) -> serde_json::Map<String, Value> {
+) -> (serde_json::Map<String, Value>, Vec<String>) {
     let mut materialization: serde_json::Map<String, Value> = serde_json::Map::new();
+    let mut written = Vec::new();
     for provider in providers {
         match materializers::materialize(plugin_name, install_path, provider) {
             Ok(r) => {
+                written.extend(r.paths.iter().cloned());
                 materialization.insert(
                     provider.clone(),
                     serde_json::to_value(r).unwrap_or(Value::Null),
@@ -200,7 +203,34 @@ fn materialize_providers(
             }
         }
     }
-    materialization
+    (materialization, written)
+}
+
+fn record_materialized(install_id: &str, paths: Vec<String>) {
+    if let Err(e) = super::state::set_materialized(install_id, paths) {
+        tracing::warn!(target: "plugins.installer", "recording {install_id}'s files failed: {e}");
+    }
+}
+
+/// Remove what this install wrote into the agents' homes: the paths it
+/// recorded. An install made before paths were recorded falls back to the
+/// paths its files would write.
+fn remove_materialized(install_id: &str, install_path: &std::path::Path) {
+    match super::state::get(install_id).materialized {
+        Some(paths) => {
+            let _ = materializers::unmaterialize(&materializers::MaterializationResult {
+                paths,
+                ..Default::default()
+            });
+        }
+        None => {
+            if let Ok(old) = manifest::parse_plugin(install_path) {
+                for provider in &old.providers {
+                    unmaterialize_plugin(&old.name, install_path, provider);
+                }
+            }
+        }
+    }
 }
 
 /// Update an installed plugin in place: re-clone the source at HEAD,
@@ -254,11 +284,7 @@ pub async fn update_from_git(
     }
 
     // 2. Unmaterialize the OLD install (components + MCP), preserving secrets.
-    if let Ok(old) = manifest::parse_plugin(&install_path) {
-        for provider in &old.providers {
-            unmaterialize_plugin(&old.name, &install_path, provider);
-        }
-    }
+    remove_materialized(install_id, &install_path);
     mcp_materialize::unmaterialize_mcp(&install_path);
 
     // 3. Swap the dir: drop old, place new subtree.
@@ -278,7 +304,8 @@ pub async fn update_from_git(
     //    re-add OVERWRITES (rematerialize_mcp) rather than skips: step 2
     //    dropped the old servers, but rematerialize is name-idempotent so a
     //    server kept across versions still lands with the preserved secret.
-    let materialization = materialize_providers(&m.name, &install_path, &m.providers);
+    let (materialization, written) = materialize_providers(&m.name, &install_path, &m.providers);
+    record_materialized(&m.name, written);
     let mcp_res = mcp_materialize::rematerialize_mcp(&install_path, &secrets);
 
     let mut manifest_value = serde_json::to_value(&m).unwrap_or(Value::Null);
@@ -311,23 +338,21 @@ pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
     if !dir.exists() {
         return Ok(()); // idempotent
     }
-    // Walk every materialized file BEFORE we remove the install dir
-    // so we can clean up ~/.claude/skills/<install_id>__*, …
-    // entries the user installed alongside this plugin.
-    if let Ok(m) = super::manifest::parse_plugin(&dir) {
-        for provider in &m.providers {
-            unmaterialize_plugin(&m.name, &dir, provider);
-        }
-    }
+    // Remove what the install wrote into the agents' homes BEFORE the
+    // install dir goes (a legacy install's paths are read from its files).
+    remove_materialized(install_id, &dir);
     // Drop this plugin's MCP servers from the shared registry (re-reads the
     // still-on-disk mcp.json to know which names it owns).
     mcp_materialize::unmaterialize_mcp(&dir);
     super::plugin_secrets::delete(&fleetify_core::fleetify_home(), install_id);
     std::fs::remove_dir_all(&dir)?;
+    if let Err(e) = super::state::remove(install_id) {
+        tracing::warn!(target: "plugins.installer", "forgetting {install_id}'s state failed: {e}");
+    }
     Ok(())
 }
 
-/// Remove what this install materialized for `provider`: exactly the paths
+/// Remove what a legacy install materialized for `provider`: the paths
 /// materializing `install_path` writes (computed without writing), so the
 /// user's own skills and commands, and other plugins' files, stay put even
 /// when their names start with this plugin's.
@@ -692,6 +717,92 @@ mod tests {
         let err = copy_dir_recursive(&a, &tmp.path().join("b")).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert!(!tmp.path().join("b/link").exists());
+    }
+
+    /// Points HOME, the agent homes and FLEETIFY_HOME at `home` while a test
+    /// installs, so materialization never touches the real ones. Restores
+    /// them on drop.
+    struct TestHome {
+        saved: Vec<(&'static str, Option<String>)>,
+    }
+    impl TestHome {
+        fn new(home: &std::path::Path) -> Self {
+            let keys = ["HOME", "USERPROFILE", "LOCALAPPDATA", "FLEETIFY_HOME"];
+            let saved = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+            for k in ["HOME", "USERPROFILE", "LOCALAPPDATA"] {
+                std::env::set_var(k, home);
+            }
+            std::env::set_var("FLEETIFY_HOME", home.join(".fleetify"));
+            Self { saved }
+        }
+    }
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    /// Commit the files under `src` and return a `file://` URL for them.
+    fn commit_all(src: &std::path::Path, msg: &str) -> String {
+        if !src.join(".git").exists() {
+            git(src, &["init", "-q"]);
+        }
+        git(src, &["add", "-A"]);
+        git(src, &["commit", "-q", "-m", msg]);
+        format!("file://{}", src.display())
+    }
+
+    /// Regression: a plugin skill whose namespaced id matched the user's own
+    /// skill copied over it, and uninstall deleted the user's folder. The
+    /// install now skips it, and uninstall removes only what it wrote.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn uninstall_removes_only_what_the_install_wrote() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let own = home.path().join(".claude/skills/demo-s");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("SKILL.md"), "mine").unwrap();
+
+        let src = tempfile::tempdir().unwrap();
+        write_demo_plugin(src.path(), "0.1.0");
+        for skill in ["s", "t"] {
+            let d = src.path().join("demo/.claude/skills").join(skill);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("SKILL.md"), "---\nname: x\n---\nplugin").unwrap();
+        }
+        let repo_url = commit_all(src.path(), "v0.1.0");
+
+        install_from_git(&repo_url, "demo", &Default::default())
+            .await
+            .unwrap();
+        let theirs = home.path().join(".claude/skills/demo-t");
+        assert_eq!(
+            std::fs::read_to_string(own.join("SKILL.md")).unwrap(),
+            "mine"
+        );
+        assert!(theirs.join("SKILL.md").is_file());
+        assert_eq!(
+            super::super::state::get("demo").materialized,
+            Some(vec![theirs.to_string_lossy().into_owned()])
+        );
+
+        uninstall("demo").unwrap();
+        assert!(!theirs.exists(), "the plugin's own skill is removed");
+        assert_eq!(
+            std::fs::read_to_string(own.join("SKILL.md")).unwrap(),
+            "mine"
+        );
+        assert!(super::super::state::load().plugins.get("demo").is_none());
     }
 
     #[test]
