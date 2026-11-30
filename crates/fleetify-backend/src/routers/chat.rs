@@ -1298,6 +1298,24 @@ fn claude_bridge_for(row: &Session, cwd: String) -> ClaudeBridge {
     b
 }
 
+/// The Codex bridge for `row`, run from `cwd`. Both senders build it here,
+/// so a dispatched turn gets the row's sandbox override as a live turn does.
+fn codex_bridge_for(row: &Session, cwd: String, is_staff: bool) -> CodexBridge {
+    let mut b = CodexBridge::new(
+        row.id.clone(),
+        cwd,
+        row.permission_mode.clone(),
+        row.model_name.clone(),
+        row.effort.clone().unwrap_or_default(),
+        is_staff,
+        row.agent_template.clone(),
+    );
+    // The independent sandbox axis: the row's override, else the sandbox
+    // its approval mode implies.
+    b.sandbox = row.sandbox.clone();
+    b
+}
+
 /// Consume the reseed of a turn on `session` that its bridge has taken:
 /// `send_message` returned `Ok` ([`reseed_after_compaction`]).
 ///
@@ -2082,18 +2100,7 @@ async fn run_send_flow(
                 crate::services::templates::resolve(session.agent_template.as_deref())
                     .map(|tpl| tpl.system_prompt.to_string())
             };
-            let mut b = CodexBridge::new(
-                sid.clone(),
-                agent_cwd.clone(),
-                session.permission_mode.clone(),
-                session.model_name.clone(),
-                session.effort.clone().unwrap_or_default(),
-                is_staff,
-                session.agent_template.clone(),
-            );
-            // Wire the independent sandbox axis (session.sandbox overrides the
-            // approval-derived sandbox; None keeps the derived value).
-            b.sandbox = session.sandbox.clone();
+            let mut b = codex_bridge_for(&session, agent_cwd.clone(), is_staff);
             b.system_prompt = system_prompt;
             // Codex V2 surfaces approvals through `on_approval_request`
             // in every mode except bypass/dontAsk/never. Wire the handler
@@ -3777,15 +3784,8 @@ async fn run_dispatched_task(
             AnyBridge::Kimi(std::sync::Arc::new(b))
         }
         "codex-cli" => {
-            let mut b = CodexBridge::new(
-                target_id.clone(),
-                target_cwd.clone(),
-                target.permission_mode.clone(),
-                target.model_name.clone(),
-                target.effort.clone().unwrap_or_default(),
-                false, // dispatched tasks always land on non-staff agents
-                target.agent_template.clone(),
-            );
+            // Dispatched tasks always land on non-staff agents.
+            let mut b = codex_bridge_for(&target, target_cwd.clone(), false);
             // Mirror the Claude dispatch arm: a dispatched Codex agent
             // inherits its template's system prompt (e.g. reverse_engineering).
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
@@ -5761,6 +5761,28 @@ mod tests {
             assert!(after.compact_reseed_pending, "{id}: the reseed was taken");
             assert_eq!(after.claude_session_id, None, "{id}");
         }
+    }
+
+    /// Both senders build the Codex bridge from the row in one place
+    /// ([`codex_bridge_for`]), so a dispatched turn runs in the session's
+    /// sandbox override as a live turn does: the permission clamp ranks a
+    /// Codex target by that override.
+    #[tokio::test]
+    async fn the_codex_bridge_of_a_row_runs_in_its_sandbox_override() {
+        let pool = fresh_pool().await;
+        insert_minimal_session(&pool, "cx", "Codex").await;
+        sqlx::query(
+            "UPDATE sessions SET tool = 'codex-cli', permission_mode = 'never', \
+             sandbox = 'read-only', effort = 'high' WHERE id = 'cx'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let b = codex_bridge_for(&session(&pool, "cx").await, "/tmp/cx".to_string(), false);
+        assert_eq!(b.sandbox.as_deref(), Some("read-only"));
+        assert_eq!(b.permission_mode, "never");
+        assert_eq!(b.effort, "high");
+        assert_eq!(b.project_path, "/tmp/cx");
     }
 
     /// N1m2: both senders build the Claude bridge from the row in one place
