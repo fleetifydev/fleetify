@@ -2154,7 +2154,10 @@ pub async fn git_apply_preflight_fix(
     }
 
     if action == "abort-rebase" {
-        let (rc, out, err) = git::run(
+        // The user's fix from the preflight dialog: a checkout, with the
+        // repo's hooks and filters.
+        let (rc, out, err) = git::run_as(
+            fleetify_core::git::Profile::UserAction,
             "git",
             &["rebase", "--abort"],
             &folder_pb,

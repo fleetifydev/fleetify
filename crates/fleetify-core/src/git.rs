@@ -706,6 +706,10 @@ pub async fn repo_overrides(
         }
         // `--get-regexp` exits 1 when nothing matches.
         Some(1) => Ok(Vec::new()),
+        // Anything else, a git before 2.26 (no `--show-scope`) included,
+        // stops the call. Fleetify's builds run on git 2.34 and later (the
+        // Linux build targets Ubuntu 22.04's glibc and git); macOS and
+        // Windows ship newer ones.
         _ => {
             let err = String::from_utf8_lossy(&out.stderr);
             let hint = if err.contains("show-scope") {

@@ -22,8 +22,15 @@ pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i3
 }
 
 /// [`run`], with `profile` for a git program, and for the git a `gh` runs.
-/// [`GitProfile::UserAction`] is for what the user starts: Commit & push,
-/// Create PR's commits and pushes, the push recovery actions.
+///
+/// [`GitProfile::UserAction`] is for what the user clicks: Commit & push,
+/// Pull, Sync (and the one their Merge leads to), a checkout they pick,
+/// Merge's local cleanup, Create PR's commits, pushes and gh calls, the
+/// pull and push recovery actions, and the preflight dialog's rebase abort.
+/// Everything Fleetify does on its own stays [`GitProfile::Fleetify`]: the
+/// git card's reads and the refresh-on-focus `fetch_base`, carving the next
+/// round, the snapshot before a delete, setting up a repo, the remote branch
+/// delete after a merge, and a custom recovery command.
 pub(crate) async fn run_as(
     profile: GitProfile,
     bin: &str,
@@ -144,6 +151,18 @@ fn is_program(bin: &str, name: &str) -> bool {
 
 async fn git(args: &[&str], cwd: &Path) -> (i32, String, String) {
     run("git", args, cwd, Duration::from_secs(8)).await
+}
+
+/// [`git`] for an action the user starts ([`GitProfile::UserAction`]).
+async fn user_git(args: &[&str], cwd: &Path) -> (i32, String, String) {
+    run_as(
+        GitProfile::UserAction,
+        "git",
+        args,
+        cwd,
+        Duration::from_secs(8),
+    )
+    .await
 }
 
 /// Budget for git commands that go over the network (fetch): the 8 s local
@@ -752,7 +771,10 @@ pub async fn checkout(folder: &Path, branch: &str, force: bool) -> Value {
         args.push("-f");
     }
     args.extend(["--end-of-options", branch, "--"]);
-    let (rc, _o, err) = git(&args, folder).await;
+    // The user picks the branch (branch picker, session toolbar): their
+    // checkout, with the repo's hooks and filters.
+    let user = GitProfile::UserAction;
+    let (rc, _o, err) = run_as(user, "git", &args, folder, Duration::from_secs(8)).await;
     if rc == 0 {
         json!({ "ok": true })
     } else {
@@ -908,17 +930,18 @@ pub async fn pull_latest(folder: &Path, base: &str) -> Value {
     if let Some(bad) = bad_branch_name(base) {
         return bad;
     }
-    let (rc1, _o, err1) = git(&["fetch", "origin"], folder).await;
+    // The user's Pull (Cmd+Shift+L): their ssh command, credentials and
+    // hooks, as `git pull` in a terminal.
+    let user = GitProfile::UserAction;
+    let timeout = Duration::from_secs(8);
+    let (rc1, _o, err1) = run_as(user, "git", &["fetch", "origin"], folder, timeout).await;
     if rc1 != 0 {
         return json!({ "ok": false, "error": format!("fetch: {}", err1.trim()) });
     }
     // `pull` hands its refspecs to `fetch` without `--end-of-options`: the
     // name check above is what keeps `base` a refspec there.
-    let (rc2, _o, err2) = git(
-        &["pull", "--ff-only", "--end-of-options", "origin", base],
-        folder,
-    )
-    .await;
+    let pull = ["pull", "--ff-only", "--end-of-options", "origin", base];
+    let (rc2, _o, err2) = run_as(user, "git", &pull, folder, timeout).await;
     if rc2 == 0 {
         json!({ "ok": true })
     } else {
@@ -2783,7 +2806,9 @@ pub async fn merge_pr(folder: &Path, pr_number: u64, method: &str) -> Value {
             " --delete-branch"
         }
     );
-    let (rc, _o, err) = gh(&args, folder).await;
+    // The user's Merge: gh's local checkout of the base and branch delete
+    // run with the repo's hooks and filters, as in a terminal.
+    let (rc, _o, err) = gh_as(GitProfile::UserAction, &args, folder).await;
     if rc == 0 {
         tracing::info!(target: "merge/gh", "ok · gh pr merge · merged #{n}");
         json!({ "ok": true })
@@ -2957,11 +2982,21 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
     // between the two checkouts went to the network again under the 8 s
     // local cap; on a timeout the restoring checkout then ran while the
     // pull was still going.
-    let (rcf, _o, errf) = run("git", &["fetch", "origin"], folder, NETWORK_GIT_TIMEOUT).await;
+    // Sync is the user's (their click, or the one their Merge leads to):
+    // their ssh command, credentials and hooks, as in a terminal.
+    let user = GitProfile::UserAction;
+    let (rcf, _o, errf) = run_as(
+        user,
+        "git",
+        &["fetch", "origin"],
+        folder,
+        NETWORK_GIT_TIMEOUT,
+    )
+    .await;
     if rcf != 0 {
         return json!({ "ok": false, "error": format!("fetch: {}", errf.trim()) });
     }
-    let (rcc, _o, errc) = git(&["checkout", "--end-of-options", base, "--"], folder).await;
+    let (rcc, _o, errc) = user_git(&["checkout", "--end-of-options", base, "--"], folder).await;
     if rcc != 0 {
         return json!({ "ok": false, "error": format!("checkout {base}: {}", errc.trim()) });
     }
@@ -2973,10 +3008,10 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
     .await;
     let restore = ["checkout", "--end-of-options", &prev, "--"];
     if rcp != 0 {
-        let _ = git(&restore, folder).await;
+        let _ = user_git(&restore, folder).await;
         return json!({ "ok": false, "error": format!("merge --ff-only {upstream}: {}", errp.trim()) });
     }
-    let _ = git(&restore, folder).await;
+    let _ = user_git(&restore, folder).await;
     json!({ "ok": true, "base": base, "prevBranch": prev })
 }
 
@@ -3425,20 +3460,18 @@ mod tests {
         let trap =
             fleetify_core::git::trap::TrapRepo::create_without_filters(&tmp.path().join("w"));
         let repo = trap.repo.as_path();
-        for (what, result) in [
-            ("fetch_base", fetch_base(repo, "main").await),
-            ("pull_latest", pull_latest(repo, "main").await),
-            ("sync_main", sync_main(repo, "main").await),
-            ("checkout", checkout(repo, "feature", false).await),
-            (
-                "carve_next_round",
-                carve_next_round(repo, "next", "main").await,
-            ),
-            ("set_base_branch", set_base_branch(repo, "base2").await),
-        ] {
-            assert_eq!(result["ok"], true, "{what}: {result}");
-            trap.assert_untouched(what);
-        }
+        // Fleetify's own actions; Pull, Sync and a checkout the user picks are
+        // the user's (a_pull_the_user_starts_runs_the_repos_hooks_…). Each is
+        // checked as soon as it has run.
+        let result = fetch_base(repo, "main").await;
+        assert_eq!(result["ok"], true, "fetch_base: {result}");
+        trap.assert_untouched("fetch_base");
+        let result = carve_next_round(repo, "next", "main").await;
+        assert_eq!(result["ok"], true, "carve_next_round: {result}");
+        trap.assert_untouched("carve_next_round");
+        let result = set_base_branch(repo, "base2").await;
+        assert_eq!(result["ok"], true, "set_base_branch: {result}");
+        trap.assert_untouched("set_base_branch");
         delete_remote_branch_gh(repo, "gone").await;
         trap.assert_untouched("delete_remote_branch_gh");
     }
@@ -3557,6 +3590,92 @@ mod tests {
         );
         trap.assert_untouched("snapshot");
         assert_eq!(trap.staged("e.secret"), "bar\n", "the plain text went in");
+    }
+
+    /// Pull and Sync, which the user clicks, are the user's: they run the
+    /// repo's hooks and its ssh command, as `git pull` in a terminal does.
+    /// The refresh-on-focus `fetch_base` is Fleetify's own and runs neither.
+    #[tokio::test]
+    async fn a_pull_the_user_starts_runs_the_repos_hooks_and_ssh_command_and_fetch_base_doesnt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap =
+            fleetify_core::git::trap::TrapRepo::create_without_filters(&tmp.path().join("t"));
+        let repo = trap.repo.as_path();
+        let isolated = fleetify_core::git::trap::isolated;
+        let run_ok = |dir: &Path, args: &[&str]| {
+            let out = isolated(dir).args(args).output().unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        // A commit on origin's main for the pull to bring in.
+        let other = tmp.path().join("other");
+        run_ok(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                "-b",
+                "main",
+                &trap.origin.to_string_lossy(),
+                &other.to_string_lossy(),
+            ],
+        );
+        std::fs::write(other.join("n.txt"), "new\n").unwrap();
+        run_ok(&other, &["add", "n.txt"]);
+        run_ok(
+            &other,
+            &[
+                "-c",
+                "user.name=o",
+                "-c",
+                "user.email=o@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "n",
+            ],
+        );
+        run_ok(&other, &["push", "-q", "origin", "HEAD:main"]);
+        trap.clear();
+
+        let r = fetch_base(repo, "main").await;
+        assert_eq!(r["ok"], true, "{r}");
+        trap.assert_untouched("fetch_base");
+        let r = pull_latest(repo, "main").await;
+        assert_eq!(r["ok"], true, "{r}");
+        let markers = trap.markers();
+        for expected in ["hook-post-merge", "hook-reference-transaction"] {
+            assert!(
+                markers.iter().any(|m| m == expected),
+                "pull_latest: no {expected}: {markers:?}"
+            );
+        }
+
+        // Over ssh, the repo's own ssh command serves the user's pull and
+        // Sync, and not the refresh.
+        run_ok(
+            repo,
+            &["remote", "set-url", "origin", "ssh://127.0.0.1:1/trap"],
+        );
+        trap.clear();
+        fetch_base(repo, "main").await;
+        trap.assert_untouched("fetch_base over ssh");
+        for what in ["pull_latest", "sync_main"] {
+            let result = match what {
+                "pull_latest" => pull_latest(repo, "main").await,
+                _ => sync_main(repo, "main").await,
+            };
+            assert_eq!(result["ok"], false, "{what}: no ssh server, {result}");
+            let markers = trap.markers();
+            assert!(
+                markers.iter().any(|m| m == "ssh-command"),
+                "{what}: {markers:?}"
+            );
+            trap.clear();
+        }
     }
 
     /// Commit & push and the push recovery actions are the user's: their

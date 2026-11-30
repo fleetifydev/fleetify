@@ -928,8 +928,10 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
             "ok · skip local cleanup · #{pr_number} (worktree → next-round cleans up)"
         );
     } else {
-        // The names come from the PR on GitHub.
-        let _ = run(
+        // The names come from the PR on GitHub. The user's Merge: the local
+        // checkout of the base runs with the repo's hooks and filters.
+        let _ = run_as(
+            GitProfile::UserAction,
             "git",
             &["checkout", "--end-of-options", &base_ref, "--"],
             folder,
@@ -937,7 +939,8 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
         )
         .await;
         if let Some(branch) = &head_ref {
-            let _ = run(
+            let _ = run_as(
+                GitProfile::UserAction,
                 "git",
                 &["branch", "-D", "--end-of-options", branch],
                 folder,
