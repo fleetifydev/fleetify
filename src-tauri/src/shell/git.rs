@@ -54,8 +54,27 @@ pub(crate) async fn run_network(
     folder: &Path,
     timeout: Duration,
 ) -> (i32, String, String) {
-    let auth = fleetify_backend::services::clone::clone_auth(folder).await;
+    let auth = network_auth(folder).await;
     run_with_auth(profile, "git", args, folder, timeout, auth.as_ref()).await
+}
+
+/// The token for a network call in `folder` (`clone::clone_auth`). A test
+/// can stand in a token for the calls on its own thread instead
+/// ([`TEST_TOKEN`]): only a clone of a real `https://github.com/` repo gets
+/// one, and a test reaches no remote.
+async fn network_auth(folder: &Path) -> Option<CloneAuth> {
+    #[cfg(test)]
+    if let Some(token) = TEST_TOKEN.with(|t| t.borrow().clone()) {
+        return Some(CloneAuth::for_tests(&token));
+    }
+    fleetify_backend::services::clone::clone_auth(folder).await
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The token [`network_auth`] hands the network calls a test makes on
+    /// this thread, when set.
+    static TEST_TOKEN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// [`run_as`], and with `auth`, git gets the token through its environment
@@ -3362,6 +3381,121 @@ mod tests {
         assert_ne!(rc, 0);
         assert!(!err.contains(TOKEN) && !out.contains(TOKEN), "{err}");
         assert!(err.contains("***"), "{err}");
+    }
+
+    /// Stand `TOKEN` in for the clone token in the network calls this
+    /// thread makes until the guard is dropped.
+    struct TestToken;
+
+    impl TestToken {
+        fn set() -> Self {
+            TEST_TOKEN.with(|t| *t.borrow_mut() = Some(TOKEN.to_string()));
+            TestToken
+        }
+    }
+
+    impl Drop for TestToken {
+        fn drop(&mut self) {
+            TEST_TOKEN.with(|t| *t.borrow_mut() = None);
+        }
+    }
+
+    /// Replace `hook` in the trap repo with one that keeps its environment
+    /// in `markers/env-<hook>` (and still leaves its marker).
+    #[cfg(unix)]
+    fn hook_keeping_env(trap: &fleetify_core::git::trap::TrapRepo, hook: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let env = trap.marker(&format!("env-{hook}"));
+        let path = trap.repo.join(".git").join("hooks").join(hook);
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nenv > '{}'\ntouch '{}'\n",
+                env.display(),
+                trap.marker(&format!("hook-{hook}")).display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        env
+    }
+
+    /// The header the token travels in.
+    fn token_header() -> String {
+        CloneAuth::for_tests(TOKEN)
+            .env()
+            .into_iter()
+            .map(|(_, v)| v)
+            .find(|v| v.starts_with("Authorization: Basic "))
+            .expect("the header")
+    }
+
+    /// A push the user starts in a clone runs as theirs, with the repo's
+    /// hooks, and carries the token. A hook sees it in its environment, as
+    /// pre-push saw it in the URL before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_user_push_in_a_clone_carries_the_token_and_runs_the_repos_hooks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create_without_filters(tmp.path());
+        let up = fleetify_core::git::trap::isolated(&trap.repo)
+            .args(["branch", "--set-upstream-to=origin/main"])
+            .output()
+            .unwrap();
+        assert!(up.status.success());
+        assert_eq!(commit(&trap.repo, "wip: one").await["ok"], true);
+        trap.clear();
+        let env = hook_keeping_env(&trap, "pre-push");
+
+        let _token = TestToken::set();
+        let r = push(&trap.repo).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let seen = std::fs::read_to_string(&env).expect("pre-push ran");
+        assert!(seen.contains(&token_header()), "pre-push saw no token");
+    }
+
+    /// Pull is a fetch with the token and then a local fast-forward without
+    /// it: the merge, which checks files out and runs the repo's hooks, has
+    /// no token in its environment.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_user_pull_in_a_clone_merges_with_no_token_in_its_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create_without_filters(tmp.path());
+        let git = |args: &[&str]| {
+            let out = fleetify_core::git::trap::isolated(&trap.repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        // origin is a commit ahead of the repo.
+        git(&["commit", "-q", "--allow-empty", "-m", "upstream"]);
+        git(&["push", "-q", "origin", "main"]);
+        git(&["reset", "-q", "--hard", "HEAD~1"]);
+        trap.clear();
+        let merged = hook_keeping_env(&trap, "post-merge");
+
+        let _token = TestToken::set();
+        let r = pull_latest(&trap.repo, "main").await;
+        assert_eq!(r["ok"], true, "{r}");
+        let seen = std::fs::read_to_string(&merged).expect("post-merge ran");
+        assert!(
+            !seen.contains("Authorization: Basic"),
+            "the merge had the token"
+        );
+    }
+
+    /// The refresh on focus is Fleetify's own: with the token, in a clone,
+    /// it runs none of the commands the repo's config names, hooks included.
+    #[tokio::test]
+    async fn fetch_base_in_a_clone_carries_the_token_and_runs_no_hooks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create_without_filters(tmp.path());
+        let _token = TestToken::set();
+        let r = fetch_base(&trap.repo, "main").await;
+        assert_eq!(r["ok"], true, "{r}");
+        trap.assert_untouched("fetch_base");
     }
 
     /// A local `origin` and a clone of it, outside the clones root, for the
