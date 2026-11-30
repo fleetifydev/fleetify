@@ -9,6 +9,8 @@
 
 type GhCliInfo = { ok: boolean; version: string | null; authed: boolean; ghLogin?: string | null };
 type CommitResult = { ok: true; sha: string | null } | { ok: false; error: string };
+/** `stash` is the stash's commit, or null when there was nothing to save. */
+type SnapshotResult = { ok: true; stash: string | null } | { ok: false; error: string; code?: string };
 type PushResult   = { ok: true; branch: string } | { ok: false; error: string; branch?: string };
 type PullResult   = { ok: true } | { ok: false; error: string; inConflict?: boolean };
 type DiffSummary  = { ok: true; files: string; log: string; stat: string } | { ok: false; error: string };
@@ -97,7 +99,7 @@ interface GitAPI {
   gitCommit(folder: string, message: string): Promise<CommitResult>;
   /** The commit the sidebar makes before it deletes a session. The shell
    *  makes none in the folder of a session that runs in a terminal. */
-  gitSnapshot(folder: string, message: string): Promise<CommitResult>;
+  gitSnapshot(worktree: string, branch: string | null, message: string): Promise<SnapshotResult>;
   gitPush(folder: string): Promise<PushResult>;
   gitPullLatest(folder: string, baseBranch?: string): Promise<PullResult>;
   gitDiffSummary(folder: string, baseBranch?: string): Promise<DiffSummary>;
@@ -191,10 +193,12 @@ function api(): GitAPI {
 export const git = {
   hasGhCli:       () => api().hasGhCli(),
   commit:         (folder: string, message: string) => api().gitCommit(folder, message),
-  /** `git add .` and a commit, made on Fleetify's own initiative: the
-   *  snapshot before a session is deleted. None in the folder of a session
-   *  that runs in a terminal. A commit the user asks for is `commit`. */
-  snapshot:       (folder: string, message: string) => api().gitSnapshot(folder, message),
+  /** What Fleetify saves on its own before a session is deleted: what the
+   *  session left uncommitted in its own worktree (on `branch`), as a named
+   *  git stash. Nothing is committed and no branch moves. The shell refuses
+   *  a main checkout and the folder of a session that runs in a terminal. A
+   *  commit the user asks for is `commit`. */
+  snapshot:       (worktree: string, branch: string | null, message: string) => api().gitSnapshot(worktree, branch, message),
   push:           (folder: string) => api().gitPush(folder),
   pullLatest:     (folder: string, baseBranch?: string) => api().gitPullLatest(folder, baseBranch),
   diffSummary:    (folder: string, baseBranch?: string) => api().gitDiffSummary(folder, baseBranch),

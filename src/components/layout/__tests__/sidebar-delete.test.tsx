@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, act, cleanup, waitFor } from "@testing-library/react";
 
-// "Delete" in a row's menu. Before it deletes a session, the sidebar commits
-// what the session left in its folder, so the work isn't lost with it. Never
-// in the folder of a session from a terminal: that folder is the user's own,
-// a terminal may be at work in it, and `git add .` would commit whatever it
-// holds.
+// "Delete" in a row's menu. Deleting a session removes the git worktree
+// Fleetify made for it, so before that the sidebar saves what the session left
+// there as a named stash: nothing is committed, and no branch moves. A session
+// that works in place in its project folder has no worktree to lose, and the
+// folder is the user's own, so nothing runs in it. Nor in the folder of a
+// session from a terminal: a terminal may be at work in it.
 
 vi.mock("@/lib/posthog", () => ({ capture: vi.fn(), optIn: vi.fn(), optOut: vi.fn() }));
 // The list scrolls through Lenis, which needs a layout this DOM doesn't have.
@@ -19,7 +20,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   deleteSession,
 }));
 const commit = vi.hoisted(() => vi.fn<(folder: string, message: string) => Promise<unknown>>());
-const snapshot = vi.hoisted(() => vi.fn<(folder: string, message: string) => Promise<unknown>>());
+const snapshot = vi.hoisted(() => vi.fn<(worktree: string, branch: string | null, message: string) => Promise<unknown>>());
 vi.mock("@/lib/git-api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/git-api")>();
   return { ...actual, git: { ...actual.git, commit, snapshot } };
@@ -37,13 +38,25 @@ const row = (fields: Partial<Session> = {}): Session => ({
 
 const initialApp = useAppStore.getState();
 
-/** Delete `session` from its row's menu, with the confirm answered yes, and
- *  wait until the sidebar has asked the backend to delete it. */
-async function deleteFromMenu(session: Session) {
+/** A session with a worktree of its own, as `use_worktree` sessions have. */
+const inWorktree = (fields: Partial<Session> = {}): Session => row({
+  worktree_path: "/work/app/.fleetify-worktrees/row-1",
+  worktree_branch: "fleet/fix-the-flaky-test-row1",
+  ...fields,
+});
+
+/** Open the delete confirm for `session` from its row's menu. */
+async function openDeleteConfirm(session: Session) {
   useAppStore.setState({ sessions: [session] });
   await act(async () => { render(<Sidebar />); });
   fireEvent.contextMenu(screen.getByText(session.title).closest("button")!);
   await act(async () => { fireEvent.click(screen.getByText("Delete")); });
+}
+
+/** Delete `session` from its row's menu, with the confirm answered yes, and
+ *  wait until the sidebar has asked the backend to delete it. */
+async function deleteFromMenu(session: Session) {
+  await openDeleteConfirm(session);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Delete" })); });
   await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(session.id));
 }
@@ -60,23 +73,48 @@ afterEach(() => {
 });
 
 describe("Sidebar — Delete session", () => {
-  it("commits what a session only Fleetify has left in its folder, then deletes it", async () => {
-    await deleteFromMenu(row());
+  it("stashes what a session left in its own worktree, then deletes it", async () => {
+    await deleteFromMenu(inWorktree());
 
     expect(snapshot).toHaveBeenCalledTimes(1);
-    expect(snapshot).toHaveBeenCalledWith("/work/app", "chore: snapshot before delete (Fix the flaky test)");
+    expect(snapshot).toHaveBeenCalledWith(
+      "/work/app/.fleetify-worktrees/row-1",
+      "fleet/fix-the-flaky-test-row1",
+      "Fleetify: snapshot before delete (Fix the flaky test)",
+    );
     expect(commit).not.toHaveBeenCalled();
   });
 
-  it("commits nothing in the folder of a session surfaced from a terminal", async () => {
-    await deleteFromMenu(row({ origin: "cli", external_seen_at: "2026-11-27T10:00:00Z" }));
+  it("says where the worktree's uncommitted work goes", async () => {
+    await openDeleteConfirm(inWorktree());
+
+    expect(screen.getByText(/kept in a git stash/i)).toBeTruthy();
+  });
+
+  it("deletes a session even when the stash fails", async () => {
+    snapshot.mockRejectedValue(new Error("git failed"));
+
+    await deleteFromMenu(inWorktree());
+
+    expect(snapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("touches nothing in the project folder of a session that works in place", async () => {
+    await deleteFromMenu(row({ worktree_path: null, worktree_branch: null }));
 
     expect(snapshot).not.toHaveBeenCalled();
     expect(commit).not.toHaveBeenCalled();
   });
 
-  it("commits nothing in the folder of a Fleetify session that was once open in a terminal", async () => {
-    await deleteFromMenu(row({ origin: null, external_seen_at: "2026-11-27T10:00:00Z" }));
+  it("stashes nothing for a session surfaced from a terminal", async () => {
+    await deleteFromMenu(inWorktree({ origin: "cli", external_seen_at: "2026-11-27T10:00:00Z" }));
+
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("stashes nothing for a Fleetify session that was once open in a terminal", async () => {
+    await deleteFromMenu(inWorktree({ origin: null, external_seen_at: "2026-11-27T10:00:00Z" }));
 
     expect(snapshot).not.toHaveBeenCalled();
     expect(commit).not.toHaveBeenCalled();

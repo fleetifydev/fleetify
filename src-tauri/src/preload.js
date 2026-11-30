@@ -548,7 +548,7 @@ document.addEventListener("mousedown", function (e) {
       gitCommit: function (folder, message) { return invoke("git_commit", { folder: String(folder || ""), message: String(message || "") }); },
       // The commit the sidebar makes before it deletes a session. The shell
       // makes none in the folder of a session that runs in a terminal.
-      gitSnapshot: function (folder, message) { return invoke("git_snapshot", { folder: String(folder || ""), message: String(message || "") }); },
+      gitSnapshot: function (folder, branch, message) { return invoke("git_snapshot", { folder: String(folder || ""), branch: branch == null ? null : String(branch), message: String(message || "") }); },
       gitPush: function (folder) { return invoke("git_push", { folder: String(folder || "") }); },
       gitEnsureRepo: function (folder, opts) {
         var o = opts || {};

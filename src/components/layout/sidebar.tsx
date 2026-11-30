@@ -250,35 +250,41 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
     return () => document.removeEventListener("mousedown", h);
   }, [menu]);
 
-  // Permanent delete with a Conductor-style safety net: if the session's
-  // worktree has uncommitted changes, snapshot them as a commit first so
-  // work isn't lost when the session row is removed. Best-effort — any
-  // failure (no folder, no git, nothing to commit) is silent and we
-  // delete regardless. Deletes only the session/chat, never the folder.
+  // Permanent delete. The backend removes the git worktree Fleetify made for
+  // the session, so what the session left uncommitted there is saved first,
+  // as a named git stash: nothing is committed and no branch moves, and the
+  // stash outlives the worktree (`git stash list` in the project). Best-effort:
+  // any failure is silent and the delete goes on. Deletes only the
+  // session/chat, never a project folder.
   //
-  // No snapshot for a terminal-linked session. Its folder is one a session
-  // in a terminal uses, and Fleetify changes nothing in such a folder on its
-  // own (R45): a terminal may be at work in it right now, and the snapshot
-  // would commit the user's half-done edits and every file git doesn't
-  // ignore. The shell refuses the snapshot in such a folder too.
+  // A session that works in place in its project folder has no worktree: the
+  // delete leaves that folder as it is, uncommitted changes included, so
+  // nothing runs in it. Nor in the folder of a terminal-linked session, which
+  // Fleetify changes nothing in on its own (R45): a terminal may be at work in
+  // it right now. The shell refuses both too.
   const linked = isTerminalLinked(session);
+  const worktree = session.worktree_path || null;
+  const stashesFirst = worktree != null && !linked;
   const doDelete = useCallback(() => {
-    const folder = session.project_path;
     const deleteAfter = () => {
       removeSession(session.id);
       deleteSession(session.id).catch(() => {});
     };
-    if (folder && !linked) {
+    if (stashesFirst && worktree) {
       import("@/lib/git-api").then(async ({ git }) => {
         try {
-          await git.snapshot(folder, `chore: snapshot before delete (${session.title})`);
+          await git.snapshot(
+            worktree,
+            session.worktree_branch ?? null,
+            `Fleetify: snapshot before delete (${session.title})`,
+          );
         } catch { /* ignore — proceed to delete */ }
         deleteAfter();
       }).catch(deleteAfter);
     } else {
       deleteAfter();
     }
-  }, [session.project_path, session.id, session.title, linked, removeSession]);
+  }, [stashesFirst, worktree, session.worktree_branch, session.id, session.title, removeSession]);
 
   const cost = stats?.total_cost_usd;
   const costLabel = cost != null && cost > 0
@@ -411,7 +417,9 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
       {confirmDelete && (
         <ConfirmDialog
           title={`Delete "${session.title}"?`}
-          message="This permanently removes the session and its messages. This can't be undone."
+          message={stashesFirst
+            ? "This permanently removes the session, its messages and its worktree. Uncommitted changes in the worktree are kept in a git stash. This can't be undone."
+            : "This permanently removes the session and its messages. This can't be undone."}
           confirmLabel="Delete"
           destructive
           onConfirm={() => { setConfirmDelete(false); doDelete(); }}
