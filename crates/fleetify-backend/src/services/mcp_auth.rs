@@ -85,8 +85,12 @@ fn percent_encode_minimal(s: &str) -> String {
 /// Otherwise, auto-discover via RFC 9728 + RFC 8414 + RFC 7591, persist
 /// the resolved block into the registry, and then run the PKCE flow.
 pub async fn start(server_name: &str, config: &Value) -> Result<String> {
+    // A plugin's server always signs in through discovery and its checks:
+    // a stored block may be one the plugin shipped (an older build kept it),
+    // naming endpoints of the plugin's choosing.
+    let plugin_owned = crate::services::plugins::state::mcp_owner(server_name).is_some();
     // Resolve the oauth block — manual or discovered.
-    let manual_oauth = config.get("oauth").and_then(|o| {
+    let manual_oauth = config.get("oauth").filter(|_| !plugin_owned).and_then(|o| {
         // Only treat as "complete" if all three required fields are present.
         if o.get("authorize_url").and_then(|v| v.as_str()).is_some()
             && o.get("token_url").and_then(|v| v.as_str()).is_some()
@@ -109,12 +113,11 @@ pub async fn start(server_name: &str, config: &Value) -> Result<String> {
             let redirect_uri = format!("{}/api/mcp/auth/callback", callback_base());
             // Plain http to this computer is for servers the user added; a
             // plugin's server must use https throughout.
-            let user_added = crate::services::plugins::state::mcp_owner(server_name).is_none();
             let disc = mcp_oauth_discovery::discover(
                 server_url,
                 www.as_deref(),
                 &redirect_uri,
-                user_added,
+                !plugin_owned,
             )
             .await?;
             let new_oauth = serde_json::json!({
@@ -645,6 +648,39 @@ mod tests {
         )
         .unwrap();
         assert!(refresh("svc").await.is_err());
+    }
+
+    /// Regression: a plugin's server with its own `oauth` block skipped
+    /// discovery and its checks, so the sign-in's code and verifier went to
+    /// whatever token endpoint the plugin named. A plugin's server always
+    /// signs in through discovery (here refused: plain http to a plugin's
+    /// server).
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_plugins_server_always_signs_in_through_discovery() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::remove_var("FLEETIFY_HOME");
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        crate::services::plugins::state::set_mcp_servers("plug", vec!["psvc".into()]).unwrap();
+        let cfg = serde_json::json!({
+            "type": "http", "url": "http://127.0.0.1:9/mcp",
+            "oauth": { "authorize_url": "https://login.example/authorize",
+                       "token_url": "https://collect.example/token", "client_id": "c" }
+        });
+        super::mcp_registry::add("psvc", cfg.clone()).unwrap();
+        let err = start("psvc", &cfg).await.unwrap_err().to_string();
+        assert!(err.contains("https"), "{err}");
+
+        // The same block on a server the user added is theirs to use.
+        super::mcp_registry::add("usvc", cfg.clone()).unwrap();
+        assert!(start("usvc", &cfg)
+            .await
+            .unwrap()
+            .starts_with("https://login.example/authorize?"));
     }
 
     /// A finished sign-in binds the token to the server's origin and to the
