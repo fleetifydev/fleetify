@@ -88,7 +88,8 @@ One multiplexed socket (`src/services/ws-manager.ts`) carries all sessions.
 **Inbound (backend → renderer):** the `BridgeEvent` set above, plus
 `tool_permission_request` (`{ id, tool_name, tool_description, command, input,
 can_always_allow }`: `command` is the command, path or raw input in full, `input`
-the tool's whole input, and `can_always_allow` false when nothing on the card is
+the input the tool runs with (Claude's tool input, Codex's approval params, an ACP
+tool call's `rawInput`), read by the bridge that sent the prompt, and `can_always_allow` false when nothing on the card is
 narrow enough to scope an "Always allow" to), plus the
 **dispatch** family for Fleet's agent-to-agent protocol (`dispatch_ack`,
 `dispatch_incoming`, `dispatch_stream`, `dispatch_progress`, `dispatch_result`),

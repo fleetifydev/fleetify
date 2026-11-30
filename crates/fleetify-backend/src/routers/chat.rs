@@ -875,10 +875,11 @@ fn build_permission_handler(
     permission_session: &Arc<crate::bridges::permission::PermissionSession>,
     sink: &Sink,
     session_id: &str,
+    source: crate::bridges::permission::PromptSource,
 ) -> crate::bridges::permission::PermissionHandler {
     let sink = sink.clone();
     let sid = session_id.to_string();
-    permission_session.make_handler(move |mut payload| {
+    permission_session.make_handler(source, move |mut payload| {
         // Stamp the outbound JSON with session_id so the renderer's
         // ws-manager routes it to the right per-session permission
         // store entry. The PermissionSession itself is session-
@@ -1706,7 +1707,12 @@ async fn run_send_flow(
             // session; claude.rs only adds --permission-prompt-tool when a
             // handler is present.
             if !is_staff {
-                let handler = build_permission_handler(&permission_session, &sink, &sid);
+                let handler = build_permission_handler(
+                    &permission_session,
+                    &sink,
+                    &sid,
+                    crate::bridges::permission::PromptSource::Claude,
+                );
                 st.permission_registry
                     .lock()
                     .await
@@ -1993,6 +1999,7 @@ async fn run_send_flow(
                     &permission_session,
                     &sink,
                     &sid,
+                    crate::bridges::permission::PromptSource::Acp,
                 ));
             }
             AnyBridge::Kimi(Arc::new(b))
@@ -2103,6 +2110,7 @@ async fn run_send_flow(
                     &permission_session,
                     &sink,
                     &sid,
+                    crate::bridges::permission::PromptSource::Codex,
                 ));
             }
             AnyBridge::Codex(Arc::new(b))
@@ -2136,6 +2144,7 @@ async fn run_send_flow(
                     &permission_session,
                     &sink,
                     &sid,
+                    crate::bridges::permission::PromptSource::Acp,
                 ));
             }
             AnyBridge::OpenCode(Arc::new(b))
@@ -2180,6 +2189,7 @@ async fn run_send_flow(
                     &permission_session,
                     &sink,
                     &sid,
+                    crate::bridges::permission::PromptSource::Acp,
                 ));
             }
             AnyBridge::Hermes(Arc::new(b))
@@ -2213,6 +2223,7 @@ async fn run_send_flow(
                     &permission_session,
                     &sink,
                     &sid,
+                    crate::bridges::permission::PromptSource::Acp,
                 ));
                 // Cursor's blocking extension methods (ask_question / create_plan)
                 // surface to the renderer through the same per-session round-trip
@@ -2258,6 +2269,7 @@ async fn run_send_flow(
                     &permission_session,
                     &sink,
                     &sid,
+                    crate::bridges::permission::PromptSource::Acp,
                 ));
             }
             AnyBridge::GrokCli(Arc::new(b))

@@ -495,7 +495,8 @@ export interface WSPermissionRequest {
   tool_description?: string | null;
   /** What the user approves: the command, path or raw input, in full. */
   command: string;
-  /** The tool's whole input, for the card's full view. */
+  /** The input the tool runs with, for the card's full view: Claude's tool
+   *  input, Codex's approval params, an ACP tool call's `rawInput`. */
   input?: unknown;
   /** False when the prompt has nothing narrow enough to scope one "Always
    *  allow" to; the card then offers none. */
