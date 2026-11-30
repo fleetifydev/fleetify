@@ -66,6 +66,11 @@ dotenvy = "0.15"
 # code back is to give agy a real terminal that we own.
 portable-pty = "0.8"
 
+# agentic `run_command` kills the process group of a timed-out or stopped
+# command (`killpg`), so what the shell started doesn't outlive it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # open_external decides WSL the way the open crate does before it tries
 # wslview (open 5.3.5 unix.rs): the same crate.
 [target.'cfg(target_os = "linux")'.dependencies]
