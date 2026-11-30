@@ -2,9 +2,10 @@
 //! sends, its prompts, its log writer and its subscribers.
 //!
 //! Everything that touches a session is a message to its actor, handled one
-//! at a time, so nothing else needs a lock. The actor never waits on a turn or
-//! a subscriber: a turn runs in a task of its own and reports its end as a
-//! message, and a subscriber whose buffer is full is detached.
+//! at a time, so nothing else needs a lock. The actor never waits on a turn, a
+//! subscriber or the driver: a turn and every call to the driver run in a
+//! task of their own and report back as a message, and a subscriber whose
+//! buffer is full is detached.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +18,7 @@ use tokio::time::Instant;
 
 use crate::clock::Clock;
 use crate::coalesce::{is_chunk, Coalescer};
-use crate::command::{admit, Admission, Command, CommandOutcome, Op, RejectReason};
+use crate::command::{admit, Admission, Command, CommandOutcome, ControlOp, Op, RejectReason};
 use crate::driver::{Port, TurnContext, TurnDriver, TurnEnd, TurnInput, TurnMsg};
 use crate::log::{LogPos, LogStore, LogWriter, Record, RecordKind, StoreError};
 use crate::prompt::{Opened, PromptSpec, Prompts, Resolver};
@@ -74,6 +75,11 @@ pub(crate) enum Msg {
     HaltCallDone {
         call: u64,
     },
+    /// The driver's control numbered `call` has returned this.
+    ControlDone {
+        call: u64,
+        result: Result<Option<Value>, String>,
+    },
 }
 
 /// How a turn's task finished.
@@ -109,6 +115,8 @@ pub(crate) fn spawn(shared: Arc<Shared>, session_id: String) -> mpsc::Sender<Msg
             turn: None,
             turns: 0,
             halt_calls: Vec::new(),
+            control: None,
+            controls: VecDeque::new(),
             calls: 0,
             subs: Vec::new(),
             tick_at: None,
@@ -185,6 +193,11 @@ struct Actor {
     turns: u64,
     /// The driver's interrupts and stops still under way.
     halt_calls: Vec<HaltCall>,
+    /// The number of the driver's control being applied. While one is, no
+    /// turn starts and later controls wait, so commands apply in order.
+    control: Option<u64>,
+    /// Controls waiting for the one being applied.
+    controls: VecDeque<ControlOp>,
     /// The last number handed out to a call to the driver.
     calls: u64,
     subs: Vec<mpsc::Sender<SubEvent>>,
@@ -270,6 +283,7 @@ impl Actor {
                 self.halt_calls.retain(|c| c.call != call);
                 self.start_next().await;
             }
+            Msg::ControlDone { call, result } => self.control_done(call, result).await,
         }
     }
 
@@ -386,20 +400,16 @@ impl Actor {
                 }
             }
             Op::Control(control) => {
-                let Some(driver) = self.shared.driver.get().cloned() else {
+                if self.shared.driver.get().is_none() {
                     return not_ready(reply);
-                };
+                }
                 let payload = wire::command_payload(&id, kind, false, None);
                 let Some(pos) = self.record_command(&id, expires_at_ms, payload, None).await else {
                     return not_ready(reply);
                 };
                 let _ = reply.send(CommandOutcome::Accepted { pos, queued: false });
-                let frame = match driver.control(&self.session_id, control).await {
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => return,
-                    Err(error) => json!({"type": "error", "error": error}),
-                };
-                self.emit(frame).await;
+                self.controls.push_back(control);
+                self.next_control();
             }
         }
     }
@@ -553,7 +563,8 @@ impl Actor {
     }
 
     /// Interrupt (`stop: false`) or Stop. A Stop first cancels the sends
-    /// waiting in the queue, also when it follows an Interrupt.
+    /// waiting in the queue, also when it follows an Interrupt, and lets go of
+    /// the control being applied.
     ///
     /// With a turn in flight it sets the turn's interrupted flag, cancels its
     /// prompts, asks the driver to end it, and calls `done` once the turn has
@@ -563,6 +574,7 @@ impl Actor {
     async fn halt(&mut self, stop: bool, done: Done) {
         if stop {
             self.cancel_queued().await;
+            self.release_control();
         }
         let deadline = Instant::now() + self.shared.cfg.turn_grace;
         let Some(turn) = self.turn.as_mut() else {
@@ -684,10 +696,63 @@ impl Actor {
         self.start_next().await;
     }
 
-    /// Whether a turn may start now: none is in flight, and no call to the
-    /// driver's interrupt or stop is still under way.
+    /// Whether a turn may start now: none is in flight, no call to the
+    /// driver's interrupt or stop is still under way, and no control is being
+    /// applied or waiting.
     fn may_start_turn(&self) -> bool {
-        self.turn.is_none() && self.halt_calls.is_empty()
+        self.turn.is_none()
+            && self.halt_calls.is_empty()
+            && self.control.is_none()
+            && self.controls.is_empty()
+    }
+
+    /// Hands the next waiting control to the driver, in a task of its own,
+    /// unless one is being applied. Its result comes back as a message.
+    fn next_control(&mut self) {
+        if self.control.is_some() {
+            return;
+        }
+        let Some(driver) = self.shared.driver.get().cloned() else {
+            return;
+        };
+        let Some(op) = self.controls.pop_front() else {
+            return;
+        };
+        self.calls += 1;
+        let call = self.calls;
+        self.control = Some(call);
+        let session_id = self.session_id.clone();
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            let result = driver.control(&session_id, op).await;
+            if let Some(tx) = me.upgrade() {
+                let _ = tx.send(Msg::ControlDone { call, result }).await;
+            }
+        });
+    }
+
+    /// A control has returned: publishes the driver's frame, or an `error`
+    /// frame, also for a control a Stop let go of, then lets what waited on
+    /// it go on.
+    async fn control_done(&mut self, call: u64, result: Result<Option<Value>, String>) {
+        match result {
+            Ok(Some(frame)) => self.emit(frame).await,
+            Ok(None) => {}
+            Err(error) => self.emit(json!({"type": "error", "error": error})).await,
+        }
+        if self.control == Some(call) {
+            self.control = None;
+            self.next_control();
+        }
+        self.start_next().await;
+    }
+
+    /// A Stop lets go of the control being applied: it no longer holds back
+    /// turns or the controls after it, and its result is published when it
+    /// comes.
+    fn release_control(&mut self) {
+        self.control = None;
+        self.next_control();
     }
 
     /// Starts the next queued send's turn, when nothing holds it back.

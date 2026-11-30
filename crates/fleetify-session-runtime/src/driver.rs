@@ -149,14 +149,17 @@ pub trait TurnDriver: Send + Sync + 'static {
     /// aborted when the turn hasn't returned within the grace after Interrupt
     /// or Stop.
     async fn run_turn(&self, ctx: TurnContext, input: TurnInput) -> TurnEnd;
-    /// Asks the session's agent to end the turn in flight.
+    /// Asks the session's agent to end the turn in flight. It runs in a task
+    /// of its own; no turn starts until it returns, or until the grace after
+    /// it was called is over.
     async fn interrupt(&self, session_id: &str);
     /// Ends the turn in flight as [`interrupt`](Self::interrupt) does, and
-    /// stops the session's container. It is called with no turn in flight too.
+    /// stops the session's container. It is called with no turn in flight too,
+    /// and holds back the next turn as `interrupt` does.
     async fn stop(&self, session_id: &str);
-    /// Applies a settings change or a sign-in code. The session's actor waits
-    /// for it, so commands apply in order; it must not wait on the same
-    /// session's [`Supervisor`](crate::Supervisor) methods.
+    /// Applies a settings change or a sign-in code. It runs in a task of its
+    /// own; until it returns, no turn starts and the session's later controls
+    /// wait, so commands apply in order. A Stop stops waiting for it.
     ///
     /// `Ok(Some(frame))` is published to the session; `Err(text)` becomes an `error` frame.
     async fn control(&self, session_id: &str, op: ControlOp) -> Result<Option<Value>, String>;

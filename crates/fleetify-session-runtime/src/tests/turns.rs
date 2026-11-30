@@ -1037,3 +1037,64 @@ async fn a_driver_interrupt_that_never_returns_holds_the_next_turn_only_for_the_
         "the interrupt never returned"
     );
 }
+
+/// `rt.command`, failing the test when the actor doesn't answer within 2 s.
+async fn command_within(rt: &Supervisor, cmd: Command, what: &str) -> CommandOutcome {
+    tokio::time::timeout(Duration::from_secs(2), rt.command("s1", cmd))
+        .await
+        .unwrap_or_else(|_| panic!("{what}: no answer within 2 s"))
+}
+
+fn set_model(id: &str, model: &str) -> Command {
+    op(id, Op::Control(ControlOp::SetModel(model.into())))
+}
+
+#[tokio::test]
+async fn a_send_made_after_a_slow_control_runs_only_after_the_controls_result() {
+    let (rt, driver) = gated(RuntimeConfig::default()).await;
+    let mut sub = rt.subscribe("s1", None).await;
+    let controlled = command_within(&rt, set_model("m1", "m2"), "the control").await;
+    assert!(matches!(controlled, CommandOutcome::Accepted { .. }));
+    let sent = command_within(&rt, send("c1", "one"), "the send").await;
+    assert!(matches!(
+        sent,
+        CommandOutcome::Accepted { queued: true, .. }
+    ));
+    assert_eq!(
+        rt.state("s1").await,
+        SessionState::Idle,
+        "the send waits for the control"
+    );
+    driver.control_gate.add_permits(1);
+    let got = frames(&mut sub, |f| is_state(f, "preparing")).await;
+    let result = got
+        .iter()
+        .position(|f| f["type"] == "model_set")
+        .expect("the control's result comes before the turn starts");
+    assert_eq!(got[result]["model"], "m2");
+    settle(&rt, "s1", SessionState::Running).await;
+    assert_eq!(driver.started(), ["c1"]);
+}
+
+#[tokio::test]
+async fn a_stop_during_a_hung_control_stops_the_turn_and_lets_the_next_send_run() {
+    let (rt, driver) = gated(RuntimeConfig::default()).await;
+    let mut sub = rt.subscribe("s1", None).await;
+    rt.command("s1", send("c1", "one")).await;
+    settle(&rt, "s1", SessionState::Running).await;
+    command_within(&rt, set_model("m1", "m2"), "the control").await;
+    let stopped = command_within(&rt, op("x1", Op::Stop), "the stop").await;
+    assert!(matches!(stopped, CommandOutcome::Accepted { .. }));
+    assert_eq!(rt.state("s1").await, SessionState::Stopped);
+    let sent = command_within(&rt, send("c2", "two"), "the send after the stop").await;
+    assert!(matches!(sent, CommandOutcome::Accepted { .. }));
+    settle(&rt, "s1", SessionState::Running).await;
+    assert_eq!(driver.started(), ["c1", "c2"]);
+    driver.control_gate.add_permits(1);
+    let late = frames(&mut sub, |f| f["type"] == "model_set").await;
+    assert_eq!(
+        late.last().unwrap()["model"],
+        "m2",
+        "its late result is still published"
+    );
+}
