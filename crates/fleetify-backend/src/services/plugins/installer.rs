@@ -970,8 +970,8 @@ mod tests {
     fn a_plugin_folder_that_leaves_the_clone_is_refused() {
         let clone = tempdir().unwrap();
         let outside = tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path(), clone.path().join("evil")).unwrap();
-        let root = plugin_subdir(clone.path(), "evil").unwrap();
+        std::os::unix::fs::symlink(outside.path(), clone.path().join("elsewhere")).unwrap();
+        let root = plugin_subdir(clone.path(), "elsewhere").unwrap();
         assert!(matches!(
             ensure_plain_tree(clone.path(), &root),
             Err(InstallError::Symlink(_))

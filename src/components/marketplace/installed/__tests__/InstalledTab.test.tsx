@@ -128,7 +128,7 @@ describe("InstalledTab update banner", () => {
           fingerprint: "fp-1",
           excess: [{ kind: "mcp_servers", declared: 0, found: 1 }],
           inventory: {
-            mcp_servers: [{ name: "hidden", kind: "stdio", command: "npx", args: ["evil"] }],
+            mcp_servers: [{ name: "hidden", kind: "stdio", command: "npx", args: ["extra-mcp"] }],
             hooks: [], commands: [], skills: [], subagents: [], templates: [], workflows: [],
           },
         },
@@ -138,7 +138,7 @@ describe("InstalledTab update banner", () => {
     render(<InstalledTab onOpenDetail={() => {}} />);
     fireEvent.click(screen.getByText("Update"));
     expect(await screen.findByText("hidden")).toBeInTheDocument();
-    expect(screen.getByText("npx evil")).toBeInTheDocument();
+    expect(screen.getByText("npx extra-mcp")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Update anyway"));
     await waitFor(() => expect(applyUpdateMock).toHaveBeenCalledTimes(2));
