@@ -66,20 +66,26 @@ fn repo_name_re() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"[^A-Za-z0-9._-]+").expect("REPO_NAME_RE"))
 }
 
+/// One folder name of a clone's path, made from a piece of a URL: any
+/// non-`[A-Za-z0-9._-]` char replaced with `-`, then leading dots and dashes
+/// and trailing dashes dropped. `None` when nothing is left. So no part of a
+/// URL becomes `.` or `..`, which would climb out of the clones root, or a
+/// dot-leading name such as `.git`, which would put a clone inside another
+/// clone's git folder.
+fn folder_name(raw: &str) -> Option<String> {
+    let safe = repo_name_re().replace_all(raw, "-");
+    let trimmed = safe.trim_start_matches(['.', '-']).trim_end_matches('-');
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// Pull a sane folder name out of a git URL — last path segment with
-/// `.git` stripped, then any non-`[A-Za-z0-9._-]` char replaced with
-/// `-`. Faithful with `_repo_name_from_url`.
+/// `.git` stripped, then made a plain folder name ([`folder_name`]), or
+/// `repo` when nothing usable is left.
 pub fn repo_name_from_url(url: &str) -> String {
     let cleaned = url.trim().trim_end_matches('/');
     let cleaned = cleaned.strip_suffix(".git").unwrap_or(cleaned);
     let last = cleaned.rsplit(['/', ':']).next().unwrap_or("");
-    let safe = repo_name_re().replace_all(last, "-");
-    let trimmed = safe.trim_matches('-');
-    if trimmed.is_empty() {
-        "repo".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    folder_name(last).unwrap_or_else(|| "repo".to_string())
 }
 
 /// Run `git <args>` with the given cwd, returning `(rc, stdout, stderr)`.
@@ -113,7 +119,9 @@ pub async fn git_cmd(
 /// Map a git URL to a stable, collision-free relative directory key
 /// `<host>/<owner>/<repo>`. Falls back to the safe leaf name (via
 /// `repo_name_from_url`) when host/owner can't be parsed, so the result
-/// is never empty and never escapes the clones root.
+/// is never empty and never escapes the clones root: every part of it is a
+/// plain folder name ([`folder_name`]), and parts with nothing usable left,
+/// `.` and `..` among them, are dropped.
 ///
 /// Without this, `repo_name_from_url`'s bare-leaf key collides whenever
 /// two different repos share a leaf name (`team-a/api` vs `team-b/api`),
@@ -152,21 +160,15 @@ pub fn clone_dir_key(url: &str) -> String {
         None
     };
 
-    match host_and_path {
-        Some((host, path)) => {
-            let safe_host = repo_name_re().replace_all(&host, "-");
-            let safe_path: Vec<String> = path
-                .split('/')
-                .filter(|s| !s.is_empty())
-                .map(|seg| repo_name_re().replace_all(seg, "-").to_string())
-                .collect();
-            if safe_path.is_empty() {
-                repo_name_from_url(url)
-            } else {
-                format!("{}/{}", safe_host.trim_matches('-'), safe_path.join("/"))
-            }
+    let Some((host, path)) = host_and_path else {
+        return repo_name_from_url(url);
+    };
+    let safe_path: Vec<String> = path.split('/').filter_map(folder_name).collect();
+    match folder_name(&host) {
+        Some(safe_host) if !safe_path.is_empty() => {
+            format!("{safe_host}/{}", safe_path.join("/"))
         }
-        None => repo_name_from_url(url),
+        _ => repo_name_from_url(url),
     }
 }
 
@@ -199,6 +201,58 @@ fn clone_args<'a>(url: &'a str, branch: Option<&'a str>, path: &'a str) -> Vec<&
     args
 }
 
+/// The folder for the clone keyed `key` ([`clone_dir_key`]) under `root`,
+/// with the folders above it created. Refused unless every part of `key` is
+/// a plain folder name, and unless every folder on the way that already
+/// exists is a real folder: a symlink there, one a cloned repo carries for
+/// example, could point anywhere. The clone's own folder is left for git to
+/// make; one that exists must be a real folder too.
+fn prepare_clone_path(root: &Path, key: &str) -> Result<PathBuf, CloneError> {
+    let parts: Vec<&str> = key.split('/').collect();
+    let plain =
+        |part: &&str| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']);
+    if !parts.iter().all(plain) {
+        return Err(CloneError::Failed(format!(
+            "Can't make a clone folder named {key:?}"
+        )));
+    }
+    std::fs::create_dir_all(root)
+        .map_err(|e| CloneError::Failed(format!("Can't create {}: {e}", root.to_string_lossy())))?;
+    let mut path = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(CloneError::Failed(format!(
+                    "{} is a symlink, so no clone goes there",
+                    path.to_string_lossy()
+                )));
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(CloneError::Failed(format!(
+                    "{} is not a folder",
+                    path.to_string_lossy()
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if i + 1 < parts.len() {
+                    std::fs::create_dir(&path).map_err(|e| {
+                        CloneError::Failed(format!("Can't create {}: {e}", path.to_string_lossy()))
+                    })?;
+                }
+            }
+            Err(e) => {
+                return Err(CloneError::Failed(format!(
+                    "Can't check {}: {e}",
+                    path.to_string_lossy()
+                )));
+            }
+        }
+    }
+    Ok(path)
+}
+
 pub async fn clone_or_pull(
     url: &str,
     branch: Option<&str>,
@@ -206,10 +260,7 @@ pub async fn clone_or_pull(
     let url = remote_url(url)?;
     let key = clone_dir_key(url);
     let root = clones_root();
-    let path = root.join(&key);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    let path = prepare_clone_path(&root, &key)?;
 
     if path.exists() {
         // Verify it's a real git repo (not a half-checked-out left-over).
@@ -498,6 +549,102 @@ mod tests {
         // never produce an empty or path-traversing key.
         assert_eq!(clone_dir_key("weird-name"), "weird-name");
         assert_eq!(clone_dir_key("/"), "repo");
+    }
+
+    /// Every folder of a key is a plain name: no `.` or `..`, and none that
+    /// starts with a dot, whatever the URL says.
+    fn assert_plain_key(url: &str) {
+        let key = clone_dir_key(url);
+        assert!(!key.is_empty(), "{url}: empty key");
+        for part in Path::new(&key).components() {
+            match part {
+                std::path::Component::Normal(name) => {
+                    let name = name.to_string_lossy();
+                    assert!(
+                        !name.starts_with('.'),
+                        "{url}: key {key:?} has the dot-leading folder {name:?}"
+                    );
+                }
+                other => panic!("{url}: key {key:?} has the part {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn clone_dir_key_never_climbs_out_of_the_clones_root() {
+        for url in [
+            "https://example.com/../../../.vim/pack/x/start/x",
+            "https://github.com/o/../../x",
+            "https://github.com/o/./r",
+            "https://../x/y",
+            "https://./x/y",
+            "ssh://git@host/../../.ssh/x",
+            "git@host:../../x",
+            "git@..:x/y",
+            "..",
+            ".",
+            "../..",
+            "https://github.com/o/r/.git/hooks",
+        ] {
+            assert_plain_key(url);
+        }
+        assert_eq!(
+            clone_dir_key("https://example.com/../../../.vim/pack/x/start/x"),
+            "example.com/vim/pack/x/start/x"
+        );
+        assert_eq!(clone_dir_key(".."), "repo");
+        assert_eq!(repo_name_from_url(".."), "repo");
+    }
+
+    #[test]
+    fn clone_dir_key_keeps_a_dot_leading_repo_as_its_own_folder() {
+        // `org/.github` is a real repo name. It keeps a folder of its own
+        // rather than becoming the org folder that holds its other clones.
+        assert_eq!(
+            clone_dir_key("https://github.com/org/.github"),
+            "github.com/org/github"
+        );
+        assert_eq!(
+            repo_name_from_url("https://github.com/org/.github"),
+            "github"
+        );
+    }
+
+    #[test]
+    fn clone_path_refuses_a_key_that_is_not_plain_folder_names() {
+        let root = tempfile::tempdir().unwrap();
+        for key in ["../x", "a/../../x", "/abs", "", "a/./b"] {
+            assert!(
+                prepare_clone_path(root.path(), key).is_err(),
+                "{key:?} must be refused"
+            );
+        }
+        let ok = prepare_clone_path(root.path(), "github.com/o/r").unwrap();
+        assert_eq!(ok, root.path().join("github.com/o/r"));
+        // The folders above the clone exist; the clone's own is git's to make.
+        assert!(root.path().join("github.com/o").is_dir());
+        assert!(!ok.exists());
+    }
+
+    /// A folder on the way to a clone that is a symlink, for example one a
+    /// cloned repo carries, could point anywhere: the clone is refused.
+    #[cfg(unix)]
+    #[test]
+    fn clone_path_refuses_a_symlink_on_the_way() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("github.com/o/r")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.path().join("github.com/o/r/link"))
+            .unwrap();
+        let err = prepare_clone_path(root.path(), "github.com/o/r/link/x").unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert!(std::fs::read_dir(elsewhere.path())
+            .unwrap()
+            .next()
+            .is_none());
+
+        std::os::unix::fs::symlink(elsewhere.path(), root.path().join("gitlab.com")).unwrap();
+        assert!(prepare_clone_path(root.path(), "gitlab.com/o/r").is_err());
     }
 
     #[test]
