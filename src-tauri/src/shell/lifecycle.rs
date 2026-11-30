@@ -199,10 +199,17 @@ const BROWSER_CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(
 
 /// Closes the backend's headless browser, if it is running, and removes its
 /// profile dir (`fleetify_backend::services::browser::shutdown`), waiting
-/// at most [`BROWSER_CLOSE_LIMIT`].
+/// at most [`BROWSER_CLOSE_LIMIT`]. It runs at `RunEvent::Exit`, on the main
+/// thread, outside any Tokio runtime: the timer is made inside the future
+/// `block_on` runs, since making one outside a runtime panics.
 fn close_shared_browser() {
-    let closing = fleetify_backend::services::browser::shutdown();
-    let closed = tauri::async_runtime::block_on(tokio::time::timeout(BROWSER_CLOSE_LIMIT, closing));
+    let closed = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(
+            BROWSER_CLOSE_LIMIT,
+            fleetify_backend::services::browser::shutdown(),
+        )
+        .await
+    });
     if closed.is_err() {
         tracing::warn!("the headless browser didn't close in time at exit");
     }
@@ -377,6 +384,15 @@ mod tests {
             body[lookup..].starts_with(&format!("app.{}(MAIN_WINDOW)", "get_window")),
             "open_main_window must look the main window up with get_window"
         );
+    }
+
+    #[test]
+    fn closing_the_shared_browser_at_exit_works_without_a_runtime() {
+        // RunEvent::Exit runs on the main thread, which has no Tokio runtime
+        // context: a plain thread is the same. With no browser running, the
+        // close returns at once.
+        let closed = std::thread::spawn(close_shared_browser).join();
+        assert!(closed.is_ok(), "closing the shared browser panicked");
     }
 
     #[test]
