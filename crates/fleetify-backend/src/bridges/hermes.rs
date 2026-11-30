@@ -910,7 +910,7 @@ impl HermesBridge {
 
         // Handshake. Hermes needs NO `authenticate` — creds resolved from
         // ~/.hermes/ out of band.
-        let client_caps = json!({ "fs": { "readTextFile": true, "writeTextFile": true } });
+        let client_caps = super::acp::fs_capabilities(&project);
         tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
