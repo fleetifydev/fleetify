@@ -5,7 +5,7 @@
 //! at a time, so nothing else needs a lock. The actor never waits on a turn, a
 //! subscriber or the driver: a turn and every call to the driver run in a
 //! task of their own and report back as a message, and a subscriber whose
-//! buffer is full is detached.
+//! buffer is full is detached, to come back by itself ([`crate::subscribers`]).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +23,8 @@ use crate::driver::{Port, TurnContext, TurnDriver, TurnEnd, TurnInput, TurnMsg};
 use crate::log::{LogPos, LogStore, LogWriter, Record, RecordKind, StoreError};
 use crate::prompt::{Opened, PromptSpec, Prompts, Resolver};
 use crate::state::{FailStage, SessionState};
-use crate::supervisor::{Attach, RuntimeConfig, SubEvent, TurnView};
+use crate::subscribers::{Live, Request, Subscribers};
+use crate::supervisor::{RuntimeConfig, TurnView};
 use crate::wire;
 
 /// How many messages an actor's mailbox holds.
@@ -54,10 +55,7 @@ pub(crate) enum Msg {
         reply: oneshot::Sender<()>,
     },
     Publish(Value),
-    Subscribe {
-        tx: mpsc::Sender<SubEvent>,
-        reply: oneshot::Sender<()>,
-    },
+    Subscribe(Request),
     State {
         reply: oneshot::Sender<SessionState>,
     },
@@ -118,7 +116,7 @@ pub(crate) fn spawn(shared: Arc<Shared>, session_id: String) -> mpsc::Sender<Msg
             control: None,
             controls: VecDeque::new(),
             calls: 0,
-            subs: Vec::new(),
+            subs: Subscribers::default(),
             tick_at: None,
             flush_at: None,
             write_failing: false,
@@ -200,7 +198,7 @@ struct Actor {
     controls: VecDeque<ControlOp>,
     /// The last number handed out to a call to the driver.
     calls: u64,
-    subs: Vec<mpsc::Sender<SubEvent>>,
+    subs: Subscribers,
     /// When the held stream chunk is released.
     tick_at: Option<Instant>,
     /// When buffered records are flushed.
@@ -266,10 +264,7 @@ impl Actor {
                 self.halt(stop, done).await;
             }
             Msg::Publish(frame) => self.emit(frame).await,
-            Msg::Subscribe { tx, reply } => {
-                self.attach(tx);
-                let _ = reply.send(());
-            }
+            Msg::Subscribe(request) => self.attach(request).await,
             Msg::State { reply } => {
                 let _ = reply.send(self.state());
             }
@@ -889,36 +884,33 @@ impl Actor {
         }
     }
 
-    /// Sends a record's frame to every subscriber. A subscriber that has gone,
-    /// or whose buffer is full, is detached: it is never sent a frame with
-    /// one before it missing.
+    /// Sends a record's frame to every subscriber.
     fn publish(&mut self, record: &Record) {
-        let Some(frame) = wire::record_frame(&self.session_id, record) else {
-            return;
-        };
-        self.subs
-            .retain(|sub| sub.try_send(SubEvent::Frame(frame.clone())).is_ok());
+        self.subs.publish(&self.session_id, record);
     }
 
-    /// Attaches a subscriber at the live position: it gets every frame
-    /// published from now on, and nothing from before.
-    fn attach(&mut self, tx: mpsc::Sender<SubEvent>) {
-        let meta = self.writer.meta();
-        let attach = Attach {
-            pos: LogPos {
-                epoch: meta.epoch,
-                seq: meta.next_seq.saturating_sub(1),
-            },
-            state: meta.state,
-            resumed: false,
-            turn: self.turn.as_ref().map(|turn| TurnView {
-                command_id: turn.command_id.clone(),
-                meta: turn.meta.clone(),
+    /// Attaches a subscriber. The held chunk and the buffered records go to
+    /// the log first, so it holds everything published so far; when that
+    /// write fails, the replay reads what it couldn't write from the writer.
+    /// The subscriber then gets what comes before the live frames (its start
+    /// and its replay) with the reply, and every frame published after it.
+    async fn attach(&mut self, request: Request) {
+        self.release_held();
+        let _ = self.flush().await;
+        let live = Live {
+            session_id: &self.session_id,
+            store: &self.shared.store,
+            writer: &self.writer,
+            turn: self.turn.as_ref().map(|turn| {
+                let view = TurnView {
+                    command_id: turn.command_id.clone(),
+                    meta: turn.meta.clone(),
+                };
+                (turn.start_seq, view)
             }),
         };
-        if tx.try_send(SubEvent::Init(attach)).is_ok() {
-            self.subs.push(tx);
-        }
+        let opening = live.opening(request.start).await;
+        self.subs.attach(request, opening);
     }
 
     /// Nothing can reach the actor any more. No turn is in flight, since a

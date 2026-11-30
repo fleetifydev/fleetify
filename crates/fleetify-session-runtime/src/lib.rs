@@ -13,6 +13,7 @@ pub mod driver;
 pub mod log;
 pub mod prompt;
 pub mod state;
+mod subscribers;
 pub mod supervisor;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;

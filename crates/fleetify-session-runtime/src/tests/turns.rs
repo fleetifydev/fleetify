@@ -1,29 +1,8 @@
+use super::{bash, delta, done, is_state};
 use crate::testing::*;
 use crate::*;
 use serde_json::{json, Value};
 use std::time::Duration;
-
-fn delta(text: &str) -> Value {
-    json!({"type":"message_delta","delta":{"type":"text","text":text}})
-}
-fn done() -> Value {
-    json!({"type":"status","status":"done"})
-}
-fn is_state(f: &Value, state: &str) -> bool {
-    f["type"] == "runtime_state" && f["state"] == state
-}
-fn bash(command: &str) -> PromptSpec {
-    let mut fields = serde_json::Map::new();
-    fields.insert("command".into(), json!(command));
-    PromptSpec {
-        wire_type: "tool_permission_request".into(),
-        id: None,
-        tool_name: "Bash".into(),
-        fields,
-        subject: json!({"command": command}),
-        auto_key: Some("Bash".into()),
-    }
-}
 
 #[tokio::test]
 async fn a_send_runs_a_turn_through_preparing_running_and_idle() {
@@ -713,7 +692,7 @@ async fn a_stop_the_turn_ignores_is_cut_off_after_the_grace_and_still_cancels_th
 }
 
 #[tokio::test]
-async fn a_subscriber_attaching_mid_turn_gets_the_turn_and_the_live_position() {
+async fn a_subscriber_attaching_mid_turn_gets_the_turn_and_its_records_so_far() {
     let h = harness().await;
     h.driver.script(vec![
         Step::Running,
@@ -723,20 +702,20 @@ async fn a_subscriber_attaching_mid_turn_gets_the_turn_and_the_live_position() {
     ]);
     let mut first = h.rt.subscribe("s1", None).await;
     h.rt.command("s1", send("c1", "one")).await;
-    let seen = frames(&mut first, |f| f["tool_id"] == "t1")
-        .await
-        .pop()
-        .unwrap();
+    let seen = frames(&mut first, |f| f["tool_id"] == "t1").await;
     let mut late = h.rt.subscribe("s1", None).await;
-    let init = frames(&mut late, |f| f["type"] == "init")
-        .await
-        .pop()
-        .unwrap();
+    let got = frames(&mut late, |f| f["tool_id"] == "t1").await;
     assert_eq!(
-        init,
-        json!({"type":"init","session_id":"s1","model":"pending","epoch":1,"seq":seen["seq"],
+        got[0],
+        json!({"type":"init","session_id":"s1","model":"pending","epoch":1,"seq":0,
                             "state":"running","resumed":false,
-                            "turn":{"command_id":"c1","meta":{"assistant_message_id":"m1"}}})
+                            "turn":{"command_id":"c1","meta":{"assistant_message_id":"m1"}}}),
+        "just before the turn's first record"
+    );
+    assert_eq!(
+        got[1..],
+        seen[1..],
+        "then the turn, as the first subscriber saw it live"
     );
 }
 

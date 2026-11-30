@@ -6,8 +6,9 @@
 //! here is a message to that actor. A turn belongs to the runtime, not to a
 //! connection: subscribers come and go without touching it.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -19,6 +20,7 @@ use crate::command::{Command, CommandOutcome, RejectReason};
 use crate::driver::TurnDriver;
 use crate::log::{LogPos, LogStore};
 use crate::state::SessionState;
+use crate::subscribers::{Item, Request, Start};
 use crate::wire;
 
 /// The runtime's settings. [`Default`] holds the values the app runs with.
@@ -122,22 +124,50 @@ impl Supervisor {
         self.deliver(session_id, Msg::Publish(frame)).await;
     }
 
-    /// Follows the session from now on. Its first event is an
-    /// [`SubEvent::Init`]; every frame published after it follows, in order.
+    /// Follows the session. Its first event is a [`SubEvent::Init`].
+    ///
+    /// From `resume`, when the log can still go on from it, the `Init` has
+    /// `resumed: true` and that position, and the frames after it follow.
+    /// Otherwise the `Init` has `resumed: false`: with a turn in flight, its
+    /// position is just before the turn's first record, and the turn's frames
+    /// follow from that record; with none, its position is the newest and
+    /// nothing follows. Every frame published after that comes too, in order
+    /// and once each, however slowly the subscription is read.
     pub async fn subscribe(
         self: &Arc<Self>,
         session_id: &str,
         resume: Option<LogPos>,
     ) -> Subscription {
-        let _ = resume; // this attach is live-only: it replays nothing
-        let (tx, rx) = mpsc::channel(self.shared.cfg.subscriber_buffer.max(1));
-        let (reply, attached) = oneshot::channel();
-        self.deliver(session_id, Msg::Subscribe { tx, reply }).await;
-        let _ = attached.await; // an actor that has gone dropped the sender, so `rx` ends
-        Subscription {
+        let mut subscription = Subscription {
             session_id: session_id.to_owned(),
-            rx,
+            rt: Arc::downgrade(self),
+            feed: None,
+            queue: VecDeque::new(),
+            pos: None,
+        };
+        if let Some((feed, opening)) = self.attach(session_id, Start::Subscribe(resume)).await {
+            subscription.feed = Some(feed);
+            subscription.queue.extend(opening);
         }
+        subscription
+    }
+
+    /// Attaches a subscriber to the session from `start`: its feed of live
+    /// frames, and what comes before them. `None` when the session's actor
+    /// has gone.
+    async fn attach(&self, session_id: &str, start: Start) -> Option<(Feed, Vec<Item>)> {
+        let (tx, rx) = mpsc::channel(self.shared.cfg.subscriber_buffer.max(1));
+        let detached = Arc::new(AtomicBool::new(false));
+        let (reply, opening) = oneshot::channel();
+        let request = Request {
+            start,
+            tx,
+            detached: Arc::clone(&detached),
+            reply,
+        };
+        self.deliver(session_id, Msg::Subscribe(request)).await;
+        let opening = opening.await.ok()?; // an actor that has gone dropped the request
+        Some((Feed { rx, detached }, opening))
     }
 
     /// The session's state: [`SessionState::Idle`] for a session never seen.
@@ -173,21 +203,83 @@ impl Supervisor {
 }
 
 /// A session's events for one subscriber, from [`Supervisor::subscribe`].
+///
+/// Its buffer holds [`RuntimeConfig::subscriber_buffer`] live frames. When it
+/// is read too slowly and the buffer fills, the session detaches it rather
+/// than skip a frame. It then delivers what was buffered and attaches again
+/// by itself from the last position it delivered: silently when the log
+/// still holds what came after, or with one [`SubEvent::Resync`] when it
+/// doesn't.
 pub struct Subscription {
     session_id: String,
-    rx: mpsc::Receiver<SubEvent>,
+    rt: Weak<Supervisor>,
+    /// The live frames, while attached.
+    feed: Option<Feed>,
+    /// What came with the last attach, delivered before the feed.
+    queue: VecDeque<Item>,
+    /// The position of the last event delivered.
+    pos: Option<LogPos>,
+}
+
+/// A subscription's buffer of live frames.
+struct Feed {
+    rx: mpsc::Receiver<Item>,
+    /// Set by the session when it detached this feed for being full.
+    detached: Arc<AtomicBool>,
 }
 
 impl Subscription {
-    /// The next event, or `None` once the subscription has ended: its buffer
-    /// filled up, or the session's actor has gone.
+    /// The next event, or `None` once the subscription has ended: the
+    /// session's actor or the supervisor has gone. Cancelling it loses
+    /// nothing: an event it hasn't returned is still the next one.
     pub async fn next(&mut self) -> Option<SubEvent> {
-        self.rx.recv().await
+        loop {
+            if let Some(item) = self.queue.pop_front() {
+                return Some(self.delivered(item));
+            }
+            let item = match self.feed.as_mut() {
+                Some(feed) => feed.rx.recv().await,
+                None => return None,
+            };
+            if let Some(item) = item {
+                return Some(self.delivered(item));
+            }
+            // The feed has ended, and everything it buffered was delivered.
+            let detached = self
+                .feed
+                .as_ref()
+                .is_some_and(|feed| feed.detached.load(Ordering::SeqCst));
+            if !detached || !self.come_back().await {
+                self.feed = None;
+                return None;
+            }
+        }
     }
 
     /// The session this follows.
     pub fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    fn delivered(&mut self, (pos, event): Item) -> SubEvent {
+        self.pos = Some(pos);
+        event
+    }
+
+    /// Attaches again from the last position delivered, after the feed was
+    /// detached for being full. Returns `false` when it can't. The old feed
+    /// stays until the new one is in place, so a call cancelled while it
+    /// waits only means the next one tries again.
+    async fn come_back(&mut self) -> bool {
+        let (Some(rt), Some(pos)) = (self.rt.upgrade(), self.pos) else {
+            return false;
+        };
+        let Some((feed, opening)) = rt.attach(&self.session_id, Start::Return(pos)).await else {
+            return false;
+        };
+        self.feed = Some(feed);
+        self.queue.extend(opening);
+        true
     }
 }
 

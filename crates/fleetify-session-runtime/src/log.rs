@@ -758,6 +758,13 @@ impl LogWriter {
         self.dirty
     }
 
+    /// The records pushed since the last flush, oldest first: the run that
+    /// follows the newest durable record, without a gap. Empty once a flush
+    /// has written them.
+    pub fn pending(&self) -> impl ExactSizeIterator<Item = &Record> + '_ {
+        self.records.iter().map(|(record, _)| record)
+    }
+
     /// The session's meta as this writer has it, buffered records included.
     pub fn meta(&self) -> &SessionMeta {
         &self.meta
@@ -920,8 +927,10 @@ mod tests {
         store.fail_writes(true);
         assert!(matches!(w.flush().await, Err(StoreError::Unavailable)));
         assert!(w.has_pending());
+        assert_eq!(w.pending().map(|r| r.pos).collect::<Vec<_>>(), [at(1, 1)]);
         store.fail_writes(false);
         w.flush().await.unwrap();
+        assert_eq!(w.pending().len(), 0);
         assert!(
             matches!(store.tail("s1", at(1, 0)).await.unwrap(), Tail::Records(r) if r.len() == 1)
         );
