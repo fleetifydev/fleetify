@@ -255,6 +255,42 @@ pub fn run_argv(spec: &RunSpec) -> Vec<String> {
     v
 }
 
+/// `docker pull` for an image (argv after `docker`). `--` ends docker's
+/// options before the image, here and in the builders below.
+pub fn pull_argv(image: &ContainerImage) -> Vec<String> {
+    vec!["pull".into(), "--".into(), image.as_str().into()]
+}
+
+/// `docker image inspect` for an image (argv after `docker`).
+pub fn image_inspect_argv(image: &ContainerImage) -> Vec<String> {
+    vec![
+        "image".into(),
+        "inspect".into(),
+        "--".into(),
+        image.as_str().into(),
+    ]
+}
+
+/// `docker compose ps -q` for one service (argv after `docker`).
+pub fn compose_ps_argv(file: &std::path::Path, service: &ComposeService) -> Vec<String> {
+    vec![
+        "compose".into(),
+        "-f".into(),
+        file.to_string_lossy().into_owned(),
+        "ps".into(),
+        "-q".into(),
+        "--".into(),
+        service.as_str().into(),
+    ]
+}
+
+/// The stored container id, when it is one docker would take as a name.
+/// It reaches `docker start` as an argument, and PATCH can write it, so
+/// anything else (`-x`) is not reused and a fresh container is provisioned.
+pub fn reusable_container_id(stored: Option<&str>) -> Option<&str> {
+    stored.filter(|id| !id.is_empty() && container_id_re().is_match(id))
+}
+
 /// Writes stdin to `$HOME/$1/$2` inside the container, making the folders on
 /// the way, readable by the container's user alone. The path rides the
 /// positional arguments, never the script text.
@@ -448,7 +484,9 @@ fn report(tx: Option<&SetupTx>, step: &'static str, detail: impl Into<String>, p
 
 /// Is the image already on this machine?
 async fn image_present(image: &ContainerImage) -> bool {
-    let (rc, _, _) = run_docker(&["image", "inspect", "--", image.as_str()], 15).await;
+    let argv = image_inspect_argv(image);
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let (rc, _, _) = run_docker(&refs, 15).await;
     rc == 0
 }
 
@@ -464,7 +502,7 @@ async fn pull_image(image: &ContainerImage, tx: Option<&SetupTx>) -> anyhow::Res
 
     report(tx, "pull", format!("Downloading {image}…"), Some(0.0));
     let mut child = fleetify_core::process::tokio_command("docker")
-        .args(["pull", "--", image.as_str()])
+        .args(pull_argv(image))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -737,18 +775,9 @@ async fn compose_service_container(
     file: &std::path::Path,
     service: &ComposeService,
 ) -> Option<String> {
-    let (rc, out, _) = run_docker(
-        &[
-            "compose",
-            "-f",
-            &file.to_string_lossy(),
-            "ps",
-            "-q",
-            service.as_str(),
-        ],
-        30,
-    )
-    .await;
+    let argv = compose_ps_argv(file, service);
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let (rc, out, _) = run_docker(&refs, 30).await;
     if rc != 0 {
         return None;
     }
@@ -888,7 +917,15 @@ pub async fn ensure_ready(
     // Reuse what we already provisioned, restarting it if the user (or a
     // reboot) stopped it. Recreating instead would orphan the old container
     // and lose whatever the agent had installed inside.
-    if let Some(id) = session.container_id.as_deref().filter(|i| !i.is_empty()) {
+    let stored = session.container_id.as_deref().filter(|i| !i.is_empty());
+    if stored.is_some() && reusable_container_id(stored).is_none() {
+        tracing::warn!(
+            target: "fleetify::container",
+            session_id = %session.id,
+            "the stored container id isn't a docker name; provisioning a fresh container"
+        );
+    }
+    if let Some(id) = reusable_container_id(stored) {
         if is_alive(id).await {
             // The reuse shortcut must still ensure the agent. Skipping it
             // here made the install a one-shot: a container provisioned
@@ -1560,6 +1597,69 @@ mod tests {
             &argv[argv.len() - 3..argv.len() - 1],
             ["", ".netrc"],
             "{argv:?}"
+        );
+    }
+
+    /// `--` ends docker's options before every user-chosen value: the image
+    /// in `pull` and `image inspect`, the service in `compose ps`.
+    #[test]
+    fn pull_inspect_and_compose_ps_end_the_options_before_the_value() {
+        let image = ContainerImage::parse("node:22").unwrap();
+        assert_eq!(pull_argv(&image), ["pull", "--", "node:22"]);
+        assert_eq!(
+            image_inspect_argv(&image),
+            ["image", "inspect", "--", "node:22"]
+        );
+        let service = ComposeService::parse("web").unwrap();
+        let ps = compose_ps_argv(std::path::Path::new("/p/compose.yml"), &service);
+        assert_eq!(&ps[ps.len() - 2..], ["--", "web"], "{ps:?}");
+        assert_eq!(&ps[..3], ["compose", "-f", "/p/compose.yml"], "{ps:?}");
+    }
+
+    /// The stored id reaches `docker start` as an argument, and PATCH can
+    /// write it. One docker wouldn't accept as a name is not reused.
+    #[test]
+    fn only_a_valid_stored_container_id_is_reused() {
+        assert_eq!(reusable_container_id(Some("abc123")), Some("abc123"));
+        assert_eq!(
+            reusable_container_id(Some("fleetify-abc.1_x")),
+            Some("fleetify-abc.1_x")
+        );
+        for bad in ["", "-x", "--privileged", "a b", "a;b"] {
+            assert_eq!(reusable_container_id(Some(bad)), None, "{bad:?}");
+        }
+        assert_eq!(reusable_container_id(None), None);
+    }
+
+    /// A row written before the image check existed is checked again where
+    /// provisioning uses it, before any docker command runs.
+    #[tokio::test]
+    async fn ensure_ready_refuses_a_stored_bad_image_before_docker() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,created_at,exec_mode,\
+             container_source,container_image) \
+             VALUES ('s1','t','claude-code','claude-code','2026-12-01T00:00:00Z',\
+             'docker-run','image','--privileged')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let session = sqlx::query_as::<_, crate::models::session::Session>(
+            "SELECT * FROM sessions WHERE id = 's1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(session.container_id.is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let err = ensure_ready(&pool, &session, &dir.path().to_string_lossy(), None)
+            .await
+            .expect_err("a bad stored image must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("--privileged") && msg.contains("image"),
+            "{msg}"
         );
     }
 
