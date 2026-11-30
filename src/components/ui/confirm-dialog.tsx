@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
-import { claimEscape } from "@/hooks/use-escape-to-stop";
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { claimEscape, escapeWasClaimed } from "@/hooks/use-escape-to-stop";
 
 /* In-app confirm modal — replaces the OS-native window.confirm so the
    dialog matches the rest of the theme (dark surface, app font, app
@@ -13,19 +13,41 @@ import { claimEscape } from "@/hooks/use-escape-to-stop";
 
    Only the dialog on top takes Enter and Escape: one can open over
    another (ssh's sign-in prompt over "Delete …?"), and a key meant for it
-   must not also confirm the one underneath.
+   must not also confirm the one underneath. One listener serves every
+   open dialog and picks the top one once per key: with a listener each,
+   the top dialog's answer could render and close it between listeners,
+   and the next one would find itself on top and act on the same key.
 
    Extracted from WorkflowsPage so any destructive surface (sidebar
    session delete, routine delete, …) shares one polished confirmation. */
 
-/** The open dialogs, oldest first. */
-const openDialogs: { zIndex: number }[] = [];
+interface OpenDialog {
+  zIndex: number;
+  /** The dialog's key handling as of its last render. */
+  onKey: RefObject<(e: KeyboardEvent) => void>;
+}
 
-/** Whether `dialog` is on top: the highest zIndex, the newest of those. */
-function onTop(dialog: { zIndex: number }): boolean {
-  let top: { zIndex: number } | undefined;
+/** The open dialogs, oldest first. */
+const openDialogs: OpenDialog[] = [];
+
+/** Each key goes to the dialog on top when it arrives (the highest zIndex,
+ *  the newest of those), and to no other. */
+function onKeyDown(e: KeyboardEvent) {
+  let top: OpenDialog | undefined;
   for (const d of openDialogs) if (!top || d.zIndex >= top.zIndex) top = d;
-  return top === dialog;
+  top?.onKey.current(e);
+}
+
+function opened(dialog: OpenDialog) {
+  openDialogs.push(dialog);
+  if (openDialogs.length === 1) document.addEventListener("keydown", onKeyDown);
+}
+
+function closed(dialog: OpenDialog) {
+  const at = openDialogs.indexOf(dialog);
+  if (at === -1) return;
+  openDialogs.splice(at, 1);
+  if (openDialogs.length === 0) document.removeEventListener("keydown", onKeyDown);
 }
 
 export function ConfirmDialog({
@@ -60,30 +82,31 @@ export function ConfirmDialog({
   const panelRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const layer = useRef<{ zIndex: number } | null>(null);
-  useEffect(() => {
-    const me = { zIndex };
-    layer.current = me;
-    openDialogs.push(me);
-    return () => {
-      const at = openDialogs.indexOf(me);
-      if (at !== -1) openDialogs.splice(at, 1);
+  // Read when a key comes, so new callbacks on a re-render change nothing
+  // about which dialog hears it.
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
+  useLayoutEffect(() => {
+    onKey.current = (e) => {
+      if (e.key === "Escape") {
+        // Claim it: cancelling must not also stop a stream or deny a card.
+        if (escapeWasClaimed(e)) return;
+        claimEscape(e);
+        onCancel();
+      } else if (e.key === "Enter" && confirmOnEnter) {
+        e.preventDefault();
+        onConfirm();
+      }
     };
+  });
+  useEffect(() => {
+    const me: OpenDialog = { zIndex, onKey };
+    opened(me);
+    return () => closed(me);
   }, [zIndex]);
   useEffect(() => {
     if (panelRef.current?.contains(document.activeElement)) return;
     (confirmOnEnter ? confirmRef : cancelRef).current?.focus();
   }, [confirmOnEnter]);
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if (!layer.current || !onTop(layer.current)) return;
-      // Claim it: cancelling must not also stop a stream or deny a card.
-      if (e.key === "Escape") { claimEscape(e); onCancel(); }
-      if (e.key === "Enter" && confirmOnEnter) { e.preventDefault(); onConfirm(); }
-    };
-    document.addEventListener("keydown", h);
-    return () => document.removeEventListener("keydown", h);
-  }, [onCancel, onConfirm, confirmOnEnter]);
 
   return (
     <div
