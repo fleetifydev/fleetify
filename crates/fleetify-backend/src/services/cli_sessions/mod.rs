@@ -400,6 +400,12 @@ pub struct LiveSession {
     /// transcript yet, or the file is kept somewhere else. A parser of the
     /// provider's listing output alone leaves it `None` too.
     pub transcript: Option<PathBuf>,
+    /// Whether the adapter knows what kind of holder the entry is: a CLI in
+    /// a terminal, or the background supervisor. One of a kind it has no
+    /// name for (a future IDE or remote holder, say) counts as held by a
+    /// terminal in `where_`, but Fleetify can't make it let go: the user has
+    /// to close it.
+    pub known_kind: bool,
     /// Whether a row may be made for the session: the adapter knows what
     /// holds it and the folder it runs in. An entry of a kind the adapter
     /// has no name for, or one that gives no folder, is in the listing all

@@ -252,8 +252,9 @@ fn judge(s: &Session, continues: Continues<'_>, fresh: Option<&[LiveSession]>) -
             };
             // Fleetify can end a background session itself. One in a
             // terminal it can only end where it can signal the terminal's
-            // CLI.
+            // CLI, and a holder of a kind it has no name for not at all.
             let release = match entry.where_ {
+                _ if !entry.known_kind => "guided",
                 ExternalWhere::Background => "auto",
                 ExternalWhere::Terminal if cfg!(unix) => "auto",
                 ExternalWhere::Terminal => "guided",
@@ -744,6 +745,7 @@ mod tests {
             name: None,
             account_id: Some("system".to_string()),
             transcript: None,
+            known_kind: true,
             surfaceable: true,
         }
     }
@@ -1807,6 +1809,10 @@ mod tests {
     /// one of a kind it has no name for, one without a kind, one that gives
     /// no folder. A row that continues its conversation is refused while it
     /// is listed. Here the adapter's own listing.
+    ///
+    /// Cm7b: Fleetify can make a terminal's CLI let go of a session only
+    /// where it knows that a terminal holds it. A holder of a kind it has
+    /// no name for, an IDE or a remote one say, the user has to close.
     #[tokio::test]
     async fn a_session_listed_by_an_entry_the_adapter_does_not_fully_know_is_refused() {
         let pool = pool().await;
@@ -1814,21 +1820,24 @@ mod tests {
         let config = tempfile::tempdir().expect("a temp dir");
         std::fs::create_dir(config.path().join("projects")).expect("the projects folder");
 
-        for (case, entry) in [
+        for (case, entry, release) in [
             (
                 "a kind of its own",
                 json!({"pid": 4242, "cwd": "/work/app", "kind": "ide",
                        "sessionId": UPSTREAM, "status": "busy"}),
+                "guided",
             ),
             (
                 "no kind",
                 json!({"pid": 4242, "cwd": "/work/app",
                        "sessionId": UPSTREAM, "status": "busy"}),
+                "guided",
             ),
             (
                 "no folder",
                 json!({"pid": 4242, "kind": "interactive",
                        "sessionId": UPSTREAM, "status": "busy"}),
+                TERMINAL_RELEASE,
             ),
         ] {
             let sessions = claude::listing_from(
@@ -1841,7 +1850,7 @@ mod tests {
             let listings = vec![listing("system", Some(sessions))];
             assert_eq!(
                 check_with(&s, false, async { listings }).await,
-                open("terminal", "working", TERMINAL_RELEASE),
+                open("terminal", "working", release),
                 "{case}"
             );
         }

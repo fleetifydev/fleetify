@@ -121,6 +121,7 @@ pub fn parse_agents_json(
                     .map(str::to_string),
                 account_id: account_id.map(str::to_string),
                 transcript: None,
+                known_kind,
                 surfaceable: known_kind && cwd.is_some(),
             })
         })
@@ -645,6 +646,7 @@ mod tests {
                 name: Some(name.to_string()),
                 account_id: Some("acc1".to_string()),
                 transcript: None,
+                known_kind: true,
                 surfaceable: true,
             };
         assert_eq!(
@@ -710,24 +712,27 @@ mod tests {
             {"pid":"8","cwd":"/a","kind":"interactive","sessionId":"kept","name":"  ","status":"busy"}
         ]"#;
         let got = parse_agents_json(listing.as_bytes(), None, &s).expect("a listing");
-        let seen: Vec<(&str, ExternalWhere, &str, ExternalState, bool)> = got
+        let seen: Vec<(&str, ExternalWhere, &str, ExternalState, bool, bool)> = got
             .iter()
             .map(|l| {
                 let id = l.upstream_id.as_str();
-                (id, l.where_, l.cwd.as_str(), l.state, l.surfaceable)
+                let (kind, row) = (l.known_kind, l.surfaceable);
+                (id, l.where_, l.cwd.as_str(), l.state, kind, row)
             })
             .collect();
         use ExternalState::{Idle, Working};
         use ExternalWhere::{Background, Terminal};
-        // Only an entry whose kind and folder are known can make a row.
+        // Only an entry whose kind and folder are known can make a row. The
+        // kind is kept apart from the folder: Fleetify can make a terminal
+        // or the background let go, whatever folder it gave.
         assert_eq!(
             seen,
             [
-                ("no-cwd", Terminal, "", Idle, false),
-                ("empty-cwd", Background, "", Idle, false),
-                ("no-kind", Terminal, "/a", Idle, false),
-                ("other-kind", Terminal, "/a", Working, false),
-                ("kept", Terminal, "/a", Working, true),
+                ("no-cwd", Terminal, "", Idle, true, false),
+                ("empty-cwd", Background, "", Idle, true, false),
+                ("no-kind", Terminal, "/a", Idle, false, false),
+                ("other-kind", Terminal, "/a", Working, false, false),
+                ("kept", Terminal, "/a", Working, true, true),
             ]
         );
         // A field of the wrong type costs only that field.

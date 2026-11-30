@@ -476,6 +476,7 @@ mod tests {
             transcript: Some(
                 format!("/home/u/.claude/projects/-home-u-project/{conversation}.jsonl").into(),
             ),
+            known_kind: true,
             surfaceable: true,
         }
     }

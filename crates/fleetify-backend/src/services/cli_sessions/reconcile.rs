@@ -340,10 +340,10 @@ pub async fn backfill_adopted(pool: &SqlitePool) -> anyhow::Result<u64> {
 ///   entry's. Both stay usable, each for letting go of its own holder.
 /// - The name, the account and the folder come from the entry that says who
 ///   holds it: the first terminal, or the first background entry when there
-///   is none. So does whether a row may be made of it (`surfaceable`): an
-///   entry of a kind the adapter has no name for counts as a terminal, and
-///   when it is the one that holds the conversation, what holds it isn't
-///   known.
+///   is none. So do whether its kind is known (`known_kind`) and whether a
+///   row may be made of it (`surfaceable`): an entry of a kind the adapter
+///   has no name for counts as a terminal, and when it is the one that
+///   holds the conversation, what holds it isn't known.
 /// - The transcript is the one filed under that folder, which a row made
 ///   from the entry runs in and a turn looks in: that entry's, or else one
 ///   another entry in the same folder has. The entries are merged in one
@@ -395,6 +395,7 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
             kept.name = session.name.clone();
             kept.account_id = session.account_id.clone();
             kept.cwd = session.cwd.clone();
+            kept.known_kind = session.known_kind;
             kept.surfaceable = session.surfaceable;
         }
         if kept.transcript.is_none() && session.cwd == kept.cwd {
@@ -826,6 +827,7 @@ mod tests {
                 name: Some("demo-app-07".to_string()),
                 account_id: account.map(str::to_string),
                 transcript: Some(transcript),
+                known_kind: true,
                 surfaceable: true,
             }
         }
@@ -2147,6 +2149,7 @@ mod tests {
             name: None,
             account_id: Some(SYSTEM.to_string()),
             transcript: transcript.map(std::path::PathBuf::from),
+            known_kind: true,
             surfaceable: true,
         }
     }
@@ -2358,6 +2361,16 @@ mod tests {
         // A background entry without a folder gives way to a terminal.
         let got = merge(vec![unknown(Background), entry(CONV, Terminal, Idle, None)]);
         assert_eq!((got.where_, got.surfaceable), (Terminal, true));
+        // A holder of a kind the adapter has no name for, which counts as a
+        // terminal, takes over from the background with its kind unknown:
+        // nothing can make it let go but the user (Cm7b).
+        let of_no_known_kind = LiveSession {
+            known_kind: false,
+            surfaceable: false,
+            ..entry(CONV, Terminal, Idle, None)
+        };
+        let got = merge(vec![entry(CONV, Background, Idle, None), of_no_known_kind]);
+        assert_eq!((got.where_, got.known_kind), (Terminal, false));
     }
 
     #[test]

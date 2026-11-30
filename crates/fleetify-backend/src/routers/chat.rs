@@ -5177,6 +5177,7 @@ mod tests {
                 name: None,
                 account_id: Some("system".to_string()),
                 transcript: None,
+                known_kind: true,
                 surfaceable: true,
             }]),
         }];
