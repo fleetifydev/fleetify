@@ -761,7 +761,7 @@ impl LogWriter {
     /// The records pushed since the last flush, oldest first: the run that
     /// follows the newest durable record, without a gap. Empty once a flush
     /// has written them.
-    pub fn pending(&self) -> impl ExactSizeIterator<Item = &Record> + '_ {
+    pub(crate) fn pending(&self) -> impl ExactSizeIterator<Item = &Record> + '_ {
         self.records.iter().map(|(record, _)| record)
     }
 
