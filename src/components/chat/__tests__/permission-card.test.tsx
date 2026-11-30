@@ -84,3 +84,42 @@ describe("the attached permission card", () => {
     expect(answer.allow).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("what the inline card shows", () => {
+  const longCommand = Array.from({ length: 30 }, (_, i) => `echo step ${i}`).join(" && \\\n");
+
+  it("shows the whole command, collapsed behind an expand control when long", () => {
+    renderCard({ id: "req-4", tool_name: "Bash", command: longCommand, input: { command: longCommand } });
+    const detail = screen.getByTestId("permission-detail");
+    // Nothing is cut: the full text is there, the box only caps its height.
+    expect(detail.textContent).toBe(longCommand);
+    const expand = screen.getByRole("button", { name: /show all/i });
+    expect(expand.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(expand);
+    const collapse = screen.getByRole("button", { name: /show less/i });
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("permission-detail").textContent).toBe(longCommand);
+  });
+
+  it("has no expand control for a short command", () => {
+    renderCard({ id: "req-5", tool_name: "Bash", command: "ls -la", input: { command: "ls -la" } });
+    expect(screen.queryByRole("button", { name: /show all/i })).toBeNull();
+  });
+
+  it("shows the tool's whole input on request", () => {
+    const input = { command: "npm test", description: "run the tests", timeout: 600000 };
+    renderCard({ id: "req-6", tool_name: "Bash", command: "npm test", input });
+    expect(screen.queryByTestId("permission-input")).toBeNull();
+    const toggle = screen.getByRole("button", { name: /full input/i });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("permission-input").textContent).toBe(JSON.stringify(input, null, 2));
+    expect(screen.getByRole("button", { name: /full input/i }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("offers no second view when the card already shows the raw input", () => {
+    const input = { query: "select 1" };
+    renderCard({ id: "req-7", tool_name: "mcp__db__run", command: JSON.stringify(input, null, 2), input });
+    expect(screen.queryByRole("button", { name: /full input/i })).toBeNull();
+  });
+});

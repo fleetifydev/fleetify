@@ -64,6 +64,27 @@ describe("tool_permission_request", () => {
   });
 });
 
+describe("permission_request (the agentic runner)", () => {
+  beforeEach(() => useChatStore.setState({ sessions: {} } as never));
+
+  it("keeps the whole input and offers no Always allow, which the runner can't record", () => {
+    const sid = "sess-4";
+    const input = { command: "npm test", cwd: "/p" };
+    internals.handleEvent(sid, {
+      data: JSON.stringify({
+        type: "permission_request",
+        session_id: sid,
+        id: "call-1",
+        tool_name: "run_command",
+        input,
+      }),
+    } as MessageEvent);
+
+    const req = useChatStore.getState().sessions[sid]?.permissionRequest;
+    expect(req).toMatchObject({ command: "npm test", input, can_always_allow: false });
+  });
+});
+
 describe("sendPermissionResponse", () => {
   it("sends the decision for the request id and names no tool", async () => {
     const sent: object[] = [];

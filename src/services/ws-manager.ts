@@ -1569,6 +1569,10 @@ class WSManager {
           tool_name: data.tool_name,
           tool_description: desc,
           command,
+          input,
+          // The agentic runner answers each request once: an "Always allow"
+          // reply would record nothing.
+          can_always_allow: false,
         });
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
         break;
