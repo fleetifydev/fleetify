@@ -18,6 +18,9 @@ use super::ssh_cmd::{askpass_env, common_options, control_options, AskpassEnv, S
 
 /// Longest an `-O check`/`-O exit` or a heartbeat command may take.
 pub(super) const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// The status ssh exits with when it fails itself; any other is the remote
+/// command's.
+pub(super) const SSH_FAILED: i32 = 255;
 /// How long ssh's stderr may stay open after ssh exited (a process it
 /// started, such as askpass, can hold it).
 const STDERR_EOF_WAIT: Duration = Duration::from_millis(500);
@@ -33,6 +36,18 @@ pub(super) struct Ssh {
 }
 
 impl Ssh {
+    /// This ssh without control sockets: each call signs in by itself.
+    pub(super) fn direct(&self) -> Ssh {
+        let cfg = RemoteManagerConfig {
+            control_dir: None,
+            ..self.cfg.clone()
+        };
+        Ssh {
+            cfg,
+            broker: Arc::clone(&self.broker),
+        }
+    }
+
     /// An `ssh` whose questions go to the broker under `token`, with null
     /// stdio and killed when dropped.
     pub(super) fn command(&self, token: &TokenGuard) -> tokio::process::Command {

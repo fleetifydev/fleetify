@@ -5,14 +5,15 @@
 //! to the user, `askpass` is the program ssh runs to ask them, `state`
 //! holds the connection states and events the UI shows, and `manager` keeps
 //! one live connection per server: each connection's `link` owns its ssh
-//! processes, which `ssh_proc` runs. Tests run against the fake `ssh` in
-//! `testing`.
+//! processes, which `ssh_proc` runs. `probe` finds out what a server has.
+//! Tests run against the fake `ssh` in `testing`.
 
 pub mod askpass;
 pub mod errors;
 mod link;
 pub mod manager;
 pub mod model;
+pub mod probe;
 pub mod prompts;
 pub mod ssh_cmd;
 mod ssh_proc;

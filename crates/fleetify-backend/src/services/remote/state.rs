@@ -1,9 +1,11 @@
-//! What the UI hears about connections: where each one stands and which ssh
-//! prompts are waiting for the user, sent as [`RemoteEvent`]s.
+//! What the UI hears about connections: where each one stands, which ssh
+//! prompts are waiting for the user and what each server has, sent as
+//! [`RemoteEvent`]s.
 
 use serde::Serialize;
 
 use super::errors::ErrorKind;
+use super::probe::ProbeResult;
 use super::prompts::PromptRequest;
 
 /// Where a connection stands.
@@ -41,11 +43,14 @@ pub enum RemoteEvent {
     Prompt { prompt: PromptRequest },
     /// Prompt `id` was answered, cancelled or abandoned: close its dialog.
     PromptClosed { id: String },
+    /// Connection `id` was probed: `probe` is now its last probe.
+    Probe { id: String, probe: ProbeResult },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::remote::probe::{AgentProbe, Platform};
     use crate::services::remote::prompts::PromptKind;
     use serde_json::json;
 
@@ -126,6 +131,61 @@ mod tests {
             (
                 RemoteEvent::PromptClosed { id: "p1".into() },
                 json!({"type": "prompt_closed", "id": "p1"}),
+            ),
+            (
+                RemoteEvent::Probe {
+                    id: "c1".into(),
+                    probe: ProbeResult {
+                        platform: Platform::Posix,
+                        os: "Linux Ubuntu 24.04.1 LTS".into(),
+                        arch: "x86_64".into(),
+                        shell: "/bin/bash".into(),
+                        home: "/home/ubuntu".into(),
+                        path: "/usr/local/bin:/usr/bin".into(),
+                        agents: vec![
+                            AgentProbe {
+                                provider_id: "claude-code".into(),
+                                binary: "claude".into(),
+                                path: Some("/usr/local/bin/claude".into()),
+                                version: Some("2.1.332 (Claude Code)".into()),
+                                signed_in: Some(true),
+                            },
+                            AgentProbe {
+                                provider_id: "opencode".into(),
+                                binary: "opencode".into(),
+                                path: None,
+                                version: None,
+                                signed_in: None,
+                            },
+                        ],
+                        probed_at: "2026-11-29T10:00:00+00:00".into(),
+                    },
+                },
+                json!({"type": "probe", "id": "c1", "probe": {
+                    "platform": "posix",
+                    "os": "Linux Ubuntu 24.04.1 LTS",
+                    "arch": "x86_64",
+                    "shell": "/bin/bash",
+                    "home": "/home/ubuntu",
+                    "path": "/usr/local/bin:/usr/bin",
+                    "agents": [
+                        {
+                            "provider_id": "claude-code",
+                            "binary": "claude",
+                            "path": "/usr/local/bin/claude",
+                            "version": "2.1.332 (Claude Code)",
+                            "signed_in": true
+                        },
+                        {
+                            "provider_id": "opencode",
+                            "binary": "opencode",
+                            "path": null,
+                            "version": null,
+                            "signed_in": null
+                        }
+                    ],
+                    "probed_at": "2026-11-29T10:00:00+00:00"
+                }}),
             ),
         ];
         for (event, expected) in cases {

@@ -4,7 +4,10 @@
 //! the router run against them instead of a server. The host part of the
 //! destination picks what happens (`authfail.*`, `unreachable.*`,
 //! `needpass.*`, `hostkey.*`, `slowexit.*`, `cmdfails.*`; any other host
-//! is a good server). The fake
+//! is a good server). Remote commands run here, as a user whose home is
+//! `home/` in the fake's directory and whose login shell finds only what
+//! [`FakeSsh::install_cli`] put there, so a probe never reads this
+//! machine's dotfiles or runs its CLIs. The fake
 //! askpass hands its question to [`bridge_fake_askpass`] through files, so
 //! prompts travel through the real [`PromptBroker`] without HTTP.
 
@@ -27,7 +30,8 @@ const BRIDGE_POLL: Duration = Duration::from_millis(20);
 /// master's state is `<path>.pid`, where `<path>` is the `ControlPath` with
 /// `%C` replaced by the destination. `slowexit.*` takes a second to act on
 /// `-O exit`; `cmdfails.*` signs in but fails every command with exit 1, as
-/// a server whose shell can't run it does.
+/// a server whose shell can't run it does. A remote command runs with the
+/// fake server's `HOME` and `SHELL`.
 const FAKE_SSH: &str = r#"#!/bin/sh
 dir=${0%/*}
 printf '%s\n' "$*" >> "$dir/calls.log"
@@ -175,7 +179,19 @@ cmdfails.*)
 	printf "fake ssh: the server can't run %s\n" "$cmd" >&2
 	exit 1 ;;
 esac
+HOME=$dir/home SHELL=$dir/login-shell
+export HOME SHELL
 exec sh -c "$cmd"
+"#;
+
+/// The fake server's login shell: runs its last argument (the command of
+/// `-lic CMD`) with the `PATH` a profile would give it, `$HOME/bin` alone.
+const FAKE_LOGIN_SHELL: &str = r#"#!/bin/sh
+[ $# -gt 0 ] || exit 1
+eval "cmd=\${$#}"
+PATH=$HOME/bin
+export PATH
+exec /bin/sh -c "$cmd"
 "#;
 
 /// The fake askpass: writes the token (`FLEETIFY_ASKPASS_TOKEN`) and the
@@ -228,6 +244,19 @@ impl FakeSsh {
             .map(|log| log.lines().map(str::to_owned).collect())
             .unwrap_or_default()
     }
+
+    /// The fake server's home.
+    pub fn home(&self) -> PathBuf {
+        self.dir().join("home")
+    }
+
+    /// Installs `script` as program `name` on the fake server's login
+    /// `PATH`; its path.
+    pub fn install_cli(&self, name: &str, script: &str) -> PathBuf {
+        let bin = self.home().join("bin");
+        std::fs::create_dir_all(&bin).expect("the fake server's bin");
+        write_script(&bin, name, script)
+    }
 }
 
 /// Writes the fake `ssh` and askpass into a new temporary directory.
@@ -235,6 +264,7 @@ pub fn fake_ssh() -> FakeSsh {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let program = write_script(dir.path(), "ssh", FAKE_SSH);
     let askpass = write_script(dir.path(), "askpass", FAKE_ASKPASS);
+    write_script(dir.path(), "login-shell", FAKE_LOGIN_SHELL);
     FakeSsh {
         dir,
         program,
@@ -247,7 +277,7 @@ pub fn fake_ssh() -> FakeSsh {
 /// forks meanwhile inherits the descriptor until its own exec, and running
 /// the script while any process holds it open fails with ETXTBSY ("Text
 /// file busy").
-fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+pub fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
     let mut sh = fleetify_core::process::command("/bin/sh")
         .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])

@@ -14,11 +14,15 @@
 //! manager weakly: dropping the manager stops its links and their masters. A
 //! link changes its entry only while its generation is current, so a stopped
 //! or replaced link can't overwrite a newer state.
+//!
+//! After each connect the link probes the server ([`super::probe`]) beside
+//! the connection; the manager keeps each connection's last probe and
+//! announces it as [`RemoteEvent::Probe`].
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
@@ -29,6 +33,7 @@ use tokio::time::Instant;
 use super::errors::{ErrorKind, RemoteError};
 use super::link::Link;
 use super::model::RemoteConnection;
+use super::probe::{run_probe, ProbeResult};
 use super::prompts::PromptBroker;
 use super::ssh_cmd::SshDest;
 use super::ssh_proc::{ssh_error, Ssh};
@@ -180,6 +185,8 @@ pub(super) struct Entry {
     /// Dropping it stops the current link, which closes its master.
     stop: Option<oneshot::Sender<()>>,
     done: Option<Done>,
+    /// The last probe, kept while disconnected, until a `forget`.
+    probe: Option<ProbeResult>,
 }
 
 impl Entry {
@@ -196,6 +203,7 @@ impl Entry {
             attempt: None,
             stop: None,
             done: None,
+            probe: None,
         }
     }
 
@@ -208,6 +216,15 @@ impl Entry {
                 state,
             });
         }
+    }
+
+    /// Keeps `probe` as the last one and announces it.
+    fn set_probe(&mut self, events: &broadcast::Sender<RemoteEvent>, probe: ProbeResult) {
+        self.probe = Some(probe.clone());
+        let _ = events.send(RemoteEvent::Probe {
+            id: self.id.clone(),
+            probe,
+        });
     }
 
     pub(super) fn wanted(&self) -> bool {
@@ -364,6 +381,70 @@ impl RemoteManager {
             .await
     }
 
+    /// Probes the lease's server and keeps the result as the connection's
+    /// last probe, announced as [`RemoteEvent::Probe`]. A failed probe
+    /// leaves the last one.
+    pub async fn probe(&self, lease: &Lease) -> Result<ProbeResult, RemoteError> {
+        let result = run_probe(&self.ssh, &lease.id, &lease.dest, lease.interactive).await?;
+        let mut entries = self.entries.lock().await;
+        // Not once the connection was forgotten: an entry under its id now
+        // is a new destination's.
+        let entry = entries
+            .get_mut(&lease.id)
+            .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage));
+        if let Some(entry) = entry {
+            entry.set_probe(&self.events, result.clone());
+        }
+        Ok(result)
+    }
+
+    /// Connection `id`'s last probe, until it is forgotten.
+    pub async fn last_probe(&self, id: &str) -> Option<ProbeResult> {
+        let entries = self.entries.lock().await;
+        entries.get(id).and_then(|e| e.probe.clone())
+    }
+
+    /// The add-server dialog's "Test connection": probes `conn`, saved or
+    /// not, signing in by itself with ssh's questions put to the user (under
+    /// a temporary id, `test:<uuid>`), never over a master, so it proves the
+    /// sign-in the dialog describes. Keeps nothing.
+    pub async fn test_and_probe(
+        &self,
+        conn: &RemoteConnection,
+    ) -> Result<ProbeResult, RemoteError> {
+        let id = format!("test:{}", uuid::Uuid::new_v4());
+        let dest = SshDest::from_connection(conn);
+        run_probe(&self.ssh.direct(), &id, &dest, true).await
+    }
+
+    /// Probes connection `id` over the connection its link `gen` just made,
+    /// and keeps the result while that link is current. A link spawns it
+    /// after each connect; a failure is only logged, and leaves the last
+    /// probe.
+    pub(super) async fn probe_after_connect(
+        mgr: Weak<Self>,
+        ssh: Arc<Ssh>,
+        id: String,
+        gen: u64,
+        dest: SshDest,
+    ) {
+        match run_probe(&ssh, &id, &dest, false).await {
+            Ok(result) => {
+                let Some(mgr) = mgr.upgrade() else {
+                    return;
+                };
+                let mut entries = mgr.entries.lock().await;
+                if let Some(entry) = entries.get_mut(&id).filter(|e| e.gen == gen) {
+                    entry.set_probe(&mgr.events, result);
+                }
+            }
+            // The kind alone: the message names the server.
+            Err(err) => {
+                tracing::debug!(error = ?err.kind(), "remote: the probe after a connect failed")
+            }
+        }
+    }
+
     /// Disconnects `id` and drops all it knew: the connection was deleted,
     /// or its destination changed.
     pub async fn forget(&self, id: &str) {
@@ -461,6 +542,7 @@ mod tests {
     use super::*;
     use crate::services::remote::errors::ErrorKind;
     use crate::services::remote::model::{ConnKind, DefaultMode, Policy};
+    use crate::services::remote::probe::{AgentProbe, Platform};
     use crate::services::remote::prompts::{PromptKind, PromptRequest};
     use crate::services::remote::testing::{bridge_fake_askpass, fake_ssh, master_pid, FakeSsh};
     use std::os::unix::fs::PermissionsExt;
@@ -554,6 +636,53 @@ mod tests {
                 return prompt;
             }
         }
+    }
+
+    /// The next probe announced, within [`WAIT`] however many other events
+    /// come first.
+    async fn next_probe(events: &mut broadcast::Receiver<RemoteEvent>) -> (String, ProbeResult) {
+        let probe = async {
+            loop {
+                if let RemoteEvent::Probe { id, probe } = next_event(events).await {
+                    return (id, probe);
+                }
+            }
+        };
+        timeout(WAIT, probe).await.expect("a probe in time")
+    }
+
+    /// How many times the probe ran, by `fake`'s log.
+    fn probes_run(fake: &FakeSsh) -> usize {
+        fake.calls()
+            .iter()
+            .filter(|l| l.ends_with(" -- sh -s"))
+            .count()
+    }
+
+    /// A Claude Code that is signed in; its status is JSON over lines.
+    const FAKE_CLAUDE: &str = r#"#!/bin/sh
+case $* in
+--version) echo '2.1.332 (Claude Code)' ;;
+'auth status --json') printf '{\n  "loggedIn": true,\n  "authMethod": "claude.ai"\n}\n' ;;
+*) exit 2 ;;
+esac
+"#;
+
+    /// A Codex that isn't signed in, and says so on stderr.
+    const FAKE_CODEX: &str = r#"#!/bin/sh
+case $* in
+--version) echo 'codex-cli 0.63.0' ;;
+'login status') echo 'Not logged in' >&2; exit 1 ;;
+*) exit 2 ;;
+esac
+"#;
+
+    fn agent<'a>(probe: &'a ProbeResult, id: &str) -> &'a AgentProbe {
+        probe
+            .agents
+            .iter()
+            .find(|a| a.provider_id == id)
+            .unwrap_or_else(|| panic!("{id} wasn't probed: {probe:?}"))
     }
 
     /// The state's `kind`, as the UI gets it.
@@ -878,6 +1007,106 @@ mod tests {
             matches!((exit, second), (Some(exit), Some(second)) if exit < second),
             "two masters overlapped: {calls:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn connecting_probes_once_and_announces_it() {
+        let mut r = rig(|_| {});
+        let claude = r.fake.install_cli("claude", FAKE_CLAUDE);
+        let c = conn("ok.test");
+        r.mgr.connect(&c, true).await.unwrap();
+        let (id, probe) = next_probe(&mut r.events).await;
+        assert_eq!(id, c.id);
+        assert_eq!(probe.platform, Platform::Posix);
+        assert_eq!(probe.home, r.fake.home().to_str().unwrap());
+        let found = agent(&probe, "claude-code");
+        assert_eq!(found.path.as_deref(), claude.to_str());
+        assert_eq!(found.version.as_deref(), Some("2.1.332 (Claude Code)"));
+        assert_eq!(found.signed_in, Some(true));
+        assert_eq!(agent(&probe, "codex-cli").path, None);
+        assert_eq!(r.mgr.last_probe(&c.id).await, Some(probe));
+        // Once: staying connected doesn't probe again.
+        tokio::time::sleep(r.cfg_heartbeat * 3).await;
+        assert_eq!(probes_run(&r.fake), 1, "{:?}", r.fake.calls());
+    }
+
+    #[tokio::test]
+    async fn probing_again_replaces_the_last_probe() {
+        let mut r = rig(|_| {});
+        let c = conn("ok.test");
+        let lease = r.mgr.lease(&c, true).await.unwrap();
+        let (_, first) = next_probe(&mut r.events).await;
+        assert_eq!(agent(&first, "codex-cli").path, None);
+
+        let codex = r.fake.install_cli("codex", FAKE_CODEX);
+        let again = r.mgr.probe(&lease).await.unwrap();
+        let found = agent(&again, "codex-cli");
+        assert_eq!(found.path.as_deref(), codex.to_str());
+        assert_eq!(found.version.as_deref(), Some("codex-cli 0.63.0"));
+        assert_eq!(found.signed_in, Some(false));
+        assert_eq!(
+            next_probe(&mut r.events).await,
+            (c.id.clone(), again.clone())
+        );
+        assert_eq!(r.mgr.last_probe(&c.id).await, Some(again));
+        assert_eq!(r.mgr.last_probe("c-elsewhere.test").await, None);
+    }
+
+    #[tokio::test]
+    async fn testing_an_unsaved_server_probes_it_without_saving_state() {
+        let r = rig(|_| {});
+        let c = conn("ok.test");
+        let probe = r.mgr.test_and_probe(&c).await.unwrap();
+        assert_eq!(probe.platform, Platform::Posix);
+        assert!(r.mgr.snapshot().await.is_empty());
+        assert_eq!(r.mgr.last_probe(&c.id).await, None);
+        let calls = r.fake.calls();
+        assert_eq!(probes_run(&r.fake), 1, "{calls:?}");
+        assert_eq!(masters_started(&r.fake), 0, "{calls:?}");
+        // Straight to the server: no control socket at all.
+        assert!(!calls.iter().any(|l| l.contains("Control")), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn testing_a_connected_server_signs_in_again() {
+        let mut r = rig(|_| {});
+        let (prompt, connect) = connect_until_asked(&mut r, "needpass.test").await;
+        assert!(r.mgr.broker().answer(&prompt.id, Some("hunter2".into())));
+        timeout(WAIT, connect).await.unwrap().unwrap().unwrap();
+
+        // The test proves the sign-in, so it doesn't ride the live master.
+        let mgr = Arc::clone(&r.mgr);
+        let test = tokio::spawn(async move { mgr.test_and_probe(&conn("needpass.test")).await });
+        let prompt = timeout(WAIT, next_prompt(&mut r.events)).await;
+        let prompt = prompt.expect("the test asks");
+        assert!(prompt.connection_id.starts_with("test:"), "{prompt:?}");
+        assert_ne!(prompt.connection_id, "c-needpass.test");
+        assert!(prompt.interactive);
+        assert!(r.mgr.broker().answer(&prompt.id, Some("hunter2".into())));
+        let probe = timeout(WAIT, test).await.unwrap().unwrap().unwrap();
+        assert_eq!(probe.platform, Platform::Posix);
+        let ids: Vec<_> = r
+            .mgr
+            .snapshot()
+            .await
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, ["c-needpass.test"]);
+    }
+
+    #[tokio::test]
+    async fn only_ssh_failing_fails_a_probe() {
+        let r = rig(|_| {});
+        // Signed in, but the server couldn't run `sh -s`: an answer.
+        let probe = r.mgr.test_and_probe(&conn("cmdfails.test")).await.unwrap();
+        assert_eq!(probe.platform, Platform::Unknown);
+        let err = r
+            .mgr
+            .test_and_probe(&conn("authfail.test"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AuthFailed);
     }
 
     #[tokio::test]

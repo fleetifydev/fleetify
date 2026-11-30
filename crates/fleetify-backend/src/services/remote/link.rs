@@ -1,7 +1,8 @@
 //! A connection's link: the task that owns its ssh processes. It connects
-//! (sharing the outcome with every caller), watches the live connection,
-//! reconnects it with backoff while it is wanted, and closes it when it is
-//! stopped or idle. See the [manager](super::manager) for the states.
+//! (sharing the outcome with every caller), probes the server after each
+//! connect, watches the live connection, reconnects it with backoff while it
+//! is wanted, and closes it when it is stopped or idle. See the
+//! [manager](super::manager) for the states.
 
 use std::process::Stdio;
 use std::sync::{Arc, Weak};
@@ -9,13 +10,16 @@ use std::time::Duration;
 
 use tokio::process::Child;
 use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout, Instant};
 
 use super::errors::{classify, stderr_tail, user_message, ErrorKind, RemoteError};
 use super::manager::{Done, Entry, Outcome, RemoteManager};
 use super::prompts::TokenGuard;
 use super::ssh_cmd::{common_options, control_options, SshDest};
-use super::ssh_proc::{ensure_private_dir, spawn_error, ssh_error, Collector, Ssh, CHECK_TIMEOUT};
+use super::ssh_proc::{
+    ensure_private_dir, spawn_error, ssh_error, Collector, Ssh, CHECK_TIMEOUT, SSH_FAILED,
+};
 use super::state::ConnState;
 
 /// How often a connect looks at ssh: its questions, its exit, the socket.
@@ -28,9 +32,6 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const DIRECT_HEARTBEAT: Duration = Duration::from_secs(60);
 /// What a connection without a master runs to connect, and to stay checked.
 const DIRECT_CHECK: &str = "echo fleetify-ok";
-/// The status ssh exits with when it fails itself; any other is the remote
-/// command's.
-const SSH_FAILED: i32 = 255;
 
 /// How a connect ended.
 enum Attempt {
@@ -46,6 +47,27 @@ struct Master {
     child: Option<Child>,
     stderr: Collector,
     _token: TokenGuard,
+}
+
+/// The probe after a link's last connect: the next connect's replaces it,
+/// and it ends with the link.
+#[derive(Default)]
+struct ProbeTask(Option<JoinHandle<()>>);
+
+impl ProbeTask {
+    fn start(&mut self, task: JoinHandle<()>) {
+        if let Some(previous) = self.0.replace(task) {
+            previous.abort();
+        }
+    }
+}
+
+impl Drop for ProbeTask {
+    fn drop(&mut self) {
+        if let Some(task) = &self.0 {
+            task.abort();
+        }
+    }
 }
 
 /// The task that owns one connection's ssh processes, from a connect until
@@ -74,6 +96,7 @@ impl Link {
             previous.await;
         }
         let (mut first, mut reconnecting, mut backoff) = (Some(first), false, BACKOFF_START);
+        let mut probe = ProbeTask::default();
         loop {
             let outcome = match first.take() {
                 Some(outcome) => outcome,
@@ -130,6 +153,15 @@ impl Link {
                 return;
             }
             let _ = outcome.send(Some(Ok(())));
+            // What the server has, once per connect, beside the connection:
+            // a slow probe holds nothing up.
+            probe.start(tokio::spawn(RemoteManager::probe_after_connect(
+                self.mgr.clone(),
+                Arc::clone(&self.ssh),
+                self.id.clone(),
+                self.gen,
+                self.dest.clone(),
+            )));
             (interactive, reconnecting, backoff) = (false, true, BACKOFF_START);
             if !self.supervise(*master).await || !self.wanted().await {
                 return;
