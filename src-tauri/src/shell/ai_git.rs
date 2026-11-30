@@ -2,7 +2,7 @@
 //! `git:generatePRSummary`, and `git:reviewDiff` handlers.
 //!
 //! Each spawns the session's CLI in one-shot mode (`claude --print`,
-//! `codex exec --quiet`) with the prompt on
+//! `codex exec`) with the prompt on
 //! stdin and captures the stdout. No persistent session, no bridge —
 //! these are renderer-driven one-shots used by the Quick Commit and
 //! Create PR pipelines (and pre-PR Review dialog).
@@ -49,15 +49,26 @@ const CLAUDE: (&str, &[&str]) = (
     ],
 );
 // Codex runs read-only, and `--skip-git-repo-check` lets it run in the helper
-// folder, which isn't a git repository.
+// folder, which isn't a git repository. `--ignore-user-config` leaves out
+// `config.toml` and the MCP servers it lists (auth still comes from
+// `CODEX_HOME`), `--ephemeral` keeps no session file, and the features off
+// here are the tools that run a command or code. The answer comes from the
+// file `--output-last-message` names, which `spawn_session_cli` adds.
 const CODEX: (&str, &[&str]) = (
     "codex",
     &[
         "exec",
-        "--quiet",
         "--sandbox",
         "read-only",
         "--skip-git-repo-check",
+        "--ignore-user-config",
+        "--ephemeral",
+        "-c",
+        "features.shell_tool=false",
+        "-c",
+        "features.unified_exec=false",
+        "-c",
+        "features.js_repl=false",
     ],
 );
 
@@ -169,6 +180,58 @@ fn is_claude(bin: &str) -> bool {
         .is_some_and(|stem| stem == CLAUDE.0)
 }
 
+/// Whether `bin` is the Codex CLI, by its name or by a path to it.
+fn is_codex(bin: &str) -> bool {
+    Path::new(bin)
+        .file_stem()
+        .is_some_and(|stem| stem == CODEX.0)
+}
+
+/// The file a codex run writes its last message to (`--output-last-message`):
+/// a new file, private to the user, in the helper folder. Removed when
+/// dropped.
+struct LastMessageFile(PathBuf);
+
+impl LastMessageFile {
+    fn create(folder: &Path) -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let name = format!(
+                "codex-last-message-{}-{}.txt",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let path = folder.join(name);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(_) => return Ok(Self(path)),
+                // Left by a run of an earlier process with this id.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// What the run wrote, trimmed, unless it wrote nothing.
+    fn read(&self) -> Option<String> {
+        let text = std::fs::read_to_string(&self.0).ok()?;
+        Some(text.trim().to_string()).filter(|text| !text.is_empty())
+    }
+}
+
+impl Drop for LastMessageFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// The command that runs `bin` once in `folder`, with the prompt to come on
 /// stdin.
 fn session_cli_command(folder: &Path, bin: &str, args: &[&str]) -> tokio::process::Command {
@@ -197,6 +260,19 @@ async fn spawn_session_cli(
     timeout: Duration,
 ) -> (bool, String, String, String) {
     let mut cmd = session_cli_command(folder, bin, args);
+    // Codex says more than its answer on stdout; the answer is the last
+    // message, which it writes to a file of its own.
+    let last_message = if is_codex(bin) {
+        match LastMessageFile::create(folder) {
+            Ok(file) => {
+                cmd.arg("--output-last-message").arg(&file.0);
+                Some(file)
+            }
+            Err(e) => return (false, bin.to_string(), String::new(), format!("{bin}: {e}")),
+        }
+    } else {
+        None
+    };
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return (false, bin.to_string(), String::new(), format!("{bin}: {e}")),
@@ -241,7 +317,11 @@ async fn spawn_session_cli(
         };
         return (false, bin.to_string(), String::new(), err);
     }
-    (true, bin.to_string(), stdout, String::new())
+    let answer = last_message
+        .as_ref()
+        .and_then(LastMessageFile::read)
+        .unwrap_or(stdout);
+    (true, bin.to_string(), answer, String::new())
 }
 
 async fn git_out(folder: &Path, args: &[&str], timeout: Duration) -> (bool, String) {
@@ -1491,6 +1571,48 @@ mod tests {
         bin
     }
 
+    /// A codex run writes its last message to the file named after
+    /// `--output-last-message`, and that is the answer, whatever else it
+    /// printed. The file is gone once the call returns. Against a stand-in
+    /// `codex` that writes one and prints something else.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_run_answers_with_its_last_message() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("codex");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n\
+             while [ $# -gt 0 ]; do\n\
+             if [ \"$1\" = --output-last-message ]; then printf 'the answer\\n' > \"$2\"; fi\n\
+             shift\n\
+             done\n\
+             echo 'progress, not the answer'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let folder = tmp.path().join("helper");
+        std::fs::create_dir(&folder).unwrap();
+
+        let (ok, _, out, err) = spawn_session_cli(
+            &folder,
+            bin.to_str().unwrap(),
+            CODEX.1,
+            "hi",
+            Duration::from_secs(30),
+        )
+        .await;
+
+        assert!(ok, "{err}");
+        assert_eq!(out, "the answer");
+        assert_eq!(
+            std::fs::read_dir(&folder).unwrap().count(),
+            0,
+            "the file stayed"
+        );
+    }
+
     /// Runs the stand-in through `spawn_session_cli` and says whether its
     /// process was registered as Fleetify's own while it ran, and whether
     /// it still is once the call has returned.
@@ -1576,7 +1698,7 @@ mod tests {
             let cmd = session_cli_command(&folder, bin, &["--print"]);
             assert_eq!(removed_env(&cmd), expected, "{bin}");
         }
-        let codex = session_cli_command(&folder, "codex", &["exec", "--quiet"]);
+        let codex = session_cli_command(&folder, "codex", CODEX.1);
         assert!(removed_env(&codex).is_empty());
     }
 
@@ -1627,11 +1749,25 @@ mod tests {
 
         let (bin, args) = cli_for(Some("codex-cli"));
         assert_eq!(bin, "codex");
+        assert_eq!(args.first(), Some(&"exec"), "{args:?}");
         assert!(
             args.windows(2).any(|w| w == ["--sandbox", "read-only"]),
             "{args:?}"
         );
         assert!(args.contains(&"--skip-git-repo-check"), "{args:?}");
+        // No MCP server or other setting from the user's config.toml, no
+        // session file, and no tool that runs a command or code.
+        assert!(args.contains(&"--ignore-user-config"), "{args:?}");
+        assert!(args.contains(&"--ephemeral"), "{args:?}");
+        for feature in ["shell_tool", "unified_exec", "js_repl"] {
+            let off = format!("features.{feature}=false");
+            assert!(
+                args.windows(2).any(|w| w[0] == "-c" && w[1] == off),
+                "{feature}: {args:?}"
+            );
+        }
+        // `codex exec` has no such flag: the run would stop at it.
+        assert!(!args.contains(&"--quiet"), "{args:?}");
 
         // A fallback runs the same command as when it is chosen.
         for (bin, args) in cli_fallback_chain("") {
