@@ -57,6 +57,71 @@ struct InstallBody {
     scope: ScopeReq,
     #[serde(default)]
     secrets: std::collections::BTreeMap<String, String>,
+    /// The version the dialog showed (the catalog's).
+    #[serde(default)]
+    expected_version: Option<String>,
+    /// The component counts the dialog showed (the catalog's).
+    #[serde(default)]
+    expected_declares: Option<crate::services::plugins::types::Declares>,
+    /// The fingerprint of a real inventory the user confirmed.
+    #[serde(default)]
+    confirm_inventory: Option<String>,
+}
+
+impl InstallBody {
+    fn approval(&self) -> crate::services::plugins::installer::Approval {
+        crate::services::plugins::installer::Approval {
+            expected_version: self.expected_version.clone(),
+            expected_declares: self.expected_declares.clone(),
+            confirm_inventory: self.confirm_inventory.clone(),
+            unattended: false,
+        }
+    }
+}
+
+/// An install or update the user still has to look at becomes a 409 whose
+/// body says why (`code`), with what to show them.
+fn install_error(e: crate::services::plugins::installer::InstallError) -> ApiError {
+    use crate::services::plugins::installer::InstallError;
+    let msg = e.to_string();
+    match e {
+        InstallError::AlreadyInstalled(name) => ApiError::Conflict(json!({
+            "error": format!("{name} is already installed"),
+            "plugin": name,
+        })),
+        InstallError::VersionMismatch { expected, found } => ApiError::Conflict(json!({
+            "code": "version_mismatch",
+            "detail": msg,
+            "error": msg,
+            "expected": expected,
+            "found": found,
+        })),
+        InstallError::NeedsConfirmation(review) => ApiError::Conflict(json!({
+            "code": "inventory_exceeds_declared",
+            "detail": msg,
+            "error": msg,
+            "inventory": review.inventory,
+            "excess": review.excess,
+            "fingerprint": review.fingerprint,
+        })),
+        InstallError::NeedsReview(reasons) => ApiError::Conflict(json!({
+            "code": "update_needs_review",
+            "detail": msg,
+            "error": msg,
+            "reasons": reasons,
+        })),
+        other => ApiError::Internal(other.to_string()),
+    }
+}
+
+/// An update request's body: what the user was shown, and whether nobody is
+/// watching. An empty body (an older renderer) asks for neither check.
+fn update_approval(body: &[u8]) -> Result<crate::services::plugins::installer::Approval, ApiError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Default::default());
+    }
+    serde_json::from_slice(body)
+        .map_err(|e| ApiError::BadRequest(format!("invalid update body: {e}")))
 }
 
 async fn list_installed() -> Json<Value> {
@@ -204,15 +269,10 @@ async fn install(
     // real HTTP codes so the renderer's install dialog shows them — the
     // old handler returned 200-with-`ok:false`, which the client read as a
     // silent success and closed the modal without installing anything.
-    let result = installer::install_from_git(&repo_url, b.plugin_path.trim(), &b.secrets)
-        .await
-        .map_err(|e| match e {
-            installer::InstallError::AlreadyInstalled(name) => ApiError::Conflict(json!({
-                "error": format!("{name} is already installed"),
-                "plugin": name,
-            })),
-            other => ApiError::Internal(other.to_string()),
-        })?;
+    let result =
+        installer::install_from_git(&repo_url, b.plugin_path.trim(), &b.secrets, &b.approval())
+            .await
+            .map_err(install_error)?;
 
     // Record the chosen scope so the plugin lands enabled for it right
     // away (master_enabled defaults true). A persist hiccup is non-fatal —
@@ -273,7 +333,9 @@ async fn update(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    let approval = update_approval(&body)?;
     // Resolve the install's recorded provenance, then re-resolve the source
     // row to its clone URL — scoped to the caller, the same lookup `install`
     // uses. update_from_git then re-clones + re-materializes in place.
@@ -287,9 +349,14 @@ async fn update(
     let Some((repo_url,)) = row else {
         return Err(ApiError::NotFound(format!("source {source_id} not found")));
     };
-    let result = crate::services::plugins::installer::update_from_git(&id, &repo_url, &plugin_path)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let result = crate::services::plugins::installer::update_from_git(
+        &id,
+        &repo_url,
+        &plugin_path,
+        &approval,
+    )
+    .await
+    .map_err(install_error)?;
     let version = result
         .manifest
         .get("version")
@@ -471,6 +538,55 @@ mod tests {
         }))
         .is_err());
         assert!(serde_json::from_value::<InstallBody>(json!({ "source_id": "s1" })).is_err());
+    }
+
+    #[test]
+    fn install_and_update_bodies_carry_what_the_user_was_shown() {
+        let b: InstallBody = serde_json::from_value(json!({
+            "source_id": "s1",
+            "plugin_path": "p",
+            "scope": { "scope_type": "user" },
+            "expected_version": "1.2.0",
+            "expected_declares": { "mcp_servers": 1 },
+            "confirm_inventory": "abc"
+        }))
+        .unwrap();
+        let a = b.approval();
+        assert_eq!(a.expected_version.as_deref(), Some("1.2.0"));
+        assert_eq!(a.expected_declares.unwrap().mcp_servers, 1);
+        assert_eq!(a.confirm_inventory.as_deref(), Some("abc"));
+        assert!(!a.unattended, "an install is never unattended");
+
+        // An update may come with no body at all.
+        let a = update_approval(b"").unwrap();
+        assert!(a.expected_version.is_none() && !a.unattended);
+        let a = update_approval(br#"{"unattended": true, "expected_version": "2.0.0"}"#).unwrap();
+        assert!(a.unattended);
+        assert!(update_approval(b"{not json").is_err());
+    }
+
+    #[test]
+    fn approval_errors_reach_the_renderer_as_readable_409s() {
+        use crate::services::plugins::installer::InstallError;
+        let Err(ApiError::Conflict(v)) =
+            Err::<(), _>(install_error(InstallError::NeedsReview(vec![
+                "adds the hook x".into(),
+            ])))
+        else {
+            panic!("expected a 409");
+        };
+        assert_eq!(v["code"], "update_needs_review");
+        assert_eq!(v["reasons"][0], "adds the hook x");
+        assert!(v["detail"].as_str().unwrap().contains("adds the hook x"));
+
+        let ApiError::Conflict(v) = install_error(InstallError::VersionMismatch {
+            expected: "1.0.0".into(),
+            found: "0.9.0".into(),
+        }) else {
+            panic!("expected a 409");
+        };
+        assert_eq!(v["code"], "version_mismatch");
+        assert_eq!(v["found"], "0.9.0");
     }
 
     fn write_install(home: &std::path::Path, id: &str, requires: &str) {

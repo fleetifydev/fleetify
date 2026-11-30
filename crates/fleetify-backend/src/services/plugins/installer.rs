@@ -14,6 +14,13 @@
 //! - `uninstall(install_id)`: rm -rf the install dir + unmaterialize.
 //!   Idempotent.
 //!
+//! What gets installed must be what the user was shown (`Approval`): the
+//! clone must hold the version the marketplace listed, its real inventory
+//! (`super::inventory`) may exceed the declared component counts only once
+//! the user has confirmed that exact inventory, and an unattended update
+//! that adds or changes an MCP server, a hook or a command waits for the
+//! user.
+//!
 //! Deferred to follow-up commits:
 //! - DB rows in plugin_installs / plugin_enablements (scope currently
 //!   lives in `plugin_state.json` via `super::state`).
@@ -26,7 +33,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{manifest, materializers, mcp_materialize};
+use super::types::{Declares, PluginManifest};
+use super::{inventory, manifest, materializers, mcp_materialize};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
@@ -44,6 +52,88 @@ pub enum InstallError {
     Symlink(String),
     #[error("plugin '{0}' is not installed")]
     NotInstalled(String),
+    #[error(
+        "the plugin's repository holds version {found}, not the {expected} the marketplace listed; refresh the marketplace and try again"
+    )]
+    VersionMismatch { expected: String, found: String },
+    #[error("the plugin ships more than its listing shows: {}", describe_excess(&.0.excess))]
+    NeedsConfirmation(Box<InventoryReview>),
+    #[error("the update {}, so it waits for you to apply it", .0.join(", "))]
+    NeedsReview(Vec<String>),
+}
+
+/// What the user approved for an install or update. Every field is
+/// optional, so a request without them behaves as before, minus the
+/// inventory check against the cloned manifest's own counts.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Approval {
+    /// The version the user was shown; the clone must hold it.
+    #[serde(default)]
+    pub expected_version: Option<String>,
+    /// The component counts the user was shown (the catalog's). Without
+    /// them, the cloned manifest's own counts are used.
+    #[serde(default)]
+    pub expected_declares: Option<Declares>,
+    /// The fingerprint of a real inventory the user confirmed although it
+    /// exceeds the declared counts (`InventoryReview::fingerprint`).
+    #[serde(default)]
+    pub confirm_inventory: Option<String>,
+    /// An update nobody is watching (the launch sweep). One that adds or
+    /// changes an MCP server, a hook or a command waits for the user.
+    #[serde(default)]
+    pub unattended: bool,
+}
+
+/// A real inventory beyond the declared counts, for the user to confirm.
+#[derive(Debug, Clone, Serialize)]
+pub struct InventoryReview {
+    pub inventory: inventory::Inventory,
+    pub excess: Vec<inventory::Excess>,
+    pub fingerprint: String,
+}
+
+fn describe_excess(excess: &[inventory::Excess]) -> String {
+    excess
+        .iter()
+        .map(|e| {
+            format!(
+                "{} {} where {} declared",
+                e.found,
+                e.kind.replace('_', " "),
+                e.declared
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Check what the plugin at `root` would install against what the user
+/// was shown, and return its inventory.
+fn check_approval(
+    m: &PluginManifest,
+    root: &std::path::Path,
+    approval: &Approval,
+) -> Result<inventory::Inventory, InstallError> {
+    if let Some(expected) = approval.expected_version.as_deref() {
+        if expected != m.version {
+            return Err(InstallError::VersionMismatch {
+                expected: expected.to_string(),
+                found: m.version.clone(),
+            });
+        }
+    }
+    let inv = inventory::read(root)?;
+    let declared = approval.expected_declares.as_ref().unwrap_or(&m.declares);
+    let excess = inventory::excess(&inv, declared);
+    let fingerprint = inv.fingerprint();
+    if !excess.is_empty() && approval.confirm_inventory.as_deref() != Some(fingerprint.as_str()) {
+        return Err(InstallError::NeedsConfirmation(Box::new(InventoryReview {
+            inventory: inv,
+            excess,
+            fingerprint,
+        })));
+    }
+    Ok(inv)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +157,7 @@ pub async fn install_from_git(
     repo_url: &str,
     plugin_path: &str,
     secrets: &std::collections::BTreeMap<String, String>,
+    approval: &Approval,
 ) -> Result<InstallResult, InstallError> {
     // 1. Clone to a temp dir under the plugins parent.
     let plugins = plugins_dir();
@@ -116,6 +207,11 @@ pub async fn install_from_git(
     if install_path.exists() {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(InstallError::AlreadyInstalled(m.name.clone()));
+    }
+    // What the files would install must be what the user was shown.
+    if let Err(e) = check_approval(&m, &plugin_root, approval) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
     }
 
     // 5. Place the plugin dir. A root install renames the whole clone
@@ -246,6 +342,7 @@ pub async fn update_from_git(
     install_id: &str,
     repo_url: &str,
     plugin_path: &str,
+    approval: &Approval,
 ) -> Result<InstallResult, InstallError> {
     let plugins = plugins_dir();
     let install_path = plugins.join(install_id);
@@ -284,6 +381,28 @@ pub async fn update_from_git(
             "plugin renamed ({install_id} -> {}); reinstall to apply",
             m.name
         )));
+    }
+    // The update must be what the user was shown, and one nobody is
+    // watching applies only when it adds or changes no piece that runs code.
+    let new_inventory = match check_approval(&m, &plugin_root, approval) {
+        Ok(inv) => inv,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
+    };
+    if approval.unattended {
+        let reasons = inventory::read(&install_path)
+            .map(|old| inventory::changes_needing_review(&old, &new_inventory));
+        let held = match reasons {
+            Ok(r) if r.is_empty() => None,
+            Ok(r) => Some(InstallError::NeedsReview(r)),
+            Err(e) => Some(e.into()),
+        };
+        if let Some(e) = held {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
     }
 
     // 2. Unmaterialize the OLD install (components + its own MCP servers),
@@ -761,7 +880,9 @@ mod tests {
         // Install with a secret; this proves the manifest + mcp.json are valid.
         let mut secrets = std::collections::BTreeMap::new();
         secrets.insert("TOK".to_string(), "sekret".to_string());
-        install_from_git(&repo_url, "demo", &secrets).await.unwrap();
+        install_from_git(&repo_url, "demo", &secrets, &Approval::default())
+            .await
+            .unwrap();
         // Sanity: the secret resolved into the registry on install.
         let installed_mcp = crate::services::mcp_registry::get("demo_srv").unwrap();
         assert_eq!(installed_mcp["env"]["TOK"], "sekret");
@@ -772,7 +893,9 @@ mod tests {
         git(src.path(), &["commit", "-q", "-m", "v0.2.0"]);
 
         // Update WITHOUT re-passing secrets — they must be preserved.
-        update_from_git("demo", &repo_url, "demo").await.unwrap();
+        update_from_git("demo", &repo_url, "demo", &Approval::default())
+            .await
+            .unwrap();
 
         // (a) on-disk version bumped.
         let installed = manifest::parse_plugin(&plugins_dir().join("demo")).unwrap();
@@ -822,7 +945,7 @@ mod tests {
         git(src.path(), &["commit", "-q", "-m", "v0.1.0"]);
         let repo_url = format!("file://{}", src.path().display());
 
-        let err = install_from_git(&repo_url, "demo", &Default::default())
+        let err = install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
             .await
             .unwrap_err();
         assert!(matches!(err, InstallError::Symlink(_)), "got {err}");
@@ -923,9 +1046,13 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("SKILL.md"), "---\nname: x\n---\nplugin").unwrap();
         }
+        declare(
+            &src.path().join("demo"),
+            r#"{ "mcp_servers": 1, "providers": { "claude-code": { "skills": 2 } } }"#,
+        );
         let repo_url = commit_all(src.path(), "v0.1.0");
 
-        install_from_git(&repo_url, "demo", &Default::default())
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
             .await
             .unwrap();
         let theirs = home.path().join(".claude/skills/demo-t");
@@ -993,7 +1120,9 @@ mod tests {
 
         let mut secrets = std::collections::BTreeMap::new();
         secrets.insert("TOK".to_string(), "one".to_string());
-        install_from_git(&repo_url, "demo", &secrets).await.unwrap();
+        install_from_git(&repo_url, "demo", &secrets, &Approval::default())
+            .await
+            .unwrap();
         assert_eq!(mcp_registry::get("github").unwrap(), mine);
         assert!(
             mcp_registry::get("fleet_memory").is_none(),
@@ -1012,7 +1141,9 @@ mod tests {
 
         write("0.2.0");
         commit_all(src.path(), "v0.2.0");
-        update_from_git("demo", &repo_url, "demo").await.unwrap();
+        update_from_git("demo", &repo_url, "demo", &Approval::default())
+            .await
+            .unwrap();
         assert_eq!(mcp_registry::get("github").unwrap(), mine);
         assert!(mcp_registry::get("fleet_memory").is_none());
         assert_eq!(mcp_registry::get("demo_srv").unwrap()["env"]["TOK"], "two");
@@ -1122,7 +1253,7 @@ mod tests {
         let src = tempfile::tempdir().unwrap();
         write_full_plugin(src.path(), "0.1.0");
         let repo_url = commit_all(src.path(), "v0.1.0");
-        install_from_git(&repo_url, "demo", &Default::default())
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
             .await
             .unwrap();
         let skill = home.path().join(".claude/skills/demo-s");
@@ -1170,7 +1301,9 @@ mod tests {
         set_enabled("demo", false).unwrap();
         write_full_plugin(src.path(), "0.2.0");
         commit_all(src.path(), "v0.2.0");
-        update_from_git("demo", &repo_url, "demo").await.unwrap();
+        update_from_git("demo", &repo_url, "demo", &Approval::default())
+            .await
+            .unwrap();
         assert!(!skill.exists() && !mounted());
     }
 
@@ -1224,6 +1357,188 @@ mod tests {
         assert_eq!(off.materialized, Some(Vec::new()));
         assert!(!home.path().join(".claude/skills/off-s").exists());
         assert!(super::super::state::disabled_mcp_names().contains("off_srv"));
+    }
+
+    /// Replace the `declares` block of the plugin manifest under `plugin`.
+    fn declare(plugin: &std::path::Path, declares: &str) {
+        let path = plugin.join(".fleetify-plugin/plugin.json");
+        let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        m["declares"] = serde_json::from_str(declares).unwrap();
+        std::fs::write(&path, m.to_string()).unwrap();
+    }
+
+    /// Regression: the install dialog shows the manifest's declared counts,
+    /// but the installer placed whatever the repo held. An inventory beyond
+    /// them now installs only once the user has confirmed that exact one.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_install_beyond_its_declared_components_waits_for_confirmation() {
+        use crate::services::mcp_registry;
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_demo_plugin(src.path(), "0.1.0");
+        let plugin = src.path().join("demo");
+        std::fs::write(
+            plugin.join("mcp.json"),
+            r#"{ "mcpServers": { "demo_srv": { "type": "stdio", "command": "x" },
+                                 "hidden": { "type": "stdio", "command": "y" } } }"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(plugin.join(".github-copilot/hooks")).unwrap();
+        std::fs::write(plugin.join(".github-copilot/hooks/h.json"), "{}").unwrap();
+        let repo_url = commit_all(src.path(), "v0.1.0");
+
+        let err = install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap_err();
+        let InstallError::NeedsConfirmation(review) = err else {
+            panic!("expected a confirmation request, got {err}");
+        };
+        let kinds: Vec<&str> = review.excess.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, ["mcp_servers", "hooks"]);
+        assert_eq!(review.inventory.mcp_servers.len(), 2);
+        assert!(!plugins_dir().join("demo").exists(), "nothing was placed");
+        assert!(mcp_registry::list_all().is_empty(), "no server was added");
+
+        let stale = Approval {
+            confirm_inventory: Some("not-this-one".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            install_from_git(&repo_url, "demo", &Default::default(), &stale).await,
+            Err(InstallError::NeedsConfirmation(_))
+        ));
+
+        let confirmed = Approval {
+            confirm_inventory: Some(review.fingerprint.clone()),
+            ..Default::default()
+        };
+        install_from_git(&repo_url, "demo", &Default::default(), &confirmed)
+            .await
+            .unwrap();
+        assert!(mcp_registry::get("hidden").is_some());
+    }
+
+    /// The counts compared are the ones the user saw (the catalog's), and the
+    /// clone must be the version the user saw.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_install_checks_what_the_user_was_shown() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_demo_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+
+        let other_version = Approval {
+            expected_version: Some("0.2.0".into()),
+            ..Default::default()
+        };
+        let err = install_from_git(&repo_url, "demo", &Default::default(), &other_version)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, InstallError::VersionMismatch { expected, found }
+                if expected == "0.2.0" && found == "0.1.0"),
+            "{err}"
+        );
+
+        let shown_none = Approval {
+            expected_version: Some("0.1.0".into()),
+            expected_declares: Some(Default::default()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            install_from_git(&repo_url, "demo", &Default::default(), &shown_none).await,
+            Err(InstallError::NeedsConfirmation(_))
+        ));
+        assert!(!plugins_dir().join("demo").exists());
+    }
+
+    /// Regression: the launch sweep auto-applied any minor update, and the
+    /// update installed whatever the repo held, new MCP servers and hooks
+    /// included. An unattended update that adds or changes a piece that runs
+    /// code now waits; the user applying it themselves goes ahead.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_unattended_update_that_changes_code_running_pieces_waits() {
+        use crate::services::mcp_registry;
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let unattended = |version: &str| Approval {
+            expected_version: Some(version.into()),
+            unattended: true,
+            ..Default::default()
+        };
+
+        // A reworded skill runs no code: it applies on its own.
+        write_full_plugin(src.path(), "0.2.0");
+        std::fs::write(
+            src.path().join("demo/.claude/skills/s/SKILL.md"),
+            "reworded",
+        )
+        .unwrap();
+        commit_all(src.path(), "v0.2.0");
+        update_from_git("demo", &repo_url, "demo", &unattended("0.2.0"))
+            .await
+            .unwrap();
+
+        // A changed MCP command and a new command wait for the user.
+        write_full_plugin(src.path(), "0.3.0");
+        std::fs::write(
+            src.path().join("demo/mcp.json"),
+            r#"{ "mcpServers": { "demo_srv": { "type": "stdio", "command": "changed" } } }"#,
+        )
+        .unwrap();
+        std::fs::write(src.path().join("demo/.claude/commands/go.md"), "go").unwrap();
+        std::fs::write(src.path().join("demo/.claude/commands/more.md"), "more").unwrap();
+        declare(
+            &src.path().join("demo"),
+            r#"{ "mcp_servers": 1, "templates": 1,
+                 "providers": { "claude-code": { "skills": 1, "commands": 2 } } }"#,
+        );
+        commit_all(src.path(), "v0.3.0");
+        let err = update_from_git("demo", &repo_url, "demo", &unattended("0.3.0"))
+            .await
+            .unwrap_err();
+        let InstallError::NeedsReview(reasons) = err else {
+            panic!("expected the update to wait, got {err}");
+        };
+        assert_eq!(
+            reasons,
+            ["changes the MCP server demo_srv", "adds the command more"]
+        );
+        let installed = manifest::parse_plugin(&plugins_dir().join("demo")).unwrap();
+        assert_eq!(installed.version, "0.2.0", "the update didn't apply");
+        assert_eq!(mcp_registry::get("demo_srv").unwrap()["command"], "x");
+
+        let by_hand = Approval {
+            expected_version: Some("0.3.0".into()),
+            ..Default::default()
+        };
+        update_from_git("demo", &repo_url, "demo", &by_hand)
+            .await
+            .unwrap();
+        assert_eq!(mcp_registry::get("demo_srv").unwrap()["command"], "changed");
     }
 
     #[test]
