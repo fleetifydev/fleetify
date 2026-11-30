@@ -71,14 +71,27 @@ pub async fn execute(
             .get("path")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let resolved = workspace.resolve(path).ok();
-        if let Some(dir) = resolved.and_then(|p| workspace.protected_dir(&p)) {
-            return make_result(
-                format!(
-                    "`{path}` is inside `{dir}/`, which holds configuration git or an agent CLI runs commands from. Writes there need Autonomous mode: ask the user to make this change themselves or to switch modes."
-                ),
-                true,
-            );
+        if let Ok(resolved) = workspace.resolve(path) {
+            let protected = match workspace.protected_dir(&resolved) {
+                Some(name) => Some(name.to_string()),
+                None => workspace
+                    .hooks_folders()
+                    .await
+                    .into_iter()
+                    .find(|folder| resolved.starts_with(folder))
+                    .map(|folder| {
+                        let below = folder.strip_prefix(workspace.root()).unwrap_or(&folder);
+                        format!("{}/", below.display())
+                    }),
+            };
+            if let Some(name) = protected {
+                return make_result(
+                    format!(
+                        "`{path}` is under `{name}`, which holds configuration git or an agent CLI runs commands from. Writes there need Autonomous mode: ask the user to make this change themselves or to switch modes."
+                    ),
+                    true,
+                );
+            }
         }
     }
 
@@ -834,6 +847,80 @@ mod tests {
         );
         let r = execute(&write, &ws, Mode::Autonomous, &StaticGate(true)).await;
         assert!(!r.is_error, "{}", r.content);
+    }
+
+    /// Agent CLIs also load `.mcp.json`, `.cursor/`, `.opencode/`,
+    /// `opencode.json`, `.grok/` and `.kimi/` from the project.
+    #[tokio::test]
+    async fn writes_into_other_agent_config_need_autonomous_mode() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        for path in [
+            ".mcp.json",
+            "sub/.mcp.json",
+            ".cursor/mcp.json",
+            ".opencode/plugin/x.js",
+            "opencode.json",
+            "opencode.jsonc",
+            ".grok/settings.json",
+            ".kimi/config.toml",
+        ] {
+            let write = call(
+                "write_file",
+                serde_json::json!({"path": path, "content": "{}"}),
+            );
+            let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+            assert!(r.is_error, "wrote {path}: {}", r.content);
+            assert!(r.content.contains("Autonomous"), "{}", r.content);
+            assert!(!dir.path().join(path).exists(), "{path} was written");
+        }
+    }
+
+    /// The folder the repo's `core.hooksPath` names holds the hooks git runs
+    /// on the user's own commits, and for husky's `.husky/_` the scripts in
+    /// `.husky/` are what those hooks run: below Autonomous the agent writes
+    /// into neither. Other files next to them are ordinary.
+    #[tokio::test]
+    async fn writes_into_the_repos_hooks_folder_need_autonomous_mode() {
+        for (hooks_path, refused, allowed) in [
+            (
+                ".husky/_",
+                &[".husky/pre-commit", ".husky/_/h"][..],
+                "src/main.rs",
+            ),
+            (
+                "tools/hooks",
+                &["tools/hooks/pre-commit"][..],
+                "tools/build.sh",
+            ),
+        ] {
+            let dir = tempdir().unwrap();
+            let git = |args: &[&str]| {
+                let out = fleetify_core::git::trap::isolated(dir.path())
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{args:?}");
+            };
+            git(&["init", "-q"]);
+            git(&["config", "core.hooksPath", hooks_path]);
+            let ws = Workspace::new(dir.path()).unwrap();
+            for path in refused {
+                let write = call(
+                    "write_file",
+                    serde_json::json!({"path": path, "content": "x"}),
+                );
+                let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+                assert!(r.is_error, "{hooks_path}: wrote {path}: {}", r.content);
+                assert!(!dir.path().join(path).exists(), "{path} was written");
+            }
+            let write = call(
+                "write_file",
+                serde_json::json!({"path": allowed, "content": "x"}),
+            );
+            let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+            assert!(!r.is_error, "{hooks_path}: {allowed}: {}", r.content);
+        }
     }
 
     /// A link to `.git/` inside the project doesn't get a write into it.

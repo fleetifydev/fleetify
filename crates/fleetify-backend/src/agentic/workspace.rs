@@ -22,12 +22,26 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
-/// Folders the agent writes into only in Autonomous mode. `.git/` holds the
-/// config git runs commands from (hooks, an fsmonitor, filters), which
-/// Fleetify and the user's own git calls then run; `.claude/`, `.codex/` and
-/// `.gemini/` hold the hooks, MCP servers and settings agent CLIs load from
-/// the project.
-pub const PROTECTED_DIRS: &[&str] = &[".git", ".claude", ".codex", ".gemini"];
+/// Names the agent writes into (or under) only in Autonomous mode, at any
+/// depth. `.git/` holds the config git runs commands from (hooks, an
+/// fsmonitor, filters), which Fleetify and the user's own git calls then
+/// run. The others hold the hooks, MCP servers, plugins and settings agent
+/// CLIs load from the project: Claude Code (`.claude/`, `.mcp.json`), Codex,
+/// Gemini, Cursor, OpenCode, Grok and Kimi. The folder of the repo's
+/// `core.hooksPath` is protected too ([`Workspace::hooks_folders`]).
+pub const PROTECTED_NAMES: &[&str] = &[
+    ".git",
+    ".claude",
+    ".mcp.json",
+    ".codex",
+    ".gemini",
+    ".cursor",
+    ".opencode",
+    "opencode.json",
+    "opencode.jsonc",
+    ".grok",
+    ".kimi",
+];
 
 #[derive(Debug, Clone)]
 pub struct Workspace {
@@ -99,7 +113,7 @@ impl Workspace {
         Ok(resolved)
     }
 
-    /// The folder of [`PROTECTED_DIRS`] that `resolved`, a path from
+    /// The name of [`PROTECTED_NAMES`] that `resolved`, a path from
     /// [`Workspace::resolve`], lies in, at any depth below the root. Names
     /// match without case and without what Windows and NTFS ignore (trailing
     /// dots and spaces, a `:stream` suffix), which lead to the same folder on
@@ -113,11 +127,79 @@ impl Workspace {
             let name = name.to_string_lossy();
             let name = name.split(':').next().unwrap_or_default();
             let name = name.trim_end_matches(['.', ' ']);
-            PROTECTED_DIRS
+            PROTECTED_NAMES
                 .iter()
                 .copied()
                 .find(|dir| name.eq_ignore_ascii_case(dir))
         })
+    }
+
+    /// The folders in the workspace that hold the hooks git runs for the
+    /// repo it's in: the one its `core.hooksPath` names (from any config but
+    /// the command line), and the dot-folder at its top below the root
+    /// (`.husky/` for husky's `.husky/_`, whose hooks run the scripts in
+    /// `.husky/`). Empty when there's no repo, no such setting, or it points
+    /// outside the workspace.
+    pub async fn hooks_folders(&self) -> Vec<PathBuf> {
+        let Some(value) = self
+            .git_lines(&[
+                "config",
+                "--show-scope",
+                "-z",
+                "--get-all",
+                "core.hooksPath",
+            ])
+            .await
+            .and_then(|out| {
+                // `scope\0value\0`, the last one wins; the command line's is
+                // Fleetify's own.
+                let fields: Vec<&str> = out.split('\0').collect();
+                fields
+                    .chunks(2)
+                    .rfind(|pair| pair.len() == 2 && pair[0] != "command")
+                    .map(|pair| pair[1].to_string())
+            })
+        else {
+            return Vec::new();
+        };
+        let value = match value.strip_prefix("~/") {
+            Some(rest) => fleetify_core::user_home().join(rest),
+            None => PathBuf::from(&value),
+        };
+        let path = if value.is_absolute() {
+            value
+        } else {
+            // Relative to the top of the working tree, where hooks run.
+            let Some(top) = self.git_lines(&["rev-parse", "--show-toplevel"]).await else {
+                return Vec::new();
+            };
+            PathBuf::from(top.trim()).join(value)
+        };
+        let Ok(folder) = self.resolve(&path.to_string_lossy()) else {
+            return Vec::new();
+        };
+        let mut folders = vec![folder.clone()];
+        let top = folder
+            .strip_prefix(&self.root)
+            .ok()
+            .and_then(|below| below.components().next());
+        if let Some(std::path::Component::Normal(name)) = top {
+            if name.to_string_lossy().starts_with('.') {
+                folders.push(self.root.join(name));
+            }
+        }
+        folders
+    }
+
+    /// What git prints for `args` in the root, or `None` when it fails.
+    async fn git_lines(&self, args: &[&str]) -> Option<String> {
+        let mut command = fleetify_core::git::tokio_command(Some(&self.root), args)
+            .await
+            .ok()?;
+        let out = command.output().await.ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
 
