@@ -488,6 +488,17 @@ const READ_PATH: &str = "/read/";
 /// last set it (`browser_embed_set_select`). The panel takes a pick message
 /// only while it is, and a picked element or a dismissal turns it off.
 static SELECT_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Arms or disarms Select for the panel's navigation handler
+/// ([`SELECT_ARMED`]).
+fn set_select_armed(on: bool) {
+    SELECT_ARMED.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether Select is armed ([`SELECT_ARMED`]).
+fn select_armed() -> bool {
+    SELECT_ARMED.load(std::sync::atomic::Ordering::SeqCst)
+}
 // Element-select overlay, injected at document-start on every page. Exposes
 // window.__fleetStartSelect(mode)/__fleetStopSelect(); modes are 'ask' (a
 // press opens an action box: copy CSS/XPath/HTML, or add the element and an
@@ -1145,7 +1156,7 @@ pub async fn browser_embed_create(
     let app_nav = app.clone();
     let app_pick = app.clone();
     // A new panel starts with Select off.
-    SELECT_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+    set_select_armed(false);
     let builder = WebviewBuilder::new(BROWSER_EMBED_LABEL, WebviewUrl::External(parsed))
         .data_store_identifier(BROWSER_EMBED_PROFILE)
         .user_agent(BROWSER_EMBED_UA)
@@ -1160,8 +1171,7 @@ pub async fn browser_embed_create(
             // host; we read it here and CANCEL the navigation (return false) so
             // the page never actually changes. A full navigation reliably fires
             // this delegate — same-document hash changes do NOT on WKWebView.
-            use std::sync::atomic::Ordering;
-            match panel_navigation(url, SELECT_ARMED.load(Ordering::SeqCst)) {
+            match panel_navigation(url, select_armed()) {
                 PanelNavigation::Load => true,
                 PanelNavigation::Refuse => false,
                 PanelNavigation::Message {
@@ -1170,7 +1180,7 @@ pub async fn browser_embed_create(
                     ends_pick,
                 } => {
                     if ends_pick {
-                        SELECT_ARMED.store(false, Ordering::SeqCst);
+                        set_select_armed(false);
                     }
                     let _ = app_pick.emit(event, payload);
                     false
@@ -1353,7 +1363,7 @@ pub async fn browser_embed_set_select(
     mode: Option<String>,
 ) -> serde_json::Value {
     use tauri::Manager;
-    SELECT_ARMED.store(on, std::sync::atomic::Ordering::SeqCst);
+    set_select_armed(on);
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
         let js = if on {
             // The mode string is interpolated into page JS — never pass a
@@ -1423,7 +1433,7 @@ pub async fn browser_embed_clear_data(app: tauri::AppHandle) -> serde_json::Valu
 #[tauri::command]
 pub async fn browser_embed_close(app: tauri::AppHandle) -> serde_json::Value {
     use tauri::Manager;
-    SELECT_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+    set_select_armed(false);
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
         let _ = wv.close();
     }
@@ -5085,6 +5095,44 @@ mod tests {
         ] {
             assert_eq!(nav(url), PanelNavigation::Refuse, "{url}");
         }
+    }
+
+    /// The body of the `pub async fn` named `name` in this file.
+    fn body_of(name: &str) -> &'static str {
+        let code = include_str!("mod.rs");
+        let start = code
+            .find(&format!("pub async fn {name}("))
+            .unwrap_or_else(|| panic!("mod.rs has {name}"));
+        let rest = &code[start..];
+        &rest[..rest.find("\n}\n").expect("the function ends")]
+    }
+
+    #[test]
+    fn creating_or_closing_the_panel_disarms_select_and_set_select_sets_it() {
+        let create = body_of("browser_embed_create");
+        let reset = create
+            .find("set_select_armed(false);")
+            .expect("browser_embed_create disarms Select");
+        let build = create
+            .find("WebviewBuilder::new(")
+            .expect("browser_embed_create builds the webview");
+        assert!(
+            reset < build,
+            "Select is disarmed before the new panel is built"
+        );
+        assert!(
+            body_of("browser_embed_close").contains("set_select_armed(false);"),
+            "browser_embed_close disarms Select"
+        );
+        assert!(
+            body_of("browser_embed_set_select").contains("set_select_armed(on);"),
+            "browser_embed_set_select arms or disarms Select"
+        );
+        // What the navigation handler reads is what they set.
+        set_select_armed(true);
+        assert!(select_armed());
+        set_select_armed(false);
+        assert!(!select_armed());
     }
 
     #[test]

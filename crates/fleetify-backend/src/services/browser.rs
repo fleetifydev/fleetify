@@ -579,6 +579,10 @@ async fn snapshot(p: &Page) -> Value {
 /// so the tools that return page content check the URL it is on now against
 /// the URL policy ([`browser_url::check_page_navigation`]). No URL yet is
 /// the blank start page.
+///
+/// Follow-up: this checks the page's own URL only. The headless page's
+/// frames and sub-requests aren't checked; frame-level checks or CDP
+/// `Fetch` interception would cover them.
 fn readable(url: Option<&str>) -> Result<()> {
     let Some(raw) = url.filter(|u| !u.is_empty()) else {
         return Ok(());
@@ -590,6 +594,12 @@ fn readable(url: Option<&str>) -> Result<()> {
 
 /// The live page, once [`readable`] allows the URL it is on.
 async fn readable_page() -> Result<Page> {
+    // Tests stand in a page URL here: they have no Chrome to launch.
+    #[cfg(test)]
+    if let Some(url) = tests::stand_in_page_url() {
+        readable(Some(&url))?;
+        return Err(anyhow!("no browser in this test"));
+    }
     let p = page().await?;
     readable(p.url().await.ok().flatten().as_deref())?;
     Ok(p)
@@ -1062,6 +1072,63 @@ mod tests {
         let path = first.path().to_path_buf();
         drop(first);
         assert!(!path.exists());
+    }
+
+    /// The URL [`readable_page`] takes the headless page to be on, in tests.
+    static STAND_IN_PAGE_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+    pub(super) fn stand_in_page_url() -> Option<String> {
+        STAND_IN_PAGE_URL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn set_stand_in_page_url(url: Option<&str>) {
+        *STAND_IN_PAGE_URL.lock().unwrap_or_else(|e| e.into_inner()) = url.map(str::to_string);
+    }
+
+    #[tokio::test]
+    async fn the_read_tools_refuse_a_page_that_went_where_the_policy_refuses() {
+        // The panel's page, read through the shell's embedded reader.
+        set_embedded_reader(Box::new(|| {
+            Box::pin(async {
+                Some(EmbeddedPage {
+                    url: "file:///etc/passwd".into(),
+                    title: String::new(),
+                    text: "root:x:0:0".into(),
+                })
+            })
+        }));
+        let err = read("text")
+            .await
+            .expect_err("read a file: page")
+            .to_string();
+        assert!(err.contains("can't be read"), "{err}");
+
+        // The headless page, for the tools that work on it.
+        for url in [
+            "file:///etc/passwd",
+            "http://169.254.169.254/latest/meta-data/",
+        ] {
+            set_stand_in_page_url(Some(url));
+            let results = [
+                ("read html", read("html").await.map(drop)),
+                ("inspect", inspect_selector("body").await.map(drop)),
+                ("eval", eval("document.body.innerText").await.map(drop)),
+                ("screenshot", screenshot_b64().await.map(drop)),
+            ];
+            for (tool, result) in results {
+                let err = result.expect_err(tool).to_string();
+                assert!(err.contains("can't be read"), "{tool} on {url}: {err}");
+            }
+        }
+        // An allowed page gets past the check, to the browser this test
+        // doesn't have.
+        set_stand_in_page_url(Some("https://example.com/"));
+        let err = eval("1").await.expect_err("no browser").to_string();
+        assert!(err.contains("no browser in this test"), "{err}");
+        set_stand_in_page_url(None);
     }
 
     #[tokio::test]
