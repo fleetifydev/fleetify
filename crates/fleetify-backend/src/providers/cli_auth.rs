@@ -903,8 +903,10 @@ pub struct LoginSpec {
 /// run prints its Google sign-in URL, waits 60 s for the browser callback,
 /// and otherwise asks for the authorization code ("Or, paste the
 /// authorization code here and press Enter:"); Hermes' `hermes model` is an
-/// interactive menu, while `hermes auth add <provider> --api-key` is its
-/// documented non-interactive path. Every browser login here opens the
+/// interactive menu, and its non-interactive `hermes auth add <provider>
+/// --api-key <key>` takes the key on its command line, so Fleetify writes
+/// the key to Hermes' `.env` itself ([`save_hermes_key`]); the argv here
+/// only names the program. Every browser login here opens the
 /// sign-in page itself (agy too, in its terminal; checked 2026-11-29).
 pub fn login_spec(id: &str) -> Option<LoginSpec> {
     let (kind, argv, tty): (LoginKind, &'static [&'static str], bool) = match id {
@@ -953,22 +955,130 @@ pub const HERMES_KEY_PROVIDERS: &[(&str, &str)] = &[
     ("huggingface", "Hugging Face"),
 ];
 
-/// The argv that adds `key` for Hermes provider `provider`, or `None` when
-/// the provider isn't one we offer. `hermes auth add` takes the key as an
-/// argument (its documented non-interactive form); the process lives for
-/// a moment and is never logged.
-pub fn hermes_key_argv(provider: &str, key: &str) -> Option<Vec<String>> {
+/// The variable Hermes reads `provider`'s key from, for the providers in
+/// [`HERMES_KEY_PROVIDERS`]: the first name Hermes checks for each (the
+/// catalog's `HERMES_PROVIDER_KEYS` lists every name it accepts).
+pub fn hermes_key_var(provider: &str) -> Option<&'static str> {
+    Some(match provider {
+        "openrouter" => "OPENROUTER_API_KEY",
+        "anthropic" => "ANTHROPIC_API_KEY",
+        "openai-api" => "OPENAI_API_KEY",
+        "deepseek" => "DEEPSEEK_API_KEY",
+        "xai" => "XAI_API_KEY",
+        "zai" => "GLM_API_KEY",
+        "kimi-coding" => "KIMI_API_KEY",
+        "nvidia" => "NVIDIA_API_KEY",
+        "huggingface" => "HF_TOKEN",
+        _ => return None,
+    })
+}
+
+/// Why [`save_hermes_key`] didn't save a key.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HermesKeyError {
+    /// Not a provider Fleetify offers, or no key.
+    BadProvider,
+    /// The key has a character a `.env` line can't hold as typed: a space,
+    /// a quote, `#`, `$`, `` ` ``, `\` or a control character.
+    BadKey,
+    /// Hermes' `.env` couldn't be read or written.
+    Io(String),
+}
+
+/// Save `key` for Hermes provider `provider` in Hermes' `.env`, the file
+/// `hermes model` keeps keys in and Hermes loads them from (under
+/// `$HERMES_HOME`, else Hermes' home dir in `ctx`'s home): the file the
+/// sign-in check reads. The variable's line is replaced, or added; every
+/// other line stays. The file is this user's only (0600) and replaced in
+/// one step. Returns the file.
+///
+/// Hermes' own non-interactive form, `hermes auth add <provider> --api-key
+/// <key>`, takes the key on its command line, which every local user can
+/// read while it runs; whether it would read the key from stdin or the
+/// environment instead couldn't be checked. Writing the file Hermes reads
+/// keeps the key off every command line.
+pub fn save_hermes_key(
+    ctx: &AuthCtx,
+    provider: &str,
+    key: &str,
+) -> Result<PathBuf, HermesKeyError> {
     let key = key.trim();
-    if key.is_empty() || !HERMES_KEY_PROVIDERS.iter().any(|(id, _)| *id == provider) {
-        return None;
+    let var = hermes_key_var(provider).ok_or(HermesKeyError::BadProvider)?;
+    if key.is_empty() {
+        return Err(HermesKeyError::BadProvider);
     }
-    Some(vec![
-        "auth".into(),
-        "add".into(),
-        provider.into(),
-        "--api-key".into(),
-        key.into(),
-    ])
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '#' | '$' | '`' | '\\'))
+    {
+        return Err(HermesKeyError::BadKey);
+    }
+    let path = hermes_env_file(ctx)
+        .ok_or_else(|| HermesKeyError::Io("Hermes' key file isn't known".into()))?;
+    let io = |e: std::io::Error| HermesKeyError::Io(e.to_string());
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir).map_err(io)?;
+    }
+    let existing = crate::services::plugins::atomic_file::read_existing(&path).map_err(io)?;
+    let body = set_dotenv_var(existing.as_deref().unwrap_or(""), var, key);
+    crate::services::plugins::atomic_file::write(
+        &path,
+        body.as_bytes(),
+        crate::services::plugins::atomic_file::Access::Private,
+    )
+    .map_err(io)?;
+    Ok(path)
+}
+
+/// Hermes' `.env` for `ctx`: the file its provider-key indicator reads.
+fn hermes_env_file(ctx: &AuthCtx) -> Option<PathBuf> {
+    crate::providers::find_agent("hermes-agent")?
+        .auth_indicators
+        .iter()
+        .find_map(|ind| match ind {
+            AuthIndicator::ProviderKey { .. } => indicator_file(ctx, ind),
+            _ => None,
+        })
+}
+
+/// `dir` and its missing parents, new ones this user's only (0700 on Unix).
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// `text` (a `.env` file) with `name` set to `value`: each line assigning
+/// `name` (`export` or not) replaced, or one appended. Ends in a newline.
+fn set_dotenv_var(text: &str, name: &str, value: &str) -> String {
+    let assigns = |line: &str| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        line.split_once('=')
+            .is_some_and(|(key, _)| key.trim() == name)
+    };
+    let assignment = format!("{name}={value}");
+    let mut found = false;
+    let mut out: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if assigns(line) {
+            found = true;
+            out.push(&assignment);
+        } else {
+            out.push(line);
+        }
+    }
+    if !found {
+        out.push(&assignment);
+    }
+    let mut body = out.join("\n");
+    body.push('\n');
+    body
 }
 
 #[cfg(test)]
@@ -1499,14 +1609,98 @@ mod tests {
         assert!(login_spec("opencode").is_none());
     }
 
+    /// Hermes' `.env` under `home`, as `save_hermes_key` writes it.
+    fn hermes_env(home: &Path) -> PathBuf {
+        home.join(HERMES_HOME_DIR_FOR_TESTS).join(".env")
+    }
+
+    #[test]
+    fn a_hermes_key_is_saved_in_its_env_file_and_signs_hermes_in() {
+        let t = tempfile::tempdir().unwrap();
+        let c = ctx(t.path(), &[]);
+        assert!(!fires("hermes-agent", &c));
+
+        let path = save_hermes_key(&c, "openrouter", " sk-or-1 ").unwrap();
+
+        assert_eq!(path, hermes_env(t.path()));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "OPENROUTER_API_KEY=sk-or-1\n"
+        );
+        assert!(fires("hermes-agent", &c), "Hermes counts as signed in");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hermes_env_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let env = hermes_env(t.path());
+        write(&env, "OPENAI_API_KEY=sk-old\n");
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        save_hermes_key(&ctx(t.path(), &[]), "anthropic", "sk-ant-1").unwrap();
+
+        let mode = std::fs::metadata(&env).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn saving_a_hermes_key_replaces_its_line_and_keeps_the_rest() {
+        let t = tempfile::tempdir().unwrap();
+        let env = hermes_env(t.path());
+        write(
+            &env,
+            "# Hermes keys\nOPENAI_API_KEY=sk-old\nexport OPENROUTER_API_KEY=\"sk-or-old\"\nHERMES_X=1",
+        );
+
+        save_hermes_key(&ctx(t.path(), &[]), "openrouter", "sk-or-new").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "# Hermes keys\nOPENAI_API_KEY=sk-old\nOPENROUTER_API_KEY=sk-or-new\nHERMES_X=1\n"
+        );
+    }
+
+    #[test]
+    fn a_hermes_key_follows_hermes_home() {
+        let t = tempfile::tempdir().unwrap();
+        let hermes_home = t.path().join("elsewhere");
+        let c = ctx(t.path(), &[("HERMES_HOME", hermes_home.to_str().unwrap())]);
+        let path = save_hermes_key(&c, "zai", "glm-1").unwrap();
+        assert_eq!(path, hermes_home.join(".env"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "GLM_API_KEY=glm-1\n"
+        );
+    }
+
     #[test]
     fn hermes_keys_go_to_known_providers_only() {
+        let t = tempfile::tempdir().unwrap();
+        let c = ctx(t.path(), &[]);
         assert_eq!(
-            hermes_key_argv("openrouter", " sk-or-1 ").unwrap(),
-            ["auth", "add", "openrouter", "--api-key", "sk-or-1"]
+            save_hermes_key(&c, "--help", "x"),
+            Err(HermesKeyError::BadProvider)
         );
-        assert!(hermes_key_argv("--help", "x").is_none());
-        assert!(hermes_key_argv("openrouter", "  ").is_none());
+        assert_eq!(
+            save_hermes_key(&c, "openrouter", "  "),
+            Err(HermesKeyError::BadProvider)
+        );
+        for bad in [
+            "sk or", "sk\"1", "sk'1", "sk#1", "sk$1", "sk`1", "sk\\1", "sk\n1",
+        ] {
+            assert_eq!(
+                save_hermes_key(&c, "openrouter", bad),
+                Err(HermesKeyError::BadKey),
+                "{bad:?}"
+            );
+        }
+        assert!(!hermes_env(t.path()).exists(), "nothing written");
+        // Every provider offered has a variable.
+        for (id, _) in HERMES_KEY_PROVIDERS {
+            assert!(hermes_key_var(id).is_some(), "{id}");
+        }
     }
 
     #[test]
