@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub mod endpoints;
 pub mod loopback;
+pub mod net;
 pub mod process;
 pub mod text;
 #[cfg(feature = "tls")]

@@ -11,7 +11,9 @@ path = "src/main.rs"
 [dependencies]
 # Trimmed tokio: single-threaded stdio JSON-RPC loop + reqwest only.
 # See memory-mcp/Cargo.toml for the rationale.
-tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-std", "io-util"] }
+# `net` + `time`: fetch_url resolves names itself, to check every address
+# before it is dialled, with a timeout on the lookup.
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-std", "io-util", "net", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

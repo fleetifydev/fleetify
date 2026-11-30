@@ -169,11 +169,169 @@ fn tools_list() -> Value {
     ])
 }
 
-async fn fetch_url(args: Value) -> Result<Value, String> {
-    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
-    if url.is_empty() {
+/// Where `fetch_url` and `discover_assets` may go. The URLs come from the
+/// model, and so from whatever pages it has read, so by default they reach
+/// only the public internet: an http or https URL whose host is a public
+/// address, or a name that resolves only to public addresses. The check
+/// runs on the URL, in the DNS resolver for the addresses the connection
+/// then uses, and on every redirect. No proxy is used, as a proxy would
+/// resolve and dial the name itself.
+///
+/// `FLEETIFY_REVENG_ALLOW_LOCAL=1` in the sidecar's environment also
+/// allows loopback and private addresses, for a site running on the
+/// user's machine or network. Link-local addresses, where cloud metadata
+/// services answer, stay refused either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Public,
+    Local,
+}
+
+/// The variable that allows local targets.
+const ALLOW_LOCAL_VAR: &str = "FLEETIFY_REVENG_ALLOW_LOCAL";
+
+impl Reach {
+    fn from_env() -> Self {
+        Self::from_value(std::env::var(ALLOW_LOCAL_VAR).ok().as_deref())
+    }
+
+    /// Local targets only for exactly `1`.
+    fn from_value(value: Option<&str>) -> Self {
+        if value == Some("1") {
+            Reach::Local
+        } else {
+            Reach::Public
+        }
+    }
+
+    fn allows(self, ip: std::net::IpAddr) -> bool {
+        if fleetify_core::net::is_link_local(ip) {
+            return false;
+        }
+        match self {
+            Reach::Public => fleetify_core::net::is_public_ip(ip),
+            Reach::Local => true,
+        }
+    }
+
+    fn refusal(self, what: &str) -> String {
+        match self {
+            Reach::Public => format!(
+                "refused: {what} is not a public address ({ALLOW_LOCAL_VAR}=1 in the sidecar's environment allows local targets)"
+            ),
+            Reach::Local => format!("refused: {what} is a link-local or metadata address"),
+        }
+    }
+}
+
+/// Names that are local by convention. With [`Reach::Public`] they are
+/// refused before any lookup.
+const LOCAL_SUFFIXES: &[&str] = &[".localhost", ".local", ".internal", ".lan", ".home.arpa"];
+
+/// Names of cloud metadata services, refused with either [`Reach`].
+const METADATA_NAMES: &[&str] = &["metadata.google.internal", "metadata.goog"];
+
+/// Whether a fetch may go to `url`, by its scheme and host. A name is
+/// checked again, by its addresses, in [`FenceResolver`].
+fn check_url(url: &reqwest::Url, reach: Reach) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "refused: only http and https URLs can be fetched, not {}:",
+            url.scheme()
+        ));
+    }
+    let Some(host) = url.host_str() else {
+        return Err("refused: the URL has no host".into());
+    };
+    // The URL parser writes every IPv4 spelling (`127.1`, `2130706433`,
+    // `0x7f000001`) as a dotted quad, and an IPv6 address in brackets.
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return if reach.allows(ip) {
+            Ok(())
+        } else {
+            Err(reach.refusal(&ip.to_string()))
+        };
+    }
+    // Without the root dot: `localhost.` is `localhost`.
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    if METADATA_NAMES.contains(&name.as_str()) {
+        return Err(Reach::Local.refusal(&name));
+    }
+    let local = name == "localhost"
+        || !name.contains('.')
+        || LOCAL_SUFFIXES.iter().any(|s| name.ends_with(s));
+    if local && reach == Reach::Public {
+        return Err(reach.refusal(&name));
+    }
+    Ok(())
+}
+
+/// The resolver's refusal: the name has no address, or one `reach` refuses.
+#[derive(Debug, PartialEq, Eq)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// `addrs` unchanged when `reach` allows every one, otherwise refused. All
+/// or nothing: a name that answers with a refused address next to allowed
+/// ones is pointing somewhere it should not.
+fn vet(
+    addrs: Vec<std::net::SocketAddr>,
+    reach: Reach,
+) -> Result<Vec<std::net::SocketAddr>, Refused> {
+    match addrs.iter().find(|a| !reach.allows(a.ip())) {
+        _ if addrs.is_empty() => Err(Refused("refused: the name has no address".into())),
+        Some(bad) => Err(Refused(reach.refusal(&bad.ip().to_string()))),
+        None => Ok(addrs),
+    }
+}
+
+/// The fetch client's DNS resolver. The connector dials exactly the
+/// addresses returned here, all vetted by [`vet`], so a name can't pass the
+/// check on one answer and be dialled on another.
+struct FenceResolver(Reach);
+
+/// A lookup still unanswered by now is not worth the rest of the timeout.
+const DNS_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl reqwest::dns::Resolve for FenceResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let reach = self.0;
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let found = tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((host, 0)))
+                .await
+                .map_err(|_| "the lookup timed out")??;
+            let vetted = vet(found.collect(), reach)?;
+            Ok(Box::new(vetted.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// An error and every cause under it, as one line: reqwest buries the
+/// resolver's or the redirect check's refusal a few levels down.
+fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    std::iter::successors(Some(err), |e| e.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+/// [`fetch_url`], held to `reach`.
+async fn fetch_url_with(args: Value, reach: Reach) -> Result<Value, String> {
+    let raw = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    if raw.is_empty() {
         return Err("url is required".into());
     }
+    let url = reqwest::Url::parse(raw).map_err(|e| format!("bad url: {e}"))?;
+    check_url(&url, reach)?;
     let method = args
         .get("method")
         .and_then(|v| v.as_str())
@@ -186,9 +344,21 @@ async fn fetch_url(args: Value) -> Result<Value, String> {
         .to_string();
     let headers = args.get("headers").and_then(|v| v.as_object()).cloned();
 
+    let redirects = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        match check_url(attempt.url(), reach) {
+            Ok(()) => attempt.follow(),
+            Err(why) => attempt.error(why),
+        }
+    });
     let client = fleetify_core::tls::http_client_builder()
         .timeout(FETCH_TIMEOUT)
         .user_agent("Mozilla/5.0 (compatible; FleetifyReverseEngineerBot/0.1)")
+        .no_proxy()
+        .redirect(redirects)
+        .dns_resolver(std::sync::Arc::new(FenceResolver(reach)))
         .build()
         .map_err(|e| e.to_string())?;
     let mut req = match method.as_str() {
@@ -203,7 +373,10 @@ async fn fetch_url(args: Value) -> Result<Value, String> {
             }
         }
     }
-    let r = req.send().await.map_err(|e| format!("fetch failed: {e}"))?;
+    let r = req
+        .send()
+        .await
+        .map_err(|e| format!("fetch failed: {}", error_chain(&e)))?;
     let status = r.status().as_u16();
     let mut hdrs = serde_json::Map::new();
     for (k, v) in r.headers() {
@@ -220,6 +393,12 @@ async fn fetch_url(args: Value) -> Result<Value, String> {
         "truncated": truncated,
         "bytes": content_length.map_or(bytes.len() as u64, |n| n.max(bytes.len() as u64)),
     }))
+}
+
+/// Fetch a URL the model gives, held to the [`Reach`] the sidecar was
+/// started with.
+async fn fetch_url(args: Value) -> Result<Value, String> {
+    fetch_url_with(args, Reach::from_env()).await
 }
 
 /// Read at most `cap` bytes of a response body, and whether there was more.
@@ -867,12 +1046,197 @@ mod tests {
                 }
             }
         });
-        let out = fetch_url(json!({ "url": format!("http://{addr}/") }))
+        let out = fetch_url_with(json!({ "url": format!("http://{addr}/") }), Reach::Local)
             .await
             .unwrap();
         assert_eq!(out["truncated"], true);
         assert_eq!(out["body"].as_str().unwrap().len(), MAX_BODY);
         assert_eq!(out["bytes"], total);
+    }
+
+    fn url(s: &str) -> reqwest::Url {
+        reqwest::Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn a_fetch_reaches_only_public_http_urls_by_default() {
+        for bad in [
+            "file:///etc/passwd",
+            "ftp://example.com/x",
+            "gopher://example.com/",
+            "http://127.0.0.1/",
+            "http://127.1/",
+            "http://2130706433/",
+            "http://0x7f000001/",
+            "http://[::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://10.0.0.1/",
+            "http://192.168.1.1:8080/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]/",
+            "http://0.0.0.0/",
+            "http://localhost:3000/",
+            "http://app.localhost/",
+            "http://LOCALHOST./",
+            "http://intranet/",
+            "http://printer.local/",
+            "http://metadata.google.internal/",
+            "http://router.lan/",
+            "http://nas.home.arpa/",
+        ] {
+            assert!(
+                check_url(&url(bad), Reach::Public).is_err(),
+                "{bad} must be refused"
+            );
+        }
+        for ok in [
+            "https://example.com/",
+            "http://example.com:8080/app.js",
+            "https://93.184.215.14/",
+            "https://[2606:4700::1111]/",
+        ] {
+            assert_eq!(check_url(&url(ok), Reach::Public), Ok(()), "{ok}");
+        }
+    }
+
+    /// With local targets allowed, loopback and private addresses are fine,
+    /// but link-local ones, where metadata services answer, never are.
+    #[test]
+    fn a_fetch_allowed_local_targets_still_refuses_metadata_addresses() {
+        for ok in [
+            "http://127.0.0.1:3000/",
+            "http://localhost:5173/",
+            "http://192.168.1.10/",
+            "http://[::1]:8080/",
+            "http://devbox/",
+        ] {
+            assert_eq!(check_url(&url(ok), Reach::Local), Ok(()), "{ok}");
+        }
+        for bad in [
+            "http://169.254.169.254/",
+            "http://[fe80::1]/",
+            "http://[fd00:ec2::254]/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://metadata.google.internal/",
+            "http://metadata.goog/",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                check_url(&url(bad), Reach::Local).is_err(),
+                "{bad} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn the_resolver_takes_all_public_answers_or_none() {
+        let public: std::net::SocketAddr = "93.184.215.14:0".parse().unwrap();
+        let lo: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let meta: std::net::SocketAddr = "169.254.169.254:0".parse().unwrap();
+        assert_eq!(vet(vec![public], Reach::Public), Ok(vec![public]));
+        assert!(vet(vec![], Reach::Public).is_err());
+        assert!(vet(vec![lo], Reach::Public).is_err());
+        assert!(vet(vec![public, lo], Reach::Public).is_err());
+        assert_eq!(vet(vec![lo], Reach::Local), Ok(vec![lo]));
+        assert!(vet(vec![meta], Reach::Local).is_err());
+        assert!(vet(vec![lo, meta], Reach::Local).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_resolver_refuses_a_name_that_resolves_to_loopback() {
+        let name: reqwest::dns::Name = "localhost".parse().unwrap();
+        assert!(
+            reqwest::dns::Resolve::resolve(&FenceResolver(Reach::Public), name)
+                .await
+                .is_err()
+        );
+    }
+
+    /// A refused URL is never dialled.
+    #[tokio::test]
+    async fn a_local_url_is_refused_without_a_connection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        for target in [
+            format!("http://{addr}/"),
+            format!("http://localhost:{}/", addr.port()),
+        ] {
+            let err = fetch_url_with(json!({ "url": target }), Reach::Public)
+                .await
+                .expect_err(&target);
+            assert!(err.contains("public"), "{target}: {err}");
+        }
+        assert_eq!(
+            listener.accept().map(|_| ()).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "a refused URL was dialled"
+        );
+    }
+
+    /// A local server that answers each request with `head` and no body.
+    fn answer_with(head: String) -> std::net::SocketAddr {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let Ok(mut sock) = sock else { break };
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req);
+                let _ = sock.write_all(head.as_bytes());
+            }
+        });
+        addr
+    }
+
+    /// Every redirect is checked like the first URL: a page can't send the
+    /// fetch to a metadata address, or to a local one by default.
+    #[tokio::test]
+    async fn a_redirect_is_checked_like_the_first_url() {
+        let ok = answer_with("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".into());
+        let to_ok = answer_with(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{ok}/\r\nContent-Length: 0\r\n\r\n"
+        ));
+        let out = fetch_url_with(json!({ "url": format!("http://{to_ok}/") }), Reach::Local)
+            .await
+            .unwrap();
+        assert_eq!(out["body"], "ok");
+
+        for location in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]/",
+        ] {
+            let redirecting = answer_with(format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+            ));
+            let err = fetch_url_with(
+                json!({ "url": format!("http://{redirecting}/") }),
+                Reach::Local,
+            )
+            .await
+            .expect_err(location);
+            assert!(err.contains("refused"), "{location}: {err}");
+        }
+
+        // A redirect to anything but http(s) isn't followed at all: the
+        // redirect itself comes back.
+        let to_file = answer_with(
+            "HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\nContent-Length: 0\r\n\r\n"
+                .into(),
+        );
+        let out = fetch_url_with(json!({ "url": format!("http://{to_file}/") }), Reach::Local)
+            .await
+            .unwrap();
+        assert_eq!(out["status"], 302);
+    }
+
+    #[test]
+    fn local_targets_need_the_opt_in() {
+        assert_eq!(Reach::from_value(None), Reach::Public);
+        assert_eq!(Reach::from_value(Some("0")), Reach::Public);
+        assert_eq!(Reach::from_value(Some("yes")), Reach::Public);
+        assert_eq!(Reach::from_value(Some("1")), Reach::Local);
     }
 
     /// Regression: each hit's context window reaches 60 bytes either side
