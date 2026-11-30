@@ -16,6 +16,7 @@
  */
 import { Check, X, ChevronRight } from "lucide-react";
 import { wsManager } from "@/services/ws-manager";
+import { PermissionDetail } from "@/components/chat/permission-detail";
 import type { Session } from "@/types/session";
 import type { SessionChatState } from "@/stores/chat-store";
 
@@ -154,25 +155,9 @@ export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Prop
                 )}
               </button>
 
-              {/* Command preview — single line, fades right, monospace */}
-              {req.command && (
-                <div
-                  title={req.command}
-                  style={{
-                    fontSize: 11,
-                    fontFamily: "var(--font-mono)",
-                    color: "var(--c-low)",
-                    lineHeight: 1.4,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                    WebkitMaskImage: "linear-gradient(to right, black 80%, transparent 100%)",
-                    maskImage: "linear-gradient(to right, black 80%, transparent 100%)",
-                  }}
-                >
-                  {req.command}
-                </div>
-              )}
+              {/* What the user approves, in full — the same view as the
+                  chat's card, since Allow and Always act from here. */}
+              <PermissionDetail key={req.id} command={req.command} input={req.input} />
 
               {/* Action row — three buttons, one design language with the
                   inline DispatchPermBtn:
