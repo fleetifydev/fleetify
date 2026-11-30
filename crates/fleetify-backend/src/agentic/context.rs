@@ -200,10 +200,8 @@ async fn git_state(root: &Path) -> Option<String> {
     if !root.join(".git").exists() {
         return None;
     }
-    let root_str = root.to_string_lossy().to_string();
-
-    let branch_out = fleetify_core::process::tokio_command("git")
-        .args(["-C", &root_str, "branch", "--show-current"])
+    let branch_out = fleetify_core::git::tokio_command(Some(root), &["branch", "--show-current"])
+        .await
         .output()
         .await
         .ok()?;
@@ -214,17 +212,14 @@ async fn git_state(root: &Path) -> Option<String> {
         .trim()
         .to_string();
 
-    let status_out = fleetify_core::process::tokio_command("git")
-        .args([
-            "-C",
-            &root_str,
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-        ])
-        .output()
-        .await
-        .ok()?;
+    let status_out = fleetify_core::git::tokio_command(
+        Some(root),
+        &["status", "--porcelain", "--untracked-files=no"],
+    )
+    .await
+    .output()
+    .await
+    .ok()?;
     let dirty = !status_out.stdout.is_empty();
 
     Some(format!(
@@ -237,6 +232,17 @@ async fn git_state(root: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    /// Every built-in agent turn reads the folder's git state: none of the
+    /// commands the folder's git config names runs.
+    #[tokio::test]
+    async fn the_git_state_runs_no_command_the_folders_git_config_names() {
+        let dir = tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(dir.path());
+        let state = git_state(&trap.repo).await.unwrap();
+        assert_eq!(state, "branch: main\nstatus: dirty");
+        trap.assert_untouched("the git state");
+    }
 
     #[tokio::test]
     async fn includes_workspace_path_and_env_block() {

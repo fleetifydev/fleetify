@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use fleetify_core::process::tokio_command;
 use regex::Regex;
 
 pub const WORKTREES_DIRNAME: &str = ".fleetify-worktrees";
@@ -71,13 +70,14 @@ pub fn compute_round_branch(label: Option<&str>, session_id: &str, round: u32) -
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 async fn git(args: &[&str], cwd: &str) -> (i32, String, String) {
-    let run = tokio_command("git")
-        .args(args)
-        .current_dir(cwd)
-        // Nothing can answer a prompt here: fail at once instead.
-        .stdin(std::process::Stdio::null())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output();
+    let run = async {
+        fleetify_core::git::tokio_command(Some(Path::new(cwd)), args)
+            .await
+            // Nothing can answer a prompt here: fail at once instead.
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+    };
     let out = match tokio::time::timeout(GIT_TIMEOUT, run).await {
         Ok(out) => out,
         Err(_) => {
@@ -930,6 +930,40 @@ mod tests {
         let _ = git(&["config", "user.email", "t@x"], path).await;
         let _ = git(&["config", "user.name", "T"], path).await;
         let _ = git(&["commit", "-m", "init", "--allow-empty"], path).await;
+    }
+
+    /// Session branches and worktrees are made in the user's repo: none of
+    /// the commands its git config names runs.
+    #[tokio::test]
+    async fn worktree_calls_run_no_command_the_repos_git_config_names() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let repo = trap.repo.to_str().unwrap();
+
+        ensure_session_branch(repo, "sess-aaaa", Some("trap"), Some("main"))
+            .await
+            .unwrap();
+        trap.assert_untouched("ensure_session_branch");
+        let (_, wt_branch) = ensure_worktree(repo, "sess-bbbb", Some("trap"), Some("main"), None)
+            .await
+            .unwrap();
+        trap.assert_untouched("ensure_worktree");
+        let (next, next_branch) = carve_next_round_worktree(
+            repo,
+            "sess-bbbb",
+            Some("trap"),
+            Some(&wt_branch),
+            Some("main"),
+        )
+        .await
+        .unwrap();
+        trap.assert_untouched("carve_next_round_worktree");
+        assert!(remove_worktree(repo, &next).await);
+        assert!(delete_local_branch(repo, &next_branch).await);
+        trap.assert_untouched("the teardown");
     }
 
     #[tokio::test]

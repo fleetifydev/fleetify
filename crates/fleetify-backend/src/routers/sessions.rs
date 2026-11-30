@@ -1171,9 +1171,9 @@ async fn git_working_diff(cwd: &str) -> WorkingDiff {
             is_repo: false,
         };
     }
-    let inside = fleetify_core::process::tokio_command("git")
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(cwd)
+    let dir = Some(std::path::Path::new(cwd));
+    let inside = fleetify_core::git::tokio_command(dir, &["rev-parse", "--is-inside-work-tree"])
+        .await
         .output()
         .await
         .map(|o| o.status.success())
@@ -1185,9 +1185,8 @@ async fn git_working_diff(cwd: &str) -> WorkingDiff {
             is_repo: false,
         };
     }
-    let mut diff = fleetify_core::process::tokio_command("git")
-        .args(["diff"])
-        .current_dir(cwd)
+    let mut diff = fleetify_core::git::tokio_command(dir, &["diff"])
+        .await
         .output()
         .await
         .ok()
@@ -1198,9 +1197,8 @@ async fn git_working_diff(cwd: &str) -> WorkingDiff {
     if diff.len() > CAP {
         diff = format!("{}\n… (diff truncated)", trunc(&diff, CAP));
     }
-    let file_count = fleetify_core::process::tokio_command("git")
-        .args(["diff", "--name-only"])
-        .current_dir(cwd)
+    let file_count = fleetify_core::git::tokio_command(dir, &["diff", "--name-only"])
+        .await
         .output()
         .await
         .ok()
@@ -2671,6 +2669,19 @@ mod tests {
         let cleared = clear_unlinked(&st.auth.pool, "row").await.unwrap();
 
         assert_eq!(cleared, Cleared::Gone);
+    }
+
+    /// The session's diff card runs git in the session's folder: none of the
+    /// commands that folder's git config names runs.
+    #[tokio::test]
+    async fn the_diff_card_runs_no_command_the_folders_git_config_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let r = git_working_diff(trap.repo.to_str().unwrap()).await;
+        assert!(r.is_repo);
+        assert_eq!(r.file_count, 2);
+        assert!(r.diff.contains("+two"), "{}", r.diff);
+        trap.assert_untouched("the diff card");
     }
 
     #[tokio::test]
