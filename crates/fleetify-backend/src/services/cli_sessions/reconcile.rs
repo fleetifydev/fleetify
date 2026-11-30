@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use anyhow::Context;
 use chrono::{DateTime, Duration, Utc};
@@ -69,13 +69,15 @@ pub struct ReconcileReport {
 ///
 /// A row that can't be written, created or closed is logged and left for
 /// the next tick. It never keeps the other rows from being handled, nor the
-/// 24 h rule from running.
+/// 24 h rule from running. `failures` holds what earlier ticks warned
+/// about, which the listing loop keeps from tick to tick ([`Failures`]).
 pub async fn reconcile(
     pool: &SqlitePool,
     sm: &SessionManager,
     cfg: &AppConfig,
     listings: &[AccountListing],
     running_before: &HashSet<String>,
+    failures: &Failures,
     now: DateTime<Utc>,
 ) -> anyhow::Result<ReconcileReport> {
     let stamp = now.to_rfc3339();
@@ -86,11 +88,11 @@ pub async fn reconcile(
         let surfaced = match surface(pool, sm, cfg, session, running_before, &stamp).await {
             Ok(surfaced) => surfaced,
             Err(e) => {
-                log_unsurfaced(session, &e);
+                failures.unsurfaced(session, &e);
                 continue;
             }
         };
-        unsurfaced().remove(&session.upstream_id);
+        failures.surfaced(session);
         match surfaced {
             Surfaced::Created => report.created += 1,
             Surfaced::Updated => report.updated += 1,
@@ -170,35 +172,47 @@ async fn close_gone(
     closed
 }
 
-/// The conversations whose surfacing failed, from the first failure that
-/// was warned about until they surface: what [`log_unsurfaced`] has warned
-/// about. One that is never listed again keeps its entry until the app
-/// stops: a few bytes.
-fn unsurfaced() -> MutexGuard<'static, HashSet<String>> {
-    static UNSURFACED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
-    // A panic while it was held can't leave it half changed: each change is
-    // one insert or one remove.
-    UNSURFACED.lock().unwrap_or_else(|e| e.into_inner())
+/// What the ticks have warned about, so that a failure that comes back on
+/// every tick, every few seconds, is warned about once and logged at debug
+/// after that. The listing loop holds it from tick to tick, and passes it
+/// to every [`reconcile`].
+#[derive(Default)]
+pub struct Failures {
+    /// The conversations whose surfacing failed, from the first failure
+    /// until they surface. One that is never listed again keeps its entry
+    /// for as long as the loop runs: a few bytes.
+    unsurfaced: Mutex<HashSet<String>>,
 }
 
-/// Log that `session` couldn't be brought into its row this tick, and why.
-///
-/// A tick comes every few seconds, and a session whose row can't be
-/// written fails the same way on each. So its first failure is a warning,
-/// and the ones after it go to debug until it surfaces.
-fn log_unsurfaced(session: &LiveSession, error: &anyhow::Error) {
-    let first = unsurfaced().insert(session.upstream_id.clone());
-    if first {
-        tracing::warn!(
-            conversation = %session.upstream_id,
-            "could not bring a session open elsewhere into its row: {error:#}"
-        );
-    } else {
-        tracing::debug!(
-            conversation = %session.upstream_id,
-            "could not bring a session open elsewhere into its row, as on the last tick: {error:#}"
-        );
+impl Failures {
+    /// Log that `session` couldn't be brought into its row this tick, and
+    /// why: a warning the first time, debug from then on until it surfaces.
+    fn unsurfaced(&self, session: &LiveSession, error: &anyhow::Error) {
+        let first = lock(&self.unsurfaced).insert(session.upstream_id.clone());
+        if first {
+            tracing::warn!(
+                conversation = %session.upstream_id,
+                "could not bring a session open elsewhere into its row: {error:#}"
+            );
+        } else {
+            tracing::debug!(
+                conversation = %session.upstream_id,
+                "could not bring a session open elsewhere into its row, as on the last tick: {error:#}"
+            );
+        }
     }
+
+    /// `session` was brought into its row: a failure after this is warned
+    /// about again.
+    fn surfaced(&self, session: &LiveSession) {
+        lock(&self.unsurfaced).remove(&session.upstream_id);
+    }
+}
+
+/// What `mutex` holds. A panic while it was held can't leave it half
+/// changed: each change made under it is one insert or one remove.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The rows Fleetify runs a turn on now. Their `status` is `running`, and
@@ -726,6 +740,8 @@ mod tests {
         pool: SqlitePool,
         sm: SessionManager,
         cfg: AppConfig,
+        /// What the listing loop would hold from tick to tick.
+        failures: Failures,
         dir: tempfile::TempDir,
     }
 
@@ -737,6 +753,7 @@ mod tests {
                     .expect("open in-memory db"),
                 sm: SessionManager::for_tests(),
                 cfg: AppConfig::load(None).expect("the built-in config"),
+                failures: Failures::default(),
                 dir: tempfile::tempdir().expect("a temp dir"),
             }
         }
@@ -796,9 +813,17 @@ mod tests {
             now: DateTime<Utc>,
         ) -> ReconcileReport {
             let running = running.iter().map(|id| id.to_string()).collect();
-            reconcile(&self.pool, &self.sm, &self.cfg, listings, &running, now)
-                .await
-                .expect("the tick succeeds")
+            reconcile(
+                &self.pool,
+                &self.sm,
+                &self.cfg,
+                listings,
+                &running,
+                &self.failures,
+                now,
+            )
+            .await
+            .expect("the tick succeeds")
         }
 
         /// A row Fleetify already has, with only the columns that matter here.
@@ -1210,9 +1235,7 @@ mod tests {
     async fn a_session_that_keeps_failing_to_surface_is_warned_about_once() {
         let logs = crate::test_support::LogCapture::start();
         let fx = Fixture::new().await;
-        // A conversation of this test's own: what was warned about is kept
-        // for the whole process.
-        let stuck = "dddddddd-6666-4666-8666-666666666666";
+        let stuck = CONV;
         fx.insert("stuck", None, Some(stuck), Some(SYSTEM)).await;
         refuse_writes(&fx, "stuck", "the disk is full").await;
         let listed = [listing(

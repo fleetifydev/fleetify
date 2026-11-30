@@ -1325,9 +1325,18 @@ mod tests {
         let now: chrono::DateTime<chrono::Utc> = "2026-11-27T10:00:00Z".parse().unwrap();
         let sm = crate::session_manager::SessionManager::for_tests();
         let cfg = crate::config::AppConfig::load(None).expect("the built-in config");
-        super::super::reconcile::reconcile(&pool, &sm, &cfg, &listings, &HashSet::new(), now)
-            .await
-            .expect("the tick succeeds");
+        let failures = super::super::reconcile::Failures::default();
+        super::super::reconcile::reconcile(
+            &pool,
+            &sm,
+            &cfg,
+            &listings,
+            &HashSet::new(),
+            &failures,
+            now,
+        )
+        .await
+        .expect("the tick succeeds");
         let open_elsewhere = |id: &'static str| {
             let pool = &pool;
             async move {

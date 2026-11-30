@@ -122,11 +122,12 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
     tokio::spawn(async move {
         let pool = listing_pool;
         let health = ListingHealth::default();
+        let failures = reconcile::Failures::default();
         listing_loop(
             listing_period,
             || reconcile::backfill_adopted(&pool),
             || {
-                listing_tick(&pool, sm, &cfg, &health, Utc::now(), || {
+                listing_tick(&pool, sm, &cfg, &health, &failures, Utc::now(), || {
                     claude::list_live(&pool)
                 })
             },
@@ -367,7 +368,8 @@ fn listing_kind(id: &str) -> &'static str {
 ///   rows Fleetify runs a turn on are noted before `list` starts
 ///   ([`reconcile::running_turns`]): a turn that ends while it runs may be
 ///   in what it answers. When they can't be read, the pass changes
-///   nothing. How each account's listing went is noted in `health`.
+///   nothing. How each account's listing went is noted in `health`, and
+///   the rows' failures the loop warned about are in `failures`.
 /// - Switch off: nothing is listed, and every row that is open elsewhere is
 ///   closed. The rows stay until the 24 h rule archives them.
 /// - Switch unreadable: unknown, like a listing that failed. Nothing is
@@ -377,6 +379,7 @@ async fn listing_tick<L, F>(
     sm: &SessionManager,
     cfg: &AppConfig,
     health: &ListingHealth,
+    failures: &reconcile::Failures,
     now: DateTime<Utc>,
     list: L,
 ) where
@@ -397,7 +400,7 @@ async fn listing_tick<L, F>(
             };
             let listings = list().await;
             health.note(&listings);
-            reconcile::reconcile(pool, sm, cfg, &listings, &running, now).await
+            reconcile::reconcile(pool, sm, cfg, &listings, &running, failures, now).await
         }
         Ok(false) => reconcile::close_all_and_archive(pool, now).await,
         Err(e) => {
@@ -485,6 +488,7 @@ mod tests {
         sm: SessionManager,
         cfg: AppConfig,
         health: ListingHealth,
+        failures: reconcile::Failures,
         import_failures: importer::Failures,
     }
 
@@ -497,6 +501,7 @@ mod tests {
                 sm: SessionManager::for_tests(),
                 cfg: AppConfig::load(None).expect("the built-in config"),
                 health: ListingHealth::default(),
+                failures: reconcile::Failures::default(),
                 import_failures: importer::Failures::default(),
             }
         }
@@ -536,7 +541,16 @@ mod tests {
                 was_asked.store(true, Ordering::SeqCst);
                 listings
             };
-            listing_tick(&self.pool, &self.sm, &self.cfg, &self.health, now, list).await;
+            listing_tick(
+                &self.pool,
+                &self.sm,
+                &self.cfg,
+                &self.health,
+                &self.failures,
+                now,
+                list,
+            )
+            .await;
             asked.load(Ordering::SeqCst)
         }
     }
@@ -667,7 +681,16 @@ mod tests {
             listed(vec![in_a_terminal(CONV)])
         };
 
-        listing_tick(&fx.pool, &fx.sm, &fx.cfg, &fx.health, t0(), list).await;
+        listing_tick(
+            &fx.pool,
+            &fx.sm,
+            &fx.cfg,
+            &fx.health,
+            &fx.failures,
+            t0(),
+            list,
+        )
+        .await;
 
         let row = fx.row("mine").await;
         assert_eq!(row.external_seen_at, None);
