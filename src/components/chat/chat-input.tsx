@@ -43,6 +43,7 @@ import { HelpDialog } from "./help-dialog";
 import { listPrompts, resolvePromptArg } from "@/lib/prompts-api";
 import { buildElementContextBlock, elementRefLabel, elementRefTitle, mergePromptIntoDraft, type ElementRef } from "@/lib/element-ref";
 import { isTerminalLinked, PROVIDER_LOCKED, ENHANCE_UNAVAILABLE } from "@/lib/cli-sessions";
+import { canAlwaysAllow } from "@/lib/always-allow";
 
 /* ─────────────────── source kinds (Fleet hub) ─────────────────── */
 
@@ -1215,7 +1216,9 @@ export function ChatInput({
       if (!isOnScreen(wrapperRef.current)) return;
       e.preventDefault();
       if (shortcut === "deny") onPermissionDeny?.(permissionRequest.id, permissionRequest.tool_name);
-      else if (shortcut === "allowAlways") onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
+      // The browser's eval can't be always-allowed: Mod+Shift+Enter allows
+      // it once (canAlwaysAllow).
+      else if (shortcut === "allowAlways" && canAlwaysAllow(permissionRequest.tool_name)) onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
       else onPermissionAllow?.(permissionRequest.id, permissionRequest.tool_name);
     };
     window.addEventListener("keydown", handler);
@@ -3372,7 +3375,7 @@ export function ChatInput({
                       }}
                     >Allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd></button>
 
-                    <button
+                    {canAlwaysAllow(permissionRequest.tool_name) && <button
                       onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
                       onMouseDown={e => e.preventDefault()}
                       onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
@@ -3384,7 +3387,7 @@ export function ChatInput({
                         borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
                         cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
                       }}
-                    >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
+                    >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>}
                   </div>
                   <div style={{ height: 1, background: "var(--c-brd)", margin: "9px -13px 0" }} />
                 </div>

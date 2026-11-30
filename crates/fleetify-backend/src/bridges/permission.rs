@@ -84,7 +84,10 @@ impl PermissionSession {
         F: Fn(Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
     {
         // Fast-path: always-allow set hit.
-        if !tool_name.is_empty() && self.always_allow.lock().await.contains(&tool_name) {
+        if !tool_name.is_empty()
+            && !never_always_allowed(&tool_name)
+            && self.always_allow.lock().await.contains(&tool_name)
+        {
             tracing::debug!(target: "perm", tool = %tool_name, "auto-allow (always_allow)");
             return true;
         }
@@ -128,9 +131,10 @@ impl PermissionSession {
 
     /// Record an always-allow entry. Empty `tool_name` is a no-op
     /// (defensive — the renderer sends `""` when it didn't get the
-    /// name from the bridge in time).
+    /// name from the bridge in time), and so is a tool that is asked
+    /// about every time ([`never_always_allowed`]).
     pub async fn allow_always(&self, tool_name: &str) {
-        if tool_name.is_empty() {
+        if tool_name.is_empty() || never_always_allowed(tool_name) {
             return;
         }
         self.always_allow.lock().await.insert(tool_name.to_string());
@@ -146,6 +150,20 @@ impl PermissionSession {
             let _ = tx.send(false);
         }
     }
+}
+
+/// Whether `tool_name` is asked about every time, whatever "Always allow"
+/// said before: the browser's `eval`, which runs any script in whatever page
+/// the browser is on, so one approval can't stand for the next. Matched as
+/// the agents name it: `mcp__fleet_browser__eval`, `fleet_browser.eval`,
+/// `fleet_browser_eval` and the like, in any letter case.
+pub fn never_always_allowed(tool_name: &str) -> bool {
+    let name = tool_name.to_ascii_lowercase();
+    let Some(rest) = name.strip_suffix("eval") else {
+        return false;
+    };
+    let server = rest.trim_end_matches(['_', '.', '/', ':', '-']);
+    server.len() < rest.len() && server.ends_with("fleet_browser")
 }
 
 /// Human-readable single-line description of what the tool will do.
@@ -267,6 +285,74 @@ mod tests {
         let ok = h("Read".into(), json!({"file_path": "x"})).await;
         assert!(ok);
         assert!(s.pending.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_eval_is_never_always_allowed() {
+        let s = Arc::new(PermissionSession::new());
+        // The names the agents give the browser's eval tool.
+        for name in [
+            "mcp__fleet_browser__eval",
+            "MCP__FLEET_BROWSER__EVAL",
+            "fleet_browser.eval",
+            "fleet_browser_eval",
+            "fleet_browser/eval",
+        ] {
+            s.allow_always(name).await;
+            assert!(
+                !s.always_allow.lock().await.contains(name),
+                "{name} was always-allowed"
+            );
+        }
+        // Other browser tools still can be.
+        s.allow_always("mcp__fleet_browser__navigate").await;
+        assert!(s
+            .always_allow
+            .lock()
+            .await
+            .contains("mcp__fleet_browser__navigate"));
+
+        // Even a set that holds it asks each time.
+        s.always_allow
+            .lock()
+            .await
+            .insert("mcp__fleet_browser__eval".into());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (s2, asked2) = (Arc::clone(&s), Arc::clone(&asked));
+        let h = s.make_handler(move |payload| {
+            asked2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let s2 = Arc::clone(&s2);
+            Box::pin(async move {
+                let id = payload["id"].as_str().unwrap().to_string();
+                tokio::spawn(async move {
+                    s2.resolve(&id, false).await;
+                });
+            })
+        });
+        let ok = h("mcp__fleet_browser__eval".into(), json!({"script": "1"})).await;
+        assert!(!ok);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn only_the_browsers_eval_is_never_always_allowed() {
+        for name in [
+            "mcp__fleet_browser__eval",
+            "fleet_browser.eval",
+            "fleet_browser_eval",
+        ] {
+            assert!(never_always_allowed(name), "{name}");
+        }
+        for name in [
+            "mcp__fleet_browser__navigate",
+            "mcp__fleet_browser__evaluate_later",
+            "mcp__other__eval",
+            "Bash",
+            "eval",
+            "",
+        ] {
+            assert!(!never_always_allowed(name), "{name}");
+        }
     }
 
     #[tokio::test]
