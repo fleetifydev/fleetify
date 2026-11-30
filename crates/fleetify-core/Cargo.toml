@@ -17,6 +17,10 @@ tokio = { version = "1", default-features = false, features = ["process"], optio
 
 [features]
 tokio = ["dep:tokio"]
+# `git::trap`, a repository whose config names commands, for the git tests of
+# the crates that run git.
+test-support = []
 
 [dev-dependencies]
+tempfile = "3"
 tokio.workspace = true
