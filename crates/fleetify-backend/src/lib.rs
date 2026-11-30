@@ -433,6 +433,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         app_cfg: Arc::new(cfg),
         sm: session_manager::session_manager(),
         internal_secret: internal_secret.clone(),
+        shell_secret: Arc::new(services::internal_auth::shell_secret().to_string()),
         routing,
         permission_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),

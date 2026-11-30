@@ -30,8 +30,9 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
         );
         return;
     };
-    // In this process's memory, never its environment.
-    let secret = fleetify_backend::services::internal_auth::internal_secret();
+    // The shell's own secret, in this process's memory: the sidecars' one
+    // doesn't open this route.
+    let secret = fleetify_backend::services::internal_auth::shell_secret();
 
     // Build the {provider_id: api_key} payload from config + keychain.
     // Skip silently when the user isn't signed in (the cache stays
@@ -207,8 +208,9 @@ pub async fn warm_providers_at_boot(app: &tauri::AppHandle) {
 
     // 2) hit /api/internal/providers/warm-health to fan-out health
     //    probes against every keyed provider.
-    // In this process's memory, never its environment.
-    let secret = fleetify_backend::services::internal_auth::internal_secret();
+    // The shell's own secret, in this process's memory: the sidecars' one
+    // doesn't open this route.
+    let secret = fleetify_backend::services::internal_auth::shell_secret();
     let url = backend_ready::backend_url(port, "/api/internal/providers/warm-health");
     let client = match fleetify_core::loopback::http_client_builder()
         .timeout(std::time::Duration::from_secs(15))

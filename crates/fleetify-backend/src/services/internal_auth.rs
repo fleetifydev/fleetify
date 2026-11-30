@@ -26,22 +26,35 @@ pub const SESSION_ID_ENV: &str = "FLEETIFY_SESSION_ID";
 pub const DEFAULT_BACKEND_URL: &str = "http://127.0.0.1:8765";
 
 static SECRET: OnceLock<String> = OnceLock::new();
+static SHELL_SECRET: OnceLock<String> = OnceLock::new();
 static BOUND_URL: RwLock<Option<String>> = RwLock::new(None);
 
-/// The internal secret: 32 random bytes, hex-encoded, made on first use and
-/// the same for the rest of the process.
+/// The internal secret the fleet sidecars and the permission server
+/// present: 32 random bytes, hex-encoded, made on first use and the same
+/// for the rest of the process.
 pub fn internal_secret() -> &'static str {
-    SECRET.get_or_init(|| {
-        use rand::RngCore;
-        let mut bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut bytes);
-        let mut s = String::with_capacity(64);
-        for b in bytes {
-            use std::fmt::Write;
-            let _ = write!(&mut s, "{b:02x}");
-        }
-        s
-    })
+    SECRET.get_or_init(random_secret)
+}
+
+/// The secret for the routes only the app's shell calls (router and
+/// provider key reloads, the health warm-up, the account list). Made like
+/// [`internal_secret`] but separately, and never handed to a sidecar or
+/// written to any agent's config, so a process holding the sidecar secret
+/// can't swap the user's keys or gateways.
+pub fn shell_secret() -> &'static str {
+    SHELL_SECRET.get_or_init(random_secret)
+}
+
+fn random_secret() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
 }
 
 /// The URL the sidecars, the permission server and the MCP OAuth callback
@@ -85,6 +98,13 @@ mod tests {
         assert_eq!(s.len(), 64);
         assert!(s.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(internal_secret(), s);
+    }
+
+    #[test]
+    fn the_shell_secret_is_its_own() {
+        assert_eq!(shell_secret().len(), 64);
+        assert_ne!(shell_secret(), internal_secret());
+        assert!(!sidecar_env("s").iter().any(|(_, v)| v == shell_secret()));
     }
 
     #[test]

@@ -129,8 +129,9 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
     let uid = crate::shell::auth::get_user_id().await;
     let setup = build(&dir, uid.as_deref());
 
-    // In this process's memory, never its environment.
-    let secret = fleetify_backend::services::internal_auth::internal_secret();
+    // The shell's own secret, in this process's memory: the sidecars' one
+    // doesn't open this route.
+    let secret = fleetify_backend::services::internal_auth::shell_secret();
     let url = crate::shell::backend_ready::backend_url(port, "/api/internal/routing/reload");
 
     // Never through a proxy: these are the router keys (fleetify_core::loopback).
