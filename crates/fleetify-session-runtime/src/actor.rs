@@ -134,8 +134,11 @@ type Done = Box<dyn FnOnce() + Send>;
 struct Queued {
     command_id: String,
     text: String,
-    /// Its command record's seq, where its turn will start.
+    /// Its command record's seq.
     seq: u64,
+    /// Whether it was accepted as queued: its turn then starts at its own
+    /// first record, not at its command record ([`Actor::start_turn`]).
+    queued: bool,
 }
 
 /// The turn in flight.
@@ -346,6 +349,7 @@ impl Actor {
                     command_id: id,
                     text,
                     seq: pos.seq,
+                    queued,
                 });
                 self.start_next().await;
             }
@@ -467,7 +471,15 @@ impl Actor {
 
     // ---- turns ----
 
-    async fn start_turn(&mut self, command_id: String, text: String, start_seq: u64) {
+    /// Starts the turn of the send `command_id`, whose command record is at
+    /// `command_seq`.
+    async fn start_turn(
+        &mut self,
+        command_id: String,
+        text: String,
+        command_seq: u64,
+        queued: bool,
+    ) {
         let (Some(driver), Some(tx)) = (self.shared.driver.get().cloned(), self.me.upgrade())
         else {
             // No driver, which a send checks for, or nothing left to reach
@@ -485,6 +497,17 @@ impl Actor {
         let ctx = TurnContext::new(self.session_id.clone(), port, Arc::clone(&interrupted));
         // Replaces what an earlier turn left unused, even with nothing.
         self.prompts.remember(self.writer.meta().remembered.clone());
+        // A send that started at once has its command record as its turn's
+        // first record. One that waited in the queue starts at its
+        // `preparing`, so what was logged while it waited, such as the end
+        // of the turn before it, isn't replayed as part of its turn. A held
+        // chunk goes to the log first, so `preparing` takes the seq read here.
+        self.release_held();
+        let start_seq = if queued {
+            self.writer.meta().next_seq
+        } else {
+            command_seq
+        };
         self.writer.meta_mut().turn_start_seq = Some(start_seq);
         self.set_state(SessionState::Preparing, None, None).await;
         let input = TurnInput {
@@ -768,7 +791,8 @@ impl Actor {
             return;
         }
         if let Some(next) = self.queue.pop_front() {
-            self.start_turn(next.command_id, next.text, next.seq).await;
+            self.start_turn(next.command_id, next.text, next.seq, next.queued)
+                .await;
         }
     }
 

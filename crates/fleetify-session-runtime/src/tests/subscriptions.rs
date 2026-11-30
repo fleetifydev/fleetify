@@ -406,3 +406,104 @@ async fn a_subscriber_left_behind_mid_turn_resyncs_to_the_turn_in_flight() {
         "the turn's records follow from its first: command, preparing, running, t99"
     );
 }
+
+// ---- Fix round 1 ----
+
+/// A turn that emits `t1`, waits for a release, then streams a tail and ends.
+fn first_turn() -> Vec<Step> {
+    vec![
+        Step::Running,
+        Step::Emit(tool(1)),
+        Step::Hold,
+        Step::Emit(delta("the tail of c1")),
+        Step::Emit(done()),
+    ]
+}
+
+/// The frames from the first `preparing` on.
+fn from_preparing(got: &[serde_json::Value]) -> &[serde_json::Value] {
+    let at = got.iter().position(|f| is_state(f, "preparing")).unwrap();
+    &got[at..]
+}
+
+#[tokio::test]
+async fn a_fresh_attach_during_a_queued_turn_replays_that_turn_alone() {
+    let h = harness().await;
+    h.driver.script(first_turn());
+    let mut watcher = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await;
+    frames(&mut watcher, |f| f["tool_id"] == "t1").await;
+    let CommandOutcome::Accepted { queued: true, .. } = h.rt.command("s1", send("c2", "two")).await
+    else {
+        panic!("c2 waits behind c1")
+    };
+    h.driver
+        .script(vec![Step::Running, Step::Emit(tool(2)), Step::Hold]);
+    h.driver.release(); // c1 streams its tail and ends; c2 starts and holds
+    let seen = frames(&mut watcher, |f| f["tool_id"] == "t2").await;
+    let c2 = from_preparing(&seen);
+
+    let mut fresh = h.rt.subscribe("s1", None).await;
+    let got = frames(&mut fresh, |f| f["tool_id"] == "t2").await;
+    assert_eq!(
+        (got[0]["type"].as_str(), got[0]["resumed"].as_bool()),
+        (Some("init"), Some(false))
+    );
+    assert_eq!(got[0]["turn"], json!({"command_id":"c2","meta":null}));
+    assert_eq!(
+        got[0]["seq"].as_u64(),
+        Some(c2[0]["seq"].as_u64().unwrap() - 1),
+        "just before c2's own first record, its preparing"
+    );
+    assert_eq!(
+        got[1..],
+        *c2,
+        "c2's records from preparing on, as seen live"
+    );
+    assert!(
+        !got.iter()
+            .any(|f| f["delta"]["text"] == "the tail of c1" || f["type"] == "status"),
+        "nothing of c1's tail: {got:?}"
+    );
+}
+
+#[tokio::test]
+async fn compaction_at_a_turns_end_keeps_the_queued_turn_that_starts_next() {
+    let h = harness().await;
+    h.driver.script(first_turn());
+    let mut watcher = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await;
+    frames(&mut watcher, |f| f["tool_id"] == "t1").await;
+    for id in ["c2", "c3"] {
+        h.rt.command("s1", send(id, "go")).await; // both wait behind c1
+    }
+    h.driver
+        .script(vec![Step::Running, Step::Emit(tool(2)), Step::Hold]);
+    h.driver.release(); // c1 ends; c2 starts and holds
+    let c2_start = from_preparing(&frames(&mut watcher, |f| f["tool_id"] == "t2").await)[0]["seq"]
+        .as_u64()
+        .unwrap();
+    h.driver
+        .script(vec![Step::Running, Step::Emit(tool(3)), Step::Hold]);
+    h.driver.release(); // c2 ends and compacts the log; c3 starts and holds
+    let seen = frames(&mut watcher, |f| f["tool_id"] == "t3").await;
+    let c3 = from_preparing(&seen);
+
+    assert_eq!(
+        h.store.meta("s1").await.unwrap().unwrap().floor_seq,
+        c2_start,
+        "c2's end compacted the log to c2's own start"
+    );
+    let mut fresh = h.rt.subscribe("s1", None).await;
+    let got = frames(&mut fresh, |f| f["tool_id"] == "t3").await;
+    assert_eq!(got[0]["turn"]["command_id"], "c3");
+    assert_eq!(
+        got[0]["seq"].as_u64(),
+        Some(c3[0]["seq"].as_u64().unwrap() - 1)
+    );
+    assert_eq!(got[1..], *c3, "c3's records are all still in the log");
+    assert!(matches!(
+        h.store.verify_chain("s1").await.unwrap(),
+        ChainStatus::Intact { .. }
+    ));
+}
