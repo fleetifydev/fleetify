@@ -138,11 +138,13 @@ bridge does with it:
 When an agent asks before running a tool, the card shows what it would run: the command, the
 path, or the tool's raw input, in full, with a control to expand long text and to show the
 whole input (`bridges/permission.rs`, `subject`). Codex names its approval methods as the tool,
-and ACP agents their own title, so the card reads the command or path from the request itself:
-Codex's `command` or patched paths, an ACP tool call's `rawInput` or locations.
+and ACP agents their own title, so the card reads the request in the shape of the bridge that
+sent it (never guessed from the input): Codex's `command` and folder or patched paths, an ACP
+tool call's `rawInput` or locations.
 
 One "Always allow" covers the tool plus the exact command or path the card showed, for the rest
-of the session. It never covers a tool or a protocol method on its own. The backend keeps the
+of the session: a Codex command in the same folder, a Codex patch to the same paths and
+renames, an ACP call with the same `rawInput` (less descriptions and timeouts). It never covers a tool or a protocol method on its own. The backend keeps the
 key with the pending request and records that key; the reply carries no tool name. A prompt with
 nothing that narrow to scope to (a Codex file change, which names no paths; a grant over a whole
 root; an ACP call that names only a kind or a title; a question) offers no "Always allow" at all,

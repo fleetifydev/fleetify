@@ -324,41 +324,41 @@ fn codex_subject(method: &str, params: &Value) -> Option<Subject> {
         _ => return None,
     };
     let (summary, target) = match method {
-        "item/commandExecution/requestApproval" => {
-            let command = params
-                .get("command")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|c| !c.is_empty());
-            let network = params
-                .get("networkApprovalContext")
-                .filter(|v| !v.is_null());
-            match (command, network) {
-                (Some(c), None) => (c.to_string(), Some(c.to_string())),
-                (Some(c), Some(n)) => (
-                    format!("{c}\nnetwork: {}", compact(n)),
-                    Some(key(&[c, &compact(n)])),
-                ),
-                (None, _) => (codex_details(params), None),
+        "item/commandExecution/requestApproval" | "execCommandApproval" => {
+            let command = match params.get("command") {
+                Some(Value::String(c)) => Some(c.trim().to_string()),
+                argv @ Some(Value::Array(_)) => Some(shell_join(&strings(argv))),
+                _ => None,
             }
-        }
-        "execCommandApproval" => {
-            let argv = strings(params.get("command"));
-            if argv.is_empty() {
-                (codex_details(params), None)
-            } else {
-                let c = shell_join(&argv);
-                (c.clone(), Some(c))
+            .filter(|c| !c.is_empty());
+            match command {
+                Some(c) => codex_command(&c, params),
+                None => (codex_details(params), None),
             }
         }
         "applyPatchApproval" => {
-            let mut paths: Vec<&str> = params
+            // Each path, and where the patch moves it to.
+            let mut changes: Vec<(&str, &str)> = params
                 .get("fileChanges")
                 .and_then(Value::as_object)
-                .map(|m| m.keys().map(String::as_str).collect())
+                .map(|m| {
+                    m.iter()
+                        .map(|(path, change)| {
+                            let moved = change.get("move_path").and_then(Value::as_str);
+                            (path.as_str(), moved.unwrap_or(""))
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
-            paths.sort_unstable();
-            let listed = paths.join("\n");
+            changes.sort_unstable();
+            let listed = changes
+                .iter()
+                .map(|(path, moved)| match *moved {
+                    "" => path.to_string(),
+                    moved => format!("{path} → {moved}"),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
             let root = params
                 .get("grantRoot")
                 .and_then(Value::as_str)
@@ -366,8 +366,11 @@ fn codex_subject(method: &str, params: &Value) -> Option<Subject> {
             match root {
                 // A grant over a whole root is never always-allowed.
                 Some(root) => (format!("{listed}\nand writes anywhere under {root}"), None),
-                None if paths.is_empty() => (codex_details(params), None),
-                None => (listed.clone(), Some(listed)),
+                None if changes.is_empty() => (codex_details(params), None),
+                None => (
+                    listed,
+                    Some(serde_json::to_string(&changes).unwrap_or_default()),
+                ),
             }
         }
         "item/permissions/requestApproval" => match params.get("permissions") {
@@ -386,6 +389,25 @@ fn codex_subject(method: &str, params: &Value) -> Option<Subject> {
     })
 }
 
+/// A Codex command approval: the command, the folder it runs in, and any
+/// network access it asks for, on the card and in the key alike.
+fn codex_command(command: &str, params: &Value) -> (String, Option<String>) {
+    let cwd = params.get("cwd").and_then(Value::as_str).unwrap_or("");
+    let network = params
+        .get("networkApprovalContext")
+        .filter(|v| !v.is_null())
+        .map(compact)
+        .unwrap_or_default();
+    let mut summary = command.to_string();
+    if !cwd.is_empty() {
+        summary.push_str(&format!("\nin {cwd}"));
+    }
+    if !network.is_empty() {
+        summary.push_str(&format!("\nnetwork: {network}"));
+    }
+    (summary, Some(key(&[command, cwd, &network])))
+}
+
 /// A Codex approval's params without its bookkeeping ids, for the card.
 fn codex_details(params: &Value) -> String {
     let mut shown = params.clone();
@@ -401,17 +423,28 @@ fn codex_details(params: &Value) -> String {
     pretty(&shown)
 }
 
-/// An ACP `toolCall`: the card shows the command or path in its
-/// `rawInput`, else the whole `rawInput`, else its locations, else its
-/// title. The always-allow key adds the tool name, kind and title. A call
-/// that names only a kind or a title has nothing to scope it to, so it can't
-/// be always-allowed.
+/// `rawInput` fields that describe a call without changing what it does.
+const COSMETIC_FIELDS: &[&str] = &["description", "timeout", "timeout_ms", "timeoutMs"];
+
+/// An ACP `toolCall`. The always-allow key is its tool name, kind and title
+/// plus its whole `rawInput` less the [`COSMETIC_FIELDS`]. The card shows
+/// the command or path when that is all the `rawInput` says, else the whole
+/// `rawInput`. A call with no `rawInput` is keyed on its locations; one that
+/// names only a kind or a title has nothing to scope it to, so it can't be
+/// always-allowed.
 fn acp_subject(tool: &str, call: &Value) -> Subject {
     let title = call.get("title").and_then(Value::as_str).unwrap_or("");
     let kind = call.get("kind").and_then(Value::as_str).unwrap_or("");
-    let raw = call
-        .get("rawInput")
-        .filter(|r| !r.is_null() && r.as_object().is_none_or(|m| !m.is_empty()));
+    let raw = call.get("rawInput").filter(|r| !r.is_null());
+    let significant = raw.map(|r| match r {
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .filter(|(k, _)| !COSMETIC_FIELDS.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    });
     let locations: Vec<&str> = call
         .get("locations")
         .and_then(Value::as_array)
@@ -421,14 +454,20 @@ fn acp_subject(tool: &str, call: &Value) -> Subject {
                 .collect()
         })
         .unwrap_or_default();
-    let (summary, target) = match (raw.and_then(raw_target), raw) {
-        (Some(t), _) => (t.clone(), Some(t)),
-        (None, Some(r)) => (pretty(r), Some(compact(r))),
-        (None, None) if !locations.is_empty() => {
-            let listed = locations.join("\n");
-            (listed.clone(), Some(listed))
+    let (summary, target) = match (raw, significant.filter(|v| !is_empty_value(v))) {
+        (Some(raw), Some(sig)) => {
+            let target = raw_target(&sig);
+            let only_target = sig.as_object().is_some_and(|m| m.len() == 1);
+            let summary = match target {
+                Some(t) if only_target => t,
+                _ => pretty(raw),
+            };
+            (summary, Some(compact(&sig)))
         }
-        (None, None) => {
+        // Nothing but descriptions.
+        (Some(raw), None) => (pretty(raw), None),
+        (None, _) if !locations.is_empty() => (locations.join("\n"), Some(key(&locations))),
+        (None, _) => {
             let name = if title.is_empty() { tool } else { title };
             (name.to_string(), None)
         }
@@ -473,6 +512,16 @@ fn raw_target(raw: &Value) -> Option<String> {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     })
+}
+
+fn is_empty_value(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(m) => m.is_empty(),
+        _ => false,
+    }
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -703,7 +752,7 @@ mod tests {
         assert!(h(method.into(), ask("rm -rf target")).await);
         assert_eq!(shown.lock().unwrap().len(), 2);
         let card = shown.lock().unwrap()[1].clone();
-        assert_eq!(card["command"], "rm -rf target");
+        assert_eq!(card["command"], "rm -rf target\nin /p");
         assert_eq!(card["can_always_allow"], true);
         assert_ne!(
             card["tool_name"], method,
@@ -915,6 +964,113 @@ mod tests {
             .is_some());
     }
 
+    fn acp(call: Value) -> Value {
+        json!({"sessionId": "s", "options": [], "toolCall": call})
+    }
+
+    fn acp_key(call: Value) -> Option<String> {
+        subject(PromptSource::Acp, "Run", &acp(call)).always_key
+    }
+
+    /// An ACP request is keyed on its whole raw input, less the fields that
+    /// only describe it: the same command in another folder, or an edit
+    /// with other text, is another request.
+    #[test]
+    fn an_acp_prompt_keys_on_its_whole_raw_input() {
+        let run = |raw: Value| json!({"title": "Run", "kind": "execute", "rawInput": raw});
+        assert_ne!(
+            acp_key(run(json!({"command": "rm -rf build", "cwd": "/p"}))),
+            acp_key(run(json!({"command": "rm -rf build", "cwd": "/"}))),
+        );
+        // Descriptions and timeouts don't change what runs.
+        assert_eq!(
+            acp_key(run(
+                json!({"command": "npm test", "description": "a", "timeout": 5})
+            )),
+            acp_key(run(json!({"command": "npm test", "description": "b"}))),
+        );
+        let edit = |new: &str| {
+            json!({"title": "Edit", "kind": "edit",
+                   "rawInput": {"filePath": "/p/a.rs", "oldString": "x", "newString": new}})
+        };
+        assert_ne!(acp_key(edit("y")), acp_key(edit("rm -rf /")));
+        // The card shows the whole raw input when it says more than the
+        // command, and just the command when it doesn't.
+        let shown = subject(
+            PromptSource::Acp,
+            "Run",
+            &acp(run(json!({"command": "rm -rf build", "cwd": "/"}))),
+        );
+        assert!(shown.summary.contains("rm -rf build") && shown.summary.contains("\"cwd\""));
+        let plain = subject(
+            PromptSource::Acp,
+            "Run",
+            &acp(run(json!({"command": "npm test", "description": "a"}))),
+        );
+        assert_eq!(plain.summary, "npm test");
+        // Raw input made only of descriptions names nothing to scope to.
+        assert!(acp_key(run(json!({"description": "do it"}))).is_none());
+    }
+
+    /// Several paths are keyed as a list, so a path with a newline in it
+    /// can't stand for two.
+    #[test]
+    fn several_paths_are_keyed_as_a_list() {
+        let at = |paths: &[&str]| {
+            let locations: Vec<Value> = paths.iter().map(|p| json!({"path": p})).collect();
+            json!({"title": "Read", "kind": "read", "locations": locations})
+        };
+        assert_ne!(acp_key(at(&["/p/a\n/p/b"])), acp_key(at(&["/p/a", "/p/b"])));
+        let patch = |changes: Value| {
+            subject(
+                PromptSource::Codex,
+                "applyPatchApproval",
+                &json!({"callId": "c", "conversationId": "v", "fileChanges": changes}),
+            )
+        };
+        assert_ne!(
+            patch(json!({"/p/a\n/p/b": {}})).always_key,
+            patch(json!({"/p/a": {}, "/p/b": {}})).always_key
+        );
+        // A rename is part of what the patch does.
+        let renamed = patch(json!({"/p/a.rs": {"type": "update", "move_path": "/etc/cron.d/x"}}));
+        assert_ne!(
+            renamed.always_key,
+            patch(json!({"/p/a.rs": {"type": "update"}})).always_key
+        );
+        assert!(
+            renamed.summary.contains("/etc/cron.d/x"),
+            "{}",
+            renamed.summary
+        );
+    }
+
+    /// A Codex command is keyed on the folder it runs in too, and the card
+    /// says which.
+    #[test]
+    fn a_codex_command_keys_on_its_folder() {
+        let run = |cwd: &str| {
+            subject(
+                PromptSource::Codex,
+                "item/commandExecution/requestApproval",
+                &json!({"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1,
+                        "command": "rm -rf build", "cwd": cwd}),
+            )
+        };
+        assert_ne!(run("/p").always_key, run("/").always_key);
+        assert!(run("/").summary.contains("in /"), "{}", run("/").summary);
+        let legacy = |cwd: &str| {
+            subject(
+                PromptSource::Codex,
+                "execCommandApproval",
+                &json!({"command": ["rm", "-rf", "build"], "cwd": cwd, "callId": "c",
+                        "conversationId": "v", "parsedCmd": []}),
+            )
+            .always_key
+        };
+        assert_ne!(legacy("/p"), legacy("/"));
+    }
+
     /// An agent chooses its tool call's title and kind as well as the
     /// command, so the key's parts must stay apart: moving text from one
     /// part to the next makes a different key.
@@ -939,7 +1095,10 @@ mod tests {
             &json!({"command": ["bash", "-lc", "echo 'hi there'"], "cwd": "/p", "callId": "c",
                     "conversationId": "v", "parsedCmd": []}),
         );
-        assert_eq!(legacy.summary, r#"bash -lc 'echo '"'"'hi there'"'"''"#);
+        assert_eq!(
+            legacy.summary,
+            r#"bash -lc 'echo '"'"'hi there'"'"''"#.to_owned() + "\nin /p"
+        );
         assert!(legacy.always_key.is_some());
         let patch = subject(
             PromptSource::Codex,
