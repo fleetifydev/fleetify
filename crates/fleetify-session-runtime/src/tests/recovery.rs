@@ -274,8 +274,8 @@ async fn an_idle_actor_is_evicted_and_returns_with_its_state() {
     h.driver.script(vec![Step::Running, Step::Emit(done())]);
     h.rt.command("s1", send("c1", "one")).await;
     settle(&h.rt, "s1", SessionState::Idle).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(h.rt.live_actors(), 0);
+    // A bounded wait: load can make the eviction come later, never wrong.
+    eventually("the idle actor is evicted", || h.rt.live_actors() == 0).await;
     assert!(matches!(
         h.rt.command("s1", send("c1", "one")).await,
         CommandOutcome::Duplicate { .. }
