@@ -218,6 +218,10 @@ fn prepare_clone_path(root: &Path, key: &str) -> Result<PathBuf, CloneError> {
     }
     std::fs::create_dir_all(root)
         .map_err(|e| CloneError::Failed(format!("Can't create {}: {e}", root.to_string_lossy())))?;
+    // The clones hold their remotes' URLs and whatever the repos carry.
+    if let Err(e) = fleetify_core::private_fs::restrict_dir(root) {
+        tracing::warn!(target: "clone", root = %root.to_string_lossy(), "can't make the clones folder private: {e}");
+    }
     let mut path = root.to_path_buf();
     for (i, part) in parts.iter().enumerate() {
         path.push(part);
@@ -621,6 +625,12 @@ mod tests {
         }
         let ok = prepare_clone_path(root.path(), "github.com/o/r").unwrap();
         assert_eq!(ok, root.path().join("github.com/o/r"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(root.path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "the clones root is the user's alone");
+        }
         // The folders above the clone exist; the clone's own is git's to make.
         assert!(root.path().join("github.com/o").is_dir());
         assert!(!ok.exists());

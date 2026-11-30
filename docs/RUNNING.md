@@ -155,6 +155,11 @@ check on in a no-auth run.
 [INSTALL.md](INSTALL.md#remove-your-data) gives the exact folders on each OS,
 logs included.
 
+On macOS and Linux the data folder, its `clones/` and `accounts/` folders and
+the log folder are private to your user (mode 0700), and the databases and
+their `-wal`/`-shm` files are 0600. Startup tightens a folder or database an
+older version created with wider permissions.
+
 ## Troubleshooting
 
 **`npm ci` fails with `ERR_SSL_CIPHER_OPERATION_FAILED` on Windows**.

@@ -276,9 +276,14 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // under the Fleetify home (`~/.fleetify/fleet.db`, or `$FLEETIFY_HOME`),
     // with its own name for a no-auth run on the shared home (see
     // `resolve_db_path_in`).
+    let db_path = resolve_db_path(&cfg.database.path);
+    // The home holds every transcript, clones' remotes, sign-ins and logs:
+    // make it, and what an earlier version left with the default umask,
+    // private before anything else is written.
+    services::private_data::secure_data_home(&fleetify_core::fleetify_home(), &db_path);
     let pool = match std::env::var("FLEET_DB_URL") {
         Ok(url) => db::init_pool(&url).await?,
-        Err(_) => db::init_pool_at(&resolve_db_path(&cfg.database.path)).await?,
+        Err(_) => db::init_pool_at(&db_path).await?,
     };
     reset_stale_session_state(&pool).await;
     normalize_legacy_verbatim_project_paths(&pool).await;

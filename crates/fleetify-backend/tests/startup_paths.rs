@@ -92,6 +92,18 @@ async fn starts_from_built_in_config_with_db_under_home() -> anyhow::Result<()> 
         home.join(".fleetify").join("fleet.db").is_file(),
         "fleet.db is not in the Fleetify home"
     );
+    // The home and the DB are the user's alone.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&home.join(".fleetify")), 0o700, "the Fleetify home");
+        assert_eq!(
+            mode(&home.join(".fleetify").join("fleet.db")),
+            0o600,
+            "fleet.db"
+        );
+    }
     for name in ["hostile.db", "fleet.db"] {
         assert!(
             !launch.join(name).exists(),
