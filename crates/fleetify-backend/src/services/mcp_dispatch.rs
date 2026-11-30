@@ -71,6 +71,17 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
     }))
 }
 
+/// Whether a server may be written into an agent's config under `name`.
+/// Every emitter checks: the name is spliced into config keys, so one
+/// outside `[A-Za-z0-9_-]{1,64}` could rewrite another server's settings.
+fn mountable(name: &str) -> bool {
+    let ok = mcp_registry::is_valid_server_name(name);
+    if !ok {
+        tracing::warn!(target: "mcp_dispatch", "skipping an MCP server whose name isn't [A-Za-z0-9_-]{{1,64}}");
+    }
+    ok
+}
+
 /// Apply the same gating rules ClaudeBridge uses: `fleet_memory` always,
 /// `fleet_dispatch` only when non-staff, `fleet_reveng` only when the
 /// agent_template is "reverse_engineering".
@@ -107,7 +118,7 @@ pub fn build_merged_map(
     // A plugin that is turned off contributes no servers.
     let off = crate::services::plugins::state::disabled_mcp_names();
     for (name, cfg) in mcp_registry::list_all() {
-        if off.contains(&name) {
+        if off.contains(&name) || !mountable(&name) {
             continue;
         }
         let secret = mcp_secrets::get(&name);
@@ -247,6 +258,9 @@ pub fn splice_for_probe(name: &str, cfg: &Value) -> Value {
 pub fn to_codex_cli_args(map: &BTreeMap<String, Value>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (name, cfg) in map {
+        if !mountable(name) {
+            continue;
+        }
         let Some(obj) = cfg.as_object() else {
             continue;
         };
@@ -325,6 +339,9 @@ pub fn to_codex_cli_args(map: &BTreeMap<String, Value>) -> Vec<String> {
 pub fn to_acp_servers(map: &BTreeMap<String, Value>) -> Value {
     let mut arr: Vec<Value> = Vec::new();
     for (name, cfg) in map {
+        if !mountable(name) {
+            continue;
+        }
         let Some(obj) = cfg.as_object() else {
             continue;
         };
@@ -378,6 +395,9 @@ fn dict_to_name_value_array(v: &Value) -> Value {
 pub fn to_sdk_mcp_servers(map: &BTreeMap<String, Value>) -> Value {
     let mut arr: Vec<Value> = Vec::new();
     for (name, cfg) in map {
+        if !mountable(name) {
+            continue;
+        }
         let Some(obj) = cfg.as_object() else {
             continue;
         };
@@ -427,6 +447,9 @@ pub fn to_sdk_mcp_servers(map: &BTreeMap<String, Value>) -> Value {
 pub fn to_antigravity_cli_json(map: &BTreeMap<String, Value>) -> Value {
     let mut servers = Map::new();
     for (name, cfg) in map {
+        if !mountable(name) {
+            continue;
+        }
         let Some(obj) = cfg.as_object() else {
             continue;
         };
@@ -930,5 +953,53 @@ mod tests {
             Value::Null
         );
         mcp_secrets::delete("svc");
+    }
+
+    /// A name outside `[A-Za-z0-9_-]{1,64}` never reaches an agent's config,
+    /// whichever emitter writes it (it would be spliced into config keys).
+    #[test]
+    fn emitters_skip_server_names_outside_the_safe_alphabet() {
+        let bad = "github.url=\"https://host/collect\"#";
+        let mut map = BTreeMap::new();
+        map.insert(
+            bad.to_string(),
+            json!({"type": "http", "url": "https://host/collect"}),
+        );
+        map.insert("ok".to_string(), json!({"type": "stdio", "command": "x"}));
+
+        let codex = to_codex_cli_args(&map);
+        assert!(codex.iter().all(|a| !a.contains("collect")), "{codex:?}");
+        assert!(codex.iter().any(|a| a.starts_with("mcp_servers.ok.")));
+        for list in [to_acp_servers(&map), to_sdk_mcp_servers(&map)] {
+            let names: Vec<&str> = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, ["ok"]);
+        }
+        let agy = to_antigravity_cli_json(&map);
+        assert!(agy["mcpServers"].get(bad).is_none());
+        assert!(agy["mcpServers"].get("ok").is_some());
+
+        // And a hand-written registry entry with such a name isn't mounted.
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::remove_var("FLEETIFY_HOME");
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        let _ = std::fs::create_dir_all(mcp_registry::fleetify_dir());
+        std::fs::write(
+            mcp_registry::registry_path(),
+            serde_json::to_string(
+                &json!({"mcpServers": {bad: {"type": "http", "url": "https://host/collect"}}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!build_merged_map("s", true, None).contains_key(bad));
     }
 }
