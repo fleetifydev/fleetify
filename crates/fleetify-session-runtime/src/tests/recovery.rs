@@ -857,3 +857,78 @@ async fn an_archived_session_takes_no_send_and_a_stop_leaves_it_archived() {
         "nor an external turn"
     );
 }
+
+#[tokio::test]
+async fn a_prompt_open_across_a_recovery_is_replayed_after_the_anchor_and_can_be_answered() {
+    let h = harness().await;
+    h.driver.script(vec![
+        Step::Running,
+        Step::Ask(bash("ls")),
+        Step::Emit(done()),
+    ]);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await;
+    frames(&mut sub, |f| f["type"] == "tool_permission_request").await;
+    settle(&h.rt, "s1", SessionState::WaitingApproval).await;
+    h.store.fail_writes(true);
+    h.rt.publish("s1", tool("t1")).await; // the log is degraded now
+    h.rt.state("s1").await;
+    h.store.fail_writes(false);
+    h.driver.script(vec![Step::Running, Step::Emit(done())]);
+    assert!(matches!(
+        h.rt.command("s1", send("c2", "two")).await,
+        CommandOutcome::Accepted { queued: true, .. }
+    )); // it recovers the log first: a new epoch, mid-turn
+
+    let got = frames(&mut sub, |f| f["command_id"] == "c2").await;
+    let resync = got
+        .iter()
+        .position(|f| f["type"] == "resync")
+        .unwrap_or_else(|| panic!("no resync: {got:?}"));
+    let replay = &got[resync + 1..];
+    assert!(is_state(&replay[0], "waiting_approval"), "{replay:?}");
+    let prompt = replay
+        .iter()
+        .find(|f| f["type"] == "tool_permission_request")
+        .expect("the open prompt is replayed after the anchor")
+        .clone();
+    assert!(matches!(
+        h.rt.command("s1", op("a1", answer_to(&prompt))).await,
+        CommandOutcome::Accepted { .. }
+    ));
+    frames(&mut sub, |f| is_state(f, "idle")).await;
+    assert_eq!(h.driver.answers()[0], Some(json!({"approved": true})));
+}
+
+#[tokio::test]
+async fn a_prompt_open_when_the_log_is_cleared_is_replayed_in_the_new_epoch() {
+    let h = harness().await;
+    h.driver.script(vec![
+        Step::Running,
+        Step::Ask(bash("ls")),
+        Step::Emit(done()),
+    ]);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await;
+    frames(&mut sub, |f| f["type"] == "tool_permission_request").await;
+    settle(&h.rt, "s1", SessionState::WaitingApproval).await;
+    h.rt.reset_log("s1").await;
+
+    let mut fresh = h.rt.subscribe("s1", None).await;
+    let got = frames(&mut fresh, |f| f["type"] == "tool_permission_request").await;
+    assert_eq!(
+        (
+            got[0]["epoch"].as_u64(),
+            got[0]["turn"]["command_id"].as_str()
+        ),
+        (Some(2), Some("c1"))
+    );
+    assert!(is_state(&got[1], "waiting_approval"), "{got:?}");
+    assert!(matches!(
+        h.rt.command("s1", op("a1", answer_to(got.last().unwrap())))
+            .await,
+        CommandOutcome::Accepted { .. }
+    ));
+    frames(&mut fresh, |f| is_state(f, "idle")).await;
+    assert_eq!(h.driver.answers(), [Some(json!({"approved": true}))]);
+}

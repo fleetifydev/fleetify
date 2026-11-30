@@ -85,8 +85,9 @@ impl Actor {
 
     /// After a new epoch, a turn in flight starts again at a `runtime_state`
     /// record of the session's state, the new epoch's next record, so a fresh
-    /// attach replays it from there. The held chunk stays held, so it comes
-    /// after that record.
+    /// attach replays it from there. The prompts still waiting for an answer
+    /// follow it, so a window that starts afresh can show and answer them.
+    /// The held chunk stays held, so it comes after them.
     async fn anchor_turn(&mut self) {
         let next = self.writer.meta().next_seq;
         let Some(turn) = self.turn.as_mut() else {
@@ -97,9 +98,15 @@ impl Actor {
         // The state doesn't change, so this isn't a move of the transition
         // table and doesn't go through `set_state`.
         let payload = wire::state_payload(self.state(), None, None);
-        let record = self.log_record(RecordKind::State, payload, None);
+        let mut records = vec![self.log_record(RecordKind::State, payload, None)];
+        let prompts: Vec<Value> = self.prompts.open_frames().cloned().collect();
+        for frame in prompts {
+            records.push(self.log_record(RecordKind::Prompt, frame, None));
+        }
         let _ = self.flush().await;
-        self.publish(&record);
+        for record in &records {
+            self.publish(record);
+        }
     }
 
     /// Numbers a record and buffers it for the next flush. While the log is

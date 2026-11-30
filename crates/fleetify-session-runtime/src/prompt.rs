@@ -143,6 +143,8 @@ pub struct Prompts {
 struct OpenPrompt {
     id: String,
     digest: String,
+    /// The frame that shows it, to show it again ([`Prompts::open_frames`]).
+    frame: Value,
     resolve: Resolver,
 }
 
@@ -193,6 +195,7 @@ impl Prompts {
         self.open.push(OpenPrompt {
             id: id.clone(),
             digest: digest.clone(),
+            frame: frame.clone(),
             resolve,
         });
         Opened::Asked { id, digest, frame }
@@ -259,6 +262,12 @@ impl Prompts {
     /// How many prompts wait for an answer.
     pub fn pending(&self) -> usize {
         self.open.len()
+    }
+
+    /// The frames of the prompts waiting for an answer, oldest first: what
+    /// [`open`](Self::open) returned for each.
+    pub(crate) fn open_frames(&self) -> impl Iterator<Item = &Value> + '_ {
+        self.open.iter().map(|prompt| &prompt.frame)
     }
 
     /// Sets the remembered decisions, replacing those not yet used.
