@@ -223,7 +223,7 @@ impl Actor {
                 let done: Done = Box::new(move || {
                     let _ = reply.send(());
                 });
-                self.halt(stop, done);
+                self.halt(stop, done).await;
             }
             Msg::Publish(frame) => self.emit(frame).await,
             Msg::Subscribe { tx, reply } => {
@@ -319,7 +319,7 @@ impl Actor {
                 let done: Done = Box::new(move || {
                     let _ = reply.send(outcome);
                 });
-                self.halt(matches!(op, Op::Stop), done);
+                self.halt(matches!(op, Op::Stop), done).await;
             }
             Op::Answer {
                 prompt_id,
@@ -527,13 +527,16 @@ impl Actor {
     /// Interrupt (`stop: false`) or Stop. With a turn in flight it sets the
     /// turn's interrupted flag, cancels its prompts, asks the driver to end
     /// it, and calls `done` once the turn has ended or been cut off after the
-    /// grace. With none, Stop still asks the driver to stop, and `done` is
-    /// called at once.
-    fn halt(&mut self, stop: bool, done: Done) {
+    /// grace. With none, an Interrupt does nothing, and a Stop asks the driver
+    /// to stop and moves the session to `stopped`; `done` is called at once.
+    async fn halt(&mut self, stop: bool, done: Done) {
         let deadline = Instant::now() + self.shared.cfg.turn_grace;
         let Some(turn) = self.turn.as_mut() else {
             if stop {
                 self.call_driver(true);
+                if self.state() != SessionState::Stopped {
+                    self.set_state(SessionState::Stopped, None, None).await;
+                }
             }
             return done();
         };

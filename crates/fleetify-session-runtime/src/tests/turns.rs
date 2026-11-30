@@ -854,3 +854,37 @@ async fn a_stop_ends_a_running_turn_while_the_log_cannot_be_written() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+/// Waits until `check` holds. Panics when it doesn't within 2 s.
+async fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !check() {
+        assert!(tokio::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_stop_with_no_turn_stops_the_session_and_an_interrupt_does_nothing() {
+    let h = harness().await;
+    let mut sub = h.rt.subscribe("s1", None).await;
+    assert!(matches!(
+        h.rt.command("s1", op("x1", Op::Stop)).await,
+        CommandOutcome::Accepted { queued: false, .. }
+    ));
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+    frames(&mut sub, |f| is_state(f, "stopped")).await;
+    eventually("the driver is told to stop", || h.driver.stops() == 1).await;
+
+    assert!(matches!(
+        h.rt.command("s1", op("i1", Op::Interrupt)).await,
+        CommandOutcome::Accepted { queued: false, .. }
+    ));
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+    assert_eq!(h.driver.interrupts(), 0);
+
+    h.driver.script(vec![Step::Running, Step::Emit(done())]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Idle).await;
+    assert_eq!(h.driver.turns_started(), ["c1"]);
+}
