@@ -472,8 +472,15 @@ async fn save_cursor(pool: &SqlitePool, session_id: &str, cursor: &Cursor) -> an
 /// `save_cursor`, so a row without a cursor holds NULL in both, and a
 /// `from` of `None` matches exactly that.
 ///
-/// With [`Archived::Skip`] the row also has to be unarchived still: an
-/// archive resets the cursor too, and an import must not undo that.
+/// With [`Archived::Skip`] the row also has to be unarchived still. The
+/// 24 h rule and the user's Delete reset the cursor with the archive, and
+/// an import must not undo that.
+///
+/// The user's plain Archive leaves the cursor as it is, and stops the
+/// tick's import of the row all the same ([`store`]). An archive that comes
+/// in the middle of a long first import so leaves a partial copy, and no
+/// cursor, until the row is un-archived: the next import then reads it
+/// whole, and adds what is missing. That is a known limit.
 async fn move_cursor(
     pool: &SqlitePool,
     session_id: &str,
