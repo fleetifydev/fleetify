@@ -320,6 +320,62 @@ fn codex_launch(
     }
 }
 
+/// What a new thread is opened with.
+struct ThreadOpen<'a> {
+    session_id: &'a str,
+    cwd: &'a str,
+    sandbox: &'a str,
+    approval: &'a str,
+    model: Option<&'a str>,
+    /// The launch's `thread/start` config: the MCP servers.
+    config: Option<Value>,
+}
+
+/// The V2 handshake on a started app-server, up to its thread: initialize,
+/// the `initialized` notification, a signed-out check, then `thread/start`
+/// with `open.config`. Returns the thread id.
+async fn open_thread(client: &CodexClient, open: ThreadOpen<'_>) -> Result<String> {
+    let session_id = open.session_id;
+    tracing::info!(target: "codex", %session_id, "codex: initialize START");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        client.initialize("fleet", "0.1.0", Some("Fleet"), None),
+    )
+    .await
+    .map_err(|_| {
+        anyhow!(
+            "Codex initialize timed out after {INIT_TIMEOUT_SECS}s. Try again, or run `codex app-server --listen stdio://` manually to debug."
+        )
+    })??;
+    tracing::info!(target: "codex", %session_id, "codex: initialize OK");
+    client.send_initialized().await?;
+    // Ask before starting a turn: a signed-out Codex otherwise fails
+    // mid-turn with a raw 401.
+    if let Ok(Ok(account)) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.call("account/read", json!({ "refreshToken": false })),
+    )
+    .await
+    {
+        if codex_signed_out(&account) {
+            return Err(anyhow!(CODEX_NOT_LOGGED_IN));
+        }
+    }
+    tracing::info!(target: "codex", %session_id, "codex: initialized notification sent, thread/start START");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        client.thread_start(
+            open.cwd,
+            open.sandbox,
+            open.approval,
+            open.model,
+            open.config,
+        ),
+    )
+    .await
+    .map_err(|_| anyhow!("Codex thread/start timed out after {INIT_TIMEOUT_SECS}s."))?
+}
+
 impl CodexBridge {
     pub fn new(
         session_id: impl Into<String>,
@@ -551,34 +607,6 @@ impl CodexBridge {
             }))
             .await;
 
-        // V2 handshake: initialize → initialized notification → thread/start.
-        tracing::info!(target: "codex", session_id = %self.session_id, "codex: initialize START");
-        tokio::time::timeout(
-            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-            client.initialize("fleet", "0.1.0", Some("Fleet"), None),
-        )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "Codex initialize timed out after {INIT_TIMEOUT_SECS}s. Try again, or run `codex app-server --listen stdio://` manually to debug."
-            )
-        })??;
-        tracing::info!(target: "codex", session_id = %self.session_id, "codex: initialize OK");
-        client.send_initialized().await?;
-        // Ask before starting a turn: a signed-out Codex otherwise fails
-        // mid-turn with a raw 401.
-        if let Ok(Ok(account)) = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            client.call("account/read", json!({ "refreshToken": false })),
-        )
-        .await
-        {
-            if codex_signed_out(&account) {
-                return Err(anyhow!(CODEX_NOT_LOGGED_IN));
-            }
-        }
-        tracing::info!(target: "codex", session_id = %self.session_id, "codex: initialized notification sent, thread/start START");
-
         // What codex is TOLD about itself, which is not what we told docker.
         //
         // * cwd — the container's own `/work…`, not the host path. `-w`
@@ -602,18 +630,18 @@ impl CodexBridge {
                 "codex: container replaces the CLI sandbox — Landlock/Seatbelt are unavailable inside"
             );
         }
-        let thread_id = tokio::time::timeout(
-            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-            client.thread_start(
-                &agent_cwd,
-                effective_sandbox,
+        let thread_id = open_thread(
+            &client,
+            ThreadOpen {
+                session_id: &self.session_id,
+                cwd: &agent_cwd,
+                sandbox: effective_sandbox,
                 approval,
-                self.model_name.as_deref(),
-                thread_config,
-            ),
+                model: self.model_name.as_deref(),
+                config: thread_config,
+            },
         )
-        .await
-        .map_err(|_| anyhow!("Codex thread/start timed out after {INIT_TIMEOUT_SECS}s."))??;
+        .await?;
         tracing::info!(target: "codex", session_id = %self.session_id, thread_id = %thread_id, "codex: thread/start OK — bridge READY");
 
         let model_label = self
@@ -1466,6 +1494,81 @@ mod tests {
                 "model_reasoning_effort=high"
             ]
         );
+    }
+
+    /// A stand-in app-server on in-memory pipes: answers initialize,
+    /// account/read (signed in) and thread/start, and hands back the
+    /// thread/start params.
+    async fn fake_app_server(client: &CodexClient) -> tokio::task::JoinHandle<Option<Value>> {
+        use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (to_agent_r, to_agent_w) = duplex(1 << 16);
+        let (mut to_client_w, to_client_r) = duplex(1 << 16);
+        client.attach(to_client_r, to_agent_w).await.unwrap();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(to_agent_r);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap() == 0 {
+                    return None;
+                }
+                let msg: Value = serde_json::from_str(line.trim()).unwrap();
+                // A notification (`initialized`) gets no reply.
+                let Some(id) = msg.get("id").cloned() else {
+                    continue;
+                };
+                let method = msg["method"].as_str().unwrap_or_default().to_string();
+                let result = match method.as_str() {
+                    "initialize" => json!({ "userAgent": "codex/0" }),
+                    "account/read" => {
+                        json!({ "account": { "type": "chatgpt" }, "requiresOpenaiAuth": true })
+                    }
+                    "thread/start" => json!({ "thread": { "id": "thread-1" } }),
+                    other => panic!("unexpected request {other}"),
+                };
+                let mut reply =
+                    serde_json::to_vec(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                        .unwrap();
+                reply.push(b'\n');
+                to_client_w.write_all(&reply).await.unwrap();
+                to_client_w.flush().await.unwrap();
+                if method == "thread/start" {
+                    return Some(msg["params"].clone());
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn startup_sends_the_mcp_servers_in_thread_start() {
+        let client = CodexClient::new();
+        let server = fake_app_server(&client).await;
+        let launch = codex_launch("high", &mcp_map_with_secrets(), false, &[]);
+        let config = launch.thread_config.clone().expect("servers to send");
+
+        let thread_id = open_thread(
+            &client,
+            ThreadOpen {
+                session_id: "s",
+                cwd: "/work",
+                sandbox: "workspace-write",
+                approval: "on-request",
+                model: None,
+                config: launch.thread_config,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(thread_id, "thread-1");
+        let params = server.await.unwrap().expect("thread/start was sent");
+        assert_eq!(params["config"], config);
+        assert_eq!(
+            params["config"]["mcp_servers.fleet_memory.env"]["FLEETIFY_INTERNAL_SECRET"],
+            crate::services::internal_auth::internal_secret()
+        );
+        assert_eq!(params["cwd"], "/work");
+        client.shutdown().await;
     }
 
     #[test]
