@@ -29,14 +29,21 @@ async fn run_as(
     cwd: &Path,
     timeout: Duration,
 ) -> (i32, String, String) {
+    let is_git = is_program(bin, "git");
     let fut = async {
-        let mut cmd = if is_program(bin, "git") {
-            fleetify_core::git::tokio_command_as(bin, profile, Some(cwd), args).await
+        let mut cmd = if is_git {
+            match fleetify_core::git::tokio_command_as(bin, profile, Some(cwd), args).await {
+                Ok(cmd) => cmd,
+                Err(e) => return (-1, String::new(), e.to_string()),
+            }
         } else {
             let mut cmd = tokio_command(bin);
             cmd.args(args).current_dir(cwd);
             if is_program(bin, "gh") {
-                cmd.envs(fleetify_core::git::child_env("git", Some(cwd)).await);
+                match fleetify_core::git::child_env("git", profile, Some(cwd)).await {
+                    Ok(envs) => cmd.envs(envs),
+                    Err(e) => return (-1, String::new(), e.to_string()),
+                };
             }
             cmd
         };
@@ -48,11 +55,20 @@ async fn run_as(
             .output()
             .await;
         match out {
-            Ok(o) => (
-                o.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&o.stdout).to_string(),
-                String::from_utf8_lossy(&o.stderr).to_string(),
-            ),
+            Ok(o) => {
+                let mut stderr = String::from_utf8_lossy(&o.stderr).to_string();
+                let failed = !o.status.success();
+                if let Some(why) =
+                    fleetify_core::git::explain_failure(&stderr).filter(|_| is_git && failed)
+                {
+                    stderr = format!("{}\n{why}", stderr.trim_end());
+                }
+                (
+                    o.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&o.stdout).to_string(),
+                    stderr,
+                )
+            }
             Err(e) => (-1, String::new(), e.to_string()),
         }
     };
@@ -376,7 +392,10 @@ async fn gh(args: &[&str], cwd: &Path) -> (i32, String, String) {
 
     let mut cmd = tokio_command(gh_bin());
     // The git gh runs runs no command the folder's git config names.
-    cmd.envs(fleetify_core::git::child_env("git", Some(cwd)).await);
+    match fleetify_core::git::child_env("git", GitProfile::Fleetify, Some(cwd)).await {
+        Ok(envs) => cmd.envs(envs),
+        Err(e) => return (-1, String::new(), e.to_string()),
+    };
     cmd.args(args)
         .current_dir(cwd)
         // No one can answer an interactive prompt (gh's own, or one from the
@@ -700,14 +719,14 @@ pub async fn checkout(folder: &Path, branch: &str, force: bool) -> Value {
 /// commit Fleetify makes ([`snapshot`]'s, the Create PR flow's, a new repo's
 /// first) is its own and runs none of them.
 pub async fn commit(folder: &Path, message: &str) -> Value {
-    commit_as(GitProfile::UserCommit, folder, message).await
+    commit_as(GitProfile::UserAction, folder, message).await
 }
 
 async fn commit_as(profile: GitProfile, folder: &Path, message: &str) -> Value {
     let timeout = Duration::from_secs(8);
-    let (rc_a, _, _) = run_as(profile, "git", &["add", "."], folder, timeout).await;
+    let (rc_a, _, err_a) = run_as(profile, "git", &["add", "."], folder, timeout).await;
     if rc_a != 0 {
-        return json!({ "ok": false, "error": "git add failed" });
+        return json!({ "ok": false, "error": format!("git add failed: {}", err_a.trim()) });
     }
     let (rc, out, err) = run_as(profile, "git", &["commit", "-m", message], folder, timeout).await;
     if rc == 0 {
@@ -3282,7 +3301,8 @@ mod tests {
         assert_eq!(ctx["baseBranch"], "main", "{ctx}");
         trap.assert_untouched("get_context");
         let wd = working_diff(repo).await;
-        assert_eq!(wd["plus"], 2, "{wd}");
+        // a.txt, b.md, c.inc and e.secret, one line each.
+        assert_eq!(wd["plus"], 4, "{wd}");
         trap.assert_untouched("working_diff");
         let branches = list_branches(repo).await;
         assert_eq!(branches["current"], "main", "{branches}");
@@ -3293,6 +3313,12 @@ mod tests {
         assert_eq!(summary["baseRef"], "origin/main", "{summary}");
         trap.assert_untouched("diff_summary");
 
+        // The actions write, and a write stops at a filter of the repo's own
+        // (a_write_that_needs_a_filter_of_the_repos_own_fails, in core): they
+        // run in a repo with every other trap.
+        let trap =
+            fleetify_core::git::trap::TrapRepo::create_without_filters(&tmp.path().join("w"));
+        let repo = trap.repo.as_path();
         for (what, result) in [
             ("fetch_base", fetch_base(repo, "main").await),
             ("pull_latest", pull_latest(repo, "main").await),
@@ -3361,10 +3387,27 @@ mod tests {
     async fn the_snapshot_before_a_delete_runs_no_command_the_repos_git_config_names() {
         let _lock = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
-        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let trap = fleetify_core::git::trap::TrapRepo::create_without_filters(tmp.path());
         let r = snapshot(&trap.repo, "snapshot before delete").await;
         assert_eq!(r["ok"], true, "{r}");
         trap.assert_untouched("snapshot");
+    }
+
+    /// The snapshot can't run a filter of the repo's own (git-crypt's, say),
+    /// and doesn't commit the files without it: it fails, and says why.
+    #[tokio::test]
+    async fn the_snapshot_commits_nothing_a_filter_of_the_repos_own_would_change() {
+        let _lock = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let r = snapshot(&trap.repo, "snapshot before delete").await;
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(
+            r["error"].to_string().contains("Fleetify"),
+            "no reason given: {r}"
+        );
+        trap.assert_untouched("snapshot");
+        assert_eq!(trap.staged("e.secret"), "bar\n", "the plain text went in");
     }
 
     /// The commit the user asks for runs the repo's hooks, as `git commit`
@@ -3390,7 +3433,8 @@ mod tests {
     async fn the_git_gh_runs_runs_no_command_the_folders_git_config_names() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let trap = fleetify_core::git::trap::TrapRepo::create(&tmp.path().join("t"));
+        let trap =
+            fleetify_core::git::trap::TrapRepo::create_without_filters(&tmp.path().join("t"));
         let bin = tmp.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let gh = bin.join("gh");

@@ -90,7 +90,10 @@ pub async fn git_cmd(
     cwd: Option<&Path>,
     timeout_secs: u64,
 ) -> (i32, String, String) {
-    let mut cmd = fleetify_core::git::tokio_command(cwd, args).await;
+    let mut cmd = match fleetify_core::git::tokio_command(cwd, args).await {
+        Ok(cmd) => cmd,
+        Err(e) => return (-1, String::new(), e.to_string()),
+    };
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let output =
@@ -281,7 +284,9 @@ pub async fn clone_or_pull(
 /// exactly like `git clone` does.
 pub async fn check_accessible(url: &str) -> Result<(), CloneError> {
     let url = remote_url(url)?;
-    let mut cmd = fleetify_core::git::tokio_command(None, &["ls-remote", "--", url]).await;
+    let mut cmd = fleetify_core::git::tokio_command(None, &["ls-remote", "--", url])
+        .await
+        .map_err(|e| CloneError::Failed(e.to_string()))?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
@@ -368,7 +373,8 @@ pub async fn list_remote_branches(url: &str) -> Result<RemoteBranches, CloneErro
             "refs/heads/*",
         ],
     )
-    .await;
+    .await
+    .map_err(|e| CloneError::Failed(e.to_string()))?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
