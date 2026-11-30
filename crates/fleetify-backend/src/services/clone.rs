@@ -145,12 +145,15 @@ impl CloneCtx {
 
     /// `git <args>`, in `cwd` when one is given, its output captured,
     /// authenticated as `auth` says.
-    fn git(&self, args: &[&str], cwd: Option<&Path>, auth: Auth<'_>) -> tokio::process::Command {
-        let mut cmd = fleetify_core::process::tokio_command("git");
-        cmd.args(args);
-        if let Some(c) = cwd {
-            cmd.current_dir(c);
-        }
+    /// The command comes from the hardened builder (`fleetify_core::git`),
+    /// so none of the commands a repository's config names run.
+    async fn git(
+        &self,
+        args: &[&str],
+        cwd: Option<&Path>,
+        auth: Auth<'_>,
+    ) -> tokio::process::Command {
+        let mut cmd = fleetify_core::git::tokio_command(cwd, args).await;
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         match auth {
             Auth::Default => {}
@@ -303,7 +306,7 @@ fn clone_args<'a>(
 /// The `git clone` of `url` into `path`. An authenticated clone is a full
 /// one: a partial clone fetches missing blobs later, from whatever git runs
 /// in it, and those fetches don't have the token.
-fn clone_command(
+async fn clone_command(
     ctx: &CloneCtx,
     url: &str,
     branch: Option<&str>,
@@ -312,25 +315,32 @@ fn clone_command(
 ) -> tokio::process::Command {
     let partial = !matches!(auth, Auth::Token(_));
     ctx.git(&clone_args(url, branch, path, partial), None, auth)
+        .await
 }
 
 /// The `git ls-remote` that lists `url`'s branches, authenticated with
 /// `token` when one is given.
-fn ls_remote_command(ctx: &CloneCtx, url: &str, token: Option<&str>) -> tokio::process::Command {
-    let mut cmd = ctx.git(
-        &[
-            "-c",
-            "credential.helper=",
-            "ls-remote",
-            "--symref",
-            "--",
-            url,
-            "HEAD",
-            "refs/heads/*",
-        ],
-        None,
-        token.map_or(Auth::Default, Auth::Token),
-    );
+async fn ls_remote_command(
+    ctx: &CloneCtx,
+    url: &str,
+    token: Option<&str>,
+) -> tokio::process::Command {
+    let mut cmd = ctx
+        .git(
+            &[
+                "-c",
+                "credential.helper=",
+                "ls-remote",
+                "--symref",
+                "--",
+                url,
+                "HEAD",
+                "refs/heads/*",
+            ],
+            None,
+            token.map_or(Auth::Default, Auth::Token),
+        )
+        .await;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd
 }
@@ -348,7 +358,8 @@ async fn fetch_token<'a>(ctx: &'a CloneCtx, path: &Path) -> Option<&'a str> {
             &["ls-remote", "--get-url", "origin"],
             Some(path),
             Auth::Default,
-        ),
+        )
+        .await,
         30,
     )
     .await;
@@ -368,7 +379,8 @@ async fn fetch_token<'a>(ctx: &'a CloneCtx, path: &Path) -> Option<&'a str> {
             ],
             Some(path),
             Auth::Default,
-        ),
+        )
+        .await,
         30,
     )
     .await;
@@ -376,30 +388,28 @@ async fn fetch_token<'a>(ctx: &'a CloneCtx, path: &Path) -> Option<&'a str> {
     (rc == 1).then_some(token)
 }
 
-/// Where hooks are looked up while the token is in a fetch's environment:
-/// nowhere, so none of the clone's hooks run with it.
-const NO_HOOKS: &str = "core.hooksPath=/dev/null";
-
 /// The fetch that refreshes the existing clone at `path`. With `token`, it
-/// fetches origin alone (see [`fetch_token`]) with no hooks, no fsmonitor
-/// and no submodules; without, every remote, as git would on its own.
-fn fetch_command(ctx: &CloneCtx, path: &Path, token: Option<&str>) -> tokio::process::Command {
+/// fetches origin alone (see [`fetch_token`]); without, every remote, as git
+/// would on its own. Either way the builder keeps the clone's hooks,
+/// fsmonitor and submodules out of it.
+async fn fetch_command(
+    ctx: &CloneCtx,
+    path: &Path,
+    token: Option<&str>,
+) -> tokio::process::Command {
     match token {
-        Some(token) => ctx.git(
-            &[
-                "-c",
-                NO_HOOKS,
-                "-c",
-                "core.fsmonitor=false",
-                "fetch",
-                "--prune",
-                "--no-recurse-submodules",
-                "origin",
-            ],
-            Some(path),
-            Auth::Token(token),
-        ),
-        None => ctx.git(&["fetch", "--all", "--prune"], Some(path), Auth::Default),
+        Some(token) => {
+            ctx.git(
+                &["fetch", "--prune", "origin"],
+                Some(path),
+                Auth::Token(token),
+            )
+            .await
+        }
+        None => {
+            ctx.git(&["fetch", "--all", "--prune"], Some(path), Auth::Default)
+                .await
+        }
     }
 }
 
@@ -412,7 +422,8 @@ async fn forget_stored_token(ctx: &CloneCtx, path: &Path) {
             &["config", "--local", "--get", "remote.origin.url"],
             Some(path),
             Auth::Default,
-        ),
+        )
+        .await,
         30,
     )
     .await;
@@ -427,7 +438,8 @@ async fn forget_stored_token(ctx: &CloneCtx, path: &Path) {
             &["remote", "set-url", "origin", &clean],
             Some(path),
             Auth::Default,
-        ),
+        )
+        .await,
         30,
     )
     .await;
@@ -475,7 +487,8 @@ async fn clone_or_pull_with(
                 &["rev-parse", "--is-inside-work-tree"],
                 Some(&path),
                 Auth::Default,
-            ),
+            )
+            .await,
             30,
         )
         .await;
@@ -490,7 +503,7 @@ async fn clone_or_pull_with(
         // still hands the path back — the user works with whatever
         // snapshot they already have. Matches Python behaviour.
         let token = fetch_token(ctx, &path).await;
-        let (rc_f, _out, err) = run(fetch_command(ctx, &path, token), 120).await;
+        let (rc_f, _out, err) = run(fetch_command(ctx, &path, token).await, 120).await;
         if rc_f != 0 {
             tracing::warn!(
                 target: "clone",
@@ -516,7 +529,8 @@ async fn clone_or_pull_with(
         };
         let mut failure = None;
         for auth in std::iter::once(first).chain(token.map(Auth::Token)) {
-            let (rc, _out, err) = run(clone_command(ctx, url, branch, &path_str, auth), 300).await;
+            let (rc, _out, err) =
+                run(clone_command(ctx, url, branch, &path_str, auth).await, 300).await;
             if rc == 0 {
                 failure = None;
                 break;
@@ -548,7 +562,8 @@ async fn clone_or_pull_with(
             &["rev-parse", "--abbrev-ref", "HEAD"],
             Some(&path),
             Auth::Default,
-        ),
+        )
+        .await,
         30,
     )
     .await;
@@ -576,9 +591,8 @@ async fn clone_or_pull_with(
 /// exactly like `git clone` does.
 pub async fn check_accessible(url: &str) -> Result<(), CloneError> {
     let url = remote_url(url)?;
-    let mut cmd = fleetify_core::process::tokio_command("git");
+    let mut cmd = fleetify_core::git::tokio_command(None, &["ls-remote", "--", url]).await;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd.args(["ls-remote", "--", url]);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await;
@@ -658,7 +672,7 @@ async fn list_remote_branches_with(
     url: &str,
 ) -> Result<RemoteBranches, CloneError> {
     let url = remote_url(url)?;
-    let mut cmd = ls_remote_command(ctx, url, ctx.token_for(url));
+    let mut cmd = ls_remote_command(ctx, url, ctx.token_for(url)).await;
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await;
     match output {
         Err(_) => Err(CloneError::Failed("git ls-remote timed out".into())),
@@ -684,6 +698,25 @@ async fn list_remote_branches_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A managed clone is a folder agents work in: fetching and pulling it
+    /// runs none of the commands its git config names.
+    #[tokio::test]
+    async fn fetch_and_pull_run_no_command_the_clones_git_config_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        for args in [
+            &["fetch", "origin"][..],
+            &["pull", "--ff-only", "origin", "main"],
+        ] {
+            let cmd = token_ctx(None)
+                .git(args, Some(&trap.repo), Auth::Default)
+                .await;
+            let (rc, _, err) = run(cmd, 30).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+            trap.assert_untouched(&format!("git {args:?}"));
+        }
+    }
 
     #[test]
     fn parse_ls_remote_extracts_default_and_heads() {
@@ -1058,8 +1091,8 @@ mod tests {
         found
     }
 
-    #[test]
-    fn clone_command_keeps_the_token_off_the_command_line() {
+    #[tokio::test]
+    async fn clone_command_keeps_the_token_off_the_command_line() {
         let ctx = token_ctx(Some(TOKEN));
         let cmd = clone_command(
             &ctx,
@@ -1067,7 +1100,8 @@ mod tests {
             Some("main"),
             "/clones/app",
             Auth::Token(TOKEN),
-        );
+        )
+        .await;
         assert!(!on_command_line(&cmd, TOKEN), "{:?}", args_of(&cmd));
         let args = args_of(&cmd);
         let sep = args.iter().position(|a| a == "--").expect("a -- separator");
@@ -1095,10 +1129,10 @@ mod tests {
         assert!(env_config(&cmd).contains(&("credential.helper".into(), String::new())));
     }
 
-    #[test]
-    fn the_quiet_first_try_can_not_stop_to_ask() {
+    #[tokio::test]
+    async fn the_quiet_first_try_can_not_stop_to_ask() {
         let ctx = token_ctx(Some(TOKEN));
-        let cmd = clone_command(&ctx, GITHUB_URL, None, "/clones/app", Auth::Quiet);
+        let cmd = clone_command(&ctx, GITHUB_URL, None, "/clones/app", Auth::Quiet).await;
         // No token anywhere.
         assert!(!on_command_line(&cmd, TOKEN));
         assert_eq!(env_of(&cmd, "GIT_CONFIG_COUNT"), None);
@@ -1108,9 +1142,9 @@ mod tests {
         assert!(args.iter().any(|a| a == "credential.helper="), "{args:?}");
         assert!(asks_nothing(&cmd));
         // Without a token on file, a clone runs as it always did.
-        let plain = clone_command(&ctx, "https://gitlab.com/a/b", None, "/c", Auth::Default);
-        assert_eq!(env_of(&plain, "GIT_TERMINAL_PROMPT"), None);
+        let plain = clone_command(&ctx, "https://gitlab.com/a/b", None, "/c", Auth::Default).await;
         assert_eq!(env_of(&plain, "GIT_ASKPASS"), None);
+        assert_eq!(env_of(&plain, "GIT_CONFIG_COUNT"), None);
     }
 
     #[test]
@@ -1132,10 +1166,10 @@ mod tests {
         assert_eq!(token_ctx(None).token_for(GITHUB_URL), None);
     }
 
-    #[test]
-    fn ls_remote_keeps_the_token_off_the_command_line() {
+    #[tokio::test]
+    async fn ls_remote_keeps_the_token_off_the_command_line() {
         let ctx = token_ctx(Some(TOKEN));
-        let cmd = ls_remote_command(&ctx, GITHUB_URL, Some(TOKEN));
+        let cmd = ls_remote_command(&ctx, GITHUB_URL, Some(TOKEN)).await;
         assert!(!on_command_line(&cmd, TOKEN), "{:?}", args_of(&cmd));
         assert!(args_of(&cmd).iter().any(|a| a == GITHUB_URL));
         assert_eq!(
@@ -1227,7 +1261,7 @@ mod tests {
         let ctx = lab.ctx(Some(TOKEN));
         assert_eq!(fetch_token(&ctx, &path).await, Some(TOKEN));
 
-        let cmd = fetch_command(&ctx, &path, Some(TOKEN));
+        let cmd = fetch_command(&ctx, &path, Some(TOKEN)).await;
         assert!(!on_command_line(&cmd, TOKEN));
         assert_eq!(
             header_git_sends(&cmd, GITHUB_URL),
@@ -1242,7 +1276,6 @@ mod tests {
             args.iter().any(|a| a.starts_with("core.hooksPath=")),
             "{args:?}"
         );
-        assert!(args.iter().any(|a| a == "--no-recurse-submodules"));
 
         // The clone's own config changes how git talks HTTP: no token.
         assert!(lab.git(&path, &["config", "http.sslVerify", "false"]));

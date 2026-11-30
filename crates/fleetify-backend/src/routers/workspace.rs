@@ -239,10 +239,12 @@ async fn rename_entry(Json(b): Json<RenameBody>) -> Json<Value> {
 // ── /api/fs/git — branch + porcelain status + recent commits ─────
 // Faithful with workspace.py git_status: fan out 4 probes in parallel.
 async fn run_git(args: &[&str], cwd: &str) -> (String, i32) {
-    let cmd = fleetify_core::process::tokio_command("git")
-        .args(args)
-        .current_dir(cwd)
-        .output();
+    let cmd = async {
+        fleetify_core::git::tokio_command(Some(std::path::Path::new(cwd)), args)
+            .await
+            .output()
+            .await
+    };
     let out = match tokio::time::timeout(std::time::Duration::from_secs(5), cmd).await {
         Ok(Ok(o)) => o,
         _ => {
@@ -348,10 +350,12 @@ struct DiffQ {
 }
 
 async fn run_git_keep_out(args: Vec<String>, cwd: String) -> (String, i32) {
-    let cmd = fleetify_core::process::tokio_command("git")
-        .args(&args)
-        .current_dir(&cwd)
-        .output();
+    let cmd = async {
+        fleetify_core::git::tokio_command(Some(std::path::Path::new(&cwd)), &args)
+            .await
+            .output()
+            .await
+    };
     let out = match tokio::time::timeout(std::time::Duration::from_secs(8), cmd).await {
         Ok(Ok(o)) => o,
         _ => return (String::new(), -1),
@@ -730,6 +734,42 @@ fn search_project(root: &std::path::Path, q: &str, limit: usize) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    use axum::extract::Query;
+    use axum::Json;
+    use fleetify_core::git::trap::TrapRepo;
+
+    /// The Files panel's git status and diffs run git in whatever folder it
+    /// shows: none of the commands that folder's git config names runs.
+    #[tokio::test]
+    async fn the_git_panel_runs_no_command_the_folders_git_config_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let trap = TrapRepo::create(dir.path());
+        let path = trap.repo.to_string_lossy().into_owned();
+
+        let Json(status) = super::git_status(Query(super::PathQ { path: path.clone() })).await;
+        assert_eq!(status["branch"], "main", "{status}");
+        assert!(status["modified"].to_string().contains("a.txt"), "{status}");
+        trap.assert_untouched("the git status");
+
+        for (file, scope) in [
+            (None, "working"),
+            (None, "branch"),
+            (None, "auto"),
+            (Some("a.txt"), "auto"),
+        ] {
+            let Json(diff) = super::git_diff(Query(super::DiffQ {
+                path: path.clone(),
+                file: file.map(String::from),
+                scope: Some(scope.into()),
+            }))
+            .await;
+            if scope != "branch" {
+                assert!(diff["diff"].to_string().contains("+two"), "{diff}");
+            }
+            trap.assert_untouched(&format!("the {scope} diff of {file:?}"));
+        }
+    }
+
     #[test]
     fn the_editor_reads_only_regular_files_up_to_the_cap() {
         let dir = tempfile::tempdir().unwrap();

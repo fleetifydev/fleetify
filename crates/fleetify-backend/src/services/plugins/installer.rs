@@ -352,9 +352,12 @@ struct RunOutput {
 /// than writing on into a staging dir the caller has already removed. The
 /// URL follows `--`, and the destination goes in as a path, not a string.
 async fn clone_shallow(repo_url: &str, dest: &std::path::Path) -> RunOutput {
-    let mut cmd = fleetify_core::process::tokio_command("git");
-    cmd.args(["clone", "--depth", "1", "--single-branch", "--"])
-        .arg(repo_url)
+    let mut cmd = fleetify_core::git::tokio_command(
+        None,
+        &["clone", "--depth", "1", "--single-branch", "--"],
+    )
+    .await;
+    cmd.arg(repo_url)
         .arg(dest)
         .stdin(std::process::Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")

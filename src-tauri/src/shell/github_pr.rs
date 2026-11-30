@@ -86,18 +86,18 @@ pub fn push_url(origin: &Origin) -> String {
 /// (`fleetify_backend::services::clone::github_auth_env`): the token is in
 /// no URL and on no command line, and git stores it nowhere. The same
 /// environment turns the credential helper off and keeps git from prompting.
-fn push_command(
+/// The command comes from the hardened builder, like every git call.
+async fn push_command(
     folder: &Path,
     origin: &Origin,
     token: &str,
     refspecs: &[String],
 ) -> tokio::process::Command {
-    let mut cmd = fleetify_core::process::tokio_command("git");
-    cmd.arg("push")
-        .arg(push_url(origin))
-        .args(refspecs)
-        .current_dir(folder)
-        .envs(fleetify_backend::services::clone::github_auth_env(token))
+    let url = push_url(origin);
+    let mut args: Vec<&str> = vec!["push", &url];
+    args.extend(refspecs.iter().map(String::as_str));
+    let mut cmd = fleetify_core::git::tokio_command(Some(folder), &args).await;
+    cmd.envs(fleetify_backend::services::clone::github_auth_env(token))
         .stdin(std::process::Stdio::null());
     cmd
 }
@@ -576,7 +576,7 @@ pub async fn create_pr_via_link(
         }
     }
     refspecs.push(format!("HEAD:{branch}"));
-    let push = push_command(folder, &origin, token, &refspecs);
+    let push = push_command(folder, &origin, token, &refspecs).await;
     let (rc, _, err) = run_command(push, Duration::from_secs(60)).await;
     if rc != 0 {
         let msg = err.replace(token, "***");
@@ -954,9 +954,10 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
             "ok · skip local cleanup · #{pr_number} (worktree → next-round cleans up)"
         );
     } else {
+        // The names come from the PR on GitHub.
         let _ = run(
             "git",
-            &["checkout", &base_ref],
+            &["checkout", "--end-of-options", &base_ref, "--"],
             folder,
             Duration::from_secs(20),
         )
@@ -964,7 +965,7 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
         if let Some(branch) = &head_ref {
             let _ = run(
                 "git",
-                &["branch", "-D", branch],
+                &["branch", "-D", "--end-of-options", branch],
                 folder,
                 Duration::from_secs(10),
             )
@@ -1244,8 +1245,8 @@ mod tests {
         assert!(n2.starts_with("fleet/fleet-"));
     }
 
-    #[test]
-    fn the_pr_push_keeps_the_token_off_the_command_line() {
+    #[tokio::test]
+    async fn the_pr_push_keeps_the_token_off_the_command_line() {
         let token = "ghu_pushTestToken0123456789";
         let o = Origin {
             host: "GitHub.com".into(),
@@ -1254,14 +1255,17 @@ mod tests {
         };
         assert_eq!(push_url(&o), "https://github.com/foo/bar.git");
         let refspecs = vec!["HEAD:fleet/x-1".to_string()];
-        let cmd = push_command(Path::new("/repo"), &o, token, &refspecs);
+        let tmp = tempfile::tempdir().unwrap();
+        let cmd = push_command(tmp.path(), &o, token, &refspecs).await;
         let args: Vec<String> = cmd
             .as_std()
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
+        assert!(args.iter().all(|a| !a.contains(token)), "{args:?}");
+        let push = args.iter().position(|a| a == "push").expect("push");
         assert_eq!(
-            args,
+            args[push..],
             ["push", "https://github.com/foo/bar.git", "HEAD:fleet/x-1"]
         );
         // The token reaches git as the env-carried header the clone service

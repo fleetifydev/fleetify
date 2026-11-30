@@ -5,16 +5,42 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use fleetify_core::git::Profile as GitProfile;
 use fleetify_core::process::tokio_command;
 use serde_json::{json, Value};
 
 /// Run `git` or `gh` and return (exit_code, stdout, stderr).
 /// 8s default timeout — matches the Electron `gitExec` cap.
+///
+/// Git runs as `fleetify_core::git` builds Fleetify's own calls, and `gh`,
+/// which runs git itself, gets the same settings in its environment: neither
+/// runs a command the folder's git config names (an fsmonitor, a hook, a
+/// filter, an external diff, an ssh command…). Only [`commit`] runs the
+/// repo's hooks.
 pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i32, String, String) {
+    run_as(GitProfile::Fleetify, bin, args, cwd, timeout).await
+}
+
+/// [`run`], with `profile` for a git program.
+async fn run_as(
+    profile: GitProfile,
+    bin: &str,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+) -> (i32, String, String) {
     let fut = async {
-        let out = tokio_command(bin)
-            .args(args)
-            .current_dir(cwd)
+        let mut cmd = if is_program(bin, "git") {
+            fleetify_core::git::tokio_command_as(bin, profile, Some(cwd), args).await
+        } else {
+            let mut cmd = tokio_command(bin);
+            cmd.args(args).current_dir(cwd);
+            if is_program(bin, "gh") {
+                cmd.envs(fleetify_core::git::child_env("git", Some(cwd)).await);
+            }
+            cmd
+        };
+        let out = cmd
             // Nothing can answer a prompt here: fail fast instead of waiting
             // out the timeout on a credential or passphrase question.
             .stdin(std::process::Stdio::null())
@@ -34,6 +60,29 @@ pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i3
         Ok(r) => r,
         Err(_) => (-1, String::new(), format!("{bin} timed out")),
     }
+}
+
+/// The error envelope for a branch or base name git doesn't take, or would
+/// take for an option (see `fleetify_core::git::is_valid_branch_name`);
+/// `None` for a good one. The names come from the renderer, and from the
+/// repo's own config (`fleetify.baseBranch`).
+pub(crate) fn bad_branch_name(name: &str) -> Option<Value> {
+    if fleetify_core::git::is_valid_branch_name(name) {
+        None
+    } else {
+        Some(json!({
+            "ok": false,
+            "error": format!("'{name}' isn't a valid git branch name"),
+        }))
+    }
+}
+
+/// Whether `bin` (a name or a path) is `name`, with or without an extension.
+fn is_program(bin: &str, name: &str) -> bool {
+    Path::new(bin)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
 }
 
 async fn git(args: &[&str], cwd: &Path) -> (i32, String, String) {
@@ -326,6 +375,8 @@ async fn gh(args: &[&str], cwd: &Path) -> (i32, String, String) {
     });
 
     let mut cmd = tokio_command(gh_bin());
+    // The git gh runs runs no command the folder's git config names.
+    cmd.envs(fleetify_core::git::child_env("git", Some(cwd)).await);
     cmd.args(args)
         .current_dir(cwd)
         // No one can answer an interactive prompt (gh's own, or one from the
@@ -440,7 +491,12 @@ pub async fn get_context(folder: &Path) -> Value {
 
     let (mut plus, mut minus) = (0i64, 0i64);
     if let Some(b) = &base {
-        let (rc_d, num, _) = git(&["diff", "--numstat", &format!("{b}...HEAD")], folder).await;
+        let range = format!("{b}...HEAD");
+        let (rc_d, num, _) = git(
+            &["diff", "--numstat", "--end-of-options", &range, "--"],
+            folder,
+        )
+        .await;
         if rc_d == 0 {
             for line in num.lines() {
                 let mut it = line.split_whitespace();
@@ -466,7 +522,9 @@ pub async fn get_context(folder: &Path) -> Value {
                 "rev-list",
                 "--left-right",
                 "--count",
+                "--end-of-options",
                 &format!("{b}...origin/{b}"),
+                "--",
             ],
             folder,
         )
@@ -619,11 +677,14 @@ pub async fn list_branches(folder: &Path) -> Value {
 }
 
 pub async fn checkout(folder: &Path, branch: &str, force: bool) -> Value {
+    if let Some(bad) = bad_branch_name(branch) {
+        return bad;
+    }
     let mut args: Vec<&str> = vec!["checkout"];
     if force {
         args.push("-f");
     }
-    args.push(branch);
+    args.extend(["--end-of-options", branch, "--"]);
     let (rc, _o, err) = git(&args, folder).await;
     if rc == 0 {
         json!({ "ok": true })
@@ -632,12 +693,23 @@ pub async fn checkout(folder: &Path, branch: &str, force: bool) -> Value {
     }
 }
 
+/// The commit the user asks for (Commit & push): `git add .` and `git commit`
+/// with the repo's hooks, filters and signing, as `git commit` in their
+/// terminal runs them, so a project's pre-commit and commit-msg checks
+/// (formatters, lint-staged, message rules) hold for it as well. Every other
+/// commit Fleetify makes ([`snapshot`]'s, the Create PR flow's, a new repo's
+/// first) is its own and runs none of them.
 pub async fn commit(folder: &Path, message: &str) -> Value {
-    let (rc_a, _, _) = git(&["add", "."], folder).await;
+    commit_as(GitProfile::UserCommit, folder, message).await
+}
+
+async fn commit_as(profile: GitProfile, folder: &Path, message: &str) -> Value {
+    let timeout = Duration::from_secs(8);
+    let (rc_a, _, _) = run_as(profile, "git", &["add", "."], folder, timeout).await;
     if rc_a != 0 {
         return json!({ "ok": false, "error": "git add failed" });
     }
-    let (rc, out, err) = git(&["commit", "-m", message], folder).await;
+    let (rc, out, err) = run_as(profile, "git", &["commit", "-m", message], folder, timeout).await;
     if rc == 0 {
         json!({ "ok": true, "out": out.trim() })
     } else {
@@ -651,8 +723,9 @@ const LINKED_FOLDER_SNAPSHOT_REFUSAL: &str =
     "A session that runs in a terminal uses this folder. Fleetify commits nothing in it.";
 
 /// The commit the sidebar makes before it deletes a session: everything in
-/// the session's folder, as [`commit`] commits it, so that what the session
-/// left uncommitted isn't lost with it.
+/// the session's folder, as [`commit`] commits it but with none of the
+/// repo's hooks, so that what the session left uncommitted isn't lost with
+/// it.
 ///
 /// Never in the folder of a terminal-linked session. That folder is one a
 /// session in a terminal uses, and Fleetify changes nothing in it on its own,
@@ -671,7 +744,7 @@ pub async fn snapshot(folder: &Path, message: &str) -> Value {
             "error": LINKED_FOLDER_SNAPSHOT_REFUSAL,
         });
     }
-    commit(folder, message).await
+    commit_as(GitProfile::Fleetify, folder, message).await
 }
 
 pub async fn push(folder: &Path) -> Value {
@@ -758,11 +831,20 @@ pub async fn ensure_repo(folder: &Path, name: Option<&str>, email: Option<&str>)
 }
 
 pub async fn pull_latest(folder: &Path, base: &str) -> Value {
+    if let Some(bad) = bad_branch_name(base) {
+        return bad;
+    }
     let (rc1, _o, err1) = git(&["fetch", "origin"], folder).await;
     if rc1 != 0 {
         return json!({ "ok": false, "error": format!("fetch: {}", err1.trim()) });
     }
-    let (rc2, _o, err2) = git(&["pull", "--ff-only", "origin", base], folder).await;
+    // `pull` hands its refspecs to `fetch` without `--end-of-options`: the
+    // name check above is what keeps `base` a refspec there.
+    let (rc2, _o, err2) = git(
+        &["pull", "--ff-only", "--end-of-options", "origin", base],
+        folder,
+    )
+    .await;
     if rc2 == 0 {
         json!({ "ok": true })
     } else {
@@ -771,9 +853,16 @@ pub async fn pull_latest(folder: &Path, base: &str) -> Value {
 }
 
 pub async fn diff_summary(folder: &Path, base: &str) -> Value {
+    if let Some(bad) = bad_branch_name(base) {
+        return bad;
+    }
     let base_ref = format!("origin/{base}");
     let range = format!("{base_ref}...HEAD");
-    let (rc, out, err) = git(&["diff", "--numstat", &range], folder).await;
+    let (rc, out, err) = git(
+        &["diff", "--numstat", "--end-of-options", &range, "--"],
+        folder,
+    )
+    .await;
     if rc != 0 {
         return json!({ "ok": false, "error": err.trim() });
     }
@@ -1012,6 +1101,14 @@ pub async fn create_pr(
     method: Option<&str>,
     attribution: bool,
 ) -> Value {
+    for name in [base, feature_branch].into_iter().flatten() {
+        if let Some(bad) = Some(name)
+            .filter(|n| !n.is_empty())
+            .and_then(bad_branch_name)
+        {
+            return bad;
+        }
+    }
     let want_gh = matches!(method, Some("gh") | Some("cli"));
     let want_oauth = matches!(method, Some("oauth") | Some("link"));
 
@@ -2585,7 +2682,14 @@ pub async fn delete_remote_branch_gh(folder: &Path, branch: &str) -> Value {
     if branch.trim().is_empty() {
         return json!({ "ok": true, "noop": true });
     }
-    let (rc, _o, err) = git(&["push", "origin", "--delete", branch], folder).await;
+    if let Some(bad) = bad_branch_name(branch) {
+        return bad;
+    }
+    let (rc, _o, err) = git(
+        &["push", "--delete", "--end-of-options", "origin", branch],
+        folder,
+    )
+    .await;
     if rc == 0 || remote_delete_is_noop(&err) {
         json!({ "ok": true })
     } else {
@@ -2607,7 +2711,7 @@ async fn detect_default_branch(folder: &Path) -> Option<String> {
     //    without touching the actual remote `HEAD` ref or collaborators'
     //    clones. Only honour it when the branch still exists locally.
     let (rc, out, _) = git(&["config", "--get", "fleetify.baseBranch"], folder).await;
-    if rc == 0 && !out.trim().is_empty() {
+    if rc == 0 && fleetify_core::git::is_valid_branch_name(out.trim()) {
         let candidate = out.trim().to_string();
         let (rc_v, _, _) = git(
             &[
@@ -2631,11 +2735,13 @@ async fn detect_default_branch(folder: &Path) -> Option<String> {
     .await;
     if rc == 0 && !out.trim().is_empty() {
         let v = out.trim();
-        return Some(
-            v.split_once('/')
-                .map(|(_, b)| b.to_string())
-                .unwrap_or_else(|| v.to_string()),
-        );
+        let name = v
+            .split_once('/')
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_else(|| v.to_string());
+        if fleetify_core::git::is_valid_branch_name(&name) {
+            return Some(name);
+        }
     }
     // 3. Local fallbacks.
     for c in ["main", "master"] {
@@ -2670,27 +2776,11 @@ pub async fn set_base_branch(folder: &Path, new_branch: &str) -> Value {
     if trimmed.is_empty() {
         return json!({ "ok": false, "error": "branch name is required" });
     }
-    // Cheap sanity gate: git ref-name rules forbid spaces, control
-    // chars, leading dashes, and a few punctuation runs. Reject the
-    // obvious garbage here so the user gets a clear message instead
-    // of git's tersewall ("fatal: 'foo bar' is not a valid branch name").
-    if trimmed.contains(|c: char| c.is_whitespace() || c.is_control())
-        || trimmed.starts_with('-')
-        || trimmed.contains("..")
-        || trimmed.contains('~')
-        || trimmed.contains('^')
-        || trimmed.contains(':')
-        || trimmed.contains('?')
-        || trimmed.contains('*')
-        || trimmed.contains('[')
-        || trimmed.contains('\\')
-        || trimmed.ends_with('/')
-        || trimmed.ends_with(".lock")
-    {
-        return json!({
-            "ok": false,
-            "error": format!("'{trimmed}' isn't a valid git branch name")
-        });
+    // Git's branch-name rules, checked here so the user gets a clear
+    // message instead of git's terse one, and so no name reaches git as an
+    // option.
+    if let Some(bad) = bad_branch_name(trimmed) {
+        return bad;
     }
 
     let (rc_exists, _, _) = git(
@@ -2710,7 +2800,7 @@ pub async fn set_base_branch(folder: &Path, new_branch: &str) -> Value {
         let from = detect_default_branch(folder)
             .await
             .unwrap_or_else(|| "HEAD".to_string());
-        let (rc, _, err) = git(&["branch", trimmed, &from], folder).await;
+        let (rc, _, err) = git(&["branch", "--end-of-options", trimmed, &from], folder).await;
         if rc != 0 {
             return json!({
                 "ok": false,
@@ -2732,6 +2822,9 @@ pub async fn set_base_branch(folder: &Path, new_branch: &str) -> Value {
 /// (parity with main.cjs's syncMain — refreshes the local base branch
 /// without leaving the user stranded on it).
 pub async fn sync_main(folder: &Path, base: &str) -> Value {
+    if let Some(bad) = bad_branch_name(base) {
+        return bad;
+    }
     let prev = current_branch_str(folder)
         .await
         .unwrap_or_else(|| "HEAD".to_string());
@@ -2743,17 +2836,22 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
     if rcf != 0 {
         return json!({ "ok": false, "error": format!("fetch: {}", errf.trim()) });
     }
-    let (rcc, _o, errc) = git(&["checkout", base], folder).await;
+    let (rcc, _o, errc) = git(&["checkout", "--end-of-options", base, "--"], folder).await;
     if rcc != 0 {
         return json!({ "ok": false, "error": format!("checkout {base}: {}", errc.trim()) });
     }
     let upstream = format!("origin/{base}");
-    let (rcp, _o, errp) = git(&["merge", "--ff-only", &upstream], folder).await;
+    let (rcp, _o, errp) = git(
+        &["merge", "--ff-only", "--end-of-options", &upstream],
+        folder,
+    )
+    .await;
+    let restore = ["checkout", "--end-of-options", &prev, "--"];
     if rcp != 0 {
-        let _ = git(&["checkout", &prev], folder).await; // restore
+        let _ = git(&restore, folder).await;
         return json!({ "ok": false, "error": format!("merge --ff-only {upstream}: {}", errp.trim()) });
     }
-    let _ = git(&["checkout", &prev], folder).await;
+    let _ = git(&restore, folder).await;
     json!({ "ok": true, "base": base, "prevBranch": prev })
 }
 
@@ -2763,7 +2861,10 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
 /// behind the standalone "Sync <base>" action. Failure is reported but
 /// non-fatal — an offline / no-remote repo just leaves baseBehind unchanged.
 pub async fn fetch_base(folder: &Path, base: &str) -> Value {
-    let (rc, _o, err) = git(&["fetch", "origin", base], folder).await;
+    if let Some(bad) = bad_branch_name(base) {
+        return bad;
+    }
+    let (rc, _o, err) = git(&["fetch", "--end-of-options", "origin", base], folder).await;
     if rc != 0 {
         return json!({ "ok": false, "error": err.trim() });
     }
@@ -2784,7 +2885,10 @@ pub async fn carve_next_round(folder: &Path, branch: &str, base: &str) -> Value 
     // or the user may be offline. We just decide downstream whether to
     // carve from origin/<base> (if rev-parse confirms the ref landed) or
     // fall back to local <base>.
-    let _ = git(&["fetch", "origin", base], folder).await;
+    if let Some(bad) = bad_branch_name(branch).or_else(|| bad_branch_name(base)) {
+        return bad;
+    }
+    let _ = git(&["fetch", "--end-of-options", "origin", base], folder).await;
     let (rc_ref, _, _) = git(
         &[
             "rev-parse",
@@ -2802,7 +2906,19 @@ pub async fn carve_next_round(folder: &Path, branch: &str, base: &str) -> Value 
         base.to_string()
     };
 
-    let (rc, _o, err) = git(&["checkout", "--no-track", "-b", branch, &from], folder).await;
+    let (rc, _o, err) = git(
+        &[
+            "checkout",
+            "--no-track",
+            "-b",
+            branch,
+            "--end-of-options",
+            &from,
+            "--",
+        ],
+        folder,
+    )
+    .await;
     if rc == 0 {
         json!({
             "ok": true,
@@ -3150,6 +3266,156 @@ mod tests {
         // legacy StatusContext is never rerunnable
         assert_eq!(runs[1]["rerunnable"], false);
         assert_eq!(runs[1]["jobId"], serde_json::Value::Null);
+    }
+
+    /// The git card's reads, and the base and branch actions, run git in
+    /// whatever folder a session shows: none of the commands that folder's
+    /// git config names runs, and each still does its job.
+    #[tokio::test]
+    async fn the_git_card_runs_no_command_the_folders_git_config_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let repo = trap.repo.as_path();
+
+        let ctx = get_context(repo).await;
+        assert_eq!(ctx["branch"], "main", "{ctx}");
+        assert_eq!(ctx["baseBranch"], "main", "{ctx}");
+        trap.assert_untouched("get_context");
+        let wd = working_diff(repo).await;
+        assert_eq!(wd["plus"], 2, "{wd}");
+        trap.assert_untouched("working_diff");
+        let branches = list_branches(repo).await;
+        assert_eq!(branches["current"], "main", "{branches}");
+        trap.assert_untouched("list_branches");
+        preflight_check(repo).await;
+        trap.assert_untouched("preflight_check");
+        let summary = diff_summary(repo, "main").await;
+        assert_eq!(summary["baseRef"], "origin/main", "{summary}");
+        trap.assert_untouched("diff_summary");
+
+        for (what, result) in [
+            ("fetch_base", fetch_base(repo, "main").await),
+            ("pull_latest", pull_latest(repo, "main").await),
+            ("sync_main", sync_main(repo, "main").await),
+            ("checkout", checkout(repo, "feature", false).await),
+            (
+                "carve_next_round",
+                carve_next_round(repo, "next", "main").await,
+            ),
+            ("set_base_branch", set_base_branch(repo, "base2").await),
+        ] {
+            assert_eq!(result["ok"], true, "{what}: {result}");
+            trap.assert_untouched(what);
+        }
+        delete_remote_branch_gh(repo, "gone").await;
+        trap.assert_untouched("delete_remote_branch_gh");
+    }
+
+    /// A base or branch name that git would take for an option is refused
+    /// before git sees it, and so is a base the repo's own config names.
+    #[tokio::test]
+    async fn a_branch_name_git_could_take_for_an_option_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(&tmp.path().join("t"));
+        let repo = trap.repo.as_path();
+        let marker = tmp.path().join("option");
+        let evil = format!(
+            "--upload-pack=touch '{}'; git-upload-pack",
+            marker.to_string_lossy().replace('\\', "/")
+        );
+        for (what, result) in [
+            ("pull_latest", pull_latest(repo, &evil).await),
+            ("fetch_base", fetch_base(repo, &evil).await),
+            ("sync_main", sync_main(repo, &evil).await),
+            ("diff_summary", diff_summary(repo, &evil).await),
+            ("checkout", checkout(repo, "--orphan=x", false).await),
+            (
+                "carve_next_round base",
+                carve_next_round(repo, "next", &evil).await,
+            ),
+            (
+                "carve_next_round branch",
+                carve_next_round(repo, "-f", "main").await,
+            ),
+            ("set_base_branch", set_base_branch(repo, &evil).await),
+            (
+                "delete_remote_branch_gh",
+                delete_remote_branch_gh(repo, &evil).await,
+            ),
+        ] {
+            assert_eq!(result["ok"], false, "{what}: {result}");
+            assert!(!marker.exists(), "{what} ran a name as an option");
+        }
+
+        // A ref git's plumbing makes, and a config that names it.
+        let (rc, _, _) = git(&["update-ref", "refs/heads/--output=x", "HEAD"], repo).await;
+        assert_eq!(rc, 0);
+        let (rc, _, _) = git(&["config", "fleetify.baseBranch", "--output=x"], repo).await;
+        assert_eq!(rc, 0);
+        assert_eq!(detect_default_branch(repo).await.as_deref(), Some("main"));
+    }
+
+    /// The commit the sidebar makes before it deletes a session is
+    /// Fleetify's own: the repo's hooks don't run.
+    #[tokio::test]
+    async fn the_snapshot_before_a_delete_runs_no_command_the_repos_git_config_names() {
+        let _lock = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let r = snapshot(&trap.repo, "snapshot before delete").await;
+        assert_eq!(r["ok"], true, "{r}");
+        trap.assert_untouched("snapshot");
+    }
+
+    /// The commit the user asks for runs the repo's hooks, as `git commit`
+    /// in their terminal does; the fsmonitor still doesn't run.
+    #[tokio::test]
+    async fn the_users_own_commit_runs_the_repos_hooks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let r = commit(&trap.repo, "wip: main update").await;
+        assert_eq!(r["ok"], true, "{r}");
+        let markers = trap.markers();
+        assert!(
+            markers.iter().any(|m| m == "hook-pre-commit"),
+            "{markers:?}"
+        );
+        assert!(!markers.iter().any(|m| m == "fsmonitor"), "{markers:?}");
+    }
+
+    /// `gh` runs git itself (to push, to check out a merged PR's base): that
+    /// git runs none of the commands the folder's git config names either.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_git_gh_runs_runs_no_command_the_folders_git_config_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(&tmp.path().join("t"));
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let gh = bin.join("gh");
+        std::fs::write(&gh, "#!/bin/sh\nexec git \"$@\"\n").unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gh = gh.to_string_lossy();
+        let (rc, _, err) = run(
+            &gh,
+            &["status", "--porcelain"],
+            &trap.repo,
+            Duration::from_secs(30),
+        )
+        .await;
+        assert_eq!(rc, 0, "{err}");
+        trap.assert_untouched("gh running git status");
+        // The repo names its own upload-pack, so the fetch may be refused;
+        // it must not run it.
+        run(
+            &gh,
+            &["fetch", "origin"],
+            &trap.repo,
+            Duration::from_secs(30),
+        )
+        .await;
+        trap.assert_untouched("gh running git fetch");
     }
 
     fn git_available() -> bool {

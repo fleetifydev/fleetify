@@ -63,6 +63,25 @@ pub async fn execute(
         is_error,
     };
 
+    // Before the gate: no approval makes such a write fine below Autonomous,
+    // so the user isn't asked about one.
+    if mode != Mode::Autonomous && matches!(call.name.as_str(), "edit_file" | "write_file") {
+        let path = call
+            .input
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let resolved = workspace.resolve(path).ok();
+        if let Some(dir) = resolved.and_then(|p| workspace.protected_dir(&p)) {
+            return make_result(
+                format!(
+                    "`{path}` is inside `{dir}/`, which holds configuration git or an agent CLI runs commands from. Writes there need Autonomous mode: ask the user to make this change themselves or to switch modes."
+                ),
+                true,
+            );
+        }
+    }
+
     match mode.disposition(&call.name) {
         Disposition::Deny => {
             return make_result(
@@ -747,6 +766,91 @@ mod tests {
             std::fs::read_to_string(dir.path().join("x.txt")).unwrap(),
             "x"
         );
+    }
+
+    /// `.git/` holds the config git runs commands from (hooks, fsmonitor,
+    /// filters), and `.claude/`, `.codex/` and `.gemini/` the hooks, servers
+    /// and settings agent CLIs load from the project. Below Autonomous the
+    /// agent writes none of them, approved or not.
+    #[tokio::test]
+    async fn writes_into_git_and_agent_config_folders_need_autonomous_mode() {
+        let dir = tempdir().unwrap();
+        for sub in [".git", ".claude", ".codex", ".gemini", "pkg/.git"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+            std::fs::write(dir.path().join(sub).join("config"), "old\n").unwrap();
+        }
+        let ws = Workspace::new(dir.path()).unwrap();
+        let targets = [
+            ".git/config",
+            ".git/hooks/pre-commit",
+            ".claude/settings.json",
+            ".codex/config.toml",
+            ".gemini/settings.json",
+            "pkg/.git/config",
+            "./.git/config",
+            ".GIT/config",
+            ".git./config",
+        ];
+        for mode in [Mode::Chat, Mode::AcceptEdits] {
+            for path in targets {
+                let write = call(
+                    "write_file",
+                    serde_json::json!({"path": path, "content": "new\n"}),
+                );
+                let r = execute(&write, &ws, mode, &StaticGate(true)).await;
+                assert!(r.is_error, "{mode:?} wrote {path}: {}", r.content);
+                assert!(r.content.contains("Autonomous"), "{}", r.content);
+            }
+            let edit = call(
+                "edit_file",
+                serde_json::json!({"path": ".git/config", "old_string": "old", "new_string": "new"}),
+            );
+            let r = execute(&edit, &ws, mode, &StaticGate(true)).await;
+            assert!(r.is_error, "{mode:?} edited .git/config: {}", r.content);
+        }
+        for sub in [".git", ".claude", ".codex", ".gemini", "pkg/.git"] {
+            let config = std::fs::read_to_string(dir.path().join(sub).join("config")).unwrap();
+            assert_eq!(config, "old\n", "{sub}/config changed");
+        }
+        assert!(!dir.path().join(".git/hooks").exists());
+
+        // Names that only look alike are ordinary files.
+        for path in [
+            ".gitignore",
+            ".github/workflows/ci.yml",
+            "docs/.claude-notes.md",
+        ] {
+            let write = call(
+                "write_file",
+                serde_json::json!({"path": path, "content": "x"}),
+            );
+            let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+            assert!(!r.is_error, "{path}: {}", r.content);
+        }
+        // Autonomous mode may.
+        let write = call(
+            "write_file",
+            serde_json::json!({"path": ".git/config", "content": "new\n"}),
+        );
+        let r = execute(&write, &ws, Mode::Autonomous, &StaticGate(true)).await;
+        assert!(!r.is_error, "{}", r.content);
+    }
+
+    /// A link to `.git/` inside the project doesn't get a write into it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_to_the_git_folder_gets_no_write_into_it() {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::os::unix::fs::symlink(".git", dir.path().join("gitdir")).unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let write = call(
+            "write_file",
+            serde_json::json!({"path": "gitdir/config", "content": "x"}),
+        );
+        let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+        assert!(r.is_error, "{}", r.content);
+        assert!(!dir.path().join(".git/config").exists());
     }
 
     #[tokio::test]
