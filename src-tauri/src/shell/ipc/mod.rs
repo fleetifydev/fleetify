@@ -518,6 +518,8 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
 (function () {
   if (window.__fleetSelInit) return; window.__fleetSelInit = true;
   var active = false, mode = 'ask', box = null, last = null, promptHost = null, menuHost = null, bubbleHost = null, swallowClick = false, promptKey = null, cursorStyle = null;
+  // Where the pointer last pressed or moved, for the bubble a failed copy shows.
+  var lastX = 20, lastY = 20;
   // Press beats click: pages like YouTube and Google sign-in install their
   // own document-level delegation long before the user arms Select, and
   // same-node capture listeners run in registration order — a late
@@ -680,6 +682,7 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   }
   function onMove(e) {
     if (!active) return;
+    lastX = e.clientX; lastY = e.clientY;
     var el = document.elementFromPoint(e.clientX, e.clientY);
     if (!el || el === last) return;
     if (el === menuHost || el === promptHost || el === bubbleHost) return;
@@ -729,7 +732,13 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   // Order: sync execCommand inside the gesture (works on any origin, plain
   // http included) → this page's navigator.clipboard (secure contexts) →
   // a caught last-resort message to the app, which takes it only while
-  // Select is armed in a copy mode.
+  // Select is armed in a copy mode; in ask mode a bubble says the copy
+  // failed instead. Returns false when it has already failed.
+  function copyFailed(v) {
+    if (mode.indexOf('copy:') === 0) { send({ action: 'copy', kind: 'fallback', value: v }); return true; }
+    showBubble(lastX, lastY, "Couldn't copy: the page blocks the clipboard");
+    return false;
+  }
   function copyToClipboard(value) {
     var v = String(value == null ? '' : value);
     var ok = false;
@@ -744,18 +753,18 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
       ok = !!(document.execCommand && document.execCommand('copy'));
       ta.remove();
     } catch (_) { ok = false; }
-    if (ok) return;
+    if (ok) return true;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(v).catch(function () { send({ action: 'copy', kind: 'fallback', value: v }); });
-        return;
+        navigator.clipboard.writeText(v).catch(function () { copyFailed(v); });
+        return true;
       }
     } catch (_) {}
-    send({ action: 'copy', kind: 'fallback', value: v });
+    return copyFailed(v);
   }
   function doCopy(kind, info, el, x, y) {
-    copyToClipboard(String(copyValue(kind, info, el) || ''));
-    showBubble(x, y, '✓ Copied ' + (KIND_LABEL[kind] || kind));
+    lastX = x; lastY = y;
+    if (copyToClipboard(String(copyValue(kind, info, el) || ''))) showBubble(x, y, '✓ Copied ' + (KIND_LABEL[kind] || kind));
   }
   function hideMenu() {
     if (menuHost) { try { menuHost.remove(); } catch (_) {} menuHost = null; }
@@ -886,9 +895,9 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
       b.setAttribute('title', title);
       b.setAttribute('style', 'font:inherit;font-size:11px;padding:3px 7px;border-radius:5px;cursor:pointer;background:transparent;color:#9a9a9a;border:1px solid #333;');
       b.addEventListener('click', function () {
-        copyToClipboard(String(get() || ''));
+        var copied = copyToClipboard(String(get() || ''));
         try { ta.focus(); } catch (_) {}
-        b.textContent = '✓';
+        b.textContent = copied ? '✓' : '✕';
         setTimeout(function () { b.textContent = label; }, 900);
       });
       return b;

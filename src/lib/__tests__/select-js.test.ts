@@ -224,3 +224,43 @@ describe("the box stages the pick in the composer and never asks to send it", ()
     expect(SELECT_JS).not.toContain("submit");
   });
 });
+
+describe("a copy the page's clipboard refuses", () => {
+  /** A page where every in-page copy fails: no execCommand copy, no
+   *  Clipboard API. */
+  const blockedClipboard = (h: Harness) => {
+    (h.win.document as unknown as { execCommand: () => boolean }).execCommand = () => false;
+    Object.defineProperty(h.win.navigator, "clipboard", { value: undefined, configurable: true });
+  };
+  const bubbleText = (h: Harness) =>
+    [...h.win.document.documentElement.children, ...h.win.document.body.children]
+      .map((el) => (el as { shadowRoot?: { textContent?: string } }).shadowRoot?.textContent ?? "")
+      .join(" ");
+
+  it("in ask mode, says so in the page instead of asking the app, which takes copies only in a copy mode", () => {
+    const h = boot();
+    blockedClipboard(h);
+    fleet(h).__fleetStartSelect("ask");
+    h.rclick();
+    const host = [...h.win.document.documentElement.children, ...h.win.document.body.children].find(
+      (el) => (el as { shadowRoot?: unknown }).shadowRoot,
+    ) as unknown as { shadowRoot: { querySelectorAll: (s: string) => unknown[] } };
+    const copyCss = [...host.shadowRoot.querySelectorAll("button")].find(
+      (b) => ((b as { textContent?: string }).textContent || "") === "Copy CSS selector",
+    ) as { dispatchEvent: (e: Event) => boolean };
+    copyCss.dispatchEvent(new h.win.MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(String(h.win.location.href)).not.toContain("fleet.internal/pick/");
+    expect(bubbleText(h)).toContain("Couldn't copy");
+  });
+
+  it("in a copy mode, still hands the copy to the app", () => {
+    const h = boot();
+    blockedClipboard(h);
+    fleet(h).__fleetStartSelect("copy:css");
+    h.click();
+    const href = String(h.win.location.href);
+    expect(href).toContain("fleet.internal/pick/");
+    const msg = JSON.parse(decodeURIComponent(href.slice(href.indexOf("fleet.internal/pick/") + "fleet.internal/pick/".length)));
+    expect(msg).toMatchObject({ action: "copy", kind: "fallback" });
+  });
+});
