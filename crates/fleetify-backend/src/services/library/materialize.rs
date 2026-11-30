@@ -133,6 +133,9 @@ fn materialize_into(
                 RuleFormat::Cursor => {
                     // Standalone `.mdc` with rule-type frontmatter.
                     if let Some(dir) = cursor_rules_dir_for(&spec) {
+                        if let Some(folder) = folder_path(&spec) {
+                            inside_folder(&folder, &dir.join(format!("{}.mdc", item.slug)))?;
+                        }
                         let rule_type = spec.cursor_rule_type.unwrap_or_default();
                         let r = materializers::materialize_rule_cursor(
                             &dir,
@@ -155,6 +158,10 @@ fn materialize_into(
                     match (globs, folder_path(&spec)) {
                         (Some(globs), Some(folder)) => {
                             let github = folder.join(".github");
+                            let file = github
+                                .join("instructions")
+                                .join(format!("{}.instructions.md", item.slug));
+                            inside_folder(&folder, &file)?;
                             let r = materializers::materialize_rule_copilot_instructions(
                                 &github, &item.slug, globs, desc, &body,
                             )?;
@@ -401,6 +408,25 @@ fn push_paths(out: &mut Vec<Materialized>, provider: &str, paths: Vec<String>) {
     }
 }
 
+/// Refuse `target`, a file a folder-scoped rule writes, unless it resolves
+/// inside `folder`: a rule file, `.cursor` or `.github` there that is a
+/// symlink to somewhere else (or a dangling one) is not written through.
+/// One that points elsewhere inside the folder is fine.
+fn inside_folder(folder: &Path, target: &Path) -> Result<()> {
+    let outside = || {
+        anyhow::anyhow!(
+            "{} resolves outside {}; Fleetify writes nothing there",
+            target.display(),
+            folder.display()
+        )
+    };
+    crate::agentic::Workspace::new(folder)
+        .map_err(|_| outside())?
+        .resolve(&target.to_string_lossy())
+        .map(|_| ())
+        .map_err(|_| outside())
+}
+
 /// The folder a folder-scoped rule writes into, or `None` for global scope.
 fn folder_path(spec: &RuleSpec) -> Option<PathBuf> {
     if spec.scope == RuleScope::Folder {
@@ -424,7 +450,10 @@ fn merge_general_rule(
 ) -> Result<Option<RuleMergeRecord>> {
     match folder_path(spec) {
         Some(folder) => match rule_merge::project_rule_file(provider, &folder) {
-            Some(file) => Ok(Some(rule_merge::write_block(provider, slug, body, &file)?)),
+            Some(file) => {
+                inside_folder(&folder, &file)?;
+                Ok(Some(rule_merge::write_block(provider, slug, body, &file)?))
+            }
             None => Ok(None),
         },
         None => rule_merge::materialize_rule(provider, slug, body),
@@ -857,6 +886,108 @@ mod tests {
                 .unwrap()
                 .contains("Prefer tabs."));
         });
+    }
+
+    /// A folder-scoped rule is written only inside its folder: a rule file,
+    /// `.cursor` or `.github` there that is a symlink to somewhere else is
+    /// refused, and what it points at is left alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_rule_is_never_written_outside_its_folder() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("profile"), "keep\n").unwrap();
+        let folder_spec = |proj: &Path, format: RuleFormat, globs: Option<&str>| RuleSpec {
+            format,
+            scope: RuleScope::Folder,
+            folder: Some(proj.to_string_lossy().into_owned()),
+            globs: globs.map(str::to_string),
+            ..Default::default()
+        };
+        with_test_home(&home, || {
+            // The project's CLAUDE.md points outside it.
+            let proj = tmp.path().join("p1");
+            std::fs::create_dir_all(&proj).unwrap();
+            std::os::unix::fs::symlink(outside.join("profile"), proj.join("CLAUDE.md")).unwrap();
+            let (it, payload) = rule(
+                "r1",
+                &["claude-code"],
+                "Body.",
+                folder_spec(&proj, RuleFormat::General, None),
+            );
+            assert!(materialize_item(&it, &payload).is_err());
+
+            // The project's `.cursor` points outside it.
+            let proj = tmp.path().join("p2");
+            std::fs::create_dir_all(&proj).unwrap();
+            std::os::unix::fs::symlink(&outside, proj.join(".cursor")).unwrap();
+            let (it, payload) = rule(
+                "r2",
+                &["cursor"],
+                "Body.",
+                folder_spec(&proj, RuleFormat::Cursor, None),
+            );
+            assert!(materialize_item(&it, &payload).is_err());
+
+            // The project's `.github` points outside it.
+            let proj = tmp.path().join("p3");
+            std::fs::create_dir_all(&proj).unwrap();
+            std::os::unix::fs::symlink(&outside, proj.join(".github")).unwrap();
+            let (it, payload) = rule(
+                "r3",
+                &["github-copilot"],
+                "Body.",
+                folder_spec(&proj, RuleFormat::Copilot, Some("**/*.rs")),
+            );
+            assert!(materialize_item(&it, &payload).is_err());
+            let (it, payload) = rule(
+                "r4",
+                &["github-copilot"],
+                "Body.",
+                folder_spec(&proj, RuleFormat::Copilot, None),
+            );
+            assert!(materialize_item(&it, &payload).is_err());
+        });
+        assert_eq!(
+            std::fs::read_to_string(outside.join("profile")).unwrap(),
+            "keep\n"
+        );
+        let left: Vec<_> = std::fs::read_dir(&outside)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["profile"], "something was written outside");
+    }
+
+    /// A rule file that is a symlink inside the folder (AGENTS.md pointing
+    /// at CLAUDE.md, say) is still the folder's.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_rule_file_linked_inside_the_folder_is_still_written() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("CLAUDE.md"), "# Mine\n").unwrap();
+        std::os::unix::fs::symlink("CLAUDE.md", proj.join("AGENTS.md")).unwrap();
+        with_test_home(&home, || {
+            let (it, payload) = rule(
+                "tabs",
+                &["codex-cli"],
+                "Prefer tabs.",
+                RuleSpec {
+                    format: RuleFormat::General,
+                    scope: RuleScope::Folder,
+                    folder: Some(proj.to_string_lossy().into_owned()),
+                    ..Default::default()
+                },
+            );
+            materialize_item(&it, &payload).unwrap();
+        });
+        let body = std::fs::read_to_string(proj.join("CLAUDE.md")).unwrap();
+        assert!(body.contains("Prefer tabs."), "{body}");
     }
 
     #[test]
