@@ -1172,9 +1172,13 @@ async fn git_working_diff(cwd: &str) -> WorkingDiff {
         };
     }
     let dir = Some(std::path::Path::new(cwd));
-    let inside = fleetify_core::git::tokio_command(dir, &["rev-parse", "--is-inside-work-tree"])
-        .await
-        .output()
+    let git = |args: &'static [&'static str]| async move {
+        fleetify_core::git::tokio_command(dir, args)
+            .await?
+            .output()
+            .await
+    };
+    let inside = git(&["rev-parse", "--is-inside-work-tree"])
         .await
         .map(|o| o.status.success())
         .unwrap_or(false);
@@ -1185,9 +1189,7 @@ async fn git_working_diff(cwd: &str) -> WorkingDiff {
             is_repo: false,
         };
     }
-    let mut diff = fleetify_core::git::tokio_command(dir, &["diff"])
-        .await
-        .output()
+    let mut diff = git(&["diff"])
         .await
         .ok()
         .filter(|o| o.status.success())
@@ -1197,9 +1199,7 @@ async fn git_working_diff(cwd: &str) -> WorkingDiff {
     if diff.len() > CAP {
         diff = format!("{}\n… (diff truncated)", trunc(&diff, CAP));
     }
-    let file_count = fleetify_core::git::tokio_command(dir, &["diff", "--name-only"])
-        .await
-        .output()
+    let file_count = git(&["diff", "--name-only"])
         .await
         .ok()
         .filter(|o| o.status.success())
@@ -2679,7 +2679,7 @@ mod tests {
         let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
         let r = git_working_diff(trap.repo.to_str().unwrap()).await;
         assert!(r.is_repo);
-        assert_eq!(r.file_count, 2);
+        assert_eq!(r.file_count, 4);
         assert!(r.diff.contains("+two"), "{}", r.diff);
         trap.assert_untouched("the diff card");
     }

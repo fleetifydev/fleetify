@@ -168,8 +168,8 @@ impl CloneCtx {
         args: &[&str],
         cwd: Option<&Path>,
         auth: Auth<'_>,
-    ) -> tokio::process::Command {
-        let mut cmd = fleetify_core::git::tokio_command(cwd, args).await;
+    ) -> std::io::Result<tokio::process::Command> {
+        let mut cmd = fleetify_core::git::tokio_command(cwd, args).await?;
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         match auth {
             Auth::Default => {}
@@ -182,7 +182,7 @@ impl CloneCtx {
         }
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        cmd
+        Ok(cmd)
     }
 }
 
@@ -208,8 +208,16 @@ pub fn repo_name_from_url(url: &str) -> String {
 }
 
 /// Run a git command, returning `(rc, stdout, stderr)`, or rc -1 when it
-/// can't start or runs past `timeout_secs`.
-async fn run(mut cmd: tokio::process::Command, timeout_secs: u64) -> (i32, String, String) {
+/// couldn't be built (its config couldn't be read), can't start or runs
+/// past `timeout_secs`.
+async fn run(
+    cmd: std::io::Result<tokio::process::Command>,
+    timeout_secs: u64,
+) -> (i32, String, String) {
+    let mut cmd = match cmd {
+        Ok(cmd) => cmd,
+        Err(e) => return (-1, String::new(), e.to_string()),
+    };
     let output =
         tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output()).await;
     match output {
@@ -328,7 +336,7 @@ async fn clone_command(
     branch: Option<&str>,
     path: &str,
     auth: Auth<'_>,
-) -> tokio::process::Command {
+) -> std::io::Result<tokio::process::Command> {
     let partial = !matches!(auth, Auth::Token(_));
     ctx.git(&clone_args(url, branch, path, partial), None, auth)
         .await
@@ -340,7 +348,7 @@ async fn ls_remote_command(
     ctx: &CloneCtx,
     url: &str,
     token: Option<&str>,
-) -> tokio::process::Command {
+) -> std::io::Result<tokio::process::Command> {
     let mut cmd = ctx
         .git(
             &[
@@ -356,9 +364,9 @@ async fn ls_remote_command(
             None,
             token.map_or(Auth::Default, Auth::Token),
         )
-        .await;
+        .await?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd
+    Ok(cmd)
 }
 
 /// The token, when it may go along on a fetch in the existing clone at
@@ -421,7 +429,7 @@ async fn fetch_command(
     ctx: &CloneCtx,
     path: &Path,
     token: Option<&str>,
-) -> tokio::process::Command {
+) -> std::io::Result<tokio::process::Command> {
     match token {
         Some(token) => {
             ctx.git(
@@ -674,7 +682,9 @@ async fn clone_or_pull_with(
 /// exactly like `git clone` does.
 pub async fn check_accessible(url: &str) -> Result<(), CloneError> {
     let url = remote_url(url)?;
-    let mut cmd = fleetify_core::git::tokio_command(None, &["ls-remote", "--", url]).await;
+    let mut cmd = fleetify_core::git::tokio_command(None, &["ls-remote", "--", url])
+        .await
+        .map_err(|e| CloneError::Failed(e.to_string()))?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
@@ -755,7 +765,9 @@ async fn list_remote_branches_with(
     url: &str,
 ) -> Result<RemoteBranches, CloneError> {
     let url = remote_url(url)?;
-    let mut cmd = ls_remote_command(ctx, url, ctx.token_for(url)).await;
+    let mut cmd = ls_remote_command(ctx, url, ctx.token_for(url))
+        .await
+        .map_err(|e| CloneError::Failed(e.to_string()))?;
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await;
     match output {
         Err(_) => Err(CloneError::Failed("git ls-remote timed out".into())),
@@ -1184,7 +1196,8 @@ mod tests {
             "/clones/app",
             Auth::Token(TOKEN),
         )
-        .await;
+        .await
+        .expect("the command");
         assert!(!on_command_line(&cmd, TOKEN), "{:?}", args_of(&cmd));
         let args = args_of(&cmd);
         let sep = args.iter().position(|a| a == "--").expect("a -- separator");
@@ -1215,7 +1228,9 @@ mod tests {
     #[tokio::test]
     async fn the_quiet_first_try_can_not_stop_to_ask() {
         let ctx = token_ctx(Some(TOKEN));
-        let cmd = clone_command(&ctx, GITHUB_URL, None, "/clones/app", Auth::Quiet).await;
+        let cmd = clone_command(&ctx, GITHUB_URL, None, "/clones/app", Auth::Quiet)
+            .await
+            .expect("the command");
         // No token anywhere.
         assert!(!on_command_line(&cmd, TOKEN));
         assert_eq!(env_of(&cmd, "GIT_CONFIG_COUNT"), None);
@@ -1225,7 +1240,9 @@ mod tests {
         assert!(args.iter().any(|a| a == "credential.helper="), "{args:?}");
         assert!(asks_nothing(&cmd));
         // Without a token on file, a clone runs as it always did.
-        let plain = clone_command(&ctx, "https://gitlab.com/a/b", None, "/c", Auth::Default).await;
+        let plain = clone_command(&ctx, "https://gitlab.com/a/b", None, "/c", Auth::Default)
+            .await
+            .expect("the command");
         assert_eq!(env_of(&plain, "GIT_ASKPASS"), None);
         assert_eq!(env_of(&plain, "GIT_CONFIG_COUNT"), None);
     }
@@ -1252,7 +1269,9 @@ mod tests {
     #[tokio::test]
     async fn ls_remote_keeps_the_token_off_the_command_line() {
         let ctx = token_ctx(Some(TOKEN));
-        let cmd = ls_remote_command(&ctx, GITHUB_URL, Some(TOKEN)).await;
+        let cmd = ls_remote_command(&ctx, GITHUB_URL, Some(TOKEN))
+            .await
+            .expect("the command");
         assert!(!on_command_line(&cmd, TOKEN), "{:?}", args_of(&cmd));
         assert!(args_of(&cmd).iter().any(|a| a == GITHUB_URL));
         assert_eq!(
@@ -1344,7 +1363,9 @@ mod tests {
         let ctx = lab.ctx(Some(TOKEN));
         assert_eq!(fetch_token(&ctx, &path).await, Some(TOKEN));
 
-        let cmd = fetch_command(&ctx, &path, Some(TOKEN)).await;
+        let cmd = fetch_command(&ctx, &path, Some(TOKEN))
+            .await
+            .expect("the command");
         assert!(!on_command_line(&cmd, TOKEN));
         assert_eq!(
             header_git_sends(&cmd, GITHUB_URL),

@@ -13,7 +13,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::git::{run, without_credentials};
+use super::git::{run, run_as, without_credentials};
+use fleetify_core::git::Profile as GitProfile;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -86,20 +87,23 @@ pub fn push_url(origin: &Origin) -> String {
 /// (`fleetify_backend::services::clone::github_auth_env`): the token is in
 /// no URL and on no command line, and git stores it nowhere. The same
 /// environment turns the credential helper off and keeps git from prompting.
-/// The command comes from the hardened builder, like every git call.
+/// It is the user's push (Create PR), so it runs as theirs
+/// ([`GitProfile::UserAction`]): their pre-push hook runs, as with git push.
 async fn push_command(
     folder: &Path,
     origin: &Origin,
     token: &str,
     refspecs: &[String],
-) -> tokio::process::Command {
+) -> std::io::Result<tokio::process::Command> {
     let url = push_url(origin);
     let mut args: Vec<&str> = vec!["push", &url];
     args.extend(refspecs.iter().map(String::as_str));
-    let mut cmd = fleetify_core::git::tokio_command(Some(folder), &args).await;
+    let mut cmd =
+        fleetify_core::git::tokio_command_as("git", GitProfile::UserAction, Some(folder), &args)
+            .await?;
     cmd.envs(fleetify_backend::services::clone::github_auth_env(token))
         .stdin(std::process::Stdio::null());
-    cmd
+    Ok(cmd)
 }
 
 /// Run `cmd`, returning `(exit_code, stdout, stderr)`, or -1 when it can't
@@ -576,8 +580,11 @@ pub async fn create_pr_via_link(
         }
     }
     refspecs.push(format!("HEAD:{branch}"));
-    let push = push_command(folder, &origin, token, &refspecs).await;
-    let (rc, _, err) = run_command(push, Duration::from_secs(60)).await;
+    // The user's Create PR: their pre-push hook runs, as with git push.
+    let (rc, _, err) = match push_command(folder, &origin, token, &refspecs).await {
+        Ok(push) => run_command(push, Duration::from_secs(60)).await,
+        Err(e) => (-1, String::new(), e.to_string()),
+    };
     if rc != 0 {
         let msg = err.replace(token, "***");
         return fail("PUSH_REJECTED", msg.trim());
@@ -954,8 +961,10 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
             "ok · skip local cleanup · #{pr_number} (worktree → next-round cleans up)"
         );
     } else {
-        // The names come from the PR on GitHub.
-        let _ = run(
+        // The names come from the PR on GitHub. The user's Merge: the local
+        // checkout of the base runs with the repo's hooks and filters.
+        let _ = run_as(
+            GitProfile::UserAction,
             "git",
             &["checkout", "--end-of-options", &base_ref, "--"],
             folder,
@@ -963,7 +972,8 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
         )
         .await;
         if let Some(branch) = &head_ref {
-            let _ = run(
+            let _ = run_as(
+                GitProfile::UserAction,
                 "git",
                 &["branch", "-D", "--end-of-options", branch],
                 folder,
@@ -1256,7 +1266,9 @@ mod tests {
         assert_eq!(push_url(&o), "https://github.com/foo/bar.git");
         let refspecs = vec!["HEAD:fleet/x-1".to_string()];
         let tmp = tempfile::tempdir().unwrap();
-        let cmd = push_command(tmp.path(), &o, token, &refspecs).await;
+        let cmd = push_command(tmp.path(), &o, token, &refspecs)
+            .await
+            .expect("the command");
         let args: Vec<String> = cmd
             .as_std()
             .get_args()

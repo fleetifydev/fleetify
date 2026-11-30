@@ -2017,14 +2017,18 @@ pub async fn git_apply_recovery(
             return bad;
         }
     }
-    // The fixed actions go to the network through `git::run_network` (in a
-    // clone Fleetify manages, with the linked GitHub token in git's
-    // environment). `pull-rebase` is a fetch and then a local rebase, which
-    // checks files out with no token in its environment.
+    // The pull and pushes the user picks run as theirs (hooks, their ssh
+    // command and credentials); a command text from elsewhere doesn't. The
+    // fixed actions go to the network through `git::run_network`: in a clone
+    // Fleetify manages, with the linked GitHub token in git's environment.
+    // `pull-rebase` is a fetch and then a local rebase, which checks files
+    // out with no token in its environment.
+    let user = fleetify_core::git::Profile::UserAction;
     let timeout = std::time::Duration::from_secs(30);
     let (label, (rc, out, err)) = match action.as_str() {
         "pull-rebase" => {
             let fetched = git::run_network(
+                user,
                 &[
                     "-c",
                     "fetch.writeFetchHEAD=true",
@@ -2041,7 +2045,8 @@ pub async fn git_apply_recovery(
             if fetched.0 != 0 {
                 (label, fetched)
             } else {
-                let rebased = git::run("git", &["rebase", "FETCH_HEAD"], &folder_pb, timeout).await;
+                let rebase = ["rebase", "FETCH_HEAD"];
+                let rebased = git::run_as(user, "git", &rebase, &folder_pb, timeout).await;
                 (label, rebased)
             }
         }
@@ -2053,7 +2058,7 @@ pub async fn git_apply_recovery(
             };
             (
                 format!("git {}", args.join(" ")),
-                git::run_network(args, &folder_pb, timeout).await,
+                git::run_network(user, args, &folder_pb, timeout).await,
             )
         }
         "custom-command" => {
@@ -2157,7 +2162,10 @@ pub async fn git_apply_preflight_fix(
     }
 
     if action == "abort-rebase" {
-        let (rc, out, err) = git::run(
+        // The user's fix from the preflight dialog: a checkout, with the
+        // repo's hooks and filters.
+        let (rc, out, err) = git::run_as(
+            fleetify_core::git::Profile::UserAction,
             "git",
             &["rebase", "--abort"],
             &folder_pb,

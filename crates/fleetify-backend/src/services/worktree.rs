@@ -81,7 +81,7 @@ async fn git_with(
     auth: Option<&crate::services::clone::CloneAuth>,
 ) -> (i32, String, String) {
     let run = async {
-        let mut cmd = fleetify_core::git::tokio_command(Some(Path::new(cwd)), args).await;
+        let mut cmd = fleetify_core::git::tokio_command(Some(Path::new(cwd)), args).await?;
         if let Some(auth) = auth {
             cmd.envs(auth.env());
         }
@@ -106,12 +106,17 @@ async fn git_with(
         }
     };
     match out {
-        Ok(o) => (
-            o.status.code().unwrap_or(-1),
-            redact(&o.stdout),
-            redact(&o.stderr),
-        ),
-        Err(_) => (-1, String::new(), String::new()),
+        Ok(o) => {
+            let mut stderr = redact(&o.stderr);
+            if let Some(why) = fleetify_core::git::explain_failure(&stderr) {
+                stderr = format!(
+                    "{stderr}
+{why}"
+                );
+            }
+            (o.status.code().unwrap_or(-1), redact(&o.stdout), stderr)
+        }
+        Err(e) => (-1, String::new(), e.to_string()),
     }
 }
 
@@ -1044,7 +1049,7 @@ mod tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let trap = fleetify_core::git::trap::TrapRepo::create_without_filters(tmp.path());
         let repo = trap.repo.to_str().unwrap();
 
         ensure_session_branch(repo, "sess-aaaa", Some("trap"), Some("main"))
@@ -1068,6 +1073,29 @@ mod tests {
         assert!(remove_worktree(repo, &next).await);
         assert!(delete_local_branch(repo, &next_branch).await);
         trap.assert_untouched("the teardown");
+    }
+
+    /// A worktree whose checkout needs a filter of the repo's own (as
+    /// git-crypt's is) isn't made, and the error says why: Fleetify runs no
+    /// filter the repo names, and a checkout without it would write the
+    /// stored bytes.
+    #[tokio::test]
+    async fn a_worktree_that_needs_the_repos_own_filter_is_refused() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let repo = trap.repo.to_str().unwrap();
+        let err = ensure_worktree(repo, "sess-gggg", Some("trap"), Some("main"), None)
+            .await
+            .unwrap_err();
+        assert!(
+            err.0.contains("filter") && err.0.contains("Fleetify"),
+            "{}",
+            err.0
+        );
+        trap.assert_untouched("ensure_worktree");
     }
 
     /// A base or branch name from the request that git would take for an

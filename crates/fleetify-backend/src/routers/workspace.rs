@@ -241,7 +241,7 @@ async fn rename_entry(Json(b): Json<RenameBody>) -> Json<Value> {
 async fn run_git(args: &[&str], cwd: &str) -> (String, i32) {
     let cmd = async {
         fleetify_core::git::tokio_command(Some(std::path::Path::new(cwd)), args)
-            .await
+            .await?
             .output()
             .await
     };
@@ -352,7 +352,7 @@ struct DiffQ {
 async fn run_git_keep_out(args: Vec<String>, cwd: String) -> (String, i32) {
     let cmd = async {
         fleetify_core::git::tokio_command(Some(std::path::Path::new(&cwd)), &args)
-            .await
+            .await?
             .output()
             .await
     };

@@ -333,30 +333,47 @@ pub struct PrSummaryContext {
 ///
 /// `None` means the range couldn't be read at all (not a repo / bad base).
 pub async fn pr_summary_context(path: &Path, base: &str) -> Option<PrSummaryContext> {
+    // The base comes from the renderer: git takes `--output=…` for an option.
+    if !fleetify_core::git::is_valid_branch_name(base) {
+        return None;
+    }
     let range_dot3 = format!("{base}...HEAD");
     let range_dot2 = format!("{base}..HEAD");
 
     let (files_ok, files_out) = git_out(
         path,
-        &["diff", "--name-status", &range_dot3],
+        &[
+            "diff",
+            "--name-status",
+            "--end-of-options",
+            &range_dot3,
+            "--",
+        ],
         Duration::from_secs(5),
     )
     .await;
     let (log_ok, log_out) = git_out(
         path,
-        &["log", "--oneline", "--no-decorate", &range_dot2],
+        &[
+            "log",
+            "--oneline",
+            "--no-decorate",
+            "--end-of-options",
+            &range_dot2,
+            "--",
+        ],
         Duration::from_secs(5),
     )
     .await;
     let (stat_ok, stat_out) = git_out(
         path,
-        &["diff", "--shortstat", &range_dot3],
+        &["diff", "--shortstat", "--end-of-options", &range_dot3, "--"],
         Duration::from_secs(5),
     )
     .await;
     let (diff_ok, diff_out) = git_out(
         path,
-        &["diff", "--unified=2", &range_dot3],
+        &["diff", "--unified=2", "--end-of-options", &range_dot3, "--"],
         Duration::from_secs(8),
     )
     .await;
@@ -488,25 +505,28 @@ pub async fn review_diff(
     tool: Option<String>,
 ) -> Value {
     let base = base_branch.unwrap_or_else(|| "main".to_string());
+    if let Some(bad) = git::bad_branch_name(&base) {
+        return bad;
+    }
     let path = PathBuf::from(&folder);
     let range = format!("{base}...HEAD");
 
     let (cf_ok, cf_out) = git_out(
         &path,
-        &["diff", "--name-status", &range],
+        &["diff", "--name-status", "--end-of-options", &range, "--"],
         Duration::from_secs(5),
     )
     .await;
     let (cd_ok, cd_out) = git_out(
         &path,
-        &["diff", "--unified=3", &range],
+        &["diff", "--unified=3", "--end-of-options", &range, "--"],
         Duration::from_secs(8),
     )
     .await;
     let (wd_ok, wd_out) = git_out(&path, &["diff", "--unified=3"], Duration::from_secs(8)).await;
     let (st_ok, st_out) = git_out(
         &path,
-        &["diff", "--shortstat", &range],
+        &["diff", "--shortstat", "--end-of-options", &range, "--"],
         Duration::from_secs(5),
     )
     .await;
@@ -823,6 +843,45 @@ pub fn tokenize_command(input: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A base branch from the renderer that git would take for an option
+    /// (`--output=<file>` writes a file) is refused before git sees it.
+    #[tokio::test]
+    async fn a_base_git_could_take_for_an_option_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("r");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "i",
+            ],
+        ] {
+            let out = fleetify_core::git::trap::isolated(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+        }
+        let evil = format!("--output={}", tmp.path().join("written").display());
+        assert!(pr_summary_context(&repo, &evil).await.is_none());
+        let r = review_diff(repo.to_string_lossy().into_owned(), Some(evil), None).await;
+        assert_eq!(r["ok"], false, "{r}");
+        let written: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("written"))
+            .collect();
+        assert!(written.is_empty(), "git wrote {written:?}");
+    }
 
     async fn git_ok(args: &[&str], p: &Path) -> bool {
         git::run("git", args, p, Duration::from_secs(10)).await.0 == 0

@@ -202,6 +202,7 @@ async fn git_state(root: &Path) -> Option<String> {
     }
     let branch_out = fleetify_core::git::tokio_command(Some(root), &["branch", "--show-current"])
         .await
+        .ok()?
         .output()
         .await
         .ok()?;
@@ -217,6 +218,7 @@ async fn git_state(root: &Path) -> Option<String> {
         &["status", "--porcelain", "--untracked-files=no"],
     )
     .await
+    .ok()?
     .output()
     .await
     .ok()?;
