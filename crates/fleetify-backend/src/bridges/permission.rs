@@ -168,6 +168,20 @@ impl PermissionSession {
     }
 }
 
+/// Whether `tool_name` is asked about every time, whatever "Always allow"
+/// said before: the browser's `eval`, which runs any script in whatever page
+/// the browser is on, so one approval can't stand for the next. Matched as
+/// the agents name it: `mcp__fleet_browser__eval`, `fleet_browser.eval`,
+/// `fleet_browser_eval` and the like, in any letter case.
+pub fn never_always_allowed(tool_name: &str) -> bool {
+    let name = tool_name.to_ascii_lowercase();
+    let Some(rest) = name.strip_suffix("eval") else {
+        return false;
+    };
+    let server = rest.trim_end_matches(['_', '.', '/', ':', '-']);
+    server.len() < rest.len() && server.ends_with("fleet_browser")
+}
+
 /// What one permission prompt asks the user to approve, read from the tool
 /// name and input a bridge passes to its [`PermissionHandler`].
 #[derive(Debug, Clone, PartialEq)]
@@ -204,10 +218,18 @@ pub fn subject(tool_name: &str, input: &Value) -> Subject {
     let acp_call = input
         .get("toolCall")
         .filter(|c| c.is_object() && input.get("options").is_some_and(Value::is_array));
-    if let Some(call) = acp_call {
-        return acp_subject(tool_name, call);
+    let mut subject = match acp_call {
+        Some(call) => acp_subject(tool_name, call),
+        None => claude_subject(tool_name, input),
+    };
+    let acp_title = acp_call
+        .and_then(|c| c.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if never_always_allowed(tool_name) || never_always_allowed(acp_title) {
+        subject.always_key = None;
     }
-    claude_subject(tool_name, input)
+    subject
 }
 
 fn claude_subject(tool: &str, input: &Value) -> Subject {
@@ -339,7 +361,9 @@ fn codex_details(params: &Value) -> String {
 
 /// An ACP `toolCall`: the card shows the command or path in its
 /// `rawInput`, else the whole `rawInput`, else its locations, else its
-/// title. The always-allow key adds the tool name, kind and title.
+/// title. The always-allow key adds the tool name, kind and title. A call
+/// that names only a kind or a title has nothing to scope it to, so it can't
+/// be always-allowed.
 fn acp_subject(tool: &str, call: &Value) -> Subject {
     let title = call.get("title").and_then(Value::as_str).unwrap_or("");
     let kind = call.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -356,15 +380,15 @@ fn acp_subject(tool: &str, call: &Value) -> Subject {
         })
         .unwrap_or_default();
     let (summary, target) = match (raw.and_then(raw_target), raw) {
-        (Some(t), _) => (t.clone(), t),
-        (None, Some(r)) => (pretty(r), compact(r)),
+        (Some(t), _) => (t.clone(), Some(t)),
+        (None, Some(r)) => (pretty(r), Some(compact(r))),
         (None, None) if !locations.is_empty() => {
             let listed = locations.join("\n");
-            (listed.clone(), listed)
+            (listed.clone(), Some(listed))
         }
         (None, None) => {
             let name = if title.is_empty() { tool } else { title };
-            (name.to_string(), name.to_string())
+            (name.to_string(), None)
         }
     };
     Subject {
@@ -372,7 +396,7 @@ fn acp_subject(tool: &str, call: &Value) -> Subject {
         description: None,
         summary,
         input: call.clone(),
-        always_key: Some(key(&[tool, kind, title, &target])),
+        always_key: target.map(|t| key(&[tool, kind, title, &t])),
     }
 }
 
@@ -722,6 +746,85 @@ mod tests {
         assert!(shown[0]["command"].as_str().unwrap().contains(&long));
         assert_eq!(shown[0]["input"], input);
         assert_eq!(shown[0]["can_always_allow"], true);
+    }
+
+    /// The browser's eval runs any script in whatever page the browser is
+    /// on, so one approval can't stand for the next: it is never
+    /// always-allowed, under any of the names the agents give it.
+    #[tokio::test]
+    async fn browser_eval_is_never_always_allowed() {
+        let (_s, h, shown) = answering_session(true, true);
+        for name in [
+            "mcp__fleet_browser__eval",
+            "MCP__FLEET_BROWSER__EVAL",
+            "fleet_browser.eval",
+            "fleet_browser_eval",
+            "fleet_browser/eval",
+        ] {
+            let input = json!({"script": "document.title"});
+            assert!(subject(name, &input).always_key.is_none(), "{name}");
+            let before = shown.lock().unwrap().len();
+            assert!(h(name.into(), input.clone()).await);
+            assert!(h(name.into(), input).await);
+            let shown = shown.lock().unwrap();
+            assert_eq!(shown.len(), before + 2, "{name} asks every time");
+            assert_eq!(shown[before]["can_always_allow"], false, "{name}");
+        }
+        // An ACP agent names it in its tool call's title.
+        let acp = json!({
+            "sessionId": "s", "options": [],
+            "toolCall": {"title": "fleet_browser.eval", "kind": "other",
+                         "rawInput": {"script": "document.title"}},
+        });
+        assert!(subject("fleet_browser.eval", &acp).always_key.is_none());
+        // The browser's other tools still can be always-allowed.
+        assert!(subject(
+            "mcp__fleet_browser__navigate",
+            &json!({"url": "http://localhost:3000"})
+        )
+        .always_key
+        .is_some());
+    }
+
+    #[test]
+    fn only_the_browsers_eval_is_never_always_allowed() {
+        for name in [
+            "mcp__fleet_browser__eval",
+            "fleet_browser.eval",
+            "fleet_browser_eval",
+        ] {
+            assert!(never_always_allowed(name), "{name}");
+        }
+        for name in [
+            "mcp__fleet_browser__navigate",
+            "mcp__fleet_browser__evaluate_later",
+            "mcp__other__eval",
+            "Bash",
+            "eval",
+            "",
+        ] {
+            assert!(!never_always_allowed(name), "{name}");
+        }
+    }
+
+    /// An ACP request with no raw input and no locations names only a kind
+    /// or a title the agent chose: nothing that narrow to scope to.
+    #[test]
+    fn an_acp_prompt_with_only_a_kind_or_title_cannot_be_always_allowed() {
+        for call in [
+            json!({"kind": "other"}),
+            json!({"title": "Run the thing", "kind": "execute"}),
+            json!({"title": "Run the thing", "kind": "execute", "rawInput": {}}),
+        ] {
+            let params = json!({"sessionId": "s", "options": [], "toolCall": call});
+            let s = subject("other", &params);
+            assert!(s.always_key.is_none(), "{call}");
+        }
+        // Locations are concrete.
+        let params = json!({"sessionId": "s", "options": [],
+                            "toolCall": {"kind": "read", "locations": [{"path": "/p/a.rs"}]}});
+        assert_eq!(subject("read", &params).summary, "/p/a.rs");
+        assert!(subject("read", &params).always_key.is_some());
     }
 
     /// An agent chooses its tool call's title and kind as well as the
