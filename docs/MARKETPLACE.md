@@ -130,33 +130,47 @@ POST /api/plugins/install  { source_id, plugin_path, scope, secrets,
      → place at ~/.fleetify/plugins/<name>/
      → materialize(provider) for each provider → MCP → registry
 POST /api/plugins/{id}/update  { expected_version, expected_declares,
-                                 confirm_inventory, unattended }
+                                 confirm_inventory, attended }
 POST /api/plugins/{id}/uninstall
   └─ remove the paths the install recorded → drop the MCP servers it added
      (and their stored sign-ins) → rm the install dir
 ```
 
 **What the user was shown.** `services/plugins/inventory.rs` reads a plugin's
-real inventory from its files (MCP servers with their commands and URLs, hooks,
-commands, skills, sub-agents, templates, workflows). An install or update whose
-inventory exceeds the counts the user was shown answers 409
-`inventory_exceeds_declared` with the inventory and its `fingerprint`, and goes
-ahead only when the request repeats that fingerprint in `confirm_inventory`. A
-clone whose version isn't `expected_version` answers 409 `version_mismatch`.
-An `unattended` update (the launch sweep) that adds or changes an MCP server or
-a hook, or adds a command, answers 409 `update_needs_review`; the Installed tab
-shows it until the user applies it.
+real inventory from its files (MCP servers with their commands, URLs and the
+names of their env vars, headers and sign-in settings; hooks, commands, skills,
+sub-agents, templates, workflows) and digests every file but `.git`. An install
+or update whose inventory exceeds the counts the user was shown (sub-agents
+share the `templates` count; Codex prompts may be listed under `prompts`)
+answers 409 `inventory_exceeds_declared` with the inventory and a `fingerprint`
+of the whole file tree, and goes ahead only when the request repeats that
+fingerprint in `confirm_inventory`. A clone whose version isn't
+`expected_version` answers 409 `version_mismatch`. An update without
+`attended: true` (the launch sweep, or a request that doesn't say) answers 409
+`update_needs_review` when it adds or redefines an MCP server, adds a command,
+installs for more agents, requires a new secret, or adds or changes any file
+other than inert ones (readmes, licences, changelogs, images) and markdown whose
+frontmatter is unchanged; the Installed tab shows it until the user applies it.
 
 **MCP servers.** A plugin's servers join the shared registry only under names
-that are free; a name already taken is skipped, and `fleet_` names are refused.
-The install records the names it added (`mcp_servers` in its state entry), and
-update, secret edits, disable and uninstall touch only those.
+that are free; a name already taken is skipped, and `fleet_` names and names
+outside `[A-Za-z0-9_-]{1,64}` are refused. The install records the names it
+added (`mcp_servers` in its state entry), and update, secret edits, disable and
+uninstall touch only those. A server the user adds under such a name later is
+the user's. A plugin's `oauth` block isn't installed: signing in to a plugin's
+server always runs discovery with its checks.
+
+**Files.** Each path an install writes is recorded with a digest of what it
+wrote. Disable, update and uninstall remove a path only while it still matches;
+one the user edited stays.
 
 State (master enable, per-scope user/project/agent toggles, recorded paths and
 MCP servers) lives in `~/.fleetify/plugin_state.json`. The master toggle is
 enforced: off removes the plugin's files from the agents' homes, keeps its MCP
 servers out of sessions and probes, and hides its templates, workflows and
-commands. Per-scope toggles are recorded but not enforced yet.
+commands. If the file can't be read, every plugin counts as off. Per-scope
+toggles are recorded but not enforced yet, so the UI offers no per-project
+install, no add or remove scope controls and no per-scope uninstall.
 
 ## 6. The marketplace repo
 

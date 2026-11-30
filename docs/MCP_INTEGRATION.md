@@ -171,13 +171,20 @@ server URL's origin) and `binding.token_url`. It is sent only to a server whose
 URL has that origin, and refreshed only at that token endpoint; otherwise the
 server shows as needing sign-in. Tokens stored before bindings existed are bound
 once at startup to the server their name points at then; one whose server is
-gone stays unbound and is never sent.
+gone, or whose name a plugin owns, stays unbound and is never sent. Deleting a
+server deletes its token.
 
 Discovery (`mcp_oauth_discovery.rs`) checks that the protected-resource
 metadata's `resource` names the server (RFC 9728 §3.3) and that the
 authorization-server metadata's `issuer` is that server (RFC 8414 §3.3). Every
 URL it uses must be https; plain http is allowed only to this computer, and only
-for a server the user added rather than a plugin.
+for a server the user added rather than a plugin. Its client, and the token
+client, follow no redirect. A plugin's server always signs in through discovery,
+never through an `oauth` block.
+
+Server names must match `[A-Za-z0-9_-]{1,64}`: emitters splice them into config
+keys. The registry refuses other names, and every emitter skips one already
+stored.
 
 ---
 
