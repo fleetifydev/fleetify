@@ -34,7 +34,7 @@ pub async fn discover(
     redirect_uri: &str,
     user_added: bool,
 ) -> Result<DiscoveredOauth> {
-    let client = fleetify_core::tls::http_client();
+    let client = oauth_client();
     checked_url(server_url, user_added)?;
 
     // 1. Protected Resource Metadata (RFC 9728).
@@ -160,6 +160,16 @@ pub(crate) fn resource_matches(resource: &str, server_url: &str) -> bool {
     let rp = r.path().trim_end_matches('/');
     let sp = s.path().trim_end_matches('/');
     rp.is_empty() || sp == rp || sp.starts_with(&format!("{rp}/"))
+}
+
+/// The client for OAuth discovery, registration and token requests. It
+/// follows no redirect: each URL it fetches was checked, and a redirect
+/// would carry the request (a code, a refresh token) somewhere unchecked.
+pub(crate) fn oauth_client() -> reqwest::Client {
+    fleetify_core::tls::http_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client with prebuilt TLS settings builds")
 }
 
 async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value> {
@@ -546,6 +556,44 @@ mod tests {
             &server,
             serde_json::json!({ "resource": format!("{base}/mcp"), "authorization_servers": [base] }),
             asm,
+        )
+        .await;
+        assert!(
+            discover(&format!("{base}/mcp"), None, "http://127.0.0.1:1/cb", true)
+                .await
+                .is_err()
+        );
+    }
+
+    /// Discovery follows no redirect: each URL it fetches was checked, and a
+    /// redirect could send it anywhere.
+    #[tokio::test]
+    async fn discover_follows_no_redirect() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        let server = wiremock::MockServer::start().await;
+        let base = server.uri();
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-protected-resource/mcp"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("Location", format!("{base}/moved").as_str()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/moved"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "resource": format!("{base}/mcp"),
+                "authorization_servers": [base],
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        mock_metadata(
+            &server,
+            serde_json::json!({ "resource": format!("{base}/mcp"), "authorization_servers": [base] }),
+            endpoints(&base),
         )
         .await;
         assert!(

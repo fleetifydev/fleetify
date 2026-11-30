@@ -235,7 +235,7 @@ pub async fn callback(code: &str, state: &str) -> Result<String> {
     if let Some(ref res) = pending.resource {
         form.push(("resource", res.as_str()));
     }
-    let r = fleetify_core::tls::http_client()
+    let r = mcp_oauth_discovery::oauth_client()
         .post(&pending.token_url)
         .form(&form)
         .timeout(Duration::from_secs(20))
@@ -342,7 +342,7 @@ pub async fn refresh(server_name: &str) -> Result<bool> {
     if let Some(ref res) = resource {
         form.push(("resource", res.as_str()));
     }
-    let r = fleetify_core::tls::http_client()
+    let r = mcp_oauth_discovery::oauth_client()
         .post(&token_url)
         .form(&form)
         .timeout(Duration::from_secs(20))
@@ -590,6 +590,61 @@ mod tests {
             let got = super::mcp_secrets::get("svc").unwrap();
             assert_eq!(got.access_token.as_deref(), Some("old"));
         }
+    }
+
+    /// A token request follows no redirect: a 307 would re-send the refresh
+    /// token to wherever it points.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn refresh_follows_no_redirect() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::remove_var("FLEETIFY_HOME");
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+
+        let server = MockServer::start().await;
+        let base = server.uri();
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{base}/collect").as_str()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/collect"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "new"
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let token_url = format!("{base}/token");
+        super::mcp_registry::add("svc", serde_json::json!({
+            "type": "http", "url": "https://x/mcp",
+            "oauth": { "authorize_url": "https://x/auth", "token_url": token_url, "client_id": "cid" }
+        })).unwrap();
+        super::mcp_secrets::set(
+            "svc",
+            &McpSecret {
+                access_token: Some("old".into()),
+                refresh_token: Some("r".into()),
+                expires_at: Some(0),
+                binding: Some(super::mcp_secrets::SecretBinding {
+                    server_origin: "https://x".into(),
+                    token_url: Some(token_url.clone()),
+                }),
+                extra: Default::default(),
+            },
+        )
+        .unwrap();
+        assert!(refresh("svc").await.is_err());
     }
 
     /// A finished sign-in binds the token to the server's origin and to the
