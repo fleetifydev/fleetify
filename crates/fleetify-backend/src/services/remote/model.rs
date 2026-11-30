@@ -169,6 +169,8 @@ where
 }
 
 pub(crate) const NAME_MAX_CHARS: usize = 64;
+/// What the user is told about a port that isn't one.
+pub(crate) const BAD_PORT: &str = "Ports run from 1 to 65535.";
 const HOST_MAX_LEN: usize = 253;
 const USER_MAX_LEN: usize = 64;
 const IDENTITY_MAX_LEN: usize = 512;
@@ -209,7 +211,7 @@ impl ConnectionInput {
             }
         }
         if self.port == Some(0) {
-            return Err("Ports run from 1 to 65535.".into());
+            return Err(BAD_PORT.into());
         }
         if let Some(path) = self.default_path.as_deref() {
             if !is_absolute_remote_path(path) {

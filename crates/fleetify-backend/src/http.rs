@@ -12,8 +12,8 @@ use crate::access::{self, AccessPolicy};
 use crate::log_budget::LogBudget;
 use crate::routers::{
     accounts, auth as auth_router, browser, chat, cli_sessions, docker, events, fleet, fs, groups,
-    internal, library, marketplace, mcp, messages, plugins, prompt, prompts, providers, routing,
-    runtime, sessions, ssh, user, workflows, workspace, AppState,
+    internal, library, marketplace, mcp, messages, plugins, prompt, prompts, providers, remote,
+    routing, runtime, sessions, ssh, user, workflows, workspace, AppState,
 };
 use crate::ui::{self, UiAssets, UiFiles};
 
@@ -34,6 +34,7 @@ pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Route
         .merge(groups::router())
         .merge(fs::router())
         .merge(ssh::router())
+        .merge(remote::router())
         .merge(docker::router())
         .merge(providers::router())
         .merge(accounts::router())
@@ -54,10 +55,13 @@ pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Route
 
     // Loopback-gated internal endpoints (no JWT auth): each handler checks
     // the internal secret, sent as `X-Fleet-Internal: <secret>` or, on the
-    // MCP permission route, `Authorization: Bearer <secret>`. Mounted at
+    // MCP permission route, `Authorization: Bearer <secret>`; the remote
+    // askpass route checks its ssh run's one-shot token instead. Mounted at
     // `/api/internal`, which the access guard asks for no API token: the
     // shell and the agents' helper processes call them with the secret.
-    let internal_api = internal::router().merge(browser::internal_router());
+    let internal_api = internal::router()
+        .merge(browser::internal_router())
+        .merge(remote::internal_router());
 
     // The report route's log lines have a budget of their own.
     let csp_log = Arc::new(LogBudget::default());
@@ -73,6 +77,7 @@ pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Route
         .merge(events::router())
         .merge(chat::router())
         .merge(browser::ws_router())
+        .merge(remote::ws_router())
         .with_state(state);
 
     // The nested routers have no fallback of their own, so a path under

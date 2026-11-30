@@ -6,7 +6,8 @@
 //! holds the connection states and events the UI shows, and `manager` keeps
 //! one live connection per server: each connection's `link` owns its ssh
 //! processes, which `ssh_proc` runs. `probe` finds out what a server has.
-//! Tests run against the fake `ssh` in `testing`.
+//! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
+//! against the fake `ssh` in `testing`.
 
 pub mod askpass;
 pub mod errors;
@@ -16,6 +17,7 @@ pub mod model;
 pub mod probe;
 pub mod prompts;
 pub mod ssh_cmd;
+pub mod ssh_config;
 mod ssh_proc;
 pub mod state;
 pub mod store;

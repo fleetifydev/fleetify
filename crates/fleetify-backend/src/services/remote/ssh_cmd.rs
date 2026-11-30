@@ -211,6 +211,16 @@ pub fn askpass_env(a: &AskpassEnv, display_set: bool) -> Vec<(String, String)> {
     env
 }
 
+/// POSIX-style single-quote shell quoter. Wraps `value` in `'…'` and
+/// escapes embedded single quotes via the classic `'\''` trick.
+pub fn sh_quote(value: &str) -> String {
+    if value.is_empty() {
+        return "''".into();
+    }
+    let escaped = value.replace('\'', r"'\''");
+    format!("'{escaped}'")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +463,12 @@ mod tests {
         ] {
             assert!(env.contains(&(k.into(), v.into())), "{k} in {env:?}");
         }
+    }
+
+    #[test]
+    fn sh_quote_wraps_value_and_escapes_embedded_single_quote() {
+        assert_eq!(sh_quote("hello"), "'hello'");
+        assert_eq!(sh_quote(""), "''");
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
     }
 }

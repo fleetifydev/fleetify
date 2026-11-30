@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 use crate::routers::{ApiError, AppState};
 // Field-validation regexes, shared with saved remote connections.
 use crate::services::remote::model::{host_re, ident_re, user_re};
+use crate::services::remote::ssh_cmd::sh_quote;
+use crate::services::remote::ssh_config::parse_ssh_config;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -148,99 +150,24 @@ async fn known_hosts() -> Json<Value> {
         Ok(t) => t,
         Err(_) => return Json(json!({ "hosts": [] })),
     };
-    Json(json!({ "hosts": parse_ssh_config(&text) }))
+    Json(json!({ "hosts": known_hosts_json(&text) }))
 }
 
-/// Parse a subset of `~/.ssh/config` into Fleet's host shape.
-/// Only Host/HostName/User/Port/IdentityFile keys are surfaced;
-/// wildcards / pattern lists / Match blocks are ignored.
-fn parse_ssh_config(text: &str) -> Vec<Value> {
-    #[derive(Default)]
-    struct Block {
-        alias: String,
-        host: String,
-        user: String,
-        port: u16,
-        identity_file: Option<String>,
-    }
-    let mut blocks: Vec<Block> = Vec::new();
-    let mut current: Option<Block> = None;
-    let flush = |out: &mut Vec<Block>, b: Option<Block>| {
-        if let Some(mut b) = b {
-            if !b.user.is_empty() {
-                // No HostName declared → fall back to alias so the
-                // user's saved alias still resolves via their own ssh.
-                if b.host.is_empty() {
-                    b.host = b.alias.clone();
-                }
-                if !b.host.is_empty() {
-                    out.push(b);
-                }
-            }
-        }
-    };
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        // `Key value` or `Key=value` (ssh_config allows either).
-        let Some((key, value)) = line.split_once(|c: char| c.is_whitespace() || c == '=') else {
-            continue;
-        };
-        let key = key.to_lowercase();
-        let value = value.trim_start();
-        let value = value.strip_prefix('=').unwrap_or(value).trim();
-        if key == "match" {
-            // A Match block ends the Host block before it. Not treated as
-            // one, its settings (often `User root` for some pattern)
-            // overwrote the preceding host's.
-            flush(&mut blocks, current.take());
-            continue;
-        }
-        if key == "host" {
-            flush(&mut blocks, current.take());
-            // Skip wildcards / pattern lists.
-            if value.chars().any(|c| c == '*' || c == '?') || value.contains(' ') {
-                current = None;
-                continue;
-            }
-            current = Some(Block {
-                alias: value.to_string(),
-                port: 22,
-                ..Default::default()
-            });
-            continue;
-        }
-        let Some(b) = current.as_mut() else { continue };
-        match key.as_str() {
-            "hostname" => b.host = value.to_string(),
-            "user" => b.user = value.to_string(),
-            "port" => {
-                if let Ok(p) = value.parse::<u16>() {
-                    b.port = p;
-                }
-            }
-            "identityfile" => {
-                let v = value.trim_matches('"').trim_matches('\'');
-                if !v.is_empty() {
-                    b.identity_file = Some(v.to_string());
-                }
-            }
-            _ => {}
-        }
-    }
-    flush(&mut blocks, current.take());
-    blocks
+/// The hosts of an ssh config in this tab's shape: blocks with a `User`,
+/// the alias standing in for a missing `HostName`, port 22 when unset.
+fn known_hosts_json(text: &str) -> Vec<Value> {
+    parse_ssh_config(text)
         .into_iter()
-        .map(|b| {
-            json!({
-                "label": if b.alias.is_empty() { &b.host } else { &b.alias },
-                "host": b.host,
-                "user": b.user,
-                "port": b.port,
-                "identity_file": b.identity_file,
-            })
+        .filter_map(|h| {
+            let user = h.user?;
+            let host = h.host.unwrap_or_else(|| h.alias.clone());
+            Some(json!({
+                "label": h.alias,
+                "host": host,
+                "user": user,
+                "port": h.port.unwrap_or(22),
+                "identity_file": h.identity_file,
+            }))
         })
         .collect()
 }
@@ -295,16 +222,6 @@ fn remote_list_command(cd_target: &str) -> String {
     format!("sh -c {}", sh_quote(&super::list_dir_script(cd_target)))
 }
 
-/// POSIX-style single-quote shell quoter. Wraps `value` in `'…'` and
-/// escapes embedded single quotes via the classic `'\''` trick.
-fn sh_quote(value: &str) -> String {
-    if value.is_empty() {
-        return "''".into();
-    }
-    let escaped = value.replace('\'', r"'\''");
-    format!("'{escaped}'")
-}
-
 fn last_line(text: &str) -> Option<String> {
     text.trim()
         .lines()
@@ -318,54 +235,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_ssh_config_handles_alias_only_block_with_fallback_to_alias_as_host() {
-        let cfg = "Host my-prod-box\n    User loseu\n    Port 2222\n";
-        let parsed = parse_ssh_config(cfg);
+    fn known_hosts_fall_back_to_the_alias_and_skip_blocks_without_a_user() {
+        let cfg = "Host my-prod-box\n    User loseu\n    Port 2222\nHost bare\n";
+        let parsed = known_hosts_json(cfg);
         assert_eq!(parsed.len(), 1);
         // No HostName declared → host falls back to the alias.
         assert_eq!(parsed[0]["host"], "my-prod-box");
         assert_eq!(parsed[0]["user"], "loseu");
         assert_eq!(parsed[0]["port"], 2222);
-    }
-
-    #[test]
-    fn parse_ssh_config_drops_wildcard_and_match_blocks() {
-        let cfg = "\
-            Host github.com gitlab.com\n    User git\n\
-            Host *\n    User wildcard\n\
-            Host actual\n    HostName real.example.com\n    User loseu\n\
-        ";
-        let parsed = parse_ssh_config(cfg);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0]["host"], "real.example.com");
-        assert_eq!(parsed[0]["user"], "loseu");
-        assert_eq!(parsed[0]["label"], "actual");
-    }
-
-    #[test]
-    fn a_match_block_does_not_change_the_host_before_it() {
-        let cfg = "\
-            Host prod\n    HostName prod.example.com\n    User deploy\n    Port 2222\n\
-            Match host *.internal\n    User root\n    Port 22\n\
-            Host=eq\n  HostName = eq.example.com\n  User=me\n\
-        ";
-        let parsed = parse_ssh_config(cfg);
-        assert_eq!(parsed.len(), 2, "{parsed:?}");
-        assert_eq!(parsed[0]["user"], "deploy");
-        assert_eq!(parsed[0]["port"], 2222);
-        assert_eq!(parsed[1]["label"], "eq");
-        assert_eq!(parsed[1]["host"], "eq.example.com");
-        assert_eq!(parsed[1]["user"], "me");
-    }
-
-    #[test]
-    fn parse_ssh_config_keeps_identity_file_and_strips_quotes() {
-        let cfg = "\
-            Host box\n    HostName 1.2.3.4\n    User u\n    IdentityFile \"~/.ssh/id_ed25519\"\n\
-        ";
-        let parsed = parse_ssh_config(cfg);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0]["identity_file"], "~/.ssh/id_ed25519");
     }
 
     #[test]
@@ -461,13 +338,6 @@ mod tests {
             !status.success(),
             "a missing folder is an error, not an empty list"
         );
-    }
-
-    #[test]
-    fn sh_quote_wraps_value_and_escapes_embedded_single_quote() {
-        assert_eq!(sh_quote("hello"), "'hello'");
-        assert_eq!(sh_quote(""), "''");
-        assert_eq!(sh_quote("it's"), r"'it'\''s'");
     }
 
     #[test]

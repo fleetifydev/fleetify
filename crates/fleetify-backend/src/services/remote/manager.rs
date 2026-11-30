@@ -20,7 +20,7 @@
 //! announces it as [`RemoteEvent::Probe`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -36,7 +36,7 @@ use super::model::RemoteConnection;
 use super::probe::{run_probe, run_probe_asking, ProbeResult};
 use super::prompts::PromptBroker;
 use super::ssh_cmd::SshDest;
-use super::ssh_proc::{ssh_error, Ssh};
+use super::ssh_proc::{ssh_error, Ssh, SSH_FAILED};
 use super::state::{ConnState, RemoteEvent};
 
 const EVENT_CAPACITY: usize = 256;
@@ -116,6 +116,14 @@ pub struct CmdOutput {
     pub status: i32,
     pub stdout: Vec<u8>,
     pub stderr: String,
+}
+
+impl CmdOutput {
+    /// Whether ssh itself failed (exit 255: it couldn't connect or sign
+    /// in), so the remote command never ran.
+    pub fn ssh_failed(&self) -> bool {
+        self.status == SSH_FAILED
+    }
 }
 
 /// A use of a connection: while one lives the connection is wanted, so it
@@ -255,6 +263,32 @@ impl Entry {
     }
 }
 
+/// The dialog tests under way: temporary id → owner.
+type TestOwners = parking_lot::Mutex<HashMap<String, Option<String>>>;
+
+/// A dialog test's entry in [`RemoteManager::test_owner`]'s list, taken
+/// out when the test ends or is dropped.
+struct RunningTest<'a> {
+    tests: &'a TestOwners,
+    id: String,
+}
+
+impl<'a> RunningTest<'a> {
+    fn start(tests: &'a TestOwners, id: &str, owner: Option<String>) -> Self {
+        tests.lock().insert(id.to_owned(), owner);
+        Self {
+            tests,
+            id: id.to_owned(),
+        }
+    }
+}
+
+impl Drop for RunningTest<'_> {
+    fn drop(&mut self) {
+        self.tests.lock().remove(&self.id);
+    }
+}
+
 /// Keeps one connection per saved server. See the module docs.
 pub struct RemoteManager {
     ssh: Arc<Ssh>,
@@ -265,6 +299,9 @@ pub struct RemoteManager {
     /// Links of forgotten connections, by id, until they end: the next link
     /// for that id waits for its predecessor to close its master.
     closing: parking_lot::Mutex<HashMap<String, Done>>,
+    /// The dialog tests under way, by their temporary id: the owner of the
+    /// connection each one tests.
+    tests: TestOwners,
 }
 
 impl RemoteManager {
@@ -282,7 +319,13 @@ impl RemoteManager {
             entries: Mutex::default(),
             gens: AtomicU64::new(0),
             closing: parking_lot::Mutex::default(),
+            tests: TestOwners::default(),
         })
+    }
+
+    /// The user's home, where their `~/.ssh/config` is.
+    pub fn home(&self) -> &Path {
+        &self.ssh.cfg.home
     }
 
     pub(super) fn next_gen(&self) -> u64 {
@@ -417,14 +460,23 @@ impl RemoteManager {
     /// not, signing in by itself with ssh's questions put to the user (under
     /// a temporary id, `test:<uuid>`), never over a master, so it proves the
     /// sign-in the dialog describes. The user's time on a question doesn't
-    /// count; one they turn down ends it as Cancelled. Keeps nothing.
+    /// count; one they turn down ends it as Cancelled. Keeps nothing, but
+    /// while it runs [`test_owner`](Self::test_owner) tells whose it is.
     pub async fn test_and_probe(
         &self,
         conn: &RemoteConnection,
     ) -> Result<ProbeResult, RemoteError> {
         let id = format!("test:{}", uuid::Uuid::new_v4());
+        let _running = RunningTest::start(&self.tests, &id, conn.user_id.clone());
         let dest = SshDest::from_connection(conn);
         run_probe_asking(&self.ssh.direct(), &id, &dest).await
+    }
+
+    /// Whose test runs under the temporary id `id`: the owner of the
+    /// connection it tests (`Some(None)`: the no-auth owner). `None` when no
+    /// test runs under it.
+    pub fn test_owner(&self, id: &str) -> Option<Option<String>> {
+        self.tests.lock().get(id).cloned()
     }
 
     /// Probes connection `id` over the connection its link `gen` just made,
@@ -1153,6 +1205,23 @@ esac
         assert_eq!(err.kind(), ErrorKind::Cancelled, "{err:?}");
         let label = SshDest::from_connection(&conn("needpass.test")).label();
         assert_eq!(err.to_string(), user_message(ErrorKind::Cancelled, &label));
+    }
+
+    #[tokio::test]
+    async fn a_tests_owner_is_known_while_it_runs() {
+        let mut r = rig(|_| {});
+        let mut c = conn("needpass.test");
+        c.user_id = Some("u1".into());
+        let mgr = Arc::clone(&r.mgr);
+        let test = tokio::spawn(async move { mgr.test_and_probe(&c).await });
+        let prompt = timeout(WAIT, next_prompt(&mut r.events)).await;
+        let prompt = prompt.expect("the test asks");
+        let id = prompt.connection_id.clone();
+        assert_eq!(r.mgr.test_owner(&id), Some(Some("u1".into())));
+        assert_eq!(r.mgr.test_owner("c-needpass.test"), None, "not a test");
+        assert!(r.mgr.broker().answer(&prompt.id, Some("hunter2".into())));
+        timeout(WAIT, test).await.unwrap().unwrap().unwrap();
+        assert_eq!(r.mgr.test_owner(&id), None, "kept after the test ended");
     }
 
     #[tokio::test]
