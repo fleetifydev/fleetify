@@ -105,9 +105,10 @@ export interface InstallRequest extends ShownToUser {
 }
 
 export interface UpdateRequest extends ShownToUser {
-  /** Nobody is watching (the launch sweep): an update that adds or changes
-   *  an MCP server, a hook or a command is held for the user. */
-  unattended?: boolean;
+  /** The user asked for this update. Without it the backend treats the
+   *  update as one nobody is watching (the launch sweep) and holds it if it
+   *  adds or changes anything that can run code. */
+  attended?: boolean;
 }
 
 export const installPlugin = (

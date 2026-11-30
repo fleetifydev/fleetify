@@ -140,7 +140,7 @@ export const usePluginStore = create<State>((set, get) => ({
   applyUpdate: async (id, opts) => {
     const { installs, catalog } = get();
     try {
-      await api.applyUpdate(id, { ...shownFor(installs, catalog, id), ...opts });
+      await api.applyUpdate(id, { ...shownFor(installs, catalog, id), attended: true, ...opts });
     } catch (e) {
       const conflict = approvalConflict(e);
       if (conflict?.code === "inventory_exceeds_declared") {
@@ -185,7 +185,8 @@ export const usePluginStore = create<State>((set, get) => ({
       const held: Record<string, string[]> = {};
       for (const i of safe) {
         try {
-          await api.applyUpdate(i.id, { ...shownFor(installs, catalog, i.id), unattended: true });
+          // Not `attended`: the backend holds what needs the user.
+          await api.applyUpdate(i.id, shownFor(installs, catalog, i.id));
         } catch (e) {
           const conflict = approvalConflict(e);
           if (conflict?.code === "update_needs_review") held[i.id] = conflict.reasons;

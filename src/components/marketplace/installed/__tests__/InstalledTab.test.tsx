@@ -98,8 +98,9 @@ describe("InstalledTab update banner", () => {
     fireEvent.click(screen.getByText("Update all"));
 
     await waitFor(() => expect(applyUpdateMock).toHaveBeenCalledTimes(1));
+    // The user asked for it: attended.
     expect(applyUpdateMock).toHaveBeenCalledWith(
-      "alpha", expect.objectContaining({ expected_version: "0.2.0" }),
+      "alpha", expect.objectContaining({ expected_version: "0.2.0", attended: true }),
     );
   });
 

@@ -71,10 +71,12 @@ describe("autoUpdateSweep", () => {
     await usePluginStore.getState().autoUpdateSweep();
     const applied = applyUpdateMock.mock.calls.map((c: any[]) => c[0]).sort();
     expect(applied).toEqual(["safe"]);
-    // Unattended, and naming the version the catalog listed.
+    // Naming the version the catalog listed, and not marked as asked for
+    // by the user: nobody is watching.
     expect(applyUpdateMock).toHaveBeenCalledWith(
-      "safe", expect.objectContaining({ unattended: true, expected_version: "0.2.0" }),
+      "safe", expect.objectContaining({ expected_version: "0.2.0" }),
     );
+    expect(applyUpdateMock.mock.calls[0][1].attended).toBeUndefined();
   });
 
   it("an update the backend holds for review waits, with its reasons", async () => {

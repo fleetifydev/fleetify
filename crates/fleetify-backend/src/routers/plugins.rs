@@ -74,7 +74,7 @@ impl InstallBody {
             expected_version: self.expected_version.clone(),
             expected_declares: self.expected_declares.clone(),
             confirm_inventory: self.confirm_inventory.clone(),
-            unattended: false,
+            attended: true,
         }
     }
 }
@@ -114,8 +114,9 @@ fn install_error(e: crate::services::plugins::installer::InstallError) -> ApiErr
     }
 }
 
-/// An update request's body: what the user was shown, and whether nobody is
-/// watching. An empty body (an older renderer) asks for neither check.
+/// An update request's body: what the user was shown, and whether they
+/// asked for it themselves (`attended`). An empty body counts as an update
+/// nobody is watching.
 fn update_approval(body: &[u8]) -> Result<crate::services::plugins::installer::Approval, ApiError> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(Default::default());
@@ -555,13 +556,16 @@ mod tests {
         assert_eq!(a.expected_version.as_deref(), Some("1.2.0"));
         assert_eq!(a.expected_declares.unwrap().mcp_servers, 1);
         assert_eq!(a.confirm_inventory.as_deref(), Some("abc"));
-        assert!(!a.unattended, "an install is never unattended");
+        assert!(a.attended, "the user installs a plugin themselves");
 
-        // An update may come with no body at all.
+        // An update with no body, or without `attended`, counts as one
+        // nobody is watching.
         let a = update_approval(b"").unwrap();
-        assert!(a.expected_version.is_none() && !a.unattended);
-        let a = update_approval(br#"{"unattended": true, "expected_version": "2.0.0"}"#).unwrap();
-        assert!(a.unattended);
+        assert!(a.expected_version.is_none() && !a.attended);
+        let a = update_approval(br#"{"expected_version": "2.0.0"}"#).unwrap();
+        assert!(!a.attended);
+        let a = update_approval(br#"{"attended": true}"#).unwrap();
+        assert!(a.attended);
         assert!(update_approval(b"{not json").is_err());
     }
 

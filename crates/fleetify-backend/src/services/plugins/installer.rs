@@ -78,10 +78,11 @@ pub struct Approval {
     /// exceeds the declared counts (`InventoryReview::fingerprint`).
     #[serde(default)]
     pub confirm_inventory: Option<String>,
-    /// An update nobody is watching (the launch sweep). One that adds or
-    /// changes an MCP server, a hook or a command waits for the user.
+    /// The user asked for this themselves. Without it an update counts as
+    /// one nobody is watching (the launch sweep, or a request that doesn't
+    /// say), and one that adds or changes a piece that runs code waits.
     #[serde(default)]
-    pub unattended: bool,
+    pub attended: bool,
 }
 
 /// A real inventory beyond the declared counts, for the user to confirm.
@@ -422,7 +423,7 @@ pub async fn update_from_git(
             return Err(e);
         }
     };
-    if approval.unattended {
+    if !approval.attended {
         let reasons = inventory::read(&install_path)
             .map(|old| inventory::changes_needing_review(&old, &new_inventory));
         let held = match reasons {
@@ -1556,9 +1557,9 @@ mod tests {
         install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
             .await
             .unwrap();
+        // No `attended` flag: nobody is watching.
         let unattended = |version: &str| Approval {
             expected_version: Some(version.into()),
-            unattended: true,
             ..Default::default()
         };
 
@@ -1618,6 +1619,7 @@ mod tests {
 
         let by_hand = Approval {
             expected_version: Some("0.3.0".into()),
+            attended: true,
             ..Default::default()
         };
         update_from_git("demo", &repo_url, "demo", &by_hand)
