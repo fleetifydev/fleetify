@@ -1280,11 +1280,7 @@ mod tests {
                 ))
             })
             .collect();
-        let expected: Vec<(String, String)> =
-            fleetify_backend::services::clone::github_auth_env(token)
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v))
-                .collect();
+        let expected = fleetify_backend::services::clone::github_auth_env(token);
         for pair in &expected {
             assert!(env.contains(pair), "{pair:?} missing from {env:?}");
         }
