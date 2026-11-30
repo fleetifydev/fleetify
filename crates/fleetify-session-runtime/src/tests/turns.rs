@@ -1098,3 +1098,54 @@ async fn a_stop_during_a_hung_control_stops_the_turn_and_lets_the_next_send_run(
         "its late result is still published"
     );
 }
+
+// ---- Fix round 2 ----
+
+/// A driver whose control panics, and whose turns play a script.
+struct PanickingControl(std::sync::Arc<ScriptedDriver>);
+
+#[async_trait::async_trait]
+impl TurnDriver for PanickingControl {
+    async fn run_turn(&self, ctx: TurnContext, input: TurnInput) -> TurnEnd {
+        self.0.run_turn(ctx, input).await
+    }
+    async fn interrupt(&self, session_id: &str) {
+        self.0.interrupt(session_id).await;
+    }
+    async fn stop(&self, session_id: &str) {
+        self.0.stop(session_id).await;
+    }
+    async fn control(&self, _session_id: &str, _op: ControlOp) -> Result<Option<Value>, String> {
+        panic!("the host's control panics")
+    }
+}
+
+#[tokio::test]
+async fn a_control_that_panics_still_lets_the_next_send_run() {
+    let store = LogStore::open_in_memory().await.unwrap();
+    let rt = Supervisor::new(store, RuntimeConfig::default(), ManualClock::at(1_000_000));
+    let scripted = ScriptedDriver::new();
+    scripted.script(vec![Step::Running, Step::Emit(done())]);
+    rt.install_driver(std::sync::Arc::new(PanickingControl(scripted.clone())));
+
+    assert!(matches!(
+        rt.command("s1", set_model("m1", "m2")).await,
+        CommandOutcome::Accepted { .. }
+    ));
+    assert!(matches!(
+        rt.command("s1", send("c1", "one")).await,
+        CommandOutcome::Accepted { .. }
+    ));
+    eventually("the send after the panicked control runs", || {
+        scripted.turns_started() == ["c1"]
+    })
+    .await;
+    settle(&rt, "s1", SessionState::Idle).await;
+
+    rt.command("s1", set_model("m2", "m3")).await;
+    rt.command("s1", send("c2", "two")).await;
+    eventually("a later control doesn't wait forever either", || {
+        scripted.turns_started() == ["c1", "c2"]
+    })
+    .await;
+}

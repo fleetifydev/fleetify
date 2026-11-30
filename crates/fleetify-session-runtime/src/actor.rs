@@ -724,7 +724,19 @@ impl Actor {
         let session_id = self.session_id.clone();
         let me = self.me.clone();
         tokio::spawn(async move {
-            let result = driver.control(&session_id, op).await;
+            // In a task of its own, so a control that panics still comes back
+            // and doesn't hold turns and later controls back for good.
+            let control = {
+                let session_id = session_id.clone();
+                tokio::spawn(async move { driver.control(&session_id, op).await })
+            };
+            let result = match control.await {
+                Ok(result) => result,
+                Err(error) => {
+                    tracing::error!(%session_id, %error, "the driver's control didn't return");
+                    Ok(None)
+                }
+            };
             if let Some(tx) = me.upgrade() {
                 let _ = tx.send(Msg::ControlDone { call, result }).await;
             }
