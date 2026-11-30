@@ -9,6 +9,11 @@
 //! Wire shape (v=1, JSON):
 //!   client → server: `{ "v":1, "type":"event", "id":"<uuid>", "payload":{…} }`
 //!   server → client: `{ "v":1, "type":"ack",   "id":"<uuid>" }`
+//!   server → client: `{ "v":1, "type":"nack",  "id":"<uuid>", "payload":{"reason":…} }`
+//!
+//! A `duplicate` nack means the server already has the event and a
+//! `validation` nack means it never will, so both delete the row like an
+//! ack. Other nacks keep it for a later retry.
 //!
 //! Consent: nothing here runs while cloud sync is off (`cloud_gate`). The
 //! loop idles without a bearer, a ticket or a socket, and a connected
@@ -320,9 +325,25 @@ async fn handle_inbound(text: &str) {
         }
         "nack" => {
             if let Some(id) = msg.get("id").and_then(|v| v.as_str()) {
-                // Bump attempt count but keep the row — caller may want
-                // to retry or surface the failure.
-                let _ = outbox::bump_attempt(id).await;
+                match msg.pointer("/payload/reason").and_then(|v| v.as_str()) {
+                    // The server already stored this event (our copy of its
+                    // ack was lost), so it is delivered. Keeping the row
+                    // would re-send it, and draw this nack, on every flush.
+                    Some("duplicate") => {
+                        let _ = outbox::mark_acked(id).await;
+                    }
+                    // The server will never accept this payload; retrying
+                    // can only loop. Logged by id and reason, never content.
+                    Some("validation") => {
+                        tracing::warn!(id, "telemetry: dropped an event the server rejected");
+                        let _ = outbox::mark_acked(id).await;
+                    }
+                    // Anything else may succeed later: count the attempt and
+                    // keep the row.
+                    _ => {
+                        let _ = outbox::bump_attempt(id).await;
+                    }
+                }
             }
         }
         // The cloud noticed, from our own heartbeat, that we're on a catalog
@@ -725,6 +746,55 @@ mod tests {
         let raw = frame_log("not json SECRET");
         assert!(!raw.contains("SECRET"), "{raw}");
         assert!(raw.contains("15 bytes"), "{raw}");
+    }
+
+    async fn outbox_with(id: &str) {
+        outbox::tests::ensure_inited().await;
+        outbox::reset().await.unwrap();
+        outbox::enqueue(id, &json!({ "kind": "cost", "id": "s1" }))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_nack_removes_the_event_the_server_already_has() {
+        let _g = outbox::tests::TEST_LOCK.lock().await;
+        outbox_with("evt-dup").await;
+
+        handle_inbound(r#"{"v":1,"type":"nack","id":"evt-dup","payload":{"reason":"duplicate"}}"#)
+            .await;
+
+        assert_eq!(
+            outbox::count().await.unwrap(),
+            0,
+            "the server already has this event; keeping it re-sends it on every flush"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_validation_nack_drops_an_event_the_server_will_never_accept() {
+        let _g = outbox::tests::TEST_LOCK.lock().await;
+        outbox_with("evt-bad").await;
+
+        handle_inbound(
+            r#"{"v":1,"type":"nack","id":"evt-bad","payload":{"reason":"validation","detail":"x"}}"#,
+        )
+        .await;
+
+        assert_eq!(outbox::count().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn other_nacks_keep_the_event_for_a_later_retry() {
+        let _g = outbox::tests::TEST_LOCK.lock().await;
+        outbox_with("evt-keep").await;
+
+        handle_inbound(r#"{"v":1,"type":"nack","id":"evt-keep","payload":{"reason":"revoked"}}"#)
+            .await;
+        handle_inbound(r#"{"v":1,"type":"nack","id":"evt-keep"}"#).await;
+
+        assert_eq!(outbox::count().await.unwrap(), 1);
+        assert_eq!(outbox::bump_attempt("evt-keep").await.unwrap(), 3);
     }
 
     #[test]
