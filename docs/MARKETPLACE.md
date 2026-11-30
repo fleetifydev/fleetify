@@ -93,7 +93,10 @@ naive `~/.{id}`:
 
 On install, for each provider in `providers[]`, `materializers::materialize`
 copies the plugin's components into that agent's home (`installer.rs` loops the
-providers; uninstall reverses by prefix-walk).
+providers). A target that already exists (the user's own skill, another
+plugin's) is skipped, never overwritten, and a symlink in the plugin is never
+copied. The install records the paths it wrote, and update, disable and
+uninstall remove exactly those.
 
 - **Skills** (universal). Each `.<provider>/skills/<name>/SKILL.md` → the
   agent's `skills/<plugin>-<name>/`. Two correctness rules:
@@ -120,17 +123,40 @@ providers; uninstall reverses by prefix-walk).
 ## 5. Install / uninstall
 
 ```
-POST /api/plugins/install  { repo_url }
-  └─ git clone → parse+validate manifest → place at ~/.fleetify/plugins/<name>/
+POST /api/plugins/install  { source_id, plugin_path, scope, secrets,
+                             expected_version, expected_declares, confirm_inventory }
+  └─ git clone → parse+validate manifest → refuse symlinks
+     → check the version and the real inventory against what the dialog showed
+     → place at ~/.fleetify/plugins/<name>/
      → materialize(provider) for each provider → MCP → registry
+POST /api/plugins/{id}/update  { expected_version, expected_declares,
+                                 confirm_inventory, unattended }
 POST /api/plugins/{id}/uninstall
-  └─ for each provider: remove artifacts under the agent home matching the
-     `<plugin>-` prefix (skills/commands/prompts/agents/hooks/plugins)
-     → drop the plugin's MCP servers from the registry → rm the install dir
+  └─ remove the paths the install recorded → drop the MCP servers it added
+     (and their stored sign-ins) → rm the install dir
 ```
 
-State (master enable + per-scope user/project/agent toggles) lives in
-`~/.fleetify/plugin_state.json`.
+**What the user was shown.** `services/plugins/inventory.rs` reads a plugin's
+real inventory from its files (MCP servers with their commands and URLs, hooks,
+commands, skills, sub-agents, templates, workflows). An install or update whose
+inventory exceeds the counts the user was shown answers 409
+`inventory_exceeds_declared` with the inventory and its `fingerprint`, and goes
+ahead only when the request repeats that fingerprint in `confirm_inventory`. A
+clone whose version isn't `expected_version` answers 409 `version_mismatch`.
+An `unattended` update (the launch sweep) that adds or changes an MCP server or
+a hook, or adds a command, answers 409 `update_needs_review`; the Installed tab
+shows it until the user applies it.
+
+**MCP servers.** A plugin's servers join the shared registry only under names
+that are free; a name already taken is skipped, and `fleet_` names are refused.
+The install records the names it added (`mcp_servers` in its state entry), and
+update, secret edits, disable and uninstall touch only those.
+
+State (master enable, per-scope user/project/agent toggles, recorded paths and
+MCP servers) lives in `~/.fleetify/plugin_state.json`. The master toggle is
+enforced: off removes the plugin's files from the agents' homes, keeps its MCP
+servers out of sessions and probes, and hides its templates, workflows and
+commands. Per-scope toggles are recorded but not enforced yet.
 
 ## 6. The marketplace repo
 
