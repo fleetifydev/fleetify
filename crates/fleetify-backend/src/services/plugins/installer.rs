@@ -1072,7 +1072,7 @@ mod tests {
             std::fs::read_to_string(own.join("SKILL.md")).unwrap(),
             "mine"
         );
-        assert!(super::super::state::load().plugins.get("demo").is_none());
+        assert!(!super::super::state::load().plugins.contains_key("demo"));
     }
 
     /// Regression: a plugin whose `mcp.json` names a server the user already
