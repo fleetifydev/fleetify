@@ -5,16 +5,42 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use fleetify_core::git::Profile as GitProfile;
 use fleetify_core::process::tokio_command;
 use serde_json::{json, Value};
 
 /// Run `git` or `gh` and return (exit_code, stdout, stderr).
 /// 8s default timeout — matches the Electron `gitExec` cap.
+///
+/// Git runs as `fleetify_core::git` builds Fleetify's own calls, and `gh`,
+/// which runs git itself, gets the same settings in its environment: neither
+/// runs a command the folder's git config names (an fsmonitor, a hook, a
+/// filter, an external diff, an ssh command…). Only [`commit`] runs the
+/// repo's hooks.
 pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i32, String, String) {
+    run_as(GitProfile::Fleetify, bin, args, cwd, timeout).await
+}
+
+/// [`run`], with `profile` for a git program.
+async fn run_as(
+    profile: GitProfile,
+    bin: &str,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+) -> (i32, String, String) {
     let fut = async {
-        let out = tokio_command(bin)
-            .args(args)
-            .current_dir(cwd)
+        let mut cmd = if is_program(bin, "git") {
+            fleetify_core::git::tokio_command_as(bin, profile, Some(cwd), args).await
+        } else {
+            let mut cmd = tokio_command(bin);
+            cmd.args(args).current_dir(cwd);
+            if is_program(bin, "gh") {
+                cmd.envs(fleetify_core::git::child_env("git", Some(cwd)).await);
+            }
+            cmd
+        };
+        let out = cmd
             // Nothing can answer a prompt here: fail fast instead of waiting
             // out the timeout on a credential or passphrase question.
             .stdin(std::process::Stdio::null())
@@ -34,6 +60,14 @@ pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i3
         Ok(r) => r,
         Err(_) => (-1, String::new(), format!("{bin} timed out")),
     }
+}
+
+/// Whether `bin` (a name or a path) is `name`, with or without an extension.
+fn is_program(bin: &str, name: &str) -> bool {
+    Path::new(bin)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
 }
 
 async fn git(args: &[&str], cwd: &Path) -> (i32, String, String) {
@@ -326,6 +360,8 @@ async fn gh(args: &[&str], cwd: &Path) -> (i32, String, String) {
     });
 
     let mut cmd = tokio_command(gh_bin());
+    // The git gh runs runs no command the folder's git config names.
+    cmd.envs(fleetify_core::git::child_env("git", Some(cwd)).await);
     cmd.args(args)
         .current_dir(cwd)
         // No one can answer an interactive prompt (gh's own, or one from the
@@ -632,12 +668,23 @@ pub async fn checkout(folder: &Path, branch: &str, force: bool) -> Value {
     }
 }
 
+/// The commit the user asks for (Commit & push): `git add .` and `git commit`
+/// with the repo's hooks, filters and signing, as `git commit` in their
+/// terminal runs them, so a project's pre-commit and commit-msg checks
+/// (formatters, lint-staged, message rules) hold for it as well. Every other
+/// commit Fleetify makes ([`snapshot`]'s, the Create PR flow's, a new repo's
+/// first) is its own and runs none of them.
 pub async fn commit(folder: &Path, message: &str) -> Value {
-    let (rc_a, _, _) = git(&["add", "."], folder).await;
+    commit_as(GitProfile::UserCommit, folder, message).await
+}
+
+async fn commit_as(profile: GitProfile, folder: &Path, message: &str) -> Value {
+    let timeout = Duration::from_secs(8);
+    let (rc_a, _, _) = run_as(profile, "git", &["add", "."], folder, timeout).await;
     if rc_a != 0 {
         return json!({ "ok": false, "error": "git add failed" });
     }
-    let (rc, out, err) = git(&["commit", "-m", message], folder).await;
+    let (rc, out, err) = run_as(profile, "git", &["commit", "-m", message], folder, timeout).await;
     if rc == 0 {
         json!({ "ok": true, "out": out.trim() })
     } else {
@@ -651,8 +698,9 @@ const LINKED_FOLDER_SNAPSHOT_REFUSAL: &str =
     "A session that runs in a terminal uses this folder. Fleetify commits nothing in it.";
 
 /// The commit the sidebar makes before it deletes a session: everything in
-/// the session's folder, as [`commit`] commits it, so that what the session
-/// left uncommitted isn't lost with it.
+/// the session's folder, as [`commit`] commits it but with none of the
+/// repo's hooks, so that what the session left uncommitted isn't lost with
+/// it.
 ///
 /// Never in the folder of a terminal-linked session. That folder is one a
 /// session in a terminal uses, and Fleetify changes nothing in it on its own,
@@ -671,7 +719,7 @@ pub async fn snapshot(folder: &Path, message: &str) -> Value {
             "error": LINKED_FOLDER_SNAPSHOT_REFUSAL,
         });
     }
-    commit(folder, message).await
+    commit_as(GitProfile::Fleetify, folder, message).await
 }
 
 pub async fn push(folder: &Path) -> Value {
@@ -3150,6 +3198,112 @@ mod tests {
         // legacy StatusContext is never rerunnable
         assert_eq!(runs[1]["rerunnable"], false);
         assert_eq!(runs[1]["jobId"], serde_json::Value::Null);
+    }
+
+    /// The git card's reads, and the base and branch actions, run git in
+    /// whatever folder a session shows: none of the commands that folder's
+    /// git config names runs, and each still does its job.
+    #[tokio::test]
+    async fn the_git_card_runs_no_command_the_folders_git_config_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let repo = trap.repo.as_path();
+
+        let ctx = get_context(repo).await;
+        assert_eq!(ctx["branch"], "main", "{ctx}");
+        assert_eq!(ctx["baseBranch"], "main", "{ctx}");
+        trap.assert_untouched("get_context");
+        let wd = working_diff(repo).await;
+        assert_eq!(wd["plus"], 2, "{wd}");
+        trap.assert_untouched("working_diff");
+        let branches = list_branches(repo).await;
+        assert_eq!(branches["current"], "main", "{branches}");
+        trap.assert_untouched("list_branches");
+        preflight_check(repo).await;
+        trap.assert_untouched("preflight_check");
+        let summary = diff_summary(repo, "main").await;
+        assert_eq!(summary["baseRef"], "origin/main", "{summary}");
+        trap.assert_untouched("diff_summary");
+
+        for (what, result) in [
+            ("fetch_base", fetch_base(repo, "main").await),
+            ("pull_latest", pull_latest(repo, "main").await),
+            ("sync_main", sync_main(repo, "main").await),
+            ("checkout", checkout(repo, "feature", false).await),
+            (
+                "carve_next_round",
+                carve_next_round(repo, "next", "main").await,
+            ),
+            ("set_base_branch", set_base_branch(repo, "base2").await),
+        ] {
+            assert_eq!(result["ok"], true, "{what}: {result}");
+            trap.assert_untouched(what);
+        }
+        delete_remote_branch_gh(repo, "gone").await;
+        trap.assert_untouched("delete_remote_branch_gh");
+    }
+
+    /// The commit the sidebar makes before it deletes a session is
+    /// Fleetify's own: the repo's hooks don't run.
+    #[tokio::test]
+    async fn the_snapshot_before_a_delete_runs_no_command_the_repos_git_config_names() {
+        let _lock = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let r = snapshot(&trap.repo, "snapshot before delete").await;
+        assert_eq!(r["ok"], true, "{r}");
+        trap.assert_untouched("snapshot");
+    }
+
+    /// The commit the user asks for runs the repo's hooks, as `git commit`
+    /// in their terminal does; the fsmonitor still doesn't run.
+    #[tokio::test]
+    async fn the_users_own_commit_runs_the_repos_hooks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let r = commit(&trap.repo, "wip: main update").await;
+        assert_eq!(r["ok"], true, "{r}");
+        let markers = trap.markers();
+        assert!(
+            markers.iter().any(|m| m == "hook-pre-commit"),
+            "{markers:?}"
+        );
+        assert!(!markers.iter().any(|m| m == "fsmonitor"), "{markers:?}");
+    }
+
+    /// `gh` runs git itself (to push, to check out a merged PR's base): that
+    /// git runs none of the commands the folder's git config names either.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_git_gh_runs_runs_no_command_the_folders_git_config_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(&tmp.path().join("t"));
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let gh = bin.join("gh");
+        std::fs::write(&gh, "#!/bin/sh\nexec git \"$@\"\n").unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gh = gh.to_string_lossy();
+        let (rc, _, err) = run(
+            &gh,
+            &["status", "--porcelain"],
+            &trap.repo,
+            Duration::from_secs(30),
+        )
+        .await;
+        assert_eq!(rc, 0, "{err}");
+        trap.assert_untouched("gh running git status");
+        // The repo names its own upload-pack, so the fetch may be refused;
+        // it must not run it.
+        run(
+            &gh,
+            &["fetch", "origin"],
+            &trap.repo,
+            Duration::from_secs(30),
+        )
+        .await;
+        trap.assert_untouched("gh running git fetch");
     }
 
     fn git_available() -> bool {

@@ -125,6 +125,8 @@ zbus = "5.9"
 
 [dev-dependencies]
 tempfile = "3"
+# `git::trap`, for the tests that check the shell's git calls.
+fleetify-core = { workspace = true, features = ["tokio", "test-support"] }
 # The backend's helpers for tests (`cli_sessions::detach_pool`), for this
 # crate's tests only: resolver 2 keeps a dev-dependency's features out of a
 # normal build.
