@@ -1,12 +1,14 @@
 //! Shared, I/O-free domain types for the Fleetify backend + shell, the
 //! HTTP client builder for calls to the app's own loopback services
 //! ([`loopback`]), shared with the MCP sidecars, the clients for servers
-//! outside this machine (`tls`, behind the `tls` feature), and the
-//! constructors every child process starts from ([`process`]).
+//! outside this machine (`tls`, behind the `tls` feature), the
+//! constructors every child process starts from ([`process`]), and the
+//! private folder helper CLI runs start in ([`helper_cwd`]).
 
 use std::path::{Path, PathBuf};
 
 pub mod endpoints;
+pub mod helper_cwd;
 pub mod loopback;
 pub mod process;
 pub mod text;

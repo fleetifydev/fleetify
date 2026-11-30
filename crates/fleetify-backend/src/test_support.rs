@@ -73,6 +73,36 @@ impl PinnedHome {
     }
 }
 
+/// `FLEETIFY_HOME` pinned to a temp folder of the test's own while it lives,
+/// for a test that runs code which makes something in Fleetify's home (the
+/// helper folder a helper CLI run starts in): never the developer's own.
+/// Hold [`home_lock`] from before it is made until after it is dropped.
+pub struct PinnedFleetifyHome {
+    // Declared first, so it is dropped first: the variable comes back before
+    // the folder goes.
+    _restore: RestoreEnv,
+    dir: tempfile::TempDir,
+}
+
+impl PinnedFleetifyHome {
+    // Made on purpose, for the test's own lifetime: no `Default`.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let restore = RestoreEnv::saving(&["FLEETIFY_HOME"]);
+        std::env::set_var("FLEETIFY_HOME", dir.path());
+        Self {
+            _restore: restore,
+            dir,
+        }
+    }
+
+    /// The folder `FLEETIFY_HOME` names meanwhile.
+    pub fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+}
+
 /// The id of the user [`me`] is.
 pub const ME: &str = "user-me";
 
@@ -155,8 +185,9 @@ impl std::io::Write for CaptureWriter {
 }
 
 /// A stand-in `claude` for tests of the code that starts the CLI: a shell
-/// script that says which process it is and what its environment holds,
-/// then waits until the test lets it finish. So a test can look at what
+/// script that says which process it is, what its environment holds, which
+/// folder it started in and what arguments it got, then waits until the test
+/// lets it finish. So a test can look at what
 /// holds while the CLI runs.
 ///
 /// It is a file named `claude` in a folder of its own ([`Self::bin_dir`]).
@@ -183,14 +214,17 @@ impl StandInClaude {
         std::fs::write(dir.path().join("last-words"), last_words).expect("the last words");
         // The pid is written under another name first, so a reader never
         // sees the file half-written. The names of the variables in the
-        // environment come before it, without their values, and so does
-        // where the script's stderr goes, where the system says (Linux).
+        // environment come before it, without their values, and so do the
+        // folder it started in, its arguments, one a line, and where the
+        // script's stderr goes, where the system says (Linux).
         // Each run then adds its pid to `runs`, so a test can count them.
         // That line redirects nothing: dash would apply a redirection to
         // the shell itself while the command runs, and so to what it reads.
         let script = format!(
             "#!/bin/sh\n\
              env | sed 's/=.*//' > '{dir}/env'\n\
+             pwd -P > '{dir}/cwd'\n\
+             for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > '{dir}/args'\n\
              [ -e /proc/$$/fd/2 ] && readlink /proc/$$/fd/2 > '{dir}/stderr'\n\
              echo $$ > '{dir}/pid.tmp' && mv '{dir}/pid.tmp' '{dir}/pid'\n\
              echo $$ >> '{dir}/runs'\n\
@@ -277,6 +311,24 @@ impl StandInClaude {
     pub fn stderr_target(&self) -> Option<String> {
         let target = std::fs::read_to_string(self.dir.path().join("stderr")).ok()?;
         Some(target.trim().to_string()).filter(|target| !target.is_empty())
+    }
+
+    /// The folder the script was started in, links resolved. Read once it
+    /// runs ([`Self::pid`]).
+    pub fn cwd(&self) -> std::path::PathBuf {
+        let cwd = std::fs::read_to_string(self.dir.path().join("cwd"))
+            .expect("the stand-in wrote its folder");
+        std::path::PathBuf::from(cwd.trim_end_matches('\n'))
+    }
+
+    /// The arguments the script was started with, one a line. Read once it
+    /// runs ([`Self::pid`]).
+    pub fn args(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("args"))
+            .expect("the stand-in wrote its arguments")
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     /// The names of the variables the script was started with. Read once
