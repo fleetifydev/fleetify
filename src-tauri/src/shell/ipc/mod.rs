@@ -717,7 +717,8 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   // unfocused and its async Clipboard API would reject (NotAllowedError).
   // Order: sync execCommand inside the gesture (works on any origin, plain
   // http included) → this page's navigator.clipboard (secure contexts) →
-  // a caught last-resort message to the app.
+  // a caught last-resort message to the app, which takes it only while
+  // Select is armed in a copy mode.
   function copyToClipboard(value) {
     var v = String(value == null ? '' : value);
     var ok = false;

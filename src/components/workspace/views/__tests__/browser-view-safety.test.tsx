@@ -108,7 +108,7 @@ async function armSelect() {
   fireEvent.change(url, { target: { value: "localhost:5173" } });
   fireEvent.keyDown(url, { key: "Enter" });
   await act(async () => {});
-  fireEvent.click(screen.getByTitle("Select an element → composer"));
+  fireEvent.click(screen.getByTitle(/^Select(: each click copies| an element)/));
 }
 
 describe("A browser pick", () => {
@@ -157,5 +157,45 @@ describe("A browser pick", () => {
     await nextFrames();
     expect((screen.getByPlaceholderText("composer") as HTMLTextAreaElement).value).toBe("");
     expect(screen.getByTitle("button")).toBeInTheDocument();
+  });
+});
+
+describe("A copy message from the page", () => {
+  let writeText: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", { value: { writeText }, configurable: true });
+  });
+  afterEach(() => {
+    try { localStorage.removeItem("fleet:browser-select-mode"); } catch { /* none */ }
+  });
+
+  const copy = { action: "copy", kind: "fallback", value: "copied text" };
+
+  it("reaches the clipboard while Select is armed in a copy mode", async () => {
+    localStorage.setItem("fleet:browser-select-mode", "copy:css");
+    render(<BrowserView />);
+    await armSelect();
+    post(copy);
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith("copied text");
+  });
+
+  it("is ignored while Select is off", async () => {
+    localStorage.setItem("fleet:browser-select-mode", "copy:css");
+    render(<BrowserView />);
+    await act(async () => {});
+    post(copy);
+    await act(async () => {});
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("is ignored while Select is armed to ask", async () => {
+    localStorage.setItem("fleet:browser-select-mode", "ask");
+    render(<BrowserView />);
+    await armSelect();
+    post(copy);
+    await act(async () => {});
+    expect(writeText).not.toHaveBeenCalled();
   });
 });

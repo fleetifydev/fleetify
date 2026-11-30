@@ -350,11 +350,12 @@ function BrowserView() {
   }, [selecting]);
 
   // Messages from the in-page element box arrive as URL-encoded JSON. Three
-  // kinds: copy (LAST-RESORT clipboard write — the page copies in its own
-  // document first, where focus and the user gesture live; this document is
-  // usually unfocused at that moment, so the write may legitimately miss and
-  // must never surface an unhandled rejection), dismiss (Esc/× in the box —
-  // un-arm the Select pill), and a real pick → composer.
+  // kinds: copy (LAST-RESORT clipboard write in a copy mode — the page copies
+  // in its own document first, where focus and the user gesture live; this
+  // document is usually unfocused at that moment, so the write may
+  // legitimately miss and must never surface an unhandled rejection),
+  // dismiss (Esc/× in the box — un-arm the Select pill), and a real pick →
+  // composer.
   useEffect(() => {
     const listen = (window as unknown as { __TAURI__?: { event?: { listen?: (n: string, cb: (e: { payload: unknown }) => void) => Promise<() => void> } } }).__TAURI__?.event?.listen;
     if (!listen) return;
@@ -364,9 +365,12 @@ function BrowserView() {
       const msg = parsePickPayload(e.payload);
       if (!msg) return;
       if (msg.action === "copy") {
-        // The box stays open in-page, so Select stays armed-looking there;
-        // don't flip our pill either.
-        if (msg.value) void copyTextSafe(msg.value);
+        // Only while Select is armed in a copy mode, where the picker copies
+        // on each click: the page itself can post this message, and must not
+        // write the clipboard at any other time. The picker copies in the
+        // page first, so this fallback is rarely needed. Select stays armed.
+        const copying = selectingRef.current && selectModeRef.current.startsWith("copy:");
+        if (copying && typeof msg.value === "string" && msg.value) void copyTextSafe(msg.value);
         return;
       }
       if (msg.action === "error") {
