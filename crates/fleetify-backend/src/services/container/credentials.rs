@@ -50,6 +50,9 @@ pub struct Resolved {
     /// the caller turns it into a pre-flight refusal so the reason is visible
     /// instead of the CLI's own opaque auth failure.
     pub missing_credential: Option<String>,
+    /// Something to tell the user that is not a refusal, shown as a setup
+    /// step when the container is provisioned.
+    pub note: Option<String>,
 }
 
 /// The name a container resolves to reach a service on the host.
@@ -198,38 +201,35 @@ pub fn resolve(
     }
 
     // ── Tier B ──────────────────────────────────────────────────────
-    // Where Tier B looked and found no file, when it was chosen.
-    let mut looked_for: Vec<std::path::PathBuf> = Vec::new();
-    if copy_credentials {
-        if let Some(home) = host_home {
-            // The sign-in files alone, never the folder around them (see the
-            // module docs), and only the ones this machine has: Claude Code,
-            // Cursor and Copilot keep the login in the macOS keychain, and
-            // an empty copy would run the agent signed out.
-            for f in spec.credential_files {
-                let source = home.join(f.host);
-                if source.is_file() {
-                    out.copies.push(CredentialCopy {
-                        source,
-                        target: f.container,
-                    });
-                } else {
-                    looked_for.push(source);
-                }
+    let copy_chosen = copy_credentials && host_home.is_some();
+    if let Some(home) = host_home.filter(|_| copy_credentials) {
+        // The sign-in files alone, never the folder around them (see the
+        // module docs), and only the ones this machine has.
+        let mut looked_for: Vec<std::path::PathBuf> = Vec::new();
+        for f in spec.credential_files {
+            let source = home.join(f.host);
+            if source.is_file() {
+                out.copies.push(CredentialCopy {
+                    source,
+                    target: f.container,
+                });
+            } else {
+                looked_for.push(source);
             }
-            if !out.copies.is_empty() {
-                out.missing_credential = None;
-            }
+        }
+        // Chosen, the turn runs even with nothing to copy: Claude Code,
+        // Cursor and Copilot keep the login in the macOS keychain, and the
+        // user may have signed the agent in inside the container. If not,
+        // the CLI says so itself. A note says nothing was copied.
+        out.missing_credential = None;
+        if out.copies.is_empty() && !looked_for.is_empty() {
+            out.note = Some(no_file_note(&looked_for));
         }
     }
 
     // ── Tier C ──────────────────────────────────────────────────────
-    if out.envs.is_empty() && out.copies.is_empty() && out.missing_credential.is_none() {
-        out.missing_credential = Some(if looked_for.is_empty() {
-            tier_c_message(provider_id, spec.auth_env)
-        } else {
-            no_sign_in_file_message(provider_id, spec.auth_env, &looked_for)
-        });
+    if !copy_chosen && out.envs.is_empty() && out.missing_credential.is_none() {
+        out.missing_credential = Some(tier_c_message(provider_id, spec.auth_env));
     }
 
     rewrite_loopback_envs(&mut out.envs);
@@ -252,23 +252,15 @@ fn login_hint(provider_id: &str) -> &'static str {
 }
 
 /// The copy was chosen, but this machine has none of the agent's sign-in
-/// files. Names where Fleetify looked, and the two ways that remain.
-fn no_sign_in_file_message(
-    provider_id: &str,
-    auth_env: &[&str],
-    looked_for: &[std::path::PathBuf],
-) -> String {
+/// files. Not a refusal: it says where Fleetify looked and that the agent
+/// goes on with whatever sign-in the container has.
+fn no_file_note(looked_for: &[std::path::PathBuf]) -> String {
     let looked: Vec<String> = looked_for.iter().map(|p| p.display().to_string()).collect();
-    let login = login_hint(provider_id);
-    let lead = format!(
-        "This machine has no sign-in file to copy into the container for this agent (looked \
-         for {}). Some agents keep their login in the macOS keychain instead.",
+    format!(
+        "No sign-in file to copy into the container (looked for {}). Nothing was copied; \
+         the agent uses whatever sign-in the container has.",
         looked.join(", ")
-    );
-    match auth_env.first() {
-        Some(var) => format!("{lead} Set {var} on Fleetify's environment, or {login}."),
-        None => format!("{lead} Sign in another way: {login}."),
-    }
+    )
 }
 
 /// The "nothing crossed" message. Names the variable to set AND the in-
@@ -421,6 +413,7 @@ mod tests {
             )]
         );
         assert!(r.missing_credential.is_none(), "{:?}", r.missing_credential);
+        assert!(r.note.is_none(), "a copy needs no note: {:?}", r.note);
     }
 
     /// The folder a CLI keeps its sign-in in also holds its settings, hooks
@@ -483,11 +476,13 @@ mod tests {
         );
     }
 
-    /// Only files this machine has count. With none (Claude Code, Cursor and
-    /// Copilot keep the login in the macOS keychain), the turn is refused up
-    /// front, naming where Fleetify looked, instead of running signed out.
+    /// Only files this machine has are copied. With none (Claude Code,
+    /// Cursor and Copilot keep the login in the macOS keychain), nothing is
+    /// copied and the turn still runs: the user may have signed the agent in
+    /// inside the container, and if not, the CLI says so itself. A note says
+    /// where Fleetify looked.
     #[test]
-    fn tier_b_with_no_sign_in_file_falls_through_to_the_refusal() {
+    fn tier_b_with_no_sign_in_file_copies_nothing_and_proceeds_with_a_note() {
         let _g = env_guard();
         std::env::remove_var("KIMI_API_KEY");
         std::env::remove_var("MOONSHOT_API_KEY");
@@ -496,13 +491,14 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".kimi-code/credentials/kimi-code.json")).unwrap();
         let r = resolve("kimi-code", true, Some(home.path()));
         assert!(r.copies.is_empty(), "{:?}", r.copies);
-        let msg = r.missing_credential.expect("should refuse");
-        assert!(msg.contains("kimi-code.json"), "names the file: {msg}");
-        assert!(msg.contains("KIMI_API_KEY"), "names the key: {msg}");
         assert!(
-            !msg.contains("Use a copy"),
-            "doesn't offer the option already chosen: {msg}"
+            r.missing_credential.is_none(),
+            "must not refuse: {:?}",
+            r.missing_credential
         );
+        let note = r.note.expect("a note says nothing was copied");
+        assert!(note.contains("kimi-code.json"), "names the file: {note}");
+        assert!(note.contains("Nothing was copied"), "{note}");
     }
 
     #[test]

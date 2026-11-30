@@ -189,11 +189,12 @@ settings, hooks and MCP config, which the agent on your machine runs
 commands from, so the container gets no way to change it.
 
 Hermes gets three files from `~/.hermes`: `auth.json`, `.env` and
-`config.yaml`. Only files your machine has are copied. When there are none,
-Fleetify refuses the turn before it starts and names where it looked: Claude
-Code and Cursor keep their login in the macOS keychain, and GitHub Copilot in
-the OS keychain wherever one is available, so there may be no file. Use the
-agent's API key or sign in inside the container instead.
+`config.yaml`. Only files your machine has are copied. Claude Code and Cursor
+keep their login in the macOS keychain, and GitHub Copilot in the OS keychain
+wherever one is available, so there may be no file. Then nothing is copied,
+a setup step says where Fleetify looked, and the agent runs with whatever
+sign-in the container has, such as one you made inside it. With none, the
+agent reports its own sign-in error: set its API key, or sign in inside.
 
 The copy is the container's own. A token the agent refreshes inside stays
 inside, and a sign-in you redo on your machine reaches a container only when

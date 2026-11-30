@@ -998,6 +998,9 @@ pub async fn ensure_ready(
         session.container_mount_credentials,
         Some(fleetify_core::user_home().as_path()),
     );
+    if let Some(note) = &creds.note {
+        report(tx, "start", note.clone(), None);
+    }
 
     // Pull explicitly so a slow download reports progress instead of
     // hiding inside `docker run`, where it is indistinguishable from a hang.
