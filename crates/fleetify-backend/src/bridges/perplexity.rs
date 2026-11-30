@@ -198,10 +198,22 @@ impl PerplexityBridge {
                 if aborted.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
-                let Ok(bytes) = chunk else { break };
+                let bytes = match chunk {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        // A dropped connection used to end the turn as if
+                        // the reply were complete.
+                        let _ = tx
+                            .send(BridgeEvent::Error {
+                                error: format!("the response stream broke off: {e}"),
+                            })
+                            .await;
+                        break;
+                    }
+                };
                 buffer.extend_from_slice(&bytes);
-                while let Some(pos) = find_double_newline(&buffer) {
-                    let raw: Vec<u8> = buffer.drain(..pos + 2).collect();
+                while let Some((pos, sep)) = super::sse::next_event_end(&buffer) {
+                    let raw: Vec<u8> = buffer.drain(..pos + sep).collect();
                     let event_str = String::from_utf8_lossy(&raw);
                     for ev in parse_sse_event(
                         &event_str,
@@ -319,10 +331,6 @@ enum SseStep {
     Done,
 }
 
-fn find_double_newline(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|w| w == b"\n\n")
-}
-
 fn parse_sse_event(
     block: &str,
     assistant_text: &mut String,
@@ -350,6 +358,11 @@ fn parse_sse_event(
     let Ok(v) = serde_json::from_str::<Value>(&data) else {
         return out;
     };
+    if let Some(error) = super::sse::inband_error(&v) {
+        out.push(SseStep::Event(BridgeEvent::Error { error }));
+        out.push(SseStep::Done);
+        return out;
+    }
     if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
         if let Some(text) = choices
             .first()

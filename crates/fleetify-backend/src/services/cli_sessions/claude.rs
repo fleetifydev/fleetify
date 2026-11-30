@@ -217,7 +217,7 @@ pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<S
             let dir = fleetify_core::canonicalize_or_keep(&dir);
             discovered
                 .iter()
-                .any(|(_, found, _)| fleetify_core::canonicalize_or_keep(found) == dir)
+                .any(|(_, found)| fleetify_core::canonicalize_or_keep(found) == dir)
         });
         (discovered, system_is_discovered)
     })
@@ -234,7 +234,7 @@ pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<S
     let mut unread = Vec::new();
     match discovered {
         Ok((discovered, _)) => {
-            for (name, dir, _) in discovered {
+            for (name, dir) in discovered {
                 let env = env_for(&dir);
                 found.push((
                     Some(format!("{}{name}", accounts::DISCOVERED_PREFIX)),

@@ -31,6 +31,7 @@ pub mod workspace;
 use axum::extract::FromRef;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde_json::{json, Value};
 
 use crate::auth::AuthState;
 use crate::services::routing::RoutingOrchestrator;
@@ -109,7 +110,12 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden(m) => (StatusCode::FORBIDDEN, m).into_response(),
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m).into_response(),
             ApiError::Conflict(v) => (StatusCode::CONFLICT, axum::Json(v)).into_response(),
-            ApiError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m).into_response(),
+            ApiError::Internal(m) => {
+                // The one place every 500 passes: without this line a failed
+                // request left no trace in the log.
+                tracing::error!(target: "fleet-backend", error = %m, "request failed (500)");
+                (StatusCode::INTERNAL_SERVER_ERROR, m).into_response()
+            }
         }
     }
 }
@@ -128,4 +134,49 @@ impl From<serde_json::Error> for ApiError {
     fn from(e: serde_json::Error) -> Self {
         ApiError::Internal(format!("json error: {e}"))
     }
+}
+
+/// The `sh` script the SSH and container file browsers run to list a
+/// folder, one `name<TAB>directory|file<TAB>size` line per entry.
+/// `cd_target` is already shell-quoted. It globs instead of looping over
+/// `$(ls -A)`, which split names with spaces into bogus entries, and
+/// prints the tabs itself: GNU and busybox `stat -c` print `\t` as two
+/// characters, so every line failed to parse and Linux hosts and
+/// containers listed nothing.
+pub(crate) fn list_dir_script(cd_target: &str) -> String {
+    format!(
+        "cd {cd_target} 2>/dev/null || exit 1; \
+        for f in .* *; do \
+          case \"$f\" in .|..) continue;; esac; \
+          [ -e \"$f\" ] || [ -L \"$f\" ] || continue; \
+          if [ -d \"$f\" ]; then printf '%s\\tdirectory\\t0\\n' \"$f\"; continue; fi; \
+          s=$(stat -c %s -- \"$f\" 2>/dev/null || stat -f %z -- \"$f\" 2>/dev/null || echo 0); \
+          printf '%s\\tfile\\t%s\\n' \"$f\" \"$s\"; \
+        done"
+    )
+}
+
+/// Parse [`list_dir_script`]'s output: folders first, then files, each
+/// group by name, case-insensitively. Files carry their size.
+pub(crate) fn parse_dir_listing(out: &str) -> Vec<Value> {
+    let mut entries: Vec<(bool, String, Value)> = out
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let (name, kind, size) = (parts.next()?, parts.next()?, parts.next()?);
+            if name.is_empty() || name == "." || name == ".." {
+                return None;
+            }
+            let folder = kind.to_lowercase().contains("directory");
+            let entry = if folder {
+                json!({ "name": name, "type": "folder", "size": null })
+            } else {
+                let size: i64 = size.trim().parse().unwrap_or(0);
+                json!({ "name": name, "type": "file", "size": size })
+            };
+            Some((folder, name.to_lowercase(), entry))
+        })
+        .collect();
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    entries.into_iter().map(|(_, _, e)| e).collect()
 }

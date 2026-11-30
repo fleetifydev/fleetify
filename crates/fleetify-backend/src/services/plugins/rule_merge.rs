@@ -64,7 +64,9 @@ pub fn write_block(provider: &str, slug: &str, body: &str, file: &Path) -> Resul
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let existing = std::fs::read_to_string(file).unwrap_or_default();
+    let existing = super::atomic_file::read_existing(file)
+        .map_err(|e| anyhow::anyhow!("read {}: {e}", file.display()))?
+        .unwrap_or_default();
     let stripped = strip_block(&existing, slug);
     let block = format!(
         "{}\n{}\n{}",
@@ -78,7 +80,7 @@ pub fn write_block(provider: &str, slug: &str, body: &str, file: &Path) -> Resul
     }
     out.push_str(&block);
     out.push('\n');
-    std::fs::write(file, out)?;
+    super::atomic_file::write(file, out.as_bytes(), super::atomic_file::Access::Inherit)?;
     Ok(RuleMergeRecord {
         provider: provider.to_string(),
         file: file.to_string_lossy().into_owned(),
@@ -106,14 +108,16 @@ pub fn unmaterialize_rule(rec: &RuleMergeRecord) {
     let trimmed = trimmed.trim_end();
     // Leave the file in place (never delete the user's rule file) — write the
     // remaining content, or empty if our block was all it held.
-    let _ = std::fs::write(
-        p,
-        if trimmed.is_empty() {
-            String::new()
-        } else {
-            format!("{trimmed}\n")
-        },
-    );
+    let remaining = if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{trimmed}\n")
+    };
+    if let Err(e) =
+        super::atomic_file::write(p, remaining.as_bytes(), super::atomic_file::Access::Inherit)
+    {
+        tracing::warn!(file = %p.display(), error = %e, "could not remove a rule block");
+    }
 }
 
 /// Remove the `START … END` block for `slug` (inclusive of both markers and the
@@ -160,6 +164,20 @@ mod tests {
         assert!(reverted.contains("# My own rules"));
         assert!(!reverted.contains("Never use emoji."));
         assert!(!reverted.contains("fleetify:rule"));
+    }
+
+    /// Regression: a rule file that isn't UTF-8 (a UTF-16 CLAUDE.md written
+    /// by a PowerShell redirect) read as "empty", and the user's whole file
+    /// was replaced by the Fleetify block.
+    #[test]
+    fn write_block_refuses_a_file_it_cannot_read_and_leaves_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("CLAUDE.md");
+        let utf16: Vec<u8> = vec![0xFF, 0xFE, b'#', 0, b' ', 0, b'M', 0, b'y', 0];
+        std::fs::write(&file, &utf16).unwrap();
+
+        assert!(write_block("claude-code", "s", "body", &file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), utf16);
     }
 
     #[test]

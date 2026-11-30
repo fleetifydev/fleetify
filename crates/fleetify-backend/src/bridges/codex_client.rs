@@ -71,6 +71,60 @@ pub struct CodexClient {
     pending: Arc<Mutex<PendingMap>>,
     handlers: Arc<Mutex<Handlers>>,
     read_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    activity: Arc<Activity>,
+}
+
+/// How recently the app-server said anything, so a turn can tell a busy
+/// agent from a hung one. A request that waits on the user (an approval,
+/// an input question) counts as activity for as long as it is open.
+struct Activity {
+    last_frame: parking_lot::Mutex<tokio::time::Instant>,
+    open_requests: std::sync::atomic::AtomicUsize,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            last_frame: parking_lot::Mutex::new(tokio::time::Instant::now()),
+            open_requests: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        *self.last_frame.lock() = tokio::time::Instant::now();
+    }
+}
+
+/// Counts one user-facing request as open while it lives.
+struct OpenRequest(Arc<Activity>);
+
+impl OpenRequest {
+    fn start(activity: &Arc<Activity>) -> Self {
+        activity
+            .open_requests
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(activity.clone())
+    }
+}
+
+impl Drop for OpenRequest {
+    fn drop(&mut self) {
+        self.0
+            .open_requests
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.touch();
+    }
+}
+
+impl Drop for CodexClient {
+    /// The read loop holds the app-server's stdout and a handle on its
+    /// stdin; left running, it keeps the process's stdin open (so it never
+    /// sees EOF) after the bridge that owned it is gone.
+    fn drop(&mut self) {
+        if let Some(task) = self.read_task.get_mut().take() {
+            task.abort();
+        }
+    }
 }
 
 impl Default for CodexClient {
@@ -86,7 +140,22 @@ impl CodexClient {
             pending: Arc::new(Mutex::new(HashMap::new())),
             handlers: Arc::new(Mutex::new(Handlers::default())),
             read_task: Mutex::new(None),
+            activity: Arc::new(Activity::new()),
         }
+    }
+
+    /// How long the app-server has been silent with nothing waiting on the
+    /// user. Zero while an approval or input request is open.
+    pub fn idle_for(&self) -> std::time::Duration {
+        if self
+            .activity
+            .open_requests
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
+        {
+            return std::time::Duration::ZERO;
+        }
+        self.activity.last_frame.lock().elapsed()
     }
 
     pub async fn attach<R, W>(&self, reader: R, writer: W) -> Result<()>
@@ -104,7 +173,9 @@ impl CodexClient {
         let pending = self.pending.clone();
         let handlers = self.handlers.clone();
         let writer_ref = self.writer.clone();
-        let handle = tokio::spawn(read_loop(dyn_r, pending, handlers, writer_ref));
+        let activity = self.activity.clone();
+        activity.touch();
+        let handle = tokio::spawn(read_loop(dyn_r, pending, handlers, writer_ref, activity));
         *task = Some(handle);
         Ok(())
     }
@@ -348,13 +419,14 @@ async fn read_loop(
     pending: Arc<Mutex<PendingMap>>,
     handlers: Arc<Mutex<Handlers>>,
     writer: Arc<Mutex<Option<DynWriter>>>,
+    activity: Arc<Activity>,
 ) {
     let mut line = String::new();
     loop {
         line.clear();
         match reader.read_line(&mut line).await {
             Ok(0) => break, // EOF
-            Ok(_) => {}
+            Ok(_) => activity.touch(),
             Err(e) => {
                 tracing::warn!(target: "codex", "read_error: {e}");
                 break;
@@ -372,7 +444,7 @@ async fn read_loop(
                 continue;
             }
         };
-        dispatch(msg, &pending, &handlers, &writer).await;
+        dispatch(msg, &pending, &handlers, &writer, &activity).await;
     }
     // EOF → fail every pending future so callers don't hang.
     let mut map = pending.lock().await;
@@ -386,6 +458,7 @@ async fn dispatch(
     pending: &Arc<Mutex<PendingMap>>,
     handlers: &Arc<Mutex<Handlers>>,
     writer: &Arc<Mutex<Option<DynWriter>>>,
+    activity: &Arc<Activity>,
 ) {
     let id_value = msg.get("id").cloned();
     let has_result_or_error = msg.get("result").is_some() || msg.get("error").is_some();
@@ -414,7 +487,15 @@ async fn dispatch(
             return;
         }
         if let Some(m) = method {
-            handle_inbound_request(id_v.clone(), m, msg, handlers.clone(), writer.clone()).await;
+            handle_inbound_request(
+                id_v.clone(),
+                m,
+                msg,
+                handlers.clone(),
+                writer.clone(),
+                activity.clone(),
+            )
+            .await;
             return;
         }
     }
@@ -429,6 +510,7 @@ async fn handle_inbound_request(
     msg: Value,
     handlers: Arc<Mutex<Handlers>>,
     writer: Arc<Mutex<Option<DynWriter>>>,
+    activity: Arc<Activity>,
 ) {
     let params = msg
         .get("params")
@@ -457,7 +539,9 @@ async fn handle_inbound_request(
             return;
         };
         let method_for_handler = method.clone();
+        let open = OpenRequest::start(&activity);
         tokio::spawn(async move {
+            let _open = open;
             match h(method_for_handler, params).await {
                 Ok(v) => write_result(&writer, req_id, v).await,
                 Err(e) => {
@@ -485,7 +569,10 @@ async fn handle_inbound_request(
         .await;
         return;
     };
+    // An input question waits on the user like an approval does.
+    let open = (method == "item/tool/requestUserInput").then(|| OpenRequest::start(&activity));
     tokio::spawn(async move {
+        let _open = open;
         match h(params).await {
             Ok(v) => write_result(&writer, req_id, v).await,
             Err(e) => {
@@ -683,5 +770,109 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(*counter.lock().await, 3);
         client.shutdown().await;
+    }
+
+    async fn send_line(w: &mut tokio::io::DuplexStream, v: Value) {
+        let mut bytes = serde_json::to_vec(&v).unwrap();
+        bytes.push(b'\n');
+        w.write_all(&bytes).await.unwrap();
+        w.flush().await.unwrap();
+    }
+
+    /// Regression: the read loop kept the app-server's stdin handle (and its
+    /// stdout) after the client was dropped, so a per-turn bridge left the
+    /// process running with its stdin open until the app exited.
+    #[tokio::test]
+    async fn dropping_the_client_stops_its_read_loop() {
+        let (mut client_to_agent_r, client_to_agent_w) = duplex(4096);
+        let (_agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = CodexClient::new();
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        drop(client);
+
+        // Once every handle on the agent's stdin is gone it reads EOF.
+        let mut buf = [0u8; 16];
+        let n = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read(&mut client_to_agent_r, &mut buf),
+        )
+        .await
+        .expect("the agent's stdin closes once the client is gone")
+        .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_time_restarts_with_every_inbound_frame() {
+        let (_client_to_agent_r, client_to_agent_w) = duplex(4096);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = CodexClient::new();
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        tokio::time::advance(std::time::Duration::from_secs(120)).await;
+        assert!(client.idle_for() >= std::time::Duration::from_secs(120));
+
+        send_line(
+            &mut agent_to_client_w,
+            json!({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {}}),
+        )
+        .await;
+        for _ in 0..20 {
+            if client.idle_for() < std::time::Duration::from_secs(1) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(client.idle_for() < std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_approval_waiting_on_the_user_is_not_idle_time() {
+        let (_client_to_agent_r, client_to_agent_w) = duplex(4096);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = CodexClient::new();
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+        let (answer_tx, answer_rx) = oneshot::channel::<()>();
+        let answer_rx = Arc::new(Mutex::new(Some(answer_rx)));
+        client
+            .on_approval_request(Arc::new(move |_method, _params| {
+                let answer_rx = answer_rx.clone();
+                Box::pin(async move {
+                    if let Some(rx) = answer_rx.lock().await.take() {
+                        let _ = rx.await;
+                    }
+                    Ok(json!({"decision": "accept"}))
+                })
+            }))
+            .await;
+
+        send_line(
+            &mut agent_to_client_w,
+            json!({"jsonrpc": "2.0", "id": "a1",
+                   "method": "item/commandExecution/requestApproval", "params": {}}),
+        )
+        .await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        // The user takes their time over the dialog.
+        tokio::time::advance(std::time::Duration::from_secs(1800)).await;
+        assert_eq!(client.idle_for(), std::time::Duration::ZERO);
+
+        let _ = answer_tx.send(());
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(client.idle_for() < std::time::Duration::from_secs(1));
     }
 }

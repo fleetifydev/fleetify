@@ -318,7 +318,7 @@ impl KimiBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "Kimi Code CLI not found ({e}). Install it (see \
                  https://moonshotai.github.io/kimi-cli), then run `kimi` and `/login` to authenticate."
@@ -415,11 +415,10 @@ impl KimiBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
-                    }
-                    let body =
-                        std::fs::read_to_string(path).map_err(|e| anyhow!("read {path}: {e}"))?;
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    let body = tokio::fs::read_to_string(&target)
+                        .await
+                        .map_err(|e| anyhow!("read {path}: {e}"))?;
                     Ok(json!({ "content": body }))
                 })
             }))
@@ -435,13 +434,13 @@ impl KimiBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    if let Some(parent) = target.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
                     }
-                    if let Some(parent) = std::path::Path::new(path).parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    std::fs::write(path, content).map_err(|e| anyhow!("write {path}: {e}"))?;
+                    tokio::fs::write(&target, content)
+                        .await
+                        .map_err(|e| anyhow!("write {path}: {e}"))?;
                     Ok(json!({}))
                 })
             }))
@@ -578,9 +577,11 @@ impl KimiBridge {
             if let Some(fut) = cold_starter {
                 if let Err(e) = fut.await {
                     let _ = bridge_tx
-                        .send(BridgeEvent::Error {
-                            error: format!("Kimi start-up failed: {e}"),
-                        })
+                        .send(BridgeEvent::sign_in_or_error(
+                            "kimi-code",
+                            &e.to_string(),
+                            format!("Kimi start-up failed: {e}"),
+                        ))
                         .await;
                     let _ = bridge_tx
                         .send(BridgeEvent::Status {
@@ -672,9 +673,11 @@ impl KimiBridge {
 
             if let Err(e) = prompt_res {
                 let _ = bridge_tx
-                    .send(BridgeEvent::Error {
-                        error: format!("Kimi prompt failed: {e}"),
-                    })
+                    .send(BridgeEvent::sign_in_or_error(
+                        "kimi-code",
+                        &e.to_string(),
+                        format!("Kimi prompt failed: {e}"),
+                    ))
                     .await;
             }
 

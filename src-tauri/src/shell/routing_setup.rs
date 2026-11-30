@@ -89,6 +89,17 @@ pub fn build(app_data_dir: &Path, user_id: Option<&str>) -> RoutingSetup {
     setup
 }
 
+/// Whether `build` needs the signed-in user's id: only to read the keychain
+/// secrets of connected external routers. Most users have none, and then
+/// the backend start shouldn't wait on the sign-in server for it.
+pub fn needs_user_id(app_data_dir: &Path) -> bool {
+    let cfg = config::load_config_from(app_data_dir);
+    config::routing_from(&cfg)
+        .connected_routers
+        .iter()
+        .any(|(id, conn)| conn.connected && id != "builtin" && id != "none-proxy")
+}
+
 /// Rebuild the setup from disk and POST it to the running backend's
 /// `/api/internal/routing/reload` endpoint. Called after each `routers_*`
 /// IPC mutation so the live orchestrator picks up new credentials /

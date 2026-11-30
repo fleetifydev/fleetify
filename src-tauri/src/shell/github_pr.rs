@@ -608,7 +608,18 @@ pub async fn resolve_origin(folder: &Path) -> Option<Origin> {
     if rc != 0 {
         return None;
     }
-    parse_origin(out.trim())
+    github_origin(out.trim())
+}
+
+/// The REST/GraphQL API every PR call goes to. These calls carry the user's
+/// GitHub token, so they go to GitHub alone, never to a host named by the
+/// repo's remote.
+const GITHUB_API: &str = "https://api.github.com";
+
+/// The origin when it is a github.com remote; `None` for any other host
+/// (the PR calls then treat the repo as having no remote PRs).
+pub fn github_origin(url: &str) -> Option<Origin> {
+    parse_origin(url).filter(|o| o.host.eq_ignore_ascii_case("github.com"))
 }
 
 /// Pure: (method, URL) for listing OPEN PRs, newest first.
@@ -616,8 +627,7 @@ pub fn build_list_prs_request(o: &Origin, limit: u32) -> (&'static str, String) 
     (
         "GET",
         format!(
-            "https://api.{host}/repos/{owner}/{repo}/pulls?state=open&per_page={limit}&sort=created&direction=desc",
-            host = o.host,
+            "{GITHUB_API}/repos/{owner}/{repo}/pulls?state=open&per_page={limit}&sort=created&direction=desc",
             owner = o.owner,
             repo = o.repo,
         ),
@@ -668,10 +678,7 @@ pub async fn list_prs_rest(folder: &Path, token: &str, limit: u32) -> Value {
 pub fn build_pr_view_request(o: &Origin, n: u64) -> (&'static str, String) {
     (
         "GET",
-        format!(
-            "https://api.{}/repos/{}/{}/pulls/{n}",
-            o.host, o.owner, o.repo
-        ),
+        format!("{GITHUB_API}/repos/{}/{}/pulls/{n}", o.owner, o.repo),
     )
 }
 
@@ -679,8 +686,8 @@ pub fn build_check_runs_request(o: &Origin, sha: &str) -> (&'static str, String)
     (
         "GET",
         format!(
-            "https://api.{}/repos/{}/{}/commits/{sha}/check-runs",
-            o.host, o.owner, o.repo
+            "{GITHUB_API}/repos/{}/{}/commits/{sha}/check-runs",
+            o.owner, o.repo
         ),
     )
 }
@@ -736,8 +743,10 @@ pub async fn get_pr_status_rest(folder: &Path, token: &str, pr_number: Option<u6
                 return json!({ "ok": true, "pr": null });
             };
             let url = format!(
-                "https://api.{}/repos/{}/{}/pulls?state=open&head={}:{}",
-                o.host, o.owner, o.repo, o.owner, branch
+                "{GITHUB_API}/repos/{}/{}/pulls?state=open&head={}",
+                o.owner,
+                o.repo,
+                urlencoding_minimal(&format!("{}:{branch}", o.owner))
             );
             match client.get(&url).headers(headers.clone()).send().await {
                 Ok(r) if r.status().is_success() => match r.json::<Value>().await {
@@ -808,7 +817,7 @@ pub async fn pr_ready_rest(folder: &Path, token: &str, pr_number: u64) -> Value 
         return fail("NO_NODE_ID", "pull missing node_id");
     };
     let res = client
-        .post(format!("https://api.{}/graphql", o.host))
+        .post(format!("{GITHUB_API}/graphql"))
         .headers(headers)
         .json(&build_ready_graphql(node_id))
         .send()
@@ -828,10 +837,7 @@ pub fn build_merge_request(o: &Origin, n: u64, method: &str) -> (&'static str, S
     };
     (
         "PUT",
-        format!(
-            "https://api.{}/repos/{}/{}/pulls/{n}/merge",
-            o.host, o.owner, o.repo
-        ),
+        format!("{GITHUB_API}/repos/{}/{}/pulls/{n}/merge", o.owner, o.repo),
         json!({ "merge_method": merge_method }),
     )
 }
@@ -840,8 +846,16 @@ pub fn build_delete_ref_request(o: &Origin, branch: &str) -> (&'static str, Stri
     (
         "DELETE",
         format!(
-            "https://api.{}/repos/{}/{}/git/refs/heads/{branch}",
-            o.host, o.owner, o.repo
+            "{GITHUB_API}/repos/{}/{}/git/refs/heads/{}",
+            o.owner,
+            o.repo,
+            // Each `/`-separated part on its own: a `#` or `%` in a branch
+            // name would otherwise cut or garble the ref path.
+            branch
+                .split('/')
+                .map(urlencoding_minimal)
+                .collect::<Vec<_>>()
+                .join("/")
         ),
     )
 }
@@ -968,8 +982,8 @@ pub fn build_rerun_job_request(o: &Origin, job_id: u64) -> (&'static str, String
     (
         "POST",
         format!(
-            "https://api.{}/repos/{}/{}/actions/jobs/{job_id}/rerun",
-            o.host, o.owner, o.repo
+            "{GITHUB_API}/repos/{}/{}/actions/jobs/{job_id}/rerun",
+            o.owner, o.repo
         ),
     )
 }
@@ -979,8 +993,8 @@ pub fn build_rerun_run_request(o: &Origin, run_id: u64) -> (&'static str, String
     (
         "POST",
         format!(
-            "https://api.{}/repos/{}/{}/actions/runs/{run_id}/rerun-failed-jobs",
-            o.host, o.owner, o.repo
+            "{GITHUB_API}/repos/{}/{}/actions/runs/{run_id}/rerun-failed-jobs",
+            o.owner, o.repo
         ),
     )
 }
@@ -1098,6 +1112,30 @@ mod tests {
         );
         assert_eq!(rerun_status_to_value(404, "gone")["code"], "NOT_FOUND");
         assert_eq!(rerun_status_to_value(500, "boom")["ok"], false);
+    }
+
+    #[test]
+    fn a_branch_name_is_percent_encoded_in_the_ref_path() {
+        let o = parse_origin("https://github.com/acme/app.git").unwrap();
+        let (_, url) = build_delete_ref_request(&o, "fix/#123-50%");
+        assert_eq!(
+            url,
+            "https://api.github.com/repos/acme/app/git/refs/heads/fix/%23123-50%25"
+        );
+    }
+
+    #[test]
+    fn pr_calls_only_resolve_github_remotes() {
+        assert!(github_origin("https://github.com/o/r.git").is_some());
+        assert!(github_origin("git@GitHub.com:o/r.git").is_some());
+        for other in [
+            "https://bitbucket.org/o/r.git",
+            "git@gitlab.com:o/r.git",
+            "https://example.com/o/r.git",
+            "https://github.com.example.com/o/r.git",
+        ] {
+            assert!(github_origin(other).is_none(), "{other}");
+        }
     }
 
     #[test]

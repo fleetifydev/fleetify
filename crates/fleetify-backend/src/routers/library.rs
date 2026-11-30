@@ -382,15 +382,9 @@ async fn update_item(
     } else {
         None
     };
-    materialize::unmaterialize_item(&item.materialized, &item.hook_merge, &item.rule_merge);
-
-    item.name = b.name;
-    item.description = b.description;
-    item.providers = b.providers;
-    item.rule_spec = rule_spec;
-    item.hook_spec = hook_spec;
-    item.updated_at = chrono::Utc::now().to_rfc3339();
-
+    // Write the new payload (and handler file) before touching what is
+    // materialized: a write or decode failure used to return after the old
+    // artifacts were already removed, with the record still listing them.
     let dir = store::item_dir(&id);
     let payload = if b.body.is_empty() {
         existing_payload(&dir, item.kind)
@@ -404,10 +398,32 @@ async fn update_item(
         std::fs::write(dir.join(sanitize_filename(&hf.name)), bytes)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
     }
-    let out = materialize::materialize_item(&item, &payload)?;
-    item.materialized = out.materialized;
-    item.hook_merge = out.hook_merge;
-    item.rule_merge = out.rule_merge;
+
+    materialize::unmaterialize_item(&item.materialized, &item.hook_merge, &item.rule_merge);
+
+    item.name = b.name;
+    item.description = b.description;
+    item.providers = b.providers;
+    item.rule_spec = rule_spec;
+    item.hook_spec = hook_spec;
+    item.updated_at = chrono::Utc::now().to_rfc3339();
+
+    match materialize::materialize_item(&item, &payload) {
+        Ok(out) => {
+            item.materialized = out.materialized;
+            item.hook_merge = out.hook_merge;
+            item.rule_merge = out.rule_merge;
+        }
+        Err(e) => {
+            // The old artifacts are gone and materialize_item undid its own
+            // partial work: record that, so nothing stale is listed.
+            item.materialized.clear();
+            item.hook_merge.clear();
+            item.rule_merge.clear();
+            store::save(&item)?;
+            return Err(e.into());
+        }
+    }
     store::save(&item)?;
     Ok(Json(serde_json::to_value(item)?))
 }

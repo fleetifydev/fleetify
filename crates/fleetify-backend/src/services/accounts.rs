@@ -207,14 +207,62 @@ pub async fn resolve_env(
     }
 }
 
-/// CLI account auth check: do the provider's catalog indicators fire against
-/// this account's home? `false` for unknown providers or HTTP providers.
-fn cli_authenticated(provider_id: &str, home: &Path) -> bool {
-    match crate::providers::find_agent(provider_id) {
-        Some(spec) => {
-            crate::routers::providers::indicators_authenticated(home, spec.auth_indicators)
-        }
-        None => false,
+/// Is a CLI account signed in? `env` is what the agent runs with for that
+/// account (empty for System): its own status command and credential checks
+/// run against it (`providers::cli_auth`), the same rules as the Settings
+/// scan. `false` for unknown or HTTP providers and uninstalled agents.
+async fn cli_authenticated(provider_id: &str, env: Vec<(String, String)>) -> bool {
+    use crate::providers::cli_auth;
+    let Some(spec) = crate::providers::find_agent(provider_id) else {
+        return false;
+    };
+    let system = env.is_empty();
+    let ctx = if system {
+        cli_auth::AuthCtx::system()
+    } else {
+        cli_auth::AuthCtx::with_env(env)
+    };
+    let bin = cli_auth::detect_install(spec).await;
+    // The System account also answers to the agent's own last word, as the
+    // Settings scan does (`cli_auth::sign_in_rejected`).
+    cli_auth::agent_signed_in(spec, bin.as_deref(), &ctx).await
+        && !(system && cli_auth::sign_in_rejected(spec, &ctx))
+}
+
+/// Where a CLI account's agent keeps its login, and the env that points the
+/// agent there; `None` for the System account (the real HOME and the
+/// inherited environment). A discovered account (`dir:.claude-2`) is that
+/// dir; a managed one lives under `fleetify_home()/accounts/`. Used to run an
+/// account's login and to check it, matching [`resolve_env`] at dispatch.
+pub fn login_target(
+    provider_id: &str,
+    account_id: Option<&str>,
+) -> Option<(PathBuf, Vec<(String, String)>)> {
+    let id = account_id.filter(|a| !is_system(Some(a)))?;
+    let home = match id.strip_prefix(DISCOVERED_PREFIX) {
+        Some(name) => fleetify_core::user_home().join(name),
+        None => account_home_dir(provider_id, id),
+    };
+    let env = account_dir_env(provider_id, &home);
+    Some((home, env))
+}
+
+/// Is `provider_id`'s agent signed in for `account_id` (System when `None`)?
+/// One agent, one account: what a running sign-in polls.
+pub async fn account_signed_in(provider_id: &str, account_id: Option<&str>) -> bool {
+    let env = login_target(provider_id, account_id)
+        .map(|(_, env)| env)
+        .unwrap_or_default();
+    cli_authenticated(provider_id, env).await
+}
+
+/// The env a CLI account's agent runs with, from its home dir: the config-dir
+/// env var for Claude / Codex (the dir IS the config dir), else the full
+/// HOME/XDG bundle. Mirrors [`resolve_env`].
+fn account_dir_env(provider_id: &str, dir: &Path) -> Vec<(String, String)> {
+    match config_dir_spec(provider_id) {
+        Some((env_var, _)) => vec![(env_var.to_string(), dir.to_string_lossy().into_owned())],
+        None => account_env(dir),
     }
 }
 
@@ -348,22 +396,10 @@ async fn default_account_id(pool: &SqlitePool, provider_id: &str, user_id: &str)
     .flatten()
 }
 
-/// Does a config directory look like a signed-in account? Creds live in the OS
-/// keychain (not on disk) on macOS/Windows, so we treat the presence of the
-/// agent's working files (`projects/`, `history.jsonl`, `.claude.json`, or a
-/// `.credentials.json`) as "this dir is a real, used account".
-fn config_dir_authenticated(dir: &Path) -> bool {
-    dir.join("projects").is_dir()
-        || dir.join("history.jsonl").exists()
-        || dir.join(".claude.json").exists()
-        || dir.join(".credentials.json").exists()
-        || dir.join("auth.json").exists()
-}
-
 /// Scan the user's home for additional config dirs of a config-dir agent —
 /// `~/<basename>-<suffix>` siblings of the primary `~/<basename>` (which is the
-/// System account). Returns `(dir_name, abs_path, authenticated)` for each.
-pub(crate) fn discovered_config_dirs(provider_id: &str) -> Vec<(String, PathBuf, bool)> {
+/// System account). Returns `(dir_name, abs_path)` for each.
+pub(crate) fn discovered_config_dirs(provider_id: &str) -> Vec<(String, PathBuf)> {
     let Some((_, basename)) = config_dir_spec(provider_id) else {
         return Vec::new();
     };
@@ -376,9 +412,7 @@ pub(crate) fn discovered_config_dirs(provider_id: &str) -> Vec<(String, PathBuf,
             // Match `~/.claude-2`, `~/.claude-work`, … but not the primary
             // `~/.claude` (System) nor unrelated dot-dirs.
             if name.starts_with(&prefix) && e.path().is_dir() {
-                let dir = e.path();
-                let auth = config_dir_authenticated(&dir);
-                out.push((name, dir, auth));
+                out.push((name, e.path()));
             }
         }
     }
@@ -410,7 +444,28 @@ pub async fn list(
         .await
         .unwrap_or_else(|| SYSTEM_ACCOUNT_ID.to_string());
 
-    let mut out = Vec::with_capacity(rows.len() + 1);
+    // Every CLI account is checked at once: Claude Code and Codex answer
+    // through their own status commands (~0.2 s each).
+    let is_cli = matches!(kind, AccountKind::Cli);
+    let discovered = discovered_config_dirs(provider_id);
+    let system_check = async { is_cli && cli_authenticated(provider_id, Vec::new()).await };
+    let discovered_checks = futures_util::future::join_all(
+        discovered
+            .iter()
+            .map(|(_, dir)| cli_authenticated(provider_id, account_dir_env(provider_id, dir))),
+    );
+    let row_checks = futures_util::future::join_all(rows.iter().map(|r| async move {
+        match (AccountKind::parse_kind(&r.kind), r.home_dir.as_deref()) {
+            (AccountKind::Cli, Some(h)) => {
+                cli_authenticated(provider_id, account_dir_env(provider_id, Path::new(h))).await
+            }
+            _ => false,
+        }
+    }));
+    let (system_authed, discovered_authed, rows_authed) =
+        tokio::join!(system_check, discovered_checks, row_checks);
+
+    let mut out = Vec::with_capacity(rows.len() + discovered.len() + 1);
     // Synthetic System account. Its friendly label is the signed-in email.
     let system_email = friendly_label(provider_id, None);
     out.push(AccountView {
@@ -420,15 +475,14 @@ pub async fn list(
         detail: system_email.as_ref().map(|_| "System".to_string()),
         kind: kind.as_str().to_string(),
         is_default: default_id == SYSTEM_ACCOUNT_ID,
-        authenticated: matches!(kind, AccountKind::Cli)
-            && cli_authenticated(provider_id, &fleetify_core::user_home()),
+        authenticated: system_authed,
         system: true,
     });
 
     // Auto-detected sibling config dirs (e.g. ~/.claude-2, ~/.claude-3) the user
     // already created with CLAUDE_CONFIG_DIR. Not DB rows — id is `dir:<name>`.
     // The label is the dir's signed-in email; can be made default via override.
-    for (name, dir, authed) in discovered_config_dirs(provider_id) {
+    for ((name, dir), authed) in discovered.into_iter().zip(discovered_authed) {
         let id = format!("{DISCOVERED_PREFIX}{name}");
         let email = friendly_label(provider_id, Some(&dir));
         out.push(AccountView {
@@ -443,15 +497,7 @@ pub async fn list(
         });
     }
 
-    for r in rows {
-        let authenticated = match AccountKind::parse_kind(&r.kind) {
-            AccountKind::Cli => r
-                .home_dir
-                .as_deref()
-                .map(|h| cli_authenticated(provider_id, Path::new(h)))
-                .unwrap_or(false),
-            AccountKind::Http => false,
-        };
+    for (r, authenticated) in rows.into_iter().zip(rows_authed) {
         // For CLI accounts, prefer the signed-in email; keep the user's label as
         // the detail line so a renamed account still shows who it is.
         let email = match AccountKind::parse_kind(&r.kind) {
@@ -574,16 +620,26 @@ pub async fn delete(pool: &SqlitePool, account_id: &str, force: bool) -> Result<
             .await?;
     }
 
+    // The isolated home goes first: it holds the account's sign-in. When it
+    // was removed after the row with the error ignored, a locked file (a
+    // CLI still running on Windows) left the credentials on disk with no
+    // account in the app to delete them through. Now the account stays,
+    // and deleting it again finishes the job. A home already gone is fine.
+    if let Some(home) = acc.home_dir.clone() {
+        let removed = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(home))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        match removed {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(AccountError::Io(e)),
+        }
+    }
+
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(account_id)
         .execute(pool)
         .await?;
-
-    if let Some(home) = acc.home_dir.as_deref() {
-        // Best-effort: a missing dir is fine; we never want delete to fail
-        // because the isolated home was already gone.
-        let _ = std::fs::remove_dir_all(home);
-    }
     Ok(())
 }
 
@@ -611,7 +667,85 @@ pub async fn set_default(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn deleting_an_account_removes_its_home_and_keeps_it_when_that_fails() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let insert = |id: &'static str, home: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO accounts (id,user_id,provider_id,label,kind,home_dir,is_default,created_at) \
+                     VALUES (?,'u1','claude-code','Work','cli',?,0,'2026-01-01T00:00:00Z')",
+                )
+                .bind(id)
+                .bind(home)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+
+        let home = dir.path().join("acc-ok");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(".claude/.credentials.json"), "{}").unwrap();
+        insert("acc-ok", home.to_string_lossy().into_owned()).await;
+        delete(&pool, "acc-ok", false).await.unwrap();
+        assert!(!home.exists(), "the sign-in is gone with the account");
+        assert!(get(&pool, "acc-ok").await.unwrap().is_none());
+
+        // A home that is already gone doesn't block the delete.
+        insert(
+            "acc-gone",
+            dir.path().join("never-made").to_string_lossy().into_owned(),
+        )
+        .await;
+        delete(&pool, "acc-gone", false).await.unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("locked");
+            let home = locked.join("acc-stuck");
+            std::fs::create_dir_all(home.join(".claude")).unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let removable = std::fs::create_dir(home.join("probe")).is_ok();
+            if !removable {
+                insert("acc-stuck", home.to_string_lossy().into_owned()).await;
+                let err = delete(&pool, "acc-stuck", false).await.unwrap_err();
+                assert!(matches!(err, AccountError::Io(_)), "{err}");
+                assert!(
+                    get(&pool, "acc-stuck").await.unwrap().is_some(),
+                    "kept, so deleting it again can finish"
+                );
+            }
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn login_target_points_each_account_at_its_own_home() {
+        assert!(login_target("claude-code", None).is_none());
+        assert!(login_target("claude-code", Some("system")).is_none());
+        // A discovered config dir is passed to Claude as its config dir.
+        let (home, env) = login_target("claude-code", Some("dir:.claude-2")).unwrap();
+        assert!(home.ends_with(".claude-2"));
+        assert_eq!(
+            env,
+            vec![(
+                "CLAUDE_CONFIG_DIR".to_string(),
+                home.to_string_lossy().into_owned()
+            )]
+        );
+        // A HOME-isolated agent gets the whole HOME bundle.
+        let (home, env) = login_target("grok-build", Some("acc-1")).unwrap();
+        assert!(home.ends_with("accounts/grok-build/acc-1"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "HOME" && *v == home.to_string_lossy()));
+    }
 
     #[test]
     fn account_env_relocates_home_and_xdg() {

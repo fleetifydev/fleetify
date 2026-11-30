@@ -484,3 +484,50 @@ async fn compose_scaffold_rejects_a_container_dir() {
     assert_eq!(resp.status().as_u16(), 400);
     assert!(resp.text().await.unwrap().contains("local project folder"));
 }
+
+/// Regression: PATCH deserialized `container_source/file/service` but never
+/// wrote them, so choosing a Dockerfile or Compose on an existing session
+/// changed nothing; and a JSON `null` (the toolbar's "clear") read as
+/// "absent", so a stale container id stayed in place to be reused.
+#[tokio::test]
+async fn patch_writes_and_clears_the_container_recipe() {
+    let (base, _handle) = boot().await;
+    let host_dir = std::env::temp_dir().to_string_lossy().to_string();
+    let (status, created) = create_session(
+        &base,
+        serde_json::json!({
+            "title": "recipe", "project_path": host_dir, "tool": "claude-code",
+            "use_worktree": false, "exec_mode": "docker-run",
+            "container_image": "node:22",
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "body = {created}");
+    let id = as_json(&created)["id"].as_str().unwrap().to_string();
+    let client = reqwest::Client::new();
+    let patch = |body: serde_json::Value| {
+        let client = client.clone();
+        let url = format!("{base}/api/sessions/{id}");
+        async move {
+            let resp = client.patch(url).json(&body).send().await.unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            resp.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+
+    let s = patch(serde_json::json!({
+        "container_source": "dockerfile",
+        "container_file": "Dockerfile.dev",
+        "container_image": null,
+    }))
+    .await;
+    assert_eq!(s["container_source"], "dockerfile");
+    assert_eq!(s["container_file"], "Dockerfile.dev");
+    assert!(s["container_image"].is_null(), "null clears: {s}");
+
+    let s = patch(serde_json::json!({ "title": "renamed" })).await;
+    assert_eq!(
+        s["container_file"], "Dockerfile.dev",
+        "absent leaves it: {s}"
+    );
+}

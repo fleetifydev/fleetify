@@ -298,13 +298,6 @@ pub fn namespaced_id(plugin: &str, component: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// The on-disk prefix used to detect a plugin's materialized artifacts for
-/// cleanup. Kept distinct from `namespaced_id` because uninstall walks dirs
-/// by prefix: every artifact this plugin writes starts with `<plugin>-`.
-pub fn cleanup_prefix(plugin: &str) -> String {
-    format!("{}-", namespaced_id(plugin, ""))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

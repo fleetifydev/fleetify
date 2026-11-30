@@ -136,7 +136,15 @@ pub async fn call_haiku_with_meta_cost(
     let text = call_haiku(prompt, system, timeout).await?;
     // Best-effort meta-cost accounting — failures inside this don't
     // propagate (caller already has the text it wanted).
-    let _ = meta_cost::track_meta_call(pool, kind, parent_session_id, prompt, &text).await;
+    let _ = meta_cost::track_meta_call(
+        pool,
+        kind,
+        parent_session_id,
+        meta_cost::HAIKU_MODEL,
+        prompt,
+        &text,
+    )
+    .await;
     Ok(text)
 }
 
@@ -314,7 +322,7 @@ where
     F: FnMut(usize),
 {
     let text = call_model_streaming(model, prompt, system, timeout, on_bytes).await?;
-    let _ = meta_cost::track_meta_call(pool, kind, parent_session_id, prompt, &text).await;
+    let _ = meta_cost::track_meta_call(pool, kind, parent_session_id, model, prompt, &text).await;
     Ok(text)
 }
 

@@ -180,11 +180,15 @@ through the `enqueue_payload` fan-out, get translated by
 `posthog/mapper.rs` and queued in `~/.fleetify/posthog-outbox.sqlite`.
 The worker sends each event as soon as it is queued: it wakes and POSTs
 what is queued to PostHog's `/batch/` endpoint, oldest first, up to 100
-events at a time. Events whose send fails on the network or with a
-server error (5xx) stay queued and go again the next time it wakes:
-when another event is queued, or when its 10-second timer fires. An
-event is dropped after 10 failed tries, and a batch that PostHog
-refuses with a client error (4xx) is dropped at once.
+events at a time. Events whose send fails stay queued and go again
+later. When PostHog answers with a server error (5xx) or rate limiting
+(429), the batch goes again the next time the worker wakes (when another
+event is queued, or when its 10-second timer fires), and an event is
+dropped after 10 such tries. When PostHog can't be reached at all
+(offline, DNS, a timeout), nothing is counted against the events: the
+worker waits 10 seconds, doubling each time up to 10 minutes, before it
+tries again. A batch that PostHog refuses with any other client error
+(4xx) is dropped at once.
 
 | Event | Trigger | Properties (kept) | What is **dropped** |
 |---|---|---|---|

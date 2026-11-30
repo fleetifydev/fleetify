@@ -207,7 +207,13 @@ async fn enqueue_for_cloud(payload: &Value) -> Result<()> {
             .and_then(|v| v.as_str())
             .unwrap_or(""),
     );
-    event_available().notify_waiters();
+    // `notify_one`, not `notify_waiters`: the WS loop is the only consumer,
+    // and `notify_waiters` stores nothing for a loop that is busy sending
+    // when it fires. The events that end a turn (idle status, cost) come
+    // milliseconds apart, so all but the first were missed and waited for
+    // the next heartbeat, up to a minute, while the dashboard showed the
+    // session as still running.
+    event_available().notify_one();
     Ok(())
 }
 
@@ -697,6 +703,25 @@ mod cloud_sync_tests {
     use super::*;
     use crate::services::telemetry::cloud_gate::test_support::GateGuard;
     use crate::services::telemetry::set_cloud_enabled;
+
+    /// An event enqueued while the WS loop isn't waiting (it is busy
+    /// sending) still wakes the loop's next wait.
+    #[tokio::test]
+    async fn an_event_enqueued_while_the_loop_is_busy_is_not_missed() {
+        let _g = outbox::tests::TEST_LOCK.lock().await;
+        let _gate = GateGuard::new();
+        outbox::tests::ensure_inited().await;
+        set_cloud_enabled(true).await;
+        emit_status_change("notify-test", "idle", Utc::now())
+            .await
+            .unwrap();
+        let woke = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            event_available().notified(),
+        )
+        .await;
+        assert!(woke.is_ok(), "the pulse was lost before anyone waited");
+    }
 
     async fn pending_for(session_id: &str) -> Vec<Value> {
         outbox::peek_pending(1_000)

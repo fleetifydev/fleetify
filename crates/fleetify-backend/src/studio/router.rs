@@ -123,6 +123,20 @@ async fn generate(
     AuthUser(user): AuthUser,
     Json(body): Json<GenBody>,
 ) -> Result<Json<adapter::HfJob>, ApiError> {
+    // Verify session ownership first: checked only after the generation,
+    // a stale or foreign session id failed after the job was created and
+    // paid for, and its result was never kept.
+    let sess = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&body.session_id)
+        .fetch_optional(&st.auth.pool)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Session not found".into()))?;
+    if let Some(uid) = &sess.user_id {
+        if uid != &user.id {
+            return Err(ApiError::Forbidden("Access denied".into()));
+        }
+    }
+
     // 1) create (no --wait) → job id
     let mut args: Vec<String> = vec!["generate".into(), "create".into(), body.model.clone()];
     args.extend(adapter::params_to_args(&body.params));
@@ -165,18 +179,6 @@ async fn generate(
             Some(w) => format!("Generation {} — {w}", job.status),
             None => format!("Generation {}.", job.status),
         }));
-    }
-
-    // 3) verify session ownership before persisting
-    let sess = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
-        .bind(&body.session_id)
-        .fetch_optional(&st.auth.pool)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Session not found".into()))?;
-    if let Some(uid) = &sess.user_id {
-        if uid != &user.id {
-            return Err(ApiError::Forbidden("Access denied".into()));
-        }
     }
 
     // 4) persist a user turn + an assistant artifact turn into the session

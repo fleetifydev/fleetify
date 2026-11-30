@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { useChatStore, isRendererOnlyMessage, pushChatError, pushChatAuthRequired, pushGrokLogin } from "../chat-store";
+import { useChatStore, isRendererOnlyMessage, pushChatError, pushChatAuthRequired, pushCliLogin } from "../chat-store";
 
 // Some messages exist only in the renderer: the backend never stores them,
 // so no page of stored messages can hold them. Their ids say so.
@@ -14,7 +14,7 @@ describe("isRendererOnlyMessage", () => {
   it("is true for what the store's own helpers push", () => {
     pushChatError("s-error", "boom");
     pushChatAuthRequired("s-auth", { provider: "agy", url: "https://example.test", openedInBrowser: false });
-    pushGrokLogin("s-login", "grok-build");
+    pushCliLogin("s-login", { provider: "grok-build" });
 
     expect(isRendererOnlyMessage(only("s-error"))).toBe(true);
     expect(isRendererOnlyMessage(only("s-auth"))).toBe(true);

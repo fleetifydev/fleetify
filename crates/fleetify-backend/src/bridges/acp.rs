@@ -46,6 +46,35 @@ pub type RequestHandler = Arc<
 pub type NotificationHandler =
     Arc<dyn Fn(Value) -> Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
+/// Start an ACP agent process whose lifetime is tied to the returned handle.
+///
+/// A bridge keeps the `Child` next to its [`AcpClient`], and the chat router
+/// builds a fresh bridge for every turn. Dropping a plain `Child` leaves the
+/// process running, so each turn used to leave one idle agent (plus the MCP
+/// servers it started) behind until the app quit. Every bridge spawns through
+/// here so that dropping the handle, on any path, stops the agent.
+pub(crate) fn spawn_agent(
+    cmd: &mut tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    cmd.kill_on_drop(true).spawn()
+}
+
+/// The file an ACP agent's `fs/read_text_file` or `fs/write_text_file`
+/// names, resolved and refused unless it lies inside the project. The check
+/// was a string prefix test, so `<project>/../x` and `<project>-other/x`
+/// passed; this compares canonical paths by component (through symlinks,
+/// and through the deepest existing ancestor for a file not yet written).
+/// Without a project folder there is no root to hold the agent to, as
+/// before.
+pub(crate) fn resolve_in_project(project: &str, path: &str) -> anyhow::Result<std::path::PathBuf> {
+    if project.is_empty() {
+        return Ok(std::path::PathBuf::from(path));
+    }
+    crate::agentic::Workspace::new(project)?
+        .resolve(path)
+        .map_err(|_| anyhow::anyhow!("path outside project: {path}"))
+}
+
 #[derive(Default)]
 struct Handlers {
     permission: Option<RequestHandler>,
@@ -84,6 +113,17 @@ pub struct AcpClient {
 impl Default for AcpClient {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for AcpClient {
+    /// The read loop holds a clone of the agent's stdin writer. Left running
+    /// after the client is gone, it keeps that stdin open, so an agent that
+    /// outlives its bridge never sees EOF.
+    fn drop(&mut self) {
+        if let Some(task) = self.read_task.get_mut().take() {
+            task.abort();
+        }
     }
 }
 
@@ -165,10 +205,14 @@ impl AcpClient {
             g.session_update = Some(h.clone());
             std::mem::take(&mut g.session_update_pending)
         };
-        for params in pending {
-            let h = h.clone();
+        // One task, in arrival order (not a task per update, which runs
+        // them in any order). Not awaited here: the consumer of what the
+        // handler emits may only start once cold start returns.
+        if !pending.is_empty() {
             tokio::spawn(async move {
-                h(params).await;
+                for params in pending {
+                    h(params).await;
+                }
             });
         }
     }
@@ -235,6 +279,34 @@ impl AcpClient {
     pub async fn authenticate(&self, method_id: &str) -> Result<Value> {
         self.call("authenticate", json!({ "methodId": method_id }))
             .await
+    }
+
+    /// Open a throwaway session (model discovery) and hang up, whatever the
+    /// agent answered: closing its stdin ends an agent spawned for the probe,
+    /// so one that refused the session (signed out) isn't left running.
+    /// `session/new` is bounded like `initialize`: one that never answers
+    /// would otherwise hold the discovery request (and the agent) open for
+    /// good.
+    pub async fn probe_session(
+        &self,
+        client_capabilities: Value,
+        cwd: &str,
+        init_timeout: std::time::Duration,
+    ) -> Result<Value> {
+        let result = async {
+            tokio::time::timeout(init_timeout, self.initialize(client_capabilities))
+                .await
+                .map_err(|_| anyhow!("no answer to initialize in {}s", init_timeout.as_secs()))??;
+            tokio::time::timeout(
+                init_timeout,
+                self.call("session/new", json!({ "cwd": cwd, "mcpServers": [] })),
+            )
+            .await
+            .map_err(|_| anyhow!("no answer to session/new in {}s", init_timeout.as_secs()))?
+        }
+        .await;
+        self.shutdown().await;
+        result
     }
 
     pub async fn session_new(&self, cwd: &str, mcp_servers: Value) -> Result<String> {
@@ -379,6 +451,36 @@ fn extract_error_detail(data: &Value) -> Option<&str> {
     })
 }
 
+/// Does an agent's error mean "sign in first"? ACP reserves `-32000` for
+/// auth-required, worded "Authentication required" (Grok, Kimi, Cursor);
+/// neither half is enough alone, since Fleetify's own handler errors use
+/// `-32000` too and "407 Proxy Authentication Required" isn't the agent's
+/// login. Outside that code agents say "Not authenticated" (Cursor), "No
+/// authentication information found" (Copilot) or "Not logged in" (Codex),
+/// and Hermes' equivalent is having no model provider configured (`hermes
+/// model` fixes it). Matched on the formatted error text so every ACP bridge
+/// can use it on start-up and prompt errors. Fleetify's own wrappers (Kimi's
+/// "Kimi authentication failed (…)") don't count by themselves: the agent's
+/// words inside them decide.
+pub fn is_sign_in_error(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    if m.contains("-32000") && m.contains("authentication required") {
+        return true;
+    }
+    [
+        "not authenticated",
+        "unauthenticated",
+        "no authentication information found",
+        "not logged in",
+        "login required",
+        "please log in",
+        "please login",
+        "no llm provider configured",
+    ]
+    .iter()
+    .any(|phrase| m.contains(phrase))
+}
+
 /// Format a JSON-RPC `error` object into a human-readable string.
 ///
 /// ACP agents routinely keep the top-level `message` generic ("Internal
@@ -507,9 +609,12 @@ async fn handle_inbound_notification(method: String, msg: Value, handlers: Arc<M
         let mut g = handlers.lock().await;
         if let Some(h) = g.session_update.clone() {
             drop(g);
-            tokio::spawn(async move {
-                h(params).await;
-            });
+            // Awaited in the read loop, so updates are handled in the order
+            // the agent sent them. A task per update ran them in any order
+            // (swapped text chunks, a tool's end before its start), and the
+            // turn's `session/prompt` answer, handled inline, could overtake
+            // queued updates, which were then dropped with the turn.
+            h(params).await;
         } else if g.session_update_pending.len() < 128 {
             // No handler yet (cold_start) — buffer so `on_session_update` can
             // replay it, instead of dropping the initial advertisement.
@@ -521,9 +626,7 @@ async fn handle_inbound_notification(method: String, msg: Value, handlers: Arc<M
     // `cursor/update_todos` / `cursor/task` / `cursor/generate_image`).
     let generic = handlers.lock().await.generic_notify.get(&method).cloned();
     if let Some(h) = generic {
-        tokio::spawn(async move {
-            h(params).await;
-        });
+        h(params).await;
         return;
     }
     tracing::debug!(target: "acp", "notification_unhandled method={method}");
@@ -621,6 +724,125 @@ mod tests {
             .expect("params present");
         assert_eq!(got["update"]["sessionUpdate"], "available_commands_update");
         client.shutdown().await;
+    }
+
+    /// Dropping the client must release the agent's stdin even while the
+    /// agent is still running (its stdout stays open). The read loop holds a
+    /// clone of the writer, so if it outlived the client the agent would
+    /// never see EOF and would sit idle for the rest of the app's life.
+    #[tokio::test]
+    async fn dropping_the_client_closes_the_agents_stdin() {
+        use tokio::io::AsyncReadExt;
+        let (mut client_to_agent_r, client_to_agent_w) = duplex(4096);
+        // Held open for the whole test: the agent has NOT exited.
+        let (_agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = AcpClient::new();
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        drop(client);
+
+        let mut buf = [0u8; 1];
+        let n = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client_to_agent_r.read(&mut buf),
+        )
+        .await
+        .expect("the agent's stdin is still open after the client was dropped")
+        .unwrap();
+        assert_eq!(n, 0, "expected EOF on the agent's stdin");
+    }
+
+    /// An agent started through `spawn_agent` dies with its handle. Its
+    /// stdout pipe reaches EOF only once the process is gone, which is what
+    /// the read below waits for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawned_agent_is_stopped_when_its_handle_is_dropped() {
+        use tokio::io::AsyncReadExt;
+        let mut cmd = fleetify_core::process::tokio_command("sleep");
+        cmd.arg("30").stdout(std::process::Stdio::piped());
+        let mut child = spawn_agent(&mut cmd).unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+
+        drop(child);
+
+        let mut buf = [0u8; 1];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), stdout.read(&mut buf))
+            .await
+            .expect("the agent is still running after its handle was dropped")
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_file_request_outside_the_project_is_refused_by_path_not_by_prefix() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("app");
+        let sibling = root.path().join("app-secrets");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(sibling.join(".env"), "KEY=1").unwrap();
+        let p = project.to_string_lossy();
+
+        assert!(resolve_in_project(&p, &project.join("src/main.rs").to_string_lossy()).is_ok());
+        assert!(resolve_in_project(&p, "src/new_file.rs").is_ok());
+        for outside in [
+            sibling.join(".env").to_string_lossy().into_owned(),
+            format!("{p}/../app-secrets/.env"),
+            "/etc/hostname".to_string(),
+        ] {
+            assert!(resolve_in_project(&p, &outside).is_err(), "{outside}");
+        }
+    }
+
+    /// Regression: each `session/update` ran in its own task, so a burst of
+    /// text chunks could reach the handler out of order.
+    #[tokio::test]
+    async fn session_updates_reach_the_handler_in_the_order_sent() {
+        let (_client_to_agent_r, client_to_agent_w) = duplex(1 << 16);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(1 << 16);
+        let client = AcpClient::new();
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<i64>::new()));
+        let seen_h = seen.clone();
+        client
+            .on_session_update(Arc::new(move |params: Value| {
+                let seen = seen_h.clone();
+                Box::pin(async move {
+                    // Uneven work per update: a spawned task per update
+                    // would finish these out of order.
+                    let n = params["n"].as_i64().unwrap();
+                    if n % 3 == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    seen.lock().await.push(n);
+                })
+            }))
+            .await;
+
+        let mut burst = Vec::new();
+        for n in 0..50 {
+            let msg = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"n": n}});
+            burst.extend(serde_json::to_vec(&msg).unwrap());
+            burst.push(b'\n');
+        }
+        agent_to_client_w.write_all(&burst).await.unwrap();
+        agent_to_client_w.flush().await.unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while seen.lock().await.len() < 50 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("all 50 updates handled");
+        assert_eq!(*seen.lock().await, (0..50).collect::<Vec<_>>());
     }
 
     /// EOF before a response arrives must fail the future, not hang.
@@ -745,6 +967,137 @@ mod tests {
         assert_eq!(resp["id"], 7);
         assert_eq!(resp["result"]["outcome"]["outcome"], "accepted");
         client.shutdown().await;
+    }
+
+    /// Model discovery spawns the agent just for this probe. When the agent
+    /// refuses the session (signed out), the probe must still hang up, or
+    /// every discovery of a signed-out agent leaves one running.
+    #[tokio::test]
+    async fn a_refused_probe_still_closes_the_agents_stdin() {
+        let (client_to_agent_r, client_to_agent_w) = duplex(4096);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = Arc::new(AcpClient::new());
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        let agent = tokio::spawn(async move {
+            let mut reader = BufReader::new(client_to_agent_r);
+            let reply = |line: &str, body: Value| {
+                let id = serde_json::from_str::<Value>(line).unwrap()["id"].clone();
+                let mut msg = json!({ "jsonrpc": "2.0", "id": id });
+                msg.as_object_mut()
+                    .unwrap()
+                    .extend(body.as_object().unwrap().clone());
+                format!("{msg}\n")
+            };
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap(); // initialize
+            let out = reply(&line, json!({ "result": { "protocolVersion": 1 } }));
+            agent_to_client_w.write_all(out.as_bytes()).await.unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap(); // session/new
+            let out = reply(
+                &line,
+                json!({ "error": { "code": -32000, "message": "Authentication required" } }),
+            );
+            agent_to_client_w.write_all(out.as_bytes()).await.unwrap();
+            // Now the client must hang up: end of file on the agent's stdin.
+            line.clear();
+            let read = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                reader.read_line(&mut line),
+            )
+            .await;
+            (read, agent_to_client_w)
+        });
+
+        let res = client
+            .probe_session(json!({}), "/work", std::time::Duration::from_secs(5))
+            .await;
+        assert!(res.is_err(), "the agent refused the session");
+        let (read, _still_open) = agent.await.unwrap();
+        let n = read
+            .expect("the probe left the agent's stdin open")
+            .unwrap();
+        assert_eq!(n, 0, "expected end of file, got more input");
+    }
+
+    /// A `session/new` that never gets an answer is bounded like
+    /// `initialize`: the probe gives up and hangs up instead of holding the
+    /// discovery request, and the agent, open for good.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_whose_session_never_opens_gives_up_and_hangs_up() {
+        let (client_to_agent_r, client_to_agent_w) = duplex(4096);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(4096);
+        let client = Arc::new(AcpClient::new());
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        let agent = tokio::spawn(async move {
+            let mut reader = BufReader::new(client_to_agent_r);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap(); // initialize
+            let id = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
+            let out = json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": 1 } });
+            agent_to_client_w
+                .write_all(format!("{out}\n").as_bytes())
+                .await
+                .unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap(); // session/new, never answered
+            line.clear();
+            let n = reader.read_line(&mut line).await.unwrap();
+            (n, agent_to_client_w)
+        });
+
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            client.probe_session(json!({}), "/work", std::time::Duration::from_secs(5)),
+        )
+        .await
+        .expect("the probe waited on session/new for good");
+        let err = res.expect_err("session/new never answered");
+        assert!(err.to_string().contains("session/new"), "{err}");
+        let (n, _still_open) = agent.await.unwrap();
+        assert_eq!(n, 0, "expected end of file on the agent's stdin");
+    }
+
+    #[test]
+    fn sign_in_errors_are_recognised_across_agents() {
+        for msg in [
+            // Grok / Kimi session/new, as cold_start formats it.
+            "session/new failed: ACP error -32000: Authentication required — no auth method id provided",
+            "Kimi authentication failed (ACP error -32000: Authentication required). Run `kimi` in a terminal and `/login` first.",
+            // Cursor's documented wording, Copilot's, and Hermes' equivalent.
+            "session/new failed: ACP error -32603: Not authenticated",
+            "session/new failed: ACP error -32603: Internal error — Error: No authentication information found",
+            "session/new failed: ACP error -32603: Internal error — No LLM provider configured. Run `hermes model` to select a provider.",
+            // Grok's prompt-time expiry.
+            "Grok prompt failed: ACP error -32000: Authentication required — your session has expired",
+            // Cursor's own words when signed out (model discovery's probe).
+            "ACP error -32000: Authentication required — Authentication required. Please run 'agent login' first, then call authenticate() with methodId 'cursor_login'.",
+        ] {
+            assert!(is_sign_in_error(msg), "{msg}");
+        }
+        // A different -32000 (Fleetify's own handler error) and plain failures
+        // must NOT turn into a sign-in card, nor count as the agent saying
+        // it's signed out.
+        for msg in [
+            "session/new failed: ACP error -32000: Invalid params",
+            "Grok CLI not found. Install: …",
+            "Cursor prompt failed: ACP error -32603: Internal error",
+            // Kimi's own wrapper around a crash during `authenticate`.
+            "Kimi authentication failed (ACP stream closed). Run `kimi` in a terminal and `/login` first.",
+            // Look-alikes that signing in to the agent doesn't fix.
+            "MCP server `linear` failed: OAuth required",
+            "request failed: 407 Proxy Authentication Required",
+        ] {
+            assert!(!is_sign_in_error(msg), "{msg}");
+        }
     }
 
     #[test]
