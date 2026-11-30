@@ -31,6 +31,8 @@ each one to the renderer over WebSocket. Every concrete bridge is a variant of
 | `GitHubCopilot` | github-copilot | **ACP** (`copilot --acp`) |
 | `Kimi` | kimi-code | **ACP** (`kimi acp`) |
 | `GrokCli` | grok-build | **ACP** (`grok agent stdio`); http/sse MCP only |
+| `AcpAgent` | kilo-cli / cline-cli / qwen-code / goose / kiro-cli / oh-my-pi / openclaw | **ACP**, one generic bridge configured per agent (`acp_agent::AcpProfile`) |
+| `Pi` | pi-agent | Pi's JSONL RPC mode (`pi --mode rpc`) |
 | `Antigravity` | antigravity-cli | PTY `agy -p` (headless one-shot) |
 | `AntigravitySdk` | antigravity-sdk | Python sidecar (NDJSON over stdout) |
 | `OpenAICompat` | ollama / ollama-cloud | HTTP `/chat/completions` SSE (single-shot, no tools) |
@@ -118,6 +120,48 @@ line-delimited stdio. `AcpClient` is transport-agnostic:
 
 Cursor adds blocking extension requests (`cursor/ask_question`,
 `cursor/create_plan`) handled via the generic-request mechanism.
+
+### The generic ACP bridge (`bridges/acp_agent.rs`)
+
+Kilo, Cline, Qwen Code, Goose, Kiro, oh-my-pi and OpenClaw share one bridge. Each
+`AcpProfile` says only what the protocol can't: how to start the agent, the env it
+needs (Cline's `CLINE_SESSION_BACKEND_MODE=local`, Kilo's per-spawn
+`KILO_SERVER_PASSWORD`), whether it takes Fleet's MCP servers at all (Cline and
+OpenClaw take none), how to make it ask before acting (Goose's default mode
+approves everything, so sessions switch to `approve`; Kilo runs commands and
+writes files unasked unless spawned with `KILO_PERMISSION` set to `ask`) or
+plan, and its own "sign in first" phrases. It is made to ask only when Fleet
+can ask the user: a permission dialog is wired for every mode but the bypass
+ones and the staff agent, and with nobody to answer, each request would just
+be refused. Everything else is read from the agent:
+
+- **Resume:** `session/load` only when `initialize` advertises `loadSession`.
+  The history an agent replays while answering it (Kilo streams every past
+  message and tool call) is dropped in `AcpClient`, which buffers only state
+  updates (commands, modes, config, usage) until a turn's handler is set:
+  Fleet already holds the transcript.
+- **MCP servers:** stdio always; http and sse entries only when
+  `mcpCapabilities` advertises them (Goose takes http but refuses a session
+  with an sse entry; Kiro takes stdio only).
+- **Models:** `session/new`'s `models`, else its `configOptions` model entry;
+  switched with `session/set_config_option` when the agent files the model there
+  (Kilo, Goose, Kiro, omp), else `session/set_model`.
+- **Modes:** `session/set_mode` for a listed mode, else the `mode` config option.
+- **Permissions:** answered by Fleet's mode (bypass allows all, `acceptEdits`
+  reads and edits, `plan` only reads; the rest ask the user), with the option
+  picked by its ACP `kind`, never a guessed id.
+- **Cost:** `usage_update`'s running total, as the growth since the last turn;
+  otherwise priced from the turn's tokens.
+
+### Pi (`bridges/pi.rs`)
+
+Pi has no ACP server, by its maintainer's choice; its documented integration is
+`pi --mode rpc`: strict JSONL (split on LF only), commands with an optional `id`
+that their `response` repeats, and session events without one. A turn sends
+`prompt`, streams `message_update` text/thinking deltas and `tool_execution_*`,
+and ends on `agent_settled`; `abort` cancels; `get_available_models` / `set_model`
+handle models (`provider/model`); `--session <id>` resumes. Pi has no permission
+system and reads MCP servers only from its own `mcp.json`.
 
 ### Other transports
 
