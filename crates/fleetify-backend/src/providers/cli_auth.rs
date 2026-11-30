@@ -872,20 +872,19 @@ pub async fn python_module_installed(module: &str) -> PythonProbe {
 /// The command that imports `module` under the Python `py`, in `cwd`, and
 /// exits 0 when that works.
 ///
-/// With `-c`, Python puts the folder it runs in first on `sys.path` (as
-/// `""`), so a module there would win over the real one. The script takes
-/// that entry out before it imports anything. Isolated mode (`-I`) would
-/// too, but it also drops the user's site-packages, where Fleetify's own
-/// installer puts the Antigravity SDK (`pip install --user`): the probe would
-/// report it missing.
+/// It runs in isolated mode (`-I`): no module comes from the folder it runs
+/// in, nor from `PYTHONPATH` or the other `PYTHON*` variables. Isolated mode
+/// also leaves out the user's site-packages, where Fleetify's own installer
+/// puts the Antigravity SDK (`pip install --user`), so the script adds them
+/// back before it imports `module`.
 fn module_probe_command(py: &str, module: &str, cwd: &Path) -> tokio::process::Command {
     let script = format!(
-        "import sys\n\
-         sys.path[:] = [p for p in sys.path if p not in ('', '.')]\n\
+        "import site\n\
+         site.addsitedir(site.getusersitepackages())\n\
          import {module}\n"
     );
     let mut cmd = tokio_command(py);
-    cmd.args(["-c", &script])
+    cmd.args(["-I", "-c", &script])
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1030,6 +1029,72 @@ mod tests {
 
         assert!(!marker.exists(), "the folder's json.py was imported");
         assert!(status.success(), "the standard library's json imports");
+    }
+
+    /// An empty entry in `PYTHONPATH` stands for the folder Python runs
+    /// in, from before it starts: its `sitecustomize.py` and `json.py` would
+    /// load. The probe takes nothing from there either.
+    #[tokio::test]
+    async fn the_module_probe_takes_no_module_from_an_empty_pythonpath_entry() {
+        let Some(py) = working_python_path().await else {
+            eprintln!("skipping: no working python on PATH");
+            return;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let mut markers = Vec::new();
+        for module in ["json", "sitecustomize"] {
+            let marker = folder.path().join(format!("{module}-imported"));
+            std::fs::write(
+                folder.path().join(format!("{module}.py")),
+                format!("open({:?}, 'w').close()\n", marker.to_string_lossy()),
+            )
+            .unwrap();
+            markers.push(marker);
+        }
+
+        let status = module_probe_command(&py, "json", folder.path())
+            .env("PYTHONPATH", if cfg!(windows) { ";" } else { ":" })
+            .status()
+            .await
+            .unwrap();
+
+        for marker in markers {
+            assert!(!marker.exists(), "{} ran", marker.display());
+        }
+        assert!(status.success(), "the standard library's json imports");
+    }
+
+    /// The user's own site-packages count: Fleetify's installer puts the
+    /// Antigravity SDK there (`pip install --user`). `PYTHONUSERBASE` points
+    /// it at a folder of the test's own.
+    #[tokio::test]
+    async fn the_module_probe_finds_a_module_in_the_users_site_packages() {
+        let Some(py) = working_python_path().await else {
+            eprintln!("skipping: no working python on PATH");
+            return;
+        };
+        let base = tempfile::tempdir().unwrap();
+        let site = fleetify_core::process::tokio_command(&py)
+            .args(["-c", "import site; print(site.getusersitepackages())"])
+            .env("PYTHONUSERBASE", base.path())
+            .output()
+            .await
+            .unwrap();
+        let site = std::path::PathBuf::from(String::from_utf8_lossy(&site.stdout).trim());
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(site.join("fleetify_probe_user_module.py"), "").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+
+        let status = module_probe_command(&py, "fleetify_probe_user_module", folder.path())
+            .env("PYTHONUSERBASE", base.path())
+            .status()
+            .await
+            .unwrap();
+
+        assert!(
+            status.success(),
+            "the user's site-packages were not searched"
+        );
     }
 
     fn ctx(home: &Path, env: &[(&str, &str)]) -> AuthCtx {
