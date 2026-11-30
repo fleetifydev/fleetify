@@ -3,7 +3,8 @@
 //! them in SQLite; `ssh_cmd` builds the `ssh` command lines; `errors` turns
 //! ssh's failures into messages for the user; `prompts` puts ssh's questions
 //! to the user, `askpass` is the program ssh runs to ask them, and `state`
-//! holds the connection states and events the UI shows.
+//! holds the connection states and events the UI shows. Tests run against
+//! the fake `ssh` in `testing`.
 
 pub mod askpass;
 pub mod errors;
@@ -12,3 +13,5 @@ pub mod prompts;
 pub mod ssh_cmd;
 pub mod state;
 pub mod store;
+#[cfg(all(test, unix))]
+pub(crate) mod testing;

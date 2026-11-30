@@ -1,0 +1,615 @@
+//! A fake `ssh` for the connection tests: `sh` scripts that act like
+//! OpenSSH for masters, `-O check`/`-O exit`, remote commands, failed
+//! sign-ins and askpass questions, so the connection manager, the probe and
+//! the router run against them instead of a server. The host part of the
+//! destination picks what happens (`authfail.*`, `unreachable.*`,
+//! `needpass.*`, `hostkey.*`; any other host is a good server). The fake
+//! askpass hands its question to [`bridge_fake_askpass`] through files, so
+//! prompts travel through the real [`PromptBroker`] without HTTP.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::prompts::PromptBroker;
+
+/// How often [`bridge_fake_askpass`] looks for a question.
+const BRIDGE_POLL: Duration = Duration::from_millis(20);
+
+/// The fake `ssh`. Flags come first, then the destination, then an optional
+/// `--` and the remote command. Every run appends its arguments, joined by
+/// spaces, to `calls.log` next to it. A master's state is `<path>.pid`,
+/// where `<path>` is the `ControlPath` with `%C` replaced by the
+/// destination.
+const FAKE_SSH: &str = r#"#!/bin/sh
+dir=${0%/*}
+printf '%s\n' "$*" >> "$dir/calls.log"
+
+HOST_KEY_PROMPT="The authenticity of host 'staging (10.0.0.5)' can't be established.
+ED25519 key fingerprint is SHA256:Ab+c/9=.
+Are you sure you want to continue connecting (yes/no/[fingerprint])? "
+
+control_path= op= master=
+while [ $# -gt 0 ]; do
+	case $1 in
+	-o)
+		case ${2-} in ControlPath=*) control_path=${2#ControlPath=} ;; esac
+		shift 2 ;;
+	-O) op=${2-}; shift 2 ;;
+	-p | -i) shift 2 ;;
+	-M) master=1; shift ;;
+	-N | -T | -t) shift ;;
+	-*) printf 'fake ssh: unexpected option %s\n' "$1" >&2; exit 255 ;;
+	*) break ;;
+	esac
+done
+dest=${1-}
+if [ -z "$dest" ]; then
+	echo "fake ssh: no destination" >&2
+	exit 255
+fi
+shift
+if [ "${1-}" = -- ]; then shift; fi
+cmd=$*
+host=${dest##*@}
+case $control_path in
+*%C*) state=${control_path%%"%C"*}$dest${control_path#*"%C"} ;;
+*) state=$control_path ;;
+esac
+
+# Whether process $1 runs. A killed master nobody reaped yet is a zombie,
+# which `kill -0` still finds: that one is dead too.
+running() {
+	kill -0 "$1" 2>/dev/null || return 1
+	case $(ps -o stat= -p "$1" 2>/dev/null) in *Z*) return 1 ;; esac
+}
+
+# Whether a master runs for $state; its pid in $pid. A master killed with
+# SIGKILL leaves its pidfile behind, so the pid must still run.
+master_alive() {
+	[ -n "$state" ] || return 1
+	{ read -r pid < "$state.pid"; } 2>/dev/null || return 1
+	running "$pid"
+}
+
+# Whether the pidfile still names this master.
+owns_pidfile() {
+	{ read -r owner < "$state.pid"; } 2>/dev/null && [ "$owner" = "$$" ]
+}
+
+# Signs in to the server, as ssh does before a command or a master. Exits
+# as ssh does when that fails.
+sign_in() {
+	case $host in
+	authfail.*)
+		echo "ubuntu@authfail: Permission denied (publickey,password)." >&2
+		exit 255 ;;
+	unreachable.*)
+		printf 'ssh: Could not resolve hostname %s: Name or service not known\n' "$host" >&2
+		exit 255 ;;
+	needpass.*)
+		if [ "$(ask "ubuntu@needpass's password: ")" != hunter2 ]; then
+			echo "Permission denied (password)." >&2
+			exit 255
+		fi ;;
+	hostkey.*)
+		if [ "$(ask "$HOST_KEY_PROMPT")" != yes ]; then
+			echo "Host key verification failed." >&2
+			exit 255
+		fi ;;
+	esac
+}
+
+# Prints the askpass program's answer to $1.
+ask() {
+	[ -n "${SSH_ASKPASS-}" ] || return 1
+	"$SSH_ASKPASS" "$1"
+}
+
+if [ -n "$op" ]; then
+	if [ -z "$state" ]; then
+		echo 'No ControlPath specified for "-O" command' >&2
+		exit 255
+	fi
+	if ! master_alive; then
+		printf 'Control socket connect(%s): No such file or directory\n' "$state" >&2
+		exit 255
+	fi
+	case $op in
+	check)
+		printf 'Master running (pid=%s)\n' "$pid" >&2
+		exit 0 ;;
+	exit)
+		rm -f "$state.pid"
+		kill "$pid" 2>/dev/null
+		# Returns once the master is gone (at most 2 s).
+		n=0
+		while [ $n -lt 40 ] && running "$pid"; do
+			sleep 0.05
+			n=$((n + 1))
+		done
+		echo "Exit request sent." >&2
+		exit 0 ;;
+	*)
+		printf 'fake ssh: unsupported -O %s\n' "$op" >&2
+		exit 255 ;;
+	esac
+fi
+
+if [ -n "$master" ]; then
+	if [ -z "$state" ]; then
+		echo "fake ssh: -M needs a ControlPath" >&2
+		exit 255
+	fi
+	sign_in
+	trap 'if owns_pidfile; then rm -f "$state.pid"; fi; exit 0' HUP INT TERM
+	echo "$$" > "$state.pid.$$" && mv -f "$state.pid.$$" "$state.pid"
+	# Short sleeps: a SIGKILL leaves at most one behind, for 50 ms. A master
+	# whose pidfile is gone (its test's directory too) stops by itself.
+	while owns_pidfile; do sleep 0.05; done
+	exit 0
+fi
+
+if [ -z "$cmd" ]; then
+	echo "fake ssh: no remote command" >&2
+	exit 255
+fi
+# A command rides a live master; without one, ssh signs in itself.
+master_alive || sign_in
+exec sh -c "$cmd"
+"#;
+
+/// The fake askpass: writes the token (`FLEETIFY_ASKPASS_TOKEN`) and the
+/// question (`argv[1]`) to `ask.req`, the token on the first line, then
+/// waits for `ask.ans` (prints it, exit 0) or `ask.cancel` (exit 1). Gives
+/// up after 60 s or once its directory is gone.
+const FAKE_ASKPASS: &str = r#"#!/bin/sh
+dir=${0%/*}
+rm -f "$dir/ask.ans" "$dir/ask.cancel"
+printf '%s\n%s' "${FLEETIFY_ASKPASS_TOKEN-}" "${1-}" > "$dir/ask.req.$$"
+mv -f "$dir/ask.req.$$" "$dir/ask.req"
+n=0
+while [ -d "$dir" ] && [ $n -lt 1200 ]; do
+	if [ -f "$dir/ask.ans" ]; then
+		cat "$dir/ask.ans"
+		echo
+		rm -f "$dir/ask.req" "$dir/ask.ans"
+		exit 0
+	fi
+	if [ -f "$dir/ask.cancel" ]; then
+		rm -f "$dir/ask.req" "$dir/ask.cancel"
+		exit 1
+	fi
+	sleep 0.05
+	n=$((n + 1))
+done
+exit 1
+"#;
+
+/// A fake `ssh` and askpass in a temporary directory, removed on drop.
+pub struct FakeSsh {
+    dir: tempfile::TempDir,
+    /// The fake `ssh` program.
+    pub program: PathBuf,
+    /// The fake askpass program, for `SSH_ASKPASS`.
+    pub askpass: PathBuf,
+}
+
+impl FakeSsh {
+    /// The directory holding the scripts, `calls.log` and the askpass's
+    /// files.
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The fake `ssh`'s runs so far, oldest first: each run's arguments
+    /// joined by spaces.
+    pub fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir().join("calls.log"))
+            .map(|log| log.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Writes the fake `ssh` and askpass into a new temporary directory.
+pub fn fake_ssh() -> FakeSsh {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let program = write_script(dir.path(), "ssh", FAKE_SSH);
+    let askpass = write_script(dir.path(), "askpass", FAKE_ASKPASS);
+    FakeSsh {
+        dir,
+        program,
+        askpass,
+    }
+}
+
+/// Writes an executable script through a `sh` child, so this process never
+/// holds it open for writing. A rename wouldn't do: a child another test
+/// forks meanwhile inherits the descriptor until its own exec, and running
+/// the script while any process holds it open fails with ETXTBSY ("Text
+/// file busy").
+fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    let mut sh = fleetify_core::process::command("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("sh runs");
+    let mut stdin = sh.stdin.take().expect("sh's stdin");
+    stdin
+        .write_all(body.as_bytes())
+        .expect("the script is written");
+    drop(stdin);
+    let status = sh.wait().expect("sh finishes");
+    assert!(status.success(), "writing {name} failed: {status}");
+    path
+}
+
+/// The pid in the fake master's pidfile in `control_dir`, if there is one.
+/// A master stopped with `-O exit` or a signal it can trap removes its
+/// pidfile; one killed with SIGKILL leaves it behind.
+pub fn master_pid(control_dir: &Path) -> Option<u32> {
+    std::fs::read_dir(control_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".pid"))
+        .find_map(|entry| {
+            std::fs::read_to_string(entry.path())
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        })
+}
+
+/// Answers the fake askpass's questions through `broker`, one at a time:
+/// takes `ask.req`, asks [`PromptBroker::ask`] with its token and question,
+/// and writes the answer to `ask.ans`, or creates `ask.cancel` when there is
+/// none (cancelled, timed out, unknown token). Ends once the fake's
+/// directory is gone.
+pub fn bridge_fake_askpass(
+    broker: Arc<PromptBroker>,
+    fake: &FakeSsh,
+) -> tokio::task::JoinHandle<()> {
+    let dir = fake.dir().to_path_buf();
+    tokio::spawn(async move {
+        let request = dir.join("ask.req");
+        while dir.exists() {
+            let Ok(text) = std::fs::read_to_string(&request) else {
+                tokio::time::sleep(BRIDGE_POLL).await;
+                continue;
+            };
+            // Taken, so the next `ask.req` is a new question.
+            let _ = std::fs::remove_file(&request);
+            let (token, prompt) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+            match broker.ask(token, prompt).await {
+                Ok(Some(answer)) => {
+                    // Renamed into place: the askpass never reads half of it.
+                    let partial = dir.join("ask.ans.partial");
+                    if std::fs::write(&partial, answer).is_ok() {
+                        let _ = std::fs::rename(&partial, dir.join("ask.ans"));
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    let _ = std::fs::write(dir.join("ask.cancel"), "");
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::remote::prompts::{PromptKind, PromptRequest};
+    use crate::services::remote::ssh_cmd::{self, AskpassEnv, SshDest};
+    use crate::services::remote::state::RemoteEvent;
+    use fleetify_core::process::tokio_command;
+    use std::process::Output;
+    use std::time::Instant;
+    use tokio::io::AsyncWriteExt;
+    use tokio::sync::broadcast;
+
+    /// Longest a test waits for the fake.
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// OpenSSH's host key question, as `prompts`' classification test has it.
+    const HOST_KEY_TEXT: &str = "The authenticity of host 'staging (10.0.0.5)' can't be established.\nED25519 key fingerprint is SHA256:Ab+c/9=.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ";
+
+    /// `ubuntu@<host>`, as a saved manual connection names it.
+    fn dest(host: &str) -> Vec<String> {
+        SshDest::Manual {
+            host: host.into(),
+            user: Some("ubuntu".into()),
+            port: None,
+            identity_file: None,
+        }
+        .args(Path::new("/nonexistent-home"))
+    }
+
+    fn master_args(ctl: &Path, host: &str) -> Vec<String> {
+        let mut args = ssh_cmd::control_options(ctl, true);
+        args.extend(ssh_cmd::common_options());
+        args.extend(["-M".into(), "-N".into()]);
+        args.extend(dest(host));
+        args
+    }
+
+    fn op_args(ctl: &Path, host: &str, op: &str) -> Vec<String> {
+        let mut args = ssh_cmd::control_options(ctl, false);
+        args.extend(["-O".into(), op.into()]);
+        args.extend(dest(host));
+        args
+    }
+
+    /// A remote command through the control socket in `ctl`, or straight
+    /// to the server without one.
+    fn run_args(ctl: Option<&Path>, host: &str, cmd: &str) -> Vec<String> {
+        let mut args = ctl.map_or_else(Vec::new, |ctl| ssh_cmd::control_options(ctl, false));
+        args.extend(ssh_cmd::common_options());
+        args.extend(dest(host));
+        args.extend(["--".into(), cmd.into()]);
+        args
+    }
+
+    fn command(fake: &FakeSsh, args: &[String]) -> tokio::process::Command {
+        let mut command = tokio_command(&fake.program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    }
+
+    async fn output(fake: &FakeSsh, args: &[String]) -> Output {
+        tokio::time::timeout(WAIT, command(fake, args).output())
+            .await
+            .expect("the fake ssh finishes")
+            .expect("the fake ssh runs")
+    }
+
+    fn stdout(out: &Output) -> String {
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn stderr(out: &Output) -> String {
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    /// Runs `-O check` until it exits with `code`.
+    async fn check_until(fake: &FakeSsh, ctl: &Path, host: &str, code: i32) -> Output {
+        let start = Instant::now();
+        loop {
+            let out = output(fake, &op_args(ctl, host, "check")).await;
+            if out.status.code() == Some(code) {
+                return out;
+            }
+            assert!(
+                start.elapsed() < WAIT,
+                "-O check never exited {code}: {out:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn control_dir(fake: &FakeSsh) -> PathBuf {
+        let ctl = fake.dir().join("ctl");
+        std::fs::create_dir(&ctl).unwrap();
+        ctl
+    }
+
+    #[tokio::test]
+    async fn fake_ssh_runs_commands_and_masters() {
+        let fake = fake_ssh();
+        let ctl = control_dir(&fake);
+
+        let out = output(&fake, &run_args(Some(&ctl), "ok.test", "echo hi")).await;
+        assert_eq!((out.status.code(), stdout(&out)), (Some(0), "hi\n".into()));
+
+        // stdin reaches the remote command.
+        let mut sh = command(&fake, &run_args(Some(&ctl), "ok.test", "sh -s"));
+        let mut child = sh.stdin(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"echo $((1 + 2))\n").await.unwrap();
+        drop(stdin);
+        let out = tokio::time::timeout(WAIT, child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((out.status.code(), stdout(&out)), (Some(0), "3\n".into()));
+
+        let mut master = command(&fake, &master_args(&ctl, "ok.test"))
+            .spawn()
+            .unwrap();
+        let check = check_until(&fake, &ctl, "ok.test", 0).await;
+        let pid = master.id().unwrap();
+        assert!(
+            stderr(&check).contains(&format!("Master running (pid={pid})")),
+            "{check:?}"
+        );
+        assert_eq!(master_pid(&ctl), Some(pid));
+
+        let exit = output(&fake, &op_args(&ctl, "ok.test", "exit")).await;
+        assert_eq!(exit.status.code(), Some(0), "{exit:?}");
+        let check = output(&fake, &op_args(&ctl, "ok.test", "check")).await;
+        assert_eq!(check.status.code(), Some(255));
+        assert_eq!(
+            stderr(&check).trim_end(),
+            format!(
+                "Control socket connect({}/ubuntu@ok.test): No such file or directory",
+                ctl.display()
+            )
+        );
+        tokio::time::timeout(WAIT, master.wait())
+            .await
+            .expect("the master exits")
+            .unwrap();
+        assert_eq!(master_pid(&ctl), None);
+
+        let calls = fake.calls();
+        assert!(
+            calls[0].contains(" ControlMaster=no ") && calls[0].ends_with(" -- echo hi"),
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|line| line.contains(" -M -N ")).count(),
+            1,
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_command_rides_a_live_master_without_signing_in_again() {
+        let fake = fake_ssh();
+        let ctl = control_dir(&fake);
+        // No askpass: signing in to needpass.test would fail.
+        let _master = command(&fake, &master_args(&ctl, "ok.test"))
+            .spawn()
+            .unwrap();
+        check_until(&fake, &ctl, "ok.test", 0).await;
+        let out = output(&fake, &run_args(Some(&ctl), "ok.test", "echo rode")).await;
+        assert_eq!(
+            (out.status.code(), stdout(&out)),
+            (Some(0), "rode\n".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn fake_ssh_fails_like_openssh() {
+        let fake = fake_ssh();
+        let ctl = control_dir(&fake);
+        for (host, line) in [
+            (
+                "authfail.test",
+                "ubuntu@authfail: Permission denied (publickey,password).",
+            ),
+            (
+                "unreachable.test",
+                "ssh: Could not resolve hostname unreachable.test: Name or service not known",
+            ),
+        ] {
+            for args in [
+                master_args(&ctl, host),
+                run_args(Some(&ctl), host, "echo hi"),
+            ] {
+                let out = output(&fake, &args).await;
+                assert_eq!(out.status.code(), Some(255), "{host}: {out:?}");
+                assert_eq!(stderr(&out).trim_end(), line, "{host}");
+                assert_eq!(stdout(&out), "", "{host}");
+            }
+        }
+        assert_eq!(master_pid(&ctl), None);
+    }
+
+    #[tokio::test]
+    async fn a_master_killed_without_warning_reads_as_dead() {
+        let fake = fake_ssh();
+        let ctl = control_dir(&fake);
+        let mut master = command(&fake, &master_args(&ctl, "ok.test"))
+            .spawn()
+            .unwrap();
+        check_until(&fake, &ctl, "ok.test", 0).await;
+
+        // SIGKILL, as `kill_on_drop` sends: no trap runs.
+        master.start_kill().unwrap();
+        // Not reaped yet: a zombie is dead too.
+        check_until(&fake, &ctl, "ok.test", 255).await;
+        assert!(master_pid(&ctl).is_some(), "the pidfile stays behind");
+        tokio::time::timeout(WAIT, master.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        let check = output(&fake, &op_args(&ctl, "ok.test", "check")).await;
+        assert_eq!(check.status.code(), Some(255));
+        let exit = output(&fake, &op_args(&ctl, "ok.test", "exit")).await;
+        assert_eq!(exit.status.code(), Some(255));
+    }
+
+    async fn next_prompt(events: &mut broadcast::Receiver<RemoteEvent>) -> PromptRequest {
+        loop {
+            if let RemoteEvent::Prompt { prompt } = events.recv().await.unwrap() {
+                return prompt;
+            }
+        }
+    }
+
+    /// Runs `echo signed-in` straight on `host`, answering ssh's question
+    /// with `answer` through a real broker: the question, ssh's output, and
+    /// whether the token ended cancelled.
+    async fn sign_in_answering(host: &str, answer: Option<&str>) -> (PromptRequest, Output, bool) {
+        let fake = fake_ssh();
+        let (tx, mut events) = broadcast::channel(16);
+        let broker = Arc::new(PromptBroker::new(tx));
+        let bridge = bridge_fake_askpass(Arc::clone(&broker), &fake);
+        let guard = broker.issue_token("c1", true);
+        let env = ssh_cmd::askpass_env(
+            &AskpassEnv {
+                program: fake.askpass.clone(),
+                url: "http://127.0.0.1:9/unused".into(),
+                token: guard.token.clone(),
+            },
+            false,
+        );
+        let mut ssh = command(&fake, &run_args(None, host, "echo signed-in"));
+        let child = ssh.envs(env).spawn().unwrap();
+
+        let prompt = tokio::time::timeout(WAIT, next_prompt(&mut events))
+            .await
+            .expect("ssh asks");
+        assert!(broker.answer(&prompt.id, answer.map(Into::into)));
+        let out = tokio::time::timeout(WAIT, child.wait_with_output())
+            .await
+            .expect("ssh finishes")
+            .unwrap();
+        bridge.abort();
+        (prompt, out, guard.cancelled())
+    }
+
+    #[tokio::test]
+    async fn a_password_prompt_goes_through_the_broker() {
+        let (prompt, out, _) = sign_in_answering("needpass.test", Some("hunter2")).await;
+        assert_eq!(prompt.kind, PromptKind::Password);
+        assert_eq!(prompt.text, "ubuntu@needpass's password: ");
+        assert_eq!(
+            (out.status.code(), stdout(&out)),
+            (Some(0), "signed-in\n".into()),
+            "{out:?}"
+        );
+
+        let (_, out, cancelled) = sign_in_answering("needpass.test", Some("wrong")).await;
+        assert_eq!(out.status.code(), Some(255));
+        assert_eq!(stderr(&out).trim_end(), "Permission denied (password).");
+        assert!(!cancelled);
+
+        let (_, out, cancelled) = sign_in_answering("needpass.test", None).await;
+        assert_eq!(out.status.code(), Some(255));
+        assert_eq!(stderr(&out).trim_end(), "Permission denied (password).");
+        assert!(cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_host_key_prompt_goes_through_the_broker() {
+        let (prompt, out, _) = sign_in_answering("hostkey.test", Some("yes")).await;
+        assert_eq!(prompt.text, HOST_KEY_TEXT);
+        assert_eq!(
+            prompt.kind,
+            PromptKind::HostKey {
+                fingerprint: Some("SHA256:Ab+c/9=".into())
+            }
+        );
+        assert_eq!(
+            (out.status.code(), stdout(&out)),
+            (Some(0), "signed-in\n".into()),
+            "{out:?}"
+        );
+
+        let (_, out, _) = sign_in_answering("hostkey.test", Some("no")).await;
+        assert_eq!(out.status.code(), Some(255));
+        assert_eq!(stderr(&out).trim_end(), "Host key verification failed.");
+    }
+}
