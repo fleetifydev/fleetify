@@ -1326,6 +1326,26 @@ mod tests {
         }
     }
 
+    /// A caller on the routing sentinel ranks as the lowest tool it routes
+    /// to, and a caller in a mode its provider doesn't list ranks low: neither
+    /// reaches a bypass target.
+    #[tokio::test]
+    async fn a_caller_on_auto_or_an_unknown_mode_cannot_dispatch_up() {
+        for (case, tool, mode) in [
+            ("auto in default", "auto", "default"),
+            ("a mode claude doesn't list", "claude-code", "everything"),
+        ] {
+            let (app, pool, _sm) = build_app("s").await;
+            set_permissions(&pool, CALLER, tool, mode, None, None).await;
+            set_permissions(&pool, OTHER, "claude-code", "bypassPermissions", None, None).await;
+            let resp = app
+                .oneshot(dispatch_to_backend_agent("escalate"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{case}");
+        }
+    }
+
     const CALLER: &str = "aaaaaaaa-0000-0000-0000-000000000001";
     /// A session on another project than [`CALLER`]'s.
     const OTHER: &str = "bbbbbbbb-0000-0000-0000-000000000002";

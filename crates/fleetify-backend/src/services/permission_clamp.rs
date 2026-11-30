@@ -1,39 +1,30 @@
 //! The spawn and dispatch clamps: an agent may only start, or hand work to,
 //! an agent that runs with no more permission than it has itself.
 //!
-//! Ranks come per provider from `providers::capabilities::permission_rank`,
-//! so one provider's auto-approve mode can't stand in for another's ask mode.
-//! The caller is ranked by what the user granted it: its mode, and Codex's
-//! sandbox override. The target is ranked by what it will actually do, which
-//! for a session in a container also counts what the container changes:
-//! Claude and agy skip every prompt there, and Codex runs without its own
-//! sandbox.
+//! Ranks come per provider from `providers::capabilities::rank_for`, so one
+//! provider's auto-approve mode can't stand in for another's ask mode. The
+//! caller is ranked by what the user granted it: its mode, and Codex's
+//! sandbox override, with a mode its provider doesn't list or the routing
+//! sentinel ranked low. The target is ranked by what it will actually do,
+//! with doubt ranked high, which for a session in a container also counts
+//! what the container changes: Claude and agy skip every prompt there, and
+//! Codex runs without its own sandbox.
 
 use crate::models::session::Session;
 use crate::providers::capabilities::{
-    codex_policy, codex_rank, codex_session_rank, permission_rank, PermissionRank,
+    codex_policy, codex_rank, rank_for, PermissionRank, RankSide,
 };
 use crate::services::container::providers::CODEX_CONTAINER_SANDBOX;
 use crate::services::exec_target::ExecTarget;
 
-/// The rank of `tool` in `mode`, with Codex's sandbox override when the
-/// session has one.
-pub fn granted_rank(tool: &str, mode: &str, codex_sandbox: Option<&str>) -> PermissionRank {
-    if tool == "codex-cli" {
-        codex_session_rank(mode, codex_sandbox)
-    } else {
-        permission_rank(tool, mode)
-    }
-}
-
-/// The rank of `tool` in `mode` running inside a container.
+/// The rank of `tool` in `mode` running inside a container, as a target.
 fn container_rank(tool: &str, mode: &str, codex_sandbox: Option<&str>) -> PermissionRank {
     match tool {
         "claude-code" | "antigravity-cli" => PermissionRank::Auto,
         "codex-cli" => codex_policy(mode)
             .map(|(approval, _)| codex_rank(approval, CODEX_CONTAINER_SANDBOX))
             .unwrap_or(PermissionRank::Auto),
-        _ => granted_rank(tool, mode, codex_sandbox),
+        _ => rank_for(RankSide::Target, tool, mode, codex_sandbox),
     }
 }
 
@@ -41,24 +32,35 @@ fn in_container(s: &Session) -> bool {
     matches!(s.exec_target(), ExecTarget::Container { .. })
 }
 
-/// What the user granted the agent in `s`.
+/// What the user granted the agent in `s`, as the agent asking.
 fn caller_rank(s: &Session) -> PermissionRank {
-    granted_rank(&s.tool, &s.permission_mode, s.sandbox.as_deref())
+    rank_for(
+        RankSide::Caller,
+        &s.tool,
+        &s.permission_mode,
+        s.sandbox.as_deref(),
+    )
 }
 
-/// What the agent in `s` will do when it runs.
+/// What the agent in `s` will do when it runs, as the agent started or
+/// handed work.
 fn target_rank(s: &Session) -> PermissionRank {
     if in_container(s) {
         container_rank(&s.tool, &s.permission_mode, s.sandbox.as_deref())
     } else {
-        caller_rank(s)
+        rank_for(
+            RankSide::Target,
+            &s.tool,
+            &s.permission_mode,
+            s.sandbox.as_deref(),
+        )
     }
 }
 
 /// Refuses a spawn whose new agent, `tool` in `mode` on the host, would
 /// rank above `caller`. The error reads as the refusal the caller sees.
 pub fn check_spawn(caller: &Session, tool: &str, mode: &str) -> Result<(), String> {
-    if granted_rank(tool, mode, None) <= caller_rank(caller) {
+    if rank_for(RankSide::Target, tool, mode, None) <= caller_rank(caller) {
         return Ok(());
     }
     Err(format!(
@@ -89,6 +91,10 @@ pub fn check_dispatch(caller: &Session, target: &Session) -> Result<(), String> 
 mod tests {
     use super::*;
     use PermissionRank::*;
+
+    fn granted_rank(tool: &str, mode: &str, codex_sandbox: Option<&str>) -> PermissionRank {
+        rank_for(RankSide::Caller, tool, mode, codex_sandbox)
+    }
 
     #[test]
     fn the_caller_keeps_its_codex_sandbox_override() {

@@ -117,12 +117,16 @@ bridge does with it:
 | Rank | Meaning | Examples |
 |---|---|---|
 | read-only | reads, no edits or commands | Claude/Grok/Cursor `plan`, Codex `plan` (`never` + `read-only`), Perplexity |
-| ask | asks before edits and commands | `default`, Cursor/Copilot/Kimi `ask`, Codex `untrusted`, Copilot/Kimi/Hermes/HTTP `plan` (run as ask), OpenCode `plan`, Antigravity `request-review` |
-| accept edits | edits without asking, or a middle tier | `acceptEdits`, Codex `on-request`, Antigravity `proceed-in-sandbox` |
+| ask | asks before edits and commands | `default`, Cursor/Copilot/Kimi `ask`, Codex `untrusted`, Copilot/Kimi/Hermes/HTTP `plan` (run as ask), OpenCode `plan`, Antigravity `request-review`, Cursor/Kimi/Grok `acceptEdits` (their bridges ask for every tool) |
+| accept edits | edits without asking, or a middle tier | `acceptEdits` elsewhere, Codex `on-request`, Antigravity `proceed-in-sandbox` |
 | auto | runs tools without asking | `bypassPermissions`, Kimi `yolo`, Copilot `autopilot`, Antigravity `always-proceed`, Cursor/Grok `agent`, OpenCode `build`, Codex `never` |
 
-- A mode a provider doesn't list ranks **auto**. A tool that isn't a provider (the `auto`
-  routing sentinel) takes the highest rank the mode has on any provider.
+- A mode a provider doesn't list ranks **auto** for the agent being started or handed work, and
+  **read-only** for the agent asking. The bypass ids each bridge still honours
+  (`bypassPermissions`, `dontAsk`, …) are listed per provider, so they keep their rank.
+- A tool that isn't a provider (the `auto` routing sentinel) runs each turn on one of the tools
+  routing can pick (`AUTO_ROUTE_TOOLS`): as a target it takes the highest rank the mode has there,
+  as a caller the lowest.
 - Codex ranks its approval policy in the sandbox the session actually gets, so `plan` with a
   `danger-full-access` sandbox override ranks auto.
 - The caller ranks by what the user granted it. The target ranks by what it will do: in a

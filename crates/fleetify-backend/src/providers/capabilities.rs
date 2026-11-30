@@ -155,7 +155,9 @@ const CURSOR_MODES: &[PermMode] = &[
 // maps these onto its `--permission-mode` surface (plan → ACP `plan` mode;
 // bypassPermissions/dontAsk/agent auto-allow via `grok_is_bypass`). The bridge
 // also recognises `auto`/`dontAsk` bypass aliases, but they aren't distinct UI
-// tiers, so the picker exposes the four that map cleanly.
+// tiers, so the picker exposes the four that map cleanly. The bridge keeps
+// `acceptEdits` behind the approval dialog for every tool, so it ranks as
+// asking.
 const GROK_MODES: &[PermMode] = &[
     PermMode {
         id: "default",
@@ -165,7 +167,7 @@ const GROK_MODES: &[PermMode] = &[
     PermMode {
         id: "acceptEdits",
         label: "Accept edits",
-        rank: PermissionRank::AcceptEdits,
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "plan",
@@ -317,52 +319,148 @@ pub fn permission_capability(provider_id: &str) -> PermissionCapability {
 }
 
 /// The Fleet-canonical ids a provider's bridge still accepts besides its own
-/// (docs/PERMISSIONS.md), ranked by what that bridge does with them. The
-/// bypass ids (`bypassPermissions`, `dontAsk`, …) need no entry, since an id
-/// a provider doesn't list ranks highest.
+/// (docs/PERMISSIONS.md), ranked by what that bridge does with them,
+/// bypass ids included: an id a provider doesn't list ranks by the side of
+/// the clamp ([`rank_for`]), so the ones a bridge honours are listed.
 fn canonical_mode_ranks(provider_id: &str) -> &'static [(&'static str, PermissionRank)] {
     use PermissionRank::*;
     match provider_id {
-        // Their own ids are the canonical ones.
-        "claude-code" | "grok-build" => &[],
-        "cursor-cli" | "github-copilot" | "kimi-code" => {
-            &[("default", Ask), ("acceptEdits", AcceptEdits)]
-        }
-        // The agy CLI has no plan mode, and the SDK runs `plan` as its chat tier.
-        "antigravity-cli" | "antigravity-sdk" => &[
+        "claude-code" => &[("dangerouslySkipPermissions", Auto)],
+        "grok-build" => &[
+            ("dontAsk", Auto),
+            ("dangerouslySkipPermissions", Auto),
+            ("agent", Auto),
+        ],
+        // The bridge keeps `acceptEdits` behind the approval dialog too.
+        "cursor-cli" => &[
+            ("default", Ask),
+            ("acceptEdits", Ask),
+            ("bypassPermissions", Auto),
+            ("dontAsk", Auto),
+            ("dangerouslySkipPermissions", Auto),
+        ],
+        "kimi-code" => &[
+            ("default", Ask),
+            ("acceptEdits", Ask),
+            ("bypassPermissions", Auto),
+            ("dontAsk", Auto),
+        ],
+        "github-copilot" => &[
+            ("default", Ask),
+            ("acceptEdits", AcceptEdits),
+            ("bypassPermissions", Auto),
+            ("dontAsk", Auto),
+        ],
+        // The agy CLI has no plan mode.
+        "antigravity-cli" => &[
             ("default", Ask),
             ("acceptEdits", AcceptEdits),
             ("plan", Ask),
+            ("bypassPermissions", Auto),
+            ("dontAsk", Auto),
         ],
-        // OpenCode runs every id but `plan` in its `build` agent: they rank as
-        // `build` does, which is the unknown-id rank.
-        "opencode" => &[],
-        // Hermes and the agentic runner have no plan mode: `plan` runs as `default`.
+        // The SDK runs `plan` as its chat tier.
+        "antigravity-sdk" => &[
+            ("default", Ask),
+            ("acceptEdits", AcceptEdits),
+            ("plan", Ask),
+            ("bypassPermissions", Auto),
+        ],
+        // OpenCode runs every id but `plan` in its `build` agent.
+        "opencode" => &[
+            ("default", Auto),
+            ("acceptEdits", Auto),
+            ("bypassPermissions", Auto),
+            ("dontAsk", Auto),
+            ("dangerouslySkipPermissions", Auto),
+        ],
+        // Hermes has no plan mode: `plan` runs as `default`.
+        "hermes-agent" => &[
+            ("plan", Ask),
+            ("dontAsk", Auto),
+            ("dangerouslySkipPermissions", Auto),
+        ],
+        // The agentic runner has no plan mode either.
         _ => &[("plan", Ask)],
     }
 }
 
-/// The rank of `mode` on `provider_id`: what an agent there may do without
-/// asking. Modes come from the provider's own list, then the canonical ids
-/// its bridge accepts; any other id ranks highest. A tool that isn't a
-/// provider (the routing sentinel `auto`, which runs each turn on whichever
-/// provider routing picks) takes the highest rank `mode` has on any of them.
-pub fn permission_rank(provider_id: &str, mode: &str) -> PermissionRank {
-    if crate::providers::find_provider(provider_id).is_none() {
-        return crate::providers::CATALOG
-            .iter()
-            .map(|p| provider_mode_rank(p.id, mode))
-            .max()
-            .unwrap_or(PermissionRank::Auto);
-    }
-    provider_mode_rank(provider_id, mode)
+/// Which side of a clamp a rank is for. It decides what a mode a provider
+/// doesn't list, and the routing sentinel, rank as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankSide {
+    /// The agent asking to start or hand work to another: ranked low when in
+    /// doubt.
+    Caller,
+    /// The agent being started or handed work: ranked high when in doubt.
+    Target,
 }
 
-fn provider_mode_rank(provider_id: &str, mode: &str) -> PermissionRank {
+impl RankSide {
+    fn unknown(self) -> PermissionRank {
+        match self {
+            RankSide::Caller => PermissionRank::ReadOnly,
+            RankSide::Target => PermissionRank::Auto,
+        }
+    }
+}
+
+/// The tools the routing sentinel `auto` can run a turn on: every tool
+/// `services::routing::persist::agent_kind_to_str` names, and every
+/// execution tool `services::routing::auto_pool::select_routes` picks.
+pub const AUTO_ROUTE_TOOLS: &[&str] = &[
+    "claude-code",
+    "anthropic",
+    "openai",
+    "gemini-api",
+    "codex-cli",
+    "kimi-code",
+    "github-copilot",
+];
+
+/// The rank of `mode` on `provider_id`: what an agent there may do without
+/// asking. Modes come from the provider's own list, then the canonical ids
+/// its bridge accepts; Codex ranks its approval policy in the sandbox it
+/// gets (`codex_sandbox` is the session's override). Any other id ranks by
+/// `side`: high for a target, low for a caller. A tool that isn't a provider
+/// (the routing sentinel `auto`) runs each turn on one of
+/// [`AUTO_ROUTE_TOOLS`], so it takes the highest rank there for a target
+/// and the lowest for a caller.
+pub fn rank_for(
+    side: RankSide,
+    provider_id: &str,
+    mode: &str,
+    codex_sandbox: Option<&str>,
+) -> PermissionRank {
+    if crate::providers::find_provider(provider_id).is_none() {
+        let ranks = AUTO_ROUTE_TOOLS
+            .iter()
+            .map(|tool| known_rank(tool, mode, codex_sandbox).unwrap_or(side.unknown()));
+        let rank = match side {
+            RankSide::Caller => ranks.min(),
+            RankSide::Target => ranks.max(),
+        };
+        return rank.unwrap_or(side.unknown());
+    }
+    known_rank(provider_id, mode, codex_sandbox).unwrap_or(side.unknown())
+}
+
+/// The rank of `mode` as a target, with no sandbox override.
+pub fn permission_rank(provider_id: &str, mode: &str) -> PermissionRank {
+    rank_for(RankSide::Target, provider_id, mode, None)
+}
+
+/// The rank of `mode` on `provider_id`, or `None` when the provider doesn't
+/// know it.
+fn known_rank(
+    provider_id: &str,
+    mode: &str,
+    codex_sandbox: Option<&str>,
+) -> Option<PermissionRank> {
     match permission_capability(provider_id) {
         // No tools to authorize.
-        PermissionCapability::None => PermissionRank::ReadOnly,
-        PermissionCapability::ApprovalSandbox { .. } => codex_session_rank(mode, None),
+        PermissionCapability::None => Some(PermissionRank::ReadOnly),
+        PermissionCapability::ApprovalSandbox { .. } => codex_known_rank(mode, codex_sandbox),
         PermissionCapability::Modes { modes, .. } => modes
             .iter()
             .find(|m| m.id == mode)
@@ -372,8 +470,7 @@ fn provider_mode_rank(provider_id: &str, mode: &str) -> PermissionRank {
                     .iter()
                     .find(|(id, _)| *id == mode)
                     .map(|(_, rank)| *rank)
-            })
-            .unwrap_or(PermissionRank::Auto),
+            }),
     }
 }
 
@@ -411,15 +508,18 @@ pub fn codex_rank(approval: &str, sandbox: &str) -> PermissionRank {
 
 /// The rank of a Codex session in `mode`, in the sandbox it gets: the
 /// session's override when Codex knows it, as the bridge applies it, else
-/// the mode's own. An unknown mode ranks highest.
-pub fn codex_session_rank(mode: &str, sandbox_override: Option<&str>) -> PermissionRank {
-    let Some((approval, derived)) = codex_policy(mode) else {
-        return PermissionRank::Auto;
-    };
+/// the mode's own. `None` for a mode Codex doesn't know.
+fn codex_known_rank(mode: &str, sandbox_override: Option<&str>) -> Option<PermissionRank> {
+    let (approval, derived) = codex_policy(mode)?;
     let sandbox = sandbox_override
         .filter(|s| CODEX_SANDBOXES.contains(s))
         .unwrap_or(derived);
-    codex_rank(approval, sandbox)
+    Some(codex_rank(approval, sandbox))
+}
+
+/// The rank of a Codex session as a target. An unknown mode ranks highest.
+pub fn codex_session_rank(mode: &str, sandbox_override: Option<&str>) -> PermissionRank {
+    rank_for(RankSide::Target, "codex-cli", mode, sandbox_override)
 }
 
 /// Per-tool allow/deny matrix for agents that expose one (§9). Tool
@@ -657,14 +757,116 @@ mod tests {
         assert_eq!(codex_session_rank("nope", None), Auto);
     }
 
-    /// `auto` routes each turn to some provider, so a mode ranks as high as
-    /// it does on any of them.
+    /// `auto` runs each turn on one of the tools routing picks, so as a
+    /// target a mode ranks as high as it does on any of them, and as a
+    /// caller as low.
     #[test]
-    fn a_tool_that_is_not_a_provider_takes_the_highest_rank_of_any() {
+    fn the_routing_sentinel_ranks_by_the_tools_it_routes_to() {
         use PermissionRank::*;
-        assert_eq!(permission_rank("auto", "default"), Auto);
+        use RankSide::*;
+        assert_eq!(permission_rank("auto", "default"), Ask);
         assert_eq!(permission_rank("auto", "plan"), Ask);
         assert_eq!(permission_rank("auto", "bypassPermissions"), Auto);
+        assert_eq!(rank_for(Caller, "auto", "default", None), Ask);
+        assert_eq!(rank_for(Caller, "auto", "plan", None), ReadOnly);
+        assert_eq!(rank_for(Caller, "auto", "bypassPermissions", None), Auto);
+        assert_eq!(rank_for(Caller, "auto", "nope", None), ReadOnly);
+        assert_eq!(rank_for(Target, "auto", "nope", None), Auto);
+    }
+
+    /// A mode a provider doesn't list ranks high for the agent being started
+    /// or handed work, and low for the agent asking.
+    #[test]
+    fn an_unknown_mode_ranks_high_as_a_target_and_low_as_a_caller() {
+        use PermissionRank::*;
+        use RankSide::*;
+        for provider in [
+            "claude-code",
+            "codex-cli",
+            "cursor-cli",
+            "kimi-code",
+            "openai",
+        ] {
+            assert_eq!(rank_for(Target, provider, "nope", None), Auto, "{provider}");
+            assert_eq!(
+                rank_for(Caller, provider, "nope", None),
+                ReadOnly,
+                "{provider}"
+            );
+        }
+    }
+
+    /// The bypass ids each bridge still honours are listed, so a caller in
+    /// one keeps its rank.
+    #[test]
+    fn the_bypass_aliases_each_bridge_honours_rank_auto_for_callers() {
+        for (provider, mode) in [
+            ("claude-code", "dangerouslySkipPermissions"),
+            ("grok-build", "agent"),
+            ("grok-build", "dontAsk"),
+            ("cursor-cli", "bypassPermissions"),
+            ("cursor-cli", "dangerouslySkipPermissions"),
+            ("github-copilot", "bypassPermissions"),
+            ("github-copilot", "dontAsk"),
+            ("kimi-code", "bypassPermissions"),
+            ("kimi-code", "dontAsk"),
+            ("opencode", "bypassPermissions"),
+            ("opencode", "default"),
+            ("hermes-agent", "dontAsk"),
+            ("antigravity-cli", "bypassPermissions"),
+            ("antigravity-cli", "dontAsk"),
+            ("antigravity-sdk", "bypassPermissions"),
+            ("codex-cli", "dontAsk"),
+        ] {
+            assert_eq!(
+                rank_for(RankSide::Caller, provider, mode, None),
+                PermissionRank::Auto,
+                "{provider} {mode}"
+            );
+        }
+    }
+
+    /// Cursor, Kimi and Grok keep `acceptEdits` behind the approval dialog
+    /// for every tool, so it ranks as asking there.
+    #[test]
+    fn accept_edits_ranks_ask_where_the_bridge_asks_for_everything() {
+        for provider in ["cursor-cli", "kimi-code", "grok-build"] {
+            for side in [RankSide::Caller, RankSide::Target] {
+                assert_eq!(
+                    rank_for(side, provider, "acceptEdits", None),
+                    PermissionRank::Ask,
+                    "{provider}"
+                );
+            }
+        }
+        assert_eq!(
+            permission_rank("github-copilot", "acceptEdits"),
+            PermissionRank::AcceptEdits
+        );
+    }
+
+    /// The tools listed for `auto` are every tool routing can pick.
+    #[test]
+    fn the_auto_route_tools_cover_routing() {
+        use crate::services::routing::traits::AgentKind::*;
+        for agent in [Claude, OpenAI, Gemini, Codex, Kimi, GitHubCopilot] {
+            let tool = crate::services::routing::persist::agent_kind_to_str(agent);
+            assert!(AUTO_ROUTE_TOOLS.contains(&tool), "{tool}");
+        }
+        for (cli, key) in [(true, true), (false, true), (true, false)] {
+            for route in
+                crate::services::routing::auto_pool::select_routes(&|_| cli, &|_| key, true)
+            {
+                assert!(
+                    AUTO_ROUTE_TOOLS.contains(&route.execution_tool.as_str()),
+                    "{}",
+                    route.execution_tool
+                );
+            }
+        }
+        for tool in AUTO_ROUTE_TOOLS {
+            assert!(crate::providers::find_provider(tool).is_some(), "{tool}");
+        }
     }
 
     #[test]
