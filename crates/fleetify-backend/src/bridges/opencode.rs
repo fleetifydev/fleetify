@@ -522,7 +522,7 @@ impl OpenCodeBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!("OpenCode CLI not found ({e}). Install: npm install -g opencode-ai")
         })?;
 
@@ -617,11 +617,10 @@ impl OpenCodeBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
-                    }
-                    let body =
-                        std::fs::read_to_string(path).map_err(|e| anyhow!("read {path}: {e}"))?;
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    let body = tokio::fs::read_to_string(&target)
+                        .await
+                        .map_err(|e| anyhow!("read {path}: {e}"))?;
                     Ok(json!({ "content": body }))
                 })
             }))
@@ -636,13 +635,13 @@ impl OpenCodeBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    if let Some(parent) = target.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
                     }
-                    if let Some(parent) = std::path::Path::new(path).parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    std::fs::write(path, content).map_err(|e| anyhow!("write {path}: {e}"))?;
+                    tokio::fs::write(&target, content)
+                        .await
+                        .map_err(|e| anyhow!("write {path}: {e}"))?;
                     Ok(json!({}))
                 })
             }))

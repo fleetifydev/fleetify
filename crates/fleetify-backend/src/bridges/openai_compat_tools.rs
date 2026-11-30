@@ -365,7 +365,14 @@ impl PartialToolCall {
         // The model emits a JSON-as-string. If parsing fails we surface
         // the raw payload as an error rather than swallowing — typically
         // means the model emitted invalid JSON the provider didn't catch.
-        let input: Value = serde_json::from_str(&self.arguments).map_err(|e| {
+        // Some providers send `""` for a call that takes no arguments
+        // (`list_dir`); that is an empty object, not invalid JSON.
+        let arguments = if self.arguments.trim().is_empty() {
+            "{}"
+        } else {
+            self.arguments.as_str()
+        };
+        let input: Value = serde_json::from_str(arguments).map_err(|e| {
             anyhow!(
                 "tool_call {name} (id={id}) had invalid JSON arguments `{}`: {e}",
                 self.arguments
@@ -373,10 +380,6 @@ impl PartialToolCall {
         })?;
         Ok(ToolCall { id, name, input })
     }
-}
-
-fn find_double_newline(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|w| w == b"\n\n")
 }
 
 async fn parse_sse_stream(
@@ -394,8 +397,8 @@ async fn parse_sse_stream(
         let bytes = chunk.map_err(|e| anyhow!("SSE chunk read failed: {e}"))?;
         buf.extend_from_slice(&bytes);
 
-        while let Some(pos) = find_double_newline(&buf) {
-            let raw: Vec<u8> = buf.drain(..pos + 2).collect();
+        while let Some((pos, sep)) = super::sse::next_event_end(&buf) {
+            let raw: Vec<u8> = buf.drain(..pos + sep).collect();
             let block = String::from_utf8_lossy(&raw);
             handle_sse_block(
                 &block,
@@ -453,6 +456,9 @@ async fn handle_sse_block(
     }
     let v: Value = serde_json::from_str(&data)
         .map_err(|e| anyhow!("SSE payload not JSON: {e} — payload: `{data}`"))?;
+    if let Some(error) = super::sse::inband_error(&v) {
+        return Err(anyhow!("the provider reported an error: {error}"));
+    }
 
     // Token usage (only present on the final chunk when
     // stream_options.include_usage=true).
@@ -589,6 +595,18 @@ async fn parse_json_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_call_with_blank_arguments_has_empty_input() {
+        let call = PartialToolCall {
+            id: Some("c1".into()),
+            name: Some("list_dir".into()),
+            arguments: String::new(),
+        }
+        .finalize()
+        .unwrap();
+        assert_eq!(call.input, serde_json::json!({}));
+    }
     use crate::agentic::catalog::catalog_v1;
     use crate::agentic::events::AdapterHistory;
     use crate::agentic::executor::ToolResult;
