@@ -1,3 +1,5 @@
+mod common;
+
 use std::net::SocketAddr;
 
 use fleetify_backend::access::ApiToken;
@@ -10,6 +12,7 @@ use fleetify_backend::ServeOptions;
 #[tokio::test]
 async fn healthz_returns_ok_json_with_the_crate_version() {
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    common::pin_fleetify_home();
     // The terminal sessions poller stays off: it would surface the Claude
     // Code sessions open on the machine the test runs on.
     std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");

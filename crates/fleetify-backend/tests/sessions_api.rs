@@ -51,6 +51,7 @@ async fn sessions_api_round_trip_with_auth() {
     // 3. Env for serve()'s AuthConfig::from_env + in-memory DB.
     let origin = format!("http://127.0.0.1:{}", jwks_addr.port());
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    common::pin_fleetify_home();
     std::env::set_var("FLEETIFY_ISSUER", &origin);
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
     // The terminal sessions poller stays off: it would surface the Claude
