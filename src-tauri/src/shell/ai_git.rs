@@ -679,6 +679,7 @@ pub async fn diagnose_failure(
     .await;
     let remotes = remotes_for_prompt(&path).await;
     let raw_error = error_for_prompt(&error_message);
+    let forms = recovery_forms_for_prompt();
 
     let prompt = format!(
         "You are diagnosing a Git / GitHub failure inside a Fleetify session. Read the error message and the repository state below, then emit STRICT JSON with these keys:\n\n\
@@ -692,7 +693,7 @@ Rules:\n\
   - \"pull-rebase\" → assumes base \"{base}\".\n\
   - \"force-with-lease\" → only when the user clearly intended to overwrite (rebased locally, remote has the pre-rebase commits).\n\
   - \"set-upstream\" → \"no upstream branch\" / \"no remote tracking\" errors.\n\
-- \"custom-command\" is the escape hatch when none of the named verbs fit but a single `git` or `gh` invocation would resolve it. Examples: `gh auth refresh`, `git rebase --abort`, `git fetch origin`, `git lfs install`. Always pair it with rationale + an honest risk rating.\n\
+- \"custom-command\" is the escape hatch when none of the named verbs fit but a single `git` or `gh` invocation would resolve it. Examples: `gh auth refresh`, `git rebase --abort`, `git fetch origin`, `git lfs install`. Always pair it with rationale + an honest risk rating. The app runs only these commands, with plain remote and branch names and no global options such as `-c` or `-C`: {forms}. Anything else is shown as \"manual\".\n\
 - \"manual\" is for cases that need user judgement, multiple steps, or non-git tooling (install a binary, edit a config, contact admin). Set command to null.\n\
 - Be honest about risk. Conservative is better. The user sees the EXACT command before approving — no surprises.\n\n\
 Output ONLY the JSON object, no prose around it, no code fence.\n\n\
@@ -716,8 +717,16 @@ current branch: {}\n\n\
         return json!({ "ok": false, "error": err });
     }
 
+    diagnosis_from_output(&raw, &cli)
+}
+
+/// The diagnosis the renderer gets from the CLI's raw answer `raw`: its
+/// JSON, with the action coerced to one of [`RECOVERY_ACTIONS`], a
+/// `custom-command` checked by [`vet_recovery_command`] (else "manual"), and
+/// the risk from [`recovery_risk`].
+fn diagnosis_from_output(raw: &str, cli: &str) -> Value {
     // Same JSON extraction as generate_pr_summary.
-    let mut s = raw;
+    let mut s = raw.to_string();
     if let Some(start) = s.find("```") {
         if let Some(rel_end) = s[start + 3..].find("```") {
             let mut inner = &s[start + 3..start + 3 + rel_end];
@@ -761,22 +770,21 @@ current branch: {}\n\n\
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     };
+    let mut vetted = None;
     if action == "custom-command" {
-        let first_tok = command
-            .as_deref()
-            .map(|c| c.split_whitespace().next().unwrap_or(""))
-            .unwrap_or("");
-        let bin_ok = !first_tok.is_empty() && RECOVERY_BINARIES.contains(&first_tok);
-        let valid = bin_ok && !has_shell_meta(command.as_deref().unwrap_or(""));
-        if !valid {
-            action = "manual".to_string();
-            command = None;
+        match command.as_deref().map(vet_recovery_command) {
+            Some(Ok(v)) => vetted = Some(v),
+            _ => {
+                action = "manual".to_string();
+                command = None;
+            }
         }
     }
-    let risk = match parsed.get("risk").and_then(|v| v.as_str()) {
-        Some(r @ ("low" | "medium" | "high")) => r.to_string(),
-        _ => "medium".to_string(),
-    };
+    let risk = recovery_risk(
+        &action,
+        vetted.as_ref(),
+        parsed.get("risk").and_then(|v| v.as_str()),
+    );
     let rationale = parsed
         .get("rationale")
         .and_then(|v| v.as_str())
@@ -788,9 +796,432 @@ current branch: {}\n\n\
         "action": action,
         "rationale": rationale,
         "command": command,
-        "risk": risk,
+        "risk": risk.as_str(),
         "cli": cli,
     })
+}
+
+/// How much a recovery can change, as the approval dialog shows it. The app
+/// rates it ([`recovery_risk`]); the model's own rating can only raise it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RecoveryRisk {
+    Low,
+    Medium,
+    High,
+}
+
+impl RecoveryRisk {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+}
+
+/// What a value in a recovery command may be.
+#[derive(Debug, Clone, Copy)]
+enum Arg {
+    /// A remote's name: never a URL or a path.
+    Remote,
+    /// A branch or `HEAD` ([`is_ref_name`]).
+    Ref,
+    /// What `git push` pushes: a ref, or `<ref>:<ref>`. Never `+<ref>`
+    /// (a force) nor `:<ref>` (a deletion).
+    PushRef,
+    /// A host name, for `gh --hostname`.
+    Host,
+    /// OAuth scope names, comma-separated, for `gh auth refresh --scopes`.
+    Scopes,
+    /// `OWNER/REPO`.
+    Repo,
+}
+
+impl Arg {
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            Self::Remote => is_remote_name(value),
+            Self::Ref => is_ref_name(value),
+            Self::PushRef => match value.split_once(':') {
+                Some((src, dst)) => is_ref_name(src) && is_ref_name(dst),
+                None => is_ref_name(value),
+            },
+            Self::Host => is_host_name(value),
+            Self::Scopes => {
+                value.len() <= 200
+                    && value.split(',').all(|scope| {
+                        scope.starts_with(|c: char| c.is_ascii_lowercase())
+                            && scope
+                                .chars()
+                                .all(|c| c.is_ascii_lowercase() || c == '_' || c == ':')
+                    })
+            }
+            Self::Repo => value.split_once('/').is_some_and(|(owner, name)| {
+                is_repo_part(owner) && is_repo_part(name) && !owner.starts_with('.')
+            }),
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Remote => "remote name",
+            Self::Ref => "branch name",
+            Self::PushRef => "branch to push",
+            Self::Host => "host name",
+            Self::Scopes => "list of scopes",
+            Self::Repo => "OWNER/REPO",
+        }
+    }
+}
+
+/// One shape of recovery command the app runs: `bin sub…`, then any of
+/// `flags`, each at most once, any of `options` with its value (`--name
+/// value`, or `--name=value` for a long one), and up to `positional.len()`
+/// values in that order, at least `min_positional`. With `needs_option`, one
+/// of the options must be given.
+struct RecoveryForm {
+    bin: &'static str,
+    sub: &'static [&'static str],
+    flags: &'static [&'static str],
+    options: &'static [(&'static str, Arg)],
+    positional: &'static [Arg],
+    min_positional: usize,
+    needs_option: bool,
+    risk: RecoveryRisk,
+}
+
+impl RecoveryForm {
+    const fn new(bin: &'static str, sub: &'static [&'static str], risk: RecoveryRisk) -> Self {
+        Self {
+            bin,
+            sub,
+            flags: &[],
+            options: &[],
+            positional: &[],
+            min_positional: 0,
+            needs_option: false,
+            risk,
+        }
+    }
+}
+
+const HOST_OPTIONS: &[(&str, Arg)] = &[("--hostname", Arg::Host), ("-h", Arg::Host)];
+
+/// The `custom-command` recoveries the app runs, and nothing else: each
+/// subcommand with the flags, options and values it may take. Every other
+/// option, those that change what git or gh runs or where among them, is
+/// refused.
+const RECOVERY_FORMS: &[RecoveryForm] = &[
+    RecoveryForm {
+        flags: &["--prune", "--all", "--tags"],
+        positional: &[Arg::Remote, Arg::Ref],
+        ..RecoveryForm::new("git", &["fetch"], RecoveryRisk::Low)
+    },
+    RecoveryForm {
+        flags: &["--rebase", "--ff-only", "--no-rebase"],
+        positional: &[Arg::Remote, Arg::Ref],
+        ..RecoveryForm::new("git", &["pull"], RecoveryRisk::Medium)
+    },
+    RecoveryForm {
+        flags: &["-u", "--set-upstream", "--force-with-lease"],
+        positional: &[Arg::Remote, Arg::PushRef],
+        ..RecoveryForm::new("git", &["push"], RecoveryRisk::Medium)
+    },
+    RecoveryForm {
+        options: &[("--set-upstream-to", Arg::Ref), ("-u", Arg::Ref)],
+        positional: &[Arg::Ref],
+        needs_option: true,
+        ..RecoveryForm::new("git", &["branch"], RecoveryRisk::Low)
+    },
+    RecoveryForm::new("git", &["rebase", "--abort"], RecoveryRisk::Medium),
+    RecoveryForm::new("git", &["merge", "--abort"], RecoveryRisk::Medium),
+    RecoveryForm::new("git", &["cherry-pick", "--abort"], RecoveryRisk::Medium),
+    RecoveryForm::new("git", &["revert", "--abort"], RecoveryRisk::Medium),
+    RecoveryForm::new("git", &["am", "--abort"], RecoveryRisk::Medium),
+    RecoveryForm::new("git", &["lfs", "install"], RecoveryRisk::Medium),
+    RecoveryForm::new("git", &["lfs", "pull"], RecoveryRisk::Low),
+    RecoveryForm::new("git", &["lfs", "fetch"], RecoveryRisk::Low),
+    RecoveryForm {
+        options: HOST_OPTIONS,
+        ..RecoveryForm::new("gh", &["auth", "status"], RecoveryRisk::Low)
+    },
+    RecoveryForm {
+        options: &[
+            ("--hostname", Arg::Host),
+            ("-h", Arg::Host),
+            ("--scopes", Arg::Scopes),
+            ("-s", Arg::Scopes),
+        ],
+        ..RecoveryForm::new("gh", &["auth", "refresh"], RecoveryRisk::Medium)
+    },
+    RecoveryForm {
+        options: HOST_OPTIONS,
+        ..RecoveryForm::new("gh", &["auth", "setup-git"], RecoveryRisk::Medium)
+    },
+    RecoveryForm {
+        positional: &[Arg::Repo],
+        min_positional: 1,
+        ..RecoveryForm::new("gh", &["repo", "set-default"], RecoveryRisk::Low)
+    },
+];
+
+/// Flags that make a command riskier than its form.
+const RISKIER_FLAGS: &[(&str, RecoveryRisk)] = &[("--force-with-lease", RecoveryRisk::High)];
+
+/// Options and words refused wherever they appear, with a message of their
+/// own: they set configuration, a folder, or a program for git or gh to
+/// run. None is in [`RECOVERY_FORMS`] either.
+const REFUSED_ARGS: &[&str] = &[
+    "-c",
+    "-C",
+    "--config-env",
+    "--exec-path",
+    "--upload-pack",
+    "--receive-pack",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "alias",
+];
+
+/// Longest `custom-command` the app considers.
+const MAX_RECOVERY_COMMAND: usize = 300;
+
+/// A `custom-command` recovery the app agreed to run.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecoveryCommand {
+    pub bin: &'static str,
+    pub args: Vec<String>,
+    pub risk: RecoveryRisk,
+}
+
+/// Check a `custom-command` against [`RECOVERY_FORMS`]: the binary, the
+/// subcommand, and every option and value. `Err` says why it is refused.
+pub fn vet_recovery_command(command: &str) -> Result<RecoveryCommand, String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err("custom-command requires a command string".into());
+    }
+    if command.len() > MAX_RECOVERY_COMMAND {
+        return Err("command is too long (refused)".into());
+    }
+    if command.chars().any(char::is_control) {
+        return Err("command contains control characters (refused)".into());
+    }
+    if has_shell_meta(command) {
+        return Err("command contains shell metacharacters (refused)".into());
+    }
+    let tokens = tokenize_command(command);
+    let Some((head, rest)) = tokens.split_first() else {
+        return Err("command parsed to zero tokens".into());
+    };
+    let Some(bin) = RECOVERY_BINARIES
+        .iter()
+        .copied()
+        .find(|b| *b == head.as_str())
+    else {
+        return Err(format!(
+            "binary not allowed: {head}. Only {} are supported.",
+            RECOVERY_BINARIES.join(", ")
+        ));
+    };
+    if let Some(arg) = rest.iter().find(|arg| is_refused_arg(arg)) {
+        return Err(format!("{arg} is not allowed in a recovery command"));
+    }
+    let Some(form) = RECOVERY_FORMS
+        .iter()
+        .filter(|form| {
+            form.bin == bin
+                && form.sub.len() <= rest.len()
+                && form.sub.iter().zip(rest).all(|(want, got)| want == got)
+        })
+        .max_by_key(|form| form.sub.len())
+    else {
+        return Err(format!(
+            "`{command}` is not a recovery command the app runs"
+        ));
+    };
+
+    let mut risk = form.risk;
+    let mut flags_seen: Vec<&str> = Vec::new();
+    let mut option_given = false;
+    let mut positionals = 0;
+    let mut args = rest[form.sub.len()..].iter();
+    while let Some(arg) = args.next() {
+        if !arg.starts_with('-') {
+            let Some(kind) = form.positional.get(positionals) else {
+                return Err(format!("unexpected argument {arg}"));
+            };
+            if !kind.accepts(arg) {
+                return Err(format!("{arg} is not a valid {}", kind.describe()));
+            }
+            positionals += 1;
+        } else if let Some(flag) = form.flags.iter().copied().find(|f| *f == arg.as_str()) {
+            if flags_seen.contains(&flag) {
+                return Err(format!("{flag} is given twice"));
+            }
+            flags_seen.push(flag);
+            if let Some((_, raised)) = RISKIER_FLAGS.iter().find(|(f, _)| *f == flag) {
+                risk = risk.max(*raised);
+            }
+        } else if let Some((name, kind, value)) = option_value(form, arg, &mut args) {
+            let Some(value) = value else {
+                return Err(format!("{name} needs a value"));
+            };
+            if !kind.accepts(&value) {
+                return Err(format!("{value} is not a valid {}", kind.describe()));
+            }
+            option_given = true;
+        } else {
+            return Err(format!("{arg} is not an option this command may take"));
+        }
+    }
+    if positionals < form.min_positional {
+        return Err(format!("`{command}` is missing an argument"));
+    }
+    if form.needs_option && !option_given {
+        return Err(format!(
+            "`{command}` is not a recovery command the app runs"
+        ));
+    }
+    Ok(RecoveryCommand {
+        bin,
+        args: rest.to_vec(),
+        risk,
+    })
+}
+
+/// `arg` as one of `form`'s options: its name, what its value may be, and the
+/// value, from `--name=value` or from the argument after it (`None` when
+/// there is none). `None` when `arg` is none of them.
+fn option_value<'a>(
+    form: &RecoveryForm,
+    arg: &str,
+    rest: &mut impl Iterator<Item = &'a String>,
+) -> Option<(&'static str, Arg, Option<String>)> {
+    form.options.iter().find_map(|&(name, kind)| {
+        if arg == name {
+            Some((name, kind, rest.next().cloned()))
+        } else if name.starts_with("--") {
+            let value = arg.strip_prefix(name)?.strip_prefix('=')?;
+            Some((name, kind, Some(value.to_string())))
+        } else {
+            None
+        }
+    })
+}
+
+/// Whether `arg` is one of [`REFUSED_ARGS`]: alone, as `--name=value` for a
+/// long option, or with its value attached for a short one (`-cname=value`).
+fn is_refused_arg(arg: &str) -> bool {
+    REFUSED_ARGS.iter().any(|refused| {
+        if arg == *refused {
+            return true;
+        }
+        let Some(rest) = arg.strip_prefix(refused) else {
+            return false;
+        };
+        if refused.starts_with("--") {
+            rest.starts_with('=')
+        } else {
+            refused.starts_with('-')
+        }
+    })
+}
+
+/// A remote's name: letters, digits, `.`, `_` and `-`, not starting with
+/// `-` or `.`. Never a URL (`:`) or a path (`/`), which git would push to or
+/// fetch from as given.
+fn is_remote_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// A branch name git accepts (a stricter `check-ref-format --branch`), or
+/// `HEAD`: letters, digits, `.`, `_`, `-` and `/`, not starting with `-`,
+/// with no `..`, `//` or `@{`, no part starting with `.`, and not ending in
+/// `/`, `.` or `.lock`.
+pub fn is_ref_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        && !s.contains("..")
+        && !s.contains("//")
+        && !s.contains("/.")
+        && !s.ends_with('/')
+        && !s.ends_with('.')
+        && !s.ends_with(".lock")
+}
+
+/// A host name: letters, digits, `.` and `-`, starting with a letter or
+/// digit, with no `..`.
+fn is_host_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        && !s.contains("..")
+}
+
+/// One half of `OWNER/REPO`: letters, digits, `.`, `_` and `-`, not starting
+/// with `-`, and neither `.` nor `..`.
+fn is_repo_part(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && !s.starts_with('-')
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// The risk the approval dialog shows for `action`: the app's own rating,
+/// raised to `model`'s when the model rated it higher, never lowered.
+/// `command` is the vetted `custom-command`, if that is the action.
+pub fn recovery_risk(
+    action: &str,
+    command: Option<&RecoveryCommand>,
+    model: Option<&str>,
+) -> RecoveryRisk {
+    let rated = match action {
+        "pull-rebase" => RecoveryRisk::Medium,
+        "force-with-lease" => RecoveryRisk::High,
+        "set-upstream" => RecoveryRisk::Low,
+        "custom-command" => command.map_or(RecoveryRisk::High, |c| c.risk),
+        // Runs nothing.
+        _ => RecoveryRisk::Low,
+    };
+    rated.max(
+        model
+            .and_then(RecoveryRisk::parse)
+            .unwrap_or(RecoveryRisk::Low),
+    )
+}
+
+/// The custom commands the app runs, for the diagnosis prompt: `git fetch`,
+/// `gh auth refresh`, …
+fn recovery_forms_for_prompt() -> String {
+    RECOVERY_FORMS
+        .iter()
+        .map(|form| format!("`{} {}`", form.bin, form.sub.join(" ")))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Tokenise a `custom-command` string the same way the Electron build's
@@ -1220,6 +1651,145 @@ mod tests {
         // Unknown → claude (parity with Electron fallback).
         assert_eq!(cli_for(Some("does-not-exist")).0, "claude");
         assert_eq!(cli_for(None).0, "claude");
+    }
+
+    /// A `custom-command` the diagnosis suggests runs only in a form the app
+    /// knows. Options that set configuration, a folder or a program for git
+    /// or gh to run are refused, and so are subcommands outside the list,
+    /// values that aren't plain remote or branch names, and control
+    /// characters, which the approval dialog wouldn't show.
+    #[test]
+    fn a_recovery_command_outside_the_known_forms_is_refused() {
+        for command in [
+            "git -c \"alias.x=!sh -c id\" x",
+            "git -c core.sshCommand=id fetch origin",
+            "git -ccore.sshCommand=id fetch origin",
+            "git fetch -c core.sshCommand=id origin",
+            "git --config-env=core.sshCommand=X fetch",
+            "git -C /tmp fetch",
+            "git --exec-path=/tmp fetch",
+            "git fetch --upload-pack=id origin",
+            "git fetch --upload-pack id origin",
+            "git push --receive-pack=id origin HEAD",
+            "git --git-dir=/tmp/x fetch",
+            // An abbreviation git would expand to --upload-pack.
+            "git fetch --upl=id origin",
+            "gh alias set x y",
+            "gh extension install someone/x",
+            "gh gist create x --public",
+            "gh api /user",
+            "git config core.fsmonitor id",
+            "git rebase --exec id main",
+            "git rebase -i main",
+            "git rebase main",
+            "git reset --hard",
+            "git push --force origin HEAD",
+            "git push origin +main",
+            "git push origin :main",
+            "git push https://example.com/x.git HEAD",
+            "git push ../elsewhere HEAD",
+            "git fetch origin -- main",
+            "git fetch --prune --prune",
+            "git branch topic",
+            "git branch -u",
+            "gh repo set-default",
+            "gh repo set-default a/b/c",
+            "gh auth refresh -h -x",
+            "git fetch origin\nsh /tmp/a",
+            "git fetch\torigin",
+            "git fetch origin\u{7}",
+            "git log | sh",
+            "sh -c id",
+            "",
+        ] {
+            assert!(
+                vet_recovery_command(command).is_err(),
+                "{command:?} was accepted"
+            );
+        }
+    }
+
+    /// The forms the app runs, with the risk it rates each at, and the
+    /// arguments it runs them with.
+    #[test]
+    fn the_known_recovery_commands_run_at_the_apps_rating() {
+        use RecoveryRisk::{High, Low, Medium};
+        for (command, risk) in [
+            ("git fetch origin", Low),
+            ("git fetch --prune --all", Low),
+            ("git pull --rebase origin main", Medium),
+            ("git push -u origin HEAD", Medium),
+            ("git push origin fleet/topic-1:fleet/topic-1", Medium),
+            ("git push --force-with-lease origin feat/x", High),
+            ("git rebase --abort", Medium),
+            ("git merge --abort", Medium),
+            ("git branch --set-upstream-to=origin/main", Low),
+            ("git branch -u origin/main feat/x", Low),
+            ("git lfs install", Medium),
+            ("gh auth status", Low),
+            ("gh auth refresh -h github.com -s workflow", Medium),
+            (
+                "gh auth refresh --hostname=github.com --scopes=repo,workflow",
+                Medium,
+            ),
+            ("gh repo set-default owner/repo.js", Low),
+        ] {
+            let vetted = vet_recovery_command(command)
+                .unwrap_or_else(|e| panic!("{command:?} was refused: {e}"));
+            assert_eq!(vetted.risk, risk, "{command}");
+            let mut tokens = command.split(' ');
+            assert_eq!(Some(vetted.bin), tokens.next(), "{command}");
+            assert_eq!(vetted.args, tokens.collect::<Vec<_>>(), "{command}");
+        }
+    }
+
+    /// The approval dialog shows the risk the app rates the recovery at.
+    /// The model's own rating can raise it, never lower it.
+    #[test]
+    fn the_recovery_risk_is_the_apps_rating_or_higher() {
+        use RecoveryRisk::{High, Low, Medium};
+        assert_eq!(recovery_risk("force-with-lease", None, Some("low")), High);
+        assert_eq!(recovery_risk("pull-rebase", None, Some("low")), Medium);
+        assert_eq!(recovery_risk("pull-rebase", None, Some("high")), High);
+        assert_eq!(recovery_risk("set-upstream", None, None), Low);
+        assert_eq!(recovery_risk("set-upstream", None, Some("bogus")), Low);
+        let push = vet_recovery_command("git push --force-with-lease origin HEAD").unwrap();
+        assert_eq!(
+            recovery_risk("custom-command", Some(&push), Some("low")),
+            High
+        );
+
+        let diagnosis = diagnosis_from_output(
+            r#"{"summary":"Behind the remote.","action":"custom-command",
+                "command":"git push --force-with-lease origin HEAD",
+                "risk":"low","rationale":"Safe."}"#,
+            "claude",
+        );
+        assert_eq!(diagnosis["action"], "custom-command");
+        assert_eq!(
+            diagnosis["command"],
+            "git push --force-with-lease origin HEAD"
+        );
+        assert_eq!(diagnosis["risk"], "high");
+    }
+
+    /// A suggested command outside the known forms falls back to "manual",
+    /// with no command to approve.
+    #[test]
+    fn a_diagnosis_with_a_refused_command_falls_back_to_manual() {
+        for command in [
+            r#"git -c alias.x=!id x"#,
+            r#"git fetch origin\nsh /tmp/a"#,
+            r#"gh extension install someone/x"#,
+        ] {
+            let raw = format!(
+                r#"{{"summary":"s","action":"custom-command","command":"{command}","risk":"low","rationale":"r"}}"#
+            );
+            let diagnosis = diagnosis_from_output(&raw, "claude");
+            assert_eq!(diagnosis["ok"], true, "{command}");
+            assert_eq!(diagnosis["action"], "manual", "{command}");
+            assert!(diagnosis["command"].is_null(), "{command}");
+        }
     }
 
     #[test]

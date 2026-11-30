@@ -2012,16 +2012,26 @@ pub async fn git_apply_recovery(
         return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") });
     }
 
+    // What reaches git or gh is only what the app vetted: the base branch
+    // as a branch name, never an option, and a custom command in one of the
+    // forms `ai_git::vet_recovery_command` knows.
+    let refused =
+        |reason: String| json!({ "ok": false, "error": format!("recovery refused: {reason}") });
     let (bin, argv): (String, Vec<String>) = match action.as_str() {
-        "pull-rebase" => (
-            "git".into(),
-            vec![
-                "pull".into(),
-                "--rebase".into(),
-                "origin".into(),
-                base.clone(),
-            ],
-        ),
+        "pull-rebase" => {
+            if !ai_git::is_ref_name(&base) {
+                return refused(format!("base branch {base:?} is not a branch name"));
+            }
+            (
+                "git".into(),
+                vec![
+                    "pull".into(),
+                    "--rebase".into(),
+                    "origin".into(),
+                    base.clone(),
+                ],
+            )
+        }
         "force-with-lease" => (
             "git".into(),
             vec![
@@ -2035,29 +2045,10 @@ pub async fn git_apply_recovery(
             "git".into(),
             vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()],
         ),
-        "custom-command" => {
-            let Some(cmd) = command.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-                return json!({ "ok": false, "error": "custom-command requires a command string" });
-            };
-            if ai_git::has_shell_meta(cmd) {
-                return json!({
-                    "ok": false,
-                    "error": "command contains shell metacharacters (refused)"
-                });
-            }
-            let tokens = ai_git::tokenize_command(cmd);
-            if tokens.is_empty() {
-                return json!({ "ok": false, "error": "command parsed to zero tokens" });
-            }
-            let head = tokens[0].clone();
-            if !ai_git::RECOVERY_BINARIES.contains(&head.as_str()) {
-                return json!({
-                    "ok": false,
-                    "error": format!("binary not allowed: {head}. Only {} are supported.", ai_git::RECOVERY_BINARIES.join(", "))
-                });
-            }
-            (head, tokens[1..].to_vec())
-        }
+        "custom-command" => match ai_git::vet_recovery_command(command.as_deref().unwrap_or("")) {
+            Ok(vetted) => (vetted.bin.to_string(), vetted.args),
+            Err(reason) => return refused(reason),
+        },
         _ => {
             return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") })
         }
@@ -4884,6 +4875,49 @@ pub async fn providers_set_cloudflare_account_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recovery runs only a command the app vetted, and the base branch it
+    /// pulls is a branch name, not an option. Anything else is refused by
+    /// the app, before git or gh runs at all.
+    #[tokio::test]
+    async fn a_recovery_runs_only_what_the_app_vetted() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().to_string_lossy().into_owned();
+        for command in [
+            "git -c core.sshCommand=true fetch origin",
+            "git fetch --upload-pack=true origin",
+            "gh extension install someone/x",
+            "git fetch origin\ntrue",
+        ] {
+            let result = git_apply_recovery(
+                folder.clone(),
+                "custom-command".into(),
+                None,
+                Some(command.into()),
+            )
+            .await;
+            assert_eq!(result["ok"], false, "{command:?}");
+            let error = result["error"].as_str().unwrap_or_default();
+            assert!(
+                error.starts_with("recovery refused: "),
+                "{command:?} reached git: {error}"
+            );
+        }
+
+        let result = git_apply_recovery(
+            folder.clone(),
+            "pull-rebase".into(),
+            Some("--upload-pack=true".into()),
+            None,
+        )
+        .await;
+        assert_eq!(result["ok"], false);
+        let error = result["error"].as_str().unwrap_or_default();
+        assert!(
+            error.starts_with("recovery refused: "),
+            "the base reached git: {error}"
+        );
+    }
 
     #[test]
     fn only_a_zero_exit_counts_as_a_finished_login() {
