@@ -228,6 +228,12 @@ pub fn default_kind(provider_id: &str) -> AccountKind {
     }
 }
 
+/// The variable that points Claude Code at a config dir.
+pub const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+
+/// The name of Claude Code's System config dir in the home folder.
+const CLAUDE_CONFIG_BASENAME: &str = ".claude";
+
 /// Agents that support a native *config-directory* env var (so multiple
 /// accounts live in separate config dirs instead of separate fake HOMEs).
 /// Returns `(env_var, primary_basename)`. Claude reads `CLAUDE_CONFIG_DIR`
@@ -236,7 +242,7 @@ pub fn default_kind(provider_id: &str) -> AccountKind {
 pub fn config_dir_spec(provider_id: &str) -> Option<(&'static str, &'static str)> {
     match provider_id {
         // Accept the legacy "claude" id too — config dirs predate the rename.
-        "claude" | "claude-code" => Some(("CLAUDE_CONFIG_DIR", ".claude")),
+        "claude" | "claude-code" => Some((CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_BASENAME)),
         "codex-cli" => Some(("CODEX_HOME", ".codex")),
         _ => None,
     }
@@ -251,11 +257,22 @@ pub fn config_dir_spec(provider_id: &str) -> Option<(&'static str, &'static str)
 /// ([`resolve_env`]), so the agent inherits Fleetify's, and keeps its
 /// sessions where this says. A variable set to nothing counts as unset.
 pub fn system_config_dir(provider_id: &str) -> Option<PathBuf> {
-    let (_, basename) = config_dir_spec(provider_id)?;
-    Some(
-        config_dir_override(provider_id)
-            .unwrap_or_else(|| fleetify_core::user_home().join(basename)),
-    )
+    let (env_var, basename) = config_dir_spec(provider_id)?;
+    Some(config_dir_from(env_var, basename))
+}
+
+/// Claude Code's [`system_config_dir`], which it always has: where
+/// [`CLAUDE_CONFIG_DIR`] points in Fleetify's environment, else
+/// `~/.claude`. For the code that reads Claude Code's files, which has no
+/// other answer to fall back on.
+pub fn claude_system_config_dir() -> PathBuf {
+    config_dir_from(CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_BASENAME)
+}
+
+/// The System config dir of an agent whose variable is `env_var`, and
+/// whose own dir is `~/<basename>`.
+fn config_dir_from(env_var: &str, basename: &str) -> PathBuf {
+    env_dir(env_var).unwrap_or_else(|| fleetify_core::user_home().join(basename))
 }
 
 /// Where the variable of a config-dir agent ([`config_dir_spec`]) points in
@@ -264,6 +281,12 @@ pub fn system_config_dir(provider_id: &str) -> Option<PathBuf> {
 /// nothing, and for an agent that isolates by HOME instead.
 pub fn config_dir_override(provider_id: &str) -> Option<PathBuf> {
     let (env_var, _) = config_dir_spec(provider_id)?;
+    env_dir(env_var)
+}
+
+/// The folder `env_var` names in Fleetify's environment. A variable set to
+/// nothing counts as unset.
+fn env_dir(env_var: &str) -> Option<PathBuf> {
     std::env::var_os(env_var)
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)

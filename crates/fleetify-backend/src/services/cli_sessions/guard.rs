@@ -385,10 +385,9 @@ async fn id_is_orphaned(pool: &SqlitePool, s: &Session) -> bool {
         s.user_id.as_deref().unwrap_or(""),
     )
     .await;
-    let config_dir_var = accounts::config_dir_spec(claude::TOOL).map(|(var, _)| var);
     if env
         .iter()
-        .any(|(key, _)| Some(key.as_str()) == config_dir_var)
+        .any(|(key, _)| key == accounts::CLAUDE_CONFIG_DIR)
     {
         return false;
     }

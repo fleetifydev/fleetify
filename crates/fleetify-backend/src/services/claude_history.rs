@@ -11,9 +11,6 @@ use serde_json::{json, Value};
 
 use crate::services::accounts;
 
-/// Claude Code, as the accounts know it ([`accounts::config_dir_spec`]).
-const PROVIDER: &str = "claude-code";
-
 const MAX_RETURNED: usize = 120;
 const SKIP_PREFIXES: &[&str] = &[
     "<local-command-caveat>",
@@ -181,17 +178,14 @@ pub fn encode_project_dir(cwd: &str) -> String {
 /// [`resume_conversation_exists_in`] for a `claude` started with no account
 /// of its own: under the System account's config dir, which is where
 /// `CLAUDE_CONFIG_DIR` points when the environment sets it, and `~/.claude`
-/// otherwise ([`accounts::system_config_dir`]). Such a `claude` inherits
+/// otherwise ([`accounts::claude_system_config_dir`]). Such a `claude` inherits
 /// the variable. Besides the folder names, it also follows the project
 /// index ([`find_claude_project_dir_in`]).
 pub fn resume_conversation_exists(cwd: &str, claude_session_id: &str) -> bool {
     if claude_session_id.is_empty() {
         return false;
     }
-    // Claude Code always has one.
-    let Some(config_dir) = accounts::system_config_dir(PROVIDER) else {
-        return false;
-    };
+    let config_dir = accounts::claude_system_config_dir();
     let projects_root = config_dir.join("projects");
     let file = format!("{claude_session_id}.jsonl");
 

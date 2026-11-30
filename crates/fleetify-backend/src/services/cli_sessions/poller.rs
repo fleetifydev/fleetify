@@ -321,25 +321,23 @@ impl ListingHealth {
         let before = std::mem::take(&mut *failing);
         for listing in listings {
             failing.insert(listing.account_id.clone(), listing.sessions.is_err());
-            match (before.get(&listing.account_id), &listing.sessions) {
-                (None | Some(false), Err(why)) => match listing.account_id.as_deref() {
-                    Some(id) => tracing::warn!(
-                        "could not list Claude Code's sessions under {}, so which of \
-                         them are open stays unknown until they can be: {why}",
-                        listing_kind(id)
-                    ),
-                    None => tracing::warn!(
-                        "could not read some of the Claude accounts, so which of their \
-                         sessions are open stays unknown until they can be: {why}"
-                    ),
-                },
-                (Some(true), Ok(_)) => match listing.account_id.as_deref() {
-                    Some(id) => tracing::info!(
-                        "Claude Code's sessions under {} can be listed again",
-                        listing_kind(id)
-                    ),
-                    None => tracing::info!("the Claude accounts can be read again"),
-                },
+            let id = listing.account_id.as_deref();
+            match (before.get(&listing.account_id), &listing.sessions, id) {
+                (None | Some(false), Err(why), Some(id)) => tracing::warn!(
+                    "could not list Claude Code's sessions under {}, so which of \
+                     them are open stays unknown until they can be: {why}",
+                    listing_kind(id)
+                ),
+                (None | Some(false), Err(why), None) => tracing::warn!(
+                    "could not read some of the Claude accounts, so which of their \
+                     sessions are open stays unknown until they can be: {why}"
+                ),
+                // The listing of no account in particular never succeeds:
+                // its going away is said below.
+                (Some(true), Ok(_), Some(id)) => tracing::info!(
+                    "Claude Code's sessions under {} can be listed again",
+                    listing_kind(id)
+                ),
                 _ => {}
             }
         }

@@ -178,7 +178,8 @@ pub type ClaudeAccount = (Option<String>, PathBuf, Vec<(String, String)>);
 /// for a row made from a listing resumes where that listing found it.
 ///
 /// 1. System, the login in `~/.claude`, or where `CLAUDE_CONFIG_DIR` points
-///    when Fleetify's environment sets it ([`accounts::system_config_dir`]):
+///    when Fleetify's environment sets it
+///    ([`accounts::claude_system_config_dir`]):
 ///    a `claude` started with no account of its own inherits it. Its id is
 ///    explicit, because a row without an account follows the user's main
 ///    account, which may be another one.
@@ -202,9 +203,10 @@ pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<S
     // What `accounts::resolve_env` sets for an account with a config dir of
     // its own.
     let env_for = |dir: &Path| -> Vec<(String, String)> {
-        accounts::config_dir_spec(TOOL)
-            .map(|(env_var, _)| vec![(env_var.to_string(), dir.to_string_lossy().into_owned())])
-            .unwrap_or_default()
+        vec![(
+            accounts::CLAUDE_CONFIG_DIR.to_string(),
+            dir.to_string_lossy().into_owned(),
+        )]
     };
 
     let override_dir = accounts::config_dir_override(TOOL);
@@ -222,9 +224,12 @@ pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<S
     .await;
 
     let mut found = Vec::new();
-    let system_is_discovered = matches!(discovered, Ok((_, true)));
-    if let Some(dir) = accounts::system_config_dir(TOOL).filter(|_| !system_is_discovered) {
-        found.push((Some(SYSTEM_ACCOUNT_ID.to_string()), dir, Vec::new()));
+    if !matches!(discovered, Ok((_, true))) {
+        found.push((
+            Some(SYSTEM_ACCOUNT_ID.to_string()),
+            accounts::claude_system_config_dir(),
+            Vec::new(),
+        ));
     }
     let mut unread = Vec::new();
     match discovered {
