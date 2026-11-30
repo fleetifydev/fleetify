@@ -273,7 +273,11 @@ impl RemoteManager {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let broker = Arc::new(PromptBroker::new(events.clone()));
         Arc::new(Self {
-            ssh: Arc::new(Ssh { cfg, broker }),
+            ssh: Arc::new(Ssh {
+                cfg,
+                broker,
+                no_master: false,
+            }),
             events,
             entries: Mutex::default(),
             gens: AtomicU64::new(0),
@@ -1069,8 +1073,15 @@ esac
         let calls = r.fake.calls();
         assert_eq!(probes_run(&r.fake), 1, "{calls:?}");
         assert_eq!(masters_started(&r.fake), 0, "{calls:?}");
-        // Straight to the server: no control socket at all.
-        assert!(!calls.iter().any(|l| l.contains("Control")), "{calls:?}");
+        // Straight to the server, off every master: Fleetify's, and one the
+        // user's ssh config would ride or leave behind.
+        let probe = calls.iter().find(|l| l.ends_with(" -- sh -s")).unwrap();
+        assert!(
+            probe.contains("-o ControlMaster=no -o ControlPath=none "),
+            "{probe}"
+        );
+        let ours = format!("ControlPath={}", r.ctl.display());
+        assert!(!calls.iter().any(|l| l.contains(&ours)), "{calls:?}");
     }
 
     #[tokio::test]

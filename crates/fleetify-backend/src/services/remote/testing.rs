@@ -31,7 +31,8 @@ const BRIDGE_POLL: Duration = Duration::from_millis(20);
 /// `%C` replaced by the destination. `slowexit.*` takes a second to act on
 /// `-O exit`; `cmdfails.*` signs in but fails every command with exit 1, as
 /// a server whose shell can't run it does. A remote command runs with the
-/// fake server's `HOME` and `SHELL`.
+/// fake server's `HOME` and `SHELL`. `ControlPath=none` means no socket, as
+/// it does to ssh.
 const FAKE_SSH: &str = r#"#!/bin/sh
 dir=${0%/*}
 printf '%s\n' "$*" >> "$dir/calls.log"
@@ -45,6 +46,7 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	-o)
 		case ${2-} in
+		ControlPath=none) control_path= ;;
 		ControlPath=*) control_path=${2#ControlPath=} ;;
 		ControlMaster=yes) master=1 ;;
 		esac

@@ -28,34 +28,73 @@ const VALUE_MARK: &str = "@@FLEETIFY ";
 /// Catalog agents left out: the Antigravity SDK's binary is `python3`,
 /// which says nothing about the SDK.
 const NOT_PROBED: &[&str] = &["antigravity-sdk"];
+/// Longest one CLI call (or the login shell) may run before it is stopped.
+const CALL_SECS: u32 = 5;
+/// How long into the probe CLI calls still start; after it the agents left
+/// are only looked up, so the probe ends well inside its limit.
+const BUDGET_SECS: u32 = 15;
 
-/// The script's fixed start. `sh -s` reads the script from stdin as it
-/// runs it, so it all sits in one `{ … } </dev/null` group, read whole
-/// before it runs: no command can eat the rest. The first line is empty, in
-/// case the server's own output ended without a newline. Each CLI, and the
-/// login shell, gets 5 seconds (and a KILL a second after a TERM it
-/// ignores) where `timeout` exists; macOS has none. The login shell's
-/// `PATH` is fenced, as its startup files may print, and this shell's
-/// `PATH` stands in when it gives none. `fl_agent ID BINARY [STATUS ARGS…]`
-/// reports one agent, with that `PATH`: where the binary is, the first line
-/// of its `--version`, and its status command's output and errors on one
-/// line. The calls follow, then [`SCRIPT_END`].
+/// The script's fixed start, after `fl_call` and `fl_budget` are set
+/// ([`script_with`]). `sh -s` reads the script from stdin as it runs it, so
+/// it all sits in one `{ … } </dev/null` group, read whole before it runs:
+/// no command can eat the rest. The first line is empty, in case the
+/// server's own output ended without a newline.
+///
+/// `fl_lim` stops a call after `fl_call` seconds, with a KILL a second
+/// after the TERM in case it ignores that: through `timeout` where it
+/// exists (busybox's `command -v` names its applet, not a file), else with
+/// a watchdog of its own (macOS has no `timeout`), which takes its `sleep`
+/// with it when it is called off. `fl_time` says whether `fl_budget`
+/// seconds have yet to pass since the start; without a usable `date` there
+/// is no budget.
+///
+/// The login shell's `PATH` is fenced, as its startup files may print, and
+/// this shell's `PATH` stands in when it gives none. `fl_agent ID BINARY
+/// [STATUS ARGS…]` reports one agent, with that `PATH`: where the binary
+/// is, then, while the budget lasts, the first line of its `--version` and
+/// its status command's output and errors on one line. The calls follow,
+/// then [`SCRIPT_END`].
 const SCRIPT_START: &str = r#"{
 printf '\n'
 fl_say() { printf '@@FLEETIFY %s=%s\n' "$1" "$2"; }
 fl_line() { LC_ALL=C tr '\r\n' '  '; }
+fl_start=$(date +%s 2>/dev/null)
+case $fl_start in ''|*[!0-9]*) fl_start= ;; esac
+fl_time() {
+	[ -n "$fl_start" ] || return 0
+	fl_now=$(date +%s 2>/dev/null)
+	case $fl_now in ''|*[!0-9]*) return 0 ;; esac
+	[ $((fl_now - fl_start)) -lt "$fl_budget" ]
+}
 fl_t=$(command -v timeout 2>/dev/null) fl_k=
-case $fl_t in
-/*)
+if [ -n "$fl_t" ]; then
 	if "$fl_t" -k 1 1 true 2>/dev/null; then fl_k=1
 	elif "$fl_t" 1 true 2>/dev/null; then fl_k=0
-	fi ;;
-esac
+	fi
+fi
 fl_lim() {
 	case $fl_k in
-	1) "$fl_t" -k 1 5 "$@" ;;
-	0) "$fl_t" 5 "$@" ;;
-	*) "$@" ;;
+	1) "$fl_t" -k 1 "$fl_call" "$@" ;;
+	0) "$fl_t" "$fl_call" "$@" ;;
+	*)
+		"$@" &
+		fl_pid=$!
+		(
+			trap 'kill "$fl_s" 2>/dev/null; exit 0' TERM
+			sleep "$fl_call" &
+			fl_s=$!
+			wait "$fl_s"
+			kill -TERM "$fl_pid"
+			sleep 1 &
+			fl_s=$!
+			wait "$fl_s"
+			kill -KILL "$fl_pid"
+		) >/dev/null 2>&1 &
+		fl_dog=$!
+		wait "$fl_pid"
+		fl_rc=$?
+		kill "$fl_dog" 2>/dev/null
+		return "$fl_rc" ;;
 	esac
 }
 fl_os=$(uname -s 2>/dev/null) fl_ver=
@@ -88,9 +127,12 @@ fl_agent() {
 	*) return 0 ;;
 	esac
 	fl_say "bin.$fl_id" "$fl_p"
+	fl_time || return 0
 	fl_v=$( (PATH=$fl_path; export PATH; fl_lim "$fl_p" --version) 2>/dev/null | head -n 1 | fl_line)
 	[ -z "$fl_v" ] || fl_say "ver.$fl_id" "$fl_v"
-	[ $# -eq 0 ] || fl_say "auth.$fl_id" "$( (PATH=$fl_path; export PATH; fl_lim "$fl_p" "$@") 2>&1 | fl_line)"
+	if [ $# -gt 0 ] && fl_time; then
+		fl_say "auth.$fl_id" "$( (PATH=$fl_path; export PATH; fl_lim "$fl_p" "$@") 2>&1 | fl_line)"
+	fi
 }
 "#;
 
@@ -164,7 +206,13 @@ pub fn probe_agents() -> Vec<(&'static str, &'static str)> {
 /// they come from the static catalog, so that is a catalog bug, never a
 /// reason to put shell syntax in the script.
 pub fn probe_script(agents: &[(&str, &str)]) -> String {
-    let mut script = String::from(SCRIPT_START);
+    script_with(agents, CALL_SECS, BUDGET_SECS)
+}
+
+/// [`probe_script`] with each CLI call stopped after `call_secs` and calls
+/// starting only in the first `budget_secs` of the probe.
+fn script_with(agents: &[(&str, &str)], call_secs: u32, budget_secs: u32) -> String {
+    let mut script = format!("fl_call={call_secs} fl_budget={budget_secs}\n{SCRIPT_START}");
     for &(id, bin) in agents {
         let status = cli_auth::status_probe_for(id).map_or(&[][..], |probe| status_args(&probe));
         if !(plain_name(id) && plain_name(bin) && status.iter().all(|arg| plain_word(arg))) {
@@ -306,6 +354,7 @@ fn plain_name(word: &str) -> bool {
 mod tests {
     use super::*;
     use crate::providers::list_cli_agents;
+    use std::time::Duration;
 
     #[test]
     fn probe_output_is_parsed_and_noise_is_ignored() {
@@ -403,51 +452,85 @@ mod tests {
         }
     }
 
-    /// Runs the probe script with `sh -s` here, as a server would, with
-    /// `home` as HOME and `shell` as the login shell. In a session of its
-    /// own, as sshd starts a command: an interactive shell with a terminal
-    /// to take would stop for it.
+    /// Where the probe script runs here, as a server would run it: `sh`
+    /// reads it from stdin, with `home` as HOME, `shell` as the login shell
+    /// and `path` (else this process's) as PATH.
     #[cfg(unix)]
-    async fn probe_here(
-        home: &std::path::Path,
-        shell: &std::path::Path,
-        agents: &[(&str, &str)],
-    ) -> ProbeResult {
-        use std::process::Stdio;
-        use tokio::io::AsyncWriteExt;
-        let mut sh = fleetify_core::process::tokio_command("sh");
-        sh.arg("-s")
-            .env("HOME", home)
-            .env("SHELL", shell)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        // SAFETY: setsid is async-signal-safe and touches no memory.
-        unsafe {
-            sh.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-        let mut child = sh.spawn().expect("sh runs");
-        let mut stdin = child.stdin.take().unwrap();
-        stdin
-            .write_all(probe_script(agents).as_bytes())
-            .await
-            .unwrap();
-        drop(stdin);
-        let out =
-            tokio::time::timeout(std::time::Duration::from_secs(20), child.wait_with_output())
+    struct Here<'a> {
+        sh: &'a [&'a str],
+        home: &'a std::path::Path,
+        shell: &'a str,
+        path: Option<&'a str>,
+    }
+
+    #[cfg(unix)]
+    impl Here<'_> {
+        /// Runs `script`, which reports `agents`. In a session of its own,
+        /// as sshd starts a command: an interactive shell with a terminal to
+        /// take would stop for it.
+        async fn probe(&self, script: &str, agents: &[(&str, &str)]) -> ProbeResult {
+            use std::process::Stdio;
+            use tokio::io::AsyncWriteExt;
+            let mut sh = fleetify_core::process::tokio_command(self.sh[0]);
+            sh.args(&self.sh[1..])
+                .env("HOME", self.home)
+                .env("SHELL", self.shell)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            if let Some(path) = self.path {
+                sh.env("PATH", path);
+            }
+            // SAFETY: setsid is async-signal-safe and touches no memory.
+            unsafe {
+                sh.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+            let mut child = sh.spawn().expect("the shell runs");
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(script.as_bytes()).await.unwrap();
+            drop(stdin);
+            let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
                 .await
                 .expect("the probe finishes")
                 .unwrap();
-        parse_probe(
-            out.status.code().unwrap_or(-1),
-            &String::from_utf8_lossy(&out.stdout),
-            &String::from_utf8_lossy(&out.stderr),
-            agents,
-        )
+            parse_probe(
+                out.status.code().unwrap_or(-1),
+                &String::from_utf8_lossy(&out.stdout),
+                &String::from_utf8_lossy(&out.stderr),
+                agents,
+            )
+        }
+    }
+
+    /// `sh -s`, as most servers run the probe.
+    #[cfg(unix)]
+    const SH: &[&str] = &["/bin/sh", "-s"];
+
+    /// A CLI that hangs on everything and ignores the polite TERM.
+    #[cfg(unix)]
+    const HUNG_CLI: &str = "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n";
+
+    /// Where `program` is on this machine's PATH.
+    #[cfg(unix)]
+    fn which(program: &str) -> Option<std::path::PathBuf> {
+        let out = fleetify_core::process::command("/bin/sh")
+            .args(["-c", r#"command -v "$1""#, "sh", program])
+            .output()
+            .ok()?;
+        let found = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        (out.status.success() && found.starts_with('/')).then(|| found.into())
+    }
+
+    /// `dirs` before this process's PATH.
+    #[cfg(unix)]
+    fn path_with(dirs: &[&std::path::Path]) -> String {
+        let mut path: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+        path.push(std::env::var("PATH").unwrap());
+        path.join(":")
     }
 
     #[cfg(unix)]
@@ -473,7 +556,13 @@ mod tests {
             ("fake", "definitely-not-installed"),
             ("login-only", "fleetify-probe-test-agent"),
         ];
-        let p = probe_here(home.path(), "/bin/sh".as_ref(), &agents).await;
+        let here = Here {
+            sh: SH,
+            home: home.path(),
+            shell: "/bin/sh",
+            path: None,
+        };
+        let p = here.probe(&probe_script(&agents), &agents).await;
         assert_eq!(p.platform, Platform::Posix, "{p:?}");
         assert_eq!(p.home, home.path().to_str().unwrap());
         assert_eq!(p.shell, "/bin/sh");
@@ -494,25 +583,118 @@ mod tests {
     #[tokio::test]
     async fn a_login_shell_that_hangs_leaves_the_current_path() {
         use crate::services::remote::testing::write_script;
-        let has_timeout = fleetify_core::process::command("sh")
-            .args(["-c", "command -v timeout"])
-            .output()
-            .is_ok_and(|out| out.status.success());
-        if !has_timeout {
-            // macOS: no `timeout`, so nothing bounds it.
-            return;
-        }
         let home = tempfile::tempdir().unwrap();
         // Ignores the polite TERM, as an interactive shell does.
-        let shell = write_script(
-            home.path(),
-            "hanging-shell",
-            "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n",
-        );
+        let shell = write_script(home.path(), "hanging-shell", HUNG_CLI);
+        let here = Here {
+            sh: SH,
+            home: home.path(),
+            shell: shell.to_str().unwrap(),
+            path: None,
+        };
         let started = std::time::Instant::now();
-        let p = probe_here(home.path(), &shell, &[]).await;
+        let p = here.probe(&probe_script(&[]), &[]).await;
         assert_eq!(p.platform, Platform::Posix, "{p:?}");
         assert_eq!(p.path, std::env::var("PATH").unwrap());
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Probes for one hung CLI with `sh` reading the script and `path` as
+    /// PATH, the calls cut off after a second: the CLI's report, and how long
+    /// the probe took.
+    #[cfg(unix)]
+    async fn probe_a_hung_cli(
+        sh: &[&str],
+        home: &std::path::Path,
+        path: &str,
+    ) -> (AgentProbe, Duration) {
+        let agents = [("hung", "hung-cli")];
+        let here = Here {
+            sh,
+            home,
+            shell: "/nonexistent",
+            path: Some(path),
+        };
+        let started = std::time::Instant::now();
+        let p = here.probe(&script_with(&agents, 1, 15), &agents).await;
+        assert_eq!(p.platform, Platform::Posix, "{p:?}");
+        (p.agents[0].clone(), started.elapsed())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn busybox_cuts_off_a_hung_cli_too() {
+        use crate::services::remote::testing::write_script;
+        // Its `command -v timeout` names the applet, not a file.
+        let Some(busybox) = which("busybox") else {
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let cli = write_script(&bin, "hung-cli", HUNG_CLI);
+        let sh = [busybox.to_str().unwrap(), "sh", "-s"];
+        let (hung, took) = probe_a_hung_cli(&sh, home.path(), &path_with(&[&bin])).await;
+        assert_eq!(hung.path.as_deref(), cli.to_str());
+        assert_eq!(hung.version, None);
+        // A second, a KILL a second later, and the CLI's last `sleep 1`.
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_timeout_a_hung_cli_is_cut_off_all_the_same() {
+        use crate::services::remote::testing::write_script;
+        // As on macOS: the tools the script needs, but no `timeout`.
+        let home = tempfile::tempdir().unwrap();
+        let tools = home.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        for tool in ["uname", "sed", "head", "tr", "date", "sleep"] {
+            let found = which(tool).unwrap_or_else(|| panic!("no {tool}"));
+            std::os::unix::fs::symlink(found, tools.join(tool)).unwrap();
+        }
+        let bin = home.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let cli = write_script(&bin, "hung-cli", HUNG_CLI);
+        let path = format!("{}:{}", tools.display(), bin.display());
+        let (hung, took) = probe_a_hung_cli(SH, home.path(), &path).await;
+        assert_eq!(hung.path.as_deref(), cli.to_str());
+        assert_eq!(hung.version, None);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn once_the_budget_is_spent_the_rest_stay_unknown() {
+        use crate::services::remote::testing::write_script;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let names = ["slow-1", "slow-2", "slow-3", "slow-4"];
+        for name in names {
+            let script = format!("#!/bin/sh\nsleep 1\necho '{name} 1.0'\n");
+            write_script(&bin, name, &script);
+        }
+        let agents: Vec<(&str, &str)> = names.iter().map(|&n| (n, n)).collect();
+        let path = path_with(&[&bin]);
+        let here = Here {
+            sh: SH,
+            home: home.path(),
+            shell: "/nonexistent",
+            path: Some(&path),
+        };
+        let started = std::time::Instant::now();
+        // Each `--version` takes a second; the budget is two.
+        let p = here.probe(&script_with(&agents, 5, 2), &agents).await;
+        let took = started.elapsed();
+        assert_eq!(p.platform, Platform::Posix, "{p:?}");
+        // The lookups all run.
+        assert!(p.agents.iter().all(|a| a.path.is_some()), "{p:?}");
+        assert_eq!(p.agents[0].version.as_deref(), Some("slow-1 1.0"));
+        // The second may still fit, by the clock's whole seconds; the last
+        // two never do.
+        assert_eq!(p.agents[2].version, None, "{p:?}");
+        assert_eq!(p.agents[3].version, None, "{p:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
     }
 }

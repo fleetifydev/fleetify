@@ -167,6 +167,20 @@ pub fn control_options(dir: &Path, master: bool) -> Vec<String> {
     options
 }
 
+/// Options that keep a call off every master, one the user's
+/// `~/.ssh/config` asks for (`ControlMaster auto`, `ControlPersist`)
+/// included: it neither rides one nor leaves one behind. None on Windows,
+/// whose ssh has no masters.
+pub fn no_master_options() -> Vec<String> {
+    if cfg!(unix) {
+        ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
+            .map(String::from)
+            .to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
 /// What an ssh child needs to send its prompts to Fleetify.
 pub struct AskpassEnv {
     /// The program ssh runs to ask (the Fleetify binary in askpass mode).

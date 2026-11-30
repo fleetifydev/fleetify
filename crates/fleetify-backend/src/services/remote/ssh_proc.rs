@@ -15,7 +15,9 @@ use tokio::time::{sleep, timeout, Instant};
 use super::errors::{user_message, ErrorKind, RemoteError};
 use super::manager::{CmdOutput, RemoteManagerConfig};
 use super::prompts::{PromptBroker, TokenGuard};
-use super::ssh_cmd::{askpass_env, common_options, control_options, AskpassEnv, SshDest};
+use super::ssh_cmd::{
+    askpass_env, common_options, control_options, no_master_options, AskpassEnv, SshDest,
+};
 
 /// Longest an `-O check`/`-O exit` or a heartbeat command may take.
 pub(super) const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,18 +38,18 @@ const ASKPASS_ROUTE: &str = "/api/internal/remote/askpass";
 pub(super) struct Ssh {
     pub(super) cfg: RemoteManagerConfig,
     pub(super) broker: Arc<PromptBroker>,
+    /// Every remote command connects by itself, whatever masters there are.
+    pub(super) no_master: bool,
 }
 
 impl Ssh {
-    /// This ssh without control sockets: each call signs in by itself.
+    /// This ssh with each remote command signing in by itself, off
+    /// Fleetify's masters and any the user's ssh config asks for.
     pub(super) fn direct(&self) -> Ssh {
-        let cfg = RemoteManagerConfig {
-            control_dir: None,
-            ..self.cfg.clone()
-        };
         Ssh {
-            cfg,
+            cfg: self.cfg.clone(),
             broker: Arc::clone(&self.broker),
+            no_master: true,
         }
     }
 
@@ -167,8 +169,9 @@ impl Ssh {
     }
 
     /// Starts `remote_cmd` on `dest` (through the master, when there is
-    /// one) with ssh's questions under `token`: what feeds it `stdin` and
-    /// resolves to its output. Dropping that kills ssh.
+    /// one and `no_master` doesn't keep it off) with ssh's questions under
+    /// `token`: what feeds it `stdin` and resolves to its output. Dropping
+    /// that kills ssh.
     fn start(
         &self,
         token: &TokenGuard,
@@ -177,7 +180,9 @@ impl Ssh {
         stdin: Option<Vec<u8>>,
     ) -> Result<impl Future<Output = std::io::Result<Output>>, RemoteError> {
         let mut cmd = self.command(token);
-        if let Some(dir) = &self.cfg.control_dir {
+        if self.no_master {
+            cmd.args(no_master_options());
+        } else if let Some(dir) = &self.cfg.control_dir {
             cmd.args(control_options(dir, false));
         }
         cmd.args(common_options())
