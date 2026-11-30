@@ -8,7 +8,9 @@
  * changes and ssh's questions to the user. `answerPrompt` sends the user's
  * answer back on the socket; answers are never kept here. The socket is
  * opened again 2 s after it closes or fails to open. `init` also imports the
- * old Remote tab's hosts from localStorage, once.
+ * old Remote tab's hosts from localStorage, once. `stop` (on sign-out)
+ * closes the socket and forgets everything: the backend fixes the socket's
+ * user when it opens, so the next account needs a socket of its own.
  *
  * The views in `connections` carry the live state and probe: consumers read
  * them alone. `states` and `probes` hold what the socket last said, by id.
@@ -54,6 +56,9 @@ export interface RemoteStore {
   upsert(view: RemoteConnectionView): void;
   /** A server that was removed. */
   remove(id: string): void;
+  /** Closes the socket and forgets everything, so that `init` starts over
+   *  for whoever signs in next. */
+  stop(): void;
 }
 
 type Data = Pick<RemoteStore, "connections" | "states" | "probes" | "prompts" | "focusedPromptId" | "loaded">;
@@ -76,7 +81,7 @@ let live = false;
 /** Counts list reads: only the latest one's answer is applied. */
 let reads = 0;
 let importing = false;
-/** Bumped by the test reset, so nothing from before it lands after it. */
+/** Bumped by `stop`, so nothing from before it lands after it. */
 let epoch = 0;
 
 /** `view` with what the socket said about it. A server the socket hasn't
@@ -291,20 +296,19 @@ export const useRemoteStore = create<RemoteStore>((set, get) => {
         return { states, probes, connections: s.connections.filter((c) => c.id !== id) };
       });
     },
+
+    stop() {
+      epoch += 1;
+      reads += 1;
+      started = false;
+      live = false;
+      importing = false;
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      const ws = socket;
+      socket = null;
+      ws?.close();
+      set(EMPTY);
+    },
   };
 });
-
-/** Closes the socket, forgets everything and lets `init` start over. */
-export function resetRemoteStoreForTests(): void {
-  epoch += 1;
-  reads += 1;
-  started = false;
-  live = false;
-  importing = false;
-  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-  reconnectTimer = null;
-  const ws = socket;
-  socket = null;
-  ws?.close();
-  useRemoteStore.setState(EMPTY);
-}

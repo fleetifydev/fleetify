@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetApiTokenForTests } from "@/lib/api-token";
 import type { ConnState, ProbeResult, PromptRequest, RemoteConnectionView } from "@/lib/remote-api";
-import { resetRemoteStoreForTests, useRemoteStore } from "../remote-store";
+import { useRemoteStore } from "../remote-store";
 
 type Bridge = NonNullable<Window["fleetify"]>;
 
@@ -126,7 +126,7 @@ async function started(): Promise<FakeSocket> {
 
 beforeEach(() => {
   resetApiTokenForTests();
-  resetRemoteStoreForTests();
+  state().stop();
   localStorage.clear();
   FakeSocket.instances = [];
   vi.stubGlobal("WebSocket", FakeSocket);
@@ -137,7 +137,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  resetRemoteStoreForTests();
+  state().stop();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -321,6 +321,33 @@ describe("useRemoteStore", () => {
       ["c1", "connected", true],
       ["c2", "connecting", false],
     ]);
+  });
+
+  it("stops on sign-out, and the next init starts over with a socket of its own", async () => {
+    vi.useFakeTimers();
+    const fetchMock = serve({ "GET /api/remote/connections": () => json([view("c1", "staging")]) });
+    const first = await started();
+    await vi.waitFor(() => expect(state().loaded).toBe(true));
+    first.emit(snapshot({ states: [{ id: "c1", state: CONNECTED }], prompts: [prompt("p1")] }));
+    state().focusPrompt("p1");
+
+    state().stop();
+
+    expect(first.readyState).toBe(FakeSocket.CLOSED);
+    expect(state()).toMatchObject({ connections: [], states: {}, probes: {}, prompts: [], focusedPromptId: null, loaded: false });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    state().init();
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(2));
+    await vi.waitFor(() => expect(state().loaded).toBe(true));
+    expect(callsTo(fetchMock, "GET /api/remote/connections")).toHaveLength(2);
+
+    // The signed-out account's socket no longer counts.
+    first.emit(snapshot({ prompts: [prompt("p9")] }));
+    first.emit({ type: "prompt", prompt: prompt("p8") });
+    expect(state().prompts).toEqual([]);
+    expect(state().connections[0]?.state).toEqual({ kind: "disconnected" });
   });
 
   it("reads the list again when the socket names a server it doesn't have", async () => {

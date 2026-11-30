@@ -173,7 +173,8 @@ export function App() {
   // Saved servers: their live states and ssh's sign-in questions, once the
   // authenticated shell shows (the list and the socket are the signed-in
   // user's). `init` opens one socket however often it runs; each run tries
-  // a failed import of the old Remote tab's hosts again.
+  // a failed import of the old Remote tab's hosts again. Signing out stops
+  // it (both sign-out paths below).
   useEffect(() => {
     if (screen === "main") useRemoteStore.getState().init();
   }, [screen]);
@@ -289,6 +290,7 @@ export function App() {
       handleAuthEvent(event, {
         onSignedOut: () => {
           clearToken();
+          useRemoteStore.getState().stop();
           setAuthedUser(null);
           setScreen("welcome");
         },
@@ -412,6 +414,8 @@ export function App() {
       } catch { /* fall through to normal logout on IPC failure */ }
       try { await window.fleetify?.signOut(); } catch { /* best-effort */ }
       clearToken();
+      // The remote socket is the signed-out user's: the next one gets a new one.
+      useRemoteStore.getState().stop();
       setAuthedUser(null);
       setSettingsOpen(false);
       setScreen("welcome");

@@ -5,7 +5,8 @@
  * prompt the user opened ("Open" on a server that needs them), else the
  * oldest one from a connect the user started; a background reconnect's
  * prompt never opens on its own. The answer lives only in the field until
- * it is sent.
+ * it is sent. Only Cancel or Escape cancels: a stray click outside must not
+ * throw away a typed password.
  */
 import { useRef, type CSSProperties } from "react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -63,6 +64,7 @@ function HostKeyPrompt({ text, fingerprint, onAnswer }: {
       onConfirm={() => onAnswer("yes")}
       onCancel={() => onAnswer(null)}
       zIndex={PROMPT_LAYER}
+      cancelOnScrimClick={false}
       confirmOnEnter={false}
     >
       {fingerprint ? (
@@ -95,6 +97,7 @@ function SignInPrompt({ name, question, masked, onAnswer }: {
       onConfirm={() => onAnswer(field.current?.value ?? "")}
       onCancel={() => onAnswer(null)}
       zIndex={PROMPT_LAYER}
+      cancelOnScrimClick={false}
     >
       <input
         ref={field}

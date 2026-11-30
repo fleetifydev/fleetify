@@ -8,9 +8,26 @@ import { claimEscape } from "@/hooks/use-escape-to-stop";
    (autoFocus). `children` go under the message: a field, a detail block.
    `confirmOnEnter={false}` is for a choice that takes a click (trusting a
    server's host key): Enter doesn't confirm, and Cancel has the focus.
+   `cancelOnScrimClick={false}` keeps a stray click outside from throwing
+   away what was typed.
+
+   Only the dialog on top takes Enter and Escape: one can open over
+   another (ssh's sign-in prompt over "Delete …?"), and a key meant for it
+   must not also confirm the one underneath.
 
    Extracted from WorkflowsPage so any destructive surface (sidebar
    session delete, routine delete, …) shares one polished confirmation. */
+
+/** The open dialogs, oldest first. */
+const openDialogs: { zIndex: number }[] = [];
+
+/** Whether `dialog` is on top: the highest zIndex, the newest of those. */
+function onTop(dialog: { zIndex: number }): boolean {
+  let top: { zIndex: number } | undefined;
+  for (const d of openDialogs) if (!top || d.zIndex >= top.zIndex) top = d;
+  return top === dialog;
+}
+
 export function ConfirmDialog({
   title,
   message,
@@ -22,6 +39,7 @@ export function ConfirmDialog({
   children,
   zIndex = 200,
   confirmOnEnter = true,
+  cancelOnScrimClick = true,
 }: {
   title: string;
   message?: string;
@@ -35,17 +53,30 @@ export function ConfirmDialog({
   zIndex?: number;
   /** False: Enter doesn't confirm, and Cancel takes the focus on open. */
   confirmOnEnter?: boolean;
+  /** False: a click outside the dialog doesn't cancel it. */
+  cancelOnScrimClick?: boolean;
 }) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const layer = useRef<{ zIndex: number } | null>(null);
+  useEffect(() => {
+    const me = { zIndex };
+    layer.current = me;
+    openDialogs.push(me);
+    return () => {
+      const at = openDialogs.indexOf(me);
+      if (at !== -1) openDialogs.splice(at, 1);
+    };
+  }, [zIndex]);
   useEffect(() => {
     if (panelRef.current?.contains(document.activeElement)) return;
     (confirmOnEnter ? confirmRef : cancelRef).current?.focus();
   }, [confirmOnEnter]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (!layer.current || !onTop(layer.current)) return;
       // Claim it: cancelling must not also stop a stream or deny a card.
       if (e.key === "Escape") { claimEscape(e); onCancel(); }
       if (e.key === "Enter" && confirmOnEnter) { e.preventDefault(); onConfirm(); }
@@ -56,7 +87,7 @@ export function ConfirmDialog({
 
   return (
     <div
-      onClick={onCancel}
+      onClick={cancelOnScrimClick ? onCancel : undefined}
       style={{
         position: "fixed", inset: 0, zIndex,
         background: "rgba(0,0,0,0.55)",

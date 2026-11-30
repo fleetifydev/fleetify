@@ -89,6 +89,20 @@ describe("RemotePromptDialog", () => {
     expect(answerPrompt).toHaveBeenCalledWith("p2", null);
   });
 
+  it("keeps a typed password through a click outside; only Cancel or Escape cancels", () => {
+    showing([PASSWORD]);
+    render(<RemotePromptDialog />);
+    const field = screen.getByLabelText("ubuntu@staging.test's password:");
+    fireEvent.change(field, { target: { value: "hunter2" } });
+
+    fireEvent.click(screen.getByRole("alertdialog").parentElement!);
+    expect(answerPrompt).not.toHaveBeenCalled();
+    expect(field).toHaveValue("hunter2");
+
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(answerPrompt).toHaveBeenCalledWith("p2", null);
+  });
+
   it("sends what was typed when Enter is pressed", () => {
     showing([PASSWORD]);
     render(<RemotePromptDialog />);
