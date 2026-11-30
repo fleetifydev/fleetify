@@ -316,7 +316,10 @@ enum Continues<'a> {
 ///
 /// This follows how the Claude bridge builds its command line
 /// (`ClaudeBridge::build_command`), and what it does about an id without a
-/// transcript (`ClaudeBridge::send_message`).
+/// transcript (`ClaudeBridge::send_message`). A row whose compaction waits
+/// to reseed its next turn has no id, and that turn starts a conversation
+/// of its own whatever mode the row was made in: every sender runs it as
+/// a new one (`routers::chat::reseed_after_compaction`).
 fn continues(s: &Session, id_is_orphaned: bool) -> Option<Continues<'_>> {
     if !GUARDED_TOOLS.contains(&s.tool.as_str()) {
         return None;
@@ -325,7 +328,9 @@ fn continues(s: &Session, id_is_orphaned: bool) -> Option<Continues<'_>> {
         Some(upstream) if !id_is_orphaned => return Some(Continues::Conversation(upstream)),
         // `--resume` of this id would fail, so the bridge runs `--continue`.
         Some(_) => true,
-        None => matches!(s.session_mode.as_str(), "continue" | "resume"),
+        None => {
+            matches!(s.session_mode.as_str(), "continue" | "resume") && !s.compact_reseed_pending
+        }
     };
     let folder = turn_folder(s);
     (newest_in_folder && !folder.is_empty()).then_some(Continues::NewestIn(folder))
@@ -1040,6 +1045,31 @@ mod tests {
 
         assert_eq!(decide(&new, Some(&listed)), GuardOutcome::Clear);
         assert_eq!(decide(&draft, Some(&nowhere)), GuardOutcome::Clear);
+    }
+
+    /// N-1: a compaction clears a row's upstream id and leaves a reseed for
+    /// its next turn, which starts a conversation of its own with the
+    /// summary in front, whatever mode the row was made in. So a Continue or
+    /// Resume row whose reseed waits continues nothing in its folder: it is
+    /// clear, and no listing is taken for it.
+    #[tokio::test]
+    async fn a_row_whose_reseed_waits_continues_nothing_in_its_folder() {
+        let pool = pool().await;
+        for mode in ["continue", "resume"] {
+            let id = format!("compacted-{mode}");
+            continue_row(&pool, &id, mode, "/work/app").await;
+            sqlx::query("UPDATE sessions SET compact_reseed_pending = 1 WHERE id = ?")
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .expect("leave a reseed");
+            let s = reload(&pool, &id).await;
+
+            let outcome =
+                check_with(&s, false, async { panic!("{mode}: a listing was taken") }).await;
+
+            assert_eq!(outcome, GuardOutcome::Clear, "{mode}");
+        }
     }
 
     /// A row with a worktree runs its turns there, so that is the folder

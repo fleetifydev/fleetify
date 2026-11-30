@@ -1228,6 +1228,48 @@ where
     Admission::Turn
 }
 
+/// The turn after a compaction, whoever sends it: the composer
+/// ([`run_send_flow`]) or a dispatch ([`run_dispatched_task`]). Returns the
+/// text the turn sends.
+///
+/// The compactor cleared the row's upstream id, so that CLI providers start
+/// a fresh provider session and the model's context is really freed, and
+/// set `compact_reseed_pending`. That turn starts a conversation of its own,
+/// also on a row made to continue or resume one, and the summary goes in
+/// front of `text`, so the agent keeps what came before. The one-shot flag
+/// is consumed. Provider-agnostic: the summary rides on the text every
+/// bridge sends. The guard judges such a row the same way
+/// (`cli_sessions::guard`). If the turn fails before the provider has
+/// established a session, the retry doesn't carry the summary.
+///
+/// Any other row's turn is left as it is.
+async fn reseed_after_compaction(
+    pool: &sqlx::SqlitePool,
+    session: &mut Session,
+    text: String,
+) -> String {
+    if !session.compact_reseed_pending {
+        return text;
+    }
+    let text = match session
+        .compact_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(sum) => format!(
+            "[Continuing after a /compact. The earlier conversation was replaced by this summary — use it as the context for everything that came before:]\n\n{sum}\n\n---\n\n{text}"
+        ),
+        None => text,
+    };
+    session.session_mode = "new".to_string();
+    let _ = sqlx::query("UPDATE sessions SET compact_reseed_pending = 0 WHERE id = ?")
+        .bind(&session.id)
+        .execute(pool)
+        .await;
+    text
+}
+
 /// Store the upstream id a turn on `session_id` reported
 /// (`cli_sessions::store_turn_upstream`), for the turn's end in the chat and
 /// in a dispatch alike.
@@ -1465,32 +1507,8 @@ async fn run_send_flow(
         };
     }
 
-    // ── Reseed after /compact ──
-    // The compactor nulled claude_session_id (so CLI providers spawn a FRESH
-    // provider session, genuinely freeing the model's context) and set
-    // compact_reseed_pending. Seed that fresh turn with the summary so the
-    // agent keeps continuity, force a fresh start even for continue/resume
-    // sessions, and consume the one-shot flag. Provider-agnostic: the summary
-    // rides on the message text every bridge sends. (Edge case: if this turn
-    // fails before the provider establishes a session, the retry won't carry
-    // the preamble — acceptable for now.)
-    if session.compact_reseed_pending {
-        if let Some(sum) = session
-            .compact_summary
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            text = format!(
-                "[Continuing after a /compact. The earlier conversation was replaced by this summary — use it as the context for everything that came before:]\n\n{sum}\n\n---\n\n{text}"
-            );
-        }
-        session.session_mode = "new".to_string();
-        let _ = sqlx::query("UPDATE sessions SET compact_reseed_pending = 0 WHERE id = ?")
-            .bind(&sid)
-            .execute(&st.auth.pool)
-            .await;
-    }
+    // ── Reseed after /compact ── (`reseed_after_compaction`)
+    let text = reseed_after_compaction(&st.auth.pool, &mut session, text).await;
 
     let agent_cwd = session
         .worktree_path
@@ -3375,7 +3393,7 @@ async fn run_dispatched_task(
     // prompt the run answers.
     let DispatchRun {
         caller_sid: staff_sid,
-        target,
+        mut target,
         task,
         task_for_card,
         task_message_id: _,
@@ -3448,6 +3466,10 @@ async fn run_dispatched_task(
     }
 
     let _ = sm.update_status(&pool, &target_id, "running").await;
+
+    // A turn after a compaction starts a conversation of its own, with the
+    // summary in front, as the composer's does: the guard cleared it as one.
+    let task = reseed_after_compaction(&pool, &mut target, task).await;
 
     // Same worktree-aware cwd resolution as the primary chat path.
     // Dispatched tasks run inside the target's isolated worktree so a
@@ -5188,6 +5210,86 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(stored, messages);
+    }
+
+    /// N-1: a compaction that succeeds takes the row off its conversation
+    /// and leaves a reseed for its next turn ([`reseed_after_compaction`]),
+    /// which starts a conversation of its own. The recheck after it doesn't
+    /// read a row made to resume one as continuing the newest conversation
+    /// in its folder: another session open there is no reason to refuse it.
+    /// The compaction here writes to the row what the compactor writes on
+    /// success.
+    #[tokio::test]
+    async fn a_resume_row_gets_its_turn_after_its_compaction_whatever_is_open_in_its_folder() {
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        full_row(&pool, "full").await;
+        sqlx::query("UPDATE sessions SET session_mode = 'resume' WHERE id = 'full'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut sent_to = session(&pool, "full").await;
+        let db = &pool;
+        let compact = move |copy: Session| async move {
+            sqlx::query(
+                "UPDATE sessions SET compact_summary = 'What was done.', \
+                 compact_at = '2026-11-27T10:00:00+00:00', claude_session_id = NULL, \
+                 compact_reseed_pending = 1 WHERE id = ?",
+            )
+            .bind(&copy.id)
+            .execute(db)
+            .await
+            .unwrap();
+        };
+        // Another conversation is open in a terminal, in the row's folder.
+        let listings = vec![cli_sessions::AccountListing {
+            account_id: Some("system".to_string()),
+            sessions: Ok(vec![cli_sessions::LiveSession {
+                upstream_id: "another-conversation".to_string(),
+                state: cli_sessions::ExternalState::Working,
+                ..its_conversation_open_in_a_terminal()[0]
+                    .sessions
+                    .clone()
+                    .unwrap()[0]
+                    .clone()
+            }]),
+        }];
+
+        let admission =
+            compact_if_full(&pool, &sm, &mut sent_to, compact, async { listings }).await;
+
+        assert_eq!(admission, Admission::Turn);
+        assert!(sent_to.compact_reseed_pending, "the turn is the reseed");
+        assert_eq!(sent_to.claude_session_id, None);
+    }
+
+    /// The turn after a compaction, from the composer or a dispatch alike,
+    /// starts a conversation of its own, also on a row made to resume one,
+    /// with the summary in front of what it sends. It does so once. A row
+    /// with no reseed waiting sends its text as it is.
+    #[tokio::test]
+    async fn the_turn_after_a_compaction_starts_a_new_conversation_with_the_summary() {
+        let pool = fresh_pool().await;
+        insert_minimal_session(&pool, "compacted", "Fix login").await;
+        sqlx::query(
+            "UPDATE sessions SET session_mode = 'resume', compact_summary = 'What was done.', \
+             compact_reseed_pending = 1 WHERE id = 'compacted'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut compacted = session(&pool, "compacted").await;
+
+        let sent = reseed_after_compaction(&pool, &mut compacted, "go on".to_string()).await;
+
+        assert!(sent.contains("What was done."), "{sent}");
+        assert!(sent.ends_with("go on"), "{sent}");
+        assert_eq!(compacted.session_mode, "new");
+        assert!(!session(&pool, "compacted").await.compact_reseed_pending);
+        let mut again = session(&pool, "compacted").await;
+        let next = reseed_after_compaction(&pool, &mut again, "and then".to_string()).await;
+        assert_eq!(next, "and then");
+        assert_eq!(again.session_mode, "resume");
     }
 
     /// I-A: the guard's answer before a turn ([`admit_send`]) comes before
