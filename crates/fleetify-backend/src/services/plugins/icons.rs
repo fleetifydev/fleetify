@@ -179,7 +179,7 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 /// The IPv4 address inside an IPv4-compatible (`::a.b.c.d`), IPv4-mapped
 /// (`::ffff:a.b.c.d`), 6to4 (`2002:aabb:ccdd::/48`) or NAT64
 /// (`64:ff9b::a.b.c.d`) address.
-fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+pub(crate) fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     let v4 = |hi: u16, lo: u16| Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo));
     match v6.segments() {
         [0x2002, hi, lo, ..] => Some(v4(hi, lo)),

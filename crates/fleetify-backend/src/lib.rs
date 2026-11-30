@@ -467,6 +467,8 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
             format!("http://127.0.0.1:{}", local_addr.port()),
         );
     }
+    // The browser never opens the backend itself (services::browser_url).
+    services::browser_url::set_app_ports(vec![local_addr.port()]);
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
     let agent_scan_cache = state.agent_scan_cache.clone();

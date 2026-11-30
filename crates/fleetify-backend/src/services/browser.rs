@@ -28,6 +28,8 @@ use futures_util::StreamExt as _;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, Mutex};
 
+use crate::services::browser_url;
+
 /// Logical viewport the page renders at. The panel scales mouse coords
 /// from its on-screen `<img>` size back into this space before sending.
 pub const VIEW_W: u32 = 1280;
@@ -432,7 +434,32 @@ async fn snapshot(p: &Page) -> Value {
     json!({ "url": url, "title": title })
 }
 
+/// Whether the agent may read from, or run script in, the page at `url`. A
+/// page can navigate itself, and no `navigate` call checked where it went,
+/// so the tools that return page content check the URL it is on now against
+/// the URL policy ([`browser_url::check_page_navigation`]). No URL yet is
+/// the blank start page.
+fn readable(url: Option<&str>) -> Result<()> {
+    let Some(raw) = url.filter(|u| !u.is_empty()) else {
+        return Ok(());
+    };
+    let url = url::Url::parse(raw).map_err(|_| anyhow!("the current page has no usable URL"))?;
+    browser_url::check_page_navigation(&url)
+        .map_err(|e| anyhow!("the current page can't be read: {e}"))
+}
+
+/// The live page, once [`readable`] allows the URL it is on.
+async fn readable_page() -> Result<Page> {
+    let p = page().await?;
+    readable(p.url().await.ok().flatten().as_deref())?;
+    Ok(p)
+}
+
 pub async fn navigate(url: &str) -> Result<Value> {
+    // The URL policy (services::browser_url) comes first, for the panel and
+    // for CDP alike, so a refused URL never launches or moves either.
+    let url = browser_url::check_open(url).map_err(|e| anyhow!("navigate refused: {e}"))?;
+    let url = url.as_str();
     tracing::info!(target: "browser", "navigate -> {url}");
     // Prefer the panel's native webview (real engine ⇒ reaches WAF-protected
     // pages a headless Chromium is blocked on). Falls back to CDP when no
@@ -481,6 +508,7 @@ pub async fn read(format: &str) -> Result<Value> {
     // Falls through to the CDP page when no panel page is open.
     if format != "html" {
         if let Some(ep) = read_embedded().await {
+            readable(Some(&ep.url))?;
             let raw = ep.text;
             let content: String = raw.chars().take(40_000).collect();
             let truncated = content.len() < raw.len();
@@ -494,7 +522,7 @@ pub async fn read(format: &str) -> Result<Value> {
             }));
         }
     }
-    let p = page().await?;
+    let p = readable_page().await?;
     let raw = if format == "html" {
         p.content().await.map_err(|e| anyhow!("content: {e}"))?
     } else {
@@ -563,7 +591,7 @@ pub async fn pick_at(x: f64, y: f64) -> Result<Value> {
 /// CSS selector on the shared page. Errors when nothing matches so the agent
 /// gets a real signal instead of a silent null.
 pub async fn inspect_selector(selector: &str) -> Result<Value> {
-    let p = page().await?;
+    let p = readable_page().await?;
     let sel = serde_json::to_string(selector).map_err(|e| anyhow!("selector: {e}"))?;
     let js = format!("{ELEMENT_INFO_JS}(document.querySelector({sel}))");
     let v = p
@@ -721,7 +749,7 @@ const ELEMENT_INFO_JS: &str = r#"(function (el) {
 })"#;
 
 pub async fn eval(script: &str) -> Result<Value> {
-    let p = page().await?;
+    let p = readable_page().await?;
     let v = p
         .evaluate(script)
         .await
@@ -732,7 +760,7 @@ pub async fn eval(script: &str) -> Result<Value> {
 }
 
 pub async fn screenshot_b64() -> Result<String> {
-    let p = page().await?;
+    let p = readable_page().await?;
     let bytes = p
         .screenshot(
             ScreenshotParams::builder()
@@ -887,6 +915,48 @@ mod tests {
         let path = first.path().to_path_buf();
         drop(first);
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn navigate_refuses_what_the_url_policy_refuses_before_opening_anything() {
+        // Refused before the panel or Chrome is touched: these tests have
+        // neither, and launching Chrome would fail or hang instead.
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+            "not a url",
+        ] {
+            let err = action("navigate", &json!({ "url": url }))
+                .await
+                .expect_err(url)
+                .to_string();
+            assert!(err.starts_with("navigate refused: "), "{url}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_readable_unless_it_went_where_the_policy_refuses() {
+        for url in [
+            None,
+            Some(""),
+            Some("about:blank"),
+            Some("https://example.com/"),
+            Some("http://localhost:5173/"),
+            Some("data:text/html,hi"),
+        ] {
+            assert!(readable(url).is_ok(), "{url:?}");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "http://169.254.169.254/",
+            "chrome://settings",
+            "not a url",
+        ] {
+            assert!(readable(Some(url)).is_err(), "{url}");
+        }
     }
 
     #[test]
