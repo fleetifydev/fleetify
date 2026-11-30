@@ -11,11 +11,12 @@
 //! could only watch. Centralising the browser here makes it controllable
 //! from both sides, like Cursor's browser.
 
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::browser::{Browser, BrowserConfig, BrowserConfigBuilder};
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
     InsertTextParams, MouseButton,
@@ -200,6 +201,25 @@ pub async fn set_viewport(width: u32, height: u32, dpr: f64) -> Result<()> {
     Ok(())
 }
 
+/// How the shared Chromium is launched, with its profile in `profile`.
+fn launch_config(profile: &Path) -> BrowserConfigBuilder {
+    // Chrome 132+ dropped the old `--headless`; it hangs the CDP handshake
+    // on Chrome 149. The new headless mode (`--headless=new`) connects.
+    //
+    // No port is set, so chromiumoxide passes `--remote-debugging-port=0`:
+    // CDP listens on a loopback TCP port the OS picks. Moving CDP to a pipe
+    // (`--remote-debugging-pipe`) needs a pipe transport chromiumoxide
+    // doesn't have yet, and is a planned follow-up.
+    //
+    // chromiumoxide tells Chrome to ignore certificate errors by default;
+    // `respect_https_errors` keeps Chrome's normal TLS checks.
+    BrowserConfig::builder()
+        .new_headless_mode()
+        .respect_https_errors()
+        .user_data_dir(profile)
+        .window_size(VIEW_W, VIEW_H)
+}
+
 /// Launch Chromium on first use + start the frame loop. Idempotent.
 async fn ensure() -> Result<()> {
     let mut g = state().lock().await;
@@ -215,12 +235,7 @@ async fn ensure() -> Result<()> {
     let _ = std::fs::remove_dir_all(&profile);
     let _ = std::fs::create_dir_all(&profile);
 
-    // Chrome 132+ dropped the old `--headless`; it hangs the CDP handshake
-    // on Chrome 149. The new headless mode (`--headless=new`) connects.
-    let config = BrowserConfig::builder()
-        .new_headless_mode()
-        .user_data_dir(&profile)
-        .window_size(VIEW_W, VIEW_H)
+    let config = launch_config(&profile)
         .build()
         .map_err(|e| anyhow!("browser config: {e}"))?;
     tracing::info!(target: "browser", "launching headless Chromium…");
@@ -811,5 +826,33 @@ pub async fn action(name: &str, args: &Value) -> Result<Value> {
         "eval" => eval(s("script")).await,
         "screenshot" => Ok(json!({ "format": "png", "image_base64": screenshot_b64().await? })),
         other => Err(anyhow!("unknown action: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The config [`ensure`] launches with, built against a stand-in
+    /// executable so that no Chrome has to be installed.
+    fn config_for(profile: &Path) -> BrowserConfig {
+        launch_config(profile)
+            .chrome_executable("fleetify-test-chrome")
+            .build()
+            .expect("the launch config builds")
+    }
+
+    #[test]
+    fn the_shared_browser_checks_tls_certificates() {
+        // chromiumoxide ignores certificate errors unless told otherwise,
+        // and its fields are private: Debug is the one way to read it.
+        let shown = format!("{:?}", config_for(Path::new("profile")));
+        assert!(shown.contains("ignore_https_errors: false"), "{shown}");
+    }
+
+    #[test]
+    fn the_shared_browser_uses_the_profile_it_is_given() {
+        let config = config_for(Path::new("profile"));
+        assert_eq!(config.user_data_dir.as_deref(), Some(Path::new("profile")));
     }
 }
