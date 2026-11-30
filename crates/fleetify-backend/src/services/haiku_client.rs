@@ -61,6 +61,9 @@ pub async fn call_haiku(
     let mut args: Vec<String> = vec![
         "--print".into(),
         "--strict-mcp-config".into(),
+        // No built-in tools either: a helper answers from its prompt.
+        "--tools".into(),
+        "".into(),
         "--setting-sources".into(),
         "project,local".into(),
         "--model".into(),
@@ -189,6 +192,8 @@ where
         "--verbose".into(),
         "--include-partial-messages".into(),
         "--strict-mcp-config".into(),
+        "--tools".into(),
+        "".into(),
         "--setting-sources".into(),
         "project,local".into(),
         "--model".into(),
@@ -487,7 +492,7 @@ mod tests {
     /// Fleetify's home, never in the shared temp folder, where any local
     /// account can leave a `.claude/settings.json` or a `CLAUDE.md` for the
     /// CLI to load. It keeps the flags that load no MCP server and no
-    /// settings of the user's. Both ways of running one, against a stand-in
+    /// settings of the user's, and offers the model no tools. Both ways of running one, against a stand-in
     /// `claude` on PATH that records its folder and its arguments.
     #[cfg(unix)]
     #[allow(clippy::await_holding_lock)]
@@ -538,6 +543,11 @@ mod tests {
             assert!(
                 args.windows(2)
                     .any(|w| w == ["--setting-sources", "project,local"]),
+                "streaming={streaming}: {args:?}"
+            );
+            // No tools: a helper answers from its prompt alone.
+            assert!(
+                args.windows(2).any(|w| w == ["--tools", ""]),
                 "streaming={streaming}: {args:?}"
             );
         }
