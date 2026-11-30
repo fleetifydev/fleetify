@@ -135,10 +135,12 @@ pub fn common_options() -> Vec<String> {
 pub fn control_dir(fleetify_home: &Path, uid: u32) -> PathBuf {
     let dir = fleetify_home.join("ssh");
     let fits = dir.as_os_str().len() <= MAX_CONTROL_DIR_LEN;
-    let plain = !dir
-        .to_string_lossy()
-        .chars()
-        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '%' | '$'));
+    let plain = !dir.to_string_lossy().chars().any(|c| {
+        c.is_whitespace()
+            || matches!(c, '"' | '\'' | '%' | '$')
+            // `\` is Windows's separator; control sockets exist only on Unix.
+            || (cfg!(unix) && c == '\\')
+    });
     if fits && plain {
         dir
     } else {
@@ -197,7 +199,7 @@ pub fn askpass_env(a: &AskpassEnv, display_set: bool) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::remote::model::{ConnKind, DefaultMode, Policy};
+    use crate::services::remote::model::{ConnKind, ConnectionPatch, DefaultMode, Policy};
 
     #[test]
     fn alias_destination_passes_only_the_alias() {
@@ -307,6 +309,25 @@ mod tests {
     }
 
     #[test]
+    fn a_valid_manual_destination_never_reads_as_an_ssh_option() {
+        for user in ["ubuntu", "deploy-bot", "_svc", "-Jjump", "-oProxyCommand"] {
+            let mut c = conn(None, Some("10.0.0.5"));
+            c.user = Some(user.into());
+            // The row as the API validates it; refused users never get here.
+            if ConnectionPatch::default().apply(&c).validate().is_err() {
+                continue;
+            }
+            let args = SshDest::from_connection(&c).args(Path::new("/home/me"));
+            for a in &args {
+                assert!(
+                    !a.starts_with('-') || a == "-p" || a == "-i",
+                    "{a:?} would be an option: {args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn common_options_never_touch_host_key_checking() {
         let o = common_options().join(" ");
         assert!(
@@ -323,6 +344,8 @@ mod tests {
         );
     }
 
+    // Control sockets are Unix-only; on Windows `join` adds a `\`.
+    #[cfg(unix)]
     #[test]
     fn control_dir_falls_back_when_the_socket_path_would_be_too_long() {
         assert_eq!(
@@ -345,6 +368,8 @@ mod tests {
         );
     }
 
+    // Control sockets are Unix-only.
+    #[cfg(unix)]
     #[test]
     fn control_dir_falls_back_when_ssh_would_misread_the_path() {
         // ssh splits `ControlPath=` on spaces and expands `%` and `${…}`.

@@ -17,9 +17,10 @@ pub(crate) fn alias_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*$").expect("alias_re"))
 }
+/// No leading `-`: ssh reads `-Jjump@host` as an option, not a user.
 pub(crate) fn user_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9._-]+$").expect("user_re"))
+    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$").expect("user_re"))
 }
 pub(crate) fn ident_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -333,6 +334,19 @@ mod tests {
         i.host = None;
         i.ssh_alias = Some("-F/tmp/x".into());
         assert_eq!(i.validate().unwrap_err(), "That host name isn't valid.");
+    }
+
+    #[test]
+    fn user_names_may_not_start_with_a_dash() {
+        // `-Jjump@host` is read by ssh as a ProxyJump option, not a user.
+        for ok in ["ubuntu", "deploy-bot", "_svc"] {
+            let mut i = input("x");
+            i.user = Some(ok.into());
+            assert!(i.validate().is_ok(), "{ok}");
+        }
+        let mut i = input("x");
+        i.user = Some("-Jjump".into());
+        assert_eq!(i.validate().unwrap_err(), "That user name isn't valid.");
     }
 
     #[test]
