@@ -263,6 +263,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
 
     // Lifespan parity: one-shot ~/.fleet → ~/.fleetify migration.
     services::migration::migrate_fleet_to_fleetify();
+    // Agy MCP entries a previous run wrote and never removed (a crash or a
+    // kill mid-turn) carry its secret and the user's MCP tokens.
+    bridges::antigravity::sweep_stale_fleet_mcp();
 
     // The built-in config: nothing comes from the working directory, which
     // for an installed app is wherever it was launched from.
