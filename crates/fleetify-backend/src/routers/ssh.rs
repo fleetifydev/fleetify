@@ -12,22 +12,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::routers::{ApiError, AppState};
-
-// Field-validation regexes — pin out characters that could be
-// interpreted as ssh option flags or shell metacharacters. Matches
-// chat.py's Pydantic patterns exactly.
-fn host_re() -> &'static regex::Regex {
-    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$").expect("host_re"))
-}
-fn user_re() -> &'static regex::Regex {
-    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9._-]+$").expect("user_re"))
-}
-fn ident_re() -> &'static regex::Regex {
-    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9/_.~-]+$").expect("ident_re"))
-}
+// Field-validation regexes, shared with saved remote connections.
+use crate::services::remote::model::{host_re, ident_re, user_re};
 
 pub fn router() -> Router<AppState> {
     Router::new()

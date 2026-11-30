@@ -41,6 +41,7 @@ pub mod provider_sessions;
 pub mod providers_health;
 pub mod python_runtime;
 pub mod recall_hook;
+pub mod remote;
 pub mod routing;
 pub mod session_migrations;
 pub mod session_summarizer;
