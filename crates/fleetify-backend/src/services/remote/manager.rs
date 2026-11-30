@@ -33,7 +33,7 @@ use tokio::time::Instant;
 use super::errors::{ErrorKind, RemoteError};
 use super::link::Link;
 use super::model::RemoteConnection;
-use super::probe::{run_probe, ProbeResult};
+use super::probe::{run_probe, run_probe_asking, ProbeResult};
 use super::prompts::PromptBroker;
 use super::ssh_cmd::SshDest;
 use super::ssh_proc::{ssh_error, Ssh};
@@ -60,6 +60,9 @@ pub struct RemoteManagerConfig {
     /// How long a connect may take, not counting time a question waits for
     /// the user.
     pub connect_wait: Duration,
+    /// How long a probe may take; for the dialog's test, not counting time a
+    /// question waits for the user.
+    pub probe_wait: Duration,
 }
 
 impl RemoteManagerConfig {
@@ -83,6 +86,7 @@ impl RemoteManagerConfig {
             latency_every: Duration::from_secs(30),
             idle_after: Duration::from_secs(10 * 60),
             connect_wait: Duration::from_secs(20),
+            probe_wait: Duration::from_secs(30),
         }
     }
 
@@ -99,6 +103,7 @@ impl RemoteManagerConfig {
             latency_every: Duration::from_secs(1),
             idle_after: Duration::from_secs(60),
             connect_wait: Duration::from_secs(10),
+            probe_wait: Duration::from_secs(10),
         }
     }
 }
@@ -407,14 +412,15 @@ impl RemoteManager {
     /// The add-server dialog's "Test connection": probes `conn`, saved or
     /// not, signing in by itself with ssh's questions put to the user (under
     /// a temporary id, `test:<uuid>`), never over a master, so it proves the
-    /// sign-in the dialog describes. Keeps nothing.
+    /// sign-in the dialog describes. The user's time on a question doesn't
+    /// count; one they turn down ends it as Cancelled. Keeps nothing.
     pub async fn test_and_probe(
         &self,
         conn: &RemoteConnection,
     ) -> Result<ProbeResult, RemoteError> {
         let id = format!("test:{}", uuid::Uuid::new_v4());
         let dest = SshDest::from_connection(conn);
-        run_probe(&self.ssh.direct(), &id, &dest, true).await
+        run_probe_asking(&self.ssh.direct(), &id, &dest).await
     }
 
     /// Probes connection `id` over the connection its link `gen` just made,
@@ -540,7 +546,7 @@ impl RemoteManager {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::services::remote::errors::ErrorKind;
+    use crate::services::remote::errors::{user_message, ErrorKind};
     use crate::services::remote::model::{ConnKind, DefaultMode, Policy};
     use crate::services::remote::probe::{AgentProbe, Platform};
     use crate::services::remote::prompts::{PromptKind, PromptRequest};
@@ -1093,6 +1099,49 @@ esac
             .map(|(id, _)| id)
             .collect();
         assert_eq!(ids, ["c-needpass.test"]);
+    }
+
+    /// Starts the dialog's test of `host` and waits for its question: the
+    /// question and the test.
+    async fn test_until_asked(
+        r: &mut Rig,
+        host: &str,
+    ) -> (
+        PromptRequest,
+        tokio::task::JoinHandle<Result<ProbeResult, RemoteError>>,
+    ) {
+        let (mgr, c) = (Arc::clone(&r.mgr), conn(host));
+        let test = tokio::spawn(async move { mgr.test_and_probe(&c).await });
+        let prompt = timeout(WAIT, next_prompt(&mut r.events)).await;
+        let prompt = prompt.expect("the test asks");
+        assert!(prompt.connection_id.starts_with("test:"), "{prompt:?}");
+        assert!(prompt.interactive);
+        (prompt, test)
+    }
+
+    #[tokio::test]
+    async fn testing_waits_for_the_user_however_long_they_take() {
+        let probe_wait = Duration::from_secs(1);
+        let mut r = rig(|cfg| cfg.probe_wait = probe_wait);
+        let (prompt, test) = test_until_asked(&mut r, "needpass.test").await;
+        // The user takes longer than a probe may: the wait doesn't count.
+        tokio::time::sleep(probe_wait * 3 / 2).await;
+        assert!(!test.is_finished(), "the test gave up on the user");
+        assert!(r.mgr.broker().answer(&prompt.id, Some("hunter2".into())));
+        let probe = timeout(WAIT, test).await.unwrap().unwrap().unwrap();
+        assert_eq!(probe.platform, Platform::Posix);
+    }
+
+    #[tokio::test]
+    async fn turning_down_the_tests_question_cancels_it() {
+        let mut r = rig(|_| {});
+        let (prompt, test) = test_until_asked(&mut r, "needpass.test").await;
+        assert!(r.mgr.broker().answer(&prompt.id, None));
+        let err = timeout(WAIT, test).await.unwrap().unwrap().unwrap_err();
+        // Not the refused sign-in ssh reports once askpass gives no answer.
+        assert_eq!(err.kind(), ErrorKind::Cancelled, "{err:?}");
+        let label = SshDest::from_connection(&conn("needpass.test")).label();
+        assert_eq!(err.to_string(), user_message(ErrorKind::Cancelled, &label));
     }
 
     #[tokio::test]

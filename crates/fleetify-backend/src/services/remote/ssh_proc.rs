@@ -2,6 +2,7 @@
 //! environment, control-socket operations, remote commands, the collection
 //! of ssh's stderr, and the checks on the control directory.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout, Instant};
 
 use super::errors::{user_message, ErrorKind, RemoteError};
 use super::manager::{CmdOutput, RemoteManagerConfig};
@@ -21,6 +22,8 @@ pub(super) const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// The status ssh exits with when it fails itself; any other is the remote
 /// command's.
 pub(super) const SSH_FAILED: i32 = 255;
+/// How often a command that asks the user looks at its questions.
+const ASK_POLL: Duration = Duration::from_millis(200);
 /// How long ssh's stderr may stay open after ssh exited (a process it
 /// started, such as askpass, can hold it).
 const STDERR_EOF_WAIT: Duration = Duration::from_millis(500);
@@ -112,7 +115,68 @@ impl Ssh {
     ) -> Result<CmdOutput, RemoteError> {
         let label = dest.label();
         let token = self.broker.issue_token(id, interactive);
-        let mut cmd = self.command(&token);
+        let finished = self.start(&token, dest, remote_cmd, stdin)?;
+        match timeout(limit, finished).await {
+            Ok(out) => cmd_output(out, &label),
+            // Dropping the child killed it.
+            Err(_) => Err(timed_out(&label)),
+        }
+    }
+
+    /// [`exec`](Self::exec) with ssh's questions put to the user under
+    /// connection `id`. Time a question waits for them doesn't count toward
+    /// `limit`, which starts over once it is answered; a question they turn
+    /// down, or that waits too long, stops ssh and ends as Cancelled.
+    pub(super) async fn exec_asking(
+        &self,
+        id: &str,
+        dest: &SshDest,
+        remote_cmd: &str,
+        stdin: Option<Vec<u8>>,
+        limit: Duration,
+    ) -> Result<CmdOutput, RemoteError> {
+        let label = dest.label();
+        let token = self.broker.issue_token(id, true);
+        let finished = self.start(&token, dest, remote_cmd, stdin)?;
+        tokio::pin!(finished);
+        let cancelled = || ssh_error(ErrorKind::Cancelled, &label, String::new());
+        let mut deadline = Instant::now() + limit;
+        loop {
+            // ssh asks a turned-down password again: stop it at once
+            // (dropping `finished` kills it).
+            if token.cancelled() {
+                return Err(cancelled());
+            }
+            if self.broker.pending_for(&token.token).is_some() {
+                deadline = Instant::now() + limit;
+            } else if Instant::now() >= deadline {
+                return Err(timed_out(&label));
+            }
+            tokio::select! {
+                out = &mut finished => {
+                    // ssh fails once the answer is turned down: a cancel,
+                    // not a refused sign-in.
+                    if token.cancelled() {
+                        return Err(cancelled());
+                    }
+                    return cmd_output(out, &label);
+                }
+                () = sleep(ASK_POLL) => {}
+            }
+        }
+    }
+
+    /// Starts `remote_cmd` on `dest` (through the master, when there is
+    /// one) with ssh's questions under `token`: what feeds it `stdin` and
+    /// resolves to its output. Dropping that kills ssh.
+    fn start(
+        &self,
+        token: &TokenGuard,
+        dest: &SshDest,
+        remote_cmd: &str,
+        stdin: Option<Vec<u8>>,
+    ) -> Result<impl Future<Output = std::io::Result<Output>>, RemoteError> {
+        let mut cmd = self.command(token);
         if let Some(dir) = &self.cfg.control_dir {
             cmd.args(control_options(dir, false));
         }
@@ -124,9 +188,9 @@ impl Ssh {
         if stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
-        let mut child = cmd.spawn().map_err(|e| spawn_error(&e, &label))?;
+        let mut child = cmd.spawn().map_err(|e| spawn_error(&e, &dest.label()))?;
         let pipe = child.stdin.take();
-        let finished = async move {
+        Ok(async move {
             let feed = async move {
                 if let (Some(mut pipe), Some(input)) = (pipe, stdin) {
                     // A command that stops reading early closes the pipe.
@@ -134,23 +198,23 @@ impl Ssh {
                 }
             };
             tokio::join!(feed, child.wait_with_output()).1
-        };
-        match timeout(limit, finished).await {
-            Ok(Ok(out)) => Ok(CmdOutput {
-                status: out.status.code().unwrap_or(-1),
-                stdout: out.stdout,
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-            }),
-            Ok(Err(e)) => Err(RemoteError::Io(format!(
-                "Couldn't run the command on {label}: {e}"
-            ))),
-            // Dropping the child killed it.
-            Err(_) => Err(RemoteError::Timeout(user_message(
-                ErrorKind::Timeout,
-                &label,
-            ))),
-        }
+        })
     }
+}
+
+/// A remote command's outcome, from waiting for its ssh.
+fn cmd_output(out: std::io::Result<Output>, label: &str) -> Result<CmdOutput, RemoteError> {
+    let out =
+        out.map_err(|e| RemoteError::Io(format!("Couldn't run the command on {label}: {e}")))?;
+    Ok(CmdOutput {
+        status: out.status.code().unwrap_or(-1),
+        stdout: out.stdout,
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+fn timed_out(label: &str) -> RemoteError {
+    RemoteError::Timeout(user_message(ErrorKind::Timeout, label))
 }
 
 /// Collects what a process writes to a pipe, keeping the last

@@ -11,11 +11,11 @@
 //! recognized".
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use serde::Serialize;
 
 use super::errors::RemoteError;
+use super::manager::CmdOutput;
 use super::ssh_cmd::SshDest;
 use super::ssh_proc::{Ssh, SSH_FAILED};
 use crate::providers::cli_auth::{self, StatusProbe};
@@ -23,8 +23,6 @@ use crate::providers::list_cli_agents;
 
 /// What the probe runs on the server; the script comes on its stdin.
 const PROBE_CMD: &str = "sh -s";
-/// Longest a probe may take.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// What starts every line that carries a value.
 const VALUE_MARK: &str = "@@FLEETIFY ";
 /// Catalog agents left out: the Antigravity SDK's binary is `python3`,
@@ -246,21 +244,41 @@ pub(super) async fn run_probe(
 ) -> Result<ProbeResult, RemoteError> {
     let agents = probe_agents();
     let script = probe_script(&agents).into_bytes();
+    let limit = ssh.cfg.probe_wait;
     let out = ssh
-        .exec(
-            id,
-            dest,
-            PROBE_CMD,
-            Some(script),
-            PROBE_TIMEOUT,
-            interactive,
-        )
+        .exec(id, dest, PROBE_CMD, Some(script), limit, interactive)
         .await?;
+    read_output(&out, dest, &agents)
+}
+
+/// [`run_probe`] with ssh's questions put to the user under `id`
+/// ([`Ssh::exec_asking`]): the time they take doesn't count, and one they
+/// turn down ends the probe as Cancelled.
+pub(super) async fn run_probe_asking(
+    ssh: &Ssh,
+    id: &str,
+    dest: &SshDest,
+) -> Result<ProbeResult, RemoteError> {
+    let agents = probe_agents();
+    let script = probe_script(&agents).into_bytes();
+    let limit = ssh.cfg.probe_wait;
+    let out = ssh
+        .exec_asking(id, dest, PROBE_CMD, Some(script), limit)
+        .await?;
+    read_output(&out, dest, &agents)
+}
+
+/// The probe's answer, or ssh's failure (only exit 255 is one).
+fn read_output(
+    out: &CmdOutput,
+    dest: &SshDest,
+    agents: &[(&str, &str)],
+) -> Result<ProbeResult, RemoteError> {
     if out.status == SSH_FAILED {
         return Err(RemoteError::from_ssh(&out.stderr, &dest.label()));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    Ok(parse_probe(out.status, &stdout, &out.stderr, &agents))
+    Ok(parse_probe(out.status, &stdout, &out.stderr, agents))
 }
 
 fn status_args(probe: &StatusProbe) -> &'static [&'static str] {
