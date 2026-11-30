@@ -317,9 +317,11 @@ enum Continues<'a> {
 /// This follows how the Claude bridge builds its command line
 /// (`ClaudeBridge::build_command`), and what it does about an id without a
 /// transcript (`ClaudeBridge::send_message`). A row whose compaction waits
-/// to reseed its next turn has no id, and that turn starts a conversation
-/// of its own whatever mode the row was made in: every sender runs it as
-/// a new one (`routers::chat::reseed_after_compaction`).
+/// to reseed its next turn, and that has no id, starts a conversation of
+/// its own on that turn, whatever mode it was made in: every sender runs it
+/// as a new one (`routers::chat::turn_mode`). A turn that ended after the
+/// compaction may have stored an id since, and such a row is judged by that
+/// id, as the bridge resumes it.
 fn continues(s: &Session, id_is_orphaned: bool) -> Option<Continues<'_>> {
     if !GUARDED_TOOLS.contains(&s.tool.as_str()) {
         return None;

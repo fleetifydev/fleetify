@@ -1228,30 +1228,26 @@ where
     Admission::Turn
 }
 
-/// The turn after a compaction, whoever sends it: the composer
-/// ([`run_send_flow`]) or a dispatch ([`run_dispatched_task`]). Returns the
-/// text the turn sends.
+/// The text of the turn after a compaction, whoever sends it: the composer
+/// ([`run_send_flow`]) or a dispatch ([`run_dispatched_task`]).
 ///
 /// The compactor cleared the row's upstream id, so that CLI providers start
 /// a fresh provider session and the model's context is really freed, and
 /// set `compact_reseed_pending`. That turn starts a conversation of its own,
-/// also on a row made to continue or resume one, and the summary goes in
-/// front of `text`, so the agent keeps what came before. The one-shot flag
-/// is consumed. Provider-agnostic: the summary rides on the text every
-/// bridge sends. The guard judges such a row the same way
-/// (`cli_sessions::guard`). If the turn fails before the provider has
-/// established a session, the retry doesn't carry the summary.
+/// also on a row made to continue or resume one ([`turn_mode`]), and the
+/// summary goes in front of `text`, so the agent keeps what came before.
+/// Provider-agnostic: the summary rides on the text every bridge sends. The
+/// guard judges such a row the same way (`cli_sessions::guard`).
 ///
-/// Any other row's turn is left as it is.
-async fn reseed_after_compaction(
-    pool: &sqlx::SqlitePool,
-    session: &mut Session,
-    text: String,
-) -> String {
+/// Nothing is written here. The one-shot flag is consumed once the turn has
+/// started ([`consume_reseed`]): a turn that can't start, for want of a
+/// bridge or because its CLI couldn't be started, leaves the row as it was,
+/// and the next turn reseeds. Any other row's text is left as it is.
+fn reseed_after_compaction(session: &Session, text: String) -> String {
     if !session.compact_reseed_pending {
         return text;
     }
-    let text = match session
+    match session
         .compact_summary
         .as_deref()
         .map(str::trim)
@@ -1261,13 +1257,44 @@ async fn reseed_after_compaction(
             "[Continuing after a /compact. The earlier conversation was replaced by this summary — use it as the context for everything that came before:]\n\n{sum}\n\n---\n\n{text}"
         ),
         None => text,
-    };
-    session.session_mode = "new".to_string();
-    let _ = sqlx::query("UPDATE sessions SET compact_reseed_pending = 0 WHERE id = ?")
+    }
+}
+
+/// The mode the Claude bridge starts a turn on `session` in: `new` while a
+/// reseed waits ([`reseed_after_compaction`]), whatever mode the row was made
+/// in, else the row's own. Read from the flag the guard reads, so the two
+/// agree, whatever the order of the steps before the bridge is built.
+fn turn_mode(session: &Session) -> String {
+    if session.compact_reseed_pending {
+        "new".to_string()
+    } else {
+        session.session_mode.clone()
+    }
+}
+
+/// Consume the reseed of a turn on `session` that has started: its CLI runs
+/// ([`reseed_after_compaction`]).
+///
+/// A turn whose CLI ends before the provider has established a session
+/// leaves the row with neither the flag nor an upstream id. The next turn
+/// then runs the row's own mode: `--continue` on a row made to continue or
+/// resume a conversation, which the guard judges as such, and a new
+/// conversation without the summary on any other row.
+async fn consume_reseed(pool: &sqlx::SqlitePool, session: &Session) {
+    if !session.compact_reseed_pending {
+        return;
+    }
+    if let Err(e) = sqlx::query("UPDATE sessions SET compact_reseed_pending = 0 WHERE id = ?")
         .bind(&session.id)
         .execute(pool)
-        .await;
-    text
+        .await
+    {
+        tracing::warn!(
+            session = %session.id,
+            error = %e,
+            "could not consume the reseed of a turn after a compaction: the next turn reseeds too"
+        );
+    }
 }
 
 /// Store the upstream id a turn on `session_id` reported
@@ -1508,7 +1535,7 @@ async fn run_send_flow(
     }
 
     // ── Reseed after /compact ── (`reseed_after_compaction`)
-    let text = reseed_after_compaction(&st.auth.pool, &mut session, text).await;
+    let text = reseed_after_compaction(&session, text);
 
     let agent_cwd = session
         .worktree_path
@@ -1605,7 +1632,7 @@ async fn run_send_flow(
             b.effort = session.effort.clone().unwrap_or_default();
             b.model_name = session.model_name.clone();
             b.session_title = Some(session.title.clone());
-            b.session_mode = session.session_mode.clone();
+            b.session_mode = turn_mode(&session);
             // Staff vs non-staff (parity with chat.py: title gates the
             // orchestrator role). Staff gets the dispatch-protocol
             // system prompt; non-staff inherits its template's prompt
@@ -2371,6 +2398,7 @@ async fn run_send_flow(
             return;
         }
     };
+    consume_reseed(&st.auth.pool, &session).await;
 
     let mut content: Vec<Value> = Vec::new();
     let mut usage = Value::Null;
@@ -3393,7 +3421,7 @@ async fn run_dispatched_task(
     // prompt the run answers.
     let DispatchRun {
         caller_sid: staff_sid,
-        mut target,
+        target,
         task,
         task_for_card,
         task_message_id: _,
@@ -3469,7 +3497,7 @@ async fn run_dispatched_task(
 
     // A turn after a compaction starts a conversation of its own, with the
     // summary in front, as the composer's does: the guard cleared it as one.
-    let task = reseed_after_compaction(&pool, &mut target, task).await;
+    let task = reseed_after_compaction(&target, task);
 
     // Same worktree-aware cwd resolution as the primary chat path.
     // Dispatched tasks run inside the target's isolated worktree so a
@@ -3487,7 +3515,7 @@ async fn run_dispatched_task(
             b.permission_mode = target.permission_mode.clone();
             b.model_name = target.model_name.clone();
             b.session_title = Some(target.title.clone());
-            b.session_mode = target.session_mode.clone();
+            b.session_mode = turn_mode(&target);
             b.is_staff = false; // dispatched tasks always land on non-staff agents
             b.agent_template = target.agent_template.clone();
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
@@ -3785,7 +3813,10 @@ async fn run_dispatched_task(
         "routing decision applied to dispatched bridge context"
     );
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
-        Ok(rx) => rx,
+        Ok(rx) => {
+            consume_reseed(&pool, &target).await;
+            rx
+        }
         Err(e) => {
             guard::end_turn(&pool, sm, &target_id, "error").await;
             let summary = format!("Bridge failed to start: {e}");
@@ -5263,10 +5294,74 @@ mod tests {
         assert_eq!(sent_to.claude_session_id, None);
     }
 
+    /// The dispatch `staff-1` makes of the task `reply PONG` to `target`,
+    /// held there by message `task-msg`, on the model the target names.
+    fn dispatch_to(target: Session) -> DispatchRun {
+        DispatchRun {
+            caller_sid: "staff-1".to_string(),
+            target,
+            task: "reply PONG".to_string(),
+            task_for_card: "reply PONG".to_string(),
+            task_message_id: "task-msg".to_string(),
+            routing: crate::services::routing::persist::RoutingResolution {
+                agent: crate::services::routing::traits::AgentKind::Claude,
+                model: String::new(),
+                decision_id: None,
+                freshly_routed: false,
+                base_url_override: None,
+                extra_headers: http::HeaderMap::new(),
+                tool_override: None,
+            },
+        }
+    }
+
+    /// N1m1: a dispatch to a row whose compaction waits to reseed it takes
+    /// the reseed only with a turn that starts. One that can't start leaves
+    /// the row as it was, and the next turn carries the summary. Here one
+    /// target's folder is one Fleetify can't run in (`ssh://`, refused
+    /// before anything is spawned), and the other is set to Auto, which a
+    /// dispatch has no bridge for.
+    #[tokio::test]
+    async fn a_dispatch_that_cannot_start_a_turn_leaves_the_reseed_waiting() {
+        let pool = fresh_pool().await;
+        let sm: &'static crate::session_manager::SessionManager =
+            Box::leak(Box::new(crate::session_manager::SessionManager::for_tests()));
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        for (id, tool, folder) in [
+            ("remote", "claude-code", "ssh://host/work"),
+            ("auto", "auto", "/tmp/auto"),
+        ] {
+            insert_minimal_session(&pool, id, "Fix login").await;
+            sqlx::query(
+                "UPDATE sessions SET tool = ?, project_path = ?, session_mode = 'resume', \
+                 claude_session_id = NULL, compact_summary = 'What was done.', \
+                 compact_reseed_pending = 1 WHERE id = ?",
+            )
+            .bind(tool)
+            .bind(folder)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            run_dispatched_task(pool.clone(), sm, dispatch_to(session(&pool, id).await)).await;
+
+            let outcome =
+                crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", id)
+                    .await
+                    .expect("a result on the caller's transcript");
+            assert!(!outcome.success, "{id}: the dispatch ran");
+            let after = session(&pool, id).await;
+            assert!(after.compact_reseed_pending, "{id}: the reseed was taken");
+            assert_eq!(after.claude_session_id, None, "{id}");
+        }
+    }
+
     /// The turn after a compaction, from the composer or a dispatch alike,
     /// starts a conversation of its own, also on a row made to resume one,
-    /// with the summary in front of what it sends. It does so once. A row
-    /// with no reseed waiting sends its text as it is.
+    /// with the summary in front of what it sends. Only a turn that started
+    /// consumes that, once. A row with no reseed waiting runs its own mode
+    /// and sends its text as it is.
     #[tokio::test]
     async fn the_turn_after_a_compaction_starts_a_new_conversation_with_the_summary() {
         let pool = fresh_pool().await;
@@ -5278,18 +5373,25 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let mut compacted = session(&pool, "compacted").await;
+        let compacted = session(&pool, "compacted").await;
 
-        let sent = reseed_after_compaction(&pool, &mut compacted, "go on".to_string()).await;
+        let sent = reseed_after_compaction(&compacted, "go on".to_string());
 
         assert!(sent.contains("What was done."), "{sent}");
         assert!(sent.ends_with("go on"), "{sent}");
-        assert_eq!(compacted.session_mode, "new");
-        assert!(!session(&pool, "compacted").await.compact_reseed_pending);
-        let mut again = session(&pool, "compacted").await;
-        let next = reseed_after_compaction(&pool, &mut again, "and then".to_string()).await;
-        assert_eq!(next, "and then");
-        assert_eq!(again.session_mode, "resume");
+        assert_eq!(turn_mode(&compacted), "new");
+        assert!(
+            session(&pool, "compacted").await.compact_reseed_pending,
+            "consumed before the turn started"
+        );
+        consume_reseed(&pool, &compacted).await;
+        let after = session(&pool, "compacted").await;
+        assert!(!after.compact_reseed_pending);
+        assert_eq!(
+            reseed_after_compaction(&after, "and then".to_string()),
+            "and then"
+        );
+        assert_eq!(turn_mode(&after), "resume");
     }
 
     /// I-A: the guard's answer before a turn ([`admit_send`]) comes before
