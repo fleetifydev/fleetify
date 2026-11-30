@@ -69,6 +69,10 @@ export function PermissionDialog({
   const meta = VARIANT_META[variant];
   const isQuestion = variant === "question";
   const isPlan     = variant === "plan";
+  // A question is answered once; so is a prompt the backend can't scope
+  // one "Always allow" to (it covers the tool plus this exact command or
+  // path, never the tool alone).
+  const canAlwaysAllow = !isQuestion && request.can_always_allow !== false;
 
   /* Keyboard shortcuts.
    *
@@ -106,13 +110,13 @@ export function PermissionDialog({
       if (!isOnScreen(rootRef.current)) return;
       e.preventDefault();
       if (shortcut === "deny") onDeny(request.id, request.tool_name);
-      // A question can't be always-allowed: Mod+Shift+Enter answers it once.
-      else if (shortcut === "allowAlways" && !isQuestion) onAllowAlways(request.id, request.tool_name);
+      // Without an Always allow, Mod+Shift+Enter answers once.
+      else if (shortcut === "allowAlways" && canAlwaysAllow) onAllowAlways(request.id, request.tool_name);
       else onAllow(request.id, request.tool_name);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [request.id, request.tool_name, paneIdx, onAllow, onAllowAlways, onDeny, isQuestion]);
+  }, [request.id, request.tool_name, paneIdx, onAllow, onAllowAlways, onDeny, canAlwaysAllow]);
 
   return (
     <>
@@ -253,12 +257,13 @@ export function PermissionDialog({
                 <kbd style={{ fontFamily: MONO, fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd>
               </button>
 
-              {/* Always allow — hidden for questions. Highest weight,
-                  bright surface, primary CTA. */}
-              {!isQuestion && (
+              {/* Always allow — hidden for questions and prompts it can't
+                  be scoped to. Highest weight, bright surface, primary CTA. */}
+              {canAlwaysAllow && (
                 <button
                   className="perm-btn"
                   onClick={() => onAllowAlways(request.id, request.tool_name)}
+                  title="Allow this exact command or path every time for this agent"
                   style={{
                     display: "inline-flex", alignItems: "center", gap: 6,
                     height: 26, padding: "0 11px",

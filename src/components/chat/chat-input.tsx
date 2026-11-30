@@ -1193,6 +1193,10 @@ export function ChatInput({
   const permVerb = permissionRequest
     ? (permissionRequest.tool_description ?? PERM_VERB[permTool] ?? humanizeToolName(permTool).toLowerCase())
     : "";
+  // One "Always allow" covers the tool plus this exact command or path. A
+  // prompt with nothing that narrow (a Codex file change names no paths)
+  // offers none, and Mod+Shift+Enter then allows it once.
+  const permCanAlwaysAllow = permissionRequest?.can_always_allow !== false;
   // Keyboard: Esc → deny, Mod+Enter → allow, Mod+Shift+Enter → always
   // allow, with Mod as the labels show it: ⌘ on macOS, Ctrl elsewhere
   // (`cardShortcut`). Pane guarded: a split view shows every pane's card at
@@ -1215,12 +1219,12 @@ export function ChatInput({
       if (!isOnScreen(wrapperRef.current)) return;
       e.preventDefault();
       if (shortcut === "deny") onPermissionDeny?.(permissionRequest.id, permissionRequest.tool_name);
-      else if (shortcut === "allowAlways") onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
+      else if (shortcut === "allowAlways" && permCanAlwaysAllow) onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
       else onPermissionAllow?.(permissionRequest.id, permissionRequest.tool_name);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [permissionRequest, paneIdx, onPermissionAllow, onPermissionAllowAlways, onPermissionDeny]);
+  }, [permissionRequest, permCanAlwaysAllow, paneIdx, onPermissionAllow, onPermissionAllowAlways, onPermissionDeny]);
   const askAnyPicked = askActive && (askQuestion?.questions ?? []).some((_, i) => (askSelected[i] ?? []).length > 0);
   const toggleAskOption = useCallback((qIdx: number, label: string, multi: boolean) => {
     setAskSelected(prev => {
@@ -3372,19 +3376,22 @@ export function ChatInput({
                       }}
                     >Allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd></button>
 
-                    <button
-                      onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
-                      onMouseDown={e => e.preventDefault()}
-                      onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
-                      onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "1"; }}
-                      style={{
-                        display: "inline-flex", alignItems: "center", gap: 6,
-                        height: 26, padding: "0 11px",
-                        background: "var(--c-high)", border: "1px solid var(--c-high)",
-                        borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
-                        cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
-                      }}
-                    >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
+                    {permCanAlwaysAllow && (
+                      <button
+                        onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
+                        onMouseDown={e => e.preventDefault()}
+                        onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
+                        onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "1"; }}
+                        title="Allow this exact command or path every time for this agent"
+                        style={{
+                          display: "inline-flex", alignItems: "center", gap: 6,
+                          height: 26, padding: "0 11px",
+                          background: "var(--c-high)", border: "1px solid var(--c-high)",
+                          borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
+                          cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
+                        }}
+                      >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
+                    )}
                   </div>
                   <div style={{ height: 1, background: "var(--c-brd)", margin: "9px -13px 0" }} />
                 </div>

@@ -7,7 +7,14 @@ export interface PermissionRequest {
   id: string;
   tool_name: string;
   tool_description?: string;
+  /** What the user approves: the command, path or raw input, in full. */
   command: string;
+  /** The tool's whole input, when the backend sent it. */
+  input?: unknown;
+  /** False when one "Always allow" can't be scoped to this prompt, so the
+   *  card offers none. Absent means it can. An "Always allow" covers the
+   *  tool plus this exact command or path, never the tool alone. */
+  can_always_allow?: boolean;
   /** Wall-clock millis at which the request was registered. Captured
    *  ONCE in setPermissionRequest so any consumer rendering relative
    *  time ("3s ago", "1m ago") gets a stable origin. Without this,

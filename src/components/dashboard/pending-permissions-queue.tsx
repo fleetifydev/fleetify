@@ -182,7 +182,7 @@ export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Prop
               <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
                 <button
                   onClick={() =>
-                    wsManager.sendPermissionResponse(session.id, req.id, true, false, req.tool_name)
+                    wsManager.sendPermissionResponse(session.id, req.id, true, false)
                   }
                   style={{
                     flex: 1,
@@ -212,37 +212,39 @@ export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Prop
                   <Check size={10} strokeWidth={2.5} />
                   {isQuestion ? "Reply" : "Allow"}
                 </button>
+                {req.can_always_allow !== false && (
+                  <button
+                    onClick={() =>
+                      wsManager.sendPermissionResponse(session.id, req.id, true, true)
+                    }
+                    title="Allow this exact command or path every time for this agent"
+                    style={{
+                      flex: 1,
+                      padding: "6px 0",
+                      borderRadius: 6,
+                      border: "1px solid var(--c-brd2)",
+                      cursor: "pointer",
+                      fontSize: 11,
+                      fontWeight: 500,
+                      background: "var(--card)",
+                      color: "var(--c-low)",
+                      transition: "background 0.12s, color 0.12s",
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.background = "var(--c-srf2)";
+                      e.currentTarget.style.color = "var(--c-high)";
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.background = "var(--card)";
+                      e.currentTarget.style.color = "var(--c-low)";
+                    }}
+                  >
+                    Always
+                  </button>
+                )}
                 <button
                   onClick={() =>
-                    wsManager.sendPermissionResponse(session.id, req.id, true, true, req.tool_name)
-                  }
-                  title="Allow this tool every time for this agent"
-                  style={{
-                    flex: 1,
-                    padding: "6px 0",
-                    borderRadius: 6,
-                    border: "1px solid var(--c-brd2)",
-                    cursor: "pointer",
-                    fontSize: 11,
-                    fontWeight: 500,
-                    background: "var(--card)",
-                    color: "var(--c-low)",
-                    transition: "background 0.12s, color 0.12s",
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = "var(--c-srf2)";
-                    e.currentTarget.style.color = "var(--c-high)";
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = "var(--card)";
-                    e.currentTarget.style.color = "var(--c-low)";
-                  }}
-                >
-                  Always
-                </button>
-                <button
-                  onClick={() =>
-                    wsManager.sendPermissionResponse(session.id, req.id, false, false, req.tool_name)
+                    wsManager.sendPermissionResponse(session.id, req.id, false, false)
                   }
                   style={{
                     flex: "0 0 auto",

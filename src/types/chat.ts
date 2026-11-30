@@ -490,8 +490,16 @@ export interface WSPermissionRequest {
   type: "tool_permission_request";
   id: string;
   tool_name: string;
-  tool_description?: string;
+  /** The card's verb, for a tool the renderer has no name for; null lets
+   *  the renderer pick its own. */
+  tool_description?: string | null;
+  /** What the user approves: the command, path or raw input, in full. */
   command: string;
+  /** The tool's whole input, for the card's full view. */
+  input?: unknown;
+  /** False when the prompt has nothing narrow enough to scope one "Always
+   *  allow" to; the card then offers none. */
+  can_always_allow?: boolean;
 }
 
 /** Emitted by the agentic loop's permission gate when the session's mode

@@ -397,15 +397,15 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
             }
 
             "permission_response" => {
-                // Renderer's permission dialog wired up. Payload shape
-                // (parity with the Electron build):
+                // Renderer's permission dialog wired up. Payload shape:
                 //   { type: "permission_response",
-                //     session_id, id, approved, always, tool_name }
+                //     session_id, id, approved, always }
                 // We pop the matching oneshot sender from THIS
                 // session's PermissionSession and resolve it with the
-                // user's decision; `always` adds the tool name to the
-                // session-scoped allow-list so subsequent prompts for
-                // the same tool short-circuit without a round-trip.
+                // user's decision; `always` records the request's own
+                // always-allow key (the tool plus the command or path its
+                // card showed), so later prompts for exactly that skip the
+                // round-trip. Nothing the renderer sends names the key.
                 let sid = v
                     .get("session_id")
                     .and_then(|x| x.as_str())
@@ -418,11 +418,6 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                     .to_string();
                 let approved = v.get("approved").and_then(|x| x.as_bool()).unwrap_or(false);
                 let always = v.get("always").and_then(|x| x.as_bool()).unwrap_or(false);
-                let tool_name = v
-                    .get("tool_name")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
                 if sid.is_empty() || req_id.is_empty() {
                     tracing::warn!(
                         target: "perm",
@@ -452,10 +447,7 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
 
                 let session_opt = permission_sessions.lock().await.get(&sid).cloned();
                 if let Some(ps) = session_opt {
-                    if approved && always && !tool_name.is_empty() {
-                        ps.allow_always(&tool_name).await;
-                    }
-                    let resolved = ps.resolve(&req_id, approved).await;
+                    let resolved = ps.resolve(&req_id, approved, always).await;
                     tracing::info!(
                         target: "perm",
                         session = %sid,

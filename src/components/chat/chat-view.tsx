@@ -2551,9 +2551,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
           // the pane that owns input.
           paneIdx={paneIdx}
           permissionRequest={permissionRequest && permissionRequest.tool_name !== "AskUserQuestion" ? permissionRequest : null}
-          onPermissionAllow={effectiveSessionId ? (id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false, toolName) : undefined}
-          onPermissionAllowAlways={effectiveSessionId ? (id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true, toolName) : undefined}
-          onPermissionDeny={effectiveSessionId ? (id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false, toolName) : undefined}
+          onPermissionAllow={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false) : undefined}
+          onPermissionAllowAlways={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true) : undefined}
+          onPermissionDeny={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false) : undefined}
           placeholder={
             askQuestion
               ? "Type a custom answer…  or pick an option above"
@@ -2728,9 +2728,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                 <PermissionDialog
                   request={permissionRequest}
                   paneIdx={paneIdx}
-                  onAllow={(id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false, toolName)}
-                  onAllowAlways={(id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true, toolName)}
-                  onDeny={(id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false, toolName)}
+                  onAllow={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false)}
+                  onAllowAlways={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true)}
+                  onDeny={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false)}
                 />
               ) : null}
               {cursorQuestion && effectiveSessionId ? (

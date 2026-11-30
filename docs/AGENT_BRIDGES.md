@@ -77,7 +77,7 @@ One multiplexed socket (`src/services/ws-manager.ts`) carries all sessions.
 |---|---|
 | `send` | `{ session_id, message, images? }` |
 | `enhance_prompt` | `send` with `[fleet:enhance-prompt]` prefix |
-| `permission_response` | `{ session_id, id, approved, always, tool_name }` |
+| `permission_response` | `{ session_id, id, approved, always }` — `always` records the request's own key: its tool plus the command or path its card showed |
 | `model_switch` | `{ session_id, model }` |
 | `config_switch` | `{ session_id, config_id, value }` (effort/mode for ACP agents) |
 | `auth_code` | `{ session_id, code }` |
@@ -85,7 +85,11 @@ One multiplexed socket (`src/services/ws-manager.ts`) carries all sessions.
 | `cursor_question_response` / `cursor_plan_response` | Cursor extension replies |
 | `subscribe` / `unsubscribe` | `{ session_ids }` multiplex management |
 
-**Inbound (backend → renderer):** the `BridgeEvent` set above, plus the
+**Inbound (backend → renderer):** the `BridgeEvent` set above, plus
+`tool_permission_request` (`{ id, tool_name, tool_description, command, input,
+can_always_allow }`: `command` is the command, path or raw input in full, `input`
+the tool's whole input, and `can_always_allow` false when nothing on the card is
+narrow enough to scope an "Always allow" to), plus the
 **dispatch** family for Fleet's agent-to-agent protocol (`dispatch_ack`,
 `dispatch_incoming`, `dispatch_stream`, `dispatch_progress`, `dispatch_result`),
 the **subagent** family (`subagent_start/progress/end`), and Cursor's

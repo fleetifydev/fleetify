@@ -1,0 +1,79 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { wsManager } from "@/services/ws-manager";
+import { useChatStore } from "@/stores/chat-store";
+
+// The backend reads what a permission prompt approves (the command, path or
+// raw input), sends the tool's whole input along, and says whether one
+// "Always allow" can be scoped to it. An "Always allow" reply records the
+// backend's own key for that request, so the reply names no tool.
+
+type Internals = {
+  handleEvent: (s: string, e: MessageEvent) => void;
+  _sendOrQueue: (payload: object) => void;
+};
+const internals = wsManager as unknown as Internals;
+
+describe("tool_permission_request", () => {
+  beforeEach(() => useChatStore.setState({ sessions: {} } as never));
+
+  it("stores the whole input and whether the prompt can be always-allowed", () => {
+    const sid = "sess-1";
+    const input = { command: "cargo test --workspace", description: "run the tests" };
+    internals.handleEvent(sid, {
+      data: JSON.stringify({
+        type: "tool_permission_request",
+        session_id: sid,
+        id: "req-1",
+        tool_name: "Command",
+        tool_description: "run a command",
+        command: "cargo test --workspace",
+        input,
+        can_always_allow: false,
+      }),
+    } as MessageEvent);
+
+    const req = useChatStore.getState().sessions[sid]?.permissionRequest;
+    expect(req).toMatchObject({
+      id: "req-1",
+      tool_name: "Command",
+      tool_description: "run a command",
+      command: "cargo test --workspace",
+      input,
+      can_always_allow: false,
+    });
+  });
+
+  it("leaves the verb to the renderer when the backend sends none", () => {
+    const sid = "sess-2";
+    internals.handleEvent(sid, {
+      data: JSON.stringify({
+        type: "tool_permission_request",
+        session_id: sid,
+        id: "req-2",
+        tool_name: "Bash",
+        tool_description: null,
+        command: "ls",
+        input: { command: "ls" },
+        can_always_allow: true,
+      }),
+    } as MessageEvent);
+
+    const req = useChatStore.getState().sessions[sid]?.permissionRequest;
+    expect(req?.tool_description).toBeUndefined();
+    expect(req?.can_always_allow).toBe(true);
+  });
+});
+
+describe("sendPermissionResponse", () => {
+  it("sends the decision for the request id and names no tool", async () => {
+    const sent: object[] = [];
+    const spy = vi.spyOn(internals, "_sendOrQueue").mockImplementation((p) => {
+      sent.push(p);
+    });
+    await wsManager.sendPermissionResponse("sess-3", "req-3", true, true);
+    expect(sent).toEqual([
+      { type: "permission_response", session_id: "sess-3", id: "req-3", approved: true, always: true },
+    ]);
+    spy.mockRestore();
+  });
+});

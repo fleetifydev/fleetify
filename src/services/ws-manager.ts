@@ -1499,8 +1499,10 @@ class WSManager {
         store.setPermissionRequest(sessionId, {
           id: data.id,
           tool_name: data.tool_name,
-          tool_description: data.tool_description,
+          tool_description: data.tool_description ?? undefined,
           command: data.command,
+          input: data.input,
+          can_always_allow: data.can_always_allow,
         });
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
         break;
@@ -2293,12 +2295,14 @@ class WSManager {
     return true;
   }
 
+  /** Answer a permission prompt. `always` asks the backend to record the
+   *  request's own always-allow key (the tool plus the command or path its
+   *  card showed); the reply names nothing else. */
   async sendPermissionResponse(
     sessionId: string,
     id: string,
     approved: boolean,
     always: boolean,
-    toolName?: string,
   ) {
     useChatStore.getState().setPermissionRequest(sessionId, null);
     useAppStore.getState().updateSession(sessionId, { status: "running" });
@@ -2306,7 +2310,6 @@ class WSManager {
       type: "permission_response",
       session_id: sessionId,
       id, approved, always,
-      tool_name: toolName ?? "",
     });
   }
 
