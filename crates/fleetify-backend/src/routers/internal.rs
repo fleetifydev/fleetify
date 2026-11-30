@@ -907,6 +907,16 @@ mod tests {
         sqlx::SqlitePool,
         &'static crate::session_manager::SessionManager,
     ) {
+        let state = build_state(secret).await;
+        let (pool, sm) = (state.auth.pool.clone(), state.sm);
+        let app = axum::Router::new()
+            .nest("/api/internal", router())
+            .with_state(state);
+        (app, pool, sm)
+    }
+
+    /// The state behind [`build_app`], with its two seeded sessions.
+    async fn build_state(secret: &str) -> AppState {
         let pool = init_pool("sqlite::memory:").await.unwrap();
         // Insert two sessions owned by the same user so the ownership
         // scoping inside dispatch() resolves the target.
@@ -940,7 +950,7 @@ mod tests {
         let sm: &'static crate::session_manager::SessionManager =
             Box::leak(Box::new(crate::session_manager::SessionManager::for_tests()));
         let routing = crate::services::routing::RoutingOrchestrator::with_empty_defaults(false);
-        let state = AppState {
+        AppState {
             auth: AuthState {
                 pool: pool.clone(),
                 cfg: auth_cfg,
@@ -956,11 +966,7 @@ mod tests {
             ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             agent_scan_cache: crate::routers::providers::AgentScanCache::default(),
             http_health_cache: crate::routers::providers::HttpHealthCache::default(),
-        };
-        let app = axum::Router::new()
-            .nest("/api/internal", router())
-            .with_state(state);
-        (app, pool, sm)
+        }
     }
 
     #[tokio::test]
@@ -1371,6 +1377,42 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), 403, "{case}");
         }
+    }
+
+    /// A dispatch the user approved in the Fleet Hub isn't clamped: the
+    /// caller session is only its anchor. The same dispatch asked for by the
+    /// caller's agent is refused.
+    #[tokio::test]
+    async fn a_dispatch_the_user_approved_is_not_clamped() {
+        use crate::services::dispatch_exec::{
+            dispatch_one, DispatchError, DispatchSpec, Requester,
+        };
+        let state = build_state("s").await;
+        set_permissions(
+            &state.auth.pool,
+            OTHER,
+            "claude-code",
+            "bypassPermissions",
+            None,
+            None,
+        )
+        .await;
+        let spec = DispatchSpec {
+            agent_ref: OTHER.to_string(),
+            task: "go".to_string(),
+        };
+        let refused = dispatch_one(&state, CALLER, &spec, Requester::Agent).await;
+        assert!(
+            matches!(refused, Err(DispatchError::PermissionClamp(_))),
+            "{refused:?}"
+        );
+        let (target, run) = dispatch_one(&state, CALLER, &spec, Requester::User)
+            .await
+            .expect("the user approved it");
+        // Stop the turn before it runs: on this single-threaded runtime the
+        // spawned run hasn't been polled yet, so no agent starts.
+        run.abort();
+        assert_eq!(target.id, OTHER);
     }
 
     /// A caller on the routing sentinel ranks as the lowest tool it routes

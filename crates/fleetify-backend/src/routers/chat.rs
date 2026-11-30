@@ -3164,6 +3164,9 @@ async fn handle_staff_dispatch_tokens(
                 sink,
                 json!({
                     "type": "dispatch_result",
+                    // The renderer routes frames by session_id and drops
+                    // those without one.
+                    "session_id": staff_sid,
                     "target_id": d.target_id,
                     "task": d.task,
                     "success": false,
@@ -6032,5 +6035,172 @@ mod cloudflare_tests {
             cloudflare_base_url_for_account("abc123"),
             "https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1"
         );
+    }
+}
+
+/// The Staff Agent's dispatch and spawn directives, run over a real socket:
+/// what the staff chat is sent when one is refused, and that nothing starts.
+#[cfg(test)]
+mod staff_directive_tests {
+    use super::*;
+
+    const STAFF: &str = "5aff0000-0000-0000-0000-000000000001";
+    const TARGET: &str = "7a26e700-0000-0000-0000-000000000002";
+
+    async fn state() -> AppState {
+        use crate::auth::{AuthConfig, AuthState};
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let auth_cfg = Arc::new(AuthConfig::from_env());
+        let jwks = crate::auth::default_jwks_cache(&auth_cfg.jwks_url);
+        AppState {
+            auth: AuthState {
+                pool,
+                cfg: auth_cfg,
+                jwks,
+            },
+            app_cfg: Arc::new(crate::config::AppConfig::load(None).expect("config/default.toml")),
+            sm: Box::leak(Box::new(crate::session_manager::SessionManager::for_tests())),
+            internal_secret: Arc::new("s".to_string()),
+            routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
+            permission_registry: Arc::new(Mutex::new(HashMap::new())),
+            ask_registry: Arc::new(Mutex::new(HashMap::new())),
+            agent_scan_cache: crate::routers::providers::AgentScanCache::default(),
+            http_health_cache: crate::routers::providers::HttpHealthCache::default(),
+        }
+    }
+
+    async fn add_session(st: &AppState, id: &str, title: &str, mode: &str, user: &str) {
+        sqlx::query(
+            "INSERT INTO sessions (id,title,project_path,tool,command,permission_mode,\
+             created_at,user_id) VALUES (?,?,?,'claude-code','claude-code',?,?,?)",
+        )
+        .bind(id)
+        .bind(title)
+        .bind(format!("/nonexistent/{id}"))
+        .bind(mode)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(user)
+        .execute(&st.auth.pool)
+        .await
+        .unwrap();
+    }
+
+    /// Run the staff directives in `text` and return every frame the staff
+    /// chat was sent.
+    async fn staff_frames(st: &AppState, text: &str) -> Vec<Value> {
+        let (st, text) = (st.clone(), text.to_string());
+        let app = Router::new().route(
+            "/ws",
+            get(move |ws: WebSocketUpgrade| {
+                let (st, text) = (st.clone(), text.clone());
+                async move {
+                    ws.on_upgrade(move |socket| async move {
+                        let (tx, _rx) = socket.split();
+                        let sink: Sink = Arc::new(Mutex::new(tx));
+                        handle_staff_dispatch_tokens(&st, &sink, STAFF, Some("user-1"), &text)
+                            .await;
+                        let _ = sink.lock().await.close().await;
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let (mut ws, _) = crate::websocket::connect(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        let mut frames = Vec::new();
+        while let Some(Ok(frame)) = ws.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Text(t) = frame {
+                frames.push(serde_json::from_str(t.as_str()).unwrap());
+            }
+        }
+        frames
+    }
+
+    async fn messages_on(st: &AppState, id: &str) -> usize {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT id FROM messages WHERE session_id = ?")
+            .bind(id)
+            .fetch_all(&st.auth.pool)
+            .await
+            .unwrap();
+        rows.len()
+    }
+
+    #[tokio::test]
+    async fn a_staff_dispatch_to_an_agent_with_more_permissions_is_refused() {
+        let st = state().await;
+        add_session(&st, STAFF, "Staff Agent", "default", "user-1").await;
+        add_session(&st, TARGET, "Worker", "bypassPermissions", "user-1").await;
+        let frames = staff_frames(&st, &format!("[[DISPATCH:{TARGET}|ship it]]")).await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["type"], "dispatch_result");
+        assert_eq!(frames[0]["session_id"], STAFF);
+        assert_eq!(frames[0]["success"], false);
+        assert!(frames[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("permission clamp"));
+        assert_eq!(
+            messages_on(&st, TARGET).await,
+            0,
+            "nothing lands on the target"
+        );
+        assert!(st.sm.get_dispatch_chain(TARGET).is_empty());
+    }
+
+    /// With the staff row gone there is no rank to compare: refused.
+    #[tokio::test]
+    async fn a_staff_dispatch_without_a_staff_row_is_refused() {
+        let st = state().await;
+        add_session(&st, TARGET, "Worker", "plan", "user-1").await;
+        let frames = staff_frames(&st, &format!("[[DISPATCH:{TARGET}|ship it]]")).await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["success"], false);
+        assert_eq!(messages_on(&st, TARGET).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_staff_spawn_with_more_permissions_is_refused() {
+        let st = state().await;
+        add_session(&st, STAFF, "Staff Agent", "default", "user-1").await;
+        let project = std::env::temp_dir().to_string_lossy().to_string();
+        let spawn = serde_json::json!({
+            "title": "escalated", "project": project, "tool": "kimi-code",
+            "perm": "yolo", "task": "go",
+        });
+        let frames = staff_frames(&st, &format!("[[SPAWN:{spawn}]]")).await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["type"], "spawn_form");
+        assert_eq!(frames[0]["session_id"], STAFF);
+        assert_eq!(frames[0]["status"], "failed");
+        assert!(frames[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("permission clamp"));
+        let made: Vec<(String,)> = sqlx::query_as("SELECT id FROM sessions WHERE title = ?")
+            .bind("escalated")
+            .fetch_all(&st.auth.pool)
+            .await
+            .unwrap();
+        assert!(made.is_empty(), "no agent was created");
+    }
+
+    /// The refusal for another user's agent reaches the staff chat: the
+    /// renderer routes frames by `session_id` and drops those without one.
+    #[tokio::test]
+    async fn a_staff_dispatch_to_another_users_agent_tells_the_staff_chat() {
+        let st = state().await;
+        add_session(&st, STAFF, "Staff Agent", "bypassPermissions", "user-1").await;
+        add_session(&st, TARGET, "Theirs", "default", "user-2").await;
+        let frames = staff_frames(&st, &format!("[[DISPATCH:{TARGET}|ship it]]")).await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["type"], "dispatch_result");
+        assert_eq!(frames[0]["session_id"], STAFF);
+        assert_eq!(frames[0]["success"], false);
+        assert_eq!(messages_on(&st, TARGET).await, 0);
     }
 }
