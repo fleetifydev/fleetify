@@ -496,6 +496,30 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         token_required,
         refusal_log: Default::default(),
     };
+    // One-shot migrations of the MCP registry, stored sign-ins and plugin
+    // records. They run before the server takes requests and before the MCP
+    // status warm-up below, so nothing starts from the old state.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        services::mcp_registry::purge_legacy_builtin_seeds();
+        // Plugins installed before their files and MCP servers were
+        // recorded get them recorded, once.
+        services::plugins::installer::record_legacy_installs();
+        // Sign-ins stored before secrets were bound get bound, once, to the
+        // server their name points at now, except under a name a plugin
+        // owns: those sign in again.
+        let plugin_owned = services::plugins::state::load()
+            .plugins
+            .into_values()
+            .flat_map(|st| st.mcp_servers.unwrap_or_default())
+            .collect();
+        services::mcp_secrets::bind_unbound(&services::mcp_registry::list_all(), &plugin_owned);
+    }
+
     let router = app(state, ui, policy);
     tokio::spawn(async move {
         let server = axum::serve(listener, router).with_graceful_shutdown(async {
@@ -599,20 +623,6 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // strips stale `builtin: true` rows from registries written by
     // older builds so upgrades don't leave the user with phantom MCPs
     // they can't delete from the UI.
-    if std::env::var("FLEET_DB_URL")
-        .ok()
-        .as_deref()
-        .unwrap_or("")
-        .ne("sqlite::memory:")
-    {
-        services::mcp_registry::purge_legacy_builtin_seeds();
-        // Sign-ins stored before secrets were bound get bound, once, to the
-        // server their name points at now.
-        services::mcp_secrets::bind_unbound(&services::mcp_registry::list_all());
-        // Plugins installed before their files and MCP servers were
-        // recorded get them recorded, once.
-        services::plugins::installer::record_legacy_installs();
-    }
 
     tracing::info!("fleetify-backend listening on http://{local_addr}");
     Ok(ServerHandle {

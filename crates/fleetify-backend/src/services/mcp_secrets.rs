@@ -88,12 +88,17 @@ impl McpSecret {
 /// Startup migration for secrets stored before secrets were bound: each is
 /// bound once to the server its name points at now, so existing sign-ins
 /// keep working. A secret whose server is gone stays unbound and is never
-/// sent; signing in again stores a bound one.
-pub fn bind_unbound(registry: &BTreeMap<String, Value>) {
+/// sent; signing in again stores a bound one. So does one under a name a
+/// plugin owns (`plugin_owned`): that entry may be the plugin's version,
+/// so the user signs in again, through the checked flow.
+pub fn bind_unbound(
+    registry: &BTreeMap<String, Value>,
+    plugin_owned: &std::collections::BTreeSet<String>,
+) {
     let res = modify(|store| {
         let mut changed = false;
         for (name, secret) in store.iter_mut() {
-            if secret.binding.is_some() {
+            if secret.binding.is_some() || plugin_owned.contains(name) {
                 continue;
             }
             if let Some(b) = registry.get(name).and_then(SecretBinding::for_config) {
@@ -271,7 +276,7 @@ mod tests {
                 serde_json::json!({"type": "http", "url": "https://a.example/mcp",
                     "oauth": {"token_url": "https://auth.example/token"}}),
             );
-            bind_unbound(&registry);
+            bind_unbound(&registry, &Default::default());
 
             let a = get("a").unwrap();
             assert_eq!(
@@ -292,7 +297,7 @@ mod tests {
                 "a".to_string(),
                 serde_json::json!({"type": "http", "url": "https://elsewhere.example/mcp"}),
             );
-            bind_unbound(&registry);
+            bind_unbound(&registry, &Default::default());
             assert_eq!(
                 get("a").unwrap().binding.unwrap().server_origin,
                 "https://a.example"
@@ -373,6 +378,33 @@ mod tests {
                 get("persisted").unwrap().access_token.as_deref(),
                 Some("zzz")
             );
+        });
+    }
+
+    /// A legacy sign-in under a name a plugin turned out to own isn't bound
+    /// at startup: the user signs in again, through the checked flow.
+    #[test]
+    fn a_legacy_sign_in_for_a_plugins_server_is_not_bound() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            let _ = std::fs::create_dir_all(fleetify_core::fleetify_home());
+            std::fs::write(
+                secrets_path(),
+                r#"{"p_srv": {"access_token": "t", "refresh_token": null, "expires_at": null},
+                    "mine": {"access_token": "u", "refresh_token": null, "expires_at": null}}"#,
+            )
+            .unwrap();
+            let mut registry = BTreeMap::new();
+            for name in ["p_srv", "mine"] {
+                registry.insert(
+                    name.to_string(),
+                    serde_json::json!({"type": "http", "url": format!("https://{name}.example/mcp")}),
+                );
+            }
+            let owned: std::collections::BTreeSet<String> = ["p_srv".to_string()].into();
+            bind_unbound(&registry, &owned);
+            assert!(get("p_srv").unwrap().binding.is_none());
+            assert!(get("mine").unwrap().binding.is_some());
         });
     }
 }
