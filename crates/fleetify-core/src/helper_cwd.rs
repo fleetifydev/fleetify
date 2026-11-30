@@ -28,6 +28,8 @@ pub fn helper_cwd() -> io::Result<PathBuf> {
 pub fn in_home(home: &Path) -> io::Result<PathBuf> {
     std::fs::create_dir_all(home)?;
     let dir = home.join(DIR_NAME);
+    // Only Unix sets a mode on it.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
