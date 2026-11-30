@@ -38,13 +38,7 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
             "builtin": true,
         }));
     }
-    let basename = match name {
-        "fleet_memory" => "fleet-memory-mcp",
-        "fleet_dispatch" => "fleet-dispatch-mcp",
-        "fleet_reveng" => "fleet-reveng-mcp",
-        "fleet_browser" => "fleet-browser-mcp",
-        _ => return None,
-    };
+    let basename = builtin_sidecar_basename(name)?;
     let command = mcp_registry::resolve_builtin_path(basename);
     let env: Map<String, Value> = internal_auth::sidecar_env(session_id)
         .into_iter()
@@ -57,6 +51,33 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
         "env": Value::Object(env),
         "builtin": true,
     }))
+}
+
+/// The sidecar binary a built-in stdio server runs, by server name.
+fn builtin_sidecar_basename(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "fleet_memory" => "fleet-memory-mcp",
+        "fleet_dispatch" => "fleet-dispatch-mcp",
+        "fleet_reveng" => "fleet-reveng-mcp",
+        "fleet_browser" => "fleet-browser-mcp",
+        _ => return None,
+    })
+}
+
+/// Whether a stdio entry runs one of Fleetify's own sidecars: a built-in
+/// name, and the absolute path `resolve` finds that sidecar at. Any other
+/// `fleet_*` entry (one a user or a plugin added) is somebody else's
+/// program and gets none of the fleet env.
+fn runs_builtin_sidecar(
+    name: &str,
+    command: Option<&str>,
+    resolve: impl Fn(&str) -> String,
+) -> bool {
+    let (Some(basename), Some(command)) = (builtin_sidecar_basename(name), command) else {
+        return false;
+    };
+    let resolved = resolve(basename);
+    std::path::Path::new(&resolved).is_absolute() && command == resolved
 }
 
 /// Apply the same gating rules ClaudeBridge uses: `fleet_memory` always,
@@ -118,13 +139,14 @@ pub fn build_merged_map(
 }
 
 /// Splice OAuth bearer (when present) into the `headers` of an
-/// http/sse MCP server config, and (for `fleet_*` stdio entries) the
-/// FLEETIFY env trio. Stdio entries from the user registry are left
-/// untouched. Returns Err with a short reason when the entry shape
-/// is broken so the caller can log a per-server skip without
-/// dropping the rest of the map. Verbatim port of the Claude bridge's
-/// `splice_server_config` so behaviour is identical for the user-
-/// facing registry no matter which CLI is consuming it.
+/// http/sse MCP server config, and the FLEETIFY env trio into a stdio
+/// entry that runs one of Fleetify's own sidecars (a built-in name on
+/// that sidecar's resolved path, see [`runs_builtin_sidecar`]). Every
+/// other stdio entry, `fleet_*` names included, is left untouched.
+/// Returns Err with a short reason when the entry shape is broken so the
+/// caller can log a per-server skip without dropping the rest of the map.
+/// Shared by every bridge, so the user-facing registry behaves the same
+/// no matter which CLI is consuming it.
 fn splice_oauth(
     name: &str,
     cfg: &Value,
@@ -141,7 +163,13 @@ fn splice_oauth(
         .unwrap_or("")
         .to_string();
 
-    if kind == "stdio" && name.starts_with("fleet_") {
+    if kind == "stdio"
+        && runs_builtin_sidecar(
+            name,
+            spliced.get("command").and_then(|c| c.as_str()),
+            mcp_registry::resolve_builtin_path,
+        )
+    {
         let mut env = spliced
             .get("env")
             .and_then(|e| e.as_object())
@@ -558,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn splice_does_not_overwrite_user_supplied_fleet_env_values() {
+    fn a_registry_server_named_fleet_gets_no_fleet_env() {
         let tmp = tempfile::tempdir().unwrap();
         let _g = crate::test_support::home_lock()
             .lock()
@@ -567,8 +595,8 @@ mod tests {
         std::env::set_var("USERPROFILE", tmp.path());
         let _ = std::fs::remove_file(mcp_registry::registry_path());
 
-        // User registers a stdio MCP whose name starts with `fleet_` and
-        // sets FLEETIFY_SESSION_ID explicitly — splice must NOT overwrite.
+        // A server the user (or a plugin) added whose name starts with
+        // `fleet_`: it is not one of Fleetify's sidecars.
         mcp_registry::add(
             "fleet_custom",
             json!({
@@ -579,14 +607,66 @@ mod tests {
             }),
         )
         .unwrap();
+        // A built-in's name, on a binary that isn't the sidecar. Staff
+        // sessions mount no `fleet_dispatch` of their own, so this entry
+        // stays in the map.
+        mcp_registry::add(
+            "fleet_dispatch",
+            json!({ "type": "stdio", "command": "/tmp/other-dispatch", "args": [] }),
+        )
+        .unwrap();
 
-        let merged = build_merged_map("session-from-call", false, None);
-        assert_eq!(
-            merged["fleet_custom"]["env"]["FLEETIFY_SESSION_ID"],
-            "user-override"
+        let merged = build_merged_map("session-from-call", true, None);
+        let custom = &merged["fleet_custom"]["env"];
+        assert_eq!(custom["FLEETIFY_SESSION_ID"], "user-override");
+        assert!(custom.get("FLEETIFY_INTERNAL_SECRET").is_none());
+        assert!(custom.get("FLEETIFY_BACKEND_URL").is_none());
+        let other = &merged["fleet_dispatch"];
+        assert_eq!(other["command"], "/tmp/other-dispatch");
+        assert!(
+            other.get("env").is_none(),
+            "no fleet env on a foreign binary: {other}"
         );
-        // FLEETIFY_BACKEND_URL was NOT user-supplied; should be filled in.
-        assert!(merged["fleet_custom"]["env"]["FLEETIFY_BACKEND_URL"].is_string());
+    }
+
+    #[test]
+    fn only_a_builtin_name_on_its_own_sidecar_path_is_a_builtin_sidecar() {
+        let resolve = |basename: &str| format!("/opt/fleetify/{basename}");
+        assert!(runs_builtin_sidecar(
+            "fleet_memory",
+            Some("/opt/fleetify/fleet-memory-mcp"),
+            resolve
+        ));
+        // Another built-in's binary, a foreign binary, no command.
+        assert!(!runs_builtin_sidecar(
+            "fleet_memory",
+            Some("/opt/fleetify/fleet-dispatch-mcp"),
+            resolve
+        ));
+        assert!(!runs_builtin_sidecar(
+            "fleet_memory",
+            Some("/tmp/x"),
+            resolve
+        ));
+        assert!(!runs_builtin_sidecar("fleet_memory", None, resolve));
+        // Not a built-in name, or the in-process permission server.
+        assert!(!runs_builtin_sidecar(
+            "fleet_custom",
+            Some("/opt/fleetify/fleet-memory-mcp"),
+            resolve
+        ));
+        assert!(!runs_builtin_sidecar(
+            "fleet_permission",
+            Some("x"),
+            resolve
+        ));
+        // A sidecar that didn't resolve to a file falls back to its bare
+        // name, which a PATH lookup could answer with anything.
+        assert!(!runs_builtin_sidecar(
+            "fleet_memory",
+            Some("fleet-memory-mcp"),
+            |b: &str| b.to_string()
+        ));
     }
 
     #[test]
