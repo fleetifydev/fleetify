@@ -128,15 +128,35 @@ impl Latest {
 /// `since` ([`claude::list_live`]), so what it leaves out as Fleetify's own
 /// processes is what was registered while it ran.
 pub(crate) async fn shared_listing(pool: &SqlitePool) -> Vec<AccountListing> {
+    let pool = pool.clone();
+    shared_listing_in(
+        &LATEST,
+        move || async move { claude::list_live(&pool).await },
+    )
+    .await
+}
+
+/// [`shared_listing`] over the listings `latest` keeps, where `list` starts
+/// a listing. The guard's own are in [`LATEST`], and `list` is
+/// [`claude::list_live`]; a test brings a listing of its own, which needs no
+/// `claude`, and the latest listing that goes with it.
+async fn shared_listing_in<L, F>(
+    latest: &tokio::sync::Mutex<Latest>,
+    list: L,
+) -> Vec<AccountListing>
+where
+    L: FnOnce() -> F,
+    F: Future<Output = Vec<AccountListing>> + Send + 'static,
+{
     let arrived = tokio::time::Instant::now();
-    let mut latest = LATEST.lock().await;
+    let mut latest = latest.lock().await;
     latest.settle().await;
     if let Some(listings) = latest.answer_for(arrived) {
         return listings;
     }
-    let pool = pool.clone();
+    let listing = list();
     latest.running = Some(tokio::spawn(async move {
-        let listings = claude::list_live(&pool).await;
+        let listings = listing.await;
         (tokio::time::Instant::now(), listings)
     }));
     latest.settle().await;
@@ -2055,12 +2075,100 @@ mod tests {
         );
     }
 
+    /// What [`shared_listing_in`] answers the checks of these tests with:
+    /// listing `n`, which tells one listing from another.
+    fn listing_number(n: usize) -> Vec<AccountListing> {
+        vec![AccountListing {
+            account_id: Some(format!("listing {n}")),
+            sessions: Ok(Vec::new()),
+        }]
+    }
+
+    /// How long a listing of these tests takes, on the paused clock.
+    const A_LISTING_TAKES: Duration = Duration::from_millis(100);
+
     /// L-10: checks that want a listing at about the same time share one.
     /// A check that comes while a listing runs waits for it, and one that
-    /// comes right after it is over takes its answer: a Fleet broadcast
-    /// checks many rows at once, and each check would otherwise start a
-    /// `claude` per account. A check that comes later lists again. Against
-    /// a stand-in `claude` on PATH, under two accounts.
+    /// comes less than [`REUSE_FOR`] after it was over takes its answer: a
+    /// Fleet broadcast checks many rows at once, and each check would
+    /// otherwise start a `claude` per account. A check that comes later
+    /// lists again. Over a listing of the test's own, on a paused clock,
+    /// which runs on every platform.
+    #[tokio::test(start_paused = true)]
+    async fn checks_at_about_the_same_time_take_the_same_listing() {
+        let latest = tokio::sync::Mutex::new(Latest {
+            running: None,
+            done: None,
+        });
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        let list = || {
+            let n = started.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            async move {
+                tokio::time::sleep(A_LISTING_TAKES).await;
+                listing_number(n)
+            }
+        };
+
+        let (first, second) = tokio::join!(
+            shared_listing_in(&latest, list),
+            shared_listing_in(&latest, list)
+        );
+        assert_eq!((first, second), (listing_number(1), listing_number(1)));
+
+        // Right as it is over, and a moment before that stops counting.
+        assert_eq!(shared_listing_in(&latest, list).await, listing_number(1));
+        tokio::time::sleep(REUSE_FOR - Duration::from_millis(1)).await;
+        assert_eq!(shared_listing_in(&latest, list).await, listing_number(1));
+
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(shared_listing_in(&latest, list).await, listing_number(2));
+    }
+
+    /// A check given up on while it waits for its listing (its sender is
+    /// gone, say) leaves that listing running. The next check takes its
+    /// answer instead of starting another after waiting for it. A listing
+    /// left that way and over long before the next check comes is no
+    /// answer for it: that check lists again. Over a listing of the test's
+    /// own, on a paused clock, which runs on every platform.
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_given_up_on_answers_the_next_check_while_it_is_fresh() {
+        let latest = tokio::sync::Mutex::new(Latest {
+            running: None,
+            done: None,
+        });
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        let list = || {
+            let n = started.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            async move {
+                tokio::time::sleep(A_LISTING_TAKES).await;
+                listing_number(n)
+            }
+        };
+        let given_up_on =
+            |latest| tokio::time::timeout(A_LISTING_TAKES / 2, shared_listing_in(latest, list));
+
+        assert!(
+            given_up_on(&latest).await.is_err(),
+            "the check was given up on"
+        );
+        assert_eq!(shared_listing_in(&latest, list).await, listing_number(1));
+
+        // Past the time that answer is taken again, a check given up on
+        // starts a listing of its own. It is over 100 ms after it starts,
+        // and the next check comes more than REUSE_FOR after that.
+        tokio::time::sleep(REUSE_FOR).await;
+        assert!(
+            given_up_on(&latest).await.is_err(),
+            "the check was given up on"
+        );
+        tokio::time::sleep(A_LISTING_TAKES + REUSE_FOR).await;
+        assert_eq!(shared_listing_in(&latest, list).await, listing_number(3));
+    }
+
+    /// The listing shared with `claude` behind it: two checks at once start
+    /// one `claude` per account, and a check that comes later lists again.
+    /// Against a stand-in `claude` on PATH, under two accounts. When a
+    /// listing's answer is taken again is the test above's.
     #[cfg(unix)]
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
@@ -2090,9 +2198,6 @@ mod tests {
         assert_eq!(first, GuardOutcome::Clear);
         assert_eq!(second, GuardOutcome::Clear);
         assert_eq!(cli.runs(), 2, "one run per account, for both checks");
-
-        assert_eq!(check(&pool, &s).await, GuardOutcome::Clear);
-        assert_eq!(cli.runs(), 2, "a check right after takes the same answer");
 
         tokio::time::sleep(REUSE_FOR + Duration::from_millis(100)).await;
         assert_eq!(check(&pool, &s).await, GuardOutcome::Clear);
@@ -2141,16 +2246,17 @@ mod tests {
             () = later.started(1) => {}
         }
         later.release();
-        loop {
-            let over = LATEST
-                .lock()
-                .await
-                .running
-                .as_ref()
-                .is_some_and(|task| task.is_finished());
-            if over {
-                break;
-            }
+        // As long as `StandInClaude::started` waits, at most.
+        let mut waited = 0;
+        while !LATEST
+            .lock()
+            .await
+            .running
+            .as_ref()
+            .is_some_and(|task| task.is_finished())
+        {
+            waited += 1;
+            assert!(waited < 1500, "the listing given up on never ended");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         tokio::time::sleep(REUSE_FOR + Duration::from_millis(100)).await;
