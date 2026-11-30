@@ -11,6 +11,12 @@ pub(crate) fn host_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$").expect("host_re"))
 }
+/// `Host` names from `~/.ssh/config`, which commonly use `_` (`my_server`).
+/// Still no leading `-`, whitespace or shell metacharacters.
+pub(crate) fn alias_re() -> &'static regex::Regex {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*$").expect("alias_re"))
+}
 pub(crate) fn user_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9._-]+$").expect("user_re"))
@@ -167,7 +173,10 @@ const USER_MAX_LEN: usize = 64;
 const IDENTITY_MAX_LEN: usize = 512;
 
 fn valid_host(h: &str) -> bool {
-    !h.is_empty() && h.len() <= HOST_MAX_LEN && host_re().is_match(h)
+    h.len() <= HOST_MAX_LEN && host_re().is_match(h)
+}
+fn valid_alias(a: &str) -> bool {
+    a.len() <= HOST_MAX_LEN && alias_re().is_match(a)
 }
 
 impl ConnectionInput {
@@ -178,14 +187,14 @@ impl ConnectionInput {
             return Err("Give the server a name.".into());
         }
         if name.chars().count() > NAME_MAX_CHARS {
-            return Err("Keep the name under 64 characters.".into());
+            return Err("Keep the name to 64 characters or fewer.".into());
         }
-        let host = match (self.ssh_alias.as_deref(), self.host.as_deref()) {
-            (Some(alias), None) => alias,
-            (None, Some(host)) => host,
+        let valid = match (self.ssh_alias.as_deref(), self.host.as_deref()) {
+            (Some(alias), None) => valid_alias(alias),
+            (None, Some(host)) => valid_host(host),
             _ => return Err("Pick a host from your SSH config or enter a host name.".into()),
         };
-        if !valid_host(host) {
+        if !valid {
             return Err("That host name isn't valid.".into());
         }
         if let Some(user) = self.user.as_deref() {
@@ -306,7 +315,7 @@ mod tests {
         i.name = "x".repeat(65);
         assert_eq!(
             i.validate().unwrap_err(),
-            "Keep the name under 64 characters."
+            "Keep the name to 64 characters or fewer."
         );
         i.name = format!("  {}  ", "x".repeat(64));
         assert!(i.validate().is_ok(), "the name is measured trimmed");
@@ -324,6 +333,30 @@ mod tests {
         i.host = None;
         i.ssh_alias = Some("-F/tmp/x".into());
         assert_eq!(i.validate().unwrap_err(), "That host name isn't valid.");
+    }
+
+    #[test]
+    fn aliases_from_ssh_config_may_use_underscores() {
+        let alias = |a: &str| {
+            let mut i = input("x");
+            i.host = None;
+            i.ssh_alias = Some(a.into());
+            i.validate()
+        };
+        for ok in ["my_server", "prod.eu-1", "_internal", "box+1"] {
+            assert!(alias(ok).is_ok(), "{ok}");
+        }
+        for bad in ["-oProxyCommand=x", "a b", "a;b", ""] {
+            assert_eq!(
+                alias(bad).unwrap_err(),
+                "That host name isn't valid.",
+                "{bad:?}"
+            );
+        }
+        assert!(alias(&"a".repeat(254)).is_err(), "longer than 253");
+        let mut i = input("x");
+        i.host = Some("_internal".into());
+        assert!(i.validate().is_err(), "a manual host keeps the host rule");
     }
 
     #[test]
