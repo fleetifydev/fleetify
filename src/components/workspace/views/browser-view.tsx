@@ -21,6 +21,7 @@ import {
   selectModeLabel, selectModeMenuLabel, type SelectMode,
 } from "@/lib/element-ref";
 import { withApiTokenQuery } from "@/lib/api-token";
+import { browserUrlAllowed } from "@/lib/browser-url";
 import { useAppStore } from "@/stores/app-store";
 
 /* ── Browser pane ──
@@ -140,7 +141,13 @@ function BrowserView() {
   }, [measure]);
 
   // Create the embedded webview if needed, else navigate the existing one.
+  // Every URL the panel opens passes the URL policy first (lib/browser-url;
+  // the shell applies it again): the address bar's and the agent's mirror.
   const openOrNavigate = useCallback((url: string) => {
+    if (!browserUrlAllowed(url)) {
+      setErr("This address can't be opened in the browser panel.");
+      return;
+    }
     if (activeRef.current) {
       void tauriInvoke("browser_embed_navigate", { url });
       return;
@@ -227,7 +234,8 @@ function BrowserView() {
         socket.onmessage = (ev) => {
           try {
             const m = JSON.parse(typeof ev.data === "string" ? ev.data : "") as { type?: string; url?: string };
-            if (m.type === "url" && typeof m.url === "string" && m.url && m.url !== lastMirror.current) {
+            if (m.type === "url" && typeof m.url === "string" && m.url && m.url !== lastMirror.current
+              && browserUrlAllowed(m.url)) {
               lastMirror.current = m.url;
               setEditUrl(m.url);
               openOrNavigate(m.url);

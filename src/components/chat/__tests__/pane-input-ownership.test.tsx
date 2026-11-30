@@ -441,10 +441,12 @@ describe("A browser pick goes to the composer of the pane whose browser made it"
     for (const listener of pickListeners) listener({ payload: encodeURIComponent(JSON.stringify(PICK)) });
   });
 
-  /** Loads a page in a browser view, which enables Select, then arms it. */
+  /** Loads a page in a browser view, which enables Select, then arms it.
+   *  A dev server's page: the panel never opens the app's own origin, which
+   *  is localhost:3000 here. */
   async function armSelect(view: Pick<typeof screen, "getByPlaceholderText" | "getByTitle">) {
     const url = view.getByPlaceholderText("Search or enter URL");
-    fireEvent.change(url, { target: { value: "localhost:3000" } });
+    fireEvent.change(url, { target: { value: "localhost:5173" } });
     fireEvent.keyDown(url, { key: "Enter" });
     await act(async () => {});
     fireEvent.click(view.getByTitle("Select an element → composer"));
