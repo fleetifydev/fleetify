@@ -6,10 +6,12 @@
 //! neither the backend, axum, Tauri nor an agent bridge.
 
 pub mod clock;
+pub mod command;
 pub mod log;
 pub mod state;
 
 pub use clock::{Clock, SystemClock};
+pub use command::{admit, Admission, Command, CommandOutcome, ControlOp, Op, RejectReason};
 pub use log::{
     chain_hash, ChainStatus, LogPos, LogStore, LogWriter, Record, RecordKind, Remembered,
     SessionMeta, StoreError, Tail,

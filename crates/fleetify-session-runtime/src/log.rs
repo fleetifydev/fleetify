@@ -401,6 +401,46 @@ impl LogStore {
         Ok(live)
     }
 
+    /// Where the session's log recorded the command `command_id`, from its
+    /// dedup row, or `None` when there is no row: the command was never
+    /// recorded, or its row was purged ([`purge_commands`](Self::purge_commands))
+    /// or deleted with its session.
+    pub async fn command_pos(
+        &self,
+        session_id: &str,
+        command_id: &str,
+    ) -> Result<Option<LogPos>, StoreError> {
+        let Some(row) =
+            sqlx::query("SELECT epoch, seq FROM commands WHERE session_id = ? AND command_id = ?")
+                .bind(session_id)
+                .bind(command_id)
+                .fetch_optional(&self.pool)
+                .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(LogPos {
+            epoch: row.try_get("epoch")?,
+            seq: row.try_get("seq")?,
+        }))
+    }
+
+    /// Deletes every session's dedup rows whose command expired before
+    /// `now_ms` (`expires_at_ms < now_ms`), and returns how many it deleted.
+    /// Such a command can't arrive any more: a retry of it is refused as
+    /// expired ([`admit`](crate::command::admit)), so it still never runs
+    /// twice.
+    pub async fn purge_commands(&self, now_ms: i64) -> Result<u64, StoreError> {
+        let mut tx = self.write_tx().await?;
+        let deleted = sqlx::query("DELETE FROM commands WHERE expires_at_ms < ?")
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok(deleted)
+    }
+
     /// Deletes the session's records, its command dedup rows and its meta row.
     pub async fn delete_session(&self, session_id: &str) -> Result<(), StoreError> {
         let mut tx = self.write_tx().await?;
