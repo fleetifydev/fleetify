@@ -364,9 +364,10 @@ async fn list_dir(
     Json(body): Json<ListDirBody>,
 ) -> Result<Json<Value>, Failure> {
     let conn = owned(&st, &user.id, &id).await?;
+    // Not trimmed: a name can start or end with a space.
     let path = body
         .path
-        .and_then(trimmed)
+        .filter(|p| !p.is_empty())
         .or_else(|| conn.default_path.clone())
         .unwrap_or_else(|| "~".to_owned());
     let lease = st.remote.lease(&conn, true).await?;
@@ -391,15 +392,23 @@ async fn list_dir(
         .into());
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let (marks, listing): (Vec<&str>, Vec<&str>) =
-        stdout.lines().partition(|l| l.starts_with(CWD_MARK));
-    let listed = marks
-        .first()
-        .and_then(|l| l.strip_prefix(CWD_MARK))
-        .filter(|cwd| !cwd.is_empty())
-        .map_or(path, str::to_owned);
-    let entries = super::parse_dir_listing(&listing.join("\n"));
+    let (cwd, listing) = split_listing(&stdout);
+    let listed = cwd.map_or(path, str::to_owned);
+    let entries = super::parse_dir_listing(listing);
     Ok(Json(json!({ "path": listed, "entries": entries })))
+}
+
+/// The listing script's output split into the folder it listed and the
+/// listing. Only the last line can name the folder: an earlier one that
+/// looks like it is part of a file's name, which can hold anything,
+/// newlines included.
+fn split_listing(stdout: &str) -> (Option<&str>, &str) {
+    let out = stdout.strip_suffix('\n').unwrap_or(stdout);
+    let (listing, last) = out.rsplit_once('\n').unwrap_or(("", out));
+    match last.strip_prefix(CWD_MARK) {
+        Some(cwd) => (Some(cwd).filter(|cwd| !cwd.is_empty()), listing),
+        None => (None, stdout),
+    }
 }
 
 /// `path` as the listing script's `cd` takes it: shell-quoted, with a
@@ -427,15 +436,18 @@ async fn ssh_config_hosts(
         .filter_map(|c| c.ssh_alias)
         .collect();
     let hosts = config_hosts(st.remote.home())
+        .await
         .into_iter()
         .filter(|h| alias_re().is_match(&h.alias) && !saved.contains(&h.alias))
         .collect();
     Ok(Json(hosts))
 }
 
+/// Each host is read on its own: one the old tab stored badly (its port
+/// had no upper bound) is skipped, not the whole import.
 #[derive(Deserialize)]
 struct ImportBody {
-    hosts: Vec<LegacyHost>,
+    hosts: Vec<Value>,
 }
 
 /// `POST /api/remote/import`: the old Remote tab's hosts, once.
@@ -444,10 +456,19 @@ async fn import(
     AuthUser(user): AuthUser,
     Json(body): Json<ImportBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let (imported, skipped) = store::import_legacy(&st.auth.pool, Some(&user.id), &body.hosts)
+    let total = body.hosts.len();
+    let hosts: Vec<LegacyHost> = body
+        .hosts
+        .into_iter()
+        .filter_map(|h| serde_json::from_value(h).ok())
+        .collect();
+    let unreadable = total - hosts.len();
+    let (imported, skipped) = store::import_legacy(&st.auth.pool, Some(&user.id), &hosts)
         .await
         .map_err(store_error)?;
-    Ok(Json(json!({ "imported": imported, "skipped": skipped })))
+    Ok(Json(
+        json!({ "imported": imported, "skipped": skipped + unreadable }),
+    ))
 }
 
 /// No `Debug`: the token must not reach a log.
@@ -1012,6 +1033,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_import_skips_the_hosts_it_cant_read_and_keeps_the_rest() {
+        let st = app_state().await;
+        // The old panel stored ports without an upper bound.
+        let body = json!({"hosts": [
+            {"host": "a.example", "user": "u"},
+            {"host": "b.example", "user": "u", "port": 70000},
+            {"host": "c.example", "user": "u", "port": 2222, "label": "c"},
+            {"host": "d.example"}
+        ]});
+        let body = Json(serde_json::from_value(body).expect("the body parses"));
+        let (status, counts) =
+            read(import(State(st.clone()), me(), body).await.into_response()).await;
+        assert_eq!(status, StatusCode::OK, "{counts}");
+        assert_eq!(counts, json!({"imported": 2, "skipped": 2}));
+        let (_, listed) = read(list(State(st.clone()), me()).await.into_response()).await;
+        let hosts: Vec<&str> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["host"].as_str().unwrap())
+            .collect();
+        assert_eq!(hosts, ["a.example", "c.example"]);
+    }
+
+    #[tokio::test]
     async fn the_askpass_route_answers_through_the_broker() {
         let logs = LogCapture::start();
         let st = app_state().await;
@@ -1341,6 +1387,43 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(body["error"]["kind"], "other");
         assert_eq!(body["error"]["message"], "Couldn't open /no/such/folder.");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn names_in_the_folder_are_listed_as_they_are() {
+        let mut st = app_state().await;
+        let fake = use_fake_ssh(&mut st);
+        let dir = fake.home().join("box");
+        std::fs::create_dir_all(dir.join(" padded ")).unwrap();
+        // Names that look like the line naming the folder listed.
+        std::fs::write(dir.join("@@FLEETIFY cwd=spoofed"), "").unwrap();
+        std::fs::write(dir.join("evil\n@@FLEETIFY cwd=x"), "").unwrap();
+        let c = saved(&st, crate::test_support::ME, "box", "good.test").await;
+        let list_at = |path: &str| {
+            let body = ListDirBody {
+                path: Some(path.to_owned()),
+            };
+            list_dir(State(st.clone()), me(), Path(c.id.clone()), Json(body))
+        };
+
+        let (status, listed) = read(list_at("~/box").await.into_response()).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        assert_eq!(listed["path"], dir.to_string_lossy().as_ref());
+        let names: Vec<&str> = listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"@@FLEETIFY cwd=spoofed"), "{listed}");
+        assert!(names.contains(&" padded "), "{listed}");
+
+        // The name as listed opens, spaces at its ends and all.
+        let padded = dir.join(" padded ");
+        let (status, listed) = read(list_at(&padded.to_string_lossy()).await.into_response()).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        assert_eq!(listed["path"], padded.to_string_lossy().as_ref());
     }
 
     #[cfg(unix)]

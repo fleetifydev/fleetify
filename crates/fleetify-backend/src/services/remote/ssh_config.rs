@@ -19,8 +19,9 @@ pub struct ConfigHost {
 
 /// The hosts in `<home>/.ssh/config`; none when it is missing or
 /// unreadable.
-pub fn config_hosts(home: &Path) -> Vec<ConfigHost> {
-    std::fs::read_to_string(home.join(".ssh").join("config"))
+pub async fn config_hosts(home: &Path) -> Vec<ConfigHost> {
+    tokio::fs::read_to_string(home.join(".ssh").join("config"))
+        .await
         .map(|text| parse_ssh_config(&text))
         .unwrap_or_default()
 }
@@ -165,13 +166,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn config_hosts_reads_the_homes_ssh_config() {
+    #[tokio::test]
+    async fn config_hosts_reads_the_homes_ssh_config() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(config_hosts(home.path()), [], "no config, no hosts");
+        assert_eq!(config_hosts(home.path()).await, [], "no config, no hosts");
         std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
         std::fs::write(home.path().join(".ssh/config"), "Host pi\n  User me\n").unwrap();
-        let hosts = config_hosts(home.path());
+        let hosts = config_hosts(home.path()).await;
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].alias, "pi");
         assert_eq!(hosts[0].user.as_deref(), Some("me"));
