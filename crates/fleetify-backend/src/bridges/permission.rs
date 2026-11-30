@@ -187,12 +187,10 @@ pub struct Subject {
     pub always_key: Option<String>,
 }
 
-/// Joins the parts of an always-allow key. A control character, so a
-/// command or path can't run one part into the next.
-const KEY_SEP: &str = "\u{1f}";
-
+/// An always-allow key from its parts, as a JSON array: no command, path
+/// or agent-chosen title can run one part into the next.
 fn key(parts: &[&str]) -> String {
-    parts.join(KEY_SEP)
+    serde_json::to_string(parts).unwrap_or_default()
 }
 
 /// Read the prompt for `tool_name` with `input`. Three callers pass three
@@ -724,6 +722,22 @@ mod tests {
         assert!(shown[0]["command"].as_str().unwrap().contains(&long));
         assert_eq!(shown[0]["input"], input);
         assert_eq!(shown[0]["can_always_allow"], true);
+    }
+
+    /// An agent chooses its tool call's title and kind as well as the
+    /// command, so the key's parts must stay apart: moving text from one
+    /// part to the next makes a different key.
+    #[test]
+    fn keys_keep_their_parts_apart() {
+        let call = |kind: &str, command: &str| {
+            json!({
+                "sessionId": "s", "options": [],
+                "toolCall": {"title": "a", "kind": kind, "rawInput": {"command": command}},
+            })
+        };
+        let approved = subject("a", &call("b\u{1f}a", "c"));
+        let shifted = subject("a", &call("b", "a\u{1f}c"));
+        assert_ne!(approved.always_key, shifted.always_key);
     }
 
     #[test]
