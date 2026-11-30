@@ -16,6 +16,7 @@ import { getPluginDetail } from "@/lib/plugin-api";
 import { useAppStore } from "@/stores/app-store";
 import { usePluginStore } from "@/stores/plugin-store";
 import { InstallDialog } from "../install/InstallDialog";
+import { UpdateReviewDialog } from "../install/InventoryReview";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { SecretsEditor } from "./SecretsEditor";
 import { ChangelogBody } from "./ChangelogBody";
@@ -312,6 +313,7 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
         />
       </div>
 
+      <UpdateReviewDialog />
       {installOpen && (
         <InstallDialog
           source_id={detail.source_id}

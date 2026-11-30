@@ -47,7 +47,7 @@ beforeEach(() => {
   applyUpdateMock.mockReset().mockResolvedValue({ ok: true, version: "x" });
   fetchInstallsMock.mockReset().mockResolvedValue([]);
   listCatalogMock.mockReset().mockResolvedValue([]);
-  usePluginStore.setState({ installs: [], catalog: [] });
+  usePluginStore.setState({ installs: [], catalog: [], heldUpdates: {}, updateReview: null });
 });
 
 describe("autoUpdateSweep", () => {
@@ -71,6 +71,45 @@ describe("autoUpdateSweep", () => {
     await usePluginStore.getState().autoUpdateSweep();
     const applied = applyUpdateMock.mock.calls.map((c: any[]) => c[0]).sort();
     expect(applied).toEqual(["safe"]);
+    // Unattended, and naming the version the catalog listed.
+    expect(applyUpdateMock).toHaveBeenCalledWith(
+      "safe", expect.objectContaining({ unattended: true, expected_version: "0.2.0" }),
+    );
+  });
+
+  it("an update the backend holds for review waits, with its reasons", async () => {
+    usePluginStore.setState({
+      installs: [
+        install({ plugin_name: "held", version: "0.1.0" }),
+        install({ plugin_name: "big", version: "0.1.0" }),
+      ],
+      catalog: [cat({ plugin_name: "held", version: "0.2.0" }), cat({ plugin_name: "big", version: "0.2.0" })],
+      heldUpdates: {},
+    });
+    applyUpdateMock.mockReset().mockImplementation((id: string) => Promise.reject(
+      Object.assign(new Error("held"), {
+        status: 409,
+        body: id === "held"
+          ? { code: "update_needs_review", detail: "d", reasons: ["adds the MCP server x"] }
+          : { code: "inventory_exceeds_declared", detail: "d", inventory: {}, excess: [], fingerprint: "f" },
+      }),
+    ));
+    await usePluginStore.getState().autoUpdateSweep();
+    expect(usePluginStore.getState().heldUpdates).toEqual({
+      held: ["adds the MCP server x"],
+      big: ["ships more than its listing shows"],
+    });
+    expect(usePluginStore.getState().updateReview).toBeNull();
+  });
+
+  it("a catalog version declaring a new MCP server is not even tried", async () => {
+    const d = (mcp: number) => ({ mcp_servers: mcp, templates: 0, workflows: 0, prompts: 0, providers: {} });
+    usePluginStore.setState({
+      installs: [install({ plugin_name: "p", version: "0.1.0", manifest: { requires_secrets: [], declares: d(1) } })],
+      catalog: [{ ...cat({ plugin_name: "p", version: "0.2.0" }), manifest: { name: "p", version: "0.2.0", requires_secrets: [], declares: d(2) } }],
+    });
+    await usePluginStore.getState().autoUpdateSweep();
+    expect(applyUpdateMock).not.toHaveBeenCalled();
   });
 
   it("a second concurrent sweep is a no-op while one is in flight", async () => {

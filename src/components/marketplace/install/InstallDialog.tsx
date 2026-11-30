@@ -28,6 +28,8 @@ import type { PluginInstall, PluginManifest } from "@/types/plugin";
 import { pluginLabel } from "@/types/plugin";
 import { safeExternalUrl } from "@/lib/utils";
 import { followLink } from "@/components/markdown-link";
+import { approvalConflict, type InventoryReview } from "@/lib/plugin-update";
+import { InventoryList } from "./InventoryReview";
 
 interface Props {
   source_id: string;
@@ -52,6 +54,7 @@ const COMPONENT_LABELS = {
   templates: "agent template",
   workflows: "workflow",
   skills: "skill",
+  commands: "command",
   prompts: "Codex prompt",
   hooks: "hook",
 } as const;
@@ -62,13 +65,14 @@ function aggregateCounts(d: PluginManifest["declares"]) {
   // `prompts` is the Fleetify-native cross-cutting count (Codex's on-disk
   // prompts are materialized from its `commands` slot).
   const pv = Object.values(d.providers ?? {});
-  const sum = (f: (p: { skills: number; hooks: number }) => number) =>
-    pv.reduce((s, p) => s + f(p), 0);
+  const sum = (f: (p: { skills: number; commands: number; hooks: number }) => number) =>
+    pv.reduce((s, p) => s + (f(p) ?? 0), 0);
   return {
     mcp_servers: d.mcp_servers,
     templates: d.templates,
     workflows: d.workflows,
     skills: sum((p) => p.skills),
+    commands: sum((p) => p.commands),
     prompts: d.prompts,
     hooks: sum((p) => p.hooks),
   };
@@ -123,6 +127,9 @@ export function InstallDialog({
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Set when the plugin's files hold more than this dialog listed: the
+  // next submit installs exactly that inventory, by its fingerprint.
+  const [review, setReview] = useState<InventoryReview | null>(null);
 
   const togglePath = (path: string) => {
     setSelectedPaths(prev =>
@@ -186,6 +193,11 @@ export function InstallDialog({
         source_id, plugin_path,
         scope: first,
         secrets,
+        // What this dialog showed: the backend installs only that, or
+        // returns the real inventory for the user to confirm.
+        expected_version: manifest.version,
+        expected_declares: manifest.declares,
+        ...(review ? { confirm_inventory: review.fingerprint } : {}),
       });
       const failed: string[] = [];
       for (const s of rest) {
@@ -206,6 +218,11 @@ export function InstallDialog({
       }
       onSuccess();
     } catch (e: unknown) {
+      const conflict = approvalConflict(e);
+      if (conflict?.code === "inventory_exceeds_declared") {
+        setReview(conflict);
+        return;
+      }
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
     } finally {
@@ -312,6 +329,10 @@ export function InstallDialog({
             </ul>
           </div>
         )}
+
+        {/* The plugin's files hold more than listed above: show what it
+            really installs before the user goes ahead. */}
+        {!isAddScopeMode && review && <InventoryList review={review} />}
 
         {/* Required secrets — only on fresh install. Add-scope reuses
             the secrets that were stored at first install. */}
@@ -467,7 +488,7 @@ export function InstallDialog({
           >
             {busy
               ? (isAddScopeMode ? "Adding…" : "Installing…")
-              : (isAddScopeMode ? "Add scope" : "Install")}
+              : (isAddScopeMode ? "Add scope" : review ? "Install anyway" : "Install")}
           </button>
         </div>
       </form>

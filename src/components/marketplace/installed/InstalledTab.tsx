@@ -18,6 +18,7 @@ import type { PluginInstall } from "@/types/plugin";
 import { pluginLabel, totalDeclaredComponents } from "@/types/plugin";
 import { InstallDialog } from "../install/InstallDialog";
 import { UninstallDialog } from "../install/UninstallDialog";
+import { UpdateReviewDialog } from "../install/InventoryReview";
 
 interface Props {
   onOpenDetail: (source_id: string, plugin_path: string) => void;
@@ -48,6 +49,7 @@ export function InstalledTab({ onOpenDetail }: Props) {
   }
 
   return (
+    <>
     <div style={{
       borderRadius: 10,
       border: "1px solid var(--sidebar-border)",
@@ -82,6 +84,8 @@ export function InstalledTab({ onOpenDetail }: Props) {
         />
       ))}
     </div>
+    <UpdateReviewDialog />
+    </>
   );
 }
 
@@ -96,6 +100,8 @@ function InstalledRow({
 }) {
   const setMasterEnabled = usePluginStore(s => s.setMasterEnabled);
   const sources = usePluginStore(s => s.sources);
+  // Why the launch sweep left this update for the user, if it did.
+  const held = usePluginStore(s => s.heldUpdates[install.id]);
   const [hover, setHover] = useState(false);
   const [addScopeOpen, setAddScopeOpen] = useState(false);
   const [uninstallOpen, setUninstallOpen] = useState(false);
@@ -198,6 +204,11 @@ function InstalledRow({
             </span>
           )}
         </div>
+        {update && held && (
+          <div style={{ fontSize: 11, color: "#facc15", marginTop: 3 }}>
+            Update waiting for you: it {held.join("; ")}
+          </div>
+        )}
       </div>
 
       <MasterEnableToggle
@@ -216,7 +227,7 @@ function InstalledRow({
       {update && (
         <button
           onClick={(e) => { e.stopPropagation(); void onUpdate(); }}
-          title={update.isMajor || update.addsSecret ? "Review & update" : "Update"}
+          title={update.isMajor || update.addsSecret || held ? "Review & update" : "Update"}
           style={updateRowBtn}
         >Update</button>
       )}

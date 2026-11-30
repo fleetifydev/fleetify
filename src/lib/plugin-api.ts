@@ -1,7 +1,7 @@
 // Frontend HTTP client wrapping /api/plugins/* and /api/marketplace/*.
 import { apiFetch } from "./api";
 import type {
-  AddSourceResult, CatalogPlugin, MarketplaceSource, PluginDetail,
+  AddSourceResult, CatalogPlugin, Declares, MarketplaceSource, PluginDetail,
   PluginInstall, ScopeType, SecretStatus,
 } from "@/types/plugin";
 
@@ -88,11 +88,26 @@ export const getPluginDetail = (
 
 export const fetchInstalls = (): Promise<PluginInstall[]> => http("/api/plugins");
 
-export interface InstallRequest {
+/** What the user was shown, so the backend installs only that: the
+ *  listed version and component counts, and (after a review) the exact
+ *  real inventory the user confirmed. */
+export interface ShownToUser {
+  expected_version?: string;
+  expected_declares?: Declares;
+  confirm_inventory?: string;
+}
+
+export interface InstallRequest extends ShownToUser {
   source_id: string;
   plugin_path: string;
   scope: { scope_type: ScopeType; scope_id: string | null };
   secrets?: Record<string, string>;
+}
+
+export interface UpdateRequest extends ShownToUser {
+  /** Nobody is watching (the launch sweep): an update that adds or changes
+   *  an MCP server, a hook or a command is held for the user. */
+  unattended?: boolean;
 }
 
 export const installPlugin = (
@@ -117,8 +132,13 @@ export const uninstallScope = (
   );
 };
 
-export const applyUpdate = (id: string): Promise<{ ok: boolean; version: string }> =>
-  http(`/api/plugins/${encodeURIComponent(id)}/update`, { method: "POST" });
+export const applyUpdate = (
+  id: string, body: UpdateRequest = {},
+): Promise<{ ok: boolean; version: string }> =>
+  http(`/api/plugins/${encodeURIComponent(id)}/update`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 
 export const setAutoUpdate = (id: string, auto_update: boolean): Promise<void> =>
   http(`/api/plugins/${encodeURIComponent(id)}`, {
@@ -138,10 +158,11 @@ export const setPluginSecrets = (
     body: JSON.stringify({ secrets }),
   }).then(r => r.secrets);
 
-/** Master enable / disable. With ``enabled=false`` the backend tears
- *  down every scope's materialised state (skill dirs, hook entries,
- *  MCP rows, etc.) without dropping the install. ``enabled=true`` puts
- *  it all back using the same enablement rows. */
+/** Master enable / disable. With ``enabled=false`` the backend removes
+ *  the files the plugin wrote into the agents' homes (skills, commands,
+ *  sub-agents, hooks), stops mounting its MCP servers and hides its
+ *  templates, workflows and commands, without dropping the install.
+ *  ``enabled=true`` puts it all back. */
 export const setMasterEnabled = (id: string, enabled: boolean): Promise<void> =>
   http(`/api/plugins/${encodeURIComponent(id)}/enabled`, {
     method: "POST",

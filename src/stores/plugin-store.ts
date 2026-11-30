@@ -3,7 +3,10 @@
 import { create } from "zustand";
 import * as api from "@/lib/plugin-api";
 import { useMCPStore } from "@/stores/mcp-store";
-import { computeUpdateInfo, isSafeUpdate, type UpdateInfo } from "@/lib/plugin-update";
+import {
+  approvalConflict, computeUpdateInfo, isSafeUpdate,
+  type InventoryReview, type UpdateInfo,
+} from "@/lib/plugin-update";
 import type {
   CatalogPlugin, MarketplaceSource, PluginInstall, ScopeType,
 } from "@/types/plugin";
@@ -17,6 +20,16 @@ import type {
 // module-scoped flag rather than store state.
 let sweepInFlight = false;
 
+/** What the user was shown for an install's update: the catalog entry's
+ *  version and component counts. Empty when the catalog doesn't list it. */
+function shownFor(
+  installs: PluginInstall[], catalog: CatalogPlugin[], id: string,
+): api.ShownToUser {
+  const name = installs.find(i => i.id === id)?.plugin_name;
+  const c = catalog.find(e => e.manifest.name === name);
+  return c ? { expected_version: c.manifest.version, expected_declares: c.manifest.declares } : {};
+}
+
 interface State {
   installs: PluginInstall[];
   sources: MarketplaceSource[];
@@ -25,6 +38,12 @@ interface State {
   loadingSources: boolean;
   loadingCatalog: boolean;
   error: string | null;
+  /** Updates the launch sweep held for the user, keyed by install id, with
+   *  what they would add or change (MCP servers, hooks, commands). */
+  heldUpdates: Record<string, string[]>;
+  /** An update that ships more than its listing shows, waiting for the
+   *  user to confirm its real inventory. */
+  updateReview: { id: string; review: InventoryReview } | null;
 
   refreshAll: () => Promise<void>;
   refreshInstalls: () => Promise<void>;
@@ -35,7 +54,8 @@ interface State {
   uninstall: (id: string) => Promise<void>;
   uninstallScope: (id: string, scope_type: ScopeType, scope_id: string | null) => Promise<void>;
   setAutoUpdate: (id: string, value: boolean) => Promise<void>;
-  applyUpdate: (id: string) => Promise<void>;
+  applyUpdate: (id: string, opts?: { confirm_inventory?: string }) => Promise<void>;
+  dismissUpdateReview: () => void;
   autoUpdateSweep: () => Promise<void>;
   setMasterEnabled: (id: string, enabled: boolean) => Promise<void>;
   setScope: (id: string, scope_type: ScopeType, scope_id: string | null, enabled: boolean) => Promise<void>;
@@ -53,6 +73,8 @@ export const usePluginStore = create<State>((set, get) => ({
   loadingSources: false,
   loadingCatalog: false,
   error: null,
+  heldUpdates: {},
+  updateReview: null,
 
   refreshAll: async () => {
     await Promise.all([get().refreshInstalls(), get().refreshSources()]);
@@ -115,8 +137,25 @@ export const usePluginStore = create<State>((set, get) => ({
     await get().refreshInstalls();
   },
 
-  applyUpdate: async (id) => {
-    await api.applyUpdate(id);
+  applyUpdate: async (id, opts) => {
+    const { installs, catalog } = get();
+    try {
+      await api.applyUpdate(id, { ...shownFor(installs, catalog, id), ...opts });
+    } catch (e) {
+      const conflict = approvalConflict(e);
+      if (conflict?.code === "inventory_exceeds_declared") {
+        // It ships more than its listing shows: the review dialog lists what
+        // it really installs, and the user decides.
+        set({ updateReview: { id, review: conflict } });
+        return;
+      }
+      throw e;
+    }
+    set(s => {
+      const heldUpdates = { ...s.heldUpdates };
+      delete heldUpdates[id];
+      return { heldUpdates, updateReview: s.updateReview?.id === id ? null : s.updateReview };
+    });
     await get().refreshInstalls();
     // An update re-materializes the plugin's components, including any MCP
     // servers — same as a fresh install. Refresh + probe the MCP list so
@@ -125,6 +164,8 @@ export const usePluginStore = create<State>((set, get) => ({
     await mcp.fetchAll();
     void mcp.refresh();
   },
+
+  dismissUpdateReview: () => set({ updateReview: null }),
 
   autoUpdateSweep: async () => {
     if (sweepInFlight) return; // a sweep is already running — skip this one
@@ -138,10 +179,23 @@ export const usePluginStore = create<State>((set, get) => ({
         if (!c) return false;
         return isSafeUpdate(computeUpdateInfo(i, c));
       });
+      // Unattended: the backend holds an update that adds or changes a piece
+      // that runs code, or ships more than its listing shows. Those wait for
+      // the user, who applies them from the Installed tab.
+      const held: Record<string, string[]> = {};
       for (const i of safe) {
-        try { await api.applyUpdate(i.id); }
-        catch (e) { console.warn(`auto-update failed for ${i.id}`, e); }
+        try {
+          await api.applyUpdate(i.id, { ...shownFor(installs, catalog, i.id), unattended: true });
+        } catch (e) {
+          const conflict = approvalConflict(e);
+          if (conflict?.code === "update_needs_review") held[i.id] = conflict.reasons;
+          else if (conflict?.code === "inventory_exceeds_declared") {
+            held[i.id] = ["ships more than its listing shows"];
+          }
+          else console.warn(`auto-update failed for ${i.id}`, e);
+        }
       }
+      if (Object.keys(held).length) set(s => ({ heldUpdates: { ...s.heldUpdates, ...held } }));
       if (safe.length) {
         await get().refreshInstalls();
         // Mirror applyUpdate's MCP refresh once after the batch — any updated

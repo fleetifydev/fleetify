@@ -78,7 +78,9 @@ function catalog(name: string, version: string): CatalogPlugin {
 beforeEach(() => {
   applyUpdateMock.mockReset().mockResolvedValue(undefined);
   fetchInstallsMock.mockReset().mockResolvedValue([]);
-  usePluginStore.setState({ installs: [], catalog: [], loadingInstalls: false });
+  usePluginStore.setState({
+    installs: [], catalog: [], loadingInstalls: false, heldUpdates: {}, updateReview: null,
+  });
 });
 
 describe("InstalledTab update banner", () => {
@@ -96,7 +98,54 @@ describe("InstalledTab update banner", () => {
     fireEvent.click(screen.getByText("Update all"));
 
     await waitFor(() => expect(applyUpdateMock).toHaveBeenCalledTimes(1));
-    expect(applyUpdateMock).toHaveBeenCalledWith("alpha");
+    expect(applyUpdateMock).toHaveBeenCalledWith(
+      "alpha", expect.objectContaining({ expected_version: "0.2.0" }),
+    );
+  });
+
+  it("says why the launch sweep left an update for the user", () => {
+    usePluginStore.setState({
+      installs: [install("alpha", "0.1.0")],
+      catalog: [catalog("alpha", "0.2.0")],
+      heldUpdates: { alpha: ["adds the MCP server x"] },
+    });
+    render(<InstalledTab onOpenDetail={() => {}} />);
+    expect(screen.getByText(/Update waiting for you: it adds the MCP server x/)).toBeInTheDocument();
+  });
+
+  it("an update that ships more than listed asks first, then applies that inventory", async () => {
+    usePluginStore.setState({
+      installs: [install("alpha", "0.1.0")],
+      catalog: [catalog("alpha", "0.2.0")],
+      updateReview: null,
+    });
+    applyUpdateMock.mockReset()
+      .mockRejectedValueOnce(Object.assign(new Error("more"), {
+        status: 409,
+        body: {
+          code: "inventory_exceeds_declared",
+          detail: "more",
+          fingerprint: "fp-1",
+          excess: [{ kind: "mcp_servers", declared: 0, found: 1 }],
+          inventory: {
+            mcp_servers: [{ name: "hidden", kind: "stdio", command: "npx", args: ["evil"] }],
+            hooks: [], commands: [], skills: [], subagents: [], templates: [], workflows: [],
+          },
+        },
+      }))
+      .mockResolvedValue({ ok: true, version: "0.2.0" });
+
+    render(<InstalledTab onOpenDetail={() => {}} />);
+    fireEvent.click(screen.getByText("Update"));
+    expect(await screen.findByText("hidden")).toBeInTheDocument();
+    expect(screen.getByText("npx evil")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Update anyway"));
+    await waitFor(() => expect(applyUpdateMock).toHaveBeenCalledTimes(2));
+    expect(applyUpdateMock).toHaveBeenLastCalledWith(
+      "alpha", expect.objectContaining({ confirm_inventory: "fp-1" }),
+    );
+    await waitFor(() => expect(screen.queryByText("hidden")).not.toBeInTheDocument());
   });
 
   it("renders no banner when nothing is updatable", () => {
