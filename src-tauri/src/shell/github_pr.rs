@@ -71,15 +71,49 @@ pub fn parse_origin(url: &str) -> Option<Origin> {
     None
 }
 
-/// `https://x-access-token:<token>@<host>/<owner>/<repo>.git` for an
-/// ephemeral push URL. Never persisted to .git/config.
-pub fn token_injected_url(origin: &Origin, token: &str) -> String {
+/// The URL the PR push goes to: the origin's github.com repo, with no
+/// credentials in it.
+pub fn push_url(origin: &Origin) -> String {
     format!(
-        "https://x-access-token:{token}@{host}/{owner}/{repo}.git",
-        host = origin.host,
+        "https://github.com/{owner}/{repo}.git",
         owner = origin.owner,
         repo = origin.repo
     )
+}
+
+/// `git push` of `refspecs` to [`push_url`], from `folder`, authenticated
+/// with `token` through the environment
+/// (`fleetify_backend::services::clone::github_auth_env`): the token is in
+/// no URL and on no command line, and git stores it nowhere. The same
+/// environment turns the credential helper off and keeps git from prompting.
+fn push_command(
+    folder: &Path,
+    origin: &Origin,
+    token: &str,
+    refspecs: &[String],
+) -> tokio::process::Command {
+    let mut cmd = fleetify_core::process::tokio_command("git");
+    cmd.arg("push")
+        .arg(push_url(origin))
+        .args(refspecs)
+        .current_dir(folder)
+        .envs(fleetify_backend::services::clone::github_auth_env(token))
+        .stdin(std::process::Stdio::null());
+    cmd
+}
+
+/// Run `cmd`, returning `(exit_code, stdout, stderr)`, or -1 when it can't
+/// start or runs past `timeout` (what `git::run` does for a plain command).
+async fn run_command(mut cmd: tokio::process::Command, timeout: Duration) -> (i32, String, String) {
+    match tokio::time::timeout(timeout, cmd.output()).await {
+        Ok(Ok(o)) => (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+            String::from_utf8_lossy(&o.stderr).to_string(),
+        ),
+        Ok(Err(e)) => (-1, String::new(), e.to_string()),
+        Err(_) => (-1, String::new(), "git timed out".to_string()),
+    }
 }
 
 /// Cross-platform basename sanitiser. Strips non-[A-Za-z0-9._-] chars,
@@ -508,10 +542,9 @@ pub async fn create_pr_via_link(
         }
     }
 
-    // 4. Push with token-injected URL. Includes base ref when we just
+    // 4. Push, the token in the environment. Includes base ref when we just
     //    carved or bootstrapped — same logic as Python.
-    let push_url = token_injected_url(&origin, token);
-    let mut push_args: Vec<String> = vec!["push".into(), push_url.clone()];
+    let mut refspecs: Vec<String> = Vec::new();
     if repo_created || carved_from_default.is_some() {
         let base_ref = base
             .map(String::from)
@@ -539,18 +572,14 @@ pub async fn create_pr_via_link(
                     }
                 }
             }
-            push_args.push(base_spec.unwrap_or_else(|| format!("refs/heads/{br}:{br}")));
+            refspecs.push(base_spec.unwrap_or_else(|| format!("refs/heads/{br}:{br}")));
         }
     }
-    push_args.push(format!("HEAD:{branch}"));
-    // -c credential.helper= disables GCM so the token-injected URL
-    // stays ephemeral.
-    let mut full_args: Vec<String> = vec!["-c".into(), "credential.helper=".into()];
-    full_args.extend(push_args);
-    let argv: Vec<&str> = full_args.iter().map(String::as_str).collect();
-    let (rc, _, err) = run("git", &argv, folder, Duration::from_secs(60)).await;
+    refspecs.push(format!("HEAD:{branch}"));
+    let push = push_command(folder, &origin, token, &refspecs);
+    let (rc, _, err) = run_command(push, Duration::from_secs(60)).await;
     if rc != 0 {
-        let msg = err.replace(&push_url, "https://x-access-token:***@…");
+        let msg = err.replace(token, "***");
         return fail("PUSH_REJECTED", msg.trim());
     }
 
@@ -1216,19 +1245,48 @@ mod tests {
     }
 
     #[test]
-    fn token_injected_url_includes_token() {
-        let u = token_injected_url(
-            &Origin {
-                host: "github.com".into(),
-                owner: "foo".into(),
-                repo: "bar".into(),
-            },
-            "ghu_secret",
-        );
+    fn the_pr_push_keeps_the_token_off_the_command_line() {
+        let token = "ghu_pushTestToken0123456789";
+        let o = Origin {
+            host: "GitHub.com".into(),
+            owner: "foo".into(),
+            repo: "bar".into(),
+        };
+        assert_eq!(push_url(&o), "https://github.com/foo/bar.git");
+        let refspecs = vec!["HEAD:fleet/x-1".to_string()];
+        let cmd = push_command(Path::new("/repo"), &o, token, &refspecs);
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(
-            u,
-            "https://x-access-token:ghu_secret@github.com/foo/bar.git"
+            args,
+            ["push", "https://github.com/foo/bar.git", "HEAD:fleet/x-1"]
         );
+        // The token reaches git as the env-carried header the clone service
+        // uses, and nowhere else.
+        let env: Vec<(String, String)> = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        let expected: Vec<(String, String)> =
+            fleetify_backend::services::clone::github_auth_env(token)
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+        for pair in &expected {
+            assert!(env.contains(pair), "{pair:?} missing from {env:?}");
+        }
+        assert!(expected
+            .iter()
+            .any(|(_, v)| v.starts_with("Authorization: Basic ")));
     }
 
     fn origin() -> Origin {
