@@ -142,9 +142,10 @@ impl Supervisor {
         self.halt(session_id, false).await;
     }
 
-    /// Ends the session's turn and cancels its queued sends, as the host's own
-    /// Stop. It returns once the turn has ended, or was cut off after the
-    /// grace; for an external turn, once its interrupt has returned.
+    /// Ends the session's turn and cancels what waits for the next one (its
+    /// queued sends, and external turns), as the host's own Stop. It returns
+    /// once the turn has ended, or was cut off after the grace; for an
+    /// external turn, once its interrupt has returned.
     pub async fn stop(&self, session_id: &str) {
         self.halt(session_id, true).await;
     }
@@ -257,10 +258,12 @@ impl Supervisor {
     /// holds it for a turn the host runs itself: the session is `running`,
     /// and no send's turn starts until the [`ExternalTurn`] is finished or
     /// dropped. Interrupt and Stop call `interrupt`, and return once it has
-    /// returned, without waiting for the turn to finish.
+    /// returned, without waiting for the turn to finish; a Stop also asks the
+    /// driver to stop the session's container.
     ///
     /// A session that takes no turn (forgotten, archived, or after
-    /// [`shutdown`](Self::shutdown)) gives a turn that has already ended.
+    /// [`shutdown`](Self::shutdown)) gives a turn that has already ended, and
+    /// so does a Stop that comes while this waits: the turn never starts.
     pub async fn begin_external_turn(
         &self,
         session_id: &str,

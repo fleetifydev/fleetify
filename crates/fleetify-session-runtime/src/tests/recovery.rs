@@ -703,6 +703,59 @@ async fn stop_on_an_external_turn_returns_once_its_interrupt_has_returned() {
 }
 
 #[tokio::test]
+async fn a_stop_cancels_an_external_turn_queued_behind_a_sends_turn() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    let (interrupt, calls) = counting();
+    let begin = h.rt.begin_external_turn("s1", interrupt);
+    tokio::pin!(begin);
+    // One poll puts the wait in the session's queue, behind c1's turn.
+    tokio::select! {
+        biased;
+        _ = &mut begin => panic!("it waits for the send's turn"),
+        () = std::future::ready(()) => {}
+    }
+    h.rt.stop("s1").await;
+    let ext = tokio::time::timeout(Duration::from_secs(2), begin)
+        .await
+        .expect("the stop hands its runner a turn at once");
+    ext.emitter().emit(tool("never")).await;
+    ext.finish(TurnEnd::Completed).await;
+
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "it never started");
+    let kept = h.store.range("s1", 1).await.unwrap();
+    assert!(!kept.iter().any(|r| r.payload["tool_id"] == "never"));
+    assert_eq!(
+        kept.last().unwrap().payload["state"],
+        "stopped",
+        "nothing started after the stop: {kept:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_on_a_running_external_turn_also_stops_the_container() {
+    let h = harness().await;
+    let (interrupt, calls) = counting();
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    h.rt.stop("s1").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    eventually("the driver is told to stop", || h.driver.stops() == 1).await;
+    ext.finish(TurnEnd::Completed).await;
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+
+    // An Interrupt reaches the runner alone.
+    let (interrupt, calls) = counting();
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    h.rt.interrupt("s1").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    ext.finish(TurnEnd::Completed).await;
+    assert_eq!((h.driver.stops(), h.driver.interrupts()), (1, 0));
+}
+
+#[tokio::test]
 async fn interrupt_reaches_an_external_turn_and_it_ends_idle_when_it_finishes() {
     let h = harness().await;
     let mut sub = h.rt.subscribe("s1", None).await;

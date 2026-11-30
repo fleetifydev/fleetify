@@ -266,10 +266,11 @@ impl Actor {
             done: Vec::new(),
         });
         halt.stop = true;
-        match external {
-            Some(interrupt) => self.call_interrupt(interrupt, Box::new(|| {})),
-            None if !stopping => self.call_driver(true),
-            None => {}
+        if !stopping {
+            self.call_driver(true);
+        }
+        if let Some(interrupt) = external {
+            self.call_interrupt(interrupt, Box::new(|| {}));
         }
     }
 

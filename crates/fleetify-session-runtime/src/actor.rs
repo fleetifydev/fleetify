@@ -831,18 +831,18 @@ impl Actor {
         }
     }
 
-    /// Interrupt (`stop: false`) or Stop. A Stop first cancels the sends
-    /// waiting in the queue, also when it follows an Interrupt, and lets go of
-    /// the control being applied.
+    /// Interrupt (`stop: false`) or Stop. A Stop first cancels what waits in
+    /// the queue ([`Self::cancel_queued`]), also when it follows an Interrupt,
+    /// and lets go of the control being applied.
     ///
     /// With a send's turn in flight it sets the turn's interrupted flag,
     /// cancels its prompts, asks the driver to end it, and calls `done` once
     /// the turn has ended or been cut off after the grace. With an external
-    /// turn it calls the turn's interrupt instead, and calls `done` once that
-    /// has returned, or the grace is over, without waiting for the turn to
-    /// finish. With none, an Interrupt does nothing, and a Stop asks the
-    /// driver to stop and moves the session to `stopped`; `done` is called at
-    /// once.
+    /// turn it calls the turn's interrupt instead (a Stop also asks the
+    /// driver to stop), and calls `done` once the interrupt has returned, or
+    /// the grace is over, without waiting for the turn to finish. With none,
+    /// an Interrupt does nothing, and a Stop asks the driver to stop and moves
+    /// the session to `stopped`; `done` is called at once.
     async fn halt(&mut self, stop: bool, done: Done) {
         if stop {
             self.cancel_queued().await;
@@ -880,6 +880,10 @@ impl Actor {
         };
         self.prompts.cancel_all();
         if let Some(interrupt) = external {
+            // A Stop also stops the session's container, as for a send's turn.
+            if call && stop {
+                self.call_driver(true);
+            }
             // Called on every Interrupt and Stop: it is the runner's only way
             // to hear of them.
             return self.call_interrupt(interrupt, done);
@@ -892,10 +896,11 @@ impl Actor {
         }
     }
 
-    /// Cancels every send waiting in the queue, as a Stop does when it is
-    /// applied: each gets a `send_cancelled` frame. A send accepted after the
-    /// Stop waits, and runs once the turn has ended. An external turn waiting
-    /// in the queue stays: it isn't a send.
+    /// Cancels everything waiting in the queue, as a Stop does when it is
+    /// applied: each send gets a `send_cancelled` frame, and each external
+    /// turn's runner gets a turn that has already ended, with no frame, so it
+    /// never starts. What is sent after the Stop waits, and runs once the turn
+    /// has ended.
     async fn cancel_queued(&mut self) {
         for waiting in std::mem::take(&mut self.queue) {
             match waiting {
@@ -903,7 +908,9 @@ impl Actor {
                     let frame = json!({"type": "send_cancelled", "command_id": command_id});
                     self.append(RecordKind::Frame, frame).await;
                 }
-                external @ Queued::External { .. } => self.queue.push_back(external),
+                Queued::External { reply, .. } => {
+                    let _ = reply.send(ExternalTurn::ended());
+                }
             }
         }
     }
