@@ -45,3 +45,10 @@ targets = [
 # Dev and build dependencies never ship in a bundle.
 ignore-dev-dependencies = true
 ignore-build-dependencies = true
+
+# Fleetify's own crates are under Fleetify's licence (LICENSE), not a
+# third-party one: skip the workspace crates, all publish = false (Cargo.toml's
+# [workspace.package]). third-party-notices.mjs leaves them out of the notices
+# in any case.
+[private]
+ignore = true

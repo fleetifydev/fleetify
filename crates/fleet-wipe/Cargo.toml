@@ -3,7 +3,7 @@ name = "fleet-wipe"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
+publish.workspace = true
 
 # Linux: the app keeps credentials in the Secret Service (keyring crate's
 # linux-native-sync-persistent store). We search it with dbus-secret-service,
