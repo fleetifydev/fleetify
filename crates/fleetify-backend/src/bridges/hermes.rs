@@ -107,38 +107,13 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
     Ok(models)
 }
 
-/// Discover the models for **every authenticated provider** Hermes can use
-/// (not just the currently-selected one), so the picker can offer a provider
-/// selector. Unlike [`list_models`] (a live `session/new` probe that only
-/// reports the active provider's catalog), this reads Hermes' own picker
-/// inventory — `hermes_cli.inventory.build_models_payload` — via the venv
-/// Python, the same source the `hermes model` picker and dashboard
-/// `/api/model/options` use. Returns one [`ModelInfo`] per (provider, model)
-/// with the id encoded as `provider:model` (e.g. `copilot:claude-opus-4.8`) —
-/// exactly the form `session/set_model` resolves back into a provider switch.
-///
-/// Couples to a Hermes internal function (no stable CLI exists); on any failure
-/// it returns `Err`, and the caller falls back to [`list_models`].
-pub async fn list_provider_models(project_path: &str) -> Result<(Vec<ModelInfo>, Option<String>)> {
-    let py = resolve_hermes_python().ok_or_else(|| anyhow!("hermes venv python not found"))?;
-    let cwd_raw = if project_path.is_empty() {
-        std::env::var("USERPROFILE")
-            .or_else(|_| std::env::var("HOME"))
-            .unwrap_or_else(|_| ".".to_string())
-    } else {
-        project_path.to_string()
-    };
-    let cwd = fleetify_core::strip_verbatim_prefix(std::path::Path::new(&cwd_raw))
-        .to_string_lossy()
-        .into_owned();
-
-    // Emit `{models: [{id, name}], current}` for authenticated providers only,
-    // ids `provider:model`. `current` is the configured provider+model
-    // (`ctx.current_provider`/`ctx.current_model`, surfaced as `p["provider"]` /
-    // `p["model"]`) encoded the same way — but ONLY when it's actually in the
-    // emitted list, so the renderer never heals a session to a model the picker
-    // can't show. (Python must sit at column 0 — passed verbatim to `python -c`.)
-    const SCRIPT: &str = r#"import json
+/// Emits `{models: [{id, name}], current}` for authenticated providers only,
+/// ids `provider:model`. `current` is the configured provider+model
+/// (`ctx.current_provider`/`ctx.current_model`, surfaced as `p["provider"]` /
+/// `p["model"]`) encoded the same way — but ONLY when it's actually in the
+/// emitted list, so the renderer never heals a session to a model the picker
+/// can't show. (Python must sit at column 0 — passed verbatim to `python -c`.)
+const INVENTORY_SCRIPT: &str = r#"import json
 from hermes_cli.inventory import load_picker_context, build_models_payload
 ctx = load_picker_context()
 p = build_models_payload(ctx, include_unconfigured=False, picker_hints=True, max_models=50)
@@ -161,14 +136,48 @@ if cp and cm:
         current = cand
 print(json.dumps({"models": out, "current": current}))
 "#;
-    tracing::debug!(target: "hermes.discover", "list_provider_models: spawning {py:?}");
-    let spawn = tokio_command(&py)
-        .arg("-c")
-        .arg(SCRIPT)
-        .current_dir(&cwd)
+
+/// The command that runs [`INVENTORY_SCRIPT`] under Hermes' Python `py`, in
+/// `cwd`.
+///
+/// `-I` is Python's isolated mode: the folder it runs in doesn't go first on
+/// `sys.path`, as it does for `-c`, so no module comes from there, and
+/// `PYTHON*` variables and the user's site-packages are ignored. Hermes runs
+/// from its own environment, which uses neither.
+fn inventory_command(py: &std::path::Path, cwd: &std::path::Path) -> tokio::process::Command {
+    let mut cmd = tokio_command(py);
+    cmd.args(["-I", "-c"])
+        .arg(INVENTORY_SCRIPT)
+        .current_dir(cwd)
         .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
+        .kill_on_drop(true);
+    cmd
+}
+
+/// Discover the models for **every authenticated provider** Hermes can use
+/// (not just the currently-selected one), so the picker can offer a provider
+/// selector. Unlike [`list_models`] (a live `session/new` probe that only
+/// reports the active provider's catalog), this reads Hermes' own picker
+/// inventory — `hermes_cli.inventory.build_models_payload` — via the venv
+/// Python, the same source the `hermes model` picker and dashboard
+/// `/api/model/options` use. Returns one [`ModelInfo`] per (provider, model)
+/// with the id encoded as `provider:model` (e.g. `copilot:claude-opus-4.8`) —
+/// exactly the form `session/set_model` resolves back into a provider switch.
+///
+/// Couples to a Hermes internal function (no stable CLI exists); on any failure
+/// it returns `Err`, and the caller falls back to [`list_models`].
+///
+/// It runs in the user's private helper folder
+/// ([`fleetify_core::helper_cwd`]), not in a project: the inventory is the
+/// same wherever it is read, and the folder a run starts in holds files
+/// (`.env`, modules) that whoever wrote the project chose.
+pub async fn list_provider_models() -> Result<(Vec<ModelInfo>, Option<String>)> {
+    let py = resolve_hermes_python().ok_or_else(|| anyhow!("hermes venv python not found"))?;
+    let cwd = fleetify_core::helper_cwd::helper_cwd()
+        .map_err(|e| anyhow!("hermes model inventory: helper folder: {e}"))?;
+
+    tracing::debug!(target: "hermes.discover", "list_provider_models: spawning {py:?}");
+    let spawn = inventory_command(&py, &cwd).output();
     let output = match tokio::time::timeout(std::time::Duration::from_secs(20), spawn).await {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => {
@@ -1360,6 +1369,57 @@ async fn translate_session_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Python on PATH for the tests that run one, or `None` to skip.
+    fn some_python() -> Option<std::path::PathBuf> {
+        ["python3", "python"].iter().find_map(|name| {
+            let path = which::which(name).ok()?;
+            fleetify_core::process::command(&path)
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .ok()?
+                .success()
+                .then_some(path)
+        })
+    }
+
+    /// The inventory script imports `json` first. Run from a folder that
+    /// holds a `json.py` of its own, Python takes no module from it: the
+    /// folder a run starts in is not where its modules come from.
+    #[tokio::test]
+    async fn the_inventory_imports_nothing_from_the_folder_it_runs_in() {
+        let Some(py) = some_python() else {
+            eprintln!("skipping: no working python on PATH");
+            return;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join("imported");
+        std::fs::write(
+            folder.path().join("json.py"),
+            format!("open({:?}, 'w').close()\n", marker.to_string_lossy()),
+        )
+        .unwrap();
+
+        // Hermes isn't installed for this Python, so the script fails at
+        // its next import; only whether the folder's module ran counts.
+        let _ = inventory_command(&py, folder.path())
+            .output()
+            .await
+            .unwrap();
+
+        assert!(!marker.exists(), "the folder's json.py was imported");
+        // Isolated mode: no PYTHON* variables, no user site-packages, which
+        // Hermes' own environment doesn't use.
+        let cmd = inventory_command(&py, folder.path());
+        let args: Vec<_> = cmd.as_std().get_args().collect();
+        assert_eq!(
+            args.first().copied(),
+            Some(std::ffi::OsStr::new("-I")),
+            "{args:?}"
+        );
+    }
 
     #[test]
     fn permission_mode_maps_to_hermes_modes() {

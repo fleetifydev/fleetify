@@ -363,7 +363,7 @@ async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Option<String
             // The inventory also reports the configured model as `current`, used
             // to heal sessions persisted with the `"default"` placeholder.
             tracing::debug!(target: "hermes.discover", "discover hermes: provider inventory…");
-            let (mut ms, current) = crate::bridges::hermes::list_provider_models(cwd)
+            let (mut ms, current) = crate::bridges::hermes::list_provider_models()
                 .await
                 .unwrap_or_default();
             tracing::debug!(target: "hermes.discover", "discover hermes: inventory → {} models, current={current:?}", ms.len());
@@ -2409,6 +2409,8 @@ mod tests {
         let _g = crate::test_support::home_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        // The probe runs in the helper folder, under FLEETIFY_HOME.
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let py_works = ["python3", "python", "py"].iter().any(|name| {
             fleetify_core::process::command(name)
                 .arg("--version")
@@ -2437,6 +2439,8 @@ mod tests {
         let _g = crate::test_support::home_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        // The probe runs in the helper folder, under FLEETIFY_HOME.
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let py_works = ["python3", "python", "py"].iter().any(|name| {
             fleetify_core::process::command(name)
                 .arg("--version")

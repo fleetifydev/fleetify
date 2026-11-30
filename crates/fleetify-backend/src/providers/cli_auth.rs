@@ -832,7 +832,9 @@ async fn runs_version(program: &str, timeout: Duration) -> bool {
 /// Probe whether `module` is importable under the first Python we can
 /// resolve. Honours FLEETIFY_EMBEDDED_PYTHON for forward-compat with a
 /// bundled interpreter. 5-second timeout — startup + stdlib import is
-/// sub-second on real machines.
+/// sub-second on real machines. It runs in the user's private helper folder
+/// ([`fleetify_core::helper_cwd`]); when that can't be had, the module
+/// counts as missing.
 pub async fn python_module_installed(module: &str) -> PythonProbe {
     let python_path: Option<String> = match std::env::var("FLEETIFY_EMBEDDED_PYTHON") {
         Ok(p) if std::path::Path::new(&p).exists() => Some(p),
@@ -844,16 +846,19 @@ pub async fn python_module_installed(module: &str) -> PythonProbe {
             path: None,
         };
     };
+    let cwd = match fleetify_core::helper_cwd::helper_cwd() {
+        Ok(cwd) => cwd,
+        Err(e) => {
+            tracing::warn!("python module probe: helper folder: {e}");
+            return PythonProbe {
+                installed: false,
+                path: Some(py),
+            };
+        }
+    };
     let installed = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio_command(&py)
-            .args(["-c", &format!("import {module}")])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            // Without it a timed-out import kept running in the background.
-            .kill_on_drop(true)
-            .status(),
+        module_probe_command(&py, module, &cwd).status(),
     )
     .await
     .map(|r| r.map(|s| s.success()).unwrap_or(false))
@@ -862,6 +867,32 @@ pub async fn python_module_installed(module: &str) -> PythonProbe {
         installed,
         path: Some(py),
     }
+}
+
+/// The command that imports `module` under the Python `py`, in `cwd`, and
+/// exits 0 when that works.
+///
+/// With `-c`, Python puts the folder it runs in first on `sys.path` (as
+/// `""`), so a module there would win over the real one. The script takes
+/// that entry out before it imports anything. Isolated mode (`-I`) would
+/// too, but it also drops the user's site-packages, where Fleetify's own
+/// installer puts the Antigravity SDK (`pip install --user`): the probe would
+/// report it missing.
+fn module_probe_command(py: &str, module: &str, cwd: &Path) -> tokio::process::Command {
+    let script = format!(
+        "import sys\n\
+         sys.path[:] = [p for p in sys.path if p not in ('', '.')]\n\
+         import {module}\n"
+    );
+    let mut cmd = tokio_command(py);
+    cmd.args(["-c", &script])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        // Without it a timed-out import kept running in the background.
+        .kill_on_drop(true);
+    cmd
 }
 
 // ─── Signing in ──────────────────────────────────────────────────────────
@@ -974,6 +1005,32 @@ pub fn hermes_key_argv(provider: &str, key: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run from a folder that holds a `json.py` of its own, the probe for
+    /// `json` takes the standard library's, not the folder's: the folder a
+    /// probe starts in is not where its modules come from.
+    #[tokio::test]
+    async fn the_module_probe_imports_nothing_from_the_folder_it_runs_in() {
+        let Some(py) = working_python_path().await else {
+            eprintln!("skipping: no working python on PATH");
+            return;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join("imported");
+        std::fs::write(
+            folder.path().join("json.py"),
+            format!("open({:?}, 'w').close()\n", marker.to_string_lossy()),
+        )
+        .unwrap();
+
+        let status = module_probe_command(&py, "json", folder.path())
+            .status()
+            .await
+            .unwrap();
+
+        assert!(!marker.exists(), "the folder's json.py was imported");
+        assert!(status.success(), "the standard library's json imports");
+    }
 
     fn ctx(home: &Path, env: &[(&str, &str)]) -> AuthCtx {
         AuthCtx {
