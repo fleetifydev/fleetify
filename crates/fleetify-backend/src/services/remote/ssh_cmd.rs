@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::askpass;
 use super::model::RemoteConnection;
 
 /// `ConnectTimeout`: seconds ssh waits for the server to answer.
@@ -185,8 +186,8 @@ pub fn askpass_env(a: &AskpassEnv, display_set: bool) -> Vec<(String, String)> {
             a.program.to_string_lossy().into_owned(),
         ),
         ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
-        ("FLEETIFY_ASKPASS_URL".into(), a.url.clone()),
-        ("FLEETIFY_ASKPASS_TOKEN".into(), a.token.clone()),
+        (askpass::ENV_URL.into(), a.url.clone()),
+        (askpass::ENV_TOKEN.into(), a.token.clone()),
     ];
     if !display_set {
         // OpenSSH before 8.4 has no SSH_ASKPASS_REQUIRE and runs askpass
