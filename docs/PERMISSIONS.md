@@ -88,8 +88,12 @@ vocabulary** (they differ per agent); a decision overrides the mode for that too
 
 ¹ Copilot has no hard `--deny-tool`; a `deny` override simply withholds the `--allow-tool`
 flag (the tool then follows Copilot's default ask/deny). `allow`/`deny` for OpenCode/Cursor/Kimi
-short-circuit the ACP permission prompt at runtime; tool-name matching is lowercased and
-best-effort against the ACP tool name the agent emits.
+short-circuit the ACP permission prompt at runtime (`bridges::acp_override_decision`). Each matrix
+tool stands for an ACP tool kind (`bash`/`Shell` → `execute`, `edit`/`Write` → `edit`, `read` →
+`read`, `glob`/`grep` → `search`, `webfetch`/`websearch` → `fetch`). An `allow` applies through
+the request's kind only, never through the title or name the agent chose, so an MCP allow (no
+kind) allows nothing. A `deny` applies through the kind or a title or name equal to the tool, and
+wins over an allow.
 
 ---
 
