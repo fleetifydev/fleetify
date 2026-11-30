@@ -271,7 +271,7 @@ pub async fn claude_accounts(pool: &SqlitePool) -> (Vec<ClaudeAccount>, Option<S
 /// account of [`claude_accounts`], in its order.
 ///
 /// Every session Claude Code lists is in it, with its transcript where one
-/// is found ([`listing_from`]). A listing that fails for any reason is
+/// is found (`listing_from`). A listing that fails for any reason is
 /// `sessions: None`: unknown, which is never "nothing is open".
 ///
 /// When some accounts couldn't be read, one more listing comes last: one
@@ -503,7 +503,7 @@ pub fn transcript_in(config_dir: &Path, upstream_id: &str, cwd: &str) -> Option<
 /// Whether `transcript` is that of a session someone runs in a terminal,
 /// going by the newest entry that says how its CLI was started
 /// ([`transcript::newest_entrypoint`]). Not so for a print-mode or SDK run
-/// ([`PRINT_ENTRYPOINT`] and the like), and not for a transcript that
+/// (`PRINT_ENTRYPOINT` and the like), and not for a transcript that
 /// doesn't say.
 ///
 /// A row is made only for such a session ([`super::reconcile`]). Claude

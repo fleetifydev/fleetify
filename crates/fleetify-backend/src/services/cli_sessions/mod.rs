@@ -116,7 +116,7 @@ pub const LINKED_FOLDER_REFUSAL: &str =
     "A session that runs in a terminal uses this folder. Fleetify doesn't set up git in it.";
 
 /// Whether `folder` is the folder of a terminal-linked row of `pool`,
-/// however the two spell it ([`folder_key`]).
+/// however the two spell it (`folder_key`).
 ///
 /// Such a folder is one the user works in from a terminal: a home or data
 /// folder as likely as a project, and not one they picked in Fleetify. So

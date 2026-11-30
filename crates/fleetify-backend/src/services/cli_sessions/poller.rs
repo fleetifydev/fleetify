@@ -19,7 +19,7 @@
 //!
 //! `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off for these loops.
 //! Neither starts, so no row is surfaced, kept current or mirrored. The
-//! rows an earlier run left are put right once ([`tidy_up_once`]).
+//! rows an earlier run left are put right once (`tidy_up_once`).
 //!
 //! The hard off stops the poller, not the send guard. Before each turn it
 //! covers, the guard still runs `claude agents --json` to see what is open
@@ -105,7 +105,7 @@ pub fn poll_interval_ms(raw: Option<&str>) -> u64 {
 ///
 /// `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off: no loop is started,
 /// whatever the switch says. Only the rows an earlier run left are put
-/// right, once ([`tidy_up_once`]). That is all it stops: the send guard
+/// right, once (`tidy_up_once`). That is all it stops: the send guard
 /// still runs `claude agents --json` before each turn it covers
 /// (`guard::check`). `FLEETIFY_CLAUDE_BG_POLL_MS` sets how often the
 /// listing loop runs ([`poll_interval_ms`]).

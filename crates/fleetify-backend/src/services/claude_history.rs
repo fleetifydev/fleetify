@@ -509,7 +509,7 @@ fn find_claude_project_dirs_prefix(config_dir: &Path, path: &str) -> Vec<PathBuf
 /// First meaningful user-prompt preview from a JSONL transcript,
 /// capped at 120 chars. Skip-prefixes match Python `_SKIP_PREFIXES`.
 ///
-/// An entry the CLI wrote itself is no prompt ([`is_cli_authored`]), as in
+/// An entry the CLI wrote itself is no prompt (`is_cli_authored`), as in
 /// the chat. A conversation that goes on after a compaction starts with
 /// the summary of what came before, and that would be its preview, and the
 /// title of the row that shows it.
@@ -687,11 +687,11 @@ fn block_interruption(block: &Value) -> Option<&'static str> {
 /// Map one parsed transcript line to a Fleet-shaped message. `None` for a
 /// line that is no message of the main conversation: a subagent's sidechain
 /// line, any type but `user` / `assistant`, a `user` entry the CLI wrote
-/// itself ([`is_cli_authored`]), or a message left with no blocks once CLI
+/// itself (`is_cli_authored`), or a message left with no blocks once CLI
 /// plumbing is dropped.
 ///
 /// A `user` entry that is only the CLI's word that the user stopped it
-/// ([`INTERRUPTIONS`]) becomes a `system` notice: the chat shows that as a
+/// (`INTERRUPTIONS`) becomes a `system` notice: the chat shows that as a
 /// muted line, where a `user` message would be a bubble the user typed.
 /// Beside other blocks (the result of the tool call that was stopped), the
 /// words are dropped and the rest stays.

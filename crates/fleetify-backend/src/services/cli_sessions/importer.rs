@@ -17,7 +17,7 @@
 //!
 //! An archive by the 24 h rule, or the user's Delete, takes what a row
 //! mirrored, cursor and all. The tick never reads such a row again
-//! ([`import_listed`]); only the catch-up before a turn on it does
+//! (`import_listed`); only the catch-up before a turn on it does
 //! ([`import_session`]).
 //!
 //! Nothing here reports to the activity log or to telemetry.
@@ -134,7 +134,7 @@ fn read(path: &Path, cursor: Option<&Cursor>) -> io::Result<Read> {
 /// up to date before a turn (`guard::begin_turn`), archived row or not, and
 /// the turn's end moves the cursor past everything the transcript holds by
 /// then: what isn't imported now would be skipped for good. The tick's
-/// import leaves an archived row alone ([`import_listed`]).
+/// import leaves an archived row alone (`import_listed`).
 pub async fn import_session(
     pool: &SqlitePool,
     sm: &SessionManager,
@@ -266,7 +266,7 @@ pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Resu
 /// A row Fleetify runs a turn on is skipped, whoever else holds it: what its
 /// transcript gains meanwhile is that turn, which Fleetify stores itself.
 /// `running` in `status` says so, and only a turn of Fleetify's sets it.
-/// The rows are listed without those, and [`import_listed`] asks again
+/// The rows are listed without those, and `import_listed` asks again
 /// right before it reads each one: a long import of one row gives a turn
 /// time to start on the next. So it does for an archived row: the user can
 /// delete a row, or the 24 h rule archive it, after it was listed.

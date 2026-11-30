@@ -4,7 +4,7 @@
 //! A CLI in a terminal and a turn of Fleetify's would both write the same
 //! transcript. So right before a turn starts, whoever asked for it, the
 //! adapter's listing is taken afresh ([`check`]), one for the checks that
-//! want it at about the same time ([`shared_listing`]). A session that is
+//! want it at about the same time (`shared_listing`). A session that is
 //! listed gets no turn. Neither does one that can't be checked while it is
 //! tied to a terminal: unknown is never read as "closed".
 //!
@@ -436,7 +436,7 @@ fn fresh_for(listings: &[AccountListing], account_id: Option<&str>) -> Option<Ve
 
 /// Whether a turn may start on `s` right now, from a fresh listing of what
 /// is open under every Claude account, which the checks at about the same
-/// time share ([`shared_listing`]). The listing gets `CHECK_TIMEOUT`;
+/// time share (`shared_listing`). The listing gets `CHECK_TIMEOUT`;
 /// past that, what is open is unknown.
 pub async fn check(pool: &SqlitePool, s: &Session) -> GuardOutcome {
     let id_is_orphaned = id_is_orphaned(pool, s).await;
@@ -473,7 +473,7 @@ where
 ///
 /// From then on telemetry hears of the row like of any other session, so
 /// the adoption sends its session start, once: only the send that marks the
-/// row does. It is named by its folder ([`reported_title`]).
+/// row does. It is named by its folder (`reported_title`).
 pub async fn mark_adopted(
     pool: &SqlitePool,
     sm: &SessionManager,
