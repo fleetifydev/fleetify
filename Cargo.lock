@@ -1624,6 +1624,7 @@ dependencies = [
  "fleetify-core",
  "hound",
  "keyring",
+ "libc",
  "notify",
  "notify-debouncer-mini",
  "objc2-app-kit",
