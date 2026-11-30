@@ -1083,6 +1083,10 @@ enum Admission {
 ///   reason (`cli_sessions::COMPACTION_REFUSAL`).
 /// - A session that is open elsewhere, or that can't be checked, gets none
 ///   (`guard::begin_turn`). The composer takes the message back.
+///
+/// A prompt whose turn stopped at a sign-in card comes again behind
+/// [`RESUME_MARKER`] once the sign-in is done, and is judged as the prompt
+/// it was.
 async fn admit_send(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
@@ -1090,6 +1094,9 @@ async fn admit_send(
     text: &str,
 ) -> Admission {
     if cli_sessions::is_terminal_linked(session) {
+        let text = text
+            .strip_prefix(RESUME_MARKER)
+            .map_or(text, |prompt| prompt.trim_start_matches('\n'));
         if text.starts_with(ENHANCE_MARKER) {
             tracing::info!(
                 target: "fleet-backend",
@@ -5396,6 +5403,44 @@ mod tests {
             statuses.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)
         ));
+    }
+
+    /// A prompt whose turn stopped at a sign-in card is sent again once the
+    /// sign-in is done, behind `RESUME_MARKER`. It is still the prompt it
+    /// was: an auto-intro, a `/compact` or Enhance sent again to a
+    /// terminal-linked row gets no turn there either, and nothing of it
+    /// stays, as when it was first sent.
+    #[tokio::test]
+    async fn a_hidden_prompt_sent_again_after_a_sign_in_gets_no_turn_on_a_terminal_linked_row() {
+        let _log = crate::test_support::LogCapture::start();
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::PinnedHome::new(home.path());
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let (_transcript, surfaced, seen) = terminal_linked_rows(&pool).await;
+        let again = |prompt: &str| format!("{RESUME_MARKER}\n{prompt}");
+
+        for row in [&surfaced, &seen] {
+            let intro = admit_send(&pool, &sm, row, &again(AUTO_INTRO)).await;
+            let compact = admit_send(&pool, &sm, row, &again(COMPACT)).await;
+            let enhance =
+                admit_send(&pool, &sm, row, &again(&enhance_prompt("fix the test"))).await;
+
+            assert_eq!(intro, Admission::Dropped, "{}", row.id);
+            assert!(
+                matches!(&compact, Admission::Refused(event)
+                    if event["error"] == cli_sessions::COMPACTION_REFUSAL),
+                "{}: {compact:?}",
+                row.id
+            );
+            assert!(
+                matches!(&enhance, Admission::Refused(event)
+                    if event["reason"] == cli_sessions::ENHANCE_REFUSAL),
+                "{}: {enhance:?}",
+                row.id
+            );
+        }
+        assert_nothing_of_the_send_stayed(&pool, &sm).await;
     }
 
     /// Anywhere else Enhance, the auto-intro and a `/compact` run like any
