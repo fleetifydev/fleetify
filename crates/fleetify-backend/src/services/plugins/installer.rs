@@ -239,6 +239,12 @@ pub async fn install_from_git(
         copy_res?;
     }
 
+    // Nothing of this name is installed, so any state under it is left over
+    // (older builds kept it at uninstall): start afresh, turned on.
+    if let Err(e) = super::state::remove(&m.name) {
+        tracing::warn!(target: "plugins.installer", "clearing {}'s old state failed: {e}", m.name);
+    }
+
     // Materialize per-provider components into ~/.claude/, ~/.gemini/,
     // ~/.codex/ for every provider the manifest declares. Best-effort —
     // a single provider's materialization failure (missing home dir,
@@ -1539,6 +1545,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mcp_registry::get("demo_srv").unwrap()["command"], "changed");
+    }
+
+    /// State left by an install that an older build uninstalled (it kept
+    /// the entry) must not carry over: a fresh install starts turned on,
+    /// owning only what it adds.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_install_starts_from_fresh_state() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        super::super::state::set_master_enabled("demo", false).unwrap();
+        super::super::state::set_mcp_servers("demo", vec!["someone_else".into()]).unwrap();
+
+        let src = tempfile::tempdir().unwrap();
+        write_demo_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let st = super::super::state::get("demo");
+        assert!(st.master_enabled);
+        assert_eq!(st.mcp_servers, Some(vec!["demo_srv".to_string()]));
+        assert!(
+            crate::services::mcp_dispatch::build_merged_map("s", true, None)
+                .contains_key("demo_srv")
+        );
     }
 
     #[test]
