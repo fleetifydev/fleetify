@@ -2751,6 +2751,43 @@ const NPM_PROVIDER_PKG: &[(&str, &str)] = &[
     // `npm install -g` is the documented all-OS install for each.
     ("opencode", "opencode-ai"),
     ("github-copilot", "@github/copilot"),
+    ("kilo-cli", "@kilocode/cli"),
+    ("cline-cli", "cline"),
+    ("qwen-code", "@qwen-code/qwen-code"),
+    ("pi-agent", "@earendil-works/pi-coding-agent"),
+];
+
+/// npm packages whose documented install skips their lifecycle scripts
+/// (Pi: `npm install -g --ignore-scripts …`).
+const NPM_IGNORE_SCRIPTS: &[&str] = &["pi-agent"];
+
+/// Agents that ship their own installer script: `(id, Windows PowerShell,
+/// macOS/Linux sh)`. Each runs unattended — Goose's `CONFIGURE=false` and
+/// OpenClaw's `-NoOnboard` skip the setup wizards they'd otherwise open in a
+/// terminal nobody sees, and OpenClaw's rootless `install-cli.sh` brings its
+/// own Node under `~/.openclaw` instead of upgrading the system's through
+/// sudo — and matches the catalog's `install_hints`.
+const SCRIPT_PROVIDER_INSTALLERS: &[(&str, &str, &str)] = &[
+    (
+        "goose",
+        "$env:CONFIGURE='false'; irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex",
+        "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash",
+    ),
+    (
+        "kiro-cli",
+        "irm 'https://cli.kiro.dev/install.ps1' | iex",
+        "curl -fsSL https://cli.kiro.dev/install | bash",
+    ),
+    (
+        "oh-my-pi",
+        "irm https://omp.sh/install.ps1 | iex",
+        "curl -fsSL https://omp.sh/install | sh",
+    ),
+    (
+        "openclaw",
+        "& ([scriptblock]::Create((iwr -useb https://openclaw.ai/install.ps1))) -NoOnboard",
+        "curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash",
+    ),
 ];
 
 /// Map a spawned shell-installer's `Output` into the renderer's
@@ -2941,6 +2978,29 @@ pub async fn shell_install_provider(tool_key: String) -> serde_json::Value {
         };
         return shell_installer_result(res, "grok-build");
     }
+    if let Some((_, windows, unix)) = SCRIPT_PROVIDER_INSTALLERS
+        .iter()
+        .find(|(id, _, _)| *id == tool_key)
+    {
+        let res = if cfg!(windows) {
+            fleetify_core::process::tokio_command("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    windows,
+                ])
+                .output()
+                .await
+        } else {
+            fleetify_core::process::tokio_command("sh")
+                .args(["-c", unix])
+                .output()
+                .await
+        };
+        return shell_installer_result(res, &tool_key);
+    }
     let pkg = NPM_PROVIDER_PKG
         .iter()
         .find(|(k, _)| *k == tool_key)
@@ -2954,8 +3014,13 @@ pub async fn shell_install_provider(tool_key: String) -> serde_json::Value {
     // Windows resolves `npm.cmd`; Unix resolves `npm` (no shell needed —
     // tokio::process honors PATHEXT on Windows for explicit `.cmd`).
     let bin = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let mut args = vec!["install", "--global"];
+    if NPM_IGNORE_SCRIPTS.contains(&tool_key.as_str()) {
+        args.push("--ignore-scripts");
+    }
+    args.push(pkg);
     let res = fleetify_core::process::tokio_command(bin)
-        .args(["install", "--global", pkg])
+        .args(&args)
         .output()
         .await;
     match res {
