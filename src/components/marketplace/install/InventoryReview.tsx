@@ -5,7 +5,7 @@
  * exact inventory. Used inline by InstallDialog, and by UpdateReviewDialog
  * for a manual update. Visual recipe matches the other marketplace dialogs.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { usePluginStore } from "@/stores/plugin-store";
 import type { InventoryReview as Review } from "@/lib/plugin-update";
@@ -16,7 +16,7 @@ const KIND_LABELS: Record<string, string> = {
   commands: "commands",
   skills: "skills",
   subagents: "sub-agents",
-  templates: "agent templates",
+  templates: "agent templates and sub-agents",
   workflows: "workflows",
 };
 
@@ -33,7 +33,6 @@ export function InventoryList({ review }: { review: Review }) {
   ];
   return (
     <div
-      role="alert"
       style={{
         padding: "10px 12px",
         background: "rgba(250,204,21,0.08)",
@@ -42,7 +41,7 @@ export function InventoryList({ review }: { review: Review }) {
         display: "flex", flexDirection: "column", gap: 8,
       }}
     >
-      <div style={{ display: "flex", gap: 6, alignItems: "center", color: "#facc15", fontWeight: 600 }}>
+      <div role="alert" style={{ display: "flex", gap: 6, alignItems: "center", color: "#facc15", fontWeight: 600 }}>
         <AlertTriangle size={13} />
         It ships more than its listing shows
       </div>
@@ -62,6 +61,9 @@ export function InventoryList({ review }: { review: Review }) {
               <span style={{ color: "var(--c-dim)", fontFamily: "var(--font-mono)", wordBreak: "break-all" }}>
                 {s.url ?? [s.command, ...(s.args ?? [])].filter(Boolean).join(" ")}
               </span>
+              {settingNames(s).map(line => (
+                <div key={line} style={{ color: "var(--c-dim)", fontSize: 11 }}>{line}</div>
+              ))}
             </li>
           ))}
         </InventorySection>
@@ -73,6 +75,16 @@ export function InventoryList({ review }: { review: Review }) {
       ))}
     </div>
   );
+}
+
+/** The names (never the values) of what a server is given: env vars,
+ *  headers and sign-in settings. */
+function settingNames(s: Review["inventory"]["mcp_servers"][number]): string[] {
+  const out: string[] = [];
+  if (s.env?.length) out.push(`env: ${s.env.join(", ")}`);
+  if (s.headers?.length) out.push(`headers: ${s.headers.join(", ")}`);
+  if (s.oauth?.length) out.push(`oauth: ${s.oauth.join(", ")} (not used: sign-in runs through discovery)`);
+  return out;
 }
 
 function InventorySection({ title, children }: { title: string; children: React.ReactNode }) {
@@ -88,14 +100,31 @@ function InventorySection({ title, children }: { title: string; children: React.
 }
 
 /** A manual update that ships more than its listing shows: list what it
- *  installs, and apply it only when the user says so. */
+ *  installs, and apply it only when the user says so. Several waiting
+ *  (from "Update all") are shown one after another. */
 export function UpdateReviewDialog() {
-  const pending = usePluginStore(s => s.updateReview);
+  const pending = usePluginStore(s => s.updateReviews[0]);
+  if (!pending) return null;
+  // Keyed by install, so each review in the queue starts with fresh state.
+  return <ReviewDialog key={pending.id} pending={pending} />;
+}
+
+function ReviewDialog({ pending }: { pending: { id: string; review: Review } }) {
   const applyUpdate = usePluginStore(s => s.applyUpdate);
   const dismiss = usePluginStore(s => s.dismissUpdateReview);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (!pending) return null;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  // Take focus when the review opens, and close it on Escape.
+  useEffect(() => {
+    dialogRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) dismiss();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [busy, dismiss]);
 
   const onConfirm = async () => {
     setBusy(true);
@@ -120,8 +149,11 @@ export function UpdateReviewDialog() {
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
-        aria-label="Review update"
+        aria-modal="true"
+        aria-labelledby="update-review-title"
+        tabIndex={-1}
         onClick={e => e.stopPropagation()}
         style={{
           background: "var(--sidebar)",
@@ -132,9 +164,12 @@ export function UpdateReviewDialog() {
           maxHeight: "85vh", overflowY: "auto",
           boxShadow: "0 20px 50px rgba(0,0,0,0.45), 0 4px 12px rgba(0,0,0,0.25)",
           color: "var(--c-high)",
+          outline: "none",
         }}
       >
-        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Review update to {pending.id}</h2>
+        <h2 id="update-review-title" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
+          Review update to {pending.id}
+        </h2>
         <InventoryList review={pending.review} />
         {error && <div style={{ fontSize: 12, color: "#f87171" }}>{error}</div>}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>

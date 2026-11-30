@@ -62,7 +62,18 @@ export function isSafeUpdate(u: UpdateInfo): boolean {
 /** A plugin's real component inventory, read by the backend from its files
  *  (not from what its manifest declares). */
 export interface PluginInventory {
-  mcp_servers: { name: string; kind: string; command?: string; args?: string[]; url?: string }[];
+  mcp_servers: {
+    name: string;
+    kind: string;
+    command?: string;
+    args?: string[];
+    url?: string;
+    /** The names (never the values) of its env vars, headers and sign-in
+     *  settings. */
+    env?: string[];
+    headers?: string[];
+    oauth?: string[];
+  }[];
   hooks: string[];
   commands: string[];
   skills: string[];

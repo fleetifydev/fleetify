@@ -26,6 +26,14 @@ pub struct McpServer {
     pub args: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The names (never the values) of its env vars, headers and sign-in
+    /// settings, for the user to see what it is given.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub oauth: Vec<String>,
 }
 
 /// What a plugin's files would install. Names are sorted and distinct: a
@@ -260,12 +268,21 @@ fn mcp_server(name: &str, def: &Value) -> McpServer {
                 .collect()
         })
         .unwrap_or_default();
+    let keys = |k: &str| -> Vec<String> {
+        def.get(k)
+            .and_then(|v| v.as_object())
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default()
+    };
     McpServer {
         name: name.to_string(),
         kind,
         command: str_of("command"),
         args,
         url,
+        env: keys("env"),
+        headers: keys("headers"),
+        oauth: keys("oauth"),
     }
 }
 
@@ -460,8 +477,9 @@ mod tests {
         write(
             &root.join("mcp.json"),
             r#"{ "mcpServers": {
-                "local": { "command": "npx", "args": ["-y", "pkg"] },
-                "remote": { "type": "http", "url": "https://mcp.example/mcp" } } }"#,
+                "local": { "command": "npx", "args": ["-y", "pkg"], "env": { "TOKEN": "${secret:K}" } },
+                "remote": { "type": "http", "url": "https://mcp.example/mcp",
+                            "headers": { "X-Key": "v" }, "oauth": { "token_url": "https://t" } } } }"#,
         );
         write(&root.join(".claude/skills/a/SKILL.md"), "a");
         write(&root.join(".kimi/skills/a/SKILL.md"), "a");
@@ -495,6 +513,15 @@ mod tests {
         assert_eq!(inv.mcp_servers[0].kind, "stdio");
         assert_eq!(inv.mcp_servers[0].command.as_deref(), Some("npx"));
         assert_eq!(inv.mcp_servers[0].args, ["-y", "pkg"]);
+        // Names only, never values.
+        assert_eq!(inv.mcp_servers[0].env, ["TOKEN"]);
+        assert_eq!(inv.mcp_servers[1].headers, ["X-Key"]);
+        assert_eq!(inv.mcp_servers[1].oauth, ["token_url"]);
+        let json = serde_json::to_string(&inv).unwrap();
+        assert!(
+            !json.contains("${secret:K}") && !json.contains("\"v\""),
+            "{json}"
+        );
         assert_eq!(inv.mcp_servers[1].kind, "http");
         assert_eq!(
             inv.mcp_servers[1].url.as_deref(),
@@ -627,8 +654,9 @@ mod tests {
         write(
             &tmp.path().join("mcp.json"),
             r#"{ "mcpServers": {
-                "local": { "command": "npx", "args": ["-y", "other-pkg"] },
-                "remote": { "type": "http", "url": "https://mcp.example/mcp" },
+                "local": { "command": "npx", "args": ["-y", "other-pkg"], "env": { "TOKEN": "${secret:K}" } },
+                "remote": { "type": "http", "url": "https://mcp.example/mcp",
+                            "headers": { "X-Key": "v" }, "oauth": { "token_url": "https://t" } },
                 "added": { "command": "x" } } }"#,
         );
         write(

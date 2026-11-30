@@ -20,13 +20,25 @@ import type {
 // module-scoped flag rather than store state.
 let sweepInFlight = false;
 
-/** What the user was shown for an install's update: the catalog entry's
+/** The catalog entry an install updates from: the same source and path it
+ *  was installed from. Another source listing a plugin of the same name is
+ *  a different plugin. An install with no recorded source (made before
+ *  provenance was tracked) falls back to the name. */
+export function catalogEntryFor(
+  install: PluginInstall, catalog: CatalogPlugin[],
+): CatalogPlugin | undefined {
+  if (!install.source_id) return catalog.find(c => c.manifest.name === install.plugin_name);
+  const path = install.plugin_path ?? "";
+  return catalog.find(c => c.source_id === install.source_id && c.path === path);
+}
+
+/** What the user was shown for an install's update: its catalog entry's
  *  version and component counts. Empty when the catalog doesn't list it. */
 function shownFor(
   installs: PluginInstall[], catalog: CatalogPlugin[], id: string,
 ): api.ShownToUser {
-  const name = installs.find(i => i.id === id)?.plugin_name;
-  const c = catalog.find(e => e.manifest.name === name);
+  const install = installs.find(i => i.id === id);
+  const c = install && catalogEntryFor(install, catalog);
   return c ? { expected_version: c.manifest.version, expected_declares: c.manifest.declares } : {};
 }
 
@@ -41,9 +53,9 @@ interface State {
   /** Updates the launch sweep held for the user, keyed by install id, with
    *  what they would add or change (MCP servers, hooks, commands). */
   heldUpdates: Record<string, string[]>;
-  /** An update that ships more than its listing shows, waiting for the
-   *  user to confirm its real inventory. */
-  updateReview: { id: string; review: InventoryReview } | null;
+  /** Updates that ship more than their listing shows, each waiting for
+   *  the user to confirm its real inventory; the dialog shows the first. */
+  updateReviews: { id: string; review: InventoryReview }[];
 
   refreshAll: () => Promise<void>;
   refreshInstalls: () => Promise<void>;
@@ -74,7 +86,7 @@ export const usePluginStore = create<State>((set, get) => ({
   loadingCatalog: false,
   error: null,
   heldUpdates: {},
-  updateReview: null,
+  updateReviews: [],
 
   refreshAll: async () => {
     await Promise.all([get().refreshInstalls(), get().refreshSources()]);
@@ -146,7 +158,9 @@ export const usePluginStore = create<State>((set, get) => ({
       if (conflict?.code === "inventory_exceeds_declared") {
         // It ships more than its listing shows: the review dialog lists what
         // it really installs, and the user decides.
-        set({ updateReview: { id, review: conflict } });
+        set(s => ({
+          updateReviews: [...s.updateReviews.filter(r => r.id !== id), { id, review: conflict }],
+        }));
         return;
       }
       throw e;
@@ -154,7 +168,7 @@ export const usePluginStore = create<State>((set, get) => ({
     set(s => {
       const heldUpdates = { ...s.heldUpdates };
       delete heldUpdates[id];
-      return { heldUpdates, updateReview: s.updateReview?.id === id ? null : s.updateReview };
+      return { heldUpdates, updateReviews: s.updateReviews.filter(r => r.id !== id) };
     });
     await get().refreshInstalls();
     // An update re-materializes the plugin's components, including any MCP
@@ -165,17 +179,16 @@ export const usePluginStore = create<State>((set, get) => ({
     void mcp.refresh();
   },
 
-  dismissUpdateReview: () => set({ updateReview: null }),
+  dismissUpdateReview: () => set(s => ({ updateReviews: s.updateReviews.slice(1) })),
 
   autoUpdateSweep: async () => {
     if (sweepInFlight) return; // a sweep is already running — skip this one
     sweepInFlight = true;
     try {
       const { installs, catalog } = get();
-      const byName = new Map(catalog.map(c => [c.manifest.name, c]));
       const safe = installs.filter(i => {
         if (!i.auto_update) return false;
-        const c = byName.get(i.plugin_name);
+        const c = catalogEntryFor(i, catalog);
         if (!c) return false;
         return isSafeUpdate(computeUpdateInfo(i, c));
       });
@@ -244,18 +257,17 @@ export const usePluginStore = create<State>((set, get) => ({
   },
 }));
 
-/** Build a per-install map of available updates by matching each install's
- *  `plugin_name` against a catalog entry's `manifest.name`. Only installs with
+/** Build a per-install map of available updates by matching each install
+ *  with its catalog entry (`catalogEntryFor`: same source and path). Only installs with
  *  an actual update available are included (keyed by install `id`). Pure — pass
  *  `installs` + `catalog` straight from the store so the UI can derive badges
  *  without coupling to fetch order. */
 export function updatesFor(
   installs: PluginInstall[], catalog: CatalogPlugin[],
 ): Map<string, UpdateInfo> {
-  const byName = new Map(catalog.map(c => [c.manifest.name, c]));
   const out = new Map<string, UpdateInfo>();
   for (const i of installs) {
-    const c = byName.get(i.plugin_name);
+    const c = catalogEntryFor(i, catalog);
     if (!c) continue;
     const info = computeUpdateInfo(i, c);
     if (info.updateAvailable) out.set(i.id, info);

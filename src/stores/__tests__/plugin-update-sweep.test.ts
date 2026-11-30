@@ -31,23 +31,24 @@ vi.mock("@/stores/mcp-store", () => ({
   useMCPStore: { getState: () => ({ fetchAll: vi.fn(), refresh: vi.fn() }) },
 }));
 
-import { usePluginStore } from "../plugin-store";
+import { usePluginStore, updatesFor } from "../plugin-store";
 
 const install = (over: any) => ({
   id: over.plugin_name, plugin_name: over.plugin_name, version: over.version,
-  source_id: "s", auto_update: over.auto_update ?? true, master_enabled: true,
+  source_id: "s", plugin_path: over.plugin_name, auto_update: over.auto_update ?? true, master_enabled: true,
   manifest: { requires_secrets: over.secrets ?? [] }, enablements: [], ...over,
 });
 const cat = (over: any) => ({
-  path: over.plugin_name, name: over.plugin_name,
+  source_id: "s", path: over.plugin_name, name: over.plugin_name,
   manifest: { name: over.plugin_name, version: over.version, requires_secrets: over.secrets ?? [] },
+  ...over.entry,
 });
 
 beforeEach(() => {
   applyUpdateMock.mockReset().mockResolvedValue({ ok: true, version: "x" });
   fetchInstallsMock.mockReset().mockResolvedValue([]);
   listCatalogMock.mockReset().mockResolvedValue([]);
-  usePluginStore.setState({ installs: [], catalog: [], heldUpdates: {}, updateReview: null });
+  usePluginStore.setState({ installs: [], catalog: [], heldUpdates: {}, updateReviews: [] });
 });
 
 describe("autoUpdateSweep", () => {
@@ -101,17 +102,32 @@ describe("autoUpdateSweep", () => {
       held: ["adds the MCP server x"],
       big: ["ships more than its listing shows"],
     });
-    expect(usePluginStore.getState().updateReview).toBeNull();
+    expect(usePluginStore.getState().updateReviews).toEqual([]);
   });
 
   it("a catalog version declaring a new MCP server is not even tried", async () => {
     const d = (mcp: number) => ({ mcp_servers: mcp, templates: 0, workflows: 0, prompts: 0, providers: {} });
     usePluginStore.setState({
       installs: [install({ plugin_name: "p", version: "0.1.0", manifest: { requires_secrets: [], declares: d(1) } })],
-      catalog: [{ ...cat({ plugin_name: "p", version: "0.2.0" }), manifest: { name: "p", version: "0.2.0", requires_secrets: [], declares: d(2) } }],
+      catalog: [cat({ plugin_name: "p", version: "0.2.0", entry: { manifest: { name: "p", version: "0.2.0", requires_secrets: [], declares: d(2) } } })],
     });
     await usePluginStore.getState().autoUpdateSweep();
     expect(applyUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it("updates from the catalog entry of the source and path it was installed from", async () => {
+    usePluginStore.setState({
+      installs: [install({ plugin_name: "p", version: "0.1.0" })],
+      catalog: [
+        // Another source listing a plugin of the same name is another plugin.
+        cat({ plugin_name: "p", version: "9.0.0", entry: { source_id: "other" } }),
+        cat({ plugin_name: "p", version: "0.2.0" }),
+      ],
+    });
+    expect([...updatesFor(usePluginStore.getState().installs, usePluginStore.getState().catalog).values()]
+      .map(u => u.newVersion)).toEqual(["0.2.0"]);
+    await usePluginStore.getState().autoUpdateSweep();
+    expect(applyUpdateMock).toHaveBeenCalledWith("p", expect.objectContaining({ expected_version: "0.2.0" }));
   });
 
   it("a second concurrent sweep is a no-op while one is in flight", async () => {
