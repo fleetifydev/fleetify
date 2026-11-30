@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppShell } from "@/components/layout/app-shell";
 import { SplashScreen } from "@/components/onboarding/splash-screen";
 import { WelcomeScreen } from "@/components/onboarding/welcome-screen";
-import { SetupScreen } from "@/components/onboarding/setup-screen";
 import { DashboardSyncNotice } from "@/components/onboarding/dashboard-sync-notice";
 import { OnboardingBackdrop } from "@/components/onboarding/onboarding-backdrop";
 import { UpdateBannerSlotContext, UpdateReadyBanner } from "@/components/layout/update-ready-banner";
@@ -91,7 +90,7 @@ async function resolveIntroComplete(): Promise<boolean> {
   return complete;
 }
 
-type Screen = "splash" | "welcome" | "setup" | "onboarding-chat" | "main";
+type Screen = "splash" | "welcome" | "onboarding-chat" | "main";
 
 // Window dimensions per screen mode. Onboarding screens fit the
 // welcome/setup content snugly. The chat-style onboarding wants
@@ -504,7 +503,6 @@ export function App() {
           <OnboardingBackdrop />
           {screen === "splash"          && <SplashScreen onDone={handleSplashDone} />}
           {screen === "welcome"         && <WelcomeScreen onAuth={handleAuth} />}
-          {screen === "setup"           && <SetupScreen onDone={handleOnboardingDone} />}
           {screen === "onboarding-chat" && (
             <Suspense fallback={<div style={{ position: "fixed", inset: 0, background: "var(--background)" }} />}>
               <OnboardingChat user={authedUser} onDone={handleOnboardingDone} />
