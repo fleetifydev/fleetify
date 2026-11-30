@@ -47,6 +47,8 @@ const BACKOFF_MAX_S: u64 = 30;
 const MAX_EVENTS_PER_FLUSH: i64 = 200;
 /// How long a close frame may take when sync is turned off mid-connection.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest the WebSocket upgrade may take before the attempt fails.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The realtime endpoints live on the identity provider's origin:
 /// production in release builds, `FLEETIFY_ISSUER` (default: the local
@@ -89,13 +91,21 @@ pub async fn run_ws_client_loop(bearer_source: BearerSource) {
     let mut backoff_secs = BACKOFF_INITIAL_S;
     loop {
         wait_until_cloud_enabled().await;
-        match one_connection_attempt(&bearer_source).await {
+        let mut connected = false;
+        match one_connection_attempt(&bearer_source, &mut connected).await {
             Ok(_) => {
                 // Clean disconnect (server closed, or sync turned off).
                 // Reset backoff so we reconnect quickly.
                 backoff_secs = BACKOFF_INITIAL_S;
             }
             Err(e) => {
+                // A session that got connected was a success, however it
+                // ended (a server close is an error here): start the
+                // backoff over. Otherwise every reconnect after five
+                // failures in the app's life waited the full 30 s.
+                if connected {
+                    backoff_secs = BACKOFF_INITIAL_S;
+                }
                 tracing::warn!(
                     target: "fleetify.telemetry.ws",
                     "ws connection failed: {e}; sleeping {backoff_secs}s"
@@ -121,7 +131,7 @@ async fn wait_until_cloud_enabled() {
     }
 }
 
-async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
+async fn one_connection_attempt(bearer_source: &BearerSource, connected: &mut bool) -> Result<()> {
     let bearer = match bearer_source().await {
         Some(b) => b,
         None => {
@@ -182,13 +192,16 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
             .parse()
             .map_err(|e| anyhow!("subprotocol header invalid: {e}"))?,
     );
-    let (ws_stream, handshake_resp) = match tokio_tungstenite::connect_async(req).await {
-        Ok(pair) => pair,
-        Err(e) => {
-            log_ws_error(&e);
-            return Err(anyhow!("WS upgrade failed: {e}"));
-        }
-    };
+    let (ws_stream, handshake_resp) =
+        match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req)).await {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => {
+                log_ws_error(&e);
+                return Err(anyhow!("WS upgrade failed: {e}"));
+            }
+            Err(_) => return Err(anyhow!("WS upgrade timed out")),
+        };
+    *connected = true;
     // Header names only: a value could echo the ticket subprotocol.
     tracing::info!(
         target: "fleetify.telemetry.ws",
@@ -208,6 +221,7 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
     notify.notify_one();
 
     let mut last_ping = std::time::Instant::now();
+    let mut last_rx = std::time::Instant::now();
     let ping_interval = Duration::from_secs(30);
 
     loop {
@@ -256,6 +270,7 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
                     return Err(anyhow!("ws stream closed by server"));
                 };
                 let msg = msg.map_err(|e| anyhow!("ws read failed: {e}"))?;
+                last_rx = std::time::Instant::now();
                 match msg {
                     Message::Text(t) => {
                         tracing::info!(
@@ -289,6 +304,16 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
             }
             // Keepalive ping
             _ = tokio::time::sleep(ping_interval.saturating_sub(last_ping.elapsed())) => {
+                // Pongs and heartbeat acks arrive at least once a minute, so
+                // a socket silent for three ping rounds is gone (a half-open
+                // socket after sleep or a network switch). Without this the
+                // loss was noticed only when the OS gave up, ~15 min on Linux.
+                if connection_is_silent(last_rx.elapsed(), ping_interval) {
+                    return Err(anyhow!(
+                        "no frame from the cloud for {}s",
+                        last_rx.elapsed().as_secs()
+                    ));
+                }
                 if last_ping.elapsed() >= ping_interval {
                     let _ = write.send(Message::Ping(Bytes::new())).await;
                     last_ping = std::time::Instant::now();
@@ -296,6 +321,13 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
             }
         }
     }
+}
+
+/// Whether a connection that has been silent for `silent` is dead: three
+/// ping rounds with nothing back, neither a pong nor the ack of the
+/// once-a-minute heartbeat event.
+fn connection_is_silent(silent: Duration, ping_interval: Duration) -> bool {
+    silent > ping_interval * 3 + Duration::from_secs(5)
 }
 
 /// The wire frame for one outbox row. Sends the row's cloud view: new rows
@@ -527,6 +559,15 @@ mod tests {
     use crate::services::telemetry::set_cloud_enabled;
     use crate::test_support::LogCapture;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_connection_silent_for_three_ping_rounds_is_dead() {
+        let ping = Duration::from_secs(30);
+        // A heartbeat ack every minute keeps it alive even without pongs.
+        assert!(!connection_is_silent(Duration::from_secs(61), ping));
+        assert!(!connection_is_silent(Duration::from_secs(94), ping));
+        assert!(connection_is_silent(Duration::from_secs(96), ping));
+    }
 
     #[tokio::test]
     async fn ws_loop_stays_idle_while_the_gate_is_closed() {
