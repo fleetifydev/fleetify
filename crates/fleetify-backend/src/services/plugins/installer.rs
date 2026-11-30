@@ -26,7 +26,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{manifest, materializers, mcp_materialize, providers};
+use super::{manifest, materializers, mcp_materialize};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
@@ -68,20 +68,7 @@ pub async fn install_from_git(
     let plugins = plugins_dir();
     std::fs::create_dir_all(&plugins)?;
     let tmp = plugins.join(format!(".staging-{}", uuid::Uuid::new_v4()));
-    let clone_res = run_cmd(
-        "git",
-        &[
-            "clone",
-            "--depth",
-            "1",
-            "--single-branch",
-            repo_url,
-            tmp.to_str().unwrap(),
-        ],
-        None,
-        Duration::from_secs(90),
-    )
-    .await;
+    let clone_res = clone_shallow(repo_url, &tmp).await;
     if !clone_res.ok {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(InstallError::Clone(format!(
@@ -230,20 +217,7 @@ pub async fn update_from_git(
     // 1. Clone to staging FIRST — only touch the installed dir after success.
     std::fs::create_dir_all(&plugins)?;
     let tmp = plugins.join(format!(".staging-{}", uuid::Uuid::new_v4()));
-    let clone_res = run_cmd(
-        "git",
-        &[
-            "clone",
-            "--depth",
-            "1",
-            "--single-branch",
-            repo_url,
-            tmp.to_str().unwrap(),
-        ],
-        None,
-        Duration::from_secs(90),
-    )
-    .await;
+    let clone_res = clone_shallow(repo_url, &tmp).await;
     if !clone_res.ok {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(InstallError::Clone(format!(
@@ -276,7 +250,7 @@ pub async fn update_from_git(
     // 2. Unmaterialize the OLD install (components + MCP), preserving secrets.
     if let Ok(old) = manifest::parse_plugin(&install_path) {
         for provider in &old.providers {
-            unmaterialize_by_prefix(provider, install_id);
+            unmaterialize_plugin(&old.name, &install_path, provider);
         }
     }
     mcp_materialize::unmaterialize_mcp(&install_path);
@@ -336,9 +310,7 @@ pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
     // entries the user installed alongside this plugin.
     if let Ok(m) = super::manifest::parse_plugin(&dir) {
         for provider in &m.providers {
-            // Walk each provider's config home for the `<plugin>-` prefix
-            // and remove the artifacts this plugin materialized.
-            unmaterialize_by_prefix(provider, install_id);
+            unmaterialize_plugin(&m.name, &dir, provider);
         }
     }
     // Drop this plugin's MCP servers from the shared registry (re-reads the
@@ -349,35 +321,19 @@ pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Remove every materialized artifact whose name starts with the plugin's
-/// `<plugin>-` prefix under the provider's config-home component dirs.
-/// Uses the provider registry for the (per-OS, non-naive) home + subpaths.
-fn unmaterialize_by_prefix(provider: &str, install_id: &str) {
-    let Some(home) = providers::provider_home(provider) else {
-        return; // antigravity-sdk / no home → nothing to clean
-    };
-    let prefix = providers::cleanup_prefix(install_id);
-    // `plugins` covers OpenCode's `.ts` hook modules; `hooks` covers
-    // Copilot `.json` + Hermes hook dirs.
-    for subdir in [
-        "skills", "commands", "prompts", "agents", "hooks", "plugins",
-    ] {
-        let d = home.join(subdir);
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for ent in rd.flatten() {
-            let name = ent.file_name().to_string_lossy().to_string();
-            if !name.starts_with(&prefix) {
-                continue;
-            }
-            let p = ent.path();
-            if p.is_dir() {
-                let _ = std::fs::remove_dir_all(&p);
-            } else if p.is_file() {
-                let _ = std::fs::remove_file(&p);
-            }
+/// Remove what this install materialized for `provider`: exactly the paths
+/// materializing `install_path` writes (computed without writing), so the
+/// user's own skills and commands, and other plugins' files, stay put even
+/// when their names start with this plugin's.
+fn unmaterialize_plugin(plugin_name: &str, install_path: &std::path::Path, provider: &str) {
+    match materializers::planned_paths(plugin_name, install_path, provider) {
+        Ok(plan) => {
+            let _ = materializers::unmaterialize(&plan);
         }
+        Err(e) => tracing::warn!(
+            target: "plugins.installer",
+            "unmaterialize.{provider} for {plugin_name}: couldn't list its files: {e}"
+        ),
     }
 }
 
@@ -388,19 +344,22 @@ struct RunOutput {
     stderr: String,
 }
 
-async fn run_cmd(
-    bin: &str,
-    args: &[&str],
-    cwd: Option<&std::path::Path>,
-    timeout: Duration,
-) -> RunOutput {
-    let mut cmd = fleetify_core::process::tokio_command(bin);
-    cmd.args(args);
-    if let Some(c) = cwd {
-        cmd.current_dir(c);
-    }
-    let fut = cmd.output();
-    match tokio::time::timeout(timeout, fut).await {
+/// `git clone --depth 1 --single-branch -- <repo_url> <dest>`, run so it
+/// can't hang or outlive its timeout: the update sweep runs it unattended.
+/// No terminal prompt (a private or deleted repo fails instead of waiting
+/// on a credential question; the system credential helper still serves
+/// private repos), and the clone is killed when its 90 s are up, rather
+/// than writing on into a staging dir the caller has already removed. The
+/// URL follows `--`, and the destination goes in as a path, not a string.
+async fn clone_shallow(repo_url: &str, dest: &std::path::Path) -> RunOutput {
+    let mut cmd = fleetify_core::process::tokio_command("git");
+    cmd.args(["clone", "--depth", "1", "--single-branch", "--"])
+        .arg(repo_url)
+        .arg(dest)
+        .stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(90), cmd.output()).await {
         Ok(Ok(o)) => RunOutput {
             ok: o.status.success(),
             stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -414,7 +373,7 @@ async fn run_cmd(
         Err(_) => RunOutput {
             ok: false,
             stdout: String::new(),
-            stderr: format!("{bin} timed out"),
+            stderr: "git clone timed out".into(),
         },
     }
 }
@@ -641,5 +600,30 @@ mod tests {
             std::fs::read_to_string(b.join("nested/inner.txt")).unwrap(),
             "I"
         );
+    }
+
+    /// The clone takes the URL after `--` and the destination as a path.
+    #[tokio::test]
+    async fn clone_shallow_clones_a_repo_into_the_staging_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let git = |args: &[&str]| {
+            let ok = fleetify_core::process::command("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&source)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init"]);
+        git(&["commit", "--allow-empty", "-m", "one"]);
+
+        let dest = root.path().join(".staging-a");
+        let out = clone_shallow(&source.to_string_lossy(), &dest).await;
+        assert!(out.ok, "{}", out.stderr);
+        assert!(dest.join(".git").exists());
     }
 }

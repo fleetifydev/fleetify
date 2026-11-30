@@ -82,6 +82,9 @@ async fn list_installed() -> Json<Value> {
     // WebView cannot load the remote icon URLs itself (see `icons`).
     let mut parsed: Vec<_> = rd
         .flatten()
+        // Dot-dirs are the installer's own (`.staging-<uuid>` clones in
+        // flight or left by an interrupted install), never a plugin.
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter(|entry| entry.path().is_dir())
         .map(|entry| {
             let result = manifest::parse_plugin(&entry.path());

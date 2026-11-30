@@ -33,29 +33,51 @@ pub struct McpSecret {
 type Store = BTreeMap<String, McpSecret>;
 
 fn load() -> Store {
-    match std::fs::read_to_string(secrets_path()) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-        Err(_) => Store::default(),
+    load_for_update().unwrap_or_default()
+}
+
+/// The store, for a read-modify-write: an error (not an empty store) when
+/// the file exists but can't be read or parsed, so the next save can't
+/// wipe every server's tokens.
+fn load_for_update() -> Result<Store, String> {
+    let p = secrets_path();
+    match crate::services::plugins::atomic_file::read_existing(&p)
+        .map_err(|e| format!("read {}: {e}", p.display()))?
+    {
+        Some(s) if !s.trim().is_empty() => {
+            serde_json::from_str(&s).map_err(|e| format!("parse {}: {e}", p.display()))
+        }
+        _ => Ok(Store::default()),
     }
 }
 
-fn save(store: &Store) -> Result<(), String> {
-    let dir = fleetify_core::fleetify_home();
-    let _ = std::fs::create_dir_all(&dir);
-    let p = secrets_path();
-    let tmp = p.with_extension("tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_string_pretty(store).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+/// One read-modify-write at a time: a token refresh and an OAuth callback
+/// for another server could otherwise each start from the same file, and
+/// the later save would drop the freshly rotated token of the other.
+fn modify(change: impl FnOnce(&mut Store) -> bool) -> Result<(), String> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let mut store = load_for_update()?;
+    if change(&mut store) {
+        save(&store)?;
     }
     Ok(())
+}
+
+/// Write the store for this user only, from the temp file's first byte (a
+/// rename-then-chmod left it readable by others for a moment).
+fn save(store: &Store) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(fleetify_core::fleetify_home());
+    let body = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    crate::services::plugins::atomic_file::write(
+        &secrets_path(),
+        body.as_bytes(),
+        crate::services::plugins::atomic_file::Access::Private,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Read the stored secret for an MCP server, if any.
@@ -65,15 +87,15 @@ pub fn get(server_name: &str) -> Option<McpSecret> {
 
 /// Persist a secret blob for an MCP server (overwrites prior value).
 pub fn set(server_name: &str, secret: &McpSecret) -> Result<(), String> {
-    let mut store = load();
-    store.insert(server_name.to_string(), secret.clone());
-    save(&store)
+    modify(|store| {
+        store.insert(server_name.to_string(), secret.clone());
+        true
+    })
 }
 
 pub fn delete(server_name: &str) {
-    let mut store = load();
-    if store.remove(server_name).is_some() {
-        let _ = save(&store);
+    if let Err(e) = modify(|store| store.remove(server_name).is_some()) {
+        tracing::warn!(server = %server_name, error = %e, "MCP secret left in place");
     }
 }
 
@@ -97,6 +119,36 @@ mod tests {
         // Clear FLEETIFY_HOME so fleetify_home() resolves via HOME.
         std::env::remove_var("FLEETIFY_HOME");
         f();
+    }
+
+    /// Regression: a token store that failed to parse loaded as empty, and
+    /// the next save (a refresh, a new sign-in) wiped every server's tokens.
+    #[test]
+    fn a_store_that_does_not_parse_is_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            let _ = std::fs::create_dir_all(fleetify_core::fleetify_home());
+            let broken = r#"{"a": {"access_token": "t"},}"#;
+            std::fs::write(secrets_path(), broken).unwrap();
+            assert!(set("b", &McpSecret::default()).is_err());
+            delete("a");
+            assert_eq!(std::fs::read_to_string(secrets_path()).unwrap(), broken);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_token_store_is_readable_by_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            set("perm-check", &McpSecret::default()).unwrap();
+            let mode = std::fs::metadata(secrets_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        });
     }
 
     #[test]
