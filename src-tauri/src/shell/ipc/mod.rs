@@ -1042,6 +1042,55 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   else window.addEventListener('load', postMeta);
 })();"#;
 
+/// What the Browser panel's navigation handler does with a navigation.
+#[derive(Debug, PartialEq, Eq)]
+enum PanelNavigation {
+    /// Let it load.
+    Load,
+    /// Cancel it.
+    Refuse,
+    /// Cancel it, and hand `payload` to the app as `event`.
+    Message {
+        event: &'static str,
+        payload: String,
+    },
+}
+
+/// The URL a `browser_embed_*` command, or the agent's `navigate`, asked the
+/// panel to open, once the browser URL policy allows it
+/// (`fleetify_backend::services::browser_url`).
+fn embed_url(raw: &str) -> Result<tauri::Url, String> {
+    fleetify_backend::services::browser_url::check_open(raw).map_err(|refusal| refusal.to_string())
+}
+
+/// What the Browser panel does with a navigation to `url`.
+fn panel_navigation(url: &tauri::Url) -> PanelNavigation {
+    let s = url.as_str();
+    for (marker, event) in [
+        (PICK_MARKER, "browser-embed:pick"),
+        (META_MARKER, "browser-embed:meta"),
+        (READ_MARKER, "browser-embed:read"),
+    ] {
+        if let Some(idx) = s.find(marker) {
+            let enc = &s[idx + marker.len()..];
+            return PanelNavigation::Message {
+                event,
+                payload: enc.to_string(),
+            };
+        }
+    }
+    // Everything else follows the browser URL policy. The handler also sees
+    // the page's frames on macOS and Linux and can't tell them apart, which
+    // is why the page variant lets the documents frames use through.
+    match fleetify_backend::services::browser_url::check_page_navigation(url) {
+        Ok(()) => PanelNavigation::Load,
+        Err(refusal) => {
+            tracing::warn!(target: "browser", %refusal, "the Browser panel refused a navigation");
+            PanelNavigation::Refuse
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn browser_embed_create(
     app: tauri::AppHandle,
@@ -1056,19 +1105,17 @@ pub async fn browser_embed_create(
     };
     let pos = LogicalPosition::new(x, y);
     let size = LogicalSize::new(width.max(1.0), height.max(1.0));
+    let parsed = match embed_url(&url) {
+        Ok(u) => u,
+        Err(error) => return serde_json::json!({ "ok": false, "error": error }),
+    };
     // Reuse if already present → just navigate + reposition.
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
-        if let Ok(u) = url.parse() {
-            let _ = wv.navigate(u);
-        }
+        let _ = wv.navigate(parsed);
         let _ = wv.set_position(pos);
         let _ = wv.set_size(size);
         return serde_json::json!({ "ok": true, "reused": true });
     }
-    let parsed = match url.parse() {
-        Ok(u) => u,
-        Err(e) => return serde_json::json!({ "ok": false, "error": format!("bad url: {e}") }),
-    };
     let window = match app.get_window("main") {
         Some(w) => w,
         None => return serde_json::json!({ "ok": false, "error": "no main window" }),
@@ -1089,19 +1136,14 @@ pub async fn browser_embed_create(
             // host; we read it here and CANCEL the navigation (return false) so
             // the page never actually changes. A full navigation reliably fires
             // this delegate — same-document hash changes do NOT on WKWebView.
-            let s = url.as_str();
-            for (marker, event) in [
-                (PICK_MARKER, "browser-embed:pick"),
-                (META_MARKER, "browser-embed:meta"),
-                (READ_MARKER, "browser-embed:read"),
-            ] {
-                if let Some(idx) = s.find(marker) {
-                    let enc = &s[idx + marker.len()..];
-                    let _ = app_pick.emit(event, enc.to_string());
-                    return false;
+            match panel_navigation(url) {
+                PanelNavigation::Load => true,
+                PanelNavigation::Refuse => false,
+                PanelNavigation::Message { event, payload } => {
+                    let _ = app_pick.emit(event, payload);
+                    false
                 }
             }
-            true
         })
         .on_page_load(move |wv, _payload| {
             if let Ok(u) = wv.url() {
@@ -1124,12 +1166,12 @@ pub async fn browser_embed_create(
 pub async fn browser_embed_navigate(app: tauri::AppHandle, url: String) -> serde_json::Value {
     use tauri::Manager;
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
-        match url.parse() {
+        match embed_url(&url) {
             Ok(u) => {
                 let _ = wv.navigate(u);
                 serde_json::json!({ "ok": true })
             }
-            Err(e) => serde_json::json!({ "ok": false, "error": format!("bad url: {e}") }),
+            Err(error) => serde_json::json!({ "ok": false, "error": error }),
         }
     } else {
         serde_json::json!({ "ok": false, "error": "no embed webview" })
@@ -1232,7 +1274,8 @@ pub async fn navigate_embedded_page(
     url: String,
 ) -> Option<(String, String)> {
     use tauri::{Listener, Manager};
-    let parsed: tauri::Url = url.parse().ok()?;
+    // The backend checked it already; the panel checks what it opens itself.
+    let parsed = embed_url(&url).ok()?;
     let wv = app.get_webview(BROWSER_EMBED_LABEL)?;
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let tx = std::sync::Mutex::new(Some(tx));
@@ -4884,6 +4927,46 @@ pub async fn providers_set_cloudflare_account_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nav(url: &str) -> PanelNavigation {
+        panel_navigation(&url.parse().expect("a URL"))
+    }
+
+    #[test]
+    fn the_panel_loads_only_what_the_url_policy_allows() {
+        for url in [
+            "https://example.com/",
+            "http://localhost:5173/",
+            "about:blank",
+            "about:srcdoc",
+            "data:text/html,hi",
+        ] {
+            assert_eq!(nav(url), PanelNavigation::Load, "{url}");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "chrome://settings",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+        ] {
+            assert_eq!(nav(url), PanelNavigation::Refuse, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_panel_commands_open_only_what_the_url_policy_allows() {
+        assert!(embed_url("https://example.com/").is_ok());
+        assert!(embed_url("about:blank").is_ok());
+        for url in [
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+            "http://169.254.169.254/",
+            "not a url",
+        ] {
+            assert!(embed_url(url).is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn only_a_zero_exit_counts_as_a_finished_login() {
