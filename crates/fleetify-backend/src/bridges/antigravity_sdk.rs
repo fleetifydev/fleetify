@@ -371,19 +371,12 @@ impl AntigravitySdkBridge {
                 // in the sidecar isn't held back by Python's default
                 // line-buffered tty heuristics when stdout is a pipe.
                 .env("PYTHONUNBUFFERED", "1")
-                .env("FLEETIFY_SESSION_ID", &session_id_out)
-                .env(
-                    "FLEETIFY_BACKEND_URL",
-                    std::env::var("FLEETIFY_BACKEND_URL")
-                        .unwrap_or_else(|_| "http://127.0.0.1:8765".into()),
-                )
+                // The fleet sidecars this script starts read their session,
+                // the backend URL and the internal secret from here.
+                .envs(crate::services::internal_auth::sidecar_env(&session_id_out))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-
-            if let Ok(secret) = std::env::var("FLEETIFY_INTERNAL_SECRET") {
-                command.env("FLEETIFY_INTERNAL_SECRET", secret);
-            }
 
             let mut child = match command.spawn() {
                 Ok(c) => c,

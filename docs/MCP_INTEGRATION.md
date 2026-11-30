@@ -47,8 +47,14 @@ Four stdio JSON-RPC 2.0 MCP servers, each a workspace crate emitting a
 vars in their MCP config (`builtin_mcp_config`, §3):
 
 - `FLEETIFY_SESSION_ID` — scopes memory / rate-limits dispatch.
-- `FLEETIFY_BACKEND_URL` — defaults to `http://127.0.0.1:8765`.
+- `FLEETIFY_BACKEND_URL` — the loopback port the backend bound (`http://127.0.0.1:<port>`); an inherited `FLEETIFY_BACKEND_URL` is never used. A sidecar without it assumes `http://127.0.0.1:8765`.
 - `FLEETIFY_INTERNAL_SECRET` — loopback shared secret, sent as `X-Fleet-Internal` (memory, dispatch, browser). The permission MCP gets the same secret as `Authorization: Bearer` in its HTTP config.
+
+The backend keeps the secret and its URL in memory
+(`services/internal_auth.rs`) and never puts them in its own process
+environment, so the agent CLIs, terminals and shells it starts don't inherit
+them; `fleetify_core::process::command` also removes `FLEETIFY_INTERNAL_SECRET`
+from what every child inherits. Only the sidecars get it, by name.
 
 Exposed to the model as `mcp__<server>__<tool>`, e.g.
 `mcp__fleet_memory__remember`, `mcp__fleet_dispatch__dispatch_to_agent`.

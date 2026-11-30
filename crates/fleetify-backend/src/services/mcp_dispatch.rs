@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
-use crate::services::{codex_toml, mcp_registry, mcp_secrets};
+use crate::services::{codex_toml, internal_auth, mcp_registry, mcp_secrets};
 
 /// One Fleet built-in stdio MCP config blob. The basename → binary
 /// mapping moved here so codex/gemini can use the same lookup that
@@ -29,9 +29,8 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
     // sidecar binary: Claude connects over http with the session id in the URL
     // path and the loopback secret as a Bearer token (smoke-tested contract).
     if name == "fleet_permission" {
-        let backend = std::env::var("FLEETIFY_BACKEND_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8765".into());
-        let secret = std::env::var("FLEETIFY_INTERNAL_SECRET").unwrap_or_default();
+        let backend = internal_auth::backend_url();
+        let secret = internal_auth::internal_secret();
         return Some(json!({
             "type": "http",
             "url": format!("{backend}/api/internal/mcp/permission/{session_id}"),
@@ -47,21 +46,10 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
         _ => return None,
     };
     let command = mcp_registry::resolve_builtin_path(basename);
-    let mut env = Map::new();
-    env.insert(
-        "FLEETIFY_SESSION_ID".into(),
-        Value::String(session_id.to_string()),
-    );
-    if let Ok(secret) = std::env::var("FLEETIFY_INTERNAL_SECRET") {
-        env.insert("FLEETIFY_INTERNAL_SECRET".into(), Value::String(secret));
-    }
-    env.insert(
-        "FLEETIFY_BACKEND_URL".into(),
-        Value::String(
-            std::env::var("FLEETIFY_BACKEND_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:8765".into()),
-        ),
-    );
+    let env: Map<String, Value> = internal_auth::sidecar_env(session_id)
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), Value::String(v)))
+        .collect();
     Some(json!({
         "type": "stdio",
         "command": command,
@@ -159,19 +147,9 @@ fn splice_oauth(
             .and_then(|e| e.as_object())
             .cloned()
             .unwrap_or_default();
-        env.entry("FLEETIFY_SESSION_ID".to_string())
-            .or_insert_with(|| Value::String(session_id.to_string()));
-        if let Ok(secret) = std::env::var("FLEETIFY_INTERNAL_SECRET") {
-            env.entry("FLEETIFY_INTERNAL_SECRET".to_string())
-                .or_insert_with(|| Value::String(secret));
+        for (k, v) in internal_auth::sidecar_env(session_id) {
+            env.entry(k.to_string()).or_insert(Value::String(v));
         }
-        env.entry("FLEETIFY_BACKEND_URL".to_string())
-            .or_insert_with(|| {
-                Value::String(
-                    std::env::var("FLEETIFY_BACKEND_URL")
-                        .unwrap_or_else(|_| "http://127.0.0.1:8765".into()),
-                )
-            });
         spliced.insert("env".to_string(), Value::Object(env));
     }
 
