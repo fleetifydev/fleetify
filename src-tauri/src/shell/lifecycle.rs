@@ -182,13 +182,30 @@ pub fn quit(app: &AppHandle, from: &str) {
 /// window closing, Quit Fleetify, Cmd+Q, Restart to update, or any other
 /// `AppHandle::exit` or restart. It drops the HEAD watchers, so quitting
 /// doesn't leak their file handles, stops in-chat logins still waiting on
-/// the browser, and marks the shutdown clean, so the next launch doesn't
+/// the browser, closes the backend's headless browser, so Chrome doesn't
+/// outlive the app, and marks the shutdown clean, so the next launch doesn't
 /// report a crash. A process that is killed (Task Manager, SIGKILL) skips
 /// it, which is what makes the flag a crash signal.
 pub fn on_exit() {
     head_watcher::shutdown();
     pty::kill_piped();
+    close_shared_browser();
     logging::mark_clean_shutdown();
+}
+
+/// How long quitting waits for the backend's headless browser to close.
+/// Its teardown bounds each step itself; this caps the whole.
+const BROWSER_CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Closes the backend's headless browser, if it is running, and removes its
+/// profile dir (`fleetify_backend::services::browser::shutdown`), waiting
+/// at most [`BROWSER_CLOSE_LIMIT`].
+fn close_shared_browser() {
+    let closing = fleetify_backend::services::browser::shutdown();
+    let closed = tauri::async_runtime::block_on(tokio::time::timeout(BROWSER_CLOSE_LIMIT, closing));
+    if closed.is_err() {
+        tracing::warn!("the headless browser didn't close in time at exit");
+    }
 }
 
 /// The app's run-event handler (lib.rs): the shutdown at exit, and on macOS
@@ -380,6 +397,10 @@ mod tests {
         assert!(
             body.contains(&format!("logging::{}();", "mark_clean_shutdown")),
             "on_exit must mark the shutdown clean"
+        );
+        assert!(
+            body.contains(&format!("{}();", "close_shared_browser")),
+            "on_exit must close the shared headless browser"
         );
     }
 
