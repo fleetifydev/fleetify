@@ -206,6 +206,19 @@ pub fn set_mcp_servers(install_id: &str, names: Vec<String>) -> std::io::Result<
     })
 }
 
+/// A server the user adds under a name a plugin once owned is the user's:
+/// the name leaves every install's record, so no plugin update, disable
+/// or uninstall touches it.
+pub fn disown_mcp(name: &str) -> std::io::Result<()> {
+    update(|doc| {
+        for st in doc.plugins.values_mut() {
+            if let Some(names) = st.mcp_servers.as_mut() {
+                names.retain(|n| n != name);
+            }
+        }
+    })
+}
+
 /// The install that recorded the MCP server `name` as its own, if any.
 pub fn mcp_owner(name: &str) -> Option<String> {
     load().plugins.into_iter().find_map(|(id, st)| {
