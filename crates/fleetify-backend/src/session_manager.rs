@@ -45,6 +45,14 @@ pub struct SessionManager {
     /// Cleared by run_dispatched_task on completion so reused sessions
     /// don't carry stale ancestry forward.
     dispatch_chains: Mutex<HashMap<String, Vec<String>>>,
+    /// Every status change handed to telemetry, as `(session id, status)`,
+    /// for a test to read.
+    #[cfg(test)]
+    reported_status_changes: Mutex<Vec<(String, String)>>,
+    /// Every session start handed to telemetry, with what it said, for a
+    /// test to read ([`Self::reported_session_starts`]).
+    #[cfg(test)]
+    reported_session_starts: Mutex<Vec<serde_json::Value>>,
 }
 
 /// The `exec_mode` / `container_id` / `container_workdir` triple a new
@@ -105,7 +113,17 @@ impl SessionManager {
             status_tx,
             session_tx: Mutex::new(HashMap::new()),
             dispatch_chains: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            reported_status_changes: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            reported_session_starts: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The session starts handed to telemetry so far, oldest first.
+    #[cfg(test)]
+    pub(crate) fn reported_session_starts(&self) -> Vec<serde_json::Value> {
+        self.reported_session_starts.lock().clone()
     }
 
     /// Test-only constructor that creates a fresh SessionManager
@@ -227,6 +245,9 @@ impl SessionManager {
     /// `checkout_branch`: Git-mode branch pick — worktree-on sessions check
     /// out this branch in the carved worktree instead of an auto `fleet/…`
     /// one (create-time only; the PATCH-upgrade path passes `None`).
+    ///
+    /// A terminal-linked row (`cli_sessions::is_terminal_linked`), such as
+    /// one the poller surfaced, gets nothing here, not even the planned name.
     pub(crate) async fn attach_git_setup(
         &self,
         pool: &SqlitePool,
@@ -235,6 +256,18 @@ impl SessionManager {
     ) {
         let is_staff = session.title.trim().eq_ignore_ascii_case("staff agent");
         if session.project_path.is_empty() || is_staff {
+            return;
+        }
+        // A session that runs in a terminal works in a folder of the user's
+        // own, where Fleetify sets up no git and carves no branch
+        // (`cli_sessions::linked_folder_in`). So it plans none either: the
+        // name would show in the breadcrumb and the preview card as the
+        // branch the session is on.
+        if crate::services::cli_sessions::is_terminal_linked(session) {
+            tracing::info!(
+                session_id = %session.id,
+                "session.git_setup.skipped (terminal session)"
+            );
             return;
         }
         // Host git can only act on a host checkout.
@@ -309,18 +342,112 @@ impl SessionManager {
         }
     }
 
-    /// Fire a telemetry event for a session lifecycle transition.
+    /// Tell telemetry that a session started (`session_start`): the row `s`
+    /// as it is, under `title`, as of `started_at`. The routers send a new
+    /// session's start themselves, where the full row is in scope; this is
+    /// for a row that starts being reported later, a terminal's that the
+    /// user adopts (`cli_sessions::guard::mark_adopted`).
+    ///
+    /// Fire-and-forget, as [`Self::report_status_change`] is.
+    pub(crate) fn report_session_start(
+        &self,
+        s: &Session,
+        title: Option<&str>,
+        started_at: chrono::DateTime<chrono::Utc>,
+    ) {
+        #[cfg(test)]
+        self.reported_session_starts.lock().push(serde_json::json!({
+            "session_id": s.id,
+            "tool": s.tool,
+            "model": s.model_name,
+            "status": s.status,
+            "title": title,
+            "project_path": s.project_path,
+            "started_at": started_at.to_rfc3339(),
+        }));
+        let (sid, tool, model, status, project) = (
+            s.id.clone(),
+            s.tool.clone(),
+            s.model_name.clone(),
+            s.status.clone(),
+            s.project_path.clone(),
+        );
+        let title = title.map(str::to_string);
+        tokio::spawn(async move {
+            let _ = crate::services::telemetry::emit_session_start(
+                &sid,
+                &tool,
+                model.as_deref(),
+                &status,
+                title.as_deref(),
+                Some(&project),
+                started_at,
+            )
+            .await;
+        });
+    }
+
+    /// Tell telemetry that a session's status changed.
     /// Currently dispatches `status_change` events (session_start +
-    /// session_stop live on the routers since they need extra context).
+    /// session_stop live on the routers since they need extra context, and
+    /// an adopted terminal session's start goes through
+    /// [`Self::report_session_start`]).
     /// Fire-and-forget — the outbox absorbs the write and the WS client
     /// drains it on its own schedule.
-    fn fire_status_change_telemetry(&self, session_id: &str, status: &str) {
+    ///
+    /// Not for a row telemetry never heard of ([`Self::is_reported`]). This
+    /// is the one place a status change is reported from, so no caller has
+    /// to ask first: the row's status and the renderer's event are the
+    /// caller's, and happen either way.
+    async fn report_status_change(&self, pool: &SqlitePool, session_id: &str, status: &str) {
+        if !Self::is_reported(pool, session_id).await {
+            return;
+        }
+        #[cfg(test)]
+        self.reported_status_changes
+            .lock()
+            .push((session_id.to_string(), status.to_string()));
         let sid = session_id.to_string();
         let st = status.to_string();
         tokio::spawn(async move {
             let _ =
                 crate::services::telemetry::emit_status_change(&sid, &st, chrono::Utc::now()).await;
         });
+    }
+
+    /// Whether telemetry is told what happens to a session.
+    ///
+    /// It isn't for a row the poller surfaced from a terminal, or from
+    /// Claude's background supervisor, that the user has not sent to from
+    /// Fleetify (`cli_sessions::is_unadopted`). Fleetify shows such a row,
+    /// but no session start was ever sent for it: the session is the
+    /// user's own, and it stays out of telemetry until they bring it into
+    /// Fleetify with a first turn, which sends its session start. A status
+    /// change is still possible before that, from Stop, Start, Restart or
+    /// Reset on the row.
+    ///
+    /// A session without a row is reported, as it always was. When the row
+    /// can't be read, nothing is: a status change that goes missing costs
+    /// less than one that is sent for a session of the user's own.
+    async fn is_reported(pool: &SqlitePool, session_id: &str) -> bool {
+        let unadopted: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(&format!(
+            "SELECT {} FROM sessions WHERE id = ?",
+            crate::services::cli_sessions::UNADOPTED_SQL
+        ))
+        .bind(session_id)
+        .fetch_optional(pool)
+        .await;
+        match unadopted {
+            Ok(unadopted) => unadopted != Some(1),
+            Err(e) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    "could not tell whether telemetry knows this session, \
+                     so its status change is not reported: {e}"
+                );
+                false
+            }
+        }
     }
 
     /// Parity with `create_session`: command = `${cmd} ${args…}` from
@@ -423,7 +550,7 @@ impl SessionManager {
             .execute(pool)
             .await?;
         self.emit_status(session_id, "stopped");
-        self.fire_status_change_telemetry(session_id, "stopped");
+        self.report_status_change(pool, session_id, "stopped").await;
         Ok(())
     }
 
@@ -443,7 +570,7 @@ impl SessionManager {
             .execute(pool)
             .await?;
         self.emit_status(session_id, status);
-        self.fire_status_change_telemetry(session_id, status);
+        self.report_status_change(pool, session_id, status).await;
         Ok(())
     }
 }
@@ -504,6 +631,131 @@ mod tests {
         assert_eq!(m["to"], "one");
         // "two" must not see "one"'s payload — use try_recv to avoid hanging.
         assert!(rx_two.try_recv().is_err());
+    }
+
+    /// A row with only the NOT NULL columns of `sessions` that have no
+    /// default, surfaced from `origin` when it has one.
+    async fn insert_row(pool: &SqlitePool, id: &str, origin: Option<&str>, adopted: bool) {
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,status,created_at,origin,adopted_at) \
+             VALUES (?,?,'claude-code','claude-code','running','2026-01-01T00:00:00Z',?,?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(origin)
+        .bind(adopted.then_some("2026-01-02T00:00:00Z"))
+        .execute(pool)
+        .await
+        .expect("insert session row");
+    }
+
+    async fn status_of(pool: &SqlitePool, id: &str) -> String {
+        sqlx::query_scalar("SELECT status FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("the row exists")
+    }
+
+    /// A row surfaced from a terminal that the user never sent to from
+    /// Fleetify was never reported to telemetry: no session start was sent
+    /// for it. Stop, start, restart and reset from the UI still change its
+    /// status. The row and the renderer follow; telemetry hears nothing.
+    #[tokio::test]
+    async fn a_status_change_of_a_surfaced_row_nobody_adopted_is_not_reported() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let sm = SessionManager::for_tests();
+        insert_row(&pool, "terminal", Some("cli"), false).await;
+        insert_row(&pool, "background", Some("claude-bg"), false).await;
+        let mut events = sm.subscribe_status();
+
+        for id in ["terminal", "background"] {
+            sm.stop_session(&pool, id).await.unwrap();
+            assert_eq!(status_of(&pool, id).await, "stopped", "{id}");
+            let event = events.try_recv().expect("the renderer is told");
+            assert_eq!(
+                (event.session_id.as_str(), event.status.as_str()),
+                (id, "stopped")
+            );
+
+            sm.update_status(&pool, id, "idle").await.unwrap();
+            assert_eq!(status_of(&pool, id).await, "idle", "{id}");
+            let event = events.try_recv().expect("the renderer is told");
+            assert_eq!(
+                (event.session_id.as_str(), event.status.as_str()),
+                (id, "idle")
+            );
+        }
+
+        assert_eq!(*sm.reported_status_changes.lock(), []);
+    }
+
+    /// Every other row is reported as before: one of Fleetify's own, a
+    /// surfaced row from its first turn on, and a row of Fleetify's own
+    /// that a terminal had open (it is linked, not surfaced).
+    #[tokio::test]
+    async fn a_status_change_of_any_other_row_is_reported() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let sm = SessionManager::for_tests();
+        insert_row(&pool, "own", None, false).await;
+        insert_row(&pool, "adopted", Some("cli"), true).await;
+        insert_row(&pool, "adopted-bg", Some("claude-bg"), true).await;
+        insert_row(&pool, "seen", None, false).await;
+        sqlx::query(
+            "UPDATE sessions SET external_seen_at = '2026-01-03T00:00:00Z' WHERE id = 'seen'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // So is a session that has no row (any more), as it always was.
+        for id in ["own", "adopted", "adopted-bg", "seen", "no-such-row"] {
+            sm.update_status(&pool, id, "idle").await.unwrap();
+            sm.stop_session(&pool, id).await.unwrap();
+        }
+
+        let told = |id: &str| {
+            [
+                (id.to_string(), "idle".to_string()),
+                (id.to_string(), "stopped".to_string()),
+            ]
+        };
+        assert_eq!(
+            *sm.reported_status_changes.lock(),
+            [
+                told("own"),
+                told("adopted"),
+                told("adopted-bg"),
+                told("seen"),
+                told("no-such-row")
+            ]
+            .concat()
+        );
+    }
+
+    /// A row becomes one telemetry hears of when it is adopted, which a
+    /// turn does before its first status change.
+    #[tokio::test]
+    async fn a_surfaced_row_is_reported_from_its_adoption_on() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let sm = SessionManager::for_tests();
+        insert_row(&pool, "terminal", Some("cli"), false).await;
+
+        sm.update_status(&pool, "terminal", "idle").await.unwrap();
+        sqlx::query(
+            "UPDATE sessions SET adopted_at = '2026-01-02T00:00:00Z' WHERE id = 'terminal'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sm.update_status(&pool, "terminal", "running")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *sm.reported_status_changes.lock(),
+            [("terminal".to_string(), "running".to_string())]
+        );
     }
 
     #[test]

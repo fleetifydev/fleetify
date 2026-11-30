@@ -1749,6 +1749,13 @@ pub async fn git_checkout(
 pub async fn git_commit(folder: String, message: String) -> serde_json::Value {
     git::commit(&PathBuf::from(folder), &message).await
 }
+/// The commit the sidebar makes before it deletes a session
+/// (`git::snapshot`): none in the folder of a session that runs in a
+/// terminal. A commit the user asks for goes through `git_commit`.
+#[tauri::command]
+pub async fn git_snapshot(folder: String, message: String) -> serde_json::Value {
+    git::snapshot(&PathBuf::from(folder), &message).await
+}
 #[tauri::command]
 pub async fn git_push(folder: String) -> serde_json::Value {
     git::push(&PathBuf::from(folder)).await

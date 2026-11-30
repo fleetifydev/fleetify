@@ -95,6 +95,9 @@ type CarveNextRoundResult = { ok: true; branch: string; base: string } | { ok: f
 interface GitAPI {
   hasGhCli(): Promise<GhCliInfo>;
   gitCommit(folder: string, message: string): Promise<CommitResult>;
+  /** The commit the sidebar makes before it deletes a session. The shell
+   *  makes none in the folder of a session that runs in a terminal. */
+  gitSnapshot(folder: string, message: string): Promise<CommitResult>;
   gitPush(folder: string): Promise<PushResult>;
   gitPullLatest(folder: string, baseBranch?: string): Promise<PullResult>;
   gitDiffSummary(folder: string, baseBranch?: string): Promise<DiffSummary>;
@@ -164,6 +167,7 @@ function api(): GitAPI {
   return w.electronAPI ?? {
     hasGhCli:      async () => ({ ok: false, version: null, authed: false, ghLogin: null }),
     gitCommit:     async () => FAIL("electron unavailable"),
+    gitSnapshot:   async () => FAIL("electron unavailable"),
     gitPush:       async () => FAIL("electron unavailable"),
     gitPullLatest: async () => FAIL("electron unavailable"),
     gitDiffSummary: async () => FAIL("electron unavailable"),
@@ -187,6 +191,10 @@ function api(): GitAPI {
 export const git = {
   hasGhCli:       () => api().hasGhCli(),
   commit:         (folder: string, message: string) => api().gitCommit(folder, message),
+  /** `git add .` and a commit, made on Fleetify's own initiative: the
+   *  snapshot before a session is deleted. None in the folder of a session
+   *  that runs in a terminal. A commit the user asks for is `commit`. */
+  snapshot:       (folder: string, message: string) => api().gitSnapshot(folder, message),
   push:           (folder: string) => api().gitPush(folder),
   pullLatest:     (folder: string, baseBranch?: string) => api().gitPullLatest(folder, baseBranch),
   diffSummary:    (folder: string, baseBranch?: string) => api().gitDiffSummary(folder, baseBranch),

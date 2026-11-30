@@ -75,6 +75,11 @@ pub enum CompactionError {
     EmptySummary,
     #[error("nothing to compact — this session has no messages yet")]
     NoMessages,
+    /// The row became terminal-linked while its summary was written. A row
+    /// that is linked from the start is refused before that
+    /// (`cli_sessions::compaction_refusal`), with the same words.
+    #[error("{}", crate::services::cli_sessions::COMPACTION_REFUSAL)]
+    TerminalLinked,
     #[error("db: {0}")]
     Db(#[from] sqlx::Error),
     #[error("compaction failed: {0}")]
@@ -375,19 +380,39 @@ where
     }
 
     // Persist + delete in a single transaction.
+    //
+    // Only on a row that isn't terminal-linked as it is now. A linked row is
+    // refused before the summary (`cli_sessions::compaction_refusal`), but
+    // the summary takes up to COMPACT_TIMEOUT, and the poller can link the
+    // row meanwhile, when the user opens its conversation in a terminal.
+    // Such a row has to stay on that conversation, which this write would
+    // take it off: nothing is written then.
     let snapshot_ids: Vec<String> = messages.iter().map(|(id, _, _)| id.clone()).collect();
     on_progress(92, "persist");
     let now = chrono::Utc::now().to_rfc3339();
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "UPDATE sessions SET compact_summary = ?, compact_at = ?, compacted_message_count = COALESCE(compacted_message_count, 0) + ?, claude_session_id = NULL, compact_reseed_pending = 1 WHERE id = ?",
-    )
+    let changed = sqlx::query(&format!(
+        "UPDATE sessions SET compact_summary = ?, compact_at = ?, compacted_message_count = COALESCE(compacted_message_count, 0) + ?, claude_session_id = NULL, compact_reseed_pending = 1 WHERE id = ? AND {}",
+        crate::services::cli_sessions::NOT_TERMINAL_LINKED_SQL
+    ))
     .bind(&summary)
     .bind(&now)
     .bind(msg_count)
     .bind(session_id)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        let still_there: Option<i64> = sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ?")
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        tx.rollback().await?;
+        return Err(match still_there {
+            Some(_) => CompactionError::TerminalLinked,
+            None => CompactionError::NotFound(session_id.into()),
+        });
+    }
     for id in &snapshot_ids {
         sqlx::query("DELETE FROM messages WHERE id = ?")
             .bind(id)
@@ -651,5 +676,144 @@ mod tests {
         assert_eq!(v["session_id"], "s1");
         assert_eq!(v["pct"], 42);
         assert_eq!(v["phase"], "summarize");
+    }
+
+    /// The summarizer: a stand-in `claude` that streams `summary` once it is
+    /// let go.
+    #[cfg(unix)]
+    fn summarizer(summary: &str) -> crate::test_support::StandInClaude {
+        let delta = serde_json::json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "delta": {"type": "text_delta", "text": summary},
+            },
+        });
+        crate::test_support::StandInClaude::new(&format!("{delta}\n"))
+    }
+
+    /// A row of Fleetify's own on conversation `conv-1`, which holds a
+    /// conversation long enough to compact. Returns its messages' ids,
+    /// oldest first.
+    #[cfg(unix)]
+    async fn compactable_row(pool: &SqlitePool, id: &str) -> Vec<String> {
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,created_at,claude_session_id) \
+             VALUES (?,?,'claude-code','claude-code','2026-01-01T00:00:00Z','conv-1')",
+        )
+        .bind(id)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut ids = Vec::new();
+        for n in 0..MIN_MESSAGE_COUNT {
+            let message = format!("{id}-m{n}");
+            let role = if n % 2 == 0 { "user" } else { "assistant" };
+            let text = format!("message {n} of the conversation, ").repeat(30);
+            sqlx::query(
+                "INSERT INTO messages (id,session_id,role,content,timestamp) VALUES (?,?,?,?,?)",
+            )
+            .bind(&message)
+            .bind(id)
+            .bind(role)
+            .bind(serde_json::json!([{"type": "text", "text": text}]).to_string())
+            .bind(format!("2026-01-01T00:00:{n:02}Z"))
+            .execute(pool)
+            .await
+            .unwrap();
+            ids.push(message);
+        }
+        ids
+    }
+
+    /// What a compaction changes on row `id`: its upstream id, whether a
+    /// reseed waits, its summary, and its messages' ids, oldest first.
+    #[cfg(unix)]
+    async fn compaction_state(
+        pool: &SqlitePool,
+        id: &str,
+    ) -> (Option<String>, bool, Option<String>, Vec<String>) {
+        let (upstream, reseed, summary) = sqlx::query_as(
+            "SELECT claude_session_id, compact_reseed_pending, compact_summary \
+             FROM sessions WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let messages = sqlx::query_scalar(
+            "SELECT id FROM messages WHERE session_id = ? ORDER BY timestamp, rowid",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        (upstream, reseed, summary, messages)
+    }
+
+    /// I-10: a terminal-linked row isn't compacted, and that is decided
+    /// before its summary is written, a model call of up to two minutes. A
+    /// row the poller links meanwhile, because the user opened its
+    /// conversation in a terminal, keeps its conversation and its messages:
+    /// the compaction writes only to a row that isn't linked as it is then.
+    /// Another row is compacted as before.
+    #[cfg(unix)]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the locks keep PATH and the breaker to this test while the summarizer runs"
+    )]
+    #[tokio::test]
+    async fn a_row_linked_while_its_summary_is_written_is_not_compacted() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _breaker = crate::services::haiku_breaker::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        crate::services::haiku_breaker::record_haiku_success();
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let linked = compactable_row(&pool, "linked").await;
+        compactable_row(&pool, "own").await;
+        let cli = summarizer("What was done.");
+        let path = cli.on_path();
+
+        let compaction = compact_session(&pool, "linked");
+        let terminal = async {
+            // While the summary is written, the poller finds the
+            // conversation open in a terminal.
+            cli.pid().await;
+            sqlx::query(
+                "UPDATE sessions SET external_seen_at = '2026-11-27T10:00:00+00:00', \
+                 external_where = 'terminal' WHERE id = 'linked'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            cli.release();
+        };
+        let (refused, ()) = tokio::join!(compaction, terminal);
+        let compacted = compact_session(&pool, "own").await;
+        drop(path);
+
+        assert!(
+            matches!(refused, Err(CompactionError::TerminalLinked)),
+            "the linked row: {refused:?}"
+        );
+        assert_eq!(
+            CompactionError::TerminalLinked.to_string(),
+            "Claude Code compacts this session itself."
+        );
+        assert_eq!(
+            compaction_state(&pool, "linked").await,
+            (Some("conv-1".to_string()), false, None, linked)
+        );
+        let compacted = compacted.expect("the other row is compacted");
+        let (upstream, reseed, summary, messages) = compaction_state(&pool, "own").await;
+        assert_eq!(
+            (upstream, reseed, summary),
+            (None, true, Some("What was done.".to_string()))
+        );
+        assert_eq!(messages, [compacted.summary_message_id]);
     }
 }

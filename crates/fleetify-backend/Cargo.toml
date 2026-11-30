@@ -89,6 +89,13 @@ dbus-secret-service = "4"
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 
+[features]
+# Helpers for the tests of a crate that depends on this one, which turns this
+# on from its `[dev-dependencies]` (src-tauri does): `cli_sessions::detach_pool`.
+# Never part of a normal build, where nothing may take the backend's database
+# away from the folder check.
+test-util = []
+
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 tempfile = "3"

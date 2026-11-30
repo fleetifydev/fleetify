@@ -56,6 +56,9 @@ async fn phase4_apis_smoke() {
     // keeps the test off the developer's real ~/.fleetify.
     let fleetify_home = tempfile::tempdir().unwrap();
     std::env::set_var("FLEETIFY_HOME", fleetify_home.path());
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
 
     // 3. Mint a JWT for user "u".
     let mut header = Header::new(jsonwebtoken::Algorithm::RS256);

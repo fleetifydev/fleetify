@@ -186,6 +186,7 @@ pub fn run() {
             shell::ipc::git_set_base_branch,
             shell::ipc::git_checkout,
             shell::ipc::git_commit,
+            shell::ipc::git_snapshot,
             shell::ipc::git_push,
             shell::ipc::pty_spawn,
             shell::ipc::pty_write,

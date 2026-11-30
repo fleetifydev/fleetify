@@ -70,39 +70,7 @@ pub async fn dispatch_one(
         return Err(DispatchError::CallerNotFound);
     };
 
-    // Resolve target by UUID first, then case-insensitive title — scoped to the
-    // caller's user_id (when set) so a hallucinated id can't route work to
-    // someone else's fleet.
-    // Resolve the target with one indexed query instead of fetching the
-    // caller's entire fleet and scanning it in memory: match by exact id OR
-    // case-insensitive title, scoped to the caller's user_id when set. The
-    // `ORDER BY (id = ?) DESC` prefers an exact-id hit over a title collision.
-    let lower_ref = agent_ref.to_lowercase();
-    let target: Option<Session> = match &caller_row.user_id {
-        Some(uid) => sqlx::query_as::<_, Session>(
-            "SELECT * FROM sessions WHERE user_id = ? AND archived_at IS NULL \
-             AND (id = ? OR LOWER(title) = ?) ORDER BY (id = ?) DESC LIMIT 1",
-        )
-        .bind(uid)
-        .bind(agent_ref)
-        .bind(&lower_ref)
-        .bind(agent_ref)
-        .fetch_optional(&st.auth.pool)
-        .await
-        .ok()
-        .flatten(),
-        None => sqlx::query_as::<_, Session>(
-            "SELECT * FROM sessions WHERE archived_at IS NULL \
-             AND (id = ? OR LOWER(title) = ?) ORDER BY (id = ?) DESC LIMIT 1",
-        )
-        .bind(agent_ref)
-        .bind(&lower_ref)
-        .bind(agent_ref)
-        .fetch_optional(&st.auth.pool)
-        .await
-        .ok()
-        .flatten(),
-    };
+    let target = resolve_target(&st.auth.pool, caller_row.user_id.as_deref(), agent_ref).await;
     let Some(target) = target else {
         return Err(DispatchError::TargetNotFound(agent_ref.to_string()));
     };
@@ -124,11 +92,14 @@ pub async fn dispatch_one(
     }
 
     // Persist the task on the target so its own chat reads like the user typed it.
+    // Its id goes along with the run, which takes the message back if the
+    // target gets no turn.
+    let task_message_id = uuid::Uuid::new_v4().to_string();
     let _ = sqlx::query(
         "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
          VALUES (?,?,?,?,0.0,?)",
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&task_message_id)
     .bind(&target.id)
     .bind("user")
     .bind(serde_json::json!([{"type":"text","text":task}]).to_string())
@@ -155,24 +126,67 @@ pub async fn dispatch_one(
 
     let pool = st.auth.pool.clone();
     let sm = st.sm;
-    let caller_owned = caller.to_string();
-    let target_owned = target.clone();
-    let task_owned = task.to_string();
-    let task_for_card = task.to_string();
+    let run = crate::routers::chat::DispatchRun {
+        caller_sid: caller.to_string(),
+        target: target.clone(),
+        task: task.to_string(),
+        task_for_card: task.to_string(),
+        task_message_id,
+        routing: routing_res,
+    };
     sm.set_dispatch_chain(&target.id, target_chain);
     let join = tokio::spawn(async move {
-        crate::routers::chat::run_dispatched_task_internal(
-            pool,
-            sm,
-            caller_owned,
-            target_owned,
-            task_owned,
-            task_for_card,
-            routing_res,
-        )
-        .await;
+        crate::routers::chat::run_dispatched_task_internal(pool, sm, run).await;
     });
     Ok((target, join))
+}
+
+/// The session a dispatch names by `agent_ref`: the one with that id, else
+/// one with that title, in any case. Scoped to `user_id`'s sessions when the
+/// caller has an owner, so a hallucinated id can't route work to someone
+/// else's fleet. Archived sessions are left out. One indexed query instead of
+/// fetching the caller's entire fleet and scanning it in memory.
+///
+/// An exact id wins over a title. Of the sessions with that title, one Fleet
+/// may use comes first (`ROSTER_ELIGIBLE_SQL`), then the newest. A session
+/// surfaced from a terminal takes its title from its transcript, so it can
+/// share one with an agent: while it isn't part of Fleetify, or is open
+/// elsewhere, a dispatch to it would be refused, and the agent was free.
+async fn resolve_target(
+    pool: &sqlx::SqlitePool,
+    user_id: Option<&str>,
+    agent_ref: &str,
+) -> Option<Session> {
+    let lower_ref = agent_ref.to_lowercase();
+    let order = format!(
+        "ORDER BY (id = ?) DESC, {} DESC, created_at DESC LIMIT 1",
+        crate::services::cli_sessions::ROSTER_ELIGIBLE_SQL
+    );
+    match user_id {
+        Some(uid) => sqlx::query_as::<_, Session>(&format!(
+            "SELECT * FROM sessions WHERE user_id = ? AND archived_at IS NULL \
+             AND (id = ? OR LOWER(title) = ?) {order}"
+        ))
+        .bind(uid)
+        .bind(agent_ref)
+        .bind(&lower_ref)
+        .bind(agent_ref)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten(),
+        None => sqlx::query_as::<_, Session>(&format!(
+            "SELECT * FROM sessions WHERE archived_at IS NULL \
+             AND (id = ? OR LOWER(title) = ?) {order}"
+        ))
+        .bind(agent_ref)
+        .bind(&lower_ref)
+        .bind(agent_ref)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten(),
+    }
 }
 
 /// Read the outcome of a completed dispatch from the persisted `dispatch_result`
@@ -290,6 +304,42 @@ mod tests {
         assert!(read_dispatch_outcome(&pool, "staff-1", "target-2")
             .await
             .is_none());
+    }
+
+    /// I-13: a session surfaced from a terminal takes its title from its
+    /// transcript, so it can share one with an agent. A dispatch by that
+    /// title goes to a session Fleet may use, which the surfaced one isn't
+    /// until the user sends to it, and of those to the newest. An id still
+    /// names its own session.
+    #[tokio::test]
+    async fn a_title_names_a_session_fleet_may_use_before_one_from_a_terminal() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        // Made in this order, so that neither the order rows were made in
+        // nor age alone picks the agent.
+        for (id, title, origin, created_at) in [
+            ("surfaced", "Backend", Some("cli"), "2026-11-29T10:00:00Z"),
+            ("older-agent", "backend", None, "2026-11-27T10:00:00Z"),
+            ("agent", "Backend", None, "2026-11-28T10:00:00Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions (id,title,tool,command,created_at,user_id,origin) \
+                 VALUES (?,?,'claude-code','claude-code',?,'user-1',?)",
+            )
+            .bind(id)
+            .bind(title)
+            .bind(created_at)
+            .bind(origin)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        for (case, owner) in [("with an owner", Some("user-1")), ("without", None)] {
+            let target = resolve_target(&pool, owner, "BACKEND").await;
+            assert_eq!(target.map(|s| s.id).as_deref(), Some("agent"), "{case}");
+        }
+        let by_id = resolve_target(&pool, Some("user-1"), "surfaced").await;
+        assert_eq!(by_id.map(|s| s.id).as_deref(), Some("surfaced"));
     }
 
     #[tokio::test]

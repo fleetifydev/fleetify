@@ -339,3 +339,57 @@ describe("UnifiedModelPicker", () => {
     expect(screen.queryByText("Max")).toBeNull();
   });
 });
+
+describe("UnifiedModelPicker — a session that can't change provider", () => {
+  const LOCK = "Started in Claude Code. Start a new session to use another provider.";
+  const AUTO: PickerGroup = { id: "auto", label: "Auto", models: [] };
+  const rail = (label: string) => screen.getByText(label).closest("button")!;
+
+  it("disables every other provider and says why", () => {
+    const { onPickModel } = harness({ providerLock: LOCK, groups: [AUTO, ...groups] });
+    for (const other of ["OpenAI", "Auto", "Claude"]) {
+      expect(rail(other)).toBeDisabled();
+      expect(rail(other)).toHaveAttribute("title", LOCK);
+    }
+    // Neither hover, focus nor a click gets to another provider's models.
+    fireEvent.mouseEnter(rail("OpenAI"));
+    fireEvent.focus(rail("OpenAI"));
+    fireEvent.click(rail("OpenAI"));
+    fireEvent.click(rail("Auto"));
+    expect(screen.queryByText("GPT-5.5")).toBeNull();
+    expect(onPickModel).not.toHaveBeenCalled();
+  });
+
+  it("leaves the session's own provider and its models as they are", () => {
+    const { onPickModel } = harness({ providerLock: LOCK, groups: [AUTO, ...groups] });
+    expect(rail("Claude Code")).toBeEnabled();
+    expect(rail("Claude Code")).not.toHaveAttribute("title");
+    fireEvent.click(screen.getByRole("option", { name: "Sonnet 4.6" }));
+    expect(onPickModel).toHaveBeenCalledWith("claude-code", "claude-sonnet-4-6");
+  });
+
+  it("keeps Auto for a session that already routes automatically", () => {
+    harness({ providerLock: LOCK, tool: "auto", model: "auto", groups: [AUTO, ...groups] });
+    expect(rail("Auto")).toBeEnabled();
+    expect(rail("Claude Code")).toBeDisabled();
+  });
+
+  it("offers no model of another provider when the session's own isn't listed", () => {
+    // The catalog hasn't brought the session's provider yet, so the picker
+    // opens on the first one it has.
+    const { onPickModel } = harness({ providerLock: LOCK, groups: [groups[1]!] });
+    const model = screen.getByRole("option", { name: "GPT-5.5" });
+    expect(model).toBeDisabled();
+    expect(model).toHaveAttribute("title", LOCK);
+    fireEvent.click(model);
+    expect(onPickModel).not.toHaveBeenCalled();
+  });
+
+  it("locks nothing without a lock", () => {
+    harness({ groups: [AUTO, ...groups] });
+    for (const any of ["OpenAI", "Auto", "Claude", "Claude Code"]) {
+      expect(rail(any)).toBeEnabled();
+      expect(rail(any)).not.toHaveAttribute("title");
+    }
+  });
+});

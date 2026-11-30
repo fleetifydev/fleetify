@@ -645,6 +645,35 @@ pub async fn commit(folder: &Path, message: &str) -> Value {
     }
 }
 
+/// Why the snapshot before a delete commits nothing in a folder
+/// ([`snapshot`]).
+const LINKED_FOLDER_SNAPSHOT_REFUSAL: &str =
+    "A session that runs in a terminal uses this folder. Fleetify commits nothing in it.";
+
+/// The commit the sidebar makes before it deletes a session: everything in
+/// the session's folder, as [`commit`] commits it, so that what the session
+/// left uncommitted isn't lost with it.
+///
+/// Never in the folder of a terminal-linked session. That folder is one a
+/// session in a terminal uses, and Fleetify changes nothing in it on its own,
+/// as [`ensure_repo`] doesn't: a terminal may be at work in it right now, and
+/// `git add .` would commit the user's half-done edits and every file git
+/// doesn't ignore, on whatever branch is checked out. The renderer doesn't
+/// ask for such a session; this holds whoever asks.
+///
+/// A commit the user asks for is [`commit`]'s, which goes where it is told.
+pub async fn snapshot(folder: &Path, message: &str) -> Value {
+    let path = folder.to_string_lossy();
+    if fleetify_backend::services::cli_sessions::is_terminal_linked_folder(&path).await {
+        return json!({
+            "ok": false,
+            "code": "LINKED_TO_CLI",
+            "error": LINKED_FOLDER_SNAPSHOT_REFUSAL,
+        });
+    }
+    commit(folder, message).await
+}
+
 pub async fn push(folder: &Path) -> Value {
     let (rc, out, err) = git(&["push"], folder).await;
     if rc == 0 {
@@ -666,6 +695,20 @@ const NOAUTH_STUB_EMAIL: &str = "john.doe@fleetify.local";
 
 pub async fn ensure_repo(folder: &Path, name: Option<&str>, email: Option<&str>) -> Value {
     let path = folder.to_string_lossy().to_string();
+
+    // Never in the folder of a terminal-linked session. That folder is one
+    // the user works in from a terminal, a home or data folder as likely as
+    // a project, and they did not pick it in Fleetify: the auto-init below
+    // would `git init` it and commit whatever it holds, and the identity
+    // seeding would write into a repo that is already there. The renderer
+    // doesn't ask for such a session; this holds whoever asks.
+    if fleetify_backend::services::cli_sessions::is_terminal_linked_folder(&path).await {
+        return json!({
+            "ok": false,
+            "code": "LINKED_TO_CLI",
+            "error": fleetify_backend::services::cli_sessions::LINKED_FOLDER_REFUSAL,
+        });
+    }
 
     // Snapshot the repo's *local* committer identity BEFORE auto-init can
     // seed a placeholder. A non-empty value here means the repo already
@@ -2851,6 +2894,57 @@ fn ssh_to_https(url: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The backend's database is one per process
+    /// (`cli_sessions::attach_pool`), and `ensure_repo` and `snapshot` ask it
+    /// whose folder they are given. A test that attaches one holds this lock
+    /// until it has detached it again ([`DetachPool`]), and every test that
+    /// calls `ensure_repo` or `snapshot` takes the lock too. Otherwise such a
+    /// test can ask a database another test left behind: an in-memory one is
+    /// gone with that test's runtime, the query fails, and the call refuses,
+    /// as it does whenever it can't tell.
+    static BACKEND_POOL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Detaches the backend's database when dropped, so a test that attached
+    /// one leaves none behind, also when one of its assertions fails.
+    struct DetachPool;
+
+    impl Drop for DetachPool {
+        fn drop(&mut self) {
+            fleetify_backend::services::cli_sessions::detach_pool();
+        }
+    }
+
+    /// The backend's database, with a session surfaced from a terminal in
+    /// `folder`, attached for `ensure_repo` and `snapshot` to ask. Hold
+    /// [`BACKEND_POOL_LOCK`] from before, and keep both halves of what this
+    /// returns, under names (`_` would drop it at once): the first is the
+    /// database's pool, and an in-memory database is gone with it; the
+    /// second detaches it when dropped.
+    async fn backend_with_a_terminal_session_in(folder: &str) -> (impl Sized, DetachPool) {
+        let pool = fleetify_backend::db::init_pool("sqlite::memory:")
+            .await
+            .unwrap();
+        let surfaced: fleetify_backend::models::session::SessionCreate =
+            serde_json::from_value(json!({
+                "title": "Say OK",
+                "project_path": folder,
+                "origin": "cli",
+                "use_worktree": false,
+            }))
+            .unwrap();
+        fleetify_backend::session_manager::session_manager()
+            .create_session(
+                &pool,
+                &fleetify_backend::config::AppConfig::load(None).unwrap(),
+                &surfaced,
+                None,
+            )
+            .await
+            .unwrap();
+        fleetify_backend::services::cli_sessions::attach_pool(&pool);
+        (pool, DetachPool)
+    }
+
     /// Regression: the PR flow decided "not a repo yet" by looking for
     /// `<folder>/.git`, so a subfolder of a repo got `git init`ed, committed
     /// and pushed to a brand-new GitHub repo named after the subfolder.
@@ -3083,6 +3177,7 @@ mod tests {
         if !git_available() {
             return;
         }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("proj");
         std::fs::create_dir_all(&repo).unwrap();
@@ -3108,6 +3203,7 @@ mod tests {
         if !git_available() {
             return;
         }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("proj");
         std::fs::create_dir_all(&repo).unwrap();
@@ -3129,6 +3225,7 @@ mod tests {
         if !git_available() {
             return;
         }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("proj");
         std::fs::create_dir_all(&repo).unwrap();
@@ -3748,6 +3845,7 @@ mod tests {
         if !git_available() {
             return;
         }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         // Some Windows/CI envs have a `.git` at $HOME or above %TEMP%,
         // making the tempdir already "inside" a repo — ensure_repo then
@@ -3761,6 +3859,75 @@ mod tests {
         let (rc, head, _) = git(&["rev-parse", "--abbrev-ref", "HEAD"], tmp.path()).await;
         assert_eq!(rc, 0);
         assert_eq!(head.trim(), "main");
+    }
+
+    /// R45: the folder of a session that runs in a terminal is one the
+    /// user works in there, and did not pick in Fleetify. Opening the
+    /// session must change nothing in it: no `git init`, no `.gitignore`,
+    /// no commit of whatever it holds. The renderer doesn't ask for it, and
+    /// this is the second lock: the backend's own rows say whose folder it
+    /// is.
+    #[tokio::test]
+    async fn ensure_repo_leaves_the_folder_of_a_terminal_linked_session_alone() {
+        if !git_available() {
+            return;
+        }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_string_lossy().to_string();
+        std::fs::write(tmp.path().join("notes.txt"), "mine\n").unwrap();
+        // The backend asks its database until this test ends: the lock
+        // keeps the other `ensure_repo` tests out until then.
+        let (_pool, _detach) = backend_with_a_terminal_session_in(&folder).await;
+
+        let v = ensure_repo(tmp.path(), Some("T"), Some("t@x")).await;
+
+        assert_eq!(v["ok"], false, "{v}");
+        assert_eq!(v["code"], "LINKED_TO_CLI", "{v}");
+        let left: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["notes.txt"], "the folder was changed");
+    }
+
+    /// I-1: before the sidebar deletes a session, it commits what the
+    /// session left in its folder (`snapshot`). Never in the folder of a
+    /// session that runs in a terminal: a terminal may be at work in it, and
+    /// `git add .` would commit the user's half-done edits and every file
+    /// git doesn't ignore. Any other folder is committed as before.
+    #[tokio::test]
+    async fn the_snapshot_before_a_delete_commits_nothing_in_a_terminal_sessions_folder() {
+        if !git_available() {
+            return;
+        }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let (linked, other) = (tmp.path().join("linked"), tmp.path().join("other"));
+        for repo in [&linked, &other] {
+            std::fs::create_dir_all(repo).unwrap();
+            fresh_repo(repo).await;
+            std::fs::write(repo.join("half-done.txt"), "work in progress\n").unwrap();
+        }
+        // A session surfaced from a terminal in one of the two folders.
+        let (_pool, _detach) = backend_with_a_terminal_session_in(&linked.to_string_lossy()).await;
+        let message = "chore: snapshot before delete (Say OK)";
+
+        let refused = snapshot(&linked, message).await;
+        let committed = snapshot(&other, message).await;
+
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(refused["code"], "LINKED_TO_CLI", "{refused}");
+        let (_, log, _) = git(&["log", "--format=%s"], &linked).await;
+        assert_eq!(log.trim(), "init", "a commit landed in the folder");
+        let (_, status, _) = git(&["status", "--porcelain"], &linked).await;
+        assert_eq!(status.trim(), "?? half-done.txt", "the folder was changed");
+
+        assert_eq!(committed["ok"], true, "{committed}");
+        let (_, log, _) = git(&["log", "-1", "--format=%s"], &other).await;
+        assert_eq!(log.trim(), message);
+        let (_, status, _) = git(&["status", "--porcelain"], &other).await;
+        assert_eq!(status.trim(), "", "the work was left uncommitted");
     }
 
     #[tokio::test]

@@ -10,6 +10,9 @@ use fleetify_backend::ServeOptions;
 #[tokio::test]
 async fn healthz_returns_ok_json_with_the_crate_version() {
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let handle = fleetify_backend::serve(addr, ServeOptions::api_only(ApiToken::generate()))
         .await

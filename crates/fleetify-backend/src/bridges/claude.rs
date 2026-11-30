@@ -146,6 +146,67 @@ fn drop_resume(mut cmd: Vec<String>) -> Vec<String> {
     cmd
 }
 
+/// What the user is told when a session that has to stay on its CLI
+/// conversation finds no transcript of it ([`ResumeDecision::Fail`]).
+pub const MISSING_CONVERSATION: &str =
+    "The Claude Code conversation for this session wasn't found on this computer.";
+
+/// What a turn does about the conversation it is to resume
+/// ([`resume_decision`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeDecision {
+    /// Resume it (`--resume <id>`): its transcript is there.
+    Keep,
+    /// Continue the newest conversation in the folder instead (`--continue`).
+    Continue,
+    /// Start a new conversation: neither flag.
+    Drop,
+    /// Fail the turn with [`MISSING_CONVERSATION`], and start no CLI.
+    Fail,
+}
+
+/// What a turn does about the conversation it is to resume.
+///
+/// - `present` says the conversation's transcript was found.
+/// - `account_scoped` says the turn runs under an account with a config dir
+///   of its own, which is where the transcript was looked for. `--continue`
+///   would pick up whatever conversation that account had last in the
+///   folder, so without a transcript the turn starts a new one.
+/// - `keep_upstream` says the session has to stay on this conversation
+///   ([`ClaudeBridge::keep_upstream`]). Both ways of going on without the
+///   transcript put the session on another conversation, so such a session
+///   takes neither.
+pub fn resume_decision(present: bool, account_scoped: bool, keep_upstream: bool) -> ResumeDecision {
+    if present {
+        ResumeDecision::Keep
+    } else if keep_upstream {
+        ResumeDecision::Fail
+    } else if account_scoped {
+        ResumeDecision::Drop
+    } else {
+        ResumeDecision::Continue
+    }
+}
+
+/// The events of a turn that ends before its CLI is started: the error, then
+/// the `done` that closes every turn.
+fn failed_turn(error: &str) -> tokio::sync::mpsc::Receiver<BridgeEvent> {
+    let events = [
+        BridgeEvent::Error {
+            error: error.into(),
+        },
+        BridgeEvent::Status {
+            status: "done".into(),
+        },
+    ];
+    // The channel holds them all, so no send waits for the receiver.
+    let (tx, rx) = tokio::sync::mpsc::channel(events.len());
+    for event in events {
+        let _ = tx.try_send(event);
+    }
+    rx
+}
+
 /// Most of claude's stderr kept for the error the turn reports.
 const STDERR_KEEP: usize = 64 * 1024;
 
@@ -642,6 +703,12 @@ pub struct ClaudeBridge {
     pub session_id: String,
     pub project_path: String,
     pub claude_session_id: Option<String>,
+    /// The session has to stay on the conversation `claude_session_id`
+    /// names: it mirrors a CLI session of the user's
+    /// (`cli_sessions::is_terminal_linked`). A turn then resumes that
+    /// conversation or fails ([`resume_decision`]), and leaves the name the
+    /// user gave it alone ([`ClaudeBridge::build_command`]). Off by default.
+    pub keep_upstream: bool,
     pub permission_mode: String,
     pub effort: String,
     pub model_name: Option<String>,
@@ -685,6 +752,7 @@ impl ClaudeBridge {
             session_id: session_id.into(),
             project_path: project_path.into(),
             claude_session_id: None,
+            keep_upstream: false,
             permission_mode: "default".into(),
             effort: String::new(),
             model_name: None,
@@ -758,7 +826,10 @@ impl ClaudeBridge {
             c.push("--model".into());
             c.push(m.clone());
         }
-        if let Some(t) = &self.session_title {
+        // `--name` renames the CLI session to the row's title. A session
+        // that mirrors one of the user's own keeps the name they gave it in
+        // their terminal.
+        if let Some(t) = self.session_title.as_ref().filter(|_| !self.keep_upstream) {
             c.push("--name".into());
             c.push(t.clone());
         }
@@ -1039,6 +1110,9 @@ impl ClaudeBridge {
         // conversation in this cwd (keeping context) instead of erroring. The
         // healed turn emits a valid session id via its init event, which
         // chat.rs persists over the stale one.
+        // A session that has to stay on its conversation (`keep_upstream`)
+        // is the exception: nothing is healed, and its turn fails with the
+        // reason instead (`resume_decision`).
         // Host-only. In a container the transcript lives inside the
         // container, so the `~/.claude/projects/` lookup below would
         // always report "missing" and wrongly self-heal a perfectly good
@@ -1074,8 +1148,9 @@ impl ClaudeBridge {
                     false,
                 ),
             };
-            if !present {
-                if account_scoped {
+            match resume_decision(present, account_scoped, self.keep_upstream) {
+                ResumeDecision::Keep => {}
+                ResumeDecision::Drop => {
                     tracing::warn!(
                         target: "fleetify::bridges::claude",
                         session = %self.session_id,
@@ -1084,7 +1159,8 @@ impl ClaudeBridge {
                         "claude resume target not in this account's config dir — starting fresh in the selected account"
                     );
                     cmd = drop_resume(cmd);
-                } else {
+                }
+                ResumeDecision::Continue => {
                     tracing::warn!(
                         target: "fleetify::bridges::claude",
                         session = %self.session_id,
@@ -1092,6 +1168,20 @@ impl ClaudeBridge {
                         "claude resume target missing on disk — self-healing with --continue (context preserved)"
                     );
                     cmd = swap_resume_for_continue(cmd);
+                }
+                // The session mirrors a CLI conversation of the user's, and
+                // either heal would move it to another one. The turn fails
+                // with the reason and the id stays, so the session works
+                // again once the transcript is back.
+                ResumeDecision::Fail => {
+                    tracing::warn!(
+                        target: "fleetify::bridges::claude",
+                        session = %self.session_id,
+                        claude_session_id = %id,
+                        config_dir = ?claude_config_dir,
+                        "claude resume target missing on disk, and the session stays on its conversation — failing the turn"
+                    );
+                    return Ok(failed_turn(MISSING_CONVERSATION));
                 }
             }
         }
@@ -1199,6 +1289,11 @@ impl ClaudeBridge {
                 pipe_stdin: true,
             },
         )?;
+        // Fleetify may itself run inside a Claude Code session (started from
+        // its terminal, say). The turn is a print-mode run of Fleetify's all
+        // the same, and must not take on that session's entrypoint. In a
+        // container this changes nothing: only the `-e` pairs reach the CLI.
+        crate::services::cli_sessions::spawned::clear_session_env(&mut command);
         // One-line dispatch log so the user can grep `claude bridge spawn`
         // in their terminal and see exactly what got fired off: which model
         // claude-code will request, whether a proxy is in front of
@@ -1215,6 +1310,14 @@ impl ClaudeBridge {
             "claude bridge spawn"
         );
         let mut child = command.spawn()?;
+        // Claude Code lists a running `claude -p` like a session in one of
+        // the user's terminals. This one is Fleetify's own, and says so
+        // until it has exited, so the listing of sessions open elsewhere
+        // leaves it out. In a container the child is the `docker exec`
+        // client, and the CLI behind it has a process id of its own.
+        let own_process = crate::services::cli_sessions::spawned::SpawnedPid::register(
+            child.id().filter(|_| !in_container),
+        );
         // Graceful instead of .expect("piped stdout"): a missing stdout pipe
         // (e.g. Windows handle/pipe exhaustion when ~100 child processes are
         // live under a heavy fleet) fails THIS turn with a surfaced error
@@ -1340,8 +1443,10 @@ impl ClaudeBridge {
                 }
                 None => None,
             };
-            // The CLI has exited: its MCP config goes now.
+            // The CLI has exited: its MCP config goes now, and its process
+            // id is no longer Fleetify's.
             drop(mcp_config);
+            drop(own_process);
             // A signed-out turn exits non-zero by design; the sign-in card
             // already explains it, so its stderr isn't an error to show.
             if code.unwrap_or(0) != 0 && !st.login_required {
@@ -1540,35 +1645,6 @@ mod tests {
         assert!(!path.exists(), "the MCP config outlived its turn");
     }
 
-    /// Puts environment variables back as they were, also when the test
-    /// fails. Use it under `home_lock`.
-    #[cfg(unix)]
-    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-    #[cfg(unix)]
-    impl RestoreEnv {
-        fn saving(names: &[&'static str]) -> Self {
-            Self(
-                names
-                    .iter()
-                    .map(|name| (*name, std::env::var_os(name)))
-                    .collect(),
-            )
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (name, value) in &self.0 {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
-            }
-        }
-    }
-
     /// A whole turn against a stand-in `claude` on PATH, which records the
     /// mode and path of the `--mcp-config` file it was given.
     #[cfg(unix)]
@@ -1601,7 +1677,12 @@ mod tests {
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let restore = RestoreEnv::saving(&["PATH", "HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+        let restore = crate::test_support::RestoreEnv::saving(&[
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "FLEETIFY_HOME",
+        ]);
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs = vec![bin.clone()];
         dirs.extend(std::env::split_paths(&path));
@@ -1634,6 +1715,260 @@ mod tests {
         assert!(!config.exists(), "{config:?} outlived the turn");
     }
 
+    /// R43: Claude Code lists a running `claude -p` like a session in a
+    /// terminal, and that is how a turn runs. The turn's process is
+    /// registered as Fleetify's own from the moment it is started until it
+    /// has exited, so the listing can leave it out: against a stand-in
+    /// `claude` on PATH that waits to be let go.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_cli_of_a_turn_is_registered_as_fleetifys_own_until_it_has_exited() {
+        use crate::services::cli_sessions::spawned;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cli = crate::test_support::StandInClaude::new(
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}\n",
+        );
+
+        let restore =
+            crate::test_support::RestoreEnv::saving(&["HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+        for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+            std::env::set_var(name, &home);
+        }
+        let path = cli.on_path();
+        let bridge = ClaudeBridge::new("own-process-turn", tmp.path().to_string_lossy());
+        let mut events = bridge
+            .send_message("hi", super::super::BridgeContext::default())
+            .await
+            .expect("the turn starts");
+        let pid = cli.pid().await;
+        let while_running = spawned::is_spawned_pid(pid);
+        cli.release();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while events.recv().await.is_some() {}
+        })
+        .await
+        .expect("the turn ends");
+        drop(path);
+        drop(restore);
+
+        assert!(while_running, "the running turn's CLI was not registered");
+        assert!(
+            !spawned::is_spawned_pid(pid),
+            "the CLI stayed registered after the turn ended"
+        );
+    }
+
+    /// R47: Fleetify may itself run inside a Claude Code session, whose
+    /// environment says so. The CLI of a turn inherits none of that, or it
+    /// would stamp its transcript as a terminal session's (`"entrypoint":
+    /// "cli"`) instead of a print-mode run's. Against a stand-in `claude`
+    /// on PATH that records the names of its variables.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_cli_of_a_turn_inherits_nothing_of_a_claude_code_session() {
+        use crate::services::cli_sessions::spawned::SESSION_ENV;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cli = crate::test_support::StandInClaude::new(
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}\n",
+        );
+
+        let restore = crate::test_support::RestoreEnv::saving(&[
+            "HOME",
+            "USERPROFILE",
+            "FLEETIFY_HOME",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDECODE",
+        ]);
+        for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+            std::env::set_var(name, &home);
+        }
+        // What a Claude Code session started from a terminal sets.
+        std::env::set_var("CLAUDE_CODE_ENTRYPOINT", "cli");
+        std::env::set_var("CLAUDECODE", "1");
+        let path = cli.on_path();
+        let bridge = ClaudeBridge::new("session-env-turn", tmp.path().to_string_lossy());
+        let mut events = bridge
+            .send_message("hi", super::super::BridgeContext::default())
+            .await
+            .expect("the turn starts");
+        cli.pid().await;
+        cli.release();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while events.recv().await.is_some() {}
+        })
+        .await
+        .expect("the turn ends");
+        drop(path);
+        drop(restore);
+
+        let names = cli.env_names();
+        assert!(
+            names.iter().any(|name| name == "HOME"),
+            "the stand-in recorded its environment: {names:?}"
+        );
+        for var in SESSION_ENV {
+            assert!(
+                !names.iter().any(|name| name == var),
+                "the turn's CLI inherited {var}"
+            );
+        }
+    }
+
+    #[test]
+    fn resume_decision_never_heals_a_kept_upstream() {
+        assert_eq!(resume_decision(true, false, true), ResumeDecision::Keep);
+        assert_eq!(resume_decision(false, false, true), ResumeDecision::Fail);
+        assert_eq!(resume_decision(false, true, false), ResumeDecision::Drop);
+        assert_eq!(
+            resume_decision(false, false, false),
+            ResumeDecision::Continue
+        );
+        // Under an account of its own too: no new conversation in its place.
+        assert_eq!(resume_decision(false, true, true), ResumeDecision::Fail);
+        // A transcript that is there is resumed, whatever else holds.
+        for (account_scoped, keep_upstream) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(
+                resume_decision(true, account_scoped, keep_upstream),
+                ResumeDecision::Keep
+            );
+        }
+    }
+
+    /// Turns against a stand-in `claude` on PATH that records the arguments
+    /// it is started with, on a session whose conversation has no transcript
+    /// until the last of them.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_kept_upstream_without_a_transcript_fails_the_turn_and_starts_no_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, home, project) = (
+            tmp.path().join("bin"),
+            tmp.path().join("home"),
+            tmp.path().join("project"),
+        );
+        for dir in [&bin, &home, &project] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let started_with = tmp.path().join("started-with");
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$@\" > '{started_with}'\n\
+             printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}}'\n",
+            started_with = started_with.display()
+        );
+        let claude = bin.join("claude");
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let restore = crate::test_support::RestoreEnv::saving(&[
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "FLEETIFY_HOME",
+            "CLAUDE_CONFIG_DIR",
+        ]);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![bin.clone()];
+        dirs.extend(std::env::split_paths(&path));
+        std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+        for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+            std::env::set_var(name, &home);
+        }
+        // A session with no account of its own resumes from the System
+        // account's config dir, which is `<home>/.claude` only while
+        // `CLAUDE_CONFIG_DIR` is unset.
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        // One turn on a session whose conversation is `gone`, and what came
+        // of it: the turn's events, and the arguments the CLI was started
+        // with, if it was started.
+        let turn = |keep_upstream: bool| {
+            let mut bridge = ClaudeBridge::new("resume-turn", project.to_string_lossy());
+            bridge.claude_session_id = Some("gone".into());
+            bridge.keep_upstream = keep_upstream;
+            let started_with = started_with.clone();
+            async move {
+                let _ = std::fs::remove_file(&started_with);
+                let mut events = bridge
+                    .send_message("hi", super::super::BridgeContext::default())
+                    .await
+                    .expect("the turn starts");
+                let mut seen = Vec::new();
+                tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    while let Some(event) = events.recv().await {
+                        seen.push(event);
+                    }
+                })
+                .await
+                .expect("the turn ends");
+                let args = std::fs::read_to_string(&started_with)
+                    .ok()
+                    .map(|args| args.lines().map(String::from).collect::<Vec<_>>());
+                (seen, args)
+            }
+        };
+
+        // A session that may move on is healed: the newest conversation in
+        // its folder is continued.
+        let (_, healed) = turn(false).await;
+        // One that has to stay on its conversation gets the reason instead.
+        let (events, kept) = turn(true).await;
+        // And with the transcript there, that conversation is resumed.
+        let transcripts = home.join(".claude").join("projects").join(
+            crate::services::claude_history::encode_project_dir(&project.to_string_lossy()),
+        );
+        std::fs::create_dir_all(&transcripts).unwrap();
+        std::fs::write(transcripts.join("gone.jsonl"), "{}\n").unwrap();
+        let (_, resumed) = turn(true).await;
+        drop(restore);
+
+        let healed = healed.expect("the CLI is started for a session that may move on");
+        assert!(healed.contains(&"--continue".to_string()), "{healed:?}");
+        assert!(!healed.contains(&"--resume".to_string()), "{healed:?}");
+
+        assert_eq!(kept, None, "the CLI was started");
+        assert_eq!(
+            events,
+            vec![
+                BridgeEvent::Error {
+                    error: "The Claude Code conversation for this session wasn't found on this \
+                            computer."
+                        .into()
+                },
+                BridgeEvent::Status {
+                    status: "done".into()
+                },
+            ]
+        );
+
+        let resumed = resumed.expect("the CLI is started when the transcript is there");
+        let at = resumed.iter().position(|arg| arg == "--resume");
+        assert_eq!(
+            at.and_then(|at| resumed.get(at + 1)).map(String::as_str),
+            Some("gone"),
+            "{resumed:?}"
+        );
+    }
+
     /// A stand-in `claude` first on PATH: a `/bin/sh` script with the given
     /// body. HOME, USERPROFILE and FLEETIFY_HOME point into the same temp
     /// directory, and the script can leave files in `$FLEETIFY_HOME` for the
@@ -1642,7 +1977,7 @@ mod tests {
     #[cfg(unix)]
     struct StandInClaude {
         tmp: tempfile::TempDir,
-        _restore: RestoreEnv,
+        _restore: crate::test_support::RestoreEnv,
     }
 
     #[cfg(unix)]
@@ -1657,7 +1992,12 @@ mod tests {
             std::fs::write(&claude, format!("#!/bin/sh\n{body}")).unwrap();
             std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-            let restore = RestoreEnv::saving(&["PATH", "HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+            let restore = crate::test_support::RestoreEnv::saving(&[
+                "PATH",
+                "HOME",
+                "USERPROFILE",
+                "FLEETIFY_HOME",
+            ]);
             let path = std::env::var_os("PATH").unwrap_or_default();
             let mut dirs = vec![bin];
             dirs.extend(std::env::split_paths(&path));
@@ -2038,6 +2378,29 @@ mod tests {
         assert!(c
             .windows(2)
             .any(|w| w == ["--permission-mode", "acceptEdits"]));
+    }
+
+    /// `--name` renames the CLI session. On a session of Fleetify's own
+    /// that keeps the CLI's name in step with the row's title. A
+    /// terminal-linked session is the user's: the name they gave it in
+    /// their terminal stays.
+    #[test]
+    fn build_command_names_only_a_session_that_is_fleetifys_own() {
+        let mut b = ClaudeBridge::new("s", "/tmp/x");
+        b.claude_session_id = Some("c0ffee".into());
+        b.session_title = Some("Fix the login page".into());
+        let c = b.build_command(None);
+        assert!(c.windows(2).any(|w| w == ["--name", "Fix the login page"]));
+
+        b.keep_upstream = true;
+        let c = b.build_command(None);
+        assert!(!c.iter().any(|a| a == "--name"), "{c:?}");
+        assert!(
+            !c.iter().any(|a| a == "Fix the login page"),
+            "the title is passed nowhere else: {c:?}"
+        );
+        // It is still the same turn on the same conversation.
+        assert!(c.windows(2).any(|w| w == ["--resume", "c0ffee"]));
     }
 
     /// No MCP config can be mounted in a container — the stdio sidecars

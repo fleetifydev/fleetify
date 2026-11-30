@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { ChatMessage, CliLoginBlock, ContentBlock } from "@/types/chat";
+import type { Attachment } from "@/components/chat/chat-input";
 import { COMPOSER_CHAT_KEY } from "@/stores/composer-chat-key";
 
 export interface PermissionRequest {
@@ -293,6 +294,13 @@ export interface DispatchPreview {
   autoWoken?: boolean;
 }
 
+/** What a composer gets back when its send was refused: the text as it was
+ *  sent, and the files that went with it. */
+export interface RestoreDraft {
+  text: string;
+  attachments?: Attachment[];
+}
+
 interface ChatState {
   sessions: Record<string, SessionChatState>;
   /** Per-target dispatch live previews — see DispatchPreview. */
@@ -305,6 +313,10 @@ interface ChatState {
   /** Per-session runtime slash commands advertised by the agent (OpenCode),
    *  keyed by session id. Merged into the composer's slash menu. */
   dynamicCommands: Record<string, { name: string; description: string }[]>;
+  /** A message the backend refused to take, per session, on its way back
+   *  to that session's composer (see `external_open` in ws-manager). The
+   *  composer takes it when it is on screen, or the next time it is. */
+  restoreDrafts: Record<string, RestoreDraft>;
 
   ensureSession: (sessionId: string) => void;
   getSession: (sessionId: string) => SessionChatState;
@@ -347,6 +359,13 @@ interface ChatState {
     sessionId: string,
     commands: { name: string; description: string }[],
   ) => void;
+
+  /** Hold `draft` for the session's composer. A draft already held for it
+   *  is replaced. */
+  setRestoreDraft: (sessionId: string, draft: RestoreDraft) => void;
+  /** The draft held for the session, which is no longer held after this
+   *  call. `undefined` when there is none. */
+  takeRestoreDraft: (sessionId: string) => RestoreDraft | undefined;
 
   setMessages: (sessionId: string, messages: ChatMessage[]) => void;
   addMessage: (sessionId: string, message: ChatMessage) => void;
@@ -556,6 +575,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   dispatchPreviews: {},
   dynamicModels: {},
   dynamicCommands: {},
+  restoreDrafts: {},
 
   ensureSession: (sessionId) =>
     set((state) =>
@@ -572,13 +592,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // will fall through to EMPTY_SESSION — same shape, no leaked state.
       // Also evict any dispatchPreview keyed by this id (typically only
       // present when this session was a dispatch target).
-      if (!state.sessions[sessionId] && !state.dispatchPreviews[sessionId]) {
+      // A draft on its way back to this session's composer goes too: there
+      // is no composer left to take it.
+      if (!state.sessions[sessionId] && !state.dispatchPreviews[sessionId] && !state.restoreDrafts[sessionId]) {
         return state;
       }
       const { [sessionId]: _gone, ...rest } = state.sessions;
       const { [sessionId]: _alsoGone, ...restPreviews } = state.dispatchPreviews;
-      void _gone; void _alsoGone;
-      return { sessions: rest, dispatchPreviews: restPreviews };
+      const { [sessionId]: _draftGone, ...restDrafts } = state.restoreDrafts;
+      void _gone; void _alsoGone; void _draftGone;
+      return { sessions: rest, dispatchPreviews: restPreviews, restoreDrafts: restDrafts };
     }),
 
   evictInactive: (keepIds) =>
@@ -675,6 +698,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
         [sessionId]: commands,
       },
     })),
+
+  setRestoreDraft: (sessionId, draft) =>
+    set((state) => ({ restoreDrafts: { ...state.restoreDrafts, [sessionId]: draft } })),
+
+  takeRestoreDraft: (sessionId) => {
+    const draft = get().restoreDrafts[sessionId];
+    if (!draft) return undefined;
+    set((state) => {
+      const { [sessionId]: _taken, ...rest } = state.restoreDrafts;
+      void _taken;
+      return { restoreDrafts: rest };
+    });
+    return draft;
+  },
 
   setMessages: (sessionId, messages) =>
     set((state) => {
@@ -1279,6 +1316,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
 export const selectSession = (sessionId: string | null | undefined) =>
   (state: ChatState): SessionChatState =>
     (sessionId && state.sessions[sessionId]) || EMPTY_SESSION;
+
+/** How the id of a message that exists only in the renderer starts: an error
+ *  bubble, a sign-in card, a welcome, a folder warning and the attempt it
+ *  answers. The backend stores none of them. */
+const RENDERER_ONLY_ID_PREFIXES = ["error-", "auth-required-", "cli-login-", "welcome-", "warn-", "attempt-"];
+
+/** Does this message exist only in the renderer? No page of stored messages
+ *  can hold it then, so whoever replaces a chat's messages with fetched ones
+ *  and means to keep it has to carry it over.
+ *
+ *  A bubble drawn for a live turn is not one of these: its id is made up
+ *  here too, but a stored message stands for it and comes with the page
+ *  under another id. Nor is a `pending-` dispatch card, which `setMessages`
+ *  carries over by a rule of its own. */
+export function isRendererOnlyMessage(m: Pick<ChatMessage, "id">): boolean {
+  return RENDERER_ONLY_ID_PREFIXES.some((prefix) => m.id.startsWith(prefix));
+}
 
 /** Surface an error as a red message-bubble inside the session's chat.
  *  Replaces the retired toast/notification system for failures the user

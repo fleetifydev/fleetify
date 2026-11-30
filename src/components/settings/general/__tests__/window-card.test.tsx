@@ -1,5 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+
+// GeneralSection's terminal sessions card reads its switch from the backend.
+// Answered here, so rendering the section sends nothing to the network.
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  apiFetch: vi.fn(async () => new Response(JSON.stringify({ enabled: true }), { status: 200 })),
+}));
+
 import { WindowCard } from "../window-card";
 import { GeneralSection } from "../general-section";
 

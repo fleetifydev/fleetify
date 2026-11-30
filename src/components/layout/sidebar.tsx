@@ -20,6 +20,7 @@ import { canDropOn, planSessionDrop } from "@/lib/sidebar-dnd";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { isStudioTool } from "@/lib/studio-tools";
 import { STUDIO_ENABLED } from "@/lib/feature-flags";
+import { isTerminalLinked } from "@/lib/cli-sessions";
 import type { Session } from "@/types/session";
 import { FeedbackModal } from "@/components/feedback-modal";
 import { useHoverIntent } from "@/hooks/use-hover-intent";
@@ -254,23 +255,30 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
   // work isn't lost when the session row is removed. Best-effort — any
   // failure (no folder, no git, nothing to commit) is silent and we
   // delete regardless. Deletes only the session/chat, never the folder.
+  //
+  // No snapshot for a terminal-linked session. Its folder is one a session
+  // in a terminal uses, and Fleetify changes nothing in such a folder on its
+  // own (R45): a terminal may be at work in it right now, and the snapshot
+  // would commit the user's half-done edits and every file git doesn't
+  // ignore. The shell refuses the snapshot in such a folder too.
+  const linked = isTerminalLinked(session);
   const doDelete = useCallback(() => {
     const folder = session.project_path;
     const deleteAfter = () => {
       removeSession(session.id);
       deleteSession(session.id).catch(() => {});
     };
-    if (folder) {
+    if (folder && !linked) {
       import("@/lib/git-api").then(async ({ git }) => {
         try {
-          await git.commit(folder, `chore: snapshot before delete (${session.title})`);
+          await git.snapshot(folder, `chore: snapshot before delete (${session.title})`);
         } catch { /* ignore — proceed to delete */ }
         deleteAfter();
       }).catch(deleteAfter);
     } else {
       deleteAfter();
     }
-  }, [session.project_path, session.id, session.title, removeSession]);
+  }, [session.project_path, session.id, session.title, linked, removeSession]);
 
   const cost = stats?.total_cost_usd;
   const costLabel = cost != null && cost > 0
@@ -744,7 +752,11 @@ export function Sidebar() {
       await resetSession(session.id);
       // Mirror the backend write — null the resume id in the client
       // store so the UI doesn't show stale state until the next refetch.
-      updateSession(session.id, { status: "idle", claude_session_id: null });
+      // Not on a terminal-linked row: that one stays on its CLI
+      // conversation, and the backend keeps its id.
+      updateSession(session.id, isTerminalLinked(session)
+        ? { status: "idle" }
+        : { status: "idle", claude_session_id: null });
     } catch (e) { console.error(e); }
   }, [updateSession]);
 

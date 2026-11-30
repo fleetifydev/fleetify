@@ -465,8 +465,18 @@ export function isAuthFailureCode(code: string | undefined | null): boolean {
   return !!code && (AUTH_FAILURE_CODES as readonly string[]).includes(code);
 }
 
-export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sessionId, sessionTitle, plannedBranch, isWorktree = false, onResolveConflicts, permissionMode }: {
+export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sessionId, sessionTitle, plannedBranch, isWorktree = false, onResolveConflicts, permissionMode, terminalLinked = false }: {
   projectPath?: string | null;
+  /** True for a terminal-linked session (`isTerminalLinked`): one that runs,
+   *  or ran, in a terminal of the user's. Its folder is the user's own. They
+   *  work in it there and did not pick it in Fleetify, so the strip shows
+   *  what the folder is and does nothing to it unasked:
+   *  - nothing at all when the folder is no git repo (no "No git" pill for a
+   *    home or data folder, and the caller passes no `plannedBranch`);
+   *  - no pull request opened in the background for the branch it is on.
+   *  What the user clicks themselves (Create PR on their branch, the branch
+   *  menus) works as for any session. */
+  terminalLinked?: boolean;
   /** True when the resolved projectPath is a git worktree under
    *  `<source-repo>/.fleetify-worktrees/<session-id>/`. Drives the
    *  small "Worktree" indicator pill — communicates to the user that
@@ -988,6 +998,10 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     // affordances the user never connected for (and could race a `gh` that's
     // authed independently of Settings). Mirrors showCreatePR/showReview.
     if (!githubConnected) return;
+    // Never for a terminal-linked session: the branch is one the user works
+    // on in a terminal, and pushing it and opening a pull request is theirs
+    // to ask for.
+    if (terminalLinked) return;
     // Diagnostic: every state change emits a one-liner so the user
     // can see exactly which guard is currently holding the auto-PR
     // back. Open devtools console and look for "[auto-PR] check".
@@ -1123,7 +1137,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       console.warn("[auto-PR] threw (sync)", e);
       autoPrFiredRef.current.delete(folder);
     }
-  }, [folder, projectPath, controlCenter, ctx?.branch, ctx?.baseBranch, ctx?.plus, ctx?.minus, pr, prStatusLoaded, autoCreating, sessionTitle, githubConnected]);
+  }, [folder, projectPath, controlCenter, ctx?.branch, ctx?.baseBranch, ctx?.plus, ctx?.minus, pr, prStatusLoaded, autoCreating, sessionTitle, githubConnected, terminalLinked]);
 
   // Auto-cleanup after merge. When prStatus poll observes the PR
   // flip to MERGED AND we were the ones who triggered the merge
@@ -1325,6 +1339,9 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   if (controlCenter) return null;
 
   const noGit = !ctx?.branch;
+  // A terminal-linked session in a folder that is no git repo: there is no
+  // branch to show, and Fleetify makes no repo of that folder.
+  if (terminalLinked && noGit) return null;
   const onDefaultBranch =
     !noGit && (
       (!!ctx!.baseBranch && ctx!.branch === ctx!.baseBranch) ||
