@@ -188,12 +188,17 @@ Nothing is mounted: the agent's folder on your machine also holds its
 settings, hooks and MCP config, which the agent on your machine runs
 commands from, so the container gets no way to change it.
 
+Hermes gets three files from `~/.hermes`: `auth.json`, `.env` and
+`config.yaml`. Only files your machine has are copied. When there are none,
+Fleetify refuses the turn before it starts and names where it looked: Claude
+Code and Cursor keep their login in the macOS keychain, and GitHub Copilot in
+the OS keychain wherever one is available, so there may be no file. Use the
+agent's API key or sign in inside the container instead.
+
 The copy is the container's own. A token the agent refreshes inside stays
 inside, and a sign-in you redo on your machine reaches a container only when
 Fleetify starts a new one. With a provider that rotates refresh tokens, a
-refresh on one side can sign the other side out; sign in again there. On
-macOS, Claude Code and Cursor keep their login in the keychain rather than a
-file, so there is nothing to copy: use the API key or sign in inside.
+refresh on one side can sign the other side out; sign in again there.
 
 > Anything running in the container can read the copy, including the
 > repository's own code. Fleetify never copies your whole home directory or

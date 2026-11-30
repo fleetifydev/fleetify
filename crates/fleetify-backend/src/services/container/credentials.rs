@@ -198,37 +198,47 @@ pub fn resolve(
     }
 
     // ── Tier B ──────────────────────────────────────────────────────
+    // Where Tier B looked and found no file, when it was chosen.
+    let mut looked_for: Vec<std::path::PathBuf> = Vec::new();
     if copy_credentials {
-        if let Some(home) = host_home.filter(|_| !spec.credential_files.is_empty()) {
+        if let Some(home) = host_home {
             // The sign-in files alone, never the folder around them (see the
-            // module docs). Copied when the container is provisioned; a file
-            // this machine doesn't have is skipped then, and said so.
-            out.copies = spec
-                .credential_files
-                .iter()
-                .map(|f| CredentialCopy {
-                    source: home.join(f.host),
-                    target: f.container,
-                })
-                .collect();
-            out.missing_credential = None;
+            // module docs), and only the ones this machine has: Claude Code,
+            // Cursor and Copilot keep the login in the macOS keychain, and
+            // an empty copy would run the agent signed out.
+            for f in spec.credential_files {
+                let source = home.join(f.host);
+                if source.is_file() {
+                    out.copies.push(CredentialCopy {
+                        source,
+                        target: f.container,
+                    });
+                } else {
+                    looked_for.push(source);
+                }
+            }
+            if !out.copies.is_empty() {
+                out.missing_credential = None;
+            }
         }
     }
 
     // ── Tier C ──────────────────────────────────────────────────────
     if out.envs.is_empty() && out.copies.is_empty() && out.missing_credential.is_none() {
-        out.missing_credential = Some(tier_c_message(provider_id, spec.auth_env));
+        out.missing_credential = Some(if looked_for.is_empty() {
+            tier_c_message(provider_id, spec.auth_env)
+        } else {
+            no_sign_in_file_message(provider_id, spec.auth_env, &looked_for)
+        });
     }
 
     rewrite_loopback_envs(&mut out.envs);
     out
 }
 
-/// The "nothing crossed" message. Names the variable to set AND the in-
-/// container login, because which one applies depends on whether the user has
-/// an API key or a subscription.
-fn tier_c_message(provider_id: &str, auth_env: &[&str]) -> String {
-    let login = match provider_id {
+/// How to sign this agent in inside the container.
+fn login_hint(provider_id: &str) -> &'static str {
+    match provider_id {
         "claude-code" => "run `claude` inside the container and sign in",
         "codex-cli" => "run `codex login` inside the container",
         "kimi-code" => "run `kimi` inside the container and send `/login`",
@@ -238,7 +248,34 @@ fn tier_c_message(provider_id: &str, auth_env: &[&str]) -> String {
         "github-copilot" => "run `copilot login` inside the container",
         "hermes-agent" => "run `hermes setup` inside the container",
         _ => "sign the agent in inside the container",
-    };
+    }
+}
+
+/// The copy was chosen, but this machine has none of the agent's sign-in
+/// files. Names where Fleetify looked, and the two ways that remain.
+fn no_sign_in_file_message(
+    provider_id: &str,
+    auth_env: &[&str],
+    looked_for: &[std::path::PathBuf],
+) -> String {
+    let looked: Vec<String> = looked_for.iter().map(|p| p.display().to_string()).collect();
+    let login = login_hint(provider_id);
+    let lead = format!(
+        "This machine has no sign-in file to copy into the container for this agent (looked \
+         for {}). Some agents keep their login in the macOS keychain instead.",
+        looked.join(", ")
+    );
+    match auth_env.first() {
+        Some(var) => format!("{lead} Set {var} on Fleetify's environment, or {login}."),
+        None => format!("{lead} Sign in another way: {login}."),
+    }
+}
+
+/// The "nothing crossed" message. Names the variable to set AND the in-
+/// container login, because which one applies depends on whether the user has
+/// an API key or a subscription.
+fn tier_c_message(provider_id: &str, auth_env: &[&str]) -> String {
+    let login = login_hint(provider_id);
     match auth_env.first() {
         Some(var) => format!(
             "No credential to pass into the container for this agent. Either set {var} on \
@@ -327,22 +364,31 @@ mod tests {
         std::env::remove_var("KIMI_API_KEY");
     }
 
-    fn copy(source: &str, target: &'static str) -> CredentialCopy {
-        CredentialCopy {
-            source: std::path::PathBuf::from(source),
-            target,
+    fn copy(source: std::path::PathBuf, target: &'static str) -> CredentialCopy {
+        CredentialCopy { source, target }
+    }
+
+    /// A temporary home holding `files` (host paths relative to it).
+    fn home_with(files: &[&str]) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        for f in files {
+            let p = home.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "{}").unwrap();
         }
+        home
     }
 
     /// Kimi Code's device-flow token is `~/.kimi-code/credentials/kimi-code.json`,
     /// so that file is what Tier B copies.
     #[test]
     fn tier_b_copies_kimi_codes_sign_in_file() {
-        let r = resolve("kimi-code", true, Some(Path::new("/home/me")));
+        let home = home_with(&[".kimi-code/credentials/kimi-code.json"]);
+        let r = resolve("kimi-code", true, Some(home.path()));
         assert_eq!(
             r.copies,
             [copy(
-                "/home/me/.kimi-code/credentials/kimi-code.json",
+                home.path().join(".kimi-code/credentials/kimi-code.json"),
                 ".kimi-code/credentials/kimi-code.json"
             )]
         );
@@ -352,16 +398,25 @@ mod tests {
     /// never $HOME, never ~/.ssh.
     #[test]
     fn tier_b_copies_only_the_providers_own_sign_in_file() {
-        let r = resolve("codex-cli", true, Some(Path::new("/home/me")));
-        assert_eq!(
-            r.copies,
-            [copy("/home/me/.codex/auth.json", ".codex/auth.json")]
-        );
-        let r = resolve("claude-code", true, Some(Path::new("/home/me")));
+        let home = home_with(&[
+            ".codex/auth.json",
+            ".codex/config.toml",
+            ".claude/.credentials.json",
+            ".claude/settings.json",
+        ]);
+        let r = resolve("codex-cli", true, Some(home.path()));
         assert_eq!(
             r.copies,
             [copy(
-                "/home/me/.claude/.credentials.json",
+                home.path().join(".codex/auth.json"),
+                ".codex/auth.json"
+            )]
+        );
+        let r = resolve("claude-code", true, Some(home.path()));
+        assert_eq!(
+            r.copies,
+            [copy(
+                home.path().join(".claude/.credentials.json"),
                 ".claude/.credentials.json"
             )]
         );
@@ -373,7 +428,6 @@ mod tests {
     /// provider's copy is that folder, or anything outside it.
     #[test]
     fn tier_b_never_copies_a_whole_folder() {
-        let home = Path::new("/home/me");
         for id in [
             "claude-code",
             "codex-cli",
@@ -384,12 +438,19 @@ mod tests {
             "github-copilot",
             "hermes-agent",
         ] {
+            let listed: Vec<&str> = spec_for(id)
+                .unwrap()
+                .credential_files
+                .iter()
+                .map(|f| f.host)
+                .collect();
+            let home = home_with(&listed);
+            let home = home.path();
             let r = resolve(id, true, Some(home));
-            assert!(!r.copies.is_empty(), "{id} copies nothing");
+            assert_eq!(r.copies.len(), listed.len(), "{id}");
             for c in &r.copies {
-                let file = c.source.file_name().unwrap().to_string_lossy();
                 assert!(
-                    file.contains('.'),
+                    c.source.is_file(),
                     "{id}: {} is not a file",
                     c.source.display()
                 );
@@ -409,13 +470,39 @@ mod tests {
     /// AppData on Windows; inside a Linux container it reads the XDG path.
     #[test]
     fn tier_b_copies_cursors_tokens_to_where_linux_cursor_reads_them() {
-        let r = resolve("cursor-cli", true, Some(Path::new("/home/me")));
         let host = if cfg!(windows) {
-            "/home/me/AppData/Roaming/Cursor/auth.json"
+            "AppData/Roaming/Cursor/auth.json"
         } else {
-            "/home/me/.config/cursor/auth.json"
+            ".config/cursor/auth.json"
         };
-        assert_eq!(r.copies, [copy(host, ".config/cursor/auth.json")]);
+        let home = home_with(&[host]);
+        let r = resolve("cursor-cli", true, Some(home.path()));
+        assert_eq!(
+            r.copies,
+            [copy(home.path().join(host), ".config/cursor/auth.json")]
+        );
+    }
+
+    /// Only files this machine has count. With none (Claude Code, Cursor and
+    /// Copilot keep the login in the macOS keychain), the turn is refused up
+    /// front, naming where Fleetify looked, instead of running signed out.
+    #[test]
+    fn tier_b_with_no_sign_in_file_falls_through_to_the_refusal() {
+        let _g = env_guard();
+        std::env::remove_var("KIMI_API_KEY");
+        std::env::remove_var("MOONSHOT_API_KEY");
+        let home = home_with(&[]);
+        // A folder where the file should be is not a file.
+        std::fs::create_dir_all(home.path().join(".kimi-code/credentials/kimi-code.json")).unwrap();
+        let r = resolve("kimi-code", true, Some(home.path()));
+        assert!(r.copies.is_empty(), "{:?}", r.copies);
+        let msg = r.missing_credential.expect("should refuse");
+        assert!(msg.contains("kimi-code.json"), "names the file: {msg}");
+        assert!(msg.contains("KIMI_API_KEY"), "names the key: {msg}");
+        assert!(
+            !msg.contains("Use a copy"),
+            "doesn't offer the option already chosen: {msg}"
+        );
     }
 
     #[test]
