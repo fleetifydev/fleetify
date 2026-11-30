@@ -147,6 +147,15 @@ pub enum AuthIndicator {
         file: &'static str,
         names: &'static [&'static str],
     },
+    /// The agent's YAML config, located like `ConfigFile`, sets one of the
+    /// top-level `keys` to a non-empty value (Goose's `active_provider`).
+    YamlKey {
+        env: &'static str,
+        env_subdir: &'static str,
+        home_dir: &'static str,
+        file: &'static str,
+        keys: &'static [&'static str],
+    },
     /// The agent's YAML config points `<section>.base_url` at a loopback
     /// address: a local model server, which needs no key.
     YamlLocalEndpoint {
@@ -1212,6 +1221,156 @@ const GITHUB_COPILOT_INDICATORS: &[AuthIndicator] = &[
     },
 ];
 
+// ─── Agents added 2026-11-30 (facts from each agent's current docs/source) ──
+
+// Kilo CLI runs anonymous free models with no sign-in
+// (`cli_auth::sign_in_required`). These record a Kilo login or a provider
+// key: `$XDG_DATA_HOME/kilo/auth.json`, else `~/.local/share/kilo/auth.json`.
+const KILO_CLI_INDICATORS: &[AuthIndicator] = &[
+    AuthIndicator::ConfigFile {
+        env: "XDG_DATA_HOME",
+        env_subdir: "kilo",
+        home_dir: ".local/share/kilo",
+        file: "auth.json",
+        field: None,
+    },
+    AuthIndicator::EnvVar {
+        name: "KILO_API_KEY",
+    },
+];
+
+/// One Cline login it restores by itself over ACP: an access token or a key
+/// saved for the `cline`, `cline-pass` or `openai-codex` provider in
+/// `providers.json` (`$CLINE_DIR/data/settings`, else
+/// `~/.cline/data/settings`).
+macro_rules! cline_login {
+    ($field:literal) => {
+        AuthIndicator::ConfigFile {
+            env: "CLINE_DIR",
+            env_subdir: "data/settings",
+            home_dir: ".cline/data/settings",
+            file: "providers.json",
+            field: Some($field),
+        }
+    };
+}
+
+// Cline has no status command. Over ACP it restores only these logins (a key
+// saved for another provider isn't), or takes `CLINE_API_KEY`.
+const CLINE_CLI_INDICATORS: &[AuthIndicator] = &[
+    cline_login!("providers.cline.settings.auth.accessToken"),
+    cline_login!("providers.cline.settings.apiKey"),
+    cline_login!("providers.cline-pass.settings.auth.accessToken"),
+    cline_login!("providers.cline-pass.settings.apiKey"),
+    cline_login!("providers.openai-codex.settings.auth.accessToken"),
+    cline_login!("providers.openai-codex.settings.apiKey"),
+    AuthIndicator::EnvVar {
+        name: "CLINE_API_KEY",
+    },
+];
+
+// Qwen Code has no status command (`qwen auth status` is a stub that exits
+// 0). The auth type picked in its `/auth` menu is
+// `security.auth.selectedType` in `settings.json` (`$QWEN_HOME`, else
+// `~/.qwen`); without one, its ACP session refuses to start.
+const QWEN_CODE_INDICATORS: &[AuthIndicator] = &[AuthIndicator::ConfigFile {
+    env: "QWEN_HOME",
+    env_subdir: "",
+    home_dir: ".qwen",
+    file: "settings.json",
+    field: Some("security.auth.selectedType"),
+}];
+
+/// Goose's config dir when `GOOSE_PATH_ROOT` isn't set.
+#[cfg(not(windows))]
+const GOOSE_CONFIG_DIR: &str = ".config/goose";
+#[cfg(windows)]
+const GOOSE_CONFIG_DIR: &str = "AppData/Roaming/Block/goose/config";
+
+// Goose is set up once `goose configure` picks a provider: `active_provider`
+// in `config.yaml` (older builds: `GOOSE_PROVIDER`), or `GOOSE_PROVIDER` in
+// the environment. Its keys live in the OS keyring, which isn't read.
+const GOOSE_INDICATORS: &[AuthIndicator] = &[
+    AuthIndicator::YamlKey {
+        env: "GOOSE_PATH_ROOT",
+        env_subdir: "config",
+        home_dir: GOOSE_CONFIG_DIR,
+        file: "config.yaml",
+        keys: &["active_provider", "GOOSE_PROVIDER"],
+    },
+    AuthIndicator::YamlKey {
+        env: "XDG_CONFIG_HOME",
+        env_subdir: "goose",
+        home_dir: GOOSE_CONFIG_DIR,
+        file: "config.yaml",
+        keys: &["active_provider", "GOOSE_PROVIDER"],
+    },
+    // macOS builds have also used the Application Support layout.
+    AuthIndicator::YamlKey {
+        env: "",
+        env_subdir: "",
+        home_dir: "Library/Application Support/Block/goose/config",
+        file: "config.yaml",
+        keys: &["active_provider", "GOOSE_PROVIDER"],
+    },
+    AuthIndicator::EnvVar {
+        name: "GOOSE_PROVIDER",
+    },
+];
+
+// Kiro CLI answers `kiro-cli whoami` (`cli_auth::status_probe_for`); its
+// token store isn't documented. An API key (paid plans) also works.
+const KIRO_CLI_INDICATORS: &[AuthIndicator] = &[AuthIndicator::EnvVar {
+    name: "KIRO_API_KEY",
+}];
+
+/// Provider keys the multi-provider agents (Pi, oh-my-pi, OpenClaw) read from
+/// the environment.
+const COMMON_PROVIDER_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+];
+
+// oh-my-pi answers `omp models --json` (`cli_auth::status_probe_for`): the
+// models it can use. Its store is an (optionally encrypted) SQLite file, so
+// the fallback is a provider key in the environment or its `.env`.
+const OH_MY_PI_INDICATORS: &[AuthIndicator] = &[AuthIndicator::ProviderKey {
+    env: "",
+    home_dir: ".omp/agent",
+    file: ".env",
+    names: COMMON_PROVIDER_KEYS,
+}];
+
+// Pi keeps its logins and saved keys in `auth.json` (`$PI_CODING_AGENT_DIR`,
+// else `~/.pi/agent`); provider keys in the environment work too.
+const PI_AGENT_INDICATORS: &[AuthIndicator] = &[
+    AuthIndicator::ConfigFile {
+        env: "PI_CODING_AGENT_DIR",
+        env_subdir: "",
+        home_dir: ".pi/agent",
+        file: "auth.json",
+        field: None,
+    },
+    AuthIndicator::ProviderKey {
+        env: "PI_CODING_AGENT_DIR",
+        home_dir: ".pi/agent",
+        file: ".env",
+        names: COMMON_PROVIDER_KEYS,
+    },
+];
+
+// OpenClaw answers `openclaw models status --check`
+// (`cli_auth::status_probe_for`); the fallback is a provider key in its
+// `.env` (`$OPENCLAW_STATE_DIR`, else `~/.openclaw`) or the environment.
+const OPENCLAW_INDICATORS: &[AuthIndicator] = &[AuthIndicator::ProviderKey {
+    env: "OPENCLAW_STATE_DIR",
+    home_dir: ".openclaw",
+    file: ".env",
+    names: COMMON_PROVIDER_KEYS,
+}];
+
 const GITHUB_COPILOT_MODELS: &[ModelSpec] = &[
     ModelSpec {
         id: "auto",
@@ -2200,6 +2359,148 @@ pub static CATALOG: &[ProviderSpec] = &[
         }),
         login_hint: "Set GEMINI_API_KEY (Google AI Studio → Get API key)",
     },
+    // ─── Agents added 2026-11-30 ─────────────────────────────────────
+    // Each speaks ACP, driven by the generic `bridges::acp_agent` (Pi by its
+    // own RPC driver, `bridges::pi`). Models come live from the agent.
+    ProviderSpec {
+        id: "kilo-cli",
+        display_name: "Kilo CLI",
+        kind: ProviderKind::Cli,
+        default_base_url: "",
+        auth: AuthSpec::None,
+        default_models: &[],
+        extras: ProviderExtras::DEFAULT,
+        bin: "kilo",
+        auth_indicators: KILO_CLI_INDICATORS,
+        install_hint: "npm install -g @kilocode/cli",
+        install_hints: None,
+        login_hint: "kilo auth login",
+    },
+    ProviderSpec {
+        id: "cline-cli",
+        display_name: "Cline",
+        kind: ProviderKind::Cli,
+        default_base_url: "",
+        auth: AuthSpec::None,
+        default_models: &[],
+        extras: ProviderExtras::DEFAULT,
+        bin: "cline",
+        auth_indicators: CLINE_CLI_INDICATORS,
+        install_hint: "npm install -g cline",
+        install_hints: None,
+        login_hint: "cline auth",
+    },
+    // Qwen Code needs Node 22 from npm; its own installer brings a runtime.
+    ProviderSpec {
+        id: "qwen-code",
+        display_name: "Qwen Code",
+        kind: ProviderKind::Cli,
+        default_base_url: "",
+        auth: AuthSpec::None,
+        default_models: &[],
+        extras: ProviderExtras::DEFAULT,
+        bin: "qwen",
+        auth_indicators: QWEN_CODE_INDICATORS,
+        install_hint: "npm install -g @qwen-code/qwen-code@latest",
+        install_hints: None,
+        login_hint: "qwen",
+    },
+    // `CONFIGURE=false` keeps Goose's installer from opening `goose
+    // configure` in a terminal Fleetify can't show.
+    ProviderSpec {
+        id: "goose",
+        display_name: "Goose",
+        kind: ProviderKind::Cli,
+        default_base_url: "",
+        auth: AuthSpec::None,
+        default_models: &[],
+        extras: ProviderExtras::DEFAULT,
+        bin: "goose",
+        auth_indicators: GOOSE_INDICATORS,
+        install_hint: "",
+        install_hints: Some(InstallHints {
+            windows: "$env:CONFIGURE='false'; irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex",
+            macos: "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash",
+            linux: "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash",
+        }),
+        login_hint: "goose configure",
+    },
+    ProviderSpec {
+        id: "kiro-cli",
+        display_name: "Kiro CLI",
+        kind: ProviderKind::Cli,
+        default_base_url: "",
+        auth: AuthSpec::None,
+        default_models: &[],
+        extras: ProviderExtras::DEFAULT,
+        bin: "kiro-cli",
+        auth_indicators: KIRO_CLI_INDICATORS,
+        install_hint: "",
+        install_hints: Some(InstallHints {
+            windows: "irm 'https://cli.kiro.dev/install.ps1' | iex",
+            macos: "curl -fsSL https://cli.kiro.dev/install | bash",
+            linux: "curl -fsSL https://cli.kiro.dev/install | bash",
+        }),
+        login_hint: "kiro-cli login",
+    },
+    ProviderSpec {
+        id: "oh-my-pi",
+        display_name: "oh-my-pi",
+        kind: ProviderKind::Cli,
+        default_base_url: "",
+        auth: AuthSpec::None,
+        default_models: &[],
+        extras: ProviderExtras::DEFAULT,
+        bin: "omp",
+        auth_indicators: OH_MY_PI_INDICATORS,
+        install_hint: "",
+        install_hints: Some(InstallHints {
+            windows: "irm https://omp.sh/install.ps1 | iex",
+            macos: "curl -fsSL https://omp.sh/install | sh",
+            linux: "curl -fsSL https://omp.sh/install | sh",
+        }),
+        login_hint: "omp login",
+    },
+    // Pi installs from npm (Node 22.19+); `--ignore-scripts` is its documented
+    // form. Its own installer asks questions on the terminal.
+    ProviderSpec {
+        id: "pi-agent",
+        display_name: "Pi",
+        kind: ProviderKind::Cli,
+        default_base_url: "",
+        auth: AuthSpec::None,
+        default_models: &[],
+        extras: ProviderExtras::DEFAULT,
+        bin: "pi",
+        auth_indicators: PI_AGENT_INDICATORS,
+        install_hint: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+        install_hints: None,
+        login_hint: "pi",
+    },
+    // OpenClaw is a self-hosted assistant gateway; its ACP mode talks to the
+    // Gateway daemon that `openclaw onboard --install-daemon` sets up. It
+    // needs Node 24.16+ (or 26.1+): on macOS/Linux the rootless
+    // `install-cli.sh` puts a private Node and the CLI under `~/.openclaw`
+    // (no sudo, no onboarding), where `install.sh` would upgrade the system
+    // Node through sudo, which an unattended install can't answer.
+    ProviderSpec {
+        id: "openclaw",
+        display_name: "OpenClaw",
+        kind: ProviderKind::Cli,
+        default_base_url: "",
+        auth: AuthSpec::None,
+        default_models: &[],
+        extras: ProviderExtras::DEFAULT,
+        bin: "openclaw",
+        auth_indicators: OPENCLAW_INDICATORS,
+        install_hint: "",
+        install_hints: Some(InstallHints {
+            windows: "& ([scriptblock]::Create((iwr -useb https://openclaw.ai/install.ps1))) -NoOnboard",
+            macos: "curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash",
+            linux: "curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash",
+        }),
+        login_hint: "openclaw onboard --install-daemon",
+    },
 ];
 
 impl ProviderExtras {
@@ -2298,13 +2599,14 @@ mod tests {
             .count();
         // 11 cloud HTTP providers (OpenAI, Anthropic, DeepSeek, Grok, NVIDIA NIM,
         // Kimi, Gemini API, Perplexity, OpenRouter, Cloudflare Workers AI, Ollama
-        // Cloud) + 1 local (ollama) + 10 CLI agents (Claude, Codex, Kimi, OpenCode,
+        // Cloud) + 1 local (ollama) + 18 CLI agents (Claude, Codex, Kimi, OpenCode,
         // GitHub Copilot, Cursor, Grok Build, Antigravity CLI, Antigravity SDK,
-        // Hermes). If you intentionally added/removed a provider, update these
-        // constants with the catalog.
+        // Hermes, Kilo, Cline, Qwen Code, Goose, Kiro, oh-my-pi, Pi, OpenClaw).
+        // If you intentionally added/removed a provider, update these constants
+        // with the catalog.
         assert_eq!(api, 11, "expected 11 Api providers, got {api}");
         assert_eq!(local, 1, "expected 1 LocalHttp provider, got {local}");
-        assert_eq!(cli, 10, "expected 10 Cli agents, got {cli}");
+        assert_eq!(cli, 18, "expected 18 Cli agents, got {cli}");
     }
 
     #[test]
@@ -2681,7 +2983,15 @@ mod tests {
         // Antigravity is the exception — its installer is a per-OS shell
         // script (curl/irm), so it populates `install_hints` instead. See
         // `agy_has_per_os_install_hints` below for that side of the contract.
-        const NPM_CLI_IDS: &[&str] = &["claude-code", "codex-cli", "kimi-code"];
+        const NPM_CLI_IDS: &[&str] = &[
+            "claude-code",
+            "codex-cli",
+            "kimi-code",
+            "kilo-cli",
+            "cline-cli",
+            "qwen-code",
+            "pi-agent",
+        ];
         for p in CATALOG
             .iter()
             .filter(|p| matches!(p.kind, ProviderKind::Cli))
