@@ -3499,14 +3499,15 @@ async fn run_dispatched_task(
     if !admit_dispatch(&pool, sm, run.dispatched()).await {
         return;
     }
-    // The task's message stays on the target from here on: it is the
+    // The task's message stays on the target from here on, unless the run
+    // is refused once it has its slot (`admit_after_the_wait`): it is the
     // prompt the run answers.
     let DispatchRun {
         caller_sid: staff_sid,
         target,
         task,
         task_for_card,
-        task_message_id: _,
+        task_message_id,
         routing: routing_res,
     } = run;
     let target_id = target.id.clone();
@@ -3561,6 +3562,19 @@ async fn run_dispatched_task(
     // and OOM-ing a low-RAM box. Held across the whole turn. The user's own
     // foreground turn (run_send_flow) is intentionally NOT gated.
     let _permit = crate::services::admission::acquire_agent_permit().await;
+    // The guard admitted the run before that wait, which can be a long one:
+    // it is asked again, and the turn goes on with the row as it is now.
+    let dispatched = DispatchedTask {
+        caller_sid: &staff_sid,
+        target: &target,
+        task_for_card: &task_for_card,
+        task_message_id: &task_message_id,
+    };
+    let Some(target) =
+        admit_after_the_wait(&pool, sm, dispatched, guard::shared_listing(&pool)).await
+    else {
+        return;
+    };
 
     let _ = sm.update_status(&pool, &target_id, "running").await;
 
@@ -4465,6 +4479,54 @@ async fn admit_dispatch(
     true
 }
 
+/// Whether a dispatched turn that [`admit_dispatch`] admitted still gets it
+/// once it has a slot (`admission::acquire_agent_permit`), and its target as
+/// it is then when it does.
+///
+/// The wait for a slot takes minutes while other agents hold every one, and
+/// the guard's answer is from before it. The user can open the target's
+/// conversation in a terminal meanwhile, and the turn would then make a
+/// second writer of it. So the row is read again and the guard asked again,
+/// over `listings`, as after a compaction ([`compact_if_full`]). A run that
+/// didn't wait gets the answer it was just given, the listing being shared
+/// (`guard::shared_listing`). A refusal is reported as [`admit_dispatch`]
+/// reports one: the task leaves the target.
+async fn admit_after_the_wait<L>(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    dispatched: DispatchedTask<'_>,
+    listings: L,
+) -> Option<Session>
+where
+    L: std::future::Future<Output = Vec<cli_sessions::AccountListing>>,
+{
+    let target = match sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&dispatched.target.id)
+        .fetch_one(pool)
+        .await
+    {
+        Ok(row) => row,
+        Err(e) => {
+            tracing::warn!(
+                target: "dispatch",
+                session_id = %dispatched.target.id,
+                "could not read the target again after its wait for a slot, \
+                 so it is judged as it was before: {e}"
+            );
+            dispatched.target.clone()
+        }
+    };
+    if let GuardOutcome::Refuse(info) = guard::begin_turn_over(pool, sm, &target, listings).await {
+        let dispatched = DispatchedTask {
+            target: &target,
+            ..dispatched
+        };
+        report_dispatch_refused(pool, sm, dispatched, &info).await;
+        return None;
+    }
+    Some(target)
+}
+
 /// Tell a dispatch's caller that the target got no turn: its session is
 /// open outside Fleetify, or that couldn't be checked. `info` is the guard's
 /// refusal, and the reason given says which it is
@@ -5086,6 +5148,92 @@ mod tests {
             assert!(admitted, "{id}");
             assert!(live.try_recv().is_err(), "{id}: nothing is reported");
         }
+    }
+
+    /// The guard's answer to a dispatch ([`admit_dispatch`]) is from before
+    /// its wait for a slot, which takes minutes while other agents hold
+    /// every one. Once the run has its slot it is asked about again, on the
+    /// row as it is then ([`admit_after_the_wait`]). A target whose
+    /// conversation the user opened in a terminal meanwhile gets no turn:
+    /// the caller is told, as of any refusal, and the task leaves the
+    /// target. One that is still closed goes on, with the row as read after
+    /// the wait.
+    #[tokio::test]
+    async fn a_dispatch_is_asked_about_again_after_its_wait_for_a_slot() {
+        let _log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        for id in ["opened", "closed"] {
+            insert_minimal_session(&pool, id, "Fix login").await;
+            sqlx::query("UPDATE sessions SET claude_session_id = 'conv-1' WHERE id = ?")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        // The task's message on the target that gets opened, as every
+        // dispatch path stores it before the run.
+        sqlx::query(
+            "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+             VALUES ('task-msg','opened','user',?,0.0,'2026-11-27T11:00:00+00:00')",
+        )
+        .bind(json!([{"type":"text","text":"reply PONG"}]).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Both were admitted before the wait, as they were then.
+        let opened = session(&pool, "opened").await;
+        let closed = session(&pool, "closed").await;
+        // Meanwhile the poller finds the one open in a terminal, and the
+        // other is renamed.
+        link_to_a_terminal(&pool, "opened").await;
+        sqlx::query("UPDATE sessions SET title = 'Fix the login page' WHERE id = 'closed'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let nothing_open = vec![cli_sessions::AccountListing {
+            account_id: Some("system".to_string()),
+            sessions: Ok(Vec::new()),
+        }];
+
+        let refused = admit_after_the_wait(&pool, &sm, task(&opened, "reply PONG"), async {
+            its_conversation_open_in_a_terminal()
+        })
+        .await;
+        let admitted = admit_after_the_wait(&pool, &sm, task(&closed, "reply PONG"), async {
+            nothing_open
+        })
+        .await;
+
+        assert!(
+            refused.is_none(),
+            "the dispatch got a turn in an open conversation"
+        );
+        let outcome =
+            crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "opened")
+                .await
+                .expect("a result on the caller's transcript");
+        assert!(!outcome.success);
+        assert_eq!(outcome.summary, "Fix login is open in a terminal");
+        let stored: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM messages WHERE session_id = 'opened'")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(
+            stored.is_empty(),
+            "the task stayed on the target: {stored:?}"
+        );
+
+        let admitted = admitted.expect("the closed target gets its turn");
+        assert_eq!(admitted.title, "Fix the login page");
+        assert!(
+            crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "closed")
+                .await
+                .is_none(),
+            "a run that goes on has no result yet"
+        );
     }
 
     /// The prompt the renderer's Enhance sends, around the draft `draft`.
