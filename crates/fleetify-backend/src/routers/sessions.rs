@@ -346,10 +346,22 @@ async fn update_session(
     set!("use_worktree", p.use_worktree);
     set!("account_id", p.account_id.clone());
     set!("exec_mode", p.exec_mode.clone());
-    set!("container_id", p.container_id.clone());
+    // A container built from an earlier recipe must not be reused once the
+    // recipe changes: clear its id unless this update names one itself.
+    let container_id = if p.container_id.is_none() && p.changes_container_recipe() {
+        Some(None)
+    } else {
+        p.container_id.clone()
+    };
+    set!("container_id", container_id);
     set!("container_workdir", p.container_workdir.clone());
     set!("container_image", p.container_image.clone());
     set!("container_mount_credentials", p.container_mount_credentials);
+    // These three were deserialized but never written, so choosing a
+    // Dockerfile or Compose on an existing session changed nothing.
+    set!("container_source", p.container_source.clone());
+    set!("container_file", p.container_file.clone());
+    set!("container_service", p.container_service.clone());
     // Manual picker selection wins over any prior routing decision.
     // `pinned_agent` / `pinned_model` are sticky across the session's
     // lifetime (Branch 1 of `resolve_routing_for_turn`), so without

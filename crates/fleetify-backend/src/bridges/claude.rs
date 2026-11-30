@@ -1080,6 +1080,12 @@ impl ClaudeBridge {
         // credential strategy). Empty for a host turn, where the account env
         // above already points claude at the right `~/.claude`.
         envs.extend(preflight.envs.iter().cloned());
+        if in_container {
+            // Tags this turn's processes inside the container, so Stop kills
+            // them and nothing else (`lifecycle::kill_in_container`). Not a
+            // secret: the session id.
+            envs.push(("FLEETIFY_SESSION_ID".to_string(), self.session_id.clone()));
+        }
         if let Some(ref url) = ctx.base_url_override {
             envs.push(("ANTHROPIC_BASE_URL".to_string(), url.clone()));
         }
@@ -1279,7 +1285,7 @@ impl ClaudeBridge {
         if let crate::services::exec_target::ExecTarget::Container { id, .. } =
             crate::services::exec_target::parse(&self.project_path)
         {
-            crate::services::container::lifecycle::kill_in_container(&id, "claude").await;
+            crate::services::container::lifecycle::kill_in_container(&id, &self.session_id).await;
         }
         if let Some(c) = self.child.lock().await.as_mut() {
             let _ = c.start_kill();
