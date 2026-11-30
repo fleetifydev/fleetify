@@ -256,11 +256,11 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
   // failure (no folder, no git, nothing to commit) is silent and we
   // delete regardless. Deletes only the session/chat, never the folder.
   //
-  // No snapshot for a terminal-linked session. Its folder is one the user
-  // works in from a terminal, which may be at work in it right now: the
-  // snapshot would commit their half-done edits and every file git doesn't
-  // ignore. Such a row is only dismissed anyway. The shell refuses the
-  // snapshot in such a folder too.
+  // No snapshot for a terminal-linked session. Its folder is one a session
+  // in a terminal uses, and Fleetify changes nothing in such a folder on its
+  // own (R45): a terminal may be at work in it right now, and the snapshot
+  // would commit the user's half-done edits and every file git doesn't
+  // ignore. The shell refuses the snapshot in such a folder too.
   const linked = isTerminalLinked(session);
   const doDelete = useCallback(() => {
     const folder = session.project_path;

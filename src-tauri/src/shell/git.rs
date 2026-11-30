@@ -640,12 +640,12 @@ const LINKED_FOLDER_SNAPSHOT_REFUSAL: &str =
 /// the session's folder, as [`commit`] commits it, so that what the session
 /// left uncommitted isn't lost with it.
 ///
-/// Never in the folder of a terminal-linked session. That folder is one the
-/// user works in from a terminal, and a terminal may be at work in it right
-/// now: `git add .` would commit the user's half-done edits and every file
-/// git doesn't ignore, on whatever branch is checked out. Deleting such a row
-/// only dismisses it anyway. The renderer doesn't ask for such a session;
-/// this holds whoever asks, as in [`ensure_repo`].
+/// Never in the folder of a terminal-linked session. That folder is one a
+/// session in a terminal uses, and Fleetify changes nothing in it on its own,
+/// as [`ensure_repo`] doesn't: a terminal may be at work in it right now, and
+/// `git add .` would commit the user's half-done edits and every file git
+/// doesn't ignore, on whatever branch is checked out. The renderer doesn't
+/// ask for such a session; this holds whoever asks.
 ///
 /// A commit the user asks for is [`commit`]'s, which goes where it is told.
 pub async fn snapshot(folder: &Path, message: &str) -> Value {
