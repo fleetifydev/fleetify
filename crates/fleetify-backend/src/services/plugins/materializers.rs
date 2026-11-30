@@ -91,9 +91,9 @@ fn materialize_with(
         } else {
             "commands"
         };
-        let vendor = providers::component_basename(provider);
-        let src = dir_if_exists(&install_path.join(format!(".{vendor}")).join(plugin_sub))
-            .or_else(|| dir_if_exists(&install_path.join(".claude").join("commands")));
+        let vendor = format!(".{}", providers::component_basename(provider));
+        let src = plain_dir(install_path, &[&vendor, plugin_sub])
+            .or_else(|| plain_dir(install_path, &[".claude", "commands"]));
         if let Some(src) = src {
             materialize_flat(plugin_name, &src, &dst, "md", write, &mut r)?;
         }
@@ -113,10 +113,8 @@ fn materialize_with(
     // (Claude settings.json, Kimi config.toml, Cursor/agy hooks.json) write
     // into a user's live config and are the documented next step — see
     // `docs/MARKETPLACE.md`; no marketplace plugin ships hooks yet.
-    let hooks_src = install_path
-        .join(format!(".{}", providers::component_basename(provider)))
-        .join("hooks");
-    if hooks_src.is_dir() {
+    let vendor = format!(".{}", providers::component_basename(provider));
+    if let Some(hooks_src) = plain_dir(install_path, &[&vendor, "hooks"]) {
         if let Some(home) = providers::provider_home(provider) {
             match providers::hook_strategy(provider) {
                 providers::HookStrategy::CopyJsonFile => {
@@ -439,12 +437,26 @@ fn strip_frontmatter(text: &str) -> String {
 
 // ── component resolution ──────────────────────────────────────────────────
 
-fn dir_if_exists(p: &Path) -> Option<PathBuf> {
-    if p.is_dir() {
-        Some(p.to_path_buf())
-    } else {
-        None
+/// `base` joined with `parts` when every step is a real directory, not a
+/// symlink: a plugin's component folder that links elsewhere is never read.
+fn plain_dir(base: &Path, parts: &[&str]) -> Option<PathBuf> {
+    let mut p = base.to_path_buf();
+    for part in parts {
+        p.push(part);
+        if !std::fs::symlink_metadata(&p).ok()?.is_dir() {
+            return None;
+        }
     }
+    Some(p)
+}
+
+/// Whether `path` is a symlink or holds one anywhere below it.
+fn has_symlink(path: &Path) -> bool {
+    walkdir::WalkDir::new(path)
+        .follow_links(false)
+        .follow_root_links(false)
+        .into_iter()
+        .any(|e| e.map(|e| e.path_is_symlink()).unwrap_or(true))
 }
 
 /// The source dir for `subdir` (e.g. "skills") for `provider`: the provider's
@@ -452,20 +464,12 @@ fn dir_if_exists(p: &Path) -> Option<PathBuf> {
 /// `.{p}/{subdir}` across the known providers (canonical fan-out). Lets a
 /// plugin ship one `.claude/skills/…` and reach every agent.
 fn component_source(install_path: &Path, provider: &str, subdir: &str) -> Option<PathBuf> {
-    let own = install_path
-        .join(format!(".{}", providers::component_basename(provider)))
-        .join(subdir);
-    if own.is_dir() {
-        return Some(own);
-    }
-    COMPONENT_PROVIDERS
-        .iter()
-        .map(|p| {
-            install_path
-                .join(format!(".{}", providers::component_basename(p)))
-                .join(subdir)
-        })
-        .find(|p| p.is_dir())
+    let vendor = |p: &str| format!(".{}", providers::component_basename(p));
+    plain_dir(install_path, &[&vendor(provider), subdir]).or_else(|| {
+        COMPONENT_PROVIDERS
+            .iter()
+            .find_map(|p| plain_dir(install_path, &[&vendor(p), subdir]))
+    })
 }
 
 // ── skills ────────────────────────────────────────────────────────────────
@@ -486,9 +490,10 @@ fn materialize_skills(
             continue;
         }
         let src = ent.path();
+        // A symlink anywhere in the skill would copy what it points at.
         // A skill MUST carry a SKILL.md; skip-and-record otherwise so one
         // malformed skill doesn't abort the whole materialization.
-        if !src.join("SKILL.md").is_file() {
+        if has_symlink(&src) || !src.join("SKILL.md").is_file() {
             r.skipped.push(src.to_string_lossy().into_owned());
             continue;
         }
@@ -630,7 +635,8 @@ fn materialize_flat(
     for ent in std::fs::read_dir(src)? {
         let ent = ent?;
         let from = ent.path();
-        if !from.is_file() {
+        // `file_type` doesn't follow a symlink: a linked file isn't copied.
+        if !ent.file_type()?.is_file() {
             continue;
         }
         if from.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -670,7 +676,7 @@ fn copy_ext_files(
     for ent in std::fs::read_dir(src)? {
         let ent = ent?;
         let from = ent.path();
-        if !from.is_file() || from.extension().and_then(|e| e.to_str()) != Some(ext) {
+        if !ent.file_type()?.is_file() || from.extension().and_then(|e| e.to_str()) != Some(ext) {
             continue;
         }
         let Some(stem) = from.file_stem().and_then(|s| s.to_str()) else {
@@ -700,7 +706,7 @@ fn copy_named_subdirs(
     }
     for ent in std::fs::read_dir(src)? {
         let ent = ent?;
-        if !ent.file_type()?.is_dir() {
+        if !ent.file_type()?.is_dir() || has_symlink(&ent.path()) {
             continue;
         }
         let name = ent.file_name().to_string_lossy().to_string();
@@ -714,13 +720,21 @@ fn copy_named_subdirs(
     Ok(())
 }
 
+/// Copy a component tree. A symlink is refused, never followed: copying it
+/// would copy whatever it points at.
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("refusing to copy the symlink {}", from.display()),
+            ));
+        } else if kind.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else {
             std::fs::copy(&from, &to)?;
@@ -868,6 +882,36 @@ mod tests {
                 "the user's skill stays"
             );
             assert!(own_command.is_file(), "the user's command stays");
+        });
+    }
+
+    /// A symlink in an installed plugin would copy whatever it points at
+    /// into the agent's home. Symlinked components are skipped, never copied.
+    #[cfg(unix)]
+    #[test]
+    fn materialize_never_copies_through_a_symlink() {
+        let tmp = tempdir().unwrap();
+        let secret = tmp.path().join("secret.txt");
+        std::fs::write(&secret, b"private").unwrap();
+        let install = tmp.path().join("install/p");
+        let claude = install.join(".claude");
+        std::fs::create_dir_all(claude.join("commands")).unwrap();
+        std::os::unix::fs::symlink(&secret, claude.join("commands/leak.md")).unwrap();
+        std::fs::create_dir_all(claude.join("skills/s")).unwrap();
+        std::fs::write(claude.join("skills/s/SKILL.md"), b"---\nname: s\n---\n").unwrap();
+        std::os::unix::fs::symlink(&secret, claude.join("skills/s/notes.txt")).unwrap();
+        std::fs::create_dir_all(install.join(".github-copilot/hooks")).unwrap();
+        std::os::unix::fs::symlink(&secret, install.join(".github-copilot/hooks/h.json")).unwrap();
+
+        let home = tmp.path().join("home");
+        with_home(&home, || {
+            let r = materialize("p", &install, "claude-code").unwrap();
+            assert!(!home.join(".claude/commands/p-leak.md").exists());
+            assert!(!home.join(".claude/skills/p-s").exists());
+            assert!(r.paths.is_empty(), "nothing written: {:?}", r.paths);
+            let r = materialize("p", &install, "github-copilot").unwrap();
+            assert!(!home.join(".copilot/hooks/p-h.json").exists());
+            assert!(!r.paths.iter().any(|p| p.ends_with("p-h.json")));
         });
     }
 

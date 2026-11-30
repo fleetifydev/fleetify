@@ -40,6 +40,8 @@ pub enum InstallError {
     Io(#[from] std::io::Error),
     #[error("install path '{0}' resolves outside the plugins dir")]
     PathEscape(String),
+    #[error("the plugin ships a symbolic link ({0}); plugins with symlinks aren't installed")]
+    Symlink(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,7 +82,9 @@ pub async fn install_from_git(
     // 2. Resolve the plugin root within the clone. A marketplace plugin
     //    lives in a subdir (`plugin_path`); a single-plugin repo carries
     //    its manifest at the clone root (`plugin_path` empty).
-    let plugin_root = match plugin_subdir(&tmp, plugin_path) {
+    let plugin_root = match plugin_subdir(&tmp, plugin_path)
+        .and_then(|p| ensure_plain_tree(&tmp, &p).map(|()| p))
+    {
         Ok(p) => p,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -225,7 +229,9 @@ pub async fn update_from_git(
             clone_res.stderr.trim()
         )));
     }
-    let plugin_root = match plugin_subdir(&tmp, plugin_path) {
+    let plugin_root = match plugin_subdir(&tmp, plugin_path)
+        .and_then(|p| ensure_plain_tree(&tmp, &p).map(|()| p))
+    {
         Ok(p) => p,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -378,13 +384,21 @@ async fn clone_shallow(repo_url: &str, dest: &std::path::Path) -> RunOutput {
     }
 }
 
+/// Copy a plugin tree. A symlink is refused, never followed: copying it
+/// would copy whatever it points at.
 fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("refusing to copy the symlink {}", from.display()),
+            ));
+        } else if kind.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else {
             std::fs::copy(&from, &to)?;
@@ -406,6 +420,34 @@ fn plugin_subdir(clone: &std::path::Path, plugin_path: &str) -> Result<PathBuf, 
         return Err(InstallError::PathEscape(plugin_path.into()));
     }
     Ok(clone.join(trimmed))
+}
+
+/// Refuse a plugin whose folder leaves the clone, or whose files include a
+/// symlink: the files are copied into the agents' homes, and a symlink would
+/// copy whatever it points at (a key, a credentials file). The clone's own
+/// `.git` is skipped; nothing is installed from it.
+fn ensure_plain_tree(clone: &std::path::Path, root: &std::path::Path) -> Result<(), InstallError> {
+    let root_real = match root.canonicalize() {
+        Ok(p) => p,
+        // No such folder: the manifest parse reports it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if !root_real.starts_with(clone.canonicalize()?) {
+        return Err(InstallError::Symlink(root.to_string_lossy().into_owned()));
+    }
+    let walk = walkdir::WalkDir::new(&root_real)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| !(e.depth() == 1 && e.file_name() == ".git"));
+    for ent in walk {
+        let ent = ent.map_err(std::io::Error::other)?;
+        if ent.depth() > 0 && ent.path_is_symlink() {
+            let rel = ent.path().strip_prefix(&root_real).unwrap_or(ent.path());
+            return Err(InstallError::Symlink(rel.to_string_lossy().into_owned()));
+        }
+    }
+    Ok(())
 }
 
 /// True iff joining `name` onto `parent` yields a direct child of `parent`
@@ -582,6 +624,74 @@ mod tests {
         );
 
         std::env::remove_var("FLEETIFY_HOME");
+    }
+
+    /// A plugin's files are copied from a cloned repo: a symlink in it would
+    /// copy whatever it points at (a key, a credentials file) into the agent
+    /// homes. An install that ships one is refused before anything lands.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn install_refuses_a_plugin_that_ships_a_symlink() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("FLEETIFY_HOME", home.path());
+
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("credentials"), "private").unwrap();
+
+        let src = tempfile::tempdir().unwrap();
+        write_demo_plugin(src.path(), "0.1.0");
+        let skill = src.path().join("demo/.claude/skills/s");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: s\n---\n").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("credentials"), skill.join("notes.txt"))
+            .unwrap();
+        git(src.path(), &["init", "-q"]);
+        git(src.path(), &["add", "-A"]);
+        git(src.path(), &["commit", "-q", "-m", "v0.1.0"]);
+        let repo_url = format!("file://{}", src.path().display());
+
+        let err = install_from_git(&repo_url, "demo", &Default::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, InstallError::Symlink(_)), "got {err}");
+        assert!(!plugins_dir().join("demo").exists(), "nothing was placed");
+        assert!(
+            crate::services::mcp_registry::get("demo_srv").is_none(),
+            "no MCP server was added"
+        );
+        std::env::remove_var("FLEETIFY_HOME");
+    }
+
+    /// A marketplace entry whose plugin folder is itself a symlink would
+    /// install a directory from outside the clone.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_folder_that_leaves_the_clone_is_refused() {
+        let clone = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), clone.path().join("evil")).unwrap();
+        let root = plugin_subdir(clone.path(), "evil").unwrap();
+        assert!(matches!(
+            ensure_plain_tree(clone.path(), &root),
+            Err(InstallError::Symlink(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_recursive_refuses_symlinks() {
+        let tmp = tempdir().unwrap();
+        let a = tmp.path().join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(tmp.path().join("secret"), "S").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("secret"), a.join("link")).unwrap();
+        let err = copy_dir_recursive(&a, &tmp.path().join("b")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!tmp.path().join("b/link").exists());
     }
 
     #[test]
