@@ -90,6 +90,19 @@ fn redact_token(text: &str, token: Option<&str>) -> String {
     }
 }
 
+/// `url` without the token clones made before it moved to the environment
+/// stored in it: `https://x-access-token:<token>@github.com/<rest>` becomes
+/// `https://github.com/<rest>`. `None` for any other URL, credentials the
+/// user wrote into a URL themselves included.
+fn without_stored_token(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://x-access-token:")?;
+    let (token, path) = rest.split_once("@github.com/")?;
+    if token.is_empty() || token.contains(['@', '/']) {
+        return None;
+    }
+    Some(format!("https://github.com/{path}"))
+}
+
 /// How a git call here authenticates.
 #[derive(Clone, Copy, Debug)]
 enum Auth<'a> {
@@ -390,6 +403,50 @@ fn fetch_command(ctx: &CloneCtx, path: &Path, token: Option<&str>) -> tokio::pro
     }
 }
 
+/// Take the token out of the origin URL of a clone made before it moved to
+/// the environment (see [`without_stored_token`]). Best effort: a clone it
+/// can't fix works as it did.
+async fn forget_stored_token(ctx: &CloneCtx, path: &Path) {
+    let (rc, stored, _) = run(
+        ctx.git(
+            &["config", "--local", "--get", "remote.origin.url"],
+            Some(path),
+            Auth::Default,
+        ),
+        30,
+    )
+    .await;
+    if rc != 0 {
+        return;
+    }
+    let Some(clean) = without_stored_token(stored.trim()) else {
+        return;
+    };
+    let (rc, _, err) = run(
+        ctx.git(
+            &["remote", "set-url", "origin", &clean],
+            Some(path),
+            Auth::Default,
+        ),
+        30,
+    )
+    .await;
+    if rc == 0 {
+        tracing::info!(
+            target: "clone",
+            path = %path.to_string_lossy(),
+            "removed the stored GitHub token from the clone's origin URL"
+        );
+    } else {
+        tracing::warn!(
+            target: "clone",
+            path = %path.to_string_lossy(),
+            err = %err.replace(stored.trim(), &clean),
+            "couldn't remove the stored GitHub token from the clone's origin URL"
+        );
+    }
+}
+
 /// Clone `url` into `~/.fleetify/clones/<host>/<owner>/<repo>/` or fetch
 /// if already present. Returns `(absolute_path, current_branch)`.
 pub async fn clone_or_pull(
@@ -428,6 +485,7 @@ async fn clone_or_pull_with(
                 path.to_string_lossy()
             )));
         }
+        forget_stored_token(ctx, &path).await;
         // Best-effort fetch. A failed fetch (offline, auth changed)
         // still hands the path back — the user works with whatever
         // snapshot they already have. Matches Python behaviour.
@@ -967,6 +1025,17 @@ mod tests {
                 env: self.env.clone(),
             }
         }
+
+        /// The clone `GITHUB_URL` gets, made without a token.
+        fn existing_clone(&self) -> PathBuf {
+            let path = self.root().join(clone_dir_key(GITHUB_URL));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            assert!(self.git(
+                self.tmp.path(),
+                &["clone", "-q", "--", GITHUB_URL, &path.to_string_lossy()]
+            ));
+            path
+        }
     }
 
     /// Every file under `dir` that holds `secret`.
@@ -1092,6 +1161,57 @@ mod tests {
             files_holding(&path.join(".git"), TOKEN),
             Vec::<PathBuf>::new()
         );
+    }
+
+    #[tokio::test]
+    async fn an_earlier_clone_loses_the_token_in_its_origin_url() {
+        let Some(lab) = Lab::new() else { return };
+        let path = lab.existing_clone();
+        let old = "ghu_tokenAnEarlierVersionStored";
+        let stored = format!("https://x-access-token:{old}@github.com/acme/app.git");
+        assert!(lab.git(&path, &["remote", "set-url", "origin", &stored]));
+        lab.commit("second");
+
+        clone_or_pull_with(&lab.ctx(Some(TOKEN)), GITHUB_URL, None)
+            .await
+            .expect("the existing clone");
+
+        assert_eq!(
+            lab.git_out(&path, &["config", "--local", "--get", "remote.origin.url"])
+                .as_deref(),
+            Some(GITHUB_URL)
+        );
+        assert_eq!(
+            files_holding(&path.join(".git"), old),
+            Vec::<PathBuf>::new()
+        );
+        // And the fetch that followed went through.
+        assert_eq!(
+            lab.git_out(&path, &["rev-parse", "origin/main"]),
+            lab.git_out(&lab.bare(), &["rev-parse", "main"])
+        );
+    }
+
+    #[test]
+    fn only_the_form_fleetify_stored_is_rewritten() {
+        assert_eq!(
+            without_stored_token("https://x-access-token:ghu_abc@github.com/o/r.git").as_deref(),
+            Some("https://github.com/o/r.git")
+        );
+        for url in [
+            "https://github.com/o/r.git",
+            "git@github.com:o/r.git",
+            "ssh://git@github.com/o/r.git",
+            // Credentials the user put there themselves, or another host.
+            "https://me:pat@github.com/o/r.git",
+            "https://x-access-token:t@gitlab.com/o/r.git",
+            // Not one URL Fleetify could have written.
+            "https://x-access-token:a@b@github.com/o/r.git",
+            "https://x-access-token:a/b@github.com/o/r.git",
+            "https://x-access-token:@github.com/o/r.git",
+        ] {
+            assert_eq!(without_stored_token(url), None, "{url}");
+        }
     }
 
     #[tokio::test]
