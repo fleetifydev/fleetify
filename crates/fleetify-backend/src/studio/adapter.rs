@@ -241,11 +241,11 @@ const DOWNLOAD_MAX_BYTES: usize = 512 * 1024 * 1024;
 fn download_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        fleetify_core::tls::http_client_builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(DOWNLOAD_TIMEOUT)
             .build()
-            .unwrap_or_default()
+            .unwrap_or_else(|_| fleetify_core::tls::http_client())
     })
 }
 

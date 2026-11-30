@@ -124,7 +124,10 @@ pub async fn send_feedback(body: FeedbackBody) -> Value {
     }
 
     let url = format!("{}/api/feedback", auth::issuer());
-    let client = match reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build() {
+    let client = match fleetify_core::tls::http_client_builder()
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+    {
         Ok(c) => c,
         Err(e) => {
             return error_envelope(

@@ -93,7 +93,7 @@ pub async fn download(app: AppHandle, id: String, cancel: Arc<AtomicBool>) -> Va
     }
     let tmp = dest.with_extension("part");
 
-    let mut resp = match reqwest::Client::new().get(m.url).send().await {
+    let mut resp = match fleetify_core::tls::http_client().get(m.url).send().await {
         Ok(r) if r.status().is_success() => r,
         Ok(r) => {
             return json!({ "ok": false, "code": "DOWNLOAD_FAILED", "error": format!("http {}", r.status()) })

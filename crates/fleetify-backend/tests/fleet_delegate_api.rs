@@ -33,7 +33,7 @@ async fn delegate_without_staff_session_is_400() {
         .expect("serve");
     let base = format!("http://{}", handle.local_addr());
 
-    let resp = reqwest::Client::new()
+    let resp = fleetify_core::tls::http_client()
         .post(format!("{base}/api/fleet/delegate"))
         .json(&serde_json::json!({ "dispatches": [{ "target_id": "x", "task": "do y" }] }))
         .send()
@@ -56,7 +56,7 @@ async fn delegate_empty_dispatches_is_400() {
         .expect("serve");
     let base = format!("http://{}", handle.local_addr());
 
-    let resp = reqwest::Client::new()
+    let resp = fleetify_core::tls::http_client()
         .post(format!("{base}/api/fleet/delegate"))
         .json(&serde_json::json!({ "dispatches": [] }))
         .send()
@@ -74,7 +74,7 @@ async fn delegate_status_unknown_batch_is_404() {
         .expect("serve");
     let base = format!("http://{}", handle.local_addr());
 
-    let resp = reqwest::Client::new()
+    let resp = fleetify_core::tls::http_client()
         .get(format!("{base}/api/fleet/delegate/does-not-exist"))
         .send()
         .await

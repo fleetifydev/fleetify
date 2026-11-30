@@ -231,7 +231,7 @@ struct CreatedRepo {
 }
 
 async fn create_user_repo(token: &str, base_name: &str) -> Value {
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     let headers = auth_headers(token).await;
     for i in 1..=9 {
         let candidate = if i == 1 {
@@ -306,7 +306,7 @@ async fn fetch_existing_pr(token: &str, origin: &Origin, branch: &str) -> Option
         origin.repo,
         urlencoding_minimal(&format!("{}:{}", origin.owner, branch))
     );
-    let r = reqwest::Client::new()
+    let r = fleetify_core::tls::http_client()
         .get(&url)
         .headers(auth_headers(token).await)
         .send()
@@ -344,7 +344,7 @@ async fn call_pr(
     base: &str,
     draft: bool,
 ) -> Value {
-    let res = reqwest::Client::new()
+    let res = fleetify_core::tls::http_client()
         .post(format!(
             "https://api.github.com/repos/{}/{}/pulls",
             origin.owner, origin.repo
@@ -659,7 +659,7 @@ pub async fn list_prs_rest(folder: &Path, token: &str, limit: u32) -> Value {
         return json!({ "ok": true, "prs": [] });
     };
     let (_, url) = build_list_prs_request(&o, limit);
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     match client
         .get(&url)
         .headers(auth_headers(token).await)
@@ -734,7 +734,7 @@ pub async fn get_pr_status_rest(folder: &Path, token: &str, pr_number: Option<u6
     let Some(o) = resolve_origin(folder).await else {
         return json!({ "ok": true, "pr": null });
     };
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     let headers = auth_headers(token).await;
     let number = match pr_number {
         Some(n) => n,
@@ -802,7 +802,7 @@ pub async fn pr_ready_rest(folder: &Path, token: &str, pr_number: u64) -> Value 
     let Some(o) = resolve_origin(folder).await else {
         return fail("NO_ORIGIN", "no origin remote");
     };
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     let headers = auth_headers(token).await;
     let (_, view_url) = build_pr_view_request(&o, pr_number);
     let pull = match client.get(&view_url).headers(headers.clone()).send().await {
@@ -867,7 +867,7 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
     let Some(o) = resolve_origin(folder).await else {
         return fail("NO_ORIGIN", "no origin remote");
     };
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     let headers = auth_headers(token).await;
     let (_, view_url) = build_pr_view_request(&o, pr_number);
     let pull = match client.get(&view_url).headers(headers.clone()).send().await {
@@ -955,7 +955,7 @@ pub async fn delete_remote_branch_rest(folder: &Path, token: &str, branch: &str)
     let Some(o) = resolve_origin(folder).await else {
         return fail("NO_ORIGIN", "no origin remote");
     };
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     let headers = auth_headers(token).await;
     let (_, del_url) = build_delete_ref_request(&o, branch);
     match client.delete(&del_url).headers(headers).send().await {
@@ -1045,7 +1045,12 @@ pub async fn rerun_check_job_rest(folder: &Path, token: &str, job_id: u64) -> Va
         return fail("NO_ORIGIN", "no origin remote");
     };
     let (_, url) = build_rerun_job_request(&o, job_id);
-    let v = post_rerun(&reqwest::Client::new(), auth_headers(token).await, &url).await;
+    let v = post_rerun(
+        &fleetify_core::tls::http_client(),
+        auth_headers(token).await,
+        &url,
+    )
+    .await;
     if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
         json!({ "ok": true, "rerun": 1 })
     } else {
@@ -1059,7 +1064,7 @@ pub async fn rerun_failed_checks_rest(folder: &Path, token: &str, run_ids: &[u64
     let Some(o) = resolve_origin(folder).await else {
         return fail("NO_ORIGIN", "no origin remote");
     };
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     let headers = auth_headers(token).await;
     let mut ok = 0u32;
     let mut last_err: Option<Value> = None;
