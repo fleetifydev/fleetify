@@ -91,6 +91,9 @@ pub struct AppState {
     /// by `providers_test_connection` IPC after a manual Test. See
     /// routers::providers::HttpHealthCache.
     pub http_health_cache: crate::routers::providers::HttpHealthCache,
+    /// Saved servers' live connections (one ssh master each), their states,
+    /// and the ssh questions waiting for the user.
+    pub remote: std::sync::Arc<crate::services::remote::RemoteManager>,
 }
 
 impl FromRef<AppState> for AuthState {

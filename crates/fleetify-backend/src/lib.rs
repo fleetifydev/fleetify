@@ -460,6 +460,10 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         orch
     };
 
+    let remote = services::remote::RemoteManager::new(
+        pool.clone(),
+        services::remote::RemoteManagerConfig::production(),
+    );
     let state = routers::AppState {
         auth: auth::AuthState {
             pool,
@@ -475,6 +479,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         agent_scan_cache: routers::providers::AgentScanCache::default(),
         http_health_cache: routers::providers::HttpHealthCache::default(),
+        remote,
     };
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;

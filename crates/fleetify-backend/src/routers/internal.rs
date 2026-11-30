@@ -834,6 +834,7 @@ mod tests {
     use super::*;
     use crate::auth::{AuthConfig, AuthState};
     use crate::db::init_pool;
+    use crate::services::remote::{RemoteManager, RemoteManagerConfig};
     use axum::body::Body;
     use axum::http::Request;
     use std::sync::Arc;
@@ -933,6 +934,7 @@ mod tests {
             ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             agent_scan_cache: crate::routers::providers::AgentScanCache::default(),
             http_health_cache: crate::routers::providers::HttpHealthCache::default(),
+            remote: RemoteManager::new(pool.clone(), RemoteManagerConfig::for_tests()),
         };
         let app = axum::Router::new()
             .nest("/api/internal", router())

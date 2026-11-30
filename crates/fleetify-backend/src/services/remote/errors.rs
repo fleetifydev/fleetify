@@ -58,7 +58,8 @@ const CLASSIFICATION: &[(&[&str], ErrorKind)] = &[
         ],
         ErrorKind::Unreachable,
     ),
-    (&["timed out"], ErrorKind::Timeout),
+    // "not responding": a live connection's server stopped answering.
+    (&["timed out", "not responding"], ErrorKind::Timeout),
 ];
 
 /// The kind of failure ssh's stderr describes, ignoring case.
@@ -111,7 +112,7 @@ pub fn stderr_tail(stderr: &str) -> String {
 }
 
 /// A failed remote operation. Displays as the message for the user.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum RemoteError {
     /// ssh ran and failed. `detail` is the tail of its stderr.
     #[error("{message}")]
@@ -214,6 +215,15 @@ mod tests {
         for (s, k) in cases {
             assert_eq!(classify(s), k, "{s}");
         }
+    }
+
+    #[test]
+    fn a_connection_that_stopped_answering_is_a_timeout() {
+        // What OpenSSH prints when ServerAliveCountMax trips on a live master.
+        assert_eq!(
+            classify("Timeout, server staging not responding."),
+            ErrorKind::Timeout
+        );
     }
 
     #[test]
