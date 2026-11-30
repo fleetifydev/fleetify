@@ -6,7 +6,12 @@
 //! neither the backend, axum, Tauri nor an agent bridge.
 
 pub mod clock;
+pub mod log;
 pub mod state;
 
 pub use clock::{Clock, SystemClock};
+pub use log::{
+    chain_hash, ChainStatus, LogPos, LogStore, LogWriter, Record, RecordKind, Remembered,
+    SessionMeta, StoreError, Tail,
+};
 pub use state::{FailStage, SessionState, ALL_STATES};
