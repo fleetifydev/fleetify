@@ -68,7 +68,7 @@
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0",
     "shiki": "^1.24.0",
-    "tailwind-merge": "^2.6.1",
+    "tailwind-merge": "^3.7.0",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
