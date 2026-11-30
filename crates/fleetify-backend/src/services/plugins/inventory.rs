@@ -321,8 +321,9 @@ impl Inventory {
 
 /// The component kinds `inv` holds more of than `declared` lists. Skills,
 /// commands and hooks are declared per agent and compared with their sum,
-/// the number the install dialog shows. Sub-agents have no count of their
-/// own: the marketplace lists them under `templates`.
+/// the number the install dialog shows; Codex prompts may also be listed
+/// under the top-level `prompts`. Sub-agents have no count of their own:
+/// the marketplace lists them with templates, so the two share `templates`.
 pub fn excess(inv: &Inventory, declared: &Declares) -> Vec<Excess> {
     let per_agent = |f: fn(&super::types::ProviderDeclares) -> u32| {
         declared
@@ -334,10 +335,17 @@ pub fn excess(inv: &Inventory, declared: &Declares) -> Vec<Excess> {
     let checks = [
         ("mcp_servers", declared.mcp_servers, inv.mcp_servers.len()),
         ("hooks", per_agent(|p| p.hooks), inv.hooks.len()),
-        ("commands", per_agent(|p| p.commands), inv.commands.len()),
+        (
+            "commands",
+            per_agent(|p| p.commands).saturating_add(declared.prompts),
+            inv.commands.len(),
+        ),
         ("skills", per_agent(|p| p.skills), inv.skills.len()),
-        ("subagents", declared.templates, inv.subagents.len()),
-        ("templates", declared.templates, inv.templates.len()),
+        (
+            "templates",
+            declared.templates,
+            inv.templates.len() + inv.subagents.len(),
+        ),
         ("workflows", declared.workflows, inv.workflows.len()),
     ];
     checks
@@ -485,7 +493,8 @@ mod tests {
         let inv = read(tmp.path()).unwrap();
         let mut d = Declares {
             mcp_servers: 2,
-            templates: 1,
+            // One template and one sub-agent: both listed under `templates`.
+            templates: 2,
             workflows: 1,
             ..Default::default()
         };
@@ -507,11 +516,32 @@ mod tests {
         );
         assert!(excess(&inv, &d).is_empty(), "{:?}", excess(&inv, &d));
 
+        // A template and a sub-agent can't both fill one declared slot.
+        d.templates = 1;
         d.mcp_servers = 1;
-        d.templates = 0;
-        let kinds: Vec<&str> = excess(&inv, &d).iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, ["mcp_servers", "subagents", "templates"]);
+        let found: Vec<(&str, u32, usize)> = excess(&inv, &d)
+            .iter()
+            .map(|e| (e.kind, e.declared, e.found))
+            .collect();
+        assert_eq!(found, [("mcp_servers", 1, 2), ("templates", 1, 2)]);
         assert!(excess(&Inventory::default(), &Declares::default()).is_empty());
+    }
+
+    /// Codex prompts listed under the top-level `prompts` count are
+    /// declared, not extra commands.
+    #[test]
+    fn codex_prompts_declared_under_prompts_are_not_excess() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join(".codex/prompts/a.md"), "a");
+        write(&tmp.path().join(".codex/prompts/b.md"), "b");
+        let inv = read(tmp.path()).unwrap();
+        let d = Declares {
+            prompts: 2,
+            ..Default::default()
+        };
+        assert!(excess(&inv, &d).is_empty(), "{:?}", excess(&inv, &d));
+        let none = Declares::default();
+        assert_eq!(excess(&inv, &none)[0].kind, "commands");
     }
 
     #[test]
