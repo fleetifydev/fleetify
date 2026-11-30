@@ -4,7 +4,9 @@
 //! source picker calls this when the user pastes a git URL instead of
 //! browsing for a local folder.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -24,6 +26,8 @@ fn clones_root() -> PathBuf {
 /// clone PRIVATE github.com repos — without it, `git clone https://github.com/…`
 /// of a private repo fails with "could not read Username … Device not
 /// configured". `None` ⇒ unauthenticated clone (public repos / system creds).
+/// It reaches git through the environment only ([`github_auth_env`]): never
+/// in a URL, on a command line or in a clone's `.git/config`.
 static GITHUB_TOKEN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
 /// Set (or clear) the GitHub clone token. Called by the shell at startup and
@@ -34,30 +38,119 @@ pub fn set_github_token(token: Option<String>) {
     }
 }
 
-/// Rewrite an `https://github.com/owner/repo[.git]` URL to embed the token as
-/// `https://x-access-token:<token>@github.com/owner/repo.git` so the clone (and
-/// later fetches via the stored remote) authenticate. Non-github / non-https /
-/// already-credentialed URLs, or no token on file, are returned unchanged.
-fn inject_github_token(url: &str) -> String {
-    let token = match GITHUB_TOKEN.read().ok().and_then(|g| g.clone()) {
-        Some(t) => t,
-        None => return url.to_string(),
-    };
-    // Only plain https github.com URLs without existing credentials.
-    let Some(rest) = url.strip_prefix("https://github.com/") else {
-        return url.to_string();
-    };
-    if url.contains('@') {
-        return url.to_string();
-    }
-    format!("https://x-access-token:{token}@github.com/{rest}")
+/// The environment that keeps a git call from stopping to ask for
+/// credentials: no terminal prompt, and no askpass program (an empty
+/// `GIT_ASKPASS` also keeps git from falling back to `SSH_ASKPASS`).
+const QUIET_ENV: [(&str, &str); 2] = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", "")];
+
+/// The environment that authenticates a git call to `https://github.com/`
+/// with `token`: an `Authorization` header git sends to github.com alone,
+/// and only over https, set as config through the environment
+/// (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`; git
+/// 2.31 and later). Unlike a token in the URL or in a `-c` option, it is on
+/// no command line, and git never writes it to the repository's config. The
+/// same config turns the credential helper off, and [`QUIET_ENV`] comes
+/// along, so a rejected token fails the call instead of opening a prompt or
+/// a credential manager. The shell's PR push uses it too.
+pub fn github_auth_env(token: &str) -> Vec<(&'static str, String)> {
+    let mut env: Vec<(&'static str, String)> = QUIET_ENV
+        .iter()
+        .map(|(k, v)| (*k, (*v).to_string()))
+        .collect();
+    env.extend([
+        ("GIT_CONFIG_COUNT", "2".to_string()),
+        (
+            "GIT_CONFIG_KEY_0",
+            "http.https://github.com/.extraheader".to_string(),
+        ),
+        ("GIT_CONFIG_VALUE_0", github_auth_header(token)),
+        ("GIT_CONFIG_KEY_1", "credential.helper".to_string()),
+        ("GIT_CONFIG_VALUE_1", String::new()),
+    ]);
+    env
 }
 
-/// Replace any embedded token in an error string so it never reaches logs / UI.
-fn redact_token(text: &str) -> String {
-    match GITHUB_TOKEN.read().ok().and_then(|g| g.clone()) {
-        Some(t) if !t.is_empty() => text.replace(&t, "***"),
+fn github_basic_credentials(token: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"))
+}
+
+fn github_auth_header(token: &str) -> String {
+    format!("Authorization: Basic {}", github_basic_credentials(token))
+}
+
+/// `text` without the token, in either form git could quote it (as itself, or
+/// inside the `Authorization` header), so it never reaches logs or the UI.
+fn redact_token(text: &str, token: Option<&str>) -> String {
+    match token {
+        Some(t) if !t.is_empty() => text
+            .replace(&github_basic_credentials(t), "***")
+            .replace(t, "***"),
         _ => text.to_string(),
+    }
+}
+
+/// How a git call here authenticates.
+#[derive(Clone, Copy, Debug)]
+enum Auth<'a> {
+    /// As git does on its own: the user's credential helpers and prompts.
+    Default,
+    /// Without credentials, and without stopping to ask for any (no terminal
+    /// prompt, no askpass program): a remote that wants them fails instead.
+    Quiet,
+    /// With the GitHub token, through the environment ([`github_auth_env`]),
+    /// and, like `Quiet`, never stopping to ask.
+    Token(&'a str),
+}
+
+/// Where clones go, the GitHub token, and the environment every git call
+/// here gets. The public functions use [`CloneCtx::current`]; tests point
+/// one at a folder and a git config of their own.
+struct CloneCtx {
+    root: PathBuf,
+    token: Option<String>,
+    /// Added to every git call's environment. Empty outside tests.
+    env: Vec<(OsString, OsString)>,
+}
+
+impl CloneCtx {
+    fn current() -> Self {
+        Self {
+            root: clones_root(),
+            token: GITHUB_TOKEN.read().ok().and_then(|g| g.clone()),
+            env: Vec::new(),
+        }
+    }
+
+    /// The token, when `url` is one it authenticates: a plain
+    /// `https://github.com/…` URL that holds no credentials of its own.
+    fn token_for(&self, url: &str) -> Option<&str> {
+        let token = self.token.as_deref()?;
+        let rest = url.strip_prefix("https://github.com/")?;
+        (!rest.contains('@')).then_some(token)
+    }
+
+    /// `git <args>`, in `cwd` when one is given, its output captured,
+    /// authenticated as `auth` says.
+    fn git(&self, args: &[&str], cwd: Option<&Path>, auth: Auth<'_>) -> tokio::process::Command {
+        let mut cmd = fleetify_core::process::tokio_command("git");
+        cmd.args(args);
+        if let Some(c) = cwd {
+            cmd.current_dir(c);
+        }
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
+        match auth {
+            Auth::Default => {}
+            Auth::Quiet => {
+                cmd.envs(QUIET_ENV).stdin(Stdio::null());
+            }
+            Auth::Token(token) => {
+                cmd.envs(github_auth_env(token)).stdin(Stdio::null());
+            }
+        }
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+        cmd
     }
 }
 
@@ -82,21 +175,9 @@ pub fn repo_name_from_url(url: &str) -> String {
     }
 }
 
-/// Run `git <args>` with the given cwd, returning `(rc, stdout, stderr)`.
-/// Times out at `timeout_secs` (defaults to 300s = 5 min, matching
-/// Python's `_git` default).
-pub async fn git_cmd(
-    args: &[&str],
-    cwd: Option<&Path>,
-    timeout_secs: u64,
-) -> (i32, String, String) {
-    let mut cmd = fleetify_core::process::tokio_command("git");
-    cmd.args(args);
-    if let Some(c) = cwd {
-        cmd.current_dir(c);
-    }
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
+/// Run a git command, returning `(rc, stdout, stderr)`, or rc -1 when it
+/// can't start or runs past `timeout_secs`.
+async fn run(mut cmd: tokio::process::Command, timeout_secs: u64) -> (i32, String, String) {
     let output =
         tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output()).await;
     match output {
@@ -170,8 +251,6 @@ pub fn clone_dir_key(url: &str) -> String {
     }
 }
 
-/// Clone `url` into `~/.fleetify/clones/<host>/<owner>/<repo>/` or fetch
-/// if already present. Returns `(absolute_path, current_branch)`.
 /// A remote URL as the user gave it, trimmed. One that starts with `-`
 /// would reach git as an option rather than a repository, so it's refused
 /// before git runs; every call also ends git's options with `--`.
@@ -189,8 +268,17 @@ fn remote_url(url: &str) -> Result<&str, CloneError> {
 }
 
 /// `git clone`'s arguments: options, then `--`, then the URL and the folder.
-fn clone_args<'a>(url: &'a str, branch: Option<&'a str>, path: &'a str) -> Vec<&'a str> {
-    let mut args = vec!["-c", "credential.helper=", "clone", "--filter=blob:none"];
+/// `partial` leaves blobs out (`--filter=blob:none`) until they're needed.
+fn clone_args<'a>(
+    url: &'a str,
+    branch: Option<&'a str>,
+    path: &'a str,
+    partial: bool,
+) -> Vec<&'a str> {
+    let mut args = vec!["-c", "credential.helper=", "clone"];
+    if partial {
+        args.push("--filter=blob:none");
+    }
     if let Some(b) = branch {
         args.push("--branch");
         args.push(b);
@@ -199,22 +287,141 @@ fn clone_args<'a>(url: &'a str, branch: Option<&'a str>, path: &'a str) -> Vec<&
     args
 }
 
+/// The `git clone` of `url` into `path`. An authenticated clone is a full
+/// one: a partial clone fetches missing blobs later, from whatever git runs
+/// in it, and those fetches don't have the token.
+fn clone_command(
+    ctx: &CloneCtx,
+    url: &str,
+    branch: Option<&str>,
+    path: &str,
+    auth: Auth<'_>,
+) -> tokio::process::Command {
+    let partial = !matches!(auth, Auth::Token(_));
+    ctx.git(&clone_args(url, branch, path, partial), None, auth)
+}
+
+/// The `git ls-remote` that lists `url`'s branches, authenticated with
+/// `token` when one is given.
+fn ls_remote_command(ctx: &CloneCtx, url: &str, token: Option<&str>) -> tokio::process::Command {
+    let mut cmd = ctx.git(
+        &[
+            "-c",
+            "credential.helper=",
+            "ls-remote",
+            "--symref",
+            "--",
+            url,
+            "HEAD",
+            "refs/heads/*",
+        ],
+        None,
+        token.map_or(Auth::Default, Auth::Token),
+    );
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd
+}
+
+/// The token, when it may go along on a fetch in the existing clone at
+/// `path`. That fetch runs in a folder other programs, agents included, can
+/// write to, so it goes only when origin, after every URL rewrite git
+/// applies, is a plain `https://github.com/…` URL, and the clone's own config
+/// changes nothing about how git talks to it: no `http.*` key (a proxy, TLS
+/// checks, certificates) and no `remote.origin.vcs` helper.
+async fn fetch_token<'a>(ctx: &'a CloneCtx, path: &Path) -> Option<&'a str> {
+    ctx.token.as_deref()?;
+    let (rc, origin, _) = run(
+        ctx.git(
+            &["ls-remote", "--get-url", "origin"],
+            Some(path),
+            Auth::Default,
+        ),
+        30,
+    )
+    .await;
+    if rc != 0 {
+        return None;
+    }
+    let token = ctx.token_for(origin.trim())?;
+    let (rc, _, _) = run(
+        ctx.git(
+            &[
+                "config",
+                "--local",
+                "--includes",
+                "--name-only",
+                "--get-regexp",
+                r"^(http\..*|remote\.origin\.vcs)$",
+            ],
+            Some(path),
+            Auth::Default,
+        ),
+        30,
+    )
+    .await;
+    // 1: no such key. 0: some. Anything else: a config git couldn't read.
+    (rc == 1).then_some(token)
+}
+
+/// Where hooks are looked up while the token is in a fetch's environment:
+/// nowhere, so none of the clone's hooks run with it.
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+
+/// The fetch that refreshes the existing clone at `path`. With `token`, it
+/// fetches origin alone (see [`fetch_token`]) with no hooks, no fsmonitor
+/// and no submodules; without, every remote, as git would on its own.
+fn fetch_command(ctx: &CloneCtx, path: &Path, token: Option<&str>) -> tokio::process::Command {
+    match token {
+        Some(token) => ctx.git(
+            &[
+                "-c",
+                NO_HOOKS,
+                "-c",
+                "core.fsmonitor=false",
+                "fetch",
+                "--prune",
+                "--no-recurse-submodules",
+                "origin",
+            ],
+            Some(path),
+            Auth::Token(token),
+        ),
+        None => ctx.git(&["fetch", "--all", "--prune"], Some(path), Auth::Default),
+    }
+}
+
+/// Clone `url` into `~/.fleetify/clones/<host>/<owner>/<repo>/` or fetch
+/// if already present. Returns `(absolute_path, current_branch)`.
 pub async fn clone_or_pull(
+    url: &str,
+    branch: Option<&str>,
+) -> Result<(String, String), CloneError> {
+    clone_or_pull_with(&CloneCtx::current(), url, branch).await
+}
+
+async fn clone_or_pull_with(
+    ctx: &CloneCtx,
     url: &str,
     branch: Option<&str>,
 ) -> Result<(String, String), CloneError> {
     let url = remote_url(url)?;
     let key = clone_dir_key(url);
-    let root = clones_root();
-    let path = root.join(&key);
+    let path = ctx.root.join(&key);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
 
     if path.exists() {
         // Verify it's a real git repo (not a half-checked-out left-over).
-        let (rc, _out, _err) =
-            git_cmd(&["rev-parse", "--is-inside-work-tree"], Some(&path), 30).await;
+        let (rc, _out, _err) = run(
+            ctx.git(
+                &["rev-parse", "--is-inside-work-tree"],
+                Some(&path),
+                Auth::Default,
+            ),
+            30,
+        )
+        .await;
         if rc != 0 {
             return Err(CloneError::Failed(format!(
                 "Existing folder {} is not a git repository — delete it manually and retry",
@@ -224,33 +431,52 @@ pub async fn clone_or_pull(
         // Best-effort fetch. A failed fetch (offline, auth changed)
         // still hands the path back — the user works with whatever
         // snapshot they already have. Matches Python behaviour.
-        let (rc_f, _out, err) = git_cmd(&["fetch", "--all", "--prune"], Some(&path), 120).await;
+        let token = fetch_token(ctx, &path).await;
+        let (rc_f, _out, err) = run(fetch_command(ctx, &path, token), 120).await;
         if rc_f != 0 {
             tracing::warn!(
                 target: "clone",
                 url = url,
                 path = %path.to_string_lossy(),
-                err = %err,
+                err = %redact_token(&err, ctx.token.as_deref()),
                 "fetch failed (continuing with existing snapshot)"
             );
         }
     } else {
         let path_str = path.to_string_lossy().into_owned();
-        // Authenticate private github.com clones with the Fleetify GitHub token
-        // (no-op for public repos / non-github URLs). `-c credential.helper=`
-        // disables Git Credential Manager so a non-interactive run fails fast
-        // instead of blocking on a username prompt.
-        let auth_url = inject_github_token(url);
-        let args = clone_args(&auth_url, branch, &path_str);
-        let (rc, _out, err) = git_cmd(&args, None, 300).await;
-        if rc != 0 {
+        // A github.com URL is first tried without the token, so a public
+        // repo never gets it and stays a partial clone; only when that fails
+        // (a private repo) does the token go along. Every run skips the
+        // credential helper (`-c credential.helper=`), and with a token on
+        // file neither run prompts, so they fail fast instead of stopping on
+        // a username question.
+        let token = ctx.token_for(url);
+        let first = if token.is_some() {
+            Auth::Quiet
+        } else {
+            Auth::Default
+        };
+        let mut failure = None;
+        for auth in std::iter::once(first).chain(token.map(Auth::Token)) {
+            let (rc, _out, err) = run(clone_command(ctx, url, branch, &path_str, auth), 300).await;
+            if rc == 0 {
+                failure = None;
+                break;
+            }
             // Best-effort cleanup so a partial clone doesn't block the next
             // attempt with the "not a git repository" branch above.
             if path.exists() {
                 let _ = std::fs::remove_dir_all(&path);
             }
+            failure = Some(err);
+            // A run that timed out or couldn't start isn't worth a second.
+            if rc == -1 {
+                break;
+            }
+        }
+        if let Some(err) = failure {
             // Redact the token if it leaked into the error text.
-            let err = redact_token(&err);
+            let err = redact_token(&err, ctx.token.as_deref());
             return Err(CloneError::Failed(if err.is_empty() {
                 "git clone failed".into()
             } else {
@@ -259,8 +485,15 @@ pub async fn clone_or_pull(
         }
     }
 
-    let (rc_b, head_out, _) =
-        git_cmd(&["rev-parse", "--abbrev-ref", "HEAD"], Some(&path), 30).await;
+    let (rc_b, head_out, _) = run(
+        ctx.git(
+            &["rev-parse", "--abbrev-ref", "HEAD"],
+            Some(&path),
+            Auth::Default,
+        ),
+        30,
+    )
+    .await;
     let current_branch = if rc_b == 0 && !head_out.is_empty() {
         head_out
     } else {
@@ -354,26 +587,20 @@ fn parse_ls_remote(out: &str) -> RemoteBranches {
     }
 }
 
-/// List a remote's branches + default without cloning. Same auth path as the
-/// clone itself (GitHub token injection for private repos, credential helper
-/// disabled so a missing credential fails fast instead of prompting).
+/// List a remote's branches + default without cloning. A github.com URL gets
+/// the GitHub token, through the environment ([`github_auth_env`]), and the
+/// credential helper is off, so a missing credential fails fast instead of
+/// prompting.
 pub async fn list_remote_branches(url: &str) -> Result<RemoteBranches, CloneError> {
+    list_remote_branches_with(&CloneCtx::current(), url).await
+}
+
+async fn list_remote_branches_with(
+    ctx: &CloneCtx,
+    url: &str,
+) -> Result<RemoteBranches, CloneError> {
     let url = remote_url(url)?;
-    let auth_url = inject_github_token(url);
-    let mut cmd = fleetify_core::process::tokio_command("git");
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd.args([
-        "-c",
-        "credential.helper=",
-        "ls-remote",
-        "--symref",
-        "--",
-        &auth_url,
-        "HEAD",
-        "refs/heads/*",
-    ]);
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
+    let mut cmd = ls_remote_command(ctx, url, ctx.token_for(url));
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await;
     match output {
         Err(_) => Err(CloneError::Failed("git ls-remote timed out".into())),
@@ -383,11 +610,14 @@ pub async fn list_remote_branches(url: &str) -> Result<RemoteBranches, CloneErro
                 Ok(parse_ls_remote(&String::from_utf8_lossy(&o.stdout)))
             } else {
                 let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                Err(CloneError::Failed(redact_token(&if err.is_empty() {
-                    format!("git ls-remote exited {}", o.status.code().unwrap_or(-1))
-                } else {
-                    err
-                })))
+                Err(CloneError::Failed(redact_token(
+                    &if err.is_empty() {
+                        format!("git ls-remote exited {}", o.status.code().unwrap_or(-1))
+                    } else {
+                        err
+                    },
+                    ctx.token.as_deref(),
+                )))
             }
         }
     }
@@ -523,7 +753,7 @@ mod tests {
 
     #[test]
     fn clone_args_end_options_before_the_url() {
-        let args = clone_args("https://github.com/a/b", Some("main"), "/tmp/b");
+        let args = clone_args("https://github.com/a/b", Some("main"), "/tmp/b", true);
         let sep = args
             .iter()
             .position(|a| *a == "--")
@@ -533,7 +763,7 @@ mod tests {
             args[..sep].contains(&"--branch"),
             "options stay before --: {args:?}"
         );
-        let plain = clone_args("https://github.com/a/b", None, "/tmp/b");
+        let plain = clone_args("https://github.com/a/b", None, "/tmp/b", true);
         assert_eq!(
             &plain[plain.len() - 3..],
             ["--", "https://github.com/a/b", "/tmp/b"]
@@ -552,6 +782,387 @@ mod tests {
                 msg(clone_or_pull(url, None).await.unwrap_err()).contains("can't start with '-'")
             );
         }
+    }
+
+    // ── The GitHub token stays off URLs, command lines and `.git/config` ──
+
+    const TOKEN: &str = "ghu_cloneTestToken0123456789";
+    const GITHUB_URL: &str = "https://github.com/acme/app.git";
+
+    /// A context for tests that only build commands.
+    fn token_ctx(token: Option<&str>) -> CloneCtx {
+        CloneCtx {
+            root: PathBuf::from("/clones"),
+            token: token.map(String::from),
+            env: Vec::new(),
+        }
+    }
+
+    /// Every argument `cmd` runs with, as text.
+    fn args_of(cmd: &tokio::process::Command) -> Vec<String> {
+        cmd.as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The value `cmd` sets `name` to in its environment, if it sets it.
+    fn env_of(cmd: &tokio::process::Command, name: &str) -> Option<String> {
+        cmd.as_std()
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new(name))
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    /// The config `cmd` sets through its environment, in order.
+    fn env_config(cmd: &tokio::process::Command) -> Vec<(String, String)> {
+        let count: usize = env_of(cmd, "GIT_CONFIG_COUNT")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        (0..count)
+            .map(|i| {
+                (
+                    env_of(cmd, &format!("GIT_CONFIG_KEY_{i}")).unwrap_or_default(),
+                    env_of(cmd, &format!("GIT_CONFIG_VALUE_{i}")).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// Whether `cmd` can't stop to ask for credentials: no terminal prompt,
+    /// no askpass program, no stdin.
+    fn asks_nothing(cmd: &tokio::process::Command) -> bool {
+        env_of(cmd, "GIT_TERMINAL_PROMPT").as_deref() == Some("0")
+            && env_of(cmd, "GIT_ASKPASS").as_deref() == Some("")
+    }
+
+    /// Whether any argument of `cmd` holds `secret`.
+    fn on_command_line(cmd: &tokio::process::Command, secret: &str) -> bool {
+        args_of(cmd).iter().any(|a| a.contains(secret))
+    }
+
+    /// The header git sends github.com when `cmd` runs, read back the way git
+    /// reads it: through `git config --get-urlmatch`, under `cmd`'s
+    /// environment. Local only: nothing is fetched.
+    fn header_git_sends(cmd: &tokio::process::Command, url: &str) -> Option<String> {
+        let mut probe = fleetify_core::process::command("git");
+        probe.args(["config", "--get-urlmatch", "http.extraheader", url]);
+        for (k, v) in cmd.as_std().get_envs() {
+            match v {
+                Some(v) => probe.env(k, v),
+                None => probe.env_remove(k),
+            };
+        }
+        let out = probe.output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// The `Authorization` header that carries `token` to github.com.
+    fn expected_header(token: &str) -> String {
+        use base64::Engine;
+        format!(
+            "Authorization: Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"))
+        )
+    }
+
+    /// A git setup of the test's own: a bare repo that stands in for
+    /// [`GITHUB_URL`], reached through a `url.<dir>.insteadOf` rewrite in a
+    /// throwaway global config, and a clones folder. The config also sends
+    /// any URL the rewrite misses to a closed local proxy, so nothing here
+    /// reaches the network.
+    struct Lab {
+        tmp: tempfile::TempDir,
+        env: Vec<(OsString, OsString)>,
+    }
+
+    impl Lab {
+        /// `None` when git isn't installed.
+        fn new() -> Option<Self> {
+            Self::with_rewrite(true)
+        }
+
+        /// With `rewrite` false, `https://github.com/` URLs stay as they are
+        /// (for tests that only build commands or read config).
+        fn with_rewrite(rewrite: bool) -> Option<Self> {
+            let tmp = tempfile::tempdir().ok()?;
+            let config = tmp.path().join("gitconfig");
+            std::fs::write(&config, "").ok()?;
+            let env = vec![
+                (OsString::from("GIT_CONFIG_GLOBAL"), config.clone().into()),
+                (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
+                (OsString::from("NO_PROXY"), OsString::new()),
+                (OsString::from("no_proxy"), OsString::new()),
+            ];
+            let lab = Self { tmp, env };
+            let hosts = lab.tmp.path().join("hosts");
+            let set = |key: &str, value: &str| {
+                lab.git(lab.tmp.path(), &["config", "--global", key, value])
+            };
+            if !(set("http.proxy", "http://127.0.0.1:9")
+                && set("user.name", "Test")
+                && set("user.email", "test@example.com")
+                && set("init.defaultBranch", "main"))
+            {
+                return None;
+            }
+            if rewrite {
+                let base = format!("{}/", hosts.to_string_lossy().replace('\\', "/"));
+                assert!(set(&format!("url.{base}.insteadOf"), "https://github.com/"));
+            }
+            let bare = hosts.join("acme").join("app.git");
+            std::fs::create_dir_all(&bare).ok()?;
+            assert!(lab.git(&bare, &["init", "--bare", "-b", "main"]));
+            let seed = lab.seed();
+            std::fs::create_dir_all(&seed).ok()?;
+            assert!(lab.git(&seed, &["init", "-b", "main"]));
+            lab.commit("first");
+            Some(lab)
+        }
+
+        fn seed(&self) -> PathBuf {
+            self.tmp.path().join("seed")
+        }
+
+        fn bare(&self) -> PathBuf {
+            self.tmp.path().join("hosts").join("acme").join("app.git")
+        }
+
+        fn root(&self) -> PathBuf {
+            self.tmp.path().join("clones")
+        }
+
+        /// Run git under the lab's config. True when it succeeded.
+        fn git(&self, cwd: &Path, args: &[&str]) -> bool {
+            self.git_out(cwd, args).is_some()
+        }
+
+        /// git's trimmed stdout, when it succeeded.
+        fn git_out(&self, cwd: &Path, args: &[&str]) -> Option<String> {
+            let out = fleetify_core::process::command("git")
+                .args(args)
+                .current_dir(cwd)
+                .envs(self.env.iter().map(|(k, v)| (k, v)))
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        }
+
+        /// Commit in the seed repo and push it to the bare one.
+        fn commit(&self, message: &str) {
+            let seed = self.seed();
+            let bare = self.bare();
+            assert!(self.git(&seed, &["commit", "--allow-empty", "-m", message]));
+            assert!(self.git(&seed, &["push", "-q", &bare.to_string_lossy(), "main"]));
+        }
+
+        fn ctx(&self, token: Option<&str>) -> CloneCtx {
+            CloneCtx {
+                root: self.root(),
+                token: token.map(String::from),
+                env: self.env.clone(),
+            }
+        }
+    }
+
+    /// Every file under `dir` that holds `secret`.
+    fn files_holding(dir: &Path, secret: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if std::fs::read(&p)
+                    .map(|b| String::from_utf8_lossy(&b).contains(secret))
+                    .unwrap_or(false)
+                {
+                    found.push(p);
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn clone_command_keeps_the_token_off_the_command_line() {
+        let ctx = token_ctx(Some(TOKEN));
+        let cmd = clone_command(
+            &ctx,
+            GITHUB_URL,
+            Some("main"),
+            "/clones/app",
+            Auth::Token(TOKEN),
+        );
+        assert!(!on_command_line(&cmd, TOKEN), "{:?}", args_of(&cmd));
+        let args = args_of(&cmd);
+        let sep = args.iter().position(|a| a == "--").expect("a -- separator");
+        assert_eq!(args[sep + 1..], [GITHUB_URL, "/clones/app"]);
+        assert_eq!(
+            header_git_sends(&cmd, GITHUB_URL),
+            Some(expected_header(TOKEN))
+        );
+        // Only github.com gets it.
+        assert_eq!(
+            header_git_sends(&cmd, "https://gitlab.com/acme/app.git"),
+            None
+        );
+        assert_eq!(
+            header_git_sends(&cmd, "https://github.com.example/a/b"),
+            None
+        );
+        assert_eq!(
+            header_git_sends(&cmd, "http://github.com/acme/app.git"),
+            None
+        );
+        // A full clone: a partial one's later blob fetches have no token.
+        assert!(!args.iter().any(|a| a.starts_with("--filter")), "{args:?}");
+        assert!(asks_nothing(&cmd));
+        assert!(env_config(&cmd).contains(&("credential.helper".into(), String::new())));
+    }
+
+    #[test]
+    fn the_quiet_first_try_can_not_stop_to_ask() {
+        let ctx = token_ctx(Some(TOKEN));
+        let cmd = clone_command(&ctx, GITHUB_URL, None, "/clones/app", Auth::Quiet);
+        // No token anywhere.
+        assert!(!on_command_line(&cmd, TOKEN));
+        assert_eq!(env_of(&cmd, "GIT_CONFIG_COUNT"), None);
+        assert_eq!(header_git_sends(&cmd, GITHUB_URL), None);
+        let args = args_of(&cmd);
+        assert!(args.iter().any(|a| a == "--filter=blob:none"), "{args:?}");
+        assert!(args.iter().any(|a| a == "credential.helper="), "{args:?}");
+        assert!(asks_nothing(&cmd));
+        // Without a token on file, a clone runs as it always did.
+        let plain = clone_command(&ctx, "https://gitlab.com/a/b", None, "/c", Auth::Default);
+        assert_eq!(env_of(&plain, "GIT_TERMINAL_PROMPT"), None);
+        assert_eq!(env_of(&plain, "GIT_ASKPASS"), None);
+    }
+
+    #[test]
+    fn the_token_goes_to_plain_github_https_urls_only() {
+        let ctx = token_ctx(Some(TOKEN));
+        assert_eq!(ctx.token_for(GITHUB_URL), Some(TOKEN));
+        assert_eq!(ctx.token_for("https://github.com/acme/app"), Some(TOKEN));
+        for url in [
+            "http://github.com/acme/app.git",
+            "git@github.com:acme/app.git",
+            "ssh://git@github.com/acme/app.git",
+            "https://gitlab.com/acme/app.git",
+            "https://github.com.example/acme/app.git",
+            "https://me:pat@github.com/acme/app.git",
+            "https://github.com/acme/app@x",
+        ] {
+            assert_eq!(ctx.token_for(url), None, "{url}");
+        }
+        assert_eq!(token_ctx(None).token_for(GITHUB_URL), None);
+    }
+
+    #[test]
+    fn ls_remote_keeps_the_token_off_the_command_line() {
+        let ctx = token_ctx(Some(TOKEN));
+        let cmd = ls_remote_command(&ctx, GITHUB_URL, Some(TOKEN));
+        assert!(!on_command_line(&cmd, TOKEN), "{:?}", args_of(&cmd));
+        assert!(args_of(&cmd).iter().any(|a| a == GITHUB_URL));
+        assert_eq!(
+            header_git_sends(&cmd, GITHUB_URL),
+            Some(expected_header(TOKEN))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_clone_stores_no_token() {
+        let Some(lab) = Lab::new() else { return };
+        let (path, branch) = clone_or_pull_with(&lab.ctx(Some(TOKEN)), GITHUB_URL, None)
+            .await
+            .expect("the clone");
+        assert_eq!(branch, "main");
+        let path = PathBuf::from(path);
+        assert_eq!(
+            lab.git_out(&path, &["config", "--local", "--get", "remote.origin.url"])
+                .as_deref(),
+            Some(GITHUB_URL)
+        );
+        assert_eq!(
+            files_holding(&path.join(".git"), TOKEN),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fetch_takes_the_token_only_to_github_over_https() {
+        // No rewrite: origin really is https://github.com/… (nothing runs).
+        let Some(lab) = Lab::with_rewrite(false) else {
+            return;
+        };
+        let path = lab.root().join("app");
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(lab.git(&path, &["init", "-q"]));
+        assert!(lab.git(&path, &["remote", "add", "origin", GITHUB_URL]));
+        let ctx = lab.ctx(Some(TOKEN));
+        assert_eq!(fetch_token(&ctx, &path).await, Some(TOKEN));
+
+        let cmd = fetch_command(&ctx, &path, Some(TOKEN));
+        assert!(!on_command_line(&cmd, TOKEN));
+        assert_eq!(
+            header_git_sends(&cmd, GITHUB_URL),
+            Some(expected_header(TOKEN))
+        );
+        assert!(asks_nothing(&cmd));
+        assert!(env_config(&cmd).contains(&("credential.helper".into(), String::new())));
+        let args = args_of(&cmd);
+        assert_eq!(args.last().map(String::as_str), Some("origin"), "{args:?}");
+        assert!(args.iter().any(|a| a == "core.fsmonitor=false"), "{args:?}");
+        assert!(
+            args.iter().any(|a| a.starts_with("core.hooksPath=")),
+            "{args:?}"
+        );
+        assert!(args.iter().any(|a| a == "--no-recurse-submodules"));
+
+        // The clone's own config changes how git talks HTTP: no token.
+        assert!(lab.git(&path, &["config", "http.sslVerify", "false"]));
+        assert_eq!(fetch_token(&ctx, &path).await, None);
+        assert!(lab.git(&path, &["config", "--unset", "http.sslVerify"]));
+        assert!(lab.git(&path, &["config", "remote.origin.vcs", "ext"]));
+        assert_eq!(fetch_token(&ctx, &path).await, None);
+        assert!(lab.git(&path, &["config", "--unset", "remote.origin.vcs"]));
+        // Origin rewritten to somewhere else: no token.
+        assert!(lab.git(
+            &path,
+            &[
+                "config",
+                "url.ext::sh -c true.insteadOf",
+                "https://github.com/"
+            ]
+        ));
+        assert_eq!(fetch_token(&ctx, &path).await, None);
+        assert!(lab.git(
+            &path,
+            &["config", "--remove-section", "url.ext::sh -c true"]
+        ));
+        assert!(lab.git(
+            &path,
+            &["remote", "set-url", "origin", "https://gitlab.com/a/b"]
+        ));
+        assert_eq!(fetch_token(&ctx, &path).await, None);
+        // And no token on file, no token.
+        assert!(lab.git(&path, &["remote", "set-url", "origin", GITHUB_URL]));
+        assert_eq!(fetch_token(&lab.ctx(None), &path).await, None);
+    }
+
+    #[test]
+    fn errors_lose_the_token_in_both_forms() {
+        use base64::Engine;
+        let b64 =
+            base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{TOKEN}"));
+        let text = format!("fatal: {TOKEN} / Authorization: Basic {b64}");
+        let red = redact_token(&text, Some(TOKEN));
+        assert!(!red.contains(TOKEN) && !red.contains(&b64), "{red}");
     }
 
     #[tokio::test]
