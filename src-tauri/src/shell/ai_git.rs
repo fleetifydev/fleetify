@@ -7,6 +7,12 @@
 //! these are renderer-driven one-shots used by the Quick Commit and
 //! Create PR pipelines (and pre-PR Review dialog).
 //!
+//! The diff and the repository state reach the CLI on stdin, so it runs in
+//! the user's private helper folder ([`fleetify_core::helper_cwd`]), not in
+//! the repository: a CLI loads settings, hooks, MCP servers and instructions
+//! from the folder it starts in, and a repository's are whatever its authors
+//! committed.
+//!
 //! Faithful with main.cjs: same prompts, same diff-prep, same parsing,
 //! same truncation thresholds (30 kB commit diff, 60 kB PR diff,
 //! 50/20 kB committed/working review diffs).
@@ -22,8 +28,42 @@ use crate::shell::git;
 // Tuple is (binary, args). The provider id is "claude-code" (see cli_for's
 // default) but the spawned binary stays "claude" — that's the executable the
 // `@anthropic-ai/claude-code` npm package installs on PATH.
-const CLAUDE: (&str, &[&str]) = ("claude", &["--print"]);
-const CODEX: (&str, &[&str]) = ("codex", &["exec", "--quiet"]);
+//
+// Claude Code loads the user's own settings only (`--setting-sources user`),
+// no MCP server (`--strict-mcp-config` with no `--mcp-config`), and no tool:
+// `--tools ""` offers none, and `--disallowedTools` denies the ones that read
+// files, run commands or reach the network should any be offered, ahead of
+// any rule of the user's that allows them. The model answers from the prompt
+// alone, which carries a diff anyone could have written.
+const CLAUDE: (&str, &[&str]) = (
+    "claude",
+    &[
+        "--print",
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--tools",
+        "",
+        "--disallowedTools",
+        HELPER_DISALLOWED_TOOLS,
+    ],
+);
+// Codex runs read-only, and `--skip-git-repo-check` lets it run in the helper
+// folder, which isn't a git repository.
+const CODEX: (&str, &[&str]) = (
+    "codex",
+    &[
+        "exec",
+        "--quiet",
+        "--sandbox",
+        "read-only",
+        "--skip-git-repo-check",
+    ],
+);
+
+/// The Claude Code tools a helper run denies: every one that reads or writes
+/// files, runs a command or reaches the network.
+const HELPER_DISALLOWED_TOOLS: &str = "Bash,PowerShell,Edit,MultiEdit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,Agent";
 
 // ── AI call budgets ───────────────────────────────────────────────────
 // These CLIs are AGENTS, not completion endpoints: when a prompt doesn't
@@ -77,13 +117,27 @@ async fn binary_on_path(bin: &str) -> bool {
 /// back through the remaining CLIs in `cli_fallback_chain` order so a
 /// user with only `claude` installed still gets a working AI summary
 /// when their session was created with `tool: "codex-cli"`.
+///
+/// The CLI runs in the user's private helper folder, never in the
+/// repository the prompt is about (see the module docs).
 async fn run_session_cli(
-    folder: &str,
     tool: Option<&str>,
     prompt: &str,
     timeout: Duration,
 ) -> (bool, String, String, String) {
     let (bin, args) = cli_for(tool);
+    let folder = match fleetify_core::helper_cwd::helper_cwd() {
+        Ok(folder) => folder,
+        Err(e) => {
+            return (
+                false,
+                bin.to_string(),
+                String::new(),
+                format!("{bin}: helper folder: {e}"),
+            )
+        }
+    };
+    let folder = folder.as_path();
     if !binary_on_path(bin).await {
         tracing::info!(
             target: "fleetify.ai_git",
@@ -117,7 +171,7 @@ fn is_claude(bin: &str) -> bool {
 
 /// The command that runs `bin` once in `folder`, with the prompt to come on
 /// stdin.
-fn session_cli_command(folder: &str, bin: &str, args: &[&str]) -> tokio::process::Command {
+fn session_cli_command(folder: &Path, bin: &str, args: &[&str]) -> tokio::process::Command {
     let mut cmd = fleetify_core::process::tokio_command(bin);
     cmd.args(args)
         .current_dir(folder)
@@ -136,7 +190,7 @@ fn session_cli_command(folder: &str, bin: &str, args: &[&str]) -> tokio::process
 }
 
 async fn spawn_session_cli(
-    folder: &str,
+    folder: &Path,
     bin: &str,
     args: &[&str],
     prompt: &str,
@@ -275,8 +329,7 @@ pub async fn generate_commit_message(
         "You are writing a git commit message in the Conventional Commits format. Emit a SINGLE LINE shaped as `<type>(<scope>): <description>` (omit the `(<scope>)` part when the scope is unclear). `type` MUST be one of: feat, fix, docs, style, refactor, perf, test, build, ci, chore. The description is imperative and lowercase; the whole line is ≤72 characters, with no trailing period, no quotes, and no Markdown. Focus on WHAT changed and WHY. Output ONLY the commit message line — no preamble, no body, no explanation.\n\n{context}\n"
     );
 
-    let (ok, cli, out, err) =
-        run_session_cli(&folder, tool.as_deref(), &prompt, AI_COMMIT_TIMEOUT).await;
+    let (ok, cli, out, err) = run_session_cli(tool.as_deref(), &prompt, AI_COMMIT_TIMEOUT).await;
     if !ok {
         return json!({ "ok": false, "error": err });
     }
@@ -439,8 +492,7 @@ Output ONLY the JSON object, no prose around it, no code fence.\n\n\
         if uncommitted { "Diff (uncommitted working tree — this is what the PR will contain)" } else { "Diff" },
     );
 
-    let (ok, cli, raw, err) =
-        run_session_cli(&folder, tool.as_deref(), &prompt, AI_SUMMARY_TIMEOUT).await;
+    let (ok, cli, raw, err) = run_session_cli(tool.as_deref(), &prompt, AI_SUMMARY_TIMEOUT).await;
     if !ok {
         return json!({ "ok": false, "error": err });
     }
@@ -538,8 +590,7 @@ Do NOT wrap the output in code fences. Output Markdown directly.\n\n\
         if trunc_working.is_empty() { "(none)".to_string() } else { trunc_working },
     );
 
-    let (ok, cli, out, err) =
-        run_session_cli(&folder, tool.as_deref(), &prompt, AI_REVIEW_TIMEOUT).await;
+    let (ok, cli, out, err) = run_session_cli(tool.as_deref(), &prompt, AI_REVIEW_TIMEOUT).await;
     if !ok {
         return json!({ "ok": false, "error": err });
     }
@@ -660,7 +711,7 @@ current branch: {}\n\n\
     );
 
     let (ok, cli, raw, err) =
-        run_session_cli(&folder, tool.as_deref(), &prompt, Duration::from_secs(25)).await;
+        run_session_cli(tool.as_deref(), &prompt, Duration::from_secs(25)).await;
     if !ok {
         return json!({ "ok": false, "error": err });
     }
@@ -1017,21 +1068,25 @@ mod tests {
         use fleetify_backend::services::cli_sessions::spawned;
         let tmp = tempfile::tempdir().unwrap();
         let bin = stand_in_cli(tmp.path(), name);
-        let folder = tmp.path().to_string_lossy().into_owned();
         let call = spawn_session_cli(
-            &folder,
+            tmp.path(),
             bin.to_str().unwrap(),
             &["--print"],
             "hi",
             Duration::from_secs(30),
         );
         let watch = async {
-            let pid: u32 = loop {
+            // It gives up after 30 s, so a stand-in that never started
+            // fails the test rather than hanging it.
+            let mut pid = None;
+            for _ in 0..1500 {
                 if let Ok(text) = std::fs::read_to_string(tmp.path().join("pid")) {
-                    break text.trim().parse().unwrap();
+                    pid = Some(text.trim().parse::<u32>().unwrap());
+                    break;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
-            };
+            }
+            let pid = pid.expect("the stand-in CLI was never started");
             let while_running = spawned::is_spawned_pid(pid);
             std::fs::write(tmp.path().join("release"), "").unwrap();
             (pid, while_running)
@@ -1079,7 +1134,6 @@ mod tests {
     #[test]
     fn a_claude_one_shot_inherits_nothing_of_a_claude_code_session() {
         let folder = std::env::temp_dir();
-        let folder = folder.to_string_lossy();
         let mut expected: Vec<String> =
             fleetify_backend::services::cli_sessions::spawned::SESSION_ENV
                 .iter()
@@ -1093,6 +1147,70 @@ mod tests {
         }
         let codex = session_cli_command(&folder, "codex", &["exec", "--quiet"]);
         assert!(removed_env(&codex).is_empty());
+    }
+
+    /// A helper CLI starts in the folder it is given: `run_session_cli`
+    /// gives it the user's private helper folder, and takes no repository
+    /// folder at all.
+    #[test]
+    fn a_helper_cli_starts_in_the_folder_it_is_given() {
+        let folder = tempfile::tempdir().unwrap();
+        for (bin, args) in [CLAUDE, CODEX] {
+            let cmd = session_cli_command(folder.path(), bin, args);
+            assert_eq!(cmd.as_std().get_current_dir(), Some(folder.path()), "{bin}");
+            assert_eq!(
+                cmd.as_std().get_args().collect::<Vec<_>>(),
+                args.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(),
+                "{bin}"
+            );
+        }
+    }
+
+    /// The helper CLIs load no project or shared-folder configuration.
+    /// Claude Code reads the user's own settings only, with no MCP server
+    /// and no tools: the diff it is handed holds text anyone can write.
+    /// Codex runs read-only, and outside any repository, as the folder it
+    /// starts in isn't one.
+    #[test]
+    fn the_helper_clis_load_no_project_configuration() {
+        let (bin, args) = cli_for(Some("claude-code"));
+        assert_eq!(bin, "claude");
+        assert!(
+            args.windows(2).any(|w| w == ["--setting-sources", "user"]),
+            "{args:?}"
+        );
+        assert!(args.contains(&"--strict-mcp-config"), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a.starts_with("--mcp-config")),
+            "{args:?}"
+        );
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]), "{args:?}");
+        let denied = args
+            .windows(2)
+            .find(|w| w[0] == "--disallowedTools")
+            .map(|w| w[1])
+            .expect("--disallowedTools");
+        for tool in ["Bash", "Edit", "Write", "WebFetch", "Read"] {
+            assert!(denied.split(',').any(|t| t == tool), "{tool}: {denied}");
+        }
+
+        let (bin, args) = cli_for(Some("codex-cli"));
+        assert_eq!(bin, "codex");
+        assert!(
+            args.windows(2).any(|w| w == ["--sandbox", "read-only"]),
+            "{args:?}"
+        );
+        assert!(args.contains(&"--skip-git-repo-check"), "{args:?}");
+
+        // A fallback runs the same command as when it is chosen.
+        for (bin, args) in cli_fallback_chain("") {
+            let chosen = if bin == "codex" {
+                cli_for(Some("codex-cli"))
+            } else {
+                cli_for(Some("claude-code"))
+            };
+            assert_eq!((bin, args), chosen);
+        }
     }
 
     #[test]
