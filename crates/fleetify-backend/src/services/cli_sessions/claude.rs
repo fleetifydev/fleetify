@@ -287,31 +287,23 @@ pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     if let Some(why) = unread {
         listings.push(AccountListing {
             account_id: None,
-            sessions: None,
-            failure: Some(why),
+            sessions: Err(why),
         });
     }
     listings
 }
 
 /// One account's listing, from a run of `claude agents --json` under it.
-/// A listing that fails says why ([`AccountListing::failure`]), on every
+/// A listing that fails says why ([`AccountListing::sessions`]), on every
 /// run at debug level: the poller says it louder when it starts to fail.
 async fn list_account((account_id, config_dir, env): ClaudeAccount) -> AccountListing {
-    match sessions_under(account_id.as_deref(), &config_dir, &env).await {
-        Ok(sessions) => AccountListing {
-            account_id,
-            sessions: Some(sessions),
-            failure: None,
-        },
-        Err(why) => {
-            tracing::debug!("a listing of Claude Code's sessions failed: {why}");
-            AccountListing {
-                account_id,
-                sessions: None,
-                failure: Some(why),
-            }
-        }
+    let sessions = sessions_under(account_id.as_deref(), &config_dir, &env).await;
+    if let Err(why) = &sessions {
+        tracing::debug!("a listing of Claude Code's sessions failed: {why}");
+    }
+    AccountListing {
+        account_id,
+        sessions,
     }
 }
 
@@ -1310,15 +1302,14 @@ mod tests {
         let listings = list_live(&pool).await;
 
         assert_eq!(listings.len(), 2, "the System account's, and one more");
-        assert_eq!(listings[0].sessions, Some(Vec::new()), "System's is known");
+        assert_eq!(listings[0].sessions, Ok(Vec::new()), "System's is known");
         let unread = &listings[1];
         assert_eq!(unread.account_id, None);
-        assert_eq!(unread.sessions, None, "unknown, not empty");
+        let Err(why) = &unread.sessions else {
+            panic!("it is unknown, not empty");
+        };
         assert!(
-            unread
-                .failure
-                .as_deref()
-                .is_some_and(|why| why.starts_with("could not read the Claude accounts")),
+            why.starts_with("could not read the Claude accounts"),
             "it says why"
         );
 

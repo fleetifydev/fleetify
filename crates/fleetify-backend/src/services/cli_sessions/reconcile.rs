@@ -364,7 +364,7 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
     let mut place: HashMap<(&str, &str), (usize, bool)> = HashMap::new();
     let sessions = listings
         .iter()
-        .filter_map(|listing| listing.sessions.as_deref())
+        .filter_map(|listing| listing.sessions.as_deref().ok())
         .flatten();
     for session in sessions {
         let background = session.where_ == ExternalWhere::Background;
@@ -417,7 +417,7 @@ pub(super) fn collapse(listings: &[AccountListing]) -> Vec<LiveSession> {
 /// The guard asks the same before a turn (`guard::fresh_for`): what would
 /// close a row is what lets a turn start on it.
 pub(super) fn listed_for_certain(listings: &[AccountListing], account_id: Option<&str>) -> bool {
-    let succeeded = |listing: &AccountListing| listing.sessions.is_some();
+    let succeeded = |listing: &AccountListing| listing.sessions.is_ok();
     let mut own = listings
         .iter()
         .filter(|listing| account_id.is_some() && listing.account_id.as_deref() == account_id)
@@ -738,8 +738,7 @@ mod tests {
     fn listing(account: &str, sessions: Option<Vec<LiveSession>>) -> AccountListing {
         AccountListing {
             account_id: Some(account.to_string()),
-            failure: sessions.is_none().then(|| "the listing failed".to_string()),
-            sessions,
+            sessions: sessions.ok_or_else(|| "the listing failed".to_string()),
         }
     }
 

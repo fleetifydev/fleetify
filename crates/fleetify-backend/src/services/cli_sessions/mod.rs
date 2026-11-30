@@ -413,14 +413,12 @@ pub struct LiveSession {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountListing {
     pub account_id: Option<String>,
-    /// `None` when the listing could not be read, so what is open under this
-    /// account is unknown. That is not the same as `Some` of an empty list,
-    /// which says nothing is open.
-    pub sessions: Option<Vec<LiveSession>>,
-    /// Why the listing could not be read, in words, when `sessions` is
-    /// `None`: what the poller says when an account's listing starts to
-    /// fail ([`poller`]). `None` when it was read.
-    pub failure: Option<String>,
+    /// What is open under the account. An error when the listing could not
+    /// be read, so what is open there is unknown: that is not the same as an
+    /// empty list, which says nothing is open. The error says why, in words:
+    /// what the poller says when an account's listing starts to fail
+    /// ([`poller`]).
+    pub sessions: Result<Vec<LiveSession>, String>,
 }
 
 #[cfg(test)]

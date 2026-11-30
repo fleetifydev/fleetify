@@ -5166,7 +5166,7 @@ mod tests {
         // the terminal that opened it.
         let listings = vec![cli_sessions::AccountListing {
             account_id: Some("system".to_string()),
-            sessions: Some(vec![cli_sessions::LiveSession {
+            sessions: Ok(vec![cli_sessions::LiveSession {
                 tool: "claude-code",
                 upstream_id: "conv-1".to_string(),
                 cwd: "/tmp/full".to_string(),
@@ -5179,7 +5179,6 @@ mod tests {
                 transcript: None,
                 surfaceable: true,
             }]),
-            failure: None,
         }];
         let db = &pool;
         let compact = move |copy: Session| async move {

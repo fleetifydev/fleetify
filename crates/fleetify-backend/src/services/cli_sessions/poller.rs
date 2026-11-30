@@ -320,11 +320,9 @@ impl ListingHealth {
         let mut failing = self.failing.lock().unwrap_or_else(|p| p.into_inner());
         let before = std::mem::take(&mut *failing);
         for listing in listings {
-            let failed = listing.sessions.is_none();
-            failing.insert(listing.account_id.clone(), failed);
-            let why = listing.failure.as_deref().unwrap_or("no reason was given");
-            match (before.get(&listing.account_id), failed) {
-                (None | Some(false), true) => match listing.account_id.as_deref() {
+            failing.insert(listing.account_id.clone(), listing.sessions.is_err());
+            match (before.get(&listing.account_id), &listing.sessions) {
+                (None | Some(false), Err(why)) => match listing.account_id.as_deref() {
                     Some(id) => tracing::warn!(
                         "could not list Claude Code's sessions under {}, so which of \
                          them are open stays unknown until they can be: {why}",
@@ -335,7 +333,7 @@ impl ListingHealth {
                          sessions are open stays unknown until they can be: {why}"
                     ),
                 },
-                (Some(true), false) => match listing.account_id.as_deref() {
+                (Some(true), Ok(_)) => match listing.account_id.as_deref() {
                     Some(id) => tracing::info!(
                         "Claude Code's sessions under {} can be listed again",
                         listing_kind(id)
@@ -458,8 +456,7 @@ mod tests {
     fn listed(sessions: Vec<LiveSession>) -> Vec<AccountListing> {
         vec![AccountListing {
             account_id: Some(SYSTEM.to_string()),
-            sessions: Some(sessions),
-            failure: None,
+            sessions: Ok(sessions),
         }]
     }
 
@@ -708,8 +705,7 @@ mod tests {
     fn failed(account: &str, why: &str) -> AccountListing {
         AccountListing {
             account_id: Some(account.to_string()),
-            sessions: None,
-            failure: Some(why.to_string()),
+            sessions: Err(why.to_string()),
         }
     }
 
@@ -717,8 +713,7 @@ mod tests {
     fn nothing_open(account: &str) -> AccountListing {
         AccountListing {
             account_id: Some(account.to_string()),
-            sessions: Some(Vec::new()),
-            failure: None,
+            sessions: Ok(Vec::new()),
         }
     }
 
@@ -803,8 +798,7 @@ mod tests {
         let why = "could not read the Claude accounts added in Fleetify: database is locked";
         let unread = || AccountListing {
             account_id: None,
-            sessions: None,
-            failure: Some(why.to_string()),
+            sessions: Err(why.to_string()),
         };
         let passes = [
             vec![nothing_open(SYSTEM), unread()],
