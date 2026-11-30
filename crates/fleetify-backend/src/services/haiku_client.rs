@@ -451,7 +451,6 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         haiku_breaker::record_haiku_success();
         let budget = Some(Duration::from_secs(30));
-        let _home = crate::test_support::PinnedFleetifyHome::new();
 
         for streaming in [false, true] {
             let cli = crate::test_support::StandInClaude::new("ok\n");
@@ -502,7 +501,6 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         haiku_breaker::record_haiku_success();
         let budget = Some(Duration::from_secs(30));
-        let home = crate::test_support::PinnedFleetifyHome::new();
 
         let mut seen = Vec::new();
         for streaming in [false, true] {
@@ -521,15 +519,16 @@ mod tests {
             };
             let (answer, ()) = tokio::join!(call, release);
             drop(path);
-            seen.push((streaming, answer.is_ok(), cli.cwd(), cli.args()));
+            // The stand-in pins FLEETIFY_HOME while it is on PATH.
+            let expected = cli
+                .fleetify_home()
+                .canonicalize()
+                .unwrap()
+                .join(fleetify_core::helper_cwd::DIR_NAME);
+            seen.push((streaming, answer.is_ok(), cli.cwd(), expected, cli.args()));
         }
 
-        let expected = home
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join(fleetify_core::helper_cwd::DIR_NAME);
-        for (streaming, answered, cwd, args) in seen {
+        for (streaming, answered, cwd, expected, args) in seen {
             assert!(answered, "streaming={streaming}: the helper run failed");
             assert_eq!(cwd, expected, "streaming={streaming}");
             assert!(
@@ -562,7 +561,6 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         haiku_breaker::record_haiku_success();
         let budget = Some(Duration::from_secs(30));
-        let _home = crate::test_support::PinnedFleetifyHome::new();
         let restore = crate::test_support::RestoreEnv::saving(&SESSION_ENV);
         // What a Claude Code session started from a terminal sets.
         std::env::set_var("CLAUDE_CODE_ENTRYPOINT", "cli");

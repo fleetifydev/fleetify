@@ -254,14 +254,25 @@ impl StandInClaude {
         self.bin_dir().join("claude")
     }
 
+    /// The folder [`Self::on_path`] pins `FLEETIFY_HOME` to.
+    pub fn fleetify_home(&self) -> std::path::PathBuf {
+        self.dir.path().join("fleetify-home")
+    }
+
     /// Put the script first on `PATH`, until what this returns is dropped.
     /// Hold [`home_lock`] from before the call until after that drop.
+    ///
+    /// `FLEETIFY_HOME` names [`Self::fleetify_home`] meanwhile: the code
+    /// that starts the CLI may make things in Fleetify's home (a helper run
+    /// makes the folder it starts in), and never in the developer's.
     pub fn on_path(&self) -> RestorePath {
+        let restore = RestoreEnv::saving(&["PATH", "FLEETIFY_HOME"]);
         let before = std::env::var_os("PATH");
         let mut dirs = vec![self.bin_dir()];
         dirs.extend(std::env::split_paths(before.as_deref().unwrap_or_default()));
         std::env::set_var("PATH", std::env::join_paths(dirs).expect("a PATH"));
-        RestorePath(before)
+        std::env::set_var("FLEETIFY_HOME", self.fleetify_home());
+        RestorePath { _restore: restore }
     }
 
     /// The process id of the script, once it runs. Panics when it hasn't
@@ -342,16 +353,36 @@ impl StandInClaude {
     }
 }
 
-/// Puts `PATH` back as it was when dropped ([`StandInClaude::on_path`]).
+/// Puts `PATH` and `FLEETIFY_HOME` back as they were when dropped
+/// ([`StandInClaude::on_path`]).
 #[cfg(unix)]
-pub struct RestorePath(Option<std::ffi::OsString>);
+pub struct RestorePath {
+    _restore: RestoreEnv,
+}
 
-#[cfg(unix)]
-impl Drop for RestorePath {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Code that starts a stand-in `claude` may make things in Fleetify's
+    /// home: a helper run makes the folder it starts in. So while the
+    /// stand-in is on PATH, `FLEETIFY_HOME` names a folder of its own, never
+    /// the developer's home, and both come back as they were after.
+    #[test]
+    fn the_stand_in_on_path_pins_fleetify_home_too() {
+        let _env = home_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let before = (std::env::var_os("PATH"), std::env::var_os("FLEETIFY_HOME"));
+        let cli = StandInClaude::new("");
+
+        let path = cli.on_path();
+        let pinned = std::env::var_os("FLEETIFY_HOME").map(std::path::PathBuf::from);
+        drop(path);
+
+        assert_eq!(pinned, Some(cli.fleetify_home()));
+        assert!(cli.fleetify_home().starts_with(cli.dir.path()));
+        assert_eq!(
+            (std::env::var_os("PATH"), std::env::var_os("FLEETIFY_HOME")),
+            before
+        );
     }
 }

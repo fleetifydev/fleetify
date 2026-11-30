@@ -772,7 +772,6 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         crate::services::haiku_breaker::record_haiku_success();
-        let _home = crate::test_support::PinnedFleetifyHome::new();
         let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
         let linked = compactable_row(&pool, "linked").await;
         compactable_row(&pool, "own").await;
