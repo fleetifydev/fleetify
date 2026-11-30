@@ -196,6 +196,9 @@ pub struct RunSpec {
     /// Host directory to bind-mount as the workspace — the git worktree when
     /// the session has one, so the agent edits the user's real checkout.
     pub host_workdir: String,
+    /// Mount the workdir's `.git` read-only over the workspace. Set when it
+    /// has one ([`has_git_entry`]).
+    pub protect_git: bool,
     /// Extra `-v host:container` specs (Tier B credential mounts).
     pub mounts: Vec<String>,
     // No env field on purpose: values passed to `docker run` would sit on
@@ -239,6 +242,20 @@ pub fn run_argv(spec: &RunSpec) -> Vec<String> {
     ];
     v.push("-v".into());
     v.push(format!("{}:{}", spec.host_workdir, WORKSPACE_MOUNT));
+    if spec.protect_git {
+        // Read-only on top of the read-write workspace. Git on the host runs
+        // the commands `.git`'s config and hooks name, and a worktree's
+        // `.git` file says where its repository is, so the container may
+        // read them (`git status`, `git log`, `git diff`) but not change
+        // them. Git writes from inside fail; they belong on the host.
+        let git = std::path::Path::new(&spec.host_workdir).join(".git");
+        v.push("-v".into());
+        v.push(format!(
+            "{}:{}/.git:ro",
+            git.to_string_lossy(),
+            WORKSPACE_MOUNT
+        ));
+    }
     v.push("-w".into());
     v.push(WORKSPACE_MOUNT.to_string());
     for m in &spec.mounts {
@@ -256,6 +273,16 @@ pub fn run_argv(spec: &RunSpec) -> Vec<String> {
     // outlives the turn and every turn is a plain `docker exec`.
     v.push("infinity".into());
     v
+}
+
+/// Does the workdir have a `.git`: a repository's folder, or the file a
+/// worktree keeps in its place?
+///
+/// The read-only `.git` mount is asked for only then. Docker creates a
+/// missing bind source as an empty folder, which would leave one in the
+/// user's project.
+pub fn has_git_entry(host_workdir: &std::path::Path) -> bool {
+    host_workdir.join(".git").exists()
 }
 
 /// A deterministic container name for a session. Prefixed so a stray one is
@@ -838,6 +865,7 @@ pub async fn ensure_ready(
     let spec = RunSpec {
         image: image.clone(),
         host_workdir: host_workdir.to_string(),
+        protect_git: has_git_entry(std::path::Path::new(host_workdir)),
         mounts: creds.mounts,
         // Docker Desktop resolves host.docker.internal on its own; Linux
         // needs the explicit mapping, and adding it where it already works is
@@ -1110,6 +1138,7 @@ mod tests {
         RunSpec {
             image: ContainerImage::parse("node:22").unwrap(),
             host_workdir: "/home/me/repo/.claude/worktrees/feat-x".into(),
+            protect_git: false,
             mounts: vec![],
             add_host_gateway: true,
             name: "fleetify-abc123".into(),
@@ -1132,6 +1161,60 @@ mod tests {
             argv.windows(2).any(|w| w == ["-w", "/workspace"]),
             "{argv:?}"
         );
+    }
+
+    /// The project's `.git` goes in read-only, on top of the read-write
+    /// workspace. Git on the host runs the commands `.git`'s config and
+    /// hooks name, and a worktree's `.git` file says where its repository
+    /// is, so the container must not be able to change either.
+    #[test]
+    fn run_argv_mounts_the_projects_git_read_only_over_the_workspace() {
+        let mut s = spec();
+        s.protect_git = true;
+        let argv = run_argv(&s);
+        let git = std::path::Path::new(&s.host_workdir).join(".git");
+        let want = format!("{}:/workspace/.git:ro", git.to_string_lossy());
+        let git_at = argv
+            .windows(2)
+            .position(|w| w[0] == "-v" && w[1] == want)
+            .unwrap_or_else(|| panic!("no read-only .git mount: {argv:?}"));
+        let ws_at = argv
+            .windows(2)
+            .position(|w| w[0] == "-v" && w[1].ends_with(":/workspace"))
+            .unwrap();
+        assert!(ws_at < git_at, "{argv:?}");
+        let image_at = argv.iter().position(|a| a == "node:22").unwrap();
+        assert!(git_at < image_at, "{argv:?}");
+    }
+
+    #[test]
+    fn a_workdir_without_git_gets_no_git_mount() {
+        let argv = run_argv(&spec());
+        assert!(
+            !argv.iter().any(|a| a.contains("/workspace/.git")),
+            "{argv:?}"
+        );
+    }
+
+    /// Docker creates a missing bind source as an empty folder in the
+    /// user's project, so the `.git` mount is asked for only when there is
+    /// one: a repository's folder or a worktree's pointer file.
+    #[test]
+    fn only_a_workdir_with_a_git_entry_protects_it() {
+        let plain = tempfile::tempdir().unwrap();
+        assert!(!has_git_entry(plain.path()));
+
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        assert!(has_git_entry(repo.path()));
+
+        let worktree = tempfile::tempdir().unwrap();
+        std::fs::write(
+            worktree.path().join(".git"),
+            "gitdir: /home/me/repo/.git/worktrees/feat-x\n",
+        )
+        .unwrap();
+        assert!(has_git_entry(worktree.path()));
     }
 
     /// Detached and kept alive via an ENTRYPOINT OVERRIDE, not a trailing

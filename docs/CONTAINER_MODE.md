@@ -14,7 +14,7 @@ container that mounts it, and host `git` keeps working on the same checkout.
 |---|---|---|
 | What it does | `docker exec` into a container you already started | Fleetify starts one from an image and bind-mounts your project |
 | Where the files live | Inside your container | On your machine, mounted at `/workspace` |
-| Git / worktrees | Not available — the host cannot see those files | Work normally |
+| Git / worktrees | Not available — the host cannot see those files | Work normally on your machine; read-only inside the container (see [below](#what-the-container-can-change)) |
 | Lifecycle | Yours. Deleting the session never stops it | Fleetify's. Deleting the session removes it |
 | Fleet MCP tools | Unavailable (see [Known gaps](#known-gaps)) | Unavailable (see [Known gaps](#known-gaps)) |
 
@@ -25,6 +25,16 @@ back to the tab.
 
 `ssh://` targets cannot be combined with either mode; remote execution is
 not implemented.
+
+### What the container can change
+
+In Run mode your project folder is mounted read-write at `/workspace`, so the
+agent edits your real files. The project's `.git` (the folder, or a
+worktree's `.git` file) is mounted **read-only** on top of it. Inside the
+container the agent can still read history (`git status`, `git log`,
+`git diff`), but commits, checkouts and other git writes fail there: make
+them on your machine. Git on your machine runs the commands that `.git`'s
+config and hooks name, so the container gets no way to change them.
 
 ### Run recipes
 
