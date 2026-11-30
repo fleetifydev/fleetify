@@ -354,6 +354,7 @@ fn plain_name(word: &str) -> bool {
 mod tests {
     use super::*;
     use crate::providers::list_cli_agents;
+    #[cfg(unix)]
     use std::time::Duration;
 
     #[test]
