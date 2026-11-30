@@ -97,10 +97,30 @@ impl Subscribers {
             self.list.push(Subscriber { tx, detached });
         }
     }
+
+    /// Whether a subscriber is still attached. One whose subscription has
+    /// gone is dropped first.
+    pub(crate) fn any_live(&mut self) -> bool {
+        self.list.retain(|sub| !sub.tx.is_closed());
+        !self.list.is_empty()
+    }
+
+    /// Detaches every subscriber, as a full one is: each delivers what it has
+    /// buffered, then attaches again from the last position it delivered. For
+    /// a new epoch, whose seqs go on from the last durable record: what a
+    /// subscriber saw of the old one can't be continued from, so each comes
+    /// back with a `Resync`.
+    pub(crate) fn detach_all(&mut self) {
+        for sub in self.list.drain(..) {
+            sub.detached.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// A session as an attach sees it. The actor builds one after flushing, so
-/// the log and the writer's buffer hold every record published so far.
+/// the log and the writer's buffer hold every record published so far, unless
+/// the log is degraded and the buffer is capped (a gap, which the replay
+/// checks for).
 pub(crate) struct Live<'a> {
     pub(crate) session_id: &'a str,
     pub(crate) store: &'a LogStore,

@@ -354,7 +354,7 @@ async fn a_command_whose_record_cannot_be_made_durable_is_refused_and_leaves_not
 }
 
 #[tokio::test]
-async fn records_a_failed_flush_left_go_first_and_a_send_that_cannot_write_them_is_refused() {
+async fn a_send_recovers_the_log_first_and_one_that_cannot_is_refused() {
     let h = harness().await;
     h.driver.script(vec![
         Step::Running,
@@ -363,32 +363,47 @@ async fn records_a_failed_flush_left_go_first_and_a_send_that_cannot_write_them_
         Step::Hold,
     ]);
     let mut sub = h.rt.subscribe("s1", None).await;
-    h.rt.command("s1", send("c1", "one")).await;
+    h.rt.command("s1", send("c1", "one")).await; // seq 1, then preparing and running
     settle(&h.rt, "s1", SessionState::Running).await;
     h.store.fail_writes(true);
     h.driver.release();
-    frames(&mut sub, |f| f["tool_id"] == "t1").await; // published live, though not written
+    frames(&mut sub, |f| f["tool_id"] == "t1").await; // seq 4: published live, though not written
     assert_eq!(
         h.rt.command("s1", send("c2", "two")).await,
         CommandOutcome::Rejected(RejectReason::NotReady)
     );
     assert_eq!(h.rt.state("s1").await, SessionState::Running);
     h.store.fail_writes(false);
-    assert!(matches!(
+    assert_eq!(
         h.rt.command("s1", send("c3", "three")).await,
-        CommandOutcome::Accepted { queued: true, .. }
-    ));
-    let all = records(&h).await;
-    let t1 = all
-        .iter()
-        .position(|r| r.payload["tool_id"] == "t1")
-        .expect("the earlier frame is written");
-    let c3 = all
-        .iter()
-        .position(|r| r.payload["command_id"] == "c3")
-        .unwrap();
-    assert!(t1 < c3);
-    assert!(!all.iter().any(|r| r.payload["command_id"] == "c2"));
+        CommandOutcome::Accepted {
+            pos: LogPos { epoch: 2, seq: 5 },
+            queued: true
+        },
+        "a new epoch, after the turn's new first record"
+    );
+    // The recovery dropped the unwritten t1; the new epoch goes on from seq 4.
+    let kept = h.store.range("s1", 1).await.unwrap();
+    let kinds: Vec<&str> = kept.iter().map(|r| r.kind.as_str()).collect();
+    assert_eq!(kinds, ["state", "command"], "{kept:?}");
+    assert!(!kept.iter().any(|r| r.payload["tool_id"] == "t1"));
+    assert!(h.store.command_pos("s1", "c2").await.unwrap().is_none());
+
+    // The subscriber saw t1 at seq 4, which the new epoch uses again, so it is told to resync.
+    let got = frames(&mut sub, |f| f["command_id"] == "c3").await;
+    assert_eq!(
+        (
+            got[0]["type"].as_str(),
+            got[0]["epoch"].as_u64(),
+            got[0]["seq"].as_u64(),
+            got[0]["turn"]["command_id"].as_str()
+        ),
+        (Some("resync"), Some(2), Some(3), Some("c1"))
+    );
+    assert!(
+        is_state(&got[1], "running") && got[1]["seq"] == 4,
+        "{got:?}"
+    );
 }
 
 #[tokio::test]
@@ -812,7 +827,7 @@ async fn a_stop_ends_a_running_turn_while_the_log_cannot_be_written() {
     h.rt.command("s1", send("c1", "one")).await;
     settle(&h.rt, "s1", SessionState::Running).await;
     h.store.fail_writes(true);
-    let CommandOutcome::Accepted { pos, queued: false } =
+    let CommandOutcome::Accepted { queued: false, .. } =
         h.rt.command("s1", op("x1", Op::Stop)).await
     else {
         panic!("a stop applies whether or not the log can be written")
@@ -823,15 +838,27 @@ async fn a_stop_ends_a_running_turn_while_the_log_cannot_be_written() {
     );
     frames(&mut sub, |f| is_state(f, "stopped")).await;
     h.store.fail_writes(false);
-    // Its record waited in the buffer, and the next flush writes it.
+    // The recovery starts a new epoch, whose meta row has the stop's effect.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while h.store.command_pos("s1", "x1").await.unwrap() != Some(pos) {
+    loop {
+        let meta = h.store.meta("s1").await.unwrap().unwrap();
+        if (meta.epoch, meta.state) == (2, SessionState::Stopped) {
+            break;
+        }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the stop's record was never written"
+            "the log never recovered: {meta:?}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // Its record went with the unwritten buffer, so a retry applies again:
+    // a stop is idempotent.
+    assert!(h.store.command_pos("s1", "x1").await.unwrap().is_none());
+    assert!(matches!(
+        h.rt.command("s1", op("x1", Op::Stop)).await,
+        CommandOutcome::Accepted { queued: false, .. }
+    ));
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
 }
 
 /// Waits until `check` holds. Panics when it doesn't within 2 s.

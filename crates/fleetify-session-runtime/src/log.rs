@@ -621,6 +621,13 @@ pub struct LogWriter {
     /// on when the buffer is dropped.
     durable_next_seq: u64,
     durable_head: String,
+    /// Whether the store has the session's meta row: it had one when the
+    /// writer was loaded, or a write has made one since.
+    stored: bool,
+    /// Whether a record was numbered without being buffered
+    /// ([`push_unbuffered`](Self::push_unbuffered)) since the buffer was last
+    /// emptied, so the buffer has a gap and must never be written.
+    gapped: bool,
 }
 
 impl LogWriter {
@@ -628,10 +635,9 @@ impl LogWriter {
     /// never seen starts at epoch 1, seq 1 and floor 1, idle, with empty
     /// hashes.
     pub async fn load(store: LogStore, session_id: &str) -> Result<Self, StoreError> {
-        let meta = store
-            .meta(session_id)
-            .await?
-            .unwrap_or_else(SessionMeta::unseen);
+        let row = store.meta(session_id).await?;
+        let stored = row.is_some();
+        let meta = row.unwrap_or_else(SessionMeta::unseen);
         Ok(Self {
             durable_next_seq: meta.next_seq,
             durable_head: meta.head_hash.clone(),
@@ -642,6 +648,8 @@ impl LogWriter {
             commands: Vec::new(),
             dirty: false,
             meta_dirty: false,
+            stored,
+            gapped: false,
         })
     }
 
@@ -669,6 +677,25 @@ impl LogWriter {
         record
     }
 
+    /// Gives a record the next position and its hash, as [`push`](Self::push)
+    /// does, without buffering it: a record that goes out live only. The
+    /// buffer then has a gap, so [`flush`](Self::flush) refuses to write it
+    /// until [`bump_epoch`](Self::bump_epoch) or
+    /// [`discard_pending`](Self::discard_pending) drops it.
+    pub(crate) fn push_unbuffered(
+        &mut self,
+        kind: RecordKind,
+        payload: Value,
+        at_ms: i64,
+    ) -> Record {
+        let dirty = self.dirty;
+        let record = self.push(kind, payload, at_ms);
+        self.records.pop();
+        self.dirty = dirty;
+        self.gapped = true;
+        record
+    }
+
     /// Pushes a [`RecordKind::Command`] record for `command_id`. The flush that
     /// writes it also writes the command's dedup row, so a retry finds the
     /// command recorded exactly when its record is.
@@ -690,10 +717,17 @@ impl LogWriter {
 
     /// Writes the buffered records, their dedup rows and the meta row in one
     /// transaction. On error nothing is written and the buffer is kept for the
-    /// next flush. With nothing to write, it returns at once.
+    /// next flush. With nothing to write, it returns at once. A buffer with a
+    /// gap, left by a record numbered without being buffered, is never
+    /// written: it fails with [`StoreError::Unavailable`] until
+    /// [`bump_epoch`](Self::bump_epoch) or
+    /// [`discard_pending`](Self::discard_pending) drops it.
     pub async fn flush(&mut self) -> Result<(), StoreError> {
         if !self.dirty {
             return Ok(());
+        }
+        if self.gapped {
+            return Err(StoreError::Unavailable);
         }
         let mut tx = self.store.write_tx().await?;
         for (record, text) in &self.records {
@@ -734,6 +768,7 @@ impl LogWriter {
         self.commands.clear();
         self.dirty = false;
         self.meta_dirty = false;
+        self.stored = true;
         Ok(())
     }
 
@@ -750,6 +785,7 @@ impl LogWriter {
         self.meta.next_seq = self.durable_next_seq;
         self.meta.head_hash = self.durable_head.clone();
         self.dirty = self.meta_dirty;
+        self.gapped = false;
     }
 
     /// Whether a flush has anything to write: buffered records, or a meta row
@@ -759,8 +795,9 @@ impl LogWriter {
     }
 
     /// The records pushed since the last flush, oldest first: the run that
-    /// follows the newest durable record, without a gap. Empty once a flush
-    /// has written them.
+    /// follows the newest durable record, without a gap unless a record was
+    /// pushed unbuffered ([`push_unbuffered`](Self::push_unbuffered)). Empty
+    /// once a flush has written them.
     pub(crate) fn pending(&self) -> impl ExactSizeIterator<Item = &Record> + '_ {
         self.records.iter().map(|(record, _)| record)
     }
@@ -768,6 +805,12 @@ impl LogWriter {
     /// The session's meta as this writer has it, buffered records included.
     pub fn meta(&self) -> &SessionMeta {
         &self.meta
+    }
+
+    /// Whether the store has the session's meta row: the log had seen the
+    /// session when this writer was loaded, or a write has made the row since.
+    pub(crate) fn is_stored(&self) -> bool {
+        self.stored
     }
 
     /// The session's meta, to change its state, its turn, its owner epoch or
@@ -796,6 +839,8 @@ impl LogWriter {
         self.commands.clear();
         self.dirty = false;
         self.meta_dirty = false;
+        self.stored = true;
+        self.gapped = false;
         Ok(())
     }
 }
@@ -1055,6 +1100,28 @@ mod tests {
         let next = w.push(RecordKind::Frame, json!({"n":2}), 3);
         w.flush().await.unwrap();
         assert_eq!(next.pos, at(1, 2));
+        assert!(matches!(
+            store.verify_chain("s1").await.unwrap(),
+            ChainStatus::Intact { records: 2 }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_buffer_with_a_gap_is_never_written_and_a_new_epoch_drops_it() {
+        let store = LogStore::open_in_memory().await.unwrap();
+        let mut w = writer(&store, "s1").await;
+        w.push(RecordKind::Frame, json!({"n":1}), 1);
+        w.flush().await.unwrap();
+        w.push(RecordKind::Frame, json!({"n":2}), 2);
+        let live_only = w.push_unbuffered(RecordKind::Frame, json!({"n":3}), 3);
+        w.push(RecordKind::Frame, json!({"n":4}), 4);
+        assert_eq!(live_only.pos, at(1, 3), "it takes its place in the run");
+        assert_eq!(w.pending().map(|r| r.pos.seq).collect::<Vec<_>>(), [2, 4]);
+        assert!(matches!(w.flush().await, Err(StoreError::Unavailable)));
+        assert_eq!(store.meta("s1").await.unwrap().unwrap().next_seq, 2);
+        w.bump_epoch().await.unwrap();
+        assert_eq!(w.push(RecordKind::Frame, json!({"n":5}), 5).pos, at(2, 2));
+        w.flush().await.unwrap();
         assert!(matches!(
             store.verify_chain("s1").await.unwrap(),
             ChainStatus::Intact { records: 2 }

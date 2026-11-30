@@ -1,0 +1,792 @@
+use super::{bash, delta, done, is_state};
+use crate::testing::*;
+use crate::*;
+use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+fn tool(id: &str) -> serde_json::Value {
+    json!({"type":"tool_start","tool_id":id,"name":"Read","input":{}})
+}
+fn counting() -> (InterruptFn, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&calls);
+    (
+        Arc::new(move || {
+            let c = Arc::clone(&c);
+            Box::pin(async move {
+                c.fetch_add(1, Ordering::SeqCst);
+            })
+        }),
+        calls,
+    )
+}
+/// The next process: a second supervisor over the same log.
+fn next_process(h: &Harness) -> (Arc<Supervisor>, Arc<ScriptedDriver>) {
+    let rt = Supervisor::new(h.store.clone(), RuntimeConfig::default(), h.clock.clone());
+    let driver = ScriptedDriver::new();
+    rt.install_driver(driver.clone());
+    (rt, driver)
+}
+
+#[tokio::test]
+async fn a_turn_alive_at_a_crash_is_marked_interrupted_in_a_new_epoch() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+
+    let (rt, _) = next_process(&h);
+    assert_eq!(rt.reconcile(&["s2".to_string()]).await, ["s1", "s2"]);
+    assert_eq!(rt.state("s1").await, SessionState::Interrupted);
+    assert_eq!(rt.state("s2").await, SessionState::Interrupted);
+    let mut sub = rt.subscribe("s1", Some(LogPos { epoch: 1, seq: 3 })).await;
+    let init = sub.next().await.unwrap().to_wire("s1");
+    assert_eq!(
+        (init["resumed"].as_bool(), init["epoch"].as_u64()),
+        (Some(false), Some(2))
+    );
+    assert!(init["turn"].is_null());
+    assert!(rt.reconcile(&[]).await.is_empty(), "only once");
+}
+
+#[tokio::test]
+async fn a_decision_given_before_the_crash_is_applied_once_when_the_agent_asks_again() {
+    let h = harness().await;
+    h.driver
+        .script(vec![Step::Running, Step::Ask(bash("make")), Step::Hold]);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "build")).await;
+    let got = frames(&mut sub, |f| f["type"] == "tool_permission_request").await;
+    let p = got.last().unwrap();
+    h.rt.command(
+        "s1",
+        op(
+            "a1",
+            Op::Answer {
+                prompt_id: p["id"].as_str().unwrap().into(),
+                digest: p["digest"].as_str().unwrap().into(),
+                answer: json!({"approved": true}),
+                always_tool: None,
+            },
+        ),
+    )
+    .await;
+    settle(&h.rt, "s1", SessionState::Running).await; // the process dies here, mid-turn
+
+    let (rt, driver) = next_process(&h);
+    rt.reconcile(&[]).await;
+    driver.script(vec![
+        Step::Running,
+        Step::Ask(bash("make")),
+        Step::Ask(bash("make")),
+    ]);
+    let mut sub = rt.subscribe("s1", None).await;
+    rt.command("s1", send("c2", "again")).await;
+    let got = frames(&mut sub, |f| f["type"] == "tool_permission_request").await;
+    assert_eq!(
+        driver.answers(),
+        [Some(json!({"approved": true}))],
+        "the first ask was answered from memory"
+    );
+    assert_eq!(
+        got.iter()
+            .filter(|f| f["type"] == "tool_permission_request")
+            .count(),
+        1,
+        "the second ask reaches a person"
+    );
+}
+
+#[tokio::test]
+async fn an_external_turn_and_a_send_never_overlap() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Emit(done())]);
+    let (interrupt, _) = counting();
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    assert_eq!(h.rt.state("s1").await, SessionState::Running);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    assert!(matches!(
+        h.rt.command("s1", send("c1", "hi")).await,
+        CommandOutcome::Accepted { queued: true, .. }
+    ));
+    ext.emitter().emit(tool("t1")).await;
+    assert!(
+        h.driver.turns_started().is_empty(),
+        "the send waits for the external turn"
+    );
+    ext.finish(TurnEnd::Completed).await;
+    let got = frames(&mut sub, |f| f["type"] == "status").await; // c1's own turn got to its end
+    let tool_at = got.iter().position(|f| f["tool_id"] == "t1").unwrap();
+    let c1_starts = got.iter().rposition(|f| is_state(f, "preparing")).unwrap();
+    assert!(tool_at < c1_starts);
+    assert_eq!(h.driver.turns_started(), ["c1"]);
+}
+
+#[tokio::test]
+async fn stop_reaches_an_external_turn() {
+    let h = harness().await;
+    let (interrupt, calls) = counting();
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    h.rt.stop("s1").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    ext.finish(TurnEnd::Completed).await;
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+}
+
+#[tokio::test]
+async fn a_forgotten_session_stops_and_a_late_frame_does_not_bring_its_log_back() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.rt.forget("s1").await;
+    assert_eq!(h.driver.stops(), 1);
+    h.rt.publish("s1", done()).await; // a straggler from the dying turn
+    assert!(h.store.meta("s1").await.unwrap().is_none());
+    assert_eq!(
+        h.rt.command("s1", send("c2", "two")).await,
+        CommandOutcome::Rejected(RejectReason::NotReady)
+    );
+}
+
+#[tokio::test]
+async fn clearing_the_log_starts_a_new_epoch() {
+    let h = harness().await;
+    h.rt.publish("s1", tool("t1")).await;
+    h.rt.reset_log("s1").await;
+    let mut sub =
+        h.rt.subscribe("s1", Some(LogPos { epoch: 1, seq: 1 }))
+            .await;
+    let init = sub.next().await.unwrap().to_wire("s1");
+    assert_eq!(
+        (init["resumed"].as_bool(), init["epoch"].as_u64()),
+        (Some(false), Some(2))
+    );
+}
+
+#[tokio::test]
+async fn clearing_the_log_deletes_the_old_epochs_records_at_once() {
+    let h = harness().await;
+    h.rt.publish("s1", tool("t1")).await;
+    h.rt.publish("s1", tool("t2")).await;
+    h.rt.reset_log("s1").await;
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM records WHERE session_id = 's1' AND epoch = 1")
+            .fetch_one(h.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        left, 0,
+        "a cleared transcript leaves nothing behind in the log"
+    );
+}
+
+#[tokio::test]
+async fn when_the_log_cannot_be_written_the_turn_still_streams_and_resumes_start_fresh() {
+    let h = harness().await;
+    h.driver.script(vec![
+        Step::Running,
+        Step::Emit(tool("a")),
+        Step::Hold,
+        Step::Emit(tool("b")),
+        Step::Emit(done()),
+    ]);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await;
+    let got = frames(&mut sub, |f| f["tool_id"] == "a").await;
+    let last = got.last().unwrap()["seq"].as_u64().unwrap();
+
+    h.store.fail_writes(true);
+    h.driver.release();
+    let got = frames(&mut sub, |f| f["type"] == "status").await;
+    assert!(
+        got.iter().any(|f| f["tool_id"] == "b"),
+        "live delivery goes on"
+    );
+    h.store.fail_writes(false);
+    let mut again =
+        h.rt.subscribe(
+            "s1",
+            Some(LogPos {
+                epoch: 1,
+                seq: last,
+            }),
+        )
+        .await;
+    assert_eq!(again.next().await.unwrap().to_wire("s1")["resumed"], false);
+}
+
+#[tokio::test]
+async fn the_log_keeps_the_last_finished_turn_and_drops_older_ones() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Emit(done())]);
+    let mut starts = Vec::new();
+    for id in ["c1", "c2", "c3"] {
+        let CommandOutcome::Accepted { pos, .. } = h.rt.command("s1", send(id, "go")).await else {
+            panic!()
+        };
+        starts.push(pos);
+        settle(&h.rt, "s1", SessionState::Idle).await;
+    }
+    assert!(matches!(
+        h.store.tail("s1", starts[1]).await.unwrap(),
+        Tail::Gone
+    ));
+    assert!(
+        matches!(h.store.tail("s1", starts[2]).await.unwrap(), Tail::Records(r) if !r.is_empty())
+    );
+    assert!(matches!(
+        h.store.verify_chain("s1").await.unwrap(),
+        ChainStatus::Intact { .. }
+    ));
+}
+
+#[tokio::test]
+async fn frames_outside_a_turn_do_not_pile_up_forever() {
+    let h = harness_with(RuntimeConfig {
+        max_retained: 20,
+        retain_after_cut: 5,
+        ..Default::default()
+    })
+    .await;
+    for n in 0..30 {
+        h.rt.publish("s1", tool(&format!("t{n}"))).await;
+    }
+    h.rt.shutdown().await;
+    let meta = h.store.meta("s1").await.unwrap().unwrap();
+    assert!(
+        meta.next_seq - meta.floor_seq <= 20,
+        "floor {} next {}",
+        meta.floor_seq,
+        meta.next_seq
+    );
+}
+
+#[tokio::test]
+async fn an_idle_actor_is_evicted_and_returns_with_its_state() {
+    let h = harness_with(RuntimeConfig {
+        idle_evict: Duration::from_millis(50),
+        ..Default::default()
+    })
+    .await;
+    h.driver.script(vec![Step::Running, Step::Emit(done())]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Idle).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.rt.live_actors(), 0);
+    assert!(matches!(
+        h.rt.command("s1", send("c1", "one")).await,
+        CommandOutcome::Duplicate { .. }
+    ));
+}
+
+// ---- Beyond the brief: the decisions the tests above don't reach ----
+
+const HOUR: Duration = Duration::from_secs(3_600);
+
+fn thinking(text: &str) -> serde_json::Value {
+    json!({"type":"thinking","text":text})
+}
+
+/// How many rows of `table` the session `s1` has.
+async fn rows(h: &Harness, table: &str) -> i64 {
+    sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM {table} WHERE session_id = 's1'"
+    ))
+    .fetch_one(h.store.pool())
+    .await
+    .unwrap()
+}
+
+/// Every event the subscription has left, up to its end. Panics when it
+/// doesn't end within 2 s.
+async fn until_the_end(sub: &mut Subscription) -> Vec<serde_json::Value> {
+    let mut got = Vec::new();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(2), sub.next())
+            .await
+            .unwrap_or_else(|_| panic!("the subscription never ended; got {got:?}"));
+        match next {
+            Some(event) => got.push(event.to_wire("s1")),
+            None => return got,
+        }
+    }
+}
+
+/// Waits until `check` holds. Panics when it doesn't within 2 s.
+async fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !check() {
+        assert!(tokio::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn answer_to(prompt: &serde_json::Value) -> Op {
+    Op::Answer {
+        prompt_id: prompt["id"].as_str().unwrap().into(),
+        digest: prompt["digest"].as_str().unwrap().into(),
+        answer: json!({"approved": true}),
+        always_tool: None,
+    }
+}
+
+#[tokio::test]
+async fn forgetting_a_session_never_writes_what_it_still_held_and_nothing_starts_it_again() {
+    // No tick and no chunk flush: only what the test does writes.
+    let h = harness_with(RuntimeConfig {
+        coalesce_tick: HOUR,
+        chunk_flush: HOUR,
+        ..Default::default()
+    })
+    .await;
+    h.rt.publish("s1", tool("t1")).await; // written at once
+    h.rt.publish("s1", delta("a")).await; // held
+    h.rt.publish("s1", thinking("b")).await; // a goes to the writer's buffer, b is held
+    h.rt.state("s1").await; // every publish was handled
+    assert_eq!(rows(&h, "records").await, 1, "a is still unwritten");
+
+    h.rt.forget("s1").await;
+    assert!(h.store.meta("s1").await.unwrap().is_none());
+    assert_eq!(rows(&h, "records").await, 0);
+
+    h.rt.publish("s1", tool("late")).await;
+    h.rt.stop("s1").await; // on a session the log never saw, this would start a log
+    h.rt.interrupt("s1").await;
+    assert_eq!(h.rt.state("s1").await, SessionState::Idle);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    assert!(
+        sub.next().await.is_none(),
+        "a subscription to it ends at once"
+    );
+    let (interrupt, _) = counting();
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    ext.emitter().emit(tool("x")).await;
+    ext.finish(TurnEnd::Completed).await;
+    assert_eq!(h.rt.live_actors(), 0, "no actor started again");
+    assert!(h.store.meta("s1").await.unwrap().is_none());
+    assert_eq!(rows(&h, "records").await, 0);
+}
+
+#[tokio::test]
+async fn a_full_subscription_does_not_bring_a_forgotten_session_back() {
+    let h = harness_with(RuntimeConfig {
+        subscriber_buffer: 2,
+        ..Default::default()
+    })
+    .await;
+    let mut sub = h.rt.subscribe("s1", None).await;
+    for n in 0..5 {
+        h.rt.publish("s1", tool(&format!("t{n}"))).await;
+    }
+    h.rt.state("s1").await; // the third didn't fit, so it was detached
+    h.rt.forget("s1").await;
+
+    let got = until_the_end(&mut sub).await;
+    let tools: Vec<&str> = got.iter().filter_map(|f| f["tool_id"].as_str()).collect();
+    assert_eq!(tools, ["t0", "t1"], "what it buffered, then the end");
+    assert_eq!(h.rt.live_actors(), 0, "its re-attach started no actor");
+    assert!(h.store.meta("s1").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn after_shutdown_nothing_starts_an_actor_again_and_the_driver_is_let_go() {
+    let h = harness_with(RuntimeConfig {
+        subscriber_buffer: 2,
+        ..Default::default()
+    })
+    .await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await; // three frames: more than it buffers
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.rt.shutdown().await;
+
+    until_the_end(&mut sub).await;
+    assert_eq!(h.rt.live_actors(), 0, "its re-attach started no actor");
+    assert_eq!(
+        h.rt.command("s1", send("c2", "two")).await,
+        CommandOutcome::Rejected(RejectReason::NotReady)
+    );
+    h.rt.stop("s2").await;
+    assert!(h.rt.subscribe("s1", None).await.next().await.is_none());
+    assert_eq!(h.rt.live_actors(), 0);
+    assert!(h.store.meta("s2").await.unwrap().is_none());
+    let meta = h.store.meta("s1").await.unwrap().unwrap();
+    assert_eq!(
+        meta.state,
+        SessionState::Running,
+        "the next process reconciles the turn"
+    );
+    eventually("the runtime lets go of the driver", || {
+        Arc::strong_count(&h.driver) == 1
+    })
+    .await;
+}
+
+/// A driver whose stop returns only once the test lets it.
+struct SlowStop {
+    gate: tokio::sync::Semaphore,
+}
+
+#[async_trait::async_trait]
+impl TurnDriver for SlowStop {
+    async fn run_turn(&self, _ctx: TurnContext, _input: TurnInput) -> TurnEnd {
+        TurnEnd::Completed
+    }
+    async fn interrupt(&self, _session_id: &str) {}
+    async fn stop(&self, _session_id: &str) {
+        if let Ok(permit) = self.gate.acquire().await {
+            permit.forget();
+        }
+    }
+    async fn control(
+        &self,
+        _session_id: &str,
+        _op: ControlOp,
+    ) -> Result<Option<serde_json::Value>, String> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn an_actor_is_not_evicted_while_a_call_to_the_driver_is_still_out() {
+    let store = LogStore::open_in_memory().await.unwrap();
+    let cfg = RuntimeConfig {
+        idle_evict: Duration::from_millis(50),
+        // The call stops holding turns back long before the test lets it return.
+        turn_grace: Duration::from_millis(50),
+        ..Default::default()
+    };
+    let rt = Supervisor::new(store, cfg, ManualClock::at(1_000_000));
+    let driver = Arc::new(SlowStop {
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    rt.install_driver(driver.clone());
+    rt.stop("s1").await; // no turn: the driver is told to stop, and that call hangs
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rt.live_actors(), 1, "the call hasn't returned");
+    driver.gate.add_permits(1);
+    eventually("the actor is evicted once the call returns", || {
+        rt.live_actors() == 0
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_actor_is_not_evicted_while_it_holds_records_not_yet_written() {
+    let h = harness_with(RuntimeConfig {
+        idle_evict: Duration::from_millis(50),
+        coalesce_tick: HOUR,
+        chunk_flush: HOUR,
+        ..Default::default()
+    })
+    .await;
+    h.rt.publish("s1", delta("a")).await;
+    h.rt.publish("s1", thinking("b")).await; // a is in the writer's buffer, b is held
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.rt.live_actors(), 1);
+    assert_eq!(rows(&h, "records").await, 0);
+
+    h.rt.publish("s1", tool("t1")).await; // releases b and writes everything
+    eventually("the actor is evicted once its records are written", || {
+        h.rt.live_actors() == 0
+    })
+    .await;
+    assert_eq!(rows(&h, "records").await, 3);
+}
+
+#[tokio::test]
+async fn an_actor_whose_log_cannot_be_written_is_not_evicted_until_it_recovers() {
+    let h = harness_with(RuntimeConfig {
+        idle_evict: Duration::from_millis(50),
+        ..Default::default()
+    })
+    .await;
+    h.store.fail_writes(true);
+    h.rt.publish("s1", tool("t1")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.rt.live_actors(), 1);
+    h.store.fail_writes(false);
+    eventually("the actor is evicted once its log recovers", || {
+        h.rt.live_actors() == 0
+    })
+    .await;
+    assert_eq!(h.store.meta("s1").await.unwrap().unwrap().epoch, 2);
+}
+
+#[tokio::test]
+async fn the_turn_that_had_the_remembered_decisions_clears_them_when_it_ends() {
+    let h = harness().await;
+    h.driver
+        .script(vec![Step::Running, Step::Ask(bash("make")), Step::Hold]);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "build")).await;
+    let got = frames(&mut sub, |f| f["type"] == "tool_permission_request").await;
+    h.rt.command("s1", op("a1", answer_to(got.last().unwrap())))
+        .await;
+    settle(&h.rt, "s1", SessionState::Running).await; // the process dies here
+
+    let (rt, driver) = next_process(&h);
+    rt.reconcile(&[]).await;
+    let remembered = h.store.meta("s1").await.unwrap().unwrap().remembered;
+    assert_eq!(remembered.len(), 1);
+    driver.script(vec![Step::Running, Step::Ask(bash("make"))]);
+    rt.command("s1", send("c2", "again")).await;
+    settle(&rt, "s1", SessionState::Idle).await;
+    assert_eq!(driver.answers(), [Some(json!({"approved": true}))]);
+    let meta = h.store.meta("s1").await.unwrap().unwrap();
+    assert!(meta.remembered.is_empty(), "{:?}", meta.remembered);
+
+    let mut sub = rt.subscribe("s1", None).await;
+    rt.command("s1", send("c3", "once more")).await;
+    frames(&mut sub, |f| f["type"] == "tool_permission_request").await; // asked again
+}
+
+#[tokio::test]
+async fn a_recovery_mid_turn_moves_the_turns_start_into_the_new_epoch() {
+    let h = harness().await;
+    h.driver
+        .script(vec![Step::Running, Step::Hold, Step::Emit(done())]);
+    h.rt.command("s1", send("c1", "one")).await; // seq 1, then preparing and running
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_writes(true);
+    h.rt.publish("s1", tool("t1")).await; // seq 4, out live but never written
+    h.rt.state("s1").await;
+    h.store.fail_writes(false);
+
+    h.driver.script(vec![Step::Running, Step::Emit(done())]);
+    let CommandOutcome::Accepted { pos, queued: true } =
+        h.rt.command("s1", send("c2", "two")).await
+    else {
+        panic!("a send recovers the log first")
+    };
+    assert_eq!(pos, LogPos { epoch: 2, seq: 5 });
+    let meta = h.store.meta("s1").await.unwrap().unwrap();
+    assert_eq!((meta.epoch, meta.turn_start_seq), (2, Some(4)));
+
+    let mut sub = h.rt.subscribe("s1", None).await;
+    let got = frames(&mut sub, |f| f["type"] == "command_accepted").await;
+    assert_eq!(
+        (
+            got[0]["epoch"].as_u64(),
+            got[0]["seq"].as_u64(),
+            got[0]["turn"]["command_id"].as_str()
+        ),
+        (Some(2), Some(3), Some("c1")),
+        "a fresh attach starts at the turn's new first record"
+    );
+    assert!(
+        is_state(&got[1], "running") && got[1]["seq"] == 4,
+        "{got:?}"
+    );
+    assert_eq!(got.len(), 3, "the anchor and c2: {got:?}");
+
+    h.driver.release();
+    let got = frames(&mut sub, |f| {
+        f["type"] == "status" && f["seq"].as_u64() > Some(6)
+    })
+    .await;
+    assert!(!got.iter().any(|f| f["tool_id"] == "t1"));
+    settle(&h.rt, "s1", SessionState::Idle).await;
+    assert_eq!(h.driver.turns_started(), ["c1", "c2"]);
+    assert!(matches!(
+        h.store.verify_chain("s1").await.unwrap(),
+        ChainStatus::Intact { .. }
+    ));
+}
+
+#[tokio::test]
+async fn while_the_log_cannot_be_written_records_past_the_cap_go_out_live_but_are_not_kept() {
+    let h = harness_with(RuntimeConfig {
+        max_retained: 3,
+        ..Default::default()
+    })
+    .await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    let mut live = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await; // seqs 1 to 3, written
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_writes(true);
+    for n in 0..5 {
+        h.rt.publish("s1", tool(&format!("t{n}"))).await; // seqs 4 to 8: the last two aren't kept
+    }
+    let got = frames(&mut live, |f| f["tool_id"] == "t4").await;
+    assert_eq!(
+        got.iter().filter(|f| f["type"] == "tool_start").count(),
+        5,
+        "all of them went out live"
+    );
+
+    // The turn's records can't be replayed whole, so a fresh attach starts
+    // at the newest position with none of them.
+    let mut late = h.rt.subscribe("s1", None).await;
+    h.rt.publish("s1", tool("t5")).await;
+    let got = frames(&mut late, |f| f["tool_id"] == "t5").await;
+    assert_eq!(
+        (
+            got[0]["seq"].as_u64(),
+            got[0]["turn"]["command_id"].as_str()
+        ),
+        (Some(8), Some("c1"))
+    );
+    assert_eq!(got.len(), 2, "{got:?}");
+}
+
+#[tokio::test]
+async fn an_external_turns_late_emit_after_finish_changes_nothing() {
+    let h = harness().await;
+    let mut sub = h.rt.subscribe("s1", None).await;
+    let (interrupt, _) = counting();
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    let emitter = ext.emitter();
+    ext.finish(TurnEnd::Completed).await;
+    emitter.emit(tool("late")).await;
+    h.rt.publish("s1", tool("marker")).await;
+    let got = frames(&mut sub, |f| f["tool_id"] == "marker").await;
+    assert!(!got.iter().any(|f| f["tool_id"] == "late"), "{got:?}");
+    assert_eq!(h.rt.state("s1").await, SessionState::Idle);
+    let kept = h.store.range("s1", 1).await.unwrap();
+    assert!(!kept.iter().any(|r| r.payload["tool_id"] == "late"));
+}
+
+#[tokio::test]
+async fn an_external_turn_dropped_without_finish_fails() {
+    let h = harness().await;
+    let mut sub = h.rt.subscribe("s1", None).await;
+    let (interrupt, _) = counting();
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    drop(ext);
+    let got = frames(&mut sub, |f| is_state(f, "failed")).await;
+    let failed = got.last().unwrap();
+    assert_eq!(
+        (failed["stage"].as_str(), failed["reason"].as_str()),
+        (Some("agent"), Some("turn dropped"))
+    );
+}
+
+#[tokio::test]
+async fn stop_on_an_external_turn_returns_once_its_interrupt_has_returned() {
+    let h = harness().await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let held = Arc::clone(&gate);
+    let interrupt: InterruptFn = Arc::new(move || {
+        let held = Arc::clone(&held);
+        Box::pin(async move {
+            if let Ok(permit) = held.acquire().await {
+                permit.forget();
+            }
+        })
+    });
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    let rt = Arc::clone(&h.rt);
+    let stopping = tokio::spawn(async move { rt.stop("s1").await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !stopping.is_finished(),
+        "it waits for the interrupt to return"
+    );
+    gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(2), stopping)
+        .await
+        .expect("it returns once the interrupt has")
+        .unwrap();
+    assert_eq!(
+        h.rt.state("s1").await,
+        SessionState::Running,
+        "without waiting for the turn to finish"
+    );
+    ext.finish(TurnEnd::Completed).await;
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+}
+
+#[tokio::test]
+async fn interrupt_reaches_an_external_turn_and_it_ends_idle_when_it_finishes() {
+    let h = harness().await;
+    let mut sub = h.rt.subscribe("s1", None).await;
+    let (interrupt, calls) = counting();
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    h.rt.interrupt("s1").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h.rt.state("s1").await,
+        SessionState::Running,
+        "the turn is its runner's until it finishes"
+    );
+    ext.finish(TurnEnd::Completed).await;
+    let got = frames(&mut sub, |f| is_state(f, "idle")).await;
+    assert_eq!(got.last().unwrap()["reason"], "interrupted_by_user");
+}
+
+#[tokio::test]
+async fn an_external_turn_waits_behind_a_sends_turn() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    let (interrupt, _) = counting();
+    let waited = tokio::time::timeout(
+        Duration::from_millis(300),
+        h.rt.begin_external_turn("s1", interrupt.clone()),
+    )
+    .await;
+    assert!(waited.is_err(), "it waits for the send's turn");
+    h.driver.release();
+    settle(&h.rt, "s1", SessionState::Idle).await; // the abandoned wait starts no turn
+
+    let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    assert_eq!(h.rt.state("s1").await, SessionState::Running);
+    ext.finish(TurnEnd::Completed).await;
+    assert_eq!(h.rt.state("s1").await, SessionState::Idle);
+    assert_eq!(h.driver.turns_started(), ["c1"]);
+}
+
+#[tokio::test]
+async fn reconcile_starts_an_unseen_session_interrupted_and_leaves_a_known_idle_one_alone() {
+    let h = harness().await;
+    h.rt.publish("s2", tool("t1")).await;
+    h.rt.state("s2").await; // s2 is known, and idle
+
+    let (rt, _) = next_process(&h);
+    assert_eq!(
+        rt.reconcile(&["s9".to_string(), "s2".to_string()]).await,
+        ["s9"]
+    );
+    assert_eq!(rt.state("s2").await, SessionState::Idle);
+    let first = h.store.range("s9", 0).await.unwrap();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(
+        (
+            first[0].kind,
+            first[0].payload["state"].as_str(),
+            first[0].payload["reason"].as_str()
+        ),
+        (
+            RecordKind::State,
+            Some("interrupted"),
+            Some("process_restarted")
+        )
+    );
+    assert_eq!(
+        h.store.meta("s9").await.unwrap().unwrap().state,
+        SessionState::Interrupted
+    );
+}
+
+#[tokio::test]
+async fn an_archived_session_takes_no_send_and_a_stop_leaves_it_archived() {
+    let h = harness().await;
+    let mut writer = LogWriter::load(h.store.clone(), "s1").await.unwrap();
+    writer.meta_mut().state = SessionState::Archived;
+    writer.flush().await.unwrap();
+
+    assert_eq!(
+        h.rt.command("s1", send("c1", "hi")).await,
+        CommandOutcome::Rejected(RejectReason::NotReady)
+    );
+    h.rt.stop("s1").await;
+    assert_eq!(h.rt.state("s1").await, SessionState::Archived);
+    assert!(h.driver.turns_started().is_empty());
+}

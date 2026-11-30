@@ -29,7 +29,9 @@ pub use log::{
 };
 pub use prompt::{request_digest, Opened, PromptBook, PromptSpec, Prompts, Resolver};
 pub use state::{FailStage, SessionState, ALL_STATES};
-pub use supervisor::{Attach, RuntimeConfig, SubEvent, Subscription, Supervisor, TurnView};
+pub use supervisor::{
+    Attach, ExternalTurn, InterruptFn, RuntimeConfig, SubEvent, Subscription, Supervisor, TurnView,
+};
 
 #[cfg(test)]
 mod tests;

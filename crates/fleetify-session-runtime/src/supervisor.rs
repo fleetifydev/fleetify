@@ -4,20 +4,25 @@
 //! Each session gets an actor, started on its first message, that owns the
 //! session's turn, its queue of sends, its prompts and its log. Every method
 //! here is a message to that actor. A turn belongs to the runtime, not to a
-//! connection: subscribers come and go without touching it.
+//! connection: subscribers come and go without touching it. An actor with
+//! nothing to do for a while ends, and the next message starts it again from
+//! the log.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::actor::{self, Msg, Shared};
+use crate::actor::{self, Ending, Msg, Shared};
 use crate::clock::Clock;
 use crate::command::{Command, CommandOutcome, RejectReason};
-use crate::driver::TurnDriver;
+use crate::driver::{Emitter, Port, TurnDriver, TurnEnd};
 use crate::log::{LogPos, LogStore};
 use crate::state::SessionState;
 use crate::subscribers::{Item, Request, Start};
@@ -39,7 +44,8 @@ pub struct RuntimeConfig {
     pub turn_grace: Duration,
     /// How long an actor with nothing to do lives on.
     pub idle_evict: Duration,
-    /// The most records a session keeps outside a turn.
+    /// The most records a session keeps outside a turn, and the most it holds
+    /// unwritten while its log can't be written.
     pub max_retained: u64,
     /// How many records a session keeps when it has too many.
     pub retain_after_cut: u64,
@@ -63,7 +69,41 @@ impl Default for RuntimeConfig {
 /// Runs every session's actor.
 pub struct Supervisor {
     shared: Arc<Shared>,
-    actors: Mutex<HashMap<String, mpsc::Sender<Msg>>>,
+    registry: Arc<Mutex<Registry>>,
+}
+
+/// Every session's running actor, and what keeps one from starting.
+///
+/// The supervisor puts a message in an actor's mailbox only while it holds
+/// this lock, or after finding the mailbox full, and an idle actor takes
+/// itself out under the same lock only while its mailbox is empty, so no
+/// message is lost to an actor that is ending.
+#[derive(Default)]
+pub(crate) struct Registry {
+    /// Each running actor's mailbox.
+    actors: HashMap<String, mpsc::Sender<Msg>>,
+    /// The sessions forgotten: no actor starts for them again.
+    forgotten: HashSet<String>,
+    /// Set by [`Supervisor::shutdown`]: no actor starts again.
+    closed: bool,
+}
+
+impl Registry {
+    /// Takes the actor whose mailbox is `mailbox` out, if it is still the
+    /// session's.
+    pub(crate) fn remove(&mut self, session_id: &str, mailbox: &mpsc::Sender<Msg>) {
+        if self
+            .actors
+            .get(session_id)
+            .is_some_and(|tx| tx.same_channel(mailbox))
+        {
+            self.actors.remove(session_id);
+        }
+    }
+}
+
+pub(crate) fn lock(registry: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
+    registry.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Supervisor {
@@ -72,20 +112,15 @@ impl Supervisor {
     /// ready.
     pub fn new(store: LogStore, cfg: RuntimeConfig, clock: Arc<dyn Clock>) -> Arc<Self> {
         Arc::new(Self {
-            shared: Arc::new(Shared {
-                store,
-                cfg,
-                clock,
-                driver: OnceLock::new(),
-            }),
-            actors: Mutex::new(HashMap::new()),
+            shared: Arc::new(Shared::new(store, cfg, clock)),
+            registry: Arc::new(Mutex::new(Registry::default())),
         })
     }
 
     /// Installs the driver that runs every session's turns. Only the first
-    /// call counts.
+    /// call counts, and none after [`shutdown`](Self::shutdown).
     pub fn install_driver(&self, driver: Arc<dyn TurnDriver>) {
-        if self.shared.driver.set(driver).is_err() {
+        if !self.shared.install_driver(driver) {
             tracing::warn!("a turn driver was already installed; the new one is ignored");
         }
     }
@@ -101,14 +136,15 @@ impl Supervisor {
     }
 
     /// Ends the session's turn, as the host's own Interrupt: no ID, no expiry.
-    /// It returns once the turn has ended, or was cut off after the grace.
+    /// It returns once the turn has ended, or was cut off after the grace; for
+    /// an external turn, once its interrupt has returned.
     pub async fn interrupt(&self, session_id: &str) {
         self.halt(session_id, false).await;
     }
 
     /// Ends the session's turn and cancels its queued sends, as the host's own
     /// Stop. It returns once the turn has ended, or was cut off after the
-    /// grace.
+    /// grace; for an external turn, once its interrupt has returned.
     pub async fn stop(&self, session_id: &str) {
         self.halt(session_id, true).await;
     }
@@ -131,8 +167,9 @@ impl Supervisor {
     /// Otherwise the `Init` has `resumed: false`: with a turn in flight, its
     /// position is just before the turn's first record, and the turn's frames
     /// follow from that record; with none, its position is the newest and
-    /// nothing follows. Every frame published after that comes too, in order
-    /// and once each, however slowly the subscription is read.
+    /// nothing follows. While the session's log can't be written, it always
+    /// starts so, whatever `resume` is. Every frame published after that comes
+    /// too, in order and once each, however slowly the subscription is read.
     pub async fn subscribe(
         self: &Arc<Self>,
         session_id: &str,
@@ -177,27 +214,231 @@ impl Supervisor {
         state.await.unwrap_or(SessionState::Idle)
     }
 
+    /// Marks interrupted every session whose log shows a turn in flight, and
+    /// each ID in `also` the log has never seen, and returns the IDs it
+    /// marked, sorted.
+    ///
+    /// It is for the start of a process, before the first command: a turn the
+    /// log shows in flight belonged to a process that has gone. For each, it
+    /// starts a new epoch, keeps the decisions given during that turn to apply
+    /// again when the agent asks the same, and records `interrupted` with the
+    /// reason `process_restarted`. A session the log shows with no turn in
+    /// flight is left alone, so a second call marks nothing, and so is one
+    /// running a turn of this process.
+    pub async fn reconcile(&self, also: &[String]) -> Vec<String> {
+        let live = self
+            .shared
+            .store
+            .live_sessions()
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "the sessions with a turn in flight couldn't be read");
+                Vec::new()
+            });
+        let asked: HashSet<&str> = also.iter().map(String::as_str).collect();
+        let ids: BTreeSet<&str> = live
+            .iter()
+            .map(String::as_str)
+            .chain(asked.iter().copied())
+            .collect();
+        let mut marked = Vec::new();
+        for id in ids {
+            let (reply, done) = oneshot::channel();
+            let also = asked.contains(id);
+            self.deliver(id, Msg::Reconcile { also, reply }).await;
+            if done.await.unwrap_or(false) {
+                marked.push(id.to_owned());
+            }
+        }
+        marked
+    }
+
+    /// Waits for the session's turn, in the same queue as its sends, then
+    /// holds it for a turn the host runs itself: the session is `running`,
+    /// and no send's turn starts until the [`ExternalTurn`] is finished or
+    /// dropped. Interrupt and Stop call `interrupt`, and return once it has
+    /// returned, without waiting for the turn to finish.
+    ///
+    /// A session that takes no turn (forgotten, archived, or after
+    /// [`shutdown`](Self::shutdown)) gives a turn that has already ended.
+    pub async fn begin_external_turn(
+        &self,
+        session_id: &str,
+        interrupt: InterruptFn,
+    ) -> ExternalTurn {
+        let (reply, turn) = oneshot::channel();
+        self.deliver(session_id, Msg::BeginExternal { interrupt, reply })
+            .await;
+        turn.await.unwrap_or_else(|_| ExternalTurn::ended())
+    }
+
+    /// Stops the session's turn and deletes its log. From then on every
+    /// frame for the session is dropped, every command is refused as not
+    /// ready, and nothing starts its actor again.
+    pub async fn forget(&self, session_id: &str) {
+        // Recorded first, so nothing starts an actor that would bring the
+        // log back once it is deleted.
+        let actor = {
+            let mut registry = self.registry();
+            registry.forgotten.insert(session_id.to_owned());
+            registry.actors.remove(session_id)
+        };
+        if let Some(tx) = actor {
+            let (reply, done) = oneshot::channel();
+            if tx.send(Msg::Forget { reply }).await.is_ok() && done.await.is_ok() {
+                return; // its actor deleted the log
+            }
+        }
+        // No actor holds the log any more.
+        if let Err(error) = self.shared.store.delete_session(session_id).await {
+            tracing::error!(%session_id, %error, "the forgotten session's log couldn't be deleted");
+        }
+    }
+
+    /// Starts a new epoch for the session and, before it returns, deletes
+    /// every record of the old ones, so a cleared transcript leaves nothing
+    /// behind in the log. The dedup rows stay, so a retried command is still a
+    /// duplicate. A turn in flight goes on in the new epoch.
+    pub async fn reset_log(&self, session_id: &str) {
+        let (reply, done) = oneshot::channel();
+        self.deliver(session_id, Msg::ResetLog { reply }).await;
+        let _ = done.await;
+    }
+
+    /// Writes what every actor holds and ends them, and lets go of the
+    /// driver. A turn in flight is cut off where it is: the log still shows
+    /// it in flight, for the next process to reconcile. Afterwards nothing
+    /// starts an actor again: a command is refused as not ready, and a
+    /// subscription ends.
+    pub async fn shutdown(&self) {
+        let actors: Vec<mpsc::Sender<Msg>> = {
+            let mut registry = self.registry();
+            registry.closed = true;
+            registry.actors.drain().map(|(_, tx)| tx).collect()
+        };
+        for tx in actors {
+            let (reply, done) = oneshot::channel();
+            if tx.send(Msg::Shutdown { reply }).await.is_ok() {
+                let _ = done.await;
+            }
+        }
+        self.shared.release_driver();
+    }
+
+    /// How many sessions have an actor running.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn live_actors(&self) -> usize {
+        self.registry()
+            .actors
+            .values()
+            .filter(|tx| !tx.is_closed())
+            .count()
+    }
+
+    fn registry(&self) -> MutexGuard<'_, Registry> {
+        lock(&self.registry)
+    }
+
     /// Sends `msg` to the session's actor, starting the actor when it isn't
     /// running. An actor that ended (its log couldn't be read) is started
     /// again once; when that one ends too, `msg` is dropped and its reply
-    /// channel closes.
-    async fn deliver(&self, session_id: &str, msg: Msg) {
-        let Err(mpsc::error::SendError(msg)) = self.actor(session_id).send(msg).await else {
-            return;
-        };
-        let _ = self.actor(session_id).send(msg).await;
+    /// channel closes. For a forgotten session, or after shutdown, `msg` is
+    /// dropped at once.
+    async fn deliver(&self, session_id: &str, mut msg: Msg) {
+        for _ in 0..2 {
+            // Put in the mailbox under the registry's lock, so an idle actor
+            // can't end between the two; a full mailbox is waited on outside it.
+            let (tx, back) = {
+                let mut registry = self.registry();
+                let Some(tx) = self.actor(&mut registry, session_id) else {
+                    return;
+                };
+                match tx.try_send(msg) {
+                    Ok(()) => return,
+                    Err(TrySendError::Full(back)) => (tx, back),
+                    Err(TrySendError::Closed(back)) => {
+                        registry.actors.remove(session_id);
+                        msg = back;
+                        continue;
+                    }
+                }
+            };
+            match tx.send(back).await {
+                Ok(()) => return,
+                Err(mpsc::error::SendError(back)) => msg = back,
+            }
+        }
     }
 
     /// The session's actor, started when there is none or it has ended.
-    fn actor(&self, session_id: &str) -> mpsc::Sender<Msg> {
-        let mut actors = self.actors.lock().unwrap_or_else(PoisonError::into_inner);
-        match actors.get(session_id) {
-            Some(tx) if !tx.is_closed() => tx.clone(),
-            _ => {
-                let tx = actor::spawn(Arc::clone(&self.shared), session_id.to_owned());
-                actors.insert(session_id.to_owned(), tx.clone());
-                tx
-            }
+    /// `None` for a forgotten session, or after shutdown.
+    fn actor(&self, registry: &mut Registry, session_id: &str) -> Option<mpsc::Sender<Msg>> {
+        if registry.closed || registry.forgotten.contains(session_id) {
+            return None;
+        }
+        if let Some(tx) = registry.actors.get(session_id).filter(|tx| !tx.is_closed()) {
+            return Some(tx.clone());
+        }
+        let tx = actor::spawn(
+            Arc::clone(&self.shared),
+            Arc::downgrade(&self.registry),
+            session_id.to_owned(),
+        );
+        registry.actors.insert(session_id.to_owned(), tx.clone());
+        Some(tx)
+    }
+}
+
+/// What Interrupt and Stop call to end an [`ExternalTurn`]: the host's own
+/// way to stop the runner that holds it.
+pub type InterruptFn = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// A turn the host runs itself, holding the session's turn, from
+/// [`Supervisor::begin_external_turn`].
+///
+/// Its frames go through its [`emitter`](Self::emitter), and
+/// [`finish`](Self::finish) ends it as a turn ends: after a Stop the session
+/// is `stopped` whatever it ends with. Dropped without `finish`, it ends
+/// `failed` at the stage `agent` with the reason `turn dropped`. Once it has
+/// ended, its emitter does nothing.
+#[must_use = "an external turn dropped without `finish` ends as failed"]
+pub struct ExternalTurn {
+    emitter: Emitter,
+    /// Tells the session's actor how the turn ended. Dropping it says the
+    /// turn was dropped.
+    end: Option<oneshot::Sender<Ending>>,
+}
+
+impl ExternalTurn {
+    pub(crate) fn new(emitter: Emitter, end: oneshot::Sender<Ending>) -> Self {
+        Self {
+            emitter,
+            end: Some(end),
+        }
+    }
+
+    /// A turn that has already ended: its emitter reaches nothing.
+    pub(crate) fn ended() -> Self {
+        let (tx, _) = mpsc::channel(1);
+        Self {
+            emitter: Emitter::new(Port::Actor { tx, turn: 0 }),
+            end: None,
+        }
+    }
+
+    /// Sends the turn's frames to its session, as a driver's turn does.
+    pub fn emitter(&self) -> Emitter {
+        self.emitter.clone()
+    }
+
+    /// Ends the turn so, and returns once the session has carried that out.
+    pub async fn finish(mut self, end: TurnEnd) {
+        let Some(tx) = self.end.take() else {
+            return;
+        };
+        let (applied, done) = oneshot::channel();
+        if tx.send(Ending { end, applied }).is_ok() {
+            let _ = done.await;
         }
     }
 }
@@ -209,7 +450,9 @@ impl Supervisor {
 /// than skip a frame. It then delivers what was buffered and attaches again
 /// by itself from the last position it delivered: silently when the log
 /// still holds what came after, or with one [`SubEvent::Resync`] when it
-/// doesn't.
+/// doesn't. When the session's log starts a new epoch (it recovered from
+/// failed writes, or was cleared), every subscription is detached so, and
+/// comes back with a `Resync`.
 pub struct Subscription {
     session_id: String,
     rt: Weak<Supervisor>,

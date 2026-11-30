@@ -263,16 +263,18 @@ async fn a_subscriber_attaching_while_the_log_cannot_be_written_still_gets_the_w
     );
     assert_eq!(got[t1 as usize + 1]["tool_id"], "t2");
 
-    // A resume from a written position gets the written records and then the unwritten ones.
+    // While the log is degraded, a resume starts afresh too, even from a
+    // written position: a recovery would drop the records after it. It
+    // still gets the whole turn, written and unwritten.
     let mut resumed =
         h.rt.subscribe("s1", Some(LogPos { epoch: 1, seq: 2 }))
             .await;
     let got = frames(&mut resumed, |f| f["delta"]["text"] == "x").await;
     assert_eq!(
         (got[0]["resumed"].as_bool(), got[0]["seq"].as_u64()),
-        (Some(true), Some(2))
+        (Some(false), Some(0))
     );
-    assert_eq!(seqs(&got[1..]), (3..=t1 + 2).collect::<Vec<_>>());
+    assert_eq!(seqs(&got), (0..=t1 + 2).collect::<Vec<_>>());
 }
 
 #[tokio::test]

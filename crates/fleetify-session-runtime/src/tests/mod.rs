@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 use crate::PromptSpec;
 
+mod recovery;
 mod subscriptions;
 mod turns;
 
