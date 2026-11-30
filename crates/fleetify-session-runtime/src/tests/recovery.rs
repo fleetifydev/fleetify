@@ -363,6 +363,7 @@ async fn forgetting_a_session_never_writes_what_it_still_held_and_nothing_starts
     );
     let (interrupt, _) = counting();
     let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    assert!(ext.is_ended());
     ext.emitter().emit(tool("x")).await;
     ext.finish(TurnEnd::Completed).await;
     assert_eq!(h.rt.live_actors(), 0, "no actor started again");
@@ -414,6 +415,11 @@ async fn after_shutdown_nothing_starts_an_actor_again_and_the_driver_is_let_go()
     assert!(h.rt.subscribe("s1", None).await.next().await.is_none());
     assert_eq!(h.rt.live_actors(), 0);
     assert!(h.store.meta("s2").await.unwrap().is_none());
+    assert!(h
+        .rt
+        .begin_external_turn("s1", counting().0)
+        .await
+        .is_ended());
     let meta = h.store.meta("s1").await.unwrap().unwrap();
     assert_eq!(
         meta.state,
@@ -721,6 +727,7 @@ async fn a_stop_cancels_an_external_turn_queued_behind_a_sends_turn() {
     let ext = tokio::time::timeout(Duration::from_secs(2), begin)
         .await
         .expect("the stop hands its runner a turn at once");
+    assert!(ext.is_ended(), "so its runner runs nothing");
     ext.emitter().emit(tool("never")).await;
     ext.finish(TurnEnd::Completed).await;
 
@@ -790,6 +797,7 @@ async fn an_external_turn_waits_behind_a_sends_turn() {
     settle(&h.rt, "s1", SessionState::Idle).await; // the abandoned wait starts no turn
 
     let ext = h.rt.begin_external_turn("s1", interrupt).await;
+    assert!(!ext.is_ended(), "a turn it holds");
     assert_eq!(h.rt.state("s1").await, SessionState::Running);
     ext.finish(TurnEnd::Completed).await;
     assert_eq!(h.rt.state("s1").await, SessionState::Idle);
@@ -842,4 +850,10 @@ async fn an_archived_session_takes_no_send_and_a_stop_leaves_it_archived() {
     h.rt.stop("s1").await;
     assert_eq!(h.rt.state("s1").await, SessionState::Archived);
     assert!(h.driver.turns_started().is_empty());
+    assert!(
+        h.rt.begin_external_turn("s1", counting().0)
+            .await
+            .is_ended(),
+        "nor an external turn"
+    );
 }

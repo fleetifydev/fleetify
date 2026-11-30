@@ -429,6 +429,14 @@ impl ExternalTurn {
         }
     }
 
+    /// Whether the turn had already ended when it was handed over: the
+    /// session took no turn (it was forgotten or archived, or the runtime had
+    /// shut down), or a Stop cancelled the wait. Its runner then runs nothing:
+    /// the emitter reaches nothing and [`finish`](Self::finish) does nothing.
+    pub fn is_ended(&self) -> bool {
+        self.end.is_none()
+    }
+
     /// Sends the turn's frames to its session, as a driver's turn does.
     pub fn emitter(&self) -> Emitter {
         self.emitter.clone()
