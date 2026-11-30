@@ -162,7 +162,7 @@ pub struct ServeOptions {
     /// The origins the app's UI loads from besides the backend's own: in a
     /// debug build, the Vite dev server's (`http://localhost:<VITE_PORT>`).
     /// The access guard refuses a request whose `Origin` is neither one of
-    /// these, the backend's nor Tauri's ([`access::app_origins`]), and the
+    /// these nor the backend's ([`access::app_origins`]), and the
     /// browser never opens their loopback ports ([`services::browser_url`]).
     pub app_origins: Vec<String>,
 }

@@ -172,11 +172,7 @@ async fn the_sockets_and_the_status_stream_take_only_the_apps_own_origin() {
     };
 
     let backend = format!("http://127.0.0.1:{}", server.port());
-    for origin in [
-        backend.as_str(),
-        "http://localhost:3000",
-        "tauri://localhost",
-    ] {
+    for origin in [backend.as_str(), "http://localhost:3000"] {
         match upgrade(origin).await {
             Ok((socket, response)) => {
                 assert_eq!(response.status(), 101, "{origin}");
@@ -188,7 +184,12 @@ async fn the_sockets_and_the_status_stream_take_only_the_apps_own_origin() {
             ),
         }
     }
-    for origin in ["https://evil.example", "http://localhost:5173", "null"] {
+    for origin in [
+        "https://evil.example",
+        "http://localhost:5173",
+        "null",
+        "tauri://localhost",
+    ] {
         match upgrade(origin).await {
             Err(WsError::Http(resp)) => assert_eq!(resp.status(), 403, "{origin}"),
             Err(e) => panic!(

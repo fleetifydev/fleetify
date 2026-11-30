@@ -107,18 +107,16 @@ pub fn token_required(release: bool, no_auth: bool, force: bool) -> bool {
 
 /// The origins the app's own UI sends requests from: the backend's
 /// (`http://127.0.0.1:<port>` and `http://localhost:<port>`, the addresses
-/// [`host_allowed`] answers), Tauri's own on Linux and macOS
-/// (`tauri://localhost`) and on Windows (`http://tauri.localhost`,
-/// `https://tauri.localhost`), and `extra`, the origins the shell loads the
+/// [`host_allowed`] answers), and `extra`, the origins the shell loads the
 /// UI from besides the backend: in a debug build, the dev server's. Each is
-/// lowercased, without a trailing `/`.
+/// lowercased, without a trailing `/`. Tauri's own origins
+/// (`tauri://localhost`, `http(s)://tauri.localhost`) aren't among them: no
+/// window loads the app from them. The main window goes from its startup
+/// page, which calls nothing, to the backend's or the dev server's origin.
 pub fn app_origins(port: u16, extra: &[String]) -> Arc<[String]> {
     let own = [
         format!("http://127.0.0.1:{port}"),
         format!("http://localhost:{port}"),
-        "tauri://localhost".to_string(),
-        "http://tauri.localhost".to_string(),
-        "https://tauri.localhost".to_string(),
     ];
     let extra = extra
         .iter()
@@ -757,9 +755,6 @@ mod tests {
                 "http://localhost:8765",
                 "HTTP://LOCALHOST:8765",
                 "http://localhost:3000",
-                "tauri://localhost",
-                "http://tauri.localhost",
-                "https://tauri.localhost",
             ] {
                 assert_eq!(
                     decide(&socket(Some(origin)), &policy),
@@ -779,7 +774,10 @@ mod tests {
                 "null",
                 "",
                 "file://",
-                "tauri://localhost.evil.example",
+                // No window loads the app from Tauri's own schemes.
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost",
             ] {
                 assert_eq!(
                     decide(&socket(Some(origin)), &policy),
@@ -882,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn app_origins_lists_the_backend_tauri_and_the_extra_origins() {
+    fn app_origins_lists_the_backend_and_the_extra_origins() {
         let origins = app_origins(
             4321,
             &[" HTTP://Localhost:3001/ ".to_string(), String::new()],
@@ -892,9 +890,6 @@ mod tests {
             [
                 "http://127.0.0.1:4321",
                 "http://localhost:4321",
-                "tauri://localhost",
-                "http://tauri.localhost",
-                "https://tauri.localhost",
                 "http://localhost:3001",
             ]
         );
