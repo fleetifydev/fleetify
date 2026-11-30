@@ -2847,6 +2847,37 @@ mod tests {
         }
     }
 
+    /// The backend's database, with a session surfaced from a terminal in
+    /// `folder`, attached for `ensure_repo` and `snapshot` to ask. Hold
+    /// [`BACKEND_POOL_LOCK`] from before, and keep both halves of what this
+    /// returns, under names (`_` would drop it at once): the first is the
+    /// database's pool, and an in-memory database is gone with it; the
+    /// second detaches it when dropped.
+    async fn backend_with_a_terminal_session_in(folder: &str) -> (impl Sized, DetachPool) {
+        let pool = fleetify_backend::db::init_pool("sqlite::memory:")
+            .await
+            .unwrap();
+        let surfaced: fleetify_backend::models::session::SessionCreate =
+            serde_json::from_value(json!({
+                "title": "Say OK",
+                "project_path": folder,
+                "origin": "cli",
+                "use_worktree": false,
+            }))
+            .unwrap();
+        fleetify_backend::session_manager::session_manager()
+            .create_session(
+                &pool,
+                &fleetify_backend::config::AppConfig::load(None).unwrap(),
+                &surfaced,
+                None,
+            )
+            .await
+            .unwrap();
+        fleetify_backend::services::cli_sessions::attach_pool(&pool);
+        (pool, DetachPool)
+    }
+
     #[test]
     fn a_pr_page_a_remote_crafted_is_refused_not_opened() {
         // A remote URL can carry a `"` into the host; on Windows the old
@@ -3691,31 +3722,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().to_string_lossy().to_string();
         std::fs::write(tmp.path().join("notes.txt"), "mine\n").unwrap();
-        // The backend's database, with a row surfaced from a terminal in
-        // that folder. The backend asks it until this test ends: the lock
+        // The backend asks its database until this test ends: the lock
         // keeps the other `ensure_repo` tests out until then.
-        let pool = fleetify_backend::db::init_pool("sqlite::memory:")
-            .await
-            .unwrap();
-        let surfaced: fleetify_backend::models::session::SessionCreate =
-            serde_json::from_value(json!({
-                "title": "Say OK",
-                "project_path": folder,
-                "origin": "cli",
-                "use_worktree": false,
-            }))
-            .unwrap();
-        fleetify_backend::session_manager::session_manager()
-            .create_session(
-                &pool,
-                &fleetify_backend::config::AppConfig::load(None).unwrap(),
-                &surfaced,
-                None,
-            )
-            .await
-            .unwrap();
-        fleetify_backend::services::cli_sessions::attach_pool(&pool);
-        let _detach = DetachPool;
+        let (_pool, _detach) = backend_with_a_terminal_session_in(&folder).await;
 
         let v = ensure_repo(tmp.path(), Some("T"), Some("t@x")).await;
 
@@ -3746,30 +3755,8 @@ mod tests {
             fresh_repo(repo).await;
             std::fs::write(repo.join("half-done.txt"), "work in progress\n").unwrap();
         }
-        // The backend's database, with a row surfaced from a terminal in one
-        // of the two folders.
-        let pool = fleetify_backend::db::init_pool("sqlite::memory:")
-            .await
-            .unwrap();
-        let surfaced: fleetify_backend::models::session::SessionCreate =
-            serde_json::from_value(json!({
-                "title": "Say OK",
-                "project_path": linked.to_string_lossy(),
-                "origin": "cli",
-                "use_worktree": false,
-            }))
-            .unwrap();
-        fleetify_backend::session_manager::session_manager()
-            .create_session(
-                &pool,
-                &fleetify_backend::config::AppConfig::load(None).unwrap(),
-                &surfaced,
-                None,
-            )
-            .await
-            .unwrap();
-        fleetify_backend::services::cli_sessions::attach_pool(&pool);
-        let _detach = DetachPool;
+        // A session surfaced from a terminal in one of the two folders.
+        let (_pool, _detach) = backend_with_a_terminal_session_in(&linked.to_string_lossy()).await;
         let message = "chore: snapshot before delete (Say OK)";
 
         let refused = snapshot(&linked, message).await;
