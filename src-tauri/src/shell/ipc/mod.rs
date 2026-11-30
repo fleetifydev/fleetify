@@ -1133,6 +1133,91 @@ fn panel_navigation(url: &tauri::Url, select_armed: bool) -> PanelNavigation {
     }
 }
 
+/// The Browser panel's webview for `url`, with Select disarmed: what
+/// `browser_embed_create` adds to the main window. `emit` hands a message
+/// from the content script to the app as an event; `on_url` gets each
+/// loaded page's URL.
+fn new_panel<R: tauri::Runtime>(
+    url: tauri::Url,
+    emit: impl Fn(&'static str, String) + Send + 'static,
+    on_url: impl Fn(String) + Send + Sync + 'static,
+) -> tauri::webview::WebviewBuilder<R> {
+    // A new panel starts with Select off.
+    set_select_armed(false);
+    tauri::webview::WebviewBuilder::new(BROWSER_EMBED_LABEL, tauri::WebviewUrl::External(url))
+        .data_store_identifier(BROWSER_EMBED_PROFILE)
+        .user_agent(BROWSER_EMBED_UA)
+        // Element-select content script (see SELECT_JS). Runs at document
+        // start on every page; the picked element is handed back via a URL
+        // fragment sentinel which we read in on_navigation below. It is the
+        // only script this webview gets: the vendored runtime gives it no
+        // Tauri IPC (see BROWSER_EMBED_LABEL).
+        .initialization_script(SELECT_JS)
+        .on_navigation(move |url| handle_panel_navigation(url, &emit))
+        .on_page_load(move |wv, _payload| {
+            if let Ok(u) = wv.url() {
+                // Strip our internal sentinel fragments so they never reach the
+                // URL bar / history / agent-browser mirror.
+                let mut s = u.to_string();
+                if let Some(i) = s.find("#__fleet") {
+                    s.truncate(i);
+                }
+                on_url(s);
+            }
+        })
+}
+
+/// The panel's navigation handler: whether `url` loads. The content script
+/// hands data back by NAVIGATING to a sentinel host; we read it here, hand
+/// it on through `emit` and CANCEL the navigation, so the page never
+/// actually changes. A full navigation reliably fires this delegate —
+/// same-document hash changes do NOT on WKWebView. It reads the armed state
+/// ([`select_armed`]), and a picked element or a dismissal disarms it.
+fn handle_panel_navigation(url: &tauri::Url, emit: &dyn Fn(&'static str, String)) -> bool {
+    match panel_navigation(url, select_armed()) {
+        PanelNavigation::Load => true,
+        PanelNavigation::Refuse => false,
+        PanelNavigation::Message {
+            event,
+            payload,
+            ends_pick,
+        } => {
+            if ends_pick {
+                set_select_armed(false);
+            }
+            emit(event, payload);
+            false
+        }
+    }
+}
+
+/// Arms Select in `mode`, or disarms it, and the page script that does the
+/// same in the panel: what `browser_embed_set_select` evaluates there. The
+/// mode is interpolated into that script, so only the known modes pass;
+/// anything else is `ask`.
+fn apply_select(on: bool, mode: Option<&str>) -> String {
+    set_select_armed(on);
+    if on {
+        let mode = match mode {
+            Some("copy:css") => "copy:css",
+            Some("copy:xpath") => "copy:xpath",
+            Some("copy:component") => "copy:component",
+            Some("copy:html") => "copy:html",
+            Some("copy:text") => "copy:text",
+            _ => "ask",
+        };
+        format!("window.__fleetStartSelect && window.__fleetStartSelect('{mode}')")
+    } else {
+        "window.__fleetStopSelect && window.__fleetStopSelect()".to_string()
+    }
+}
+
+/// Disarms Select for a panel that is closing: what `browser_embed_close`
+/// does first.
+fn panel_closing() {
+    set_select_armed(false);
+}
+
 #[tauri::command]
 pub async fn browser_embed_create(
     app: tauri::AppHandle,
@@ -1142,9 +1227,7 @@ pub async fn browser_embed_create(
     width: f64,
     height: f64,
 ) -> serde_json::Value {
-    use tauri::{
-        webview::WebviewBuilder, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl,
-    };
+    use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
     let pos = LogicalPosition::new(x, y);
     let size = LogicalSize::new(width.max(1.0), height.max(1.0));
     let parsed = match embed_url(&url) {
@@ -1164,49 +1247,15 @@ pub async fn browser_embed_create(
     };
     let app_nav = app.clone();
     let app_pick = app.clone();
-    // A new panel starts with Select off.
-    set_select_armed(false);
-    let builder = WebviewBuilder::new(BROWSER_EMBED_LABEL, WebviewUrl::External(parsed))
-        .data_store_identifier(BROWSER_EMBED_PROFILE)
-        .user_agent(BROWSER_EMBED_UA)
-        // Element-select content script (see SELECT_JS). Runs at document
-        // start on every page; the picked element is handed back via a URL
-        // fragment sentinel which we read in on_navigation below. It is the
-        // only script this webview gets: the vendored runtime gives it no
-        // Tauri IPC (see BROWSER_EMBED_LABEL).
-        .initialization_script(SELECT_JS)
-        .on_navigation(move |url| {
-            // The content script hands data back by NAVIGATING to a sentinel
-            // host; we read it here and CANCEL the navigation (return false) so
-            // the page never actually changes. A full navigation reliably fires
-            // this delegate — same-document hash changes do NOT on WKWebView.
-            match panel_navigation(url, select_armed()) {
-                PanelNavigation::Load => true,
-                PanelNavigation::Refuse => false,
-                PanelNavigation::Message {
-                    event,
-                    payload,
-                    ends_pick,
-                } => {
-                    if ends_pick {
-                        set_select_armed(false);
-                    }
-                    let _ = app_pick.emit(event, payload);
-                    false
-                }
-            }
-        })
-        .on_page_load(move |wv, _payload| {
-            if let Ok(u) = wv.url() {
-                // Strip our internal sentinel fragments so they never reach the
-                // URL bar / history / agent-browser mirror.
-                let mut s = u.to_string();
-                if let Some(i) = s.find("#__fleet") {
-                    s.truncate(i);
-                }
-                let _ = app_nav.emit("browser-embed:url", s);
-            }
-        });
+    let builder = new_panel(
+        parsed,
+        move |event, payload| {
+            let _ = app_pick.emit(event, payload);
+        },
+        move |url| {
+            let _ = app_nav.emit("browser-embed:url", url);
+        },
+    );
     match window.add_child(builder, pos, size) {
         Ok(_) => serde_json::json!({ "ok": true }),
         Err(e) => serde_json::json!({ "ok": false, "error": format!("add_child: {e}") }),
@@ -1372,23 +1421,8 @@ pub async fn browser_embed_set_select(
     mode: Option<String>,
 ) -> serde_json::Value {
     use tauri::Manager;
-    set_select_armed(on);
+    let js = apply_select(on, mode.as_deref());
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
-        let js = if on {
-            // The mode string is interpolated into page JS — never pass a
-            // caller-controlled value through; unknown modes fall back to ask.
-            let mode = match mode.as_deref() {
-                Some("copy:css") => "copy:css",
-                Some("copy:xpath") => "copy:xpath",
-                Some("copy:component") => "copy:component",
-                Some("copy:html") => "copy:html",
-                Some("copy:text") => "copy:text",
-                _ => "ask",
-            };
-            format!("window.__fleetStartSelect && window.__fleetStartSelect('{mode}')")
-        } else {
-            "window.__fleetStopSelect && window.__fleetStopSelect()".to_string()
-        };
         let _ = wv.eval(&js);
     }
     serde_json::json!({ "ok": true })
@@ -1442,7 +1476,7 @@ pub async fn browser_embed_clear_data(app: tauri::AppHandle) -> serde_json::Valu
 #[tauri::command]
 pub async fn browser_embed_close(app: tauri::AppHandle) -> serde_json::Value {
     use tauri::Manager;
-    set_select_armed(false);
+    panel_closing();
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
         let _ = wv.close();
     }
@@ -5117,31 +5151,55 @@ mod tests {
     }
 
     #[test]
-    fn creating_or_closing_the_panel_disarms_select_and_set_select_sets_it() {
-        let create = body_of("browser_embed_create");
-        let reset = create
-            .find("set_select_armed(false);")
-            .expect("browser_embed_create disarms Select");
-        let build = create
-            .find("WebviewBuilder::new(")
-            .expect("browser_embed_create builds the webview");
-        assert!(
-            reset < build,
-            "Select is disarmed before the new panel is built"
-        );
-        assert!(
-            body_of("browser_embed_close").contains("set_select_armed(false);"),
-            "browser_embed_close disarms Select"
-        );
-        assert!(
-            body_of("browser_embed_set_select").contains("set_select_armed(on);"),
-            "browser_embed_set_select arms or disarms Select"
-        );
-        // What the navigation handler reads is what they set.
-        set_select_armed(true);
+    fn the_panel_commands_go_through_the_select_seams() {
+        assert!(body_of("browser_embed_create").contains("new_panel("));
+        assert!(body_of("browser_embed_close").contains("panel_closing();"));
+        assert!(body_of("browser_embed_set_select").contains("apply_select(on, mode.as_deref())"));
+    }
+
+    /// Every step that touches the armed state, in one test: they share it.
+    #[test]
+    fn creating_closing_and_set_select_drive_what_the_handler_takes() {
+        let url = |s: &str| -> tauri::Url { s.parse().expect("a URL") };
+        let pick = url(&pick_url(r#"{"selector":"a"}"#));
+        let emitted = std::sync::Mutex::new(Vec::<&'static str>::new());
+        let emit = |event: &'static str, _payload: String| emitted.lock().unwrap().push(event);
+        let count = || emitted.lock().unwrap().len();
+
+        // set_select arms: the handler takes a pick, hands it on, and the
+        // pick disarms.
+        let js = apply_select(true, Some("copy:css"));
+        assert!(js.contains("__fleetStartSelect('copy:css')"), "{js}");
         assert!(select_armed());
-        set_select_armed(false);
+        assert!(
+            !handle_panel_navigation(&pick, &emit),
+            "the pick navigation loaded"
+        );
+        assert_eq!(count(), 1);
+        assert!(!select_armed(), "a picked element left Select armed");
+        // Disarmed, a pick is cancelled and nothing is handed on.
+        assert!(!handle_panel_navigation(&pick, &emit));
+        assert_eq!(count(), 1);
+        // A page loads as the URL policy says.
+        assert!(handle_panel_navigation(&url("https://example.com/"), &emit));
+        assert!(!handle_panel_navigation(&url("file:///etc/passwd"), &emit));
+
+        // An unknown mode is never put into the page's script.
+        let js = apply_select(true, Some("x'); alert(1); ('"));
+        assert!(js.contains("__fleetStartSelect('ask')"), "{js}");
+        let js = apply_select(false, None);
+        assert!(js.contains("__fleetStopSelect"), "{js}");
         assert!(!select_armed());
+
+        // Closing the panel disarms.
+        apply_select(true, None);
+        panel_closing();
+        assert!(!select_armed(), "closing the panel left Select armed");
+
+        // A new panel starts disarmed.
+        apply_select(true, None);
+        let _panel = new_panel::<tauri::Wry>(url("https://example.com/"), |_, _| {}, |_| {});
+        assert!(!select_armed(), "a new panel started with Select armed");
     }
 
     #[test]
