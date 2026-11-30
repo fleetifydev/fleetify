@@ -20,7 +20,7 @@
   <a href="https://github.com/fleetifydev/fleetify/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/fleetifydev/fleetify/total"></a>
   <a href="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/fleetifydev/fleetify"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/fleetifydev/fleetify/badge"></a>
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="docs/LICENSING.md"><img alt="License: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a>
 </p>
 
 <p align="center">
@@ -139,4 +139,6 @@ Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first and sig
 
 ## Licence
 
-Fleetify is licensed under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE). The Fleetify name and logo are not licensed under it: see [TRADEMARKS.md](TRADEMARKS.md). Claude Code, Codex and the other agents and services named here are trademarks of their owners, and Fleetify is not affiliated with them.
+Fleetify is source available under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (FSL-1.1-ALv2); see [NOTICE](NOTICE). You can use it at work and at home, read and change the code, and share it, for any purpose except offering it, or a product built from it, to others as a competing commercial product or service. Each version becomes available under the Apache License 2.0 two years after it is first made available. Versions up to and including 0.4.0 were released under the Apache License 2.0 and remain available under it. [docs/LICENSING.md](docs/LICENSING.md) explains what the licence allows, in plain language.
+
+The Fleetify name and logo are not covered by these licences: see [TRADEMARKS.md](TRADEMARKS.md). Claude Code, Codex and the other agents and services named here are trademarks of their owners, and Fleetify is not affiliated with them.
