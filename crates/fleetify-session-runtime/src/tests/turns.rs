@@ -888,3 +888,42 @@ async fn a_stop_with_no_turn_stops_the_session_and_an_interrupt_does_nothing() {
     settle(&h.rt, "s1", SessionState::Idle).await;
     assert_eq!(h.driver.turns_started(), ["c1"]);
 }
+
+#[tokio::test]
+async fn a_send_made_after_a_stop_waits_and_runs_once_the_turn_has_ended() {
+    let h = harness_with(RuntimeConfig {
+        turn_grace: Duration::from_millis(300),
+        ..Default::default()
+    })
+    .await;
+    h.driver.script(vec![Step::Running, Step::Park]); // it ignores the stop
+    let mut sub = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.rt.command("s1", send("c2", "queued before the stop"))
+        .await;
+    let rt = h.rt.clone();
+    let stopping = tokio::spawn(async move { rt.command("s1", op("x1", Op::Stop)).await });
+    eventually("the stop is applied", || h.driver.stops() == 1).await;
+    assert!(matches!(
+        h.rt.command("s1", send("c3", "sent after the stop")).await,
+        CommandOutcome::Accepted { queued: true, .. }
+    ));
+    assert!(matches!(
+        stopping.await.unwrap(),
+        CommandOutcome::Accepted { .. }
+    ));
+    let got = frames(&mut sub, |f| is_state(f, "stopped")).await;
+    let cancelled: Vec<&str> = got
+        .iter()
+        .filter(|f| f["type"] == "send_cancelled")
+        .filter_map(|f| f["command_id"].as_str())
+        .collect();
+    assert_eq!(
+        cancelled,
+        ["c2"],
+        "the stop cancels only what was queued when it came"
+    );
+    settle(&h.rt, "s1", SessionState::Running).await;
+    assert_eq!(h.driver.turns_started(), ["c1", "c3"]);
+}

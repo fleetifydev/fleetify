@@ -524,12 +524,18 @@ impl Actor {
         }
     }
 
-    /// Interrupt (`stop: false`) or Stop. With a turn in flight it sets the
-    /// turn's interrupted flag, cancels its prompts, asks the driver to end
-    /// it, and calls `done` once the turn has ended or been cut off after the
-    /// grace. With none, an Interrupt does nothing, and a Stop asks the driver
-    /// to stop and moves the session to `stopped`; `done` is called at once.
+    /// Interrupt (`stop: false`) or Stop. A Stop first cancels the sends
+    /// waiting in the queue, also when it follows an Interrupt.
+    ///
+    /// With a turn in flight it sets the turn's interrupted flag, cancels its
+    /// prompts, asks the driver to end it, and calls `done` once the turn has
+    /// ended or been cut off after the grace. With none, an Interrupt does
+    /// nothing, and a Stop asks the driver to stop and moves the session to
+    /// `stopped`; `done` is called at once.
     async fn halt(&mut self, stop: bool, done: Done) {
+        if stop {
+            self.cancel_queued().await;
+        }
         let deadline = Instant::now() + self.shared.cfg.turn_grace;
         let Some(turn) = self.turn.as_mut() else {
             if stop {
@@ -560,6 +566,17 @@ impl Actor {
         self.prompts.cancel_all();
         if call {
             self.call_driver(stop);
+        }
+    }
+
+    /// Cancels every send waiting in the queue, as a Stop does when it is
+    /// applied: each gets a `send_cancelled` frame. A send accepted after the
+    /// Stop waits, and runs once the turn has ended.
+    async fn cancel_queued(&mut self) {
+        let cancelled: Vec<Queued> = self.queue.drain(..).collect();
+        for send in cancelled {
+            let frame = json!({"type": "send_cancelled", "command_id": send.command_id});
+            self.append(RecordKind::Frame, frame).await;
         }
     }
 
@@ -618,13 +635,6 @@ impl Actor {
                 Some("turn task aborted".to_owned()),
             ),
         };
-        if state == SessionState::Stopped {
-            let cancelled: Vec<Queued> = self.queue.drain(..).collect();
-            for send in cancelled {
-                let frame = json!({"type": "send_cancelled", "command_id": send.command_id});
-                self.append(RecordKind::Frame, frame).await;
-            }
-        }
         self.writer.meta_mut().turn_start_seq = None;
         self.set_state(state, stage, reason.as_deref()).await;
         self.upkeep(turn.start_seq).await;
