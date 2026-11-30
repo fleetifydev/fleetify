@@ -231,14 +231,6 @@ interface Window {
        *  state and let the scan poll detect manual install. */
       openedBrowser?: boolean;
     }>;
-    authProvider: (
-      toolKey: string
-    ) => Promise<{
-      ok: boolean;
-      urlOpened?: boolean;
-      exitCode?: number | null;
-      error?: string;
-    }>;
     checkGithubAuth: () => Promise<{
       ok: boolean;
       username?: string;
@@ -317,9 +309,6 @@ interface Window {
       | { ok: true; path: string }
       | { ok: false; error: string }
     >;
-    onAuthUrl: (
-      cb: (info: { toolKey: string; url: string }) => void
-    ) => () => void;
     openExternal: (url: string) => Promise<boolean>;
     showItemInFolder: (path: string) => Promise<boolean>;
     /** Open a local folder, or a document file (Markdown, JSON, TOML, YAML,
@@ -338,8 +327,10 @@ interface Window {
     ptyResize: (id: string, cols: number, rows: number) => Promise<boolean>;
     ptyKill:   (id: string) => Promise<boolean>;
     /** Full output a PTY has emitted so far (capped tail) — used to recover
-     *  early output dropped by an async `pty:data` listener registration. */
-    ptyBuffer: (id: string) => Promise<{ ok: boolean; data: string }>;
+     *  early output dropped by an async `pty:data` listener registration.
+     *  `ok:false` once it exited; for a while after it exited on its own,
+     *  `exited` + `exitCode` and its last output still come back. */
+    ptyBuffer: (id: string) => Promise<{ ok: boolean; data: string; exited?: boolean; exitCode?: number }>;
 
     // ── Git branch picker ──
     listGitBranches: (folder: string) => Promise<{

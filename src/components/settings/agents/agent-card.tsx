@@ -1,19 +1,26 @@
 /**
  * One tile in Settings → Agents for a CLI agent. Detection state +
  * install/login hints come from the registry-driven /api/agents/scan
- * endpoint. The Enable toggle writes the agent id into
- * ProvidersConfig.enabled_agents — Onboarding seeds the initial list,
- * Settings edits it later.
+ * endpoint (via the shared agent-scan store). The Enable toggle writes the
+ * agent id into ProvidersConfig.enabled_agents — Onboarding seeds the
+ * initial list, Settings edits it later.
  *
- * Security: this card NEVER executes the install or login command on
- * the user's behalf. The buttons copy the command to clipboard so the
- * user runs it in their own terminal — keeps Fleetify out of the
- * shell-injection blast radius and makes the action transparent.
+ * Install and Sign in run fixed commands from the backend catalog (never
+ * text the user typed): Install through the shell's installer, Sign in in a
+ * visible terminal so the user sees and drives the agent's own login. The
+ * Copy buttons offer the same commands for the user's own terminal.
  */
 import { useState, useEffect } from "react";
-import { Check, Copy, Terminal, Loader2, KeyRound, ExternalLink } from "lucide-react";
+import { Check, Copy, Terminal, Loader2, KeyRound, ExternalLink, LogIn } from "lucide-react";
 import { ProviderLogo } from "@/components/ui/provider-logo";
-import { providers as providersApi, type ProviderSpec } from "@/lib/providers-api";
+import {
+  providers as providersApi,
+  type AgentScanEntry,
+  type ProviderSpec,
+} from "@/lib/providers-api";
+import { CliLoginPanel } from "@/components/cli-login/cli-login-panel";
+import { ProviderKeyForm } from "@/components/cli-login/provider-key-form";
+import { isSigningIn, loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import { Toggle } from "@/components/settings/general/_primitives";
@@ -23,14 +30,14 @@ import { followLink } from "@/components/markdown-link";
 import "@/components/settings/settings-ui.css";
 import { checkPythonRuntime } from "@/lib/api";
 
-export interface AgentScanEntry {
-  id: string;
-  display_name: string;
-  installed: boolean;
-  authenticated: boolean;
-  path: string | null;
-  install_hint: string;
-  login_hint: string;
+export type { AgentScanEntry };
+
+/** Where an API key the user saves ends up, named the way their OS does. */
+function keyStoreName(): string {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  if (ua.includes("Mac")) return "Keychain";
+  if (ua.includes("Windows")) return "Credential Manager";
+  return "your system keyring";
 }
 
 /** Where the Gemini API key field's "Get a key from Google AI Studio" link goes. */
@@ -94,6 +101,7 @@ export function AgentCard({
   enabled,
   isDefault,
   scan,
+  scanFailed = false,
   onChanged,
   installing = false,
   installError,
@@ -110,6 +118,8 @@ export function AgentCard({
    *  switches to a read-only indicator. */
   isDefault: boolean;
   scan: AgentScanEntry | undefined;
+  /** The scan request failed: say so instead of claiming "Not installed". */
+  scanFailed?: boolean;
   onChanged: () => void;
   installing?: boolean;
   installError?: string;
@@ -140,19 +150,48 @@ export function AgentCard({
   }, [isSdk, expanded]);
   const installed = scan?.installed ?? false;
   const authenticated = scan?.authenticated ?? false;
+  // OpenCode runs its free models without any sign-in.
+  const signInRequired = scan?.auth_required ?? true;
   const installHint = scan?.install_hint || spec.install_hint;
   const loginHint = scan?.login_hint || spec.login_hint;
+  const loginKind = scan?.login_kind ?? null;
+  // The System account's sign-in, if one is running (it runs out of sight;
+  // this card shows its progress).
+  const login = useCliLoginStore((s) => s.logins[loginKey(spec.id)]);
+  const startLogin = useCliLoginStore((s) => s.start);
+  const signingIn = isSigningIn(login);
+  // A cancelled sign-in goes back to the Sign in button.
+  const shownLogin = login && login.phase !== "cancelled" ? login : undefined;
 
-  const status = !installed
+  const status = signingIn
+    ? ("testing" as const)
+    : !scan
+    ? ("needs_setup" as const)
+    : !installed
     ? ("needs_setup" as const)
     : !authenticated
     ? ("error" as const)
     : ("connected" as const);
-  const statusLabel = !installed
+  const statusLabel = signingIn
+    ? "Signing in…"
+    : !scan
+    ? scanFailed
+      ? "Couldn't check"
+      : "Checking…"
+    : !installed
     ? "Not installed"
     : !authenticated
-    ? "Login required"
-    : "Detected";
+    ? "Sign in required"
+    : signInRequired
+    ? "Signed in"
+    : "Ready";
+
+  // Sign the System account in: the real HOME, where chat sessions read the
+  // login. The agent's own login runs out of sight; the card shows the rest.
+  const onSignIn = () => {
+    setExpanded(true);
+    void startLogin(spec.id);
+  };
 
   const onCopyInstall = async () => {
     if (!installHint) return;
@@ -169,9 +208,6 @@ export function AgentCard({
       setCopiedLogin(true);
       setTimeout(() => setCopiedLogin(false), 1400);
     }
-    // Re-scan in case the user runs the login in another window — they
-    // can click "Refresh" inside the expanded card too.
-    setTimeout(onChanged, 800);
   };
 
   // SDK key save: writes to keychain via the same providers IPC the
@@ -199,6 +235,8 @@ export function AgentCard({
       setTimeout(() => {
         onChanged();
         setSavingKey(false);
+        // A chat turn waiting on the key resumes.
+        useCliLoginStore.getState().markSignedIn("antigravity-sdk");
       }, 250);
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : String(e));
@@ -259,7 +297,7 @@ export function AgentCard({
               CLI agent
             </div>
           </div>
-          <ConnectionStatusPill status={status} label={statusLabel} />
+          <ConnectionStatusPill status={status} label={statusLabel} busy={signingIn} />
           <span
             style={{
               marginLeft: 6,
@@ -308,7 +346,16 @@ export function AgentCard({
           {/* Multiple accounts: HOME-isolated logins per CLI agent. Shown once
               the binary is installed (the SDK has no on-disk login home). */}
           {!isSdk && installed && (
-            <AccountsManager providerId={spec.id} kind="cli" onChanged={onChanged} />
+            <AccountsManager
+              providerId={spec.id}
+              kind="cli"
+              providerName={spec.display_name}
+              loginKind={loginKind}
+              keyProviders={scan?.key_providers}
+              // Signed out, the card's own Sign in block below shows it.
+              systemSignInShownAbove={!authenticated && !!loginKind}
+              onChanged={onChanged}
+            />
           )}
           {/* All other agents keep the legacy install-hint block. */}
           {!isSdk && !installed && installHint && (
@@ -430,9 +477,7 @@ export function AgentCard({
                 >
                   Get a key from Google AI Studio <ExternalLink size={10} />
                 </a>
-                <span style={{ marginLeft: "auto" }}>
-                  Stored in {navigator?.userAgent?.includes("Mac") ? "Keychain" : "Credential Manager"}
-                </span>
+                <span style={{ marginLeft: "auto" }}>Stored in {keyStoreName()}</span>
               </div>
               {saveError && (
                 <div style={{ fontSize: 11, color: "rgb(248,113,113)", marginTop: 6 }}>
@@ -442,22 +487,59 @@ export function AgentCard({
             </div>
           )}
 
-          {!isSdk && installed && !authenticated && loginHint && (
+          {!isSdk && installed && !authenticated && loginKind && (
             <div>
-              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-high)", marginBottom: 6 }}>
-                Login
+              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-high)", marginBottom: 8 }}>
+                {loginKind === "provider_key" ? "Connect a model provider" : "Sign in"}
               </div>
-              <div className="s-cmd">
-                <code>{loginHint}</code>
-                <button onClick={onCopyLogin} className="s-cmd-copy">
-                  {copiedLogin ? <Check size={12} /> : <Terminal size={12} />}
-                  {copiedLogin ? "Copied" : "Copy"}
+              {loginKind === "provider_key" ? (
+                <ProviderKeyForm
+                  agentId={spec.id}
+                  name={spec.display_name}
+                  providers={scan?.key_providers ?? []}
+                  onSignedIn={onChanged}
+                />
+              ) : shownLogin ? (
+                <CliLoginPanel
+                  login={shownLogin}
+                  name={spec.display_name}
+                  onRetry={() => void startLogin(spec.id)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  style={{
+                    ...primaryBtn,
+                    width: "100%",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 8,
+                  }}
+                >
+                  <LogIn size={12} /> Sign in to {spec.display_name}
                 </button>
-              </div>
-              <div style={{ fontSize: 11, color: "var(--c-dim)", marginTop: 6 }}>
-                Run this in a terminal — Fleetify will re-scan when the
-                login finishes and the auth indicator file appears.
-              </div>
+              )}
+              {loginHint && !signingIn && (
+                <>
+                  <div style={{ fontSize: 11, color: "var(--c-dim)", margin: "10px 0 6px" }}>
+                    {loginKind === "provider_key"
+                      ? "For other providers, run this in your own terminal:"
+                      : "Or run this in your own terminal:"}
+                  </div>
+                  <div className="s-cmd">
+                    <code>{loginHint}</code>
+                    <button onClick={onCopyLogin} className="s-cmd-copy">
+                      {copiedLogin ? <Check size={12} /> : <Terminal size={12} />}
+                      {copiedLogin ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--c-dim)", marginTop: 6 }}>
+                    Fleetify checks again when you come back to this window.
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -466,6 +548,12 @@ export function AgentCard({
               <span>
                 Ready to use. Pick this agent from the chat composer's
                 tool chip or the New Agent dialog.
+                {!signInRequired && loginHint && (
+                  <>
+                    {" "}Its free models need no sign-in; to add a paid provider,
+                    run <code>{loginHint}</code> in your terminal.
+                  </>
+                )}
               </span>
               {/* SDK key rotation — opens the inline editor without
                   losing the existing key until the user saves a new one. */}

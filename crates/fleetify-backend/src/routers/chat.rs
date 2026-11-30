@@ -1011,6 +1011,9 @@ async fn run_compaction(
     }
 }
 
+/// Prefix on a re-sent prompt after a sign-in (see `run_send_flow`).
+const RESUME_MARKER: &str = "[fleet:resume]";
+
 async fn run_send_flow(
     st: AppState,
     sink: Sink,
@@ -1025,9 +1028,15 @@ async fn run_send_flow(
 
     // Hidden side-channel markers (parity): auto-intro / enhance are not
     // persisted; compaction app-owned path is Phase 3 (we still strip it).
+    // `[fleet:resume]` re-sends a prompt whose turn stopped at a sign-in card
+    // (`LoginRequired`): its user row is already saved, so it isn't again.
     let mut text = user_text;
     let mut persist_user = true;
-    for marker in ["[fleet:auto-intro]", "[fleet:enhance-prompt]"] {
+    for marker in [
+        "[fleet:auto-intro]",
+        "[fleet:enhance-prompt]",
+        RESUME_MARKER,
+    ] {
         if text.starts_with(marker) {
             text = text
                 .trim_start_matches(marker)
@@ -1167,9 +1176,11 @@ async fn run_send_flow(
         let scan = match st.agent_scan_cache.get().await {
             Some(s) => s,
             None => {
-                let s = crate::routers::providers::scan_all_agents().await;
-                st.agent_scan_cache.set(s.clone()).await;
-                s
+                st.agent_scan_cache
+                    .set(crate::routers::providers::scan_all_agents().await)
+                    .await;
+                // Read back, so the agents' own sign-in verdicts apply.
+                st.agent_scan_cache.get().await.unwrap_or_default()
             }
         };
         let cli_authed = |id: &str| {
@@ -1364,6 +1375,12 @@ async fn run_send_flow(
             return;
         }
     };
+    // A container's agent keeps its own login, so what it says about signing
+    // in doesn't describe this machine's (see the sign-in verdict below).
+    let in_container = matches!(
+        crate::services::exec_target::parse(&agent_cwd),
+        crate::services::exec_target::ExecTarget::Container { .. }
+    );
     let any_bridge: AnyBridge = match session.tool.as_str() {
         "claude-code" => {
             let mut b = ClaudeBridge::new(sid.clone(), agent_cwd.clone());
@@ -2092,6 +2109,21 @@ async fn run_send_flow(
     .await;
     let home_override =
         crate::services::accounts::resolve_home(&st.auth.pool, session.account_id.as_deref()).await;
+    // The account a sign-in card must sign in, so the retry finds the login:
+    // the session's pinned account, else the provider's main account (what
+    // resolve_env just used), else System (`None`).
+    let login_account_id: Option<String> = match session.account_id.as_deref() {
+        Some(id) if crate::services::accounts::is_system(Some(id)) => None,
+        Some(id) => Some(id.to_string()),
+        None => {
+            crate::services::accounts::default_account_for(
+                &st.auth.pool,
+                &session.tool,
+                session.user_id.as_deref().unwrap_or(""),
+            )
+            .await
+        }
+    };
     let mut bridge_ctx = crate::bridges::BridgeContext {
         model_override: if resolution.model.is_empty() {
             None
@@ -2169,6 +2201,9 @@ async fn run_send_flow(
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
+    // What this turn shows about the agent's sign-in (see below the loop).
+    let mut turn_sign_in: Option<bool> = None;
+
     while let Some(ev) = rx.recv().await {
         // Intercept AuthRequired before serialization: try to open the URL
         // in the OS default browser and flip opened_in_browser to true on
@@ -2188,11 +2223,21 @@ async fn run_send_flow(
         } else {
             ev
         };
+        turn_sign_in = crate::bridges::turn_sign_in(turn_sign_in, &ev);
 
         // Forward with session_id injected (renderer demuxes on it).
         let mut payload = ev.to_json();
         if let Value::Object(ref mut m) = payload {
             m.insert("session_id".into(), json!(sid));
+            if let BridgeEvent::LoginRequired { provider, .. } = &ev {
+                // How the card signs it in, and which account.
+                if let Some(login) = crate::providers::cli_auth::login_spec(provider) {
+                    m.insert("login_kind".into(), json!(login.kind));
+                }
+                if let Some(acc) = &login_account_id {
+                    m.insert("account_id".into(), json!(acc));
+                }
+            }
         }
         send_json(&sink, payload).await;
 
@@ -2314,6 +2359,17 @@ async fn run_send_flow(
                 .execute(&st.auth.pool)
                 .await;
             last_persist_at = std::time::Instant::now();
+        }
+    }
+
+    // The agent's own word on its sign-in feeds the agent scan, so Settings
+    // and onboarding agree with what this chat just saw. Only for the System
+    // account on this machine: that's the one the scan describes.
+    if login_account_id.is_none() && !in_container {
+        match turn_sign_in {
+            Some(false) => crate::providers::cli_auth::note_sign_in_rejected(&session.tool),
+            Some(true) => crate::providers::cli_auth::note_signed_in(&session.tool),
+            None => {}
         }
     }
 
