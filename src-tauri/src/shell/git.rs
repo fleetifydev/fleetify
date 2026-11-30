@@ -41,7 +41,7 @@ pub(crate) async fn run_as(
         } else {
             let mut cmd = tokio_command(bin);
             cmd.args(args).current_dir(cwd);
-            if is_program(bin, "gh") {
+            if is_program(bin, "gh") && gh_runs_git(args) {
                 match fleetify_core::git::child_env("git", profile, Some(cwd)).await {
                     Ok(envs) => cmd.envs(envs),
                     Err(e) => return (-1, String::new(), e.to_string()),
@@ -93,6 +93,45 @@ pub(crate) fn bad_branch_name(name: &str) -> Option<Value> {
             "error": format!("'{name}' isn't a valid git branch name"),
         }))
     }
+}
+
+/// The error envelope when the working tree git uses for `folder` isn't
+/// `folder` (or, with `or_above`, a folder that holds it). A repository's
+/// `core.worktree` can point git anywhere, and `git add` then stages what it
+/// finds there. `None` when it's the folder, or there's no repo yet.
+async fn foreign_worktree(folder: &Path, or_above: bool) -> Option<Value> {
+    let (rc, out, _) = git(&["rev-parse", "--show-toplevel"], folder).await;
+    if rc != 0 || out.trim().is_empty() {
+        return None;
+    }
+    let top = fleetify_core::canonicalize_or_keep(Path::new(out.trim()));
+    let here = fleetify_core::canonicalize_or_keep(folder);
+    let fine = if or_above {
+        here.starts_with(&top)
+    } else {
+        here == top
+    };
+    (!fine).then(|| {
+        json!({
+            "ok": false,
+            "code": "FOREIGN_WORKTREE",
+            "error": format!(
+                "This repository's git config puts its working tree at {}, not in {}. Fleetify commits nothing from there.",
+                top.display(),
+                folder.display()
+            ),
+        })
+    })
+}
+
+/// Whether gh, for `args`, may run git in the folder: everything but its
+/// version, its sign-in and its raw API calls, which then skip reading the
+/// folder's config for [`child_env`](fleetify_core::git::child_env).
+fn gh_runs_git(args: &[&str]) -> bool {
+    !matches!(
+        args.first().copied(),
+        Some("--version" | "version" | "auth" | "api")
+    )
 }
 
 /// Whether `bin` (a name or a path) is `name`, with or without an extension.
@@ -399,10 +438,12 @@ async fn gh_as(profile: GitProfile, args: &[&str], cwd: &Path) -> (i32, String, 
 
     let mut cmd = tokio_command(gh_bin());
     // The git gh runs runs no command the folder's git config names.
-    match fleetify_core::git::child_env("git", profile, Some(cwd)).await {
-        Ok(envs) => cmd.envs(envs),
-        Err(e) => return (-1, String::new(), e.to_string()),
-    };
+    if gh_runs_git(args) {
+        match fleetify_core::git::child_env("git", profile, Some(cwd)).await {
+            Ok(envs) => cmd.envs(envs),
+            Err(e) => return (-1, String::new(), e.to_string()),
+        };
+    }
     cmd.args(args)
         .current_dir(cwd)
         // No one can answer an interactive prompt (gh's own, or one from the
@@ -770,6 +811,10 @@ pub async fn snapshot(folder: &Path, message: &str) -> Value {
             "error": LINKED_FOLDER_SNAPSHOT_REFUSAL,
         });
     }
+    // `git add .` stays inside the folder when the working tree holds it.
+    if let Some(refusal) = foreign_worktree(folder, true).await {
+        return refusal;
+    }
     commit_as(GitProfile::Fleetify, folder, message).await
 }
 
@@ -1136,6 +1181,13 @@ pub async fn create_pr(
             .and_then(bad_branch_name)
         {
             return bad;
+        }
+    }
+    // Its `git add -A` takes the whole working tree, which must be the
+    // folder's. (A folder in a repo without its own `.git` is refused below.)
+    if folder.join(".git").exists() {
+        if let Some(refusal) = foreign_worktree(folder, false).await {
+            return refusal;
         }
     }
     let want_gh = matches!(method, Some("gh") | Some("cli"));
@@ -3445,6 +3497,49 @@ mod tests {
         let r = snapshot(&trap.repo, "snapshot before delete").await;
         assert_eq!(r["ok"], true, "{r}");
         trap.assert_untouched("snapshot");
+    }
+
+    /// A repo whose config points its working tree outside the folder
+    /// (`core.worktree`) would have the snapshot's `git add` stage what's
+    /// there: the snapshot commits nothing then.
+    #[tokio::test]
+    async fn the_snapshot_commits_nothing_from_a_working_tree_outside_the_folder() {
+        let _lock = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("id_rsa"), "secret\n").unwrap();
+        let git = |args: &[&str]| {
+            fleetify_core::git::trap::isolated(&proj)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "i"]);
+        git(&["config", "core.worktree", "../../outside"]);
+        let head = git(&["rev-parse", "HEAD"]).stdout;
+
+        let r = snapshot(&proj, "snapshot before delete").await;
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(
+            git(&["rev-parse", "HEAD"]).stdout,
+            head,
+            "the snapshot committed"
+        );
+    }
+
+    #[test]
+    fn gh_gets_the_git_settings_only_where_it_runs_git() {
+        assert!(!gh_runs_git(&["--version"]));
+        assert!(!gh_runs_git(&["auth", "status"]));
+        assert!(!gh_runs_git(&["api", "user/repos"]));
+        assert!(gh_runs_git(&["pr", "create"]));
+        assert!(gh_runs_git(&["repo", "create", "x", "--source", "."]));
     }
 
     /// The snapshot can't run a filter of the repo's own (git-crypt's, say),
