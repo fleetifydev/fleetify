@@ -66,6 +66,9 @@ impl Actor {
                 "what the turn in flight logged before the new epoch is left out of its replay"
             );
         }
+        if std::mem::take(&mut self.clear_pending) {
+            self.delete_old_epochs().await;
+        }
         self.anchor_turn().await;
         !self.degraded
     }
@@ -225,14 +228,22 @@ impl Actor {
 
     /// Starts a new epoch and, before it returns, deletes every record of the
     /// old ones. A turn in flight goes on in the new epoch.
+    ///
+    /// When the new epoch can't be written, the log is marked degraded, so no
+    /// position from before the clear is resumed from and a new subscription
+    /// starts afresh; the recovery's new epoch then finishes the clear.
     pub(super) async fn reset_log(&mut self) {
         if let Err(error) = self.new_epoch().await {
-            tracing::error!(
-                session_id = %self.session_id, %error,
-                "the session's log couldn't be cleared"
-            );
+            self.mark_degraded(&error);
+            self.clear_pending = true;
             return;
         }
+        self.delete_old_epochs().await;
+        self.anchor_turn().await;
+    }
+
+    /// Deletes every record of the epochs before the current one.
+    async fn delete_old_epochs(&mut self) {
         let keep_from = self.writer.meta().next_seq;
         if let Err(error) = self.shared.store.compact(&self.session_id, keep_from).await {
             tracing::error!(
@@ -240,7 +251,6 @@ impl Actor {
                 "the session's old records couldn't be deleted"
             );
         }
-        self.anchor_turn().await;
     }
 
     // ---- forgetting and shutdown ----

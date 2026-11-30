@@ -932,3 +932,42 @@ async fn a_prompt_open_when_the_log_is_cleared_is_replayed_in_the_new_epoch() {
     frames(&mut fresh, |f| is_state(f, "idle")).await;
     assert_eq!(h.driver.answers(), [Some(json!({"approved": true}))]);
 }
+
+#[tokio::test]
+async fn a_clear_that_cannot_be_written_resumes_nothing_from_before_it_and_ends_once_the_log_recovers(
+) {
+    let h = harness().await;
+    h.rt.publish("s1", tool("t1")).await;
+    h.rt.publish("s1", tool("t2")).await;
+    h.rt.state("s1").await; // both written
+    h.store.fail_writes(true);
+    h.rt.reset_log("s1").await;
+    let mut sub =
+        h.rt.subscribe("s1", Some(LogPos { epoch: 1, seq: 1 }))
+            .await;
+    let init = sub.next().await.unwrap().to_wire("s1");
+    assert_eq!(
+        init["resumed"], false,
+        "a position from before the clear isn't resumed: {init}"
+    );
+
+    h.store.fail_writes(false);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let epoch = h.store.meta("s1").await.unwrap().unwrap().epoch;
+        let old: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM records WHERE session_id = 's1' AND epoch = 1",
+        )
+        .fetch_one(h.store.pool())
+        .await
+        .unwrap();
+        if (epoch, old) == (2, 0) {
+            break; // the recovery's new epoch finished the clear
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "epoch {epoch}, {old} old records left"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

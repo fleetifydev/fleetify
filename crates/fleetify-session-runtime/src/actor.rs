@@ -218,6 +218,7 @@ pub(crate) fn spawn(
             evict_at: None,
             degraded: false,
             unkept_logged: false,
+            clear_pending: false,
             forgetting: None,
             exit: false,
         };
@@ -336,6 +337,9 @@ struct Actor {
     /// Whether a record went out unkept during this degraded spell, so that
     /// is logged once.
     unkept_logged: bool,
+    /// Set when clearing the log couldn't start its new epoch: the recovery's
+    /// new epoch deletes the old ones instead.
+    clear_pending: bool,
     /// While the session is being forgotten: what hears that its log is gone.
     /// Nothing is written while it is set.
     forgetting: Option<oneshot::Sender<()>>,

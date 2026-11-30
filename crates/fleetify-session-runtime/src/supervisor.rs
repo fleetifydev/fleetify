@@ -301,7 +301,9 @@ impl Supervisor {
     /// Starts a new epoch for the session and, before it returns, deletes
     /// every record of the old ones, so a cleared transcript leaves nothing
     /// behind in the log. The dedup rows stay, so a retried command is still a
-    /// duplicate. A turn in flight goes on in the new epoch.
+    /// duplicate. A turn in flight goes on in the new epoch. When the log
+    /// can't be written, no position from before the clear is resumed from,
+    /// and the clear is finished once the log recovers.
     pub async fn reset_log(&self, session_id: &str) {
         let (reply, done) = oneshot::channel();
         self.deliver(session_id, Msg::ResetLog { reply }).await;
