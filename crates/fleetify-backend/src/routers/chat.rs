@@ -5073,7 +5073,6 @@ mod tests {
     /// context is full, with a conversation long enough to compact: the
     /// auto-compaction gate compacts it before its next turn. Returns its
     /// messages' ids, oldest first.
-    #[cfg(unix)]
     async fn full_row(pool: &sqlx::SqlitePool, id: &str) -> Vec<String> {
         insert_minimal_session(pool, id, "Fix login").await;
         sqlx::query(
@@ -5116,6 +5115,81 @@ mod tests {
         ids
     }
 
+    /// What is open once the compaction of `full_row`'s row is over: its
+    /// conversation, in the terminal that opened it.
+    fn its_conversation_open_in_a_terminal() -> Vec<cli_sessions::AccountListing> {
+        vec![cli_sessions::AccountListing {
+            account_id: Some("system".to_string()),
+            sessions: Ok(vec![cli_sessions::LiveSession {
+                tool: "claude-code",
+                upstream_id: "conv-1".to_string(),
+                cwd: "/tmp/full".to_string(),
+                where_: cli_sessions::ExternalWhere::Terminal,
+                state: cli_sessions::ExternalState::Idle,
+                pid: Some(4242),
+                short_id: None,
+                name: None,
+                account_id: Some("system".to_string()),
+                transcript: None,
+                known_kind: true,
+                surfaceable: true,
+            }]),
+        }]
+    }
+
+    /// The poller's mark on row `id`: it found the row's conversation open
+    /// in a terminal.
+    async fn link_to_a_terminal(pool: &sqlx::SqlitePool, id: &str) {
+        sqlx::query(
+            "UPDATE sessions SET external_seen_at = '2026-11-27T10:00:00+00:00', \
+             external_where = 'terminal', external_state = 'idle' WHERE id = ?",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// I-A, on every platform: once the auto-compaction gate ran a
+    /// compaction, whatever came of it, the send is asked about again, on
+    /// the row as it is then. Here the compaction stands in for one whose
+    /// write the compactor refused: the poller links the row while it runs,
+    /// and nothing else changes. The send gets no turn.
+    #[tokio::test]
+    async fn a_send_is_asked_about_again_after_its_compaction_whatever_came_of_it() {
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let messages = full_row(&pool, "full").await;
+        let mut sent_to = session(&pool, "full").await;
+        let db = &pool;
+        let compact = move |copy: Session| async move { link_to_a_terminal(db, &copy.id).await };
+
+        let admission = compact_if_full(&pool, &sm, &mut sent_to, compact, async {
+            its_conversation_open_in_a_terminal()
+        })
+        .await;
+
+        assert_eq!(
+            admission,
+            Admission::Refused(json!({
+                "type": "external_open",
+                "session_id": "full",
+                "open": true,
+                "where": "terminal",
+                "state": "idle",
+                "release": if cfg!(unix) { "auto" } else { "guided" },
+                "can_copy": true,
+            }))
+        );
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM messages WHERE session_id = 'full' ORDER BY timestamp, rowid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, messages);
+    }
+
     /// I-A: the guard's answer before a turn ([`admit_send`]) comes before
     /// the auto-compaction gate, and a compaction is a model call of up to
     /// two minutes. The user can open the conversation in a terminal
@@ -5151,42 +5225,19 @@ mod tests {
         });
         let summarizer = crate::test_support::StandInClaude::new(&format!("{delta}\n"));
         let path = summarizer.on_path();
-        // What is open once the summary is written: the conversation, in
-        // the terminal that opened it.
-        let listings = vec![cli_sessions::AccountListing {
-            account_id: Some("system".to_string()),
-            sessions: Ok(vec![cli_sessions::LiveSession {
-                tool: "claude-code",
-                upstream_id: "conv-1".to_string(),
-                cwd: "/tmp/full".to_string(),
-                where_: cli_sessions::ExternalWhere::Terminal,
-                state: cli_sessions::ExternalState::Idle,
-                pid: Some(4242),
-                short_id: None,
-                name: None,
-                account_id: Some("system".to_string()),
-                transcript: None,
-                known_kind: true,
-                surfaceable: true,
-            }]),
-        }];
         let db = &pool;
         let compact = move |copy: Session| async move {
             let _ = crate::services::compactor::compact_session(db, &copy.id).await;
         };
 
-        let gate = compact_if_full(&pool, &sm, &mut sent_to, compact, async { listings });
+        let gate = compact_if_full(&pool, &sm, &mut sent_to, compact, async {
+            its_conversation_open_in_a_terminal()
+        });
         let terminal = async {
             // While the summary is written, the poller finds the
             // conversation open in a terminal.
             summarizer.pid().await;
-            sqlx::query(
-                "UPDATE sessions SET external_seen_at = '2026-11-27T10:00:00+00:00', \
-                 external_where = 'terminal', external_state = 'idle' WHERE id = 'full'",
-            )
-            .execute(&pool)
-            .await
-            .unwrap();
+            link_to_a_terminal(&pool, "full").await;
             summarizer.release();
         };
         let (admission, ()) = tokio::join!(gate, terminal);
