@@ -312,9 +312,11 @@ impl Supervisor {
 
     /// Writes what every actor holds and ends them, and lets go of the
     /// driver. A turn in flight is cut off where it is: the log still shows
-    /// it in flight, for the next process to reconcile. Afterwards nothing
-    /// starts an actor again: a command is refused as not ready, and a
-    /// subscription ends.
+    /// it in flight, for the next process to reconcile. What waits for a turn
+    /// is cancelled as a Stop cancels it: a queued send is recorded as
+    /// cancelled, and an external turn's runner gets a turn that has already
+    /// ended. Afterwards nothing starts an actor again: a command is refused
+    /// as not ready, and a subscription ends.
     pub async fn shutdown(&self) {
         let actors: Vec<mpsc::Sender<Msg>> = {
             let mut registry = self.registry();

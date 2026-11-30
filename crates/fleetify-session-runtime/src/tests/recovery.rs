@@ -971,3 +971,24 @@ async fn a_clear_that_cannot_be_written_resumes_nothing_from_before_it_and_ends_
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+#[tokio::test]
+async fn a_send_still_queued_at_shutdown_is_recorded_as_cancelled() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    let CommandOutcome::Accepted { pos, queued: true } =
+        h.rt.command("s1", send("c2", "two")).await
+    else {
+        panic!("c2 waits behind c1's turn")
+    };
+    h.rt.shutdown().await;
+
+    // The next process, resuming from c2's record, learns it never ran.
+    let (rt, _) = next_process(&h);
+    let mut sub = rt.subscribe("s1", Some(pos)).await;
+    let got = frames(&mut sub, |f| f["type"] == "send_cancelled").await;
+    assert_eq!(got[0]["resumed"], true, "{got:?}");
+    assert_eq!(got.last().unwrap()["command_id"], "c2");
+}

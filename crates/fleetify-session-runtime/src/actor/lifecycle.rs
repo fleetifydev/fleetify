@@ -353,13 +353,15 @@ impl Actor {
 
     /// Writes what the actor holds and ends it. A turn in flight is cut off
     /// where it is, without a state change: the log still shows it in flight,
-    /// for the next process to reconcile.
+    /// for the next process to reconcile. What waits for a turn is cancelled
+    /// as a Stop cancels it, so a send whose record is durable (and so would
+    /// be a duplicate if sent again) is recorded as never having run.
     pub(super) async fn shutdown(&mut self) {
         if let Some(abort) = self.turn.as_ref().and_then(|turn| turn.abort.as_ref()) {
             abort.abort();
         }
         self.prompts.cancel_all();
-        self.queue.clear();
+        self.cancel_queued().await;
         self.release_held();
         self.write_back().await;
         self.exit = true;
