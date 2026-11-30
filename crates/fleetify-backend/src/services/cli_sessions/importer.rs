@@ -645,7 +645,7 @@ async fn store(
     for batch in writes.chunks(BATCH) {
         let mut tx = match archived {
             Archived::Read => pool.begin().await?,
-            Archived::Skip => pool.begin_with("BEGIN IMMEDIATE").await?,
+            Archived::Skip => begin_immediate(pool).await?,
         };
         if archived == Archived::Skip && !still_importable(&mut tx, session_id).await? {
             changed.cut_short = true;
@@ -662,6 +662,22 @@ async fn store(
         tx.commit().await?;
     }
     Ok(changed)
+}
+
+/// A transaction that holds the database's write lock from its start
+/// (`BEGIN IMMEDIATE`), for a batch of the tick's import ([`store`]).
+///
+/// It begins in a task of its own, which runs to its end whatever becomes
+/// of the caller: this is safe to give up on at any point. `begin_with`
+/// isn't. Once its `BEGIN` has run, it asks the connection whether the
+/// statement took, before the `Transaction` that rolls back when dropped
+/// exists. Dropped in between, it would leave the transaction open on its
+/// pooled connection, write lock and all. A transaction nobody waits for
+/// any more is dropped once it has begun, which rolls it back.
+async fn begin_immediate(pool: &SqlitePool) -> anyhow::Result<Transaction<'static, Sqlite>> {
+    let pool = pool.clone();
+    let begun = tokio::spawn(async move { pool.begin_with("BEGIN IMMEDIATE").await }).await??;
+    Ok(begun)
 }
 
 /// Whether row `session_id` is there, not archived, and runs no turn of
@@ -1615,6 +1631,37 @@ mod tests {
         let imported = fx.imported(ROW).await;
         assert_eq!(imported.len(), BATCH + 1);
         assert_eq!(imported.last(), Some(&last));
+    }
+
+    /// Bf2: the transaction of a batch can be given up on while it begins,
+    /// its future dropped, and leaves none open behind it. One left open
+    /// would hold the database's write lock on a connection the pool hands
+    /// out again, and every write after it would wait for it in vain. Given
+    /// up on after each of its first polls in turn, on a pool of one
+    /// connection.
+    #[tokio::test]
+    async fn a_batch_given_up_on_while_it_begins_leaves_no_transaction_open() {
+        use std::future::Future;
+        let pool = crate::db::init_pool("sqlite::memory:")
+            .await
+            .expect("open in-memory db");
+        for polls in 1..=8 {
+            let mut begin = Box::pin(begin_immediate(&pool));
+            for _ in 0..polls {
+                let polled =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(begin.as_mut().poll(cx)))
+                        .await;
+                if polled.is_ready() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            drop(begin);
+
+            let again = pool.begin_with("BEGIN IMMEDIATE").await;
+
+            assert!(again.is_ok(), "given up on after {polls} polls: {again:?}");
+        }
     }
 
     #[tokio::test]
