@@ -71,12 +71,21 @@ pub struct PluginState {
     /// update and disable remove exactly those. `None` for an install made
     /// before they were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub materialized: Option<Vec<String>>,
+    pub materialized: Option<Vec<WrittenPath>>,
     /// The registry names of the MCP servers this install added, the only
     /// entries its update, secret edit, disable and uninstall may touch.
     /// `None` for an install made before they were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<Vec<String>>,
+}
+
+/// A path an install wrote into an agent's home, with a digest of what it
+/// wrote: a file the user has edited since is theirs, and stays put.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WrittenPath {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 // Manual Default so master_enabled mirrors the serde `default_true` —
@@ -187,7 +196,7 @@ pub fn set_origin(install_id: &str, source_id: &str, plugin_path: &str) -> std::
 }
 
 /// Record the paths an install wrote into the agents' homes.
-pub fn set_materialized(install_id: &str, paths: Vec<String>) -> std::io::Result<()> {
+pub fn set_materialized(install_id: &str, paths: Vec<WrittenPath>) -> std::io::Result<()> {
     update(|doc| {
         doc.plugins
             .entry(install_id.to_string())

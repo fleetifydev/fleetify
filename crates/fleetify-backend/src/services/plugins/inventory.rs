@@ -303,6 +303,28 @@ fn stems_with_ext(dir: &Path, exts: &[&str]) -> std::io::Result<Vec<String>> {
     Ok(out.into_iter().collect())
 }
 
+/// A digest of a file, or of every file under a directory with its
+/// relative path: what the installer records for each path it writes.
+pub(crate) fn digest_path(path: &Path) -> std::io::Result<String> {
+    let mut h = Sha256::new();
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for ent in walkdir::WalkDir::new(path).follow_links(false) {
+        let ent = ent.map_err(std::io::Error::other)?;
+        if ent.file_type().is_file() {
+            files.push(ent.into_path());
+        }
+    }
+    files.sort();
+    for f in files {
+        let rel = f.strip_prefix(path).unwrap_or(&f);
+        h.update(rel.to_string_lossy().as_bytes());
+        h.update([0u8]);
+        h.update(std::fs::read(&f)?);
+        h.update([0u8]);
+    }
+    Ok(hex(&h.finalize()))
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

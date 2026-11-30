@@ -311,18 +311,43 @@ fn materialize_providers(
     (materialization, written)
 }
 
+/// Record the paths an install wrote, each with a digest of what it wrote.
 fn record_materialized(install_id: &str, paths: Vec<String>) {
-    if let Err(e) = super::state::set_materialized(install_id, paths) {
+    let written = paths
+        .into_iter()
+        .map(|path| super::state::WrittenPath {
+            digest: inventory::digest_path(std::path::Path::new(&path)).ok(),
+            path,
+        })
+        .collect();
+    if let Err(e) = super::state::set_materialized(install_id, written) {
         tracing::warn!(target: "plugins.installer", "recording {install_id}'s files failed: {e}");
     }
 }
 
 /// Remove what this install wrote into the agents' homes: the paths it
-/// recorded. An install made before paths were recorded falls back to the
-/// paths its files would write.
+/// recorded, unless one was edited after it was written (its digest no
+/// longer matches): that one is the user's now, and stays. An install made
+/// before paths were recorded falls back to the paths its files would write.
 fn remove_materialized(install_id: &str, install_path: &std::path::Path) {
     match super::state::get(install_id).materialized {
-        Some(paths) => {
+        Some(written) => {
+            let mut paths = Vec::new();
+            for w in written {
+                let path = std::path::Path::new(&w.path);
+                if std::fs::symlink_metadata(path).is_err() {
+                    continue;
+                }
+                if w.digest.is_some() && inventory::digest_path(path).ok() != w.digest {
+                    tracing::info!(
+                        target: "plugins.installer",
+                        "leaving {} in place: it was edited after {install_id} wrote it",
+                        w.path
+                    );
+                    continue;
+                }
+                paths.push(w.path);
+            }
             let _ = materializers::unmaterialize(&materializers::MaterializationResult {
                 paths,
                 ..Default::default()
@@ -1068,7 +1093,9 @@ mod tests {
         );
         assert!(theirs.join("SKILL.md").is_file());
         assert_eq!(
-            super::super::state::get("demo").materialized,
+            super::super::state::get("demo")
+                .materialized
+                .map(|w| w.into_iter().map(|w| w.path).collect::<Vec<_>>()),
             Some(vec![theirs.to_string_lossy().into_owned()])
         );
 
@@ -1311,6 +1338,45 @@ mod tests {
             .await
             .unwrap();
         assert!(!skill.exists() && !mounted());
+    }
+
+    /// Regression: turning a plugin off or removing it deleted the files it
+    /// had written even after the user edited them. A file whose content no
+    /// longer matches what was written is left alone, and is the user's.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn files_the_user_edited_are_never_removed() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let skill = home.path().join(".claude/skills/demo-s");
+        let command = home.path().join(".claude/commands/demo-go.md");
+        std::fs::write(skill.join("SKILL.md"), "my notes").unwrap();
+
+        set_enabled("demo", false).unwrap();
+        assert!(!command.exists(), "an untouched file goes");
+        assert_eq!(
+            std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+            "my notes"
+        );
+
+        set_enabled("demo", true).unwrap();
+        assert!(command.is_file());
+        uninstall("demo").unwrap();
+        assert!(!command.exists());
+        assert_eq!(
+            std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+            "my notes"
+        );
     }
 
     /// Installs made before their files and servers were recorded get them
