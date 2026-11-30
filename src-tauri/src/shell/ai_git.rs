@@ -1102,7 +1102,7 @@ const MAX_RECOVERY_COMMAND: usize = 300;
 /// What the recovery checks know of the repository a recovery runs in.
 #[derive(Debug, Default, Clone)]
 pub struct RecoveryContext {
-    /// The remotes configured in it (`git remote`).
+    /// The remotes configured in it with a URL ([`remotes_with_a_url`]).
     pub remotes: Vec<String>,
     /// The branches a push to which is rated high: the base branch, and the
     /// default branch of `origin`.
@@ -1117,13 +1117,14 @@ pub struct RecoveryContext {
 /// branch is `base`.
 pub async fn recovery_context(folder: &Path, base: &str) -> RecoveryContext {
     let timeout = Duration::from_secs(5);
-    let (ok, out) = git_out(folder, &["remote"], timeout).await;
+    let (ok, out) = git_out(
+        folder,
+        &["config", "--get-regexp", r"^remote\..*\.url$"],
+        timeout,
+    )
+    .await;
     let remotes = if ok {
-        out.lines()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(String::from)
-            .collect()
+        remotes_with_a_url(&out)
     } else {
         Vec::new()
     };
@@ -1154,6 +1155,27 @@ pub async fn recovery_context(folder: &Path, base: &str) -> RecoveryContext {
         current_branch,
         lfs_installed: which::which("git-lfs").is_ok(),
     }
+}
+
+/// The remotes `git config --get-regexp '^remote\..*\.url$'` lists with a
+/// URL (`remote.<name>.url <url>`, one a line). `git remote` would also list
+/// a remote section that sets no URL, such as one that only sets `prune`.
+fn remotes_with_a_url(config: &str) -> Vec<String> {
+    let mut remotes: Vec<String> = Vec::new();
+    for line in config.lines() {
+        let Some((key, url)) = line.split_once(' ') else {
+            continue;
+        };
+        let name = key
+            .strip_prefix("remote.")
+            .and_then(|rest| rest.strip_suffix(".url"));
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            if !url.trim().is_empty() && !remotes.iter().any(|r| r == name) {
+                remotes.push(name.to_string());
+            }
+        }
+    }
+    remotes
 }
 
 /// A recovery the app agreed to run: what it runs, and the risk the app
@@ -2016,6 +2038,19 @@ mod tests {
                 "{command:?} was accepted"
             );
         }
+    }
+
+    /// Only a remote with a URL counts: a section that sets other keys
+    /// alone, or an empty URL, configures none.
+    #[test]
+    fn only_remotes_with_a_url_count() {
+        let config = "remote.origin.url https://github.com/o/r.git\n\
+                      remote.fork.url git@github.com:me/r.git\n\
+                      remote.my.mirror.url /srv/mirror.git\n\
+                      remote.empty.url \n\
+                      remote.origin.url https://github.com/o/r.git\n";
+        assert_eq!(remotes_with_a_url(config), ["origin", "fork", "my.mirror"]);
+        assert!(remotes_with_a_url("").is_empty());
     }
 
     /// `git lfs` runs only where git-lfs is installed: without it, git

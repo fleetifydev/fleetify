@@ -4889,39 +4889,85 @@ mod tests {
         );
     }
 
-    /// A remote a recovery pushes to is a remote the repository has
-    /// configured, never a folder of the project with that name. Here two
-    /// such folders, `upstream` and `origin`, are bare repositories whose
-    /// `pre-receive` hooks leave a marker, in a repository with no remote.
+    /// Git's global and system configuration for a test that builds
+    /// repositories and pushes: a global file of the test's own holding
+    /// `global`, and no system file, so no setting of the machine the tests
+    /// run on changes what the test sees. Put back as it was when dropped.
+    /// One such test runs at a time; others that run git meanwhile see the
+    /// same file, which sets nothing they depend on.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_recovery_pushes_only_to_a_configured_remote() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = tmp.path().join("proj");
-        std::fs::create_dir(&repo).unwrap();
-        let git_ok = |args: &'static [&'static str], dir: std::path::PathBuf| async move {
-            git::run("git", args, &dir, std::time::Duration::from_secs(20))
-                .await
-                .0
-                == 0
-        };
-        if !git_ok(&["init", "-b", "main"], repo.clone()).await {
-            return; // no usable git here
+    struct IsolatedGitConfig {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _dir: tempfile::TempDir,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(unix)]
+    impl IsolatedGitConfig {
+        fn new(global: &str) -> Self {
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let lock = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("gitconfig");
+            std::fs::write(&file, global).unwrap();
+            let names = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"];
+            let saved = names
+                .iter()
+                .map(|name| (*name, std::env::var_os(name)))
+                .collect();
+            std::env::set_var("GIT_CONFIG_GLOBAL", &file);
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+            Self {
+                saved,
+                _dir: dir,
+                _lock: lock,
+            }
         }
-        assert!(git_ok(&["config", "user.email", "t@x"], repo.clone()).await);
-        assert!(git_ok(&["config", "user.name", "T"], repo.clone()).await);
-        let marker = tmp.path().join("hook-ran");
-        for name in ["upstream", "origin"] {
-            assert!(
-                git_ok(&["init", "--bare", "-q"], {
-                    let bare = repo.join(name);
-                    std::fs::create_dir(&bare).unwrap();
-                    bare
-                })
-                .await
-            );
-            let hook = repo.join(name).join("hooks").join("pre-receive");
+    }
+
+    #[cfg(unix)]
+    impl Drop for IsolatedGitConfig {
+        fn drop(&mut self) {
+            for (name, value) in self.saved.drain(..) {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    /// Whether `git args` succeeds in `dir`.
+    #[cfg(unix)]
+    async fn git_ok(args: &[&str], dir: &std::path::Path) -> bool {
+        git::run("git", args, dir, std::time::Duration::from_secs(20))
+            .await
+            .0
+            == 0
+    }
+
+    /// A repository at `<tmp>/proj` with one commit, holding a bare
+    /// repository in a folder of each of `names`, committed too, whose
+    /// `pre-receive` hook creates `marker`. `None` without a usable git.
+    #[cfg(unix)]
+    async fn repo_with_bare_folders(
+        tmp: &std::path::Path,
+        names: &[&str],
+        marker: &std::path::Path,
+    ) -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tmp.join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        if !git_ok(&["init", "-b", "main"], &repo).await {
+            return None;
+        }
+        assert!(git_ok(&["config", "user.email", "t@x"], &repo).await);
+        assert!(git_ok(&["config", "user.name", "T"], &repo).await);
+        for name in names {
+            let bare = repo.join(name);
+            std::fs::create_dir(&bare).unwrap();
+            assert!(git_ok(&["init", "--bare", "-q"], &bare).await);
+            let hook = bare.join("hooks").join("pre-receive");
             std::fs::write(
                 &hook,
                 format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
@@ -4929,8 +4975,34 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert!(git_ok(&["add", "-A"], repo.clone()).await);
-        assert!(git_ok(&["commit", "-q", "-m", "vendored"], repo.clone()).await);
+        assert!(git_ok(&["add", "-A"], &repo).await);
+        assert!(git_ok(&["commit", "-q", "-m", "vendored"], &repo).await);
+        Some(repo)
+    }
+
+    /// Whether `result` is a recovery the app refused before running it.
+    fn refused(result: &serde_json::Value) -> bool {
+        result["ok"] == false
+            && result["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with("recovery refused: "))
+    }
+
+    /// A remote a recovery pushes to is a remote the repository has
+    /// configured, never a folder of the project with that name. Here two
+    /// such folders, `upstream` and `origin`, are bare repositories whose
+    /// `pre-receive` hooks leave a marker, in a repository with no remote.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_recovery_pushes_only_to_a_configured_remote() {
+        let _git = IsolatedGitConfig::new("");
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("hook-ran");
+        let Some(repo) = repo_with_bare_folders(tmp.path(), &["upstream", "origin"], &marker).await
+        else {
+            return; // no usable git here
+        };
         let folder = repo.to_string_lossy().into_owned();
 
         let custom = git_apply_recovery(
@@ -4946,27 +5018,56 @@ mod tests {
 
         assert!(!marker.exists(), "a committed repository's hook ran");
         for result in [custom, named, forced] {
-            assert_eq!(result["ok"], false, "{result}");
-            let error = result["error"].as_str().unwrap_or_default();
-            assert!(error.starts_with("recovery refused: "), "{error}");
+            assert!(refused(&result), "{result}");
         }
 
         // With `origin` configured, the push goes where it points, and the
         // folder of that name stays out of it.
         let remote = tmp.path().join("remote.git");
         std::fs::create_dir(&remote).unwrap();
-        assert!(git_ok(&["init", "--bare", "-q"], remote.clone()).await);
-        let added = git::run(
-            "git",
-            &["remote", "add", "origin", &remote.to_string_lossy()],
-            &repo,
-            std::time::Duration::from_secs(20),
-        )
-        .await;
-        assert_eq!(added.0, 0, "{}", added.2);
+        assert!(git_ok(&["init", "--bare", "-q"], &remote).await);
+        assert!(
+            git_ok(
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+                &repo
+            )
+            .await
+        );
         let pushed = git_apply_recovery(folder, "set-upstream".into(), None, None).await;
         assert_eq!(pushed["ok"], true, "{pushed}");
         assert!(!marker.exists(), "a committed repository's hook ran");
+    }
+
+    /// A remote section with no URL configures no remote: with a global
+    /// `[remote "origin"]` that only sets `prune`, `origin` is still just a
+    /// folder of the project, and nothing is pushed to it.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_remote_section_without_a_url_is_no_remote() {
+        let _git = IsolatedGitConfig::new("[remote \"origin\"]\n\tprune = true\n");
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("hook-ran");
+        let Some(repo) = repo_with_bare_folders(tmp.path(), &["origin"], &marker).await else {
+            return; // no usable git here
+        };
+        let folder = repo.to_string_lossy().into_owned();
+
+        let ctx = ai_git::recovery_context(&repo, "main").await;
+        let named = git_apply_recovery(folder.clone(), "set-upstream".into(), None, None).await;
+        let custom = git_apply_recovery(
+            folder,
+            "custom-command".into(),
+            None,
+            Some("git push origin HEAD".into()),
+        )
+        .await;
+
+        assert!(!marker.exists(), "a committed repository's hook ran");
+        assert!(ctx.remotes.is_empty(), "{:?}", ctx.remotes);
+        for result in [named, custom] {
+            assert!(refused(&result), "{result}");
+        }
     }
 
     #[test]
