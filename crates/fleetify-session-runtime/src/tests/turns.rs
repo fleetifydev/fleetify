@@ -927,3 +927,113 @@ async fn a_send_made_after_a_stop_waits_and_runs_once_the_turn_has_ended() {
     settle(&h.rt, "s1", SessionState::Running).await;
     assert_eq!(h.driver.turns_started(), ["c1", "c3"]);
 }
+
+/// A driver whose turns run until they are interrupted, and whose interrupt
+/// and control each wait for a permit of their own: a host that takes its time.
+struct Gated {
+    current: std::sync::Mutex<String>,
+    started: std::sync::Mutex<Vec<String>>,
+    interrupted_on: std::sync::Mutex<Vec<String>>,
+    interrupt_gate: tokio::sync::Semaphore,
+    control_gate: tokio::sync::Semaphore,
+}
+
+impl Gated {
+    fn started(&self) -> Vec<String> {
+        self.started.lock().unwrap().clone()
+    }
+    fn interrupted_on(&self) -> Vec<String> {
+        self.interrupted_on.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl TurnDriver for Gated {
+    async fn run_turn(&self, ctx: TurnContext, input: TurnInput) -> TurnEnd {
+        *self.current.lock().unwrap() = input.command_id.clone();
+        self.started.lock().unwrap().push(input.command_id);
+        ctx.mark_running().await;
+        while !ctx.is_interrupted() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        TurnEnd::Completed
+    }
+    async fn interrupt(&self, _session_id: &str) {
+        self.interrupt_gate.acquire().await.unwrap().forget();
+        let current = self.current.lock().unwrap().clone();
+        self.interrupted_on.lock().unwrap().push(current);
+    }
+    async fn stop(&self, _session_id: &str) {}
+    async fn control(&self, _session_id: &str, op: ControlOp) -> Result<Option<Value>, String> {
+        self.control_gate.acquire().await.unwrap().forget();
+        match op {
+            ControlOp::SetModel(model) => Ok(Some(json!({"type": "model_set", "model": model}))),
+            _ => Ok(None),
+        }
+    }
+}
+
+async fn gated(cfg: RuntimeConfig) -> (std::sync::Arc<Supervisor>, std::sync::Arc<Gated>) {
+    let store = LogStore::open_in_memory().await.unwrap();
+    let rt = Supervisor::new(store, cfg, ManualClock::at(1_000_000));
+    let driver = std::sync::Arc::new(Gated {
+        current: Default::default(),
+        started: Default::default(),
+        interrupted_on: Default::default(),
+        interrupt_gate: tokio::sync::Semaphore::new(0),
+        control_gate: tokio::sync::Semaphore::new(0),
+    });
+    rt.install_driver(driver.clone());
+    (rt, driver)
+}
+
+#[tokio::test]
+async fn a_slow_driver_interrupt_holds_the_next_turn_until_it_returns() {
+    let (rt, driver) = gated(RuntimeConfig::default()).await;
+    rt.command("s1", send("c1", "one")).await;
+    settle(&rt, "s1", SessionState::Running).await;
+    rt.command("s1", send("c2", "two")).await;
+    assert!(matches!(
+        rt.command("s1", op("i1", Op::Interrupt)).await,
+        CommandOutcome::Accepted { .. }
+    ));
+    assert_eq!(
+        rt.state("s1").await,
+        SessionState::Idle,
+        "c1 has ended, and c2 waits for the interrupt to return"
+    );
+    driver.interrupt_gate.add_permits(1);
+    settle(&rt, "s1", SessionState::Running).await;
+    assert_eq!(driver.started(), ["c1", "c2"]);
+    assert_eq!(
+        driver.interrupted_on(),
+        ["c1"],
+        "the interrupt reached only c1"
+    );
+}
+
+#[tokio::test]
+async fn a_driver_interrupt_that_never_returns_holds_the_next_turn_only_for_the_grace() {
+    let grace = Duration::from_millis(100);
+    let (rt, driver) = gated(RuntimeConfig {
+        turn_grace: grace,
+        ..Default::default()
+    })
+    .await;
+    rt.command("s1", send("c1", "one")).await;
+    settle(&rt, "s1", SessionState::Running).await;
+    rt.command("s1", send("c2", "two")).await;
+    let interrupted = tokio::time::Instant::now();
+    rt.command("s1", op("i1", Op::Interrupt)).await;
+    settle(&rt, "s1", SessionState::Running).await;
+    assert!(
+        interrupted.elapsed() >= grace,
+        "c2 started {:?} after the interrupt",
+        interrupted.elapsed()
+    );
+    assert_eq!(driver.started(), ["c1", "c2"]);
+    assert!(
+        driver.interrupted_on().is_empty(),
+        "the interrupt never returned"
+    );
+}

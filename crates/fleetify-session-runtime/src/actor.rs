@@ -70,6 +70,10 @@ pub(crate) enum Msg {
         turn: u64,
         outcome: Outcome,
     },
+    /// The driver's interrupt or stop numbered `call` has returned.
+    HaltCallDone {
+        call: u64,
+    },
 }
 
 /// How a turn's task finished.
@@ -104,6 +108,8 @@ pub(crate) fn spawn(shared: Arc<Shared>, session_id: String) -> mpsc::Sender<Msg
             queue: VecDeque::new(),
             turn: None,
             turns: 0,
+            halt_calls: Vec::new(),
+            calls: 0,
             subs: Vec::new(),
             tick_at: None,
             flush_at: None,
@@ -117,7 +123,8 @@ pub(crate) fn spawn(shared: Arc<Shared>, session_id: String) -> mpsc::Sender<Msg
 /// Called once an Interrupt or a Stop has been carried out.
 type Done = Box<dyn FnOnce() + Send>;
 
-/// A send waiting for the turn in flight to end.
+/// A send waiting for its turn: behind the turn in flight, or behind a call to
+/// the driver that holds turns back.
 struct Queued {
     command_id: String,
     text: String,
@@ -146,12 +153,21 @@ struct Halt {
     done: Vec<Done>,
 }
 
+/// A call to the driver's interrupt or stop that hasn't returned. It holds
+/// back the next turn until it returns, or until the grace since it was made
+/// is over, so it can't reach a turn that starts after it.
+struct HaltCall {
+    call: u64,
+    deadline: Instant,
+}
+
 /// What woke the actor.
 enum Event {
     Msg(Msg),
     Tick,
     Flush,
     Grace,
+    HaltCallsDue,
 }
 
 struct Actor {
@@ -167,6 +183,10 @@ struct Actor {
     turn: Option<Turn>,
     /// The last turn number handed out.
     turns: u64,
+    /// The driver's interrupts and stops still under way.
+    halt_calls: Vec<HaltCall>,
+    /// The last number handed out to a call to the driver.
+    calls: u64,
     subs: Vec<mpsc::Sender<SubEvent>>,
     /// When the held stream chunk is released.
     tick_at: Option<Instant>,
@@ -192,6 +212,7 @@ impl Actor {
                 .as_ref()
                 .and_then(|turn| turn.halt.as_ref())
                 .map(|halt| halt.deadline);
+            let halt_calls_due = self.halt_calls.iter().map(|call| call.deadline).min();
             // Every branch only picks the event; a flush, which isn't
             // cancel-safe, runs after the select, never inside it.
             let event = tokio::select! {
@@ -202,6 +223,7 @@ impl Actor {
                 () = sleep_until(self.tick_at) => Event::Tick,
                 () = sleep_until(self.flush_at) => Event::Flush,
                 () = sleep_until(grace) => Event::Grace,
+                () = sleep_until(halt_calls_due) => Event::HaltCallsDue,
             };
             match event {
                 Event::Msg(msg) => self.handle(msg).await,
@@ -210,6 +232,11 @@ impl Actor {
                     let _ = self.flush().await;
                 }
                 Event::Grace => self.cut_off().await,
+                Event::HaltCallsDue => {
+                    let now = Instant::now();
+                    self.halt_calls.retain(|call| call.deadline > now);
+                    self.start_next().await;
+                }
             }
             self.arm_flush();
         }
@@ -238,6 +265,10 @@ impl Actor {
                 if self.is_current(turn) {
                     self.end_turn(outcome).await;
                 }
+            }
+            Msg::HaltCallDone { call } => {
+                self.halt_calls.retain(|c| c.call != call);
+                self.start_next().await;
             }
         }
     }
@@ -296,21 +327,18 @@ impl Actor {
                 if self.shared.driver.get().is_none() {
                     return not_ready(reply);
                 }
-                let queued = self.turn.is_some();
+                let queued = !self.may_start_turn() || !self.queue.is_empty();
                 let payload = wire::command_payload(&id, kind, queued, Some(&text));
                 let Some(pos) = self.record_command(&id, expires_at_ms, payload, None).await else {
                     return not_ready(reply);
                 };
                 let _ = reply.send(CommandOutcome::Accepted { pos, queued });
-                if queued {
-                    self.queue.push_back(Queued {
-                        command_id: id,
-                        text,
-                        seq: pos.seq,
-                    });
-                } else {
-                    self.start_turn(id, text, pos.seq).await;
-                }
+                self.queue.push_back(Queued {
+                    command_id: id,
+                    text,
+                    seq: pos.seq,
+                });
+                self.start_next().await;
             }
             Op::Interrupt | Op::Stop => {
                 let payload = wire::command_payload(&id, kind, false, None);
@@ -581,17 +609,29 @@ impl Actor {
     }
 
     /// Asks the driver to interrupt or stop the session, in a task of its own:
-    /// the actor never waits on it.
-    fn call_driver(&self, stop: bool) {
+    /// the actor never waits on it. The call is outstanding until it returns,
+    /// or until the grace since it was made is over, and no turn starts while
+    /// it is, so it can't reach a turn that starts after it.
+    fn call_driver(&mut self, stop: bool) {
         let Some(driver) = self.shared.driver.get().cloned() else {
             return;
         };
+        self.calls += 1;
+        let call = self.calls;
+        self.halt_calls.push(HaltCall {
+            call,
+            deadline: Instant::now() + self.shared.cfg.turn_grace,
+        });
         let session_id = self.session_id.clone();
+        let me = self.me.clone();
         tokio::spawn(async move {
             if stop {
                 driver.stop(&session_id).await;
             } else {
                 driver.interrupt(&session_id).await;
+            }
+            if let Some(tx) = me.upgrade() {
+                let _ = tx.send(Msg::HaltCallDone { call }).await;
             }
         });
     }
@@ -640,6 +680,20 @@ impl Actor {
         self.upkeep(turn.start_seq).await;
         if let Some(halt) = turn.halt {
             halt.done.into_iter().for_each(|done| done());
+        }
+        self.start_next().await;
+    }
+
+    /// Whether a turn may start now: none is in flight, and no call to the
+    /// driver's interrupt or stop is still under way.
+    fn may_start_turn(&self) -> bool {
+        self.turn.is_none() && self.halt_calls.is_empty()
+    }
+
+    /// Starts the next queued send's turn, when nothing holds it back.
+    async fn start_next(&mut self) {
+        if !self.may_start_turn() {
+            return;
         }
         if let Some(next) = self.queue.pop_front() {
             self.start_turn(next.command_id, next.text, next.seq).await;
