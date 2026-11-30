@@ -10,7 +10,7 @@
 
 <p align="center">
   <b>Her model. Her ajan. Tek pencere.</b><br>
-  Yapay zekâ ajanları için komuta merkezi: Claude Code, Codex, OpenCode ve diğerlerini tek ekrandan başlatın, yönlendirin ve takip edin.
+  Yapay zekâ ajanları için komuta merkezi. Claude Code, Codex, OpenCode ve diğerlerini tek ekrandan başlatın, yönlendirin ve takip edin.
 </p>
 
 <p align="center">

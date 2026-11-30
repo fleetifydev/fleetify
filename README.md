@@ -12,7 +12,7 @@
 
 <p align="center">
   <b>Every model. Every agent. One window.</b><br>
-  A command center for AI agents: launch, steer and watch Claude Code, Codex, OpenCode and more from one screen.
+  A command center for AI agents. Launch, steer and watch Claude Code, Codex, OpenCode and more from one screen.
 </p>
 
 <p align="center">
