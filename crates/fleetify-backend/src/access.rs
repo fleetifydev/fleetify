@@ -9,8 +9,9 @@
 //!   `127.0.0.1:<port>` or `localhost:<port>`.
 //! - A request that carries an `Origin` header has to come from one of the
 //!   app's own origins ([`app_origins`]), in every build and mode: a web page
-//!   in a browser can't call the backend, sockets included. Scripts and the
-//!   helper processes send no `Origin`.
+//!   in a browser can't call the backend, sockets included. Scripts send no
+//!   `Origin`. The internal routes are exempt: their handlers check the
+//!   internal secret, and an agent CLI's HTTP client may send an `Origin`.
 //! - An API request also needs this run's [`ApiToken`]. The shell makes it
 //!   at startup, passes it to [`crate::serve`] and gives it to the renderer
 //!   over IPC (`backend_api_token`). It travels in the `X-Fleetify-Token`
@@ -158,7 +159,11 @@ pub enum Verdict {
 /// 1. A request addressed to another host is refused (`"host"`).
 /// 2. A request with an `Origin` header that isn't one of the app's own
 ///    ([`AccessPolicy::origins`]) is refused (`"origin"`), whether or not
-///    the token is required.
+///    the token is required, except under `/api/internal/`. Those handlers
+///    check the internal secret, a custom header (`X-Fleet-Internal`, or a
+///    Bearer token for the permission server) that a page can't send
+///    cross-origin without a CORS preflight, which the backend never grants.
+///    An agent CLI's HTTP client may send an `Origin` of its own.
 /// 3. Without the token requirement, everything else is allowed.
 /// 4. These need no token:
 ///    - `GET`/`HEAD /healthz`;
@@ -179,9 +184,10 @@ pub fn decide(facts: &RequestFacts<'_>, policy: &AccessPolicy) -> Verdict {
     if !host_allowed(facts.host, policy.port) {
         return Verdict::Forbidden("host");
     }
-    if facts
-        .origin
-        .is_some_and(|origin| !origin_allowed(origin, &policy.origins))
+    if !is_internal(facts.path)
+        && facts
+            .origin
+            .is_some_and(|origin| !origin_allowed(origin, &policy.origins))
     {
         return Verdict::Forbidden("origin");
     }
@@ -210,6 +216,12 @@ fn origin_allowed(origin: &str, origins: &[String]) -> bool {
     origins.iter().any(|own| own.eq_ignore_ascii_case(origin))
 }
 
+/// The internal routes, whose handlers check the internal secret: rules 2
+/// and 4 of [`decide`].
+fn is_internal(path: &str) -> bool {
+    path.starts_with("/api/internal/")
+}
+
 /// Rule 4 of [`decide`].
 fn needs_no_token(facts: &RequestFacts<'_>) -> bool {
     let (method, path) = (facts.method, facts.path);
@@ -218,7 +230,7 @@ fn needs_no_token(facts: &RequestFacts<'_>) -> bool {
         .iter()
         .any(|prefix| path.starts_with(prefix));
     (read && (path == crate::HEALTH_PATH || !api))
-        || path.starts_with("/api/internal/")
+        || is_internal(path)
         || (*method == Method::GET && path == MCP_AUTH_CALLBACK_PATH)
         || (*method == Method::POST && path == crate::ui::CSP_REPORT_PATH)
 }
@@ -775,18 +787,14 @@ mod tests {
                     "{origin:?}, token required: {token_required}"
                 );
             }
-            // On every path: a POST with the header token, an internal
-            // route, the UI and /healthz.
+            // On every other path: a POST with the header token, the UI and
+            // /healthz.
             let evil = Some("https://evil.example");
             for facts in [
                 RequestFacts {
                     header_token: Some(token),
                     origin: evil,
                     ..facts(&post, "/api/sessions")
-                },
-                RequestFacts {
-                    origin: evil,
-                    ..facts(&post, "/api/internal/dispatch")
                 },
                 RequestFacts {
                     origin: evil,
@@ -812,6 +820,65 @@ mod tests {
             ),
             Verdict::Forbidden("host")
         );
+    }
+
+    #[test]
+    fn the_internal_routes_take_any_origin_and_every_other_api_route_doesnt() {
+        // The internal routes' handlers check the internal secret, a custom
+        // header a page can't send cross-origin without a preflight the
+        // backend never grants; an agent CLI's HTTP client may send an
+        // Origin of its own.
+        let (get, post) = (Method::GET, Method::POST);
+        for token_required in [true, false] {
+            let policy = policy(token_required);
+            for origin in ["https://evil.example", "null", ""] {
+                for (method, path) in [
+                    (&post, "/api/internal/dispatch"),
+                    (&post, "/api/internal/mcp/permission/s1"),
+                    (&get, "/api/internal/browser/action"),
+                ] {
+                    assert_eq!(
+                        decide(
+                            &RequestFacts {
+                                origin: Some(origin),
+                                ..facts(method, path)
+                            },
+                            &policy
+                        ),
+                        Verdict::Allow,
+                        "{method} {path} from {origin:?}, token required: {token_required}"
+                    );
+                }
+                // The same Origin on an API route, with the token, and on a
+                // path that only starts like the internal prefix.
+                for path in ["/api/sessions", "/api/internalx", "/api/internal"] {
+                    assert_eq!(
+                        decide(
+                            &RequestFacts {
+                                header_token: Some(policy.token.as_str()),
+                                origin: Some(origin),
+                                ..facts(&post, path)
+                            },
+                            &policy
+                        ),
+                        Verdict::Forbidden("origin"),
+                        "{path} from {origin:?}, token required: {token_required}"
+                    );
+                }
+            }
+            // The host is still checked first.
+            assert_eq!(
+                decide(
+                    &RequestFacts {
+                        host: Some("evil.example:8765"),
+                        origin: Some("https://evil.example"),
+                        ..facts(&post, "/api/internal/dispatch")
+                    },
+                    &policy
+                ),
+                Verdict::Forbidden("host")
+            );
+        }
     }
 
     #[test]
