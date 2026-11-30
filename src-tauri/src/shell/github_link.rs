@@ -358,7 +358,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
     let client = fleetify_core::tls::http_client_builder()
         .timeout(poll_timeout)
         .build()
-        .unwrap_or_default();
+        .unwrap_or_else(|_| fleetify_core::tls::http_client());
     let poll_url_template = format!("{}/api/integrations/github/link/poll", issuer);
     tracing::info!(
         target: LOG_TARGET,

@@ -140,7 +140,7 @@ fn http() -> &'static reqwest::Client {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .build()
-            .unwrap_or_default()
+            .unwrap_or_else(|_| fleetify_core::tls::http_client())
     })
 }
 

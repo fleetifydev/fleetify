@@ -54,25 +54,40 @@ fn trusted_roots() -> rustls::RootCertStore {
 /// Reads the system's store on a background thread, so the first request
 /// doesn't wait for it. Clients built meanwhile wait for the same read.
 pub fn preload_in_background() {
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("tls-roots".into())
         .spawn(|| {
             client_config();
         });
+    if let Err(error) = spawned {
+        // Nothing is lost: the first client reads the store itself.
+        tracing::debug!(%error, "couldn't start the thread that reads the system's certificate store");
+    }
 }
 
 /// A reqwest client builder for servers outside this machine, in place of
 /// `reqwest::Client::builder()`.
+///
+/// Its TLS settings are fixed, so the builder's own TLS options have no
+/// effect on it: `add_root_certificate`, `tls_built_in_root_certs`,
+/// `danger_accept_invalid_certs`, `min_tls_version`, `max_tls_version`,
+/// `tls_sni` and `identity`. Its connections offer no ALPN protocol, which
+/// suits HTTP/1.1, the only version reqwest is built with here.
 pub fn http_client_builder() -> reqwest::ClientBuilder {
-    // The one place a client may start from reqwest's own builder.
-    #[allow(clippy::disallowed_methods)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place a client for servers outside this machine starts from reqwest's own builder"
+    )]
     let builder = reqwest::Client::builder();
     builder.use_preconfigured_tls(rustls::ClientConfig::clone(&client_config()))
 }
 
 /// A reqwest client for servers outside this machine, in place of
-/// `reqwest::Client::new()`. Like it, it panics only if the client can't be
-/// built at all.
+/// `reqwest::Client::new()`.
+///
+/// # Panics
+///
+/// Like `reqwest::Client::new()`, only if the client can't be built at all.
 pub fn http_client() -> reqwest::Client {
     http_client_builder()
         .build()

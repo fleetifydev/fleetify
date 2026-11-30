@@ -245,7 +245,7 @@ fn download_client() -> &'static reqwest::Client {
             .connect_timeout(Duration::from_secs(15))
             .timeout(DOWNLOAD_TIMEOUT)
             .build()
-            .unwrap_or_default()
+            .unwrap_or_else(|_| fleetify_core::tls::http_client())
     })
 }
 

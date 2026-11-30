@@ -41,7 +41,7 @@ impl WeaveProxyGateway {
         let client = fleetify_core::tls::http_client_builder()
             .timeout(Duration::from_secs(2))
             .build()
-            .unwrap_or_default();
+            .unwrap_or_else(|_| fleetify_core::tls::http_client());
         Self {
             client,
             base_url,
