@@ -258,8 +258,19 @@ pub fn run_argv(spec: &RunSpec) -> Vec<String> {
 /// Writes stdin to `$HOME/$1/$2` inside the container, making the folders on
 /// the way, readable by the container's user alone. The path rides the
 /// positional arguments, never the script text.
-pub const CREDENTIAL_COPY_SCRIPT: &str =
-    r#"umask 077 && mkdir -p -- "$HOME/$1" && cat > "$HOME/$1/$2""#;
+///
+/// `$3` is the workspace mount. A `$HOME`, or a target folder reached
+/// through a link, that resolves inside it is refused: the workspace is the
+/// user's project on the host, and a sign-in has no place there. A link
+/// already at the target is removed first, not written through.
+pub const CREDENTIAL_COPY_SCRIPT: &str = r#"umask 077
+ws=$(cd -- "$3" && pwd -P) || exit 1
+home=$(cd -- "$HOME" 2>/dev/null && pwd -P) || { echo "the container has no home folder" >&2; exit 1; }
+case "$home/" in "$ws"/*) echo "the home folder is inside the workspace" >&2; exit 1;; esac
+mkdir -p -- "$home/$1" || exit 1
+dir=$(cd -- "$home/$1" && pwd -P) || exit 1
+case "$dir/" in "$ws"/*) echo "the sign-in folder is inside the workspace" >&2; exit 1;; esac
+rm -f -- "$dir/$2" && cat > "$dir/$2" && chmod 600 -- "$dir/$2""#;
 
 /// The `docker exec` argv that copies one sign-in file into the container.
 /// Pure, so the shape is testable with no daemon.
@@ -277,10 +288,11 @@ pub fn credential_copy_argv(container_id: &str, target: &str) -> Vec<String> {
         "sh".into(),
         "-c".into(),
         CREDENTIAL_COPY_SCRIPT.into(),
-        // `$0` for the script, then its `$1` and `$2`.
+        // `$0` for the script, then its `$1`, `$2` and `$3`.
         "sh".into(),
         dir.to_string(),
         file.to_string(),
+        WORKSPACE_MOUNT.into(),
     ]
 }
 
@@ -1420,7 +1432,8 @@ mod tests {
                 CREDENTIAL_COPY_SCRIPT,
                 "sh",
                 ".kimi-code/credentials",
-                "kimi-code.json"
+                "kimi-code.json",
+                WORKSPACE_MOUNT,
             ],
             "{argv:?}"
         );
@@ -1429,31 +1442,45 @@ mod tests {
         assert!(!argv.iter().any(|a| a == "-u" || a == "--user"), "{argv:?}");
     }
 
-    /// The script, run by a real `sh` with a temporary `$HOME`, writes its
-    /// stdin to the named file, readable by the owner alone, creating the
-    /// folders on the way.
+    /// Run the copy script with a real `sh`: `$HOME` and the workspace path
+    /// stand in for the container's, `input` is the file. Whether it
+    /// succeeded.
+    #[cfg(unix)]
+    fn run_copy_script(
+        home: &std::path::Path,
+        workspace: &std::path::Path,
+        target: &str,
+        input: &[u8],
+    ) -> bool {
+        use std::io::Write;
+        let mut argv = credential_copy_argv("c1", target);
+        *argv.last_mut().unwrap() = workspace.to_string_lossy().into_owned();
+        let mut child = fleetify_core::process::command("sh")
+            .args(&argv[5..])
+            .env("HOME", home)
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input);
+        child.wait().unwrap().success()
+    }
+
+    /// The script writes its stdin to the named file, readable by the owner
+    /// alone, creating the folders on the way.
     #[cfg(unix)]
     #[test]
     fn the_credential_copy_script_writes_stdin_to_a_private_file() {
-        use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
 
         let home = tempfile::tempdir().unwrap();
-        let argv = credential_copy_argv("c1", ".kimi-code/credentials/kimi-code.json");
-        let mut child = fleetify_core::process::command("sh")
-            .args(&argv[5..])
-            .env("HOME", home.path())
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(br#"{"access_token":"t"}"#)
-            .unwrap();
-        assert!(child.wait().unwrap().success());
-
+        let workspace = tempfile::tempdir().unwrap();
+        assert!(run_copy_script(
+            home.path(),
+            workspace.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            br#"{"access_token":"t"}"#,
+        ));
         let file = home.path().join(".kimi-code/credentials/kimi-code.json");
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
@@ -1465,11 +1492,75 @@ mod tests {
         assert_eq!(dir.permissions().mode() & 0o077, 0, "folder open to others");
     }
 
+    /// An image whose `$HOME` is inside the workspace would put the copy in
+    /// the user's project, on the host. The script refuses, and so it does
+    /// when the target folder resolves there through a link.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_refuses_a_home_inside_the_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = workspace.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        assert!(!run_copy_script(
+            &home,
+            workspace.path(),
+            ".codex/auth.json",
+            b"t"
+        ));
+        assert!(!home.join(".codex/auth.json").exists());
+
+        let home = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(workspace.path(), home.path().join(".codex")).unwrap();
+        assert!(!run_copy_script(
+            home.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"t"
+        ));
+        assert!(!workspace.path().join("auth.json").exists());
+    }
+
+    /// A link already sitting at the target is replaced, not written
+    /// through: whatever it pointed at stays as it was.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_replaces_a_link_at_the_target() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let victim = elsewhere.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        std::fs::create_dir(home.path().join(".codex")).unwrap();
+        let target = home.path().join(".codex/auth.json");
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+
+        assert!(run_copy_script(
+            home.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"new"
+        ));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
+
     /// A file that sits right in the home folder needs no folder made.
     #[test]
     fn credential_copy_argv_handles_a_file_in_the_home_itself() {
         let argv = credential_copy_argv("c1", ".netrc");
-        assert_eq!(&argv[argv.len() - 2..], ["", ".netrc"], "{argv:?}");
+        assert_eq!(
+            &argv[argv.len() - 3..argv.len() - 1],
+            ["", ".netrc"],
+            "{argv:?}"
+        );
     }
 
     /// Killing the host docker client leaves the agent running (docker exec
