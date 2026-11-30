@@ -552,30 +552,51 @@ async fn always_allow_answers_the_tools_next_prompt_and_an_automatic_answer_has_
 }
 
 #[tokio::test]
-async fn chunks_merge_until_another_frame_and_otherwise_go_out_at_the_tick_and_are_flushed() {
-    let h = harness().await;
+async fn chunks_merge_until_another_frame_releases_them() {
+    // A tick no test outlasts, so only the status can release the chunks.
+    let h = harness_with(RuntimeConfig {
+        coalesce_tick: Duration::from_secs(3_600),
+        ..Default::default()
+    })
+    .await;
     h.driver.script(vec![
         Step::Running,
         Step::Emit(delta("a")),
         Step::Emit(delta("b")),
-        Step::Hold,
-        Step::Emit(delta("c")),
-        Step::Emit(delta("d")),
         Step::Emit(done()),
     ]);
     let mut sub = h.rt.subscribe("s1", None).await;
     h.rt.command("s1", send("c1", "one")).await;
-    let got = frames(&mut sub, |f| f["type"] == "message_delta").await;
+    let got = frames(&mut sub, |f| is_state(f, "idle")).await;
+    let types: Vec<&str> = got.iter().filter_map(|f| f["type"].as_str()).collect();
     assert_eq!(
-        got.last().unwrap()["delta"]["text"],
-        "ab",
-        "the tick released the merged chunk"
+        &types[types.len() - 3..],
+        ["message_delta", "status", "runtime_state"]
     );
+    let deltas: Vec<&Value> = got
+        .iter()
+        .filter(|f| f["type"] == "message_delta")
+        .collect();
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0]["delta"]["text"], "ab");
+}
+
+#[tokio::test]
+async fn a_held_chunk_goes_out_at_the_tick_and_the_chunk_flush_writes_it() {
+    let h = harness().await;
+    // The turn holds after the chunk: only the tick can release it, and only
+    // the chunk flush can write it.
+    h.driver
+        .script(vec![Step::Running, Step::Emit(delta("a")), Step::Hold]);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await;
+    let got = frames(&mut sub, |f| f["type"] == "message_delta").await;
+    assert_eq!(got.last().unwrap()["delta"]["text"], "a");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while !records(&h)
         .await
         .iter()
-        .any(|r| r.kind == RecordKind::Chunk && r.payload["delta"]["text"] == "ab")
+        .any(|r| r.kind == RecordKind::Chunk && r.payload["delta"]["text"] == "a")
     {
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -583,11 +604,6 @@ async fn chunks_merge_until_another_frame_and_otherwise_go_out_at_the_tick_and_a
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    h.driver.release();
-    let got = frames(&mut sub, |f| is_state(f, "idle")).await;
-    let types: Vec<&str> = got.iter().filter_map(|f| f["type"].as_str()).collect();
-    assert_eq!(types, ["message_delta", "status", "runtime_state"]);
-    assert_eq!(got[0]["delta"]["text"], "cd");
 }
 
 #[tokio::test]
