@@ -375,7 +375,7 @@ async fn a_command_whose_record_cannot_be_made_durable_is_refused_and_leaves_not
 }
 
 #[tokio::test]
-async fn records_a_failed_flush_left_go_first_and_a_command_that_cannot_write_them_is_refused() {
+async fn records_a_failed_flush_left_go_first_and_a_send_that_cannot_write_them_is_refused() {
     let h = harness().await;
     h.driver.script(vec![
         Step::Running,
@@ -390,17 +390,13 @@ async fn records_a_failed_flush_left_go_first_and_a_command_that_cannot_write_th
     h.driver.release();
     frames(&mut sub, |f| f["tool_id"] == "t1").await; // published live, though not written
     assert_eq!(
-        h.rt.command("s1", op("i1", Op::Interrupt)).await,
+        h.rt.command("s1", send("c2", "two")).await,
         CommandOutcome::Rejected(RejectReason::NotReady)
     );
-    assert_eq!(
-        (h.rt.state("s1").await, h.driver.interrupts()),
-        (SessionState::Running, 0),
-        "nothing was carried out"
-    );
+    assert_eq!(h.rt.state("s1").await, SessionState::Running);
     h.store.fail_writes(false);
     assert!(matches!(
-        h.rt.command("s1", send("c2", "two")).await,
+        h.rt.command("s1", send("c3", "three")).await,
         CommandOutcome::Accepted { queued: true, .. }
     ));
     let all = records(&h).await;
@@ -408,12 +404,12 @@ async fn records_a_failed_flush_left_go_first_and_a_command_that_cannot_write_th
         .iter()
         .position(|r| r.payload["tool_id"] == "t1")
         .expect("the earlier frame is written");
-    let c2 = all
+    let c3 = all
         .iter()
-        .position(|r| r.payload["command_id"] == "c2")
+        .position(|r| r.payload["command_id"] == "c3")
         .unwrap();
-    assert!(t1 < c2);
-    assert!(!all.iter().any(|r| r.payload["command_id"] == "i1"));
+    assert!(t1 < c3);
+    assert!(!all.iter().any(|r| r.payload["command_id"] == "c2"));
 }
 
 #[tokio::test]
@@ -827,4 +823,34 @@ async fn a_failed_flush_is_retried_once_per_chunk_flush_not_in_a_spin() {
     h.store.fail_writes(false);
     // One retry every 250 ms; a slow runner makes fewer, never more.
     assert!(attempts <= 6, "{attempts} write attempts in 600 ms");
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_running_turn_while_the_log_cannot_be_written() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    let mut sub = h.rt.subscribe("s1", None).await;
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_writes(true);
+    let CommandOutcome::Accepted { pos, queued: false } =
+        h.rt.command("s1", op("x1", Op::Stop)).await
+    else {
+        panic!("a stop applies whether or not the log can be written")
+    };
+    assert_eq!(
+        (h.rt.state("s1").await, h.driver.stops()),
+        (SessionState::Stopped, 1)
+    );
+    frames(&mut sub, |f| is_state(f, "stopped")).await;
+    h.store.fail_writes(false);
+    // Its record waited in the buffer, and the next flush writes it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while h.store.command_pos("s1", "x1").await.unwrap() != Some(pos) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the stop's record was never written"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

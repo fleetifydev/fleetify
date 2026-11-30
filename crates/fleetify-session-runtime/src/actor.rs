@@ -314,9 +314,7 @@ impl Actor {
             }
             Op::Interrupt | Op::Stop => {
                 let payload = wire::command_payload(&id, kind, false, None);
-                let Some(pos) = self.record_command(&id, expires_at_ms, payload, None).await else {
-                    return not_ready(reply);
-                };
+                let pos = self.record_halt(&id, expires_at_ms, payload).await;
                 let outcome = CommandOutcome::Accepted { pos, queued: false };
                 let done: Done = Box::new(move || {
                     let _ = reply.send(outcome);
@@ -412,6 +410,26 @@ impl Actor {
             self.publish(record);
         }
         Some(records[0].pos)
+    }
+
+    /// Records an Interrupt or a Stop, which apply whether or not the log can
+    /// be written: a person must always be able to end a turn. A record the
+    /// flush can't write stays in the buffer, with any left before it, for
+    /// the next flush; nothing of it is dropped.
+    async fn record_halt(
+        &mut self,
+        command_id: &str,
+        expires_at_ms: i64,
+        payload: Value,
+    ) -> LogPos {
+        self.release_held();
+        let now = self.now();
+        let record = self
+            .writer
+            .push_command(command_id, expires_at_ms, payload, now);
+        let _ = self.flush().await;
+        self.publish(&record);
+        record.pos
     }
 
     // ---- turns ----
