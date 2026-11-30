@@ -185,7 +185,9 @@ fn pending_mcp_ledger() -> PathBuf {
     fleetify_core::fleetify_home().join("agy-mcp-pending.json")
 }
 
-/// Serializes the ledger's read-modify-write: concurrent agy turns share it.
+/// Held across every read-modify-write of the ledger and of agy's MCP
+/// config: concurrent agy turns share both, and what a turn records
+/// depends on what the others have.
 static LEDGER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn read_ledger(ledger: &std::path::Path) -> Vec<McpInstall> {
@@ -209,15 +211,15 @@ fn write_ledger(ledger: &std::path::Path, entries: &[McpInstall]) -> std::io::Re
     atomic_file::write(ledger, &body, atomic_file::Access::Private)
 }
 
+/// Add `install` to the ledger. The caller holds [`LEDGER_LOCK`].
 fn ledger_add(ledger: &std::path::Path, install: &McpInstall) -> std::io::Result<()> {
-    let _guard = LEDGER_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut entries = read_ledger(ledger);
     entries.push(install.clone());
     write_ledger(ledger, &entries)
 }
 
+/// Drop install `id` from the ledger. The caller holds [`LEDGER_LOCK`].
 fn ledger_remove(ledger: &std::path::Path, id: &str) {
-    let _guard = LEDGER_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut entries = read_ledger(ledger);
     entries.retain(|e| e.id != id);
     if let Err(e) = write_ledger(ledger, &entries) {
@@ -225,8 +227,18 @@ fn ledger_remove(ledger: &std::path::Path, id: &str) {
     }
 }
 
+/// Whether an agy MCP entry carries the internal secret: one of Fleetify's
+/// own, never the user's.
+fn carries_internal_secret(entry: &Value) -> bool {
+    entry
+        .get("env")
+        .and_then(|e| e.get(crate::services::internal_auth::INTERNAL_SECRET_ENV))
+        .is_some()
+}
+
 /// Put `install`'s config back the way it was: the keys it added removed,
-/// the values it replaced restored. Written private, in one step.
+/// the values it replaced restored. Written private, in one step. The
+/// caller holds [`LEDGER_LOCK`].
 fn undo_install(install: &McpInstall) {
     let Ok(raw) = std::fs::read_to_string(&install.config) else {
         return;
@@ -461,6 +473,25 @@ impl AntigravityBridge {
         let ours_servers = ours.get("mcpServers").and_then(|v| v.as_object())?.clone();
 
         let path = Self::fleet_mcp_config_path(home);
+        if let Some(parent) = path.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                tracing::warn!("agy MCP: mkdir {:?} failed: {e}", parent);
+                return None;
+            }
+        }
+
+        let _guard = LEDGER_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        // The names other live turns have changed in this file: their own
+        // cleanup removes or restores those.
+        let others: std::collections::HashSet<String> = read_ledger(ledger)
+            .into_iter()
+            .filter(|p| p.config == path)
+            .flat_map(|p| {
+                p.added
+                    .into_iter()
+                    .chain(p.restored.into_iter().map(|(name, _)| name))
+            })
+            .collect();
         let mut servers: Map<String, Value> = std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -470,21 +501,21 @@ impl AntigravityBridge {
         // Track every change so uninstall can restore the file exactly: keys
         // we newly add get removed; keys we overwrite get their original value
         // restored. Keeps the user's own agy entries intact on name collision.
+        // Two kinds of existing entry are never "restored", or a turn's
+        // cleanup would put the secret back: one another live turn wrote
+        // (this turn records nothing for it, the other's cleanup handles
+        // it), and one carrying the internal secret, left by a run that
+        // never cleaned up (removed, like a new key).
         let mut added = Vec::new();
         let mut restored = Vec::new();
         for (name, cfg) in ours_servers {
             match servers.get(&name) {
+                Some(_) if others.contains(&name) => {}
+                Some(orig) if carries_internal_secret(orig) => added.push(name.clone()),
                 Some(orig) => restored.push((name.clone(), orig.clone())),
                 None => added.push(name.clone()),
             }
             servers.insert(name, cfg);
-        }
-
-        if let Some(parent) = path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                tracing::warn!("agy MCP: mkdir {:?} failed: {e}", parent);
-                return None;
-            }
         }
         let Ok(serialized) = serde_json::to_string_pretty(&serde_json::json!({
             "mcpServers": Value::Object(servers)
@@ -522,6 +553,7 @@ impl AntigravityBridge {
     /// and drop its ledger entry. Best-effort; runs after the turn's agy
     /// process has exited.
     fn uninstall_fleet_mcp(ledger: &std::path::Path, install: McpInstall) {
+        let _guard = LEDGER_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         undo_install(&install);
         ledger_remove(ledger, &install.id);
     }
@@ -1546,6 +1578,80 @@ mod tests {
                 .unwrap(),
             doc
         );
+    }
+
+    #[test]
+    fn overlapping_turns_leave_the_users_config_as_it_was() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        let home = fleetify_core::user_home();
+        let ledger = tmp.path().join("pending.json");
+        let path = super::AntigravityBridge::fleet_mcp_config_path(&home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let users = serde_json::json!({"mcpServers":{
+            "user_tool":{"command":"my-tool"},
+            "fleet_memory":{"command":"mine"}
+        }});
+        let secret = crate::services::internal_auth::internal_secret();
+
+        for first_done in ["a", "b"] {
+            std::fs::write(&path, users.to_string()).unwrap();
+            // Turn b starts while turn a's entries are still in the file.
+            let a =
+                super::AntigravityBridge::install_fleet_mcp(&home, &ledger, "sess-a", false, None)
+                    .unwrap();
+            let b =
+                super::AntigravityBridge::install_fleet_mcp(&home, &ledger, "sess-b", false, None)
+                    .unwrap();
+            let (first, second) = if first_done == "a" { (a, b) } else { (b, a) };
+            super::AntigravityBridge::uninstall_fleet_mcp(&ledger, first);
+            super::AntigravityBridge::uninstall_fleet_mcp(&ledger, second);
+
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !raw.contains(secret),
+                "turn {first_done} ended first, and an entry with the secret stayed: {raw}"
+            );
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&raw).unwrap(),
+                users,
+                "turn {first_done} ended first"
+            );
+            assert!(!ledger.exists());
+        }
+    }
+
+    #[test]
+    fn a_stale_fleet_entry_is_removed_not_restored() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        let home = fleetify_core::user_home();
+        let ledger = tmp.path().join("pending.json");
+        let path = super::AntigravityBridge::fleet_mcp_config_path(&home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Left by a run whose record of it is gone.
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"fleet_memory":{"command":"x","env":{"FLEETIFY_INTERNAL_SECRET":"old"}}}}"#,
+        )
+        .unwrap();
+
+        let install =
+            super::AntigravityBridge::install_fleet_mcp(&home, &ledger, "sess-1", false, None)
+                .unwrap();
+        super::AntigravityBridge::uninstall_fleet_mcp(&ledger, install);
+
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(doc, serde_json::json!({"mcpServers":{}}));
     }
 
     #[test]
