@@ -609,6 +609,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         // Sign-ins stored before secrets were bound get bound, once, to the
         // server their name points at now.
         services::mcp_secrets::bind_unbound(&services::mcp_registry::list_all());
+        // Plugins installed before their files and MCP servers were
+        // recorded get them recorded, once.
+        services::plugins::installer::record_legacy_installs();
     }
 
     tracing::info!("fleetify-backend listening on http://{local_addr}");

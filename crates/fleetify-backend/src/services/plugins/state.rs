@@ -102,6 +102,15 @@ pub struct StateDoc {
     pub plugins: BTreeMap<String, PluginState>,
 }
 
+impl StateDoc {
+    /// Whether the install is turned on. One with no entry is.
+    pub fn is_enabled(&self, install_id: &str) -> bool {
+        self.plugins
+            .get(install_id)
+            .is_none_or(|st| st.master_enabled)
+    }
+}
+
 pub fn load() -> StateDoc {
     load_for_update().unwrap_or_default()
 }
@@ -204,6 +213,17 @@ pub fn mcp_owner(name: &str) -> Option<String> {
             .is_some_and(|names| names.iter().any(|n| n == name))
             .then_some(id)
     })
+}
+
+/// The MCP servers of plugins that are turned off: no session mounts them
+/// and no probe starts them.
+pub fn disabled_mcp_names() -> std::collections::BTreeSet<String> {
+    load()
+        .plugins
+        .into_values()
+        .filter(|st| !st.master_enabled)
+        .flat_map(|st| st.mcp_servers.unwrap_or_default())
+        .collect()
 }
 
 /// Forget an install entirely (on uninstall). A reinstall starts afresh.

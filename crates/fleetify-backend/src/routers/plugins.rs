@@ -1,10 +1,10 @@
-//! `/api/plugins/*` — Phase-4 cut. install / uninstall use the real
-//! installer foundation; enable / scope flip rows in a JSON-backed
-//! state file (`~/.fleetify/plugin_state.json`) so the renderer's
-//! Library tab toggles take effect end-to-end. Per-provider
-//! materialization (writing into ~/.claude/, ~/.gemini/, ~/.codex/)
-//! still rides on `services::plugins::materializers` and lands as
-//! follow-up wiring once install/uninstall write DB rows.
+//! `/api/plugins/*` — install / update / uninstall use the installer;
+//! state lives in a JSON-backed file (`~/.fleetify/plugin_state.json`).
+//! The master enable toggle is enforced (`installer::set_enabled`): off
+//! removes the plugin's files from the agents' homes, keeps its MCP servers
+//! out of sessions and probes, and hides its templates, workflows and
+//! commands. Per-scope rows are recorded but not yet enforced: an enabled
+//! plugin applies everywhere.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, patch, post};
@@ -321,7 +321,7 @@ struct EnabledBody {
 }
 
 async fn set_enabled(Path(install_id): Path<String>, Json(b): Json<EnabledBody>) -> Json<Value> {
-    match crate::services::plugins::state::set_master_enabled(&install_id, b.enabled) {
+    match crate::services::plugins::installer::set_enabled(&install_id, b.enabled) {
         Ok(_) => Json(json!({ "ok": true, "enabled": b.enabled })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }

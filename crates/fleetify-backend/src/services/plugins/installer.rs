@@ -42,6 +42,8 @@ pub enum InstallError {
     PathEscape(String),
     #[error("the plugin ships a symbolic link ({0}); plugins with symlinks aren't installed")]
     Symlink(String),
+    #[error("plugin '{0}' is not installed")]
+    NotInstalled(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,7 +314,12 @@ pub async fn update_from_git(
     //    dropped this install's own servers, so they're added afresh; a name
     //    that is someone else's entry is skipped, never overwritten. A server
     //    the new version no longer ships loses its stored sign-in.
-    let (materialization, written) = materialize_providers(&m.name, &install_path, &m.providers);
+    //    A plugin that is turned off stays off: its files aren't written.
+    let (materialization, written) = if super::state::get(install_id).master_enabled {
+        materialize_providers(&m.name, &install_path, &m.providers)
+    } else {
+        (serde_json::Map::new(), Vec::new())
+    };
     record_materialized(&m.name, written);
     let mcp_res = mcp_materialize::materialize_mcp_keeping(&install_path, &secrets, &previous);
     for gone in owned_before.iter().filter(|n| !mcp_res.added.contains(n)) {
@@ -371,6 +378,88 @@ pub fn set_secrets(
         &owned,
     );
     Ok(())
+}
+
+/// Turn a plugin on or off. Off removes the files it wrote into the agents'
+/// homes (skills, commands, sub-agents, hooks); its MCP servers stay in the
+/// registry but no session mounts them and no probe starts them; and its
+/// templates, workflows and Fleetify commands are hidden. On writes the
+/// files back. Setting the state it already has changes nothing.
+pub fn set_enabled(install_id: &str, enabled: bool) -> Result<(), InstallError> {
+    let dir = existing_install(install_id)?;
+    // Its servers must be on record before the spawn-time filter reads them.
+    let owned = owned_mcp(install_id, &dir);
+    let was = super::state::get(install_id).master_enabled;
+    super::state::set_master_enabled(install_id, enabled)?;
+    if was != enabled {
+        if enabled {
+            let m =
+                manifest::parse_plugin(&dir).map_err(|e| InstallError::Manifest(e.to_string()))?;
+            let (_, written) = materialize_providers(&m.name, &dir, &m.providers);
+            record_materialized(install_id, written);
+        } else {
+            remove_materialized(install_id, &dir);
+            record_materialized(install_id, Vec::new());
+        }
+    }
+    for name in &owned {
+        crate::services::mcp_status::forget(name);
+    }
+    Ok(())
+}
+
+/// Once per install made before its files and MCP servers were recorded:
+/// record them. One that was turned off then has its files removed now,
+/// as turning a plugin off does today. Run at startup.
+pub fn record_legacy_installs() {
+    let Ok(rd) = std::fs::read_dir(plugins_dir()) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let id = ent.file_name().to_string_lossy().into_owned();
+        let dir = ent.path();
+        if id.starts_with('.') || !dir.is_dir() {
+            continue;
+        }
+        let Ok(m) = manifest::parse_plugin(&dir) else {
+            continue;
+        };
+        owned_mcp(&id, &dir);
+        let st = super::state::get(&id);
+        if st.materialized.is_some() {
+            continue;
+        }
+        if st.master_enabled {
+            let present = m
+                .providers
+                .iter()
+                .filter_map(|p| materializers::planned_paths(&m.name, &dir, p).ok())
+                .flat_map(|r| r.paths)
+                .filter(|p| std::fs::symlink_metadata(p).is_ok())
+                .collect();
+            record_materialized(&id, present);
+        } else {
+            remove_materialized(&id, &dir);
+            record_materialized(&id, Vec::new());
+        }
+    }
+}
+
+/// The install dir of `install_id`, refusing an id that could leave the
+/// plugins dir or names nothing installed.
+fn existing_install(install_id: &str) -> Result<PathBuf, InstallError> {
+    if install_id.is_empty()
+        || install_id.contains('/')
+        || install_id.contains('\\')
+        || install_id.contains("..")
+    {
+        return Err(InstallError::PathEscape(install_id.into()));
+    }
+    let dir = plugins_dir().join(install_id);
+    if !dir.is_dir() {
+        return Err(InstallError::NotInstalled(install_id.into()));
+    }
+    Ok(dir)
 }
 
 pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
@@ -985,6 +1074,156 @@ mod tests {
             mcp_registry::get("shared").unwrap()["command"],
             "my-own-binary"
         );
+    }
+
+    /// Write a plugin `demo` at `<root>/demo` that ships an MCP server, a
+    /// skill, a command and a template, all declared.
+    fn write_full_plugin(root: &std::path::Path, version: &str) {
+        write_demo_plugin(root, version);
+        let plugin = root.join("demo");
+        std::fs::write(
+            plugin.join(".fleetify-plugin/plugin.json"),
+            format!(
+                r#"{{ "name": "demo", "version": "{version}", "providers": ["claude-code"],
+                    "declares": {{ "mcp_servers": 1, "templates": 1,
+                        "providers": {{ "claude-code": {{ "skills": 1, "commands": 1 }} }} }} }}"#
+            ),
+        )
+        .unwrap();
+        let skill = plugin.join(".claude/skills/s");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: s\n---\nbody").unwrap();
+        std::fs::create_dir_all(plugin.join(".claude/commands")).unwrap();
+        std::fs::write(plugin.join(".claude/commands/go.md"), "go").unwrap();
+        std::fs::create_dir_all(plugin.join("templates")).unwrap();
+        std::fs::write(
+            plugin.join("templates/demo-persona.json"),
+            r#"{ "name": "demo-persona", "title": "Demo", "description": "", "preferred_tier": "fast",
+                 "permission_mode": "default", "system_prompt": "hi", "providers": ["claude-code"],
+                 "mcp_servers": [], "plugin": "demo", "tags": [] }"#,
+        )
+        .unwrap();
+    }
+
+    /// Regression: the disable toggle only wrote a flag nobody read. Off
+    /// now keeps the plugin's MCP servers out of every session and probe,
+    /// removes the files it wrote into the agents' homes, and hides its
+    /// templates and commands; on puts it all back.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn turning_a_plugin_off_takes_its_components_out() {
+        use crate::services::{mcp_dispatch, mcp_registry, mcp_status, templates};
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default())
+            .await
+            .unwrap();
+        let skill = home.path().join(".claude/skills/demo-s");
+        let command = home.path().join(".claude/commands/demo-go.md");
+        let mounted =
+            || mcp_dispatch::build_merged_map("sess", true, None).contains_key("demo_srv");
+        let persona = || {
+            templates::list_all_specs()
+                .iter()
+                .any(|t| t.name == "demo-persona")
+        };
+        let slash = || {
+            crate::services::command_catalog::list_commands(None)
+                .iter()
+                .any(|c| c.name.starts_with("demo:"))
+        };
+        assert!(skill.is_dir() && command.is_file() && mounted() && persona() && slash());
+
+        set_enabled("demo", false).unwrap();
+        assert!(!skill.exists() && !command.exists(), "files removed");
+        assert!(!mounted(), "the MCP server isn't mounted");
+        assert!(!persona(), "the template is hidden");
+        assert!(!slash(), "the commands are hidden");
+        assert!(mcp_registry::get("demo_srv").is_some(), "its entry is kept");
+        let status = mcp_status::status_for("demo_srv").await;
+        assert_eq!(
+            status.status,
+            crate::services::mcp_prober::McpStatus::Unknown
+        );
+
+        // Turning it off again changes nothing; on puts everything back.
+        set_enabled("demo", false).unwrap();
+        set_enabled("demo", true).unwrap();
+        assert!(skill.is_dir() && command.is_file() && mounted() && persona() && slash());
+        set_enabled("demo", true).unwrap();
+        assert_eq!(
+            super::super::state::get("demo")
+                .materialized
+                .map(|p| p.len()),
+            Some(2),
+            "turning it on twice keeps its record"
+        );
+
+        // An update while it's off leaves it off.
+        set_enabled("demo", false).unwrap();
+        write_full_plugin(src.path(), "0.2.0");
+        commit_all(src.path(), "v0.2.0");
+        update_from_git("demo", &repo_url, "demo").await.unwrap();
+        assert!(!skill.exists() && !mounted());
+    }
+
+    /// Installs made before their files and servers were recorded get them
+    /// recorded once at startup; one that was turned off loses its files
+    /// then, as turning it off now does.
+    #[test]
+    fn legacy_installs_are_recorded_and_a_turned_off_one_is_taken_out() {
+        use crate::services::mcp_registry;
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        for name in ["on", "off"] {
+            let root = plugins_dir();
+            write_full_plugin(&root, "0.1.0");
+            let dir = root.join(name);
+            std::fs::rename(root.join("demo"), &dir).unwrap();
+            let manifest = std::fs::read_to_string(dir.join(".fleetify-plugin/plugin.json"))
+                .unwrap()
+                .replace("\"demo\"", &format!("\"{name}\""));
+            std::fs::write(dir.join(".fleetify-plugin/plugin.json"), manifest).unwrap();
+            std::fs::write(
+                dir.join("mcp.json"),
+                format!(r#"{{ "mcpServers": {{ "{name}_srv": {{ "type": "stdio", "command": "x" }} }} }}"#),
+            )
+            .unwrap();
+            for p in materializers::materialize(name, &dir, "claude-code")
+                .unwrap()
+                .paths
+            {
+                assert!(std::path::Path::new(&p).exists());
+            }
+            mcp_registry::add(
+                &format!("{name}_srv"),
+                serde_json::json!({ "type": "stdio", "command": "x" }),
+            )
+            .unwrap();
+        }
+        super::super::state::set_master_enabled("off", false).unwrap();
+
+        record_legacy_installs();
+        let on = super::super::state::get("on");
+        assert_eq!(on.mcp_servers, Some(vec!["on_srv".to_string()]));
+        assert_eq!(on.materialized.map(|p| p.len()), Some(2));
+        assert!(home.path().join(".claude/skills/on-s").is_dir());
+        let off = super::super::state::get("off");
+        assert_eq!(off.mcp_servers, Some(vec!["off_srv".to_string()]));
+        assert_eq!(off.materialized, Some(Vec::new()));
+        assert!(!home.path().join(".claude/skills/off-s").exists());
+        assert!(super::super::state::disabled_mcp_names().contains("off_srv"));
     }
 
     #[test]

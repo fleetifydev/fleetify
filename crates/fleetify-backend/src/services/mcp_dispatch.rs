@@ -104,7 +104,12 @@ pub fn build_merged_map(
     agent_template: Option<&str>,
 ) -> BTreeMap<String, Value> {
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
+    // A plugin that is turned off contributes no servers.
+    let off = crate::services::plugins::state::disabled_mcp_names();
     for (name, cfg) in mcp_registry::list_all() {
+        if off.contains(&name) {
+            continue;
+        }
         let secret = mcp_secrets::get(&name);
         match splice_oauth(&name, &cfg, secret.as_ref(), session_id) {
             Ok(spliced) => {

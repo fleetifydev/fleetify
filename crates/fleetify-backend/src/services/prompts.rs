@@ -74,6 +74,7 @@ fn plugin_prompts(seen: &mut BTreeSet<String>, out: &mut Vec<PromptSummary>) {
     };
     let mut plugin_dirs: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     plugin_dirs.sort();
+    let state = crate::services::plugins::state::load();
     for root in plugin_dirs {
         if !root.is_dir() {
             continue;
@@ -82,6 +83,10 @@ fn plugin_prompts(seen: &mut BTreeSet<String>, out: &mut Vec<PromptSummary>) {
             Some(p) if !p.is_empty() => p.to_string(),
             _ => continue,
         };
+        // A plugin that is turned off offers no prompts.
+        if !state.is_enabled(&plugin) {
+            continue;
+        }
         for p in COMPONENT_PROVIDERS {
             let sub = if *p == "codex-cli" {
                 "prompts"

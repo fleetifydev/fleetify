@@ -33,12 +33,17 @@ async fn list_workflows(State(st): State<AppState>) -> Json<Value> {
         return Json(Value::Array(Vec::new()));
     };
     let mut out: Vec<Value> = Vec::new();
+    let state = crate::services::plugins::state::load();
     for entry in rd.flatten() {
         let path = entry.path();
         if !path.is_dir() {
             continue;
         }
         let install_id = entry.file_name().to_string_lossy().to_string();
+        // A plugin that is turned off offers no workflows.
+        if !state.is_enabled(&install_id) {
+            continue;
+        }
         let Ok(m) = manifest::parse_plugin(&path) else {
             continue;
         };
@@ -105,7 +110,11 @@ async fn run_workflow(
         wf_dir.join(format!("{name}.yml")),
         wf_dir.join(format!("{name}.md")),
     ];
-    let wf_path = candidates.into_iter().find(|p| p.is_file());
+    // A turned-off plugin's workflow doesn't run.
+    let wf_path = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .filter(|_| crate::services::plugins::state::load().is_enabled(&install_id));
     let Some(wf_path) = wf_path else {
         let run_id = workflows::allocate_run(&name, &install_id, &user.id, "", &[]);
         workflows::finish_run(
