@@ -1,0 +1,429 @@
+//! A connection's link: the task that owns its ssh processes. It connects
+//! (sharing the outcome with every caller), watches the live connection,
+//! reconnects it with backoff while it is wanted, and closes it when it is
+//! stopped or idle. See the [manager](super::manager) for the states.
+
+use std::process::Stdio;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use tokio::process::Child;
+use tokio::sync::{oneshot, watch};
+use tokio::time::{sleep, timeout, Instant};
+
+use super::errors::{classify, stderr_tail, user_message, ErrorKind, RemoteError};
+use super::manager::{Done, Entry, Outcome, RemoteManager};
+use super::prompts::TokenGuard;
+use super::ssh_cmd::{common_options, control_options, SshDest};
+use super::ssh_proc::{ensure_private_dir, spawn_error, ssh_error, Collector, Ssh, CHECK_TIMEOUT};
+use super::state::ConnState;
+
+/// How often a connect looks at ssh: its questions, its exit, the socket.
+const POLL: Duration = Duration::from_millis(200);
+/// How long a master told to exit gets before it is killed.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+const BACKOFF_START: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// How often a connection without a master is tried while it is wanted.
+const DIRECT_HEARTBEAT: Duration = Duration::from_secs(60);
+/// What a connection without a master runs to connect, and to stay checked.
+const DIRECT_CHECK: &str = "echo fleetify-ok";
+/// The status ssh exits with when it fails itself; any other is the remote
+/// command's.
+const SSH_FAILED: i32 = 255;
+
+/// How a connect ended.
+enum Attempt {
+    Up(Box<Master>),
+    Failed(RemoteError),
+    /// The link was told to stop.
+    Stopped,
+}
+
+/// A live connection: the master (none without a control directory), its
+/// stderr, and the token its questions go under.
+struct Master {
+    child: Option<Child>,
+    stderr: Collector,
+    _token: TokenGuard,
+}
+
+/// The task that owns one connection's ssh processes, from a connect until
+/// it is stopped, gives up, or goes idle.
+pub(super) struct Link {
+    pub(super) mgr: Weak<RemoteManager>,
+    pub(super) ssh: Arc<Ssh>,
+    pub(super) id: String,
+    pub(super) gen: u64,
+    pub(super) dest: SshDest,
+    pub(super) label: String,
+    /// Resolves when the link is to stop; never polled again after that.
+    pub(super) stop: oneshot::Receiver<()>,
+}
+
+impl Link {
+    pub(super) async fn run(
+        mut self,
+        mut interactive: bool,
+        first: watch::Sender<Outcome>,
+        previous: Option<Done>,
+    ) {
+        // The last link closes its master before this one opens another on
+        // the same socket.
+        if let Some(previous) = previous {
+            previous.await;
+        }
+        let (mut first, mut reconnecting, mut backoff) = (Some(first), false, BACKOFF_START);
+        loop {
+            let outcome = match first.take() {
+                Some(outcome) => outcome,
+                None => {
+                    tokio::select! {
+                        _ = &mut self.stop => return,
+                        () = sleep(backoff) => {}
+                    }
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                    match self.begin_reconnect().await {
+                        Some(outcome) => outcome,
+                        None => return,
+                    }
+                }
+            };
+            let mut master = match self.establish(interactive).await {
+                Attempt::Up(master) => master,
+                Attempt::Failed(err) => {
+                    let state = error_state(&err);
+                    self.with_entry(|e, m| {
+                        e.attempt = None;
+                        e.set(&m.events, state);
+                    })
+                    .await;
+                    // A connect someone asked for ends here. A reconnect
+                    // tries again while wanted, unless the user turned down
+                    // its question.
+                    let give_up = !reconnecting || err.kind() == ErrorKind::Cancelled;
+                    let _ = outcome.send(Some(Err(err)));
+                    if give_up {
+                        return;
+                    }
+                    continue;
+                }
+                // Dropping `outcome` tells the callers.
+                Attempt::Stopped => return,
+            };
+            let since = chrono::Utc::now().to_rfc3339();
+            let current = self
+                .with_entry(|e, m| {
+                    e.attempt = None;
+                    e.set(
+                        &m.events,
+                        ConnState::Connected {
+                            latency_ms: None,
+                            since,
+                        },
+                    );
+                })
+                .await;
+            if current.is_none() {
+                // Disconnected or replaced as it came up.
+                self.close(&mut master).await;
+                return;
+            }
+            let _ = outcome.send(Some(Ok(())));
+            (interactive, reconnecting, backoff) = (false, true, BACKOFF_START);
+            if !self.supervise(*master).await || !self.wanted().await {
+                return;
+            }
+        }
+    }
+
+    /// Runs `f` on this link's entry while the link is current: none once
+    /// the manager is gone or the link was stopped or replaced.
+    async fn with_entry<R>(&self, f: impl FnOnce(&mut Entry, &RemoteManager) -> R) -> Option<R> {
+        let mgr = self.mgr.upgrade()?;
+        let mut entries = mgr.entries.lock().await;
+        let entry = entries.get_mut(&self.id).filter(|e| e.gen == self.gen)?;
+        Some(f(entry, &mgr))
+    }
+
+    async fn wanted(&self) -> bool {
+        self.with_entry(|e, _| e.wanted()).await.unwrap_or(false)
+    }
+
+    /// Announces a reconnect, if the connection is still wanted: the sender
+    /// of its outcome, which callers meanwhile share.
+    async fn begin_reconnect(&self) -> Option<watch::Sender<Outcome>> {
+        let (outcome, attempt) = watch::channel(None);
+        let wanted = self.with_entry(|e, m| {
+            let wanted = e.wanted();
+            if wanted {
+                e.attempt = Some(attempt);
+                e.set(&m.events, ConnState::Connecting);
+            }
+            wanted
+        });
+        wanted.await.unwrap_or(false).then_some(outcome)
+    }
+
+    /// Starts ssh and waits until it is connected: the master's socket
+    /// answers, or (without masters) the check command ran.
+    async fn establish(&mut self, interactive: bool) -> Attempt {
+        let ssh = Arc::clone(&self.ssh);
+        let dir = ssh.cfg.control_dir.as_deref();
+        if let Some(dir) = dir {
+            if let Err(err) = ensure_private_dir(dir) {
+                return Attempt::Failed(err);
+            }
+            ssh.clear_stale_socket(&self.id, dir, &self.dest).await;
+        }
+        let token = ssh.broker.issue_token(&self.id, interactive);
+        let mut cmd = ssh.command(&token);
+        if let Some(dir) = dir {
+            cmd.args(control_options(dir, true));
+        }
+        cmd.args(common_options());
+        if dir.is_some() {
+            // `ControlMaster=yes` makes it the master; adding `-M` would turn
+            // on ask mode, where every command must be allowed via askpass.
+            cmd.arg("-N");
+        }
+        cmd.args(self.dest.args(&ssh.cfg.home));
+        if dir.is_none() {
+            cmd.args(["--", DIRECT_CHECK]);
+        }
+        let mut child = match cmd.stderr(Stdio::piped()).spawn() {
+            Ok(child) => child,
+            Err(e) => return Attempt::Failed(spawn_error(&e, &self.label)),
+        };
+        let mut stderr = Collector::start(child.stderr.take());
+        let cancelled = || ssh_error(ErrorKind::Cancelled, &self.label, String::new());
+        let mut deadline = Instant::now() + ssh.cfg.connect_wait;
+        let mut asking: Option<String> = None;
+        loop {
+            // ssh asks a turned-down password again: stop it at once.
+            if token.cancelled() {
+                let _ = child.kill().await;
+                return Attempt::Failed(cancelled());
+            }
+            let pending = ssh.broker.pending_for(&token.token).map(|p| p.id);
+            if pending != asking {
+                let state = match &pending {
+                    Some(prompt_id) => ConnState::NeedsYou {
+                        prompt_id: prompt_id.clone(),
+                    },
+                    None => ConnState::Connecting,
+                };
+                self.with_entry(|e, m| e.set(&m.events, state)).await;
+                asking = pending;
+            }
+            if asking.is_some() {
+                // The wait for the user doesn't count.
+                deadline = Instant::now() + ssh.cfg.connect_wait;
+            }
+            match child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(_)) if token.cancelled() => return Attempt::Failed(cancelled()),
+                // Without a master: any status but ssh's own failure is the
+                // check command's, so ssh got in.
+                Ok(Some(status))
+                    if dir.is_none() && status.code().is_some_and(|c| c != SSH_FAILED) =>
+                {
+                    return Attempt::Up(Box::new(Master {
+                        child: None,
+                        stderr,
+                        _token: token,
+                    }));
+                }
+                Ok(Some(_)) => {
+                    let text = stderr.finish().await;
+                    return Attempt::Failed(RemoteError::from_ssh(&text, &self.label));
+                }
+                Err(e) => return Attempt::Failed(RemoteError::Io(format!("ssh: {e}"))),
+            }
+            if let (Some(dir), None) = (dir, &asking) {
+                if ssh.master_up(&self.id, dir, &self.dest).await {
+                    return Attempt::Up(Box::new(Master {
+                        child: Some(child),
+                        stderr,
+                        _token: token,
+                    }));
+                }
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill().await;
+                let detail = stderr_tail(&stderr.text());
+                return Attempt::Failed(ssh_error(ErrorKind::Timeout, &self.label, detail));
+            }
+            tokio::select! {
+                () = sleep(POLL) => {}
+                _ = child.wait() => {}
+                _ = &mut self.stop => {
+                    let _ = child.kill().await;
+                    return Attempt::Stopped;
+                }
+            }
+        }
+    }
+
+    /// Watches a live connection until it is stopped or idle (false) or
+    /// drops (true, its state set).
+    async fn supervise(&mut self, mut master: Master) -> bool {
+        let ssh = Arc::clone(&self.ssh);
+        let mut last_measured = Instant::now();
+        loop {
+            let exited = tokio::select! {
+                _ = &mut self.stop => {
+                    self.close(&mut master).await;
+                    return false;
+                }
+                () = exited(&mut master.child) => true,
+                () = sleep(ssh.cfg.heartbeat) => false,
+            };
+            let gone = if exited {
+                death_state(&master.stderr.finish().await, &self.label)
+            } else {
+                let idle_after = ssh.cfg.idle_after;
+                let looked = self.with_entry(|e, m| {
+                    let idle = e.idle(idle_after);
+                    if idle {
+                        // Disconnected and retired before it closes: a
+                        // connect meanwhile starts a link that waits for
+                        // this one.
+                        let _ = e.stop_link(m.next_gen(), &m.events);
+                    }
+                    (idle, e.wanted())
+                });
+                let Some((idle, wanted)) = looked.await else {
+                    // The manager is gone, or another link took over.
+                    self.close(&mut master).await;
+                    return false;
+                };
+                if idle {
+                    self.close(&mut master).await;
+                    return false;
+                }
+                match self.beat(&mut master, &mut last_measured, wanted).await {
+                    Ok(()) => continue,
+                    Err(state) => state,
+                }
+            };
+            self.with_entry(|e, m| e.set(&m.events, gone)).await;
+            return true;
+        }
+    }
+
+    /// One heartbeat. With a master: `-O check`, and every `latency_every`
+    /// a timed `true`. Without one: a timed check command every
+    /// `DIRECT_HEARTBEAT` while wanted. Err: the connection is gone, and
+    /// the state that leaves.
+    async fn beat(
+        &self,
+        master: &mut Master,
+        last_measured: &mut Instant,
+        wanted: bool,
+    ) -> Result<(), ConnState> {
+        let cfg = &self.ssh.cfg;
+        match (cfg.control_dir.as_deref(), master.child.as_mut()) {
+            (Some(dir), Some(child)) => {
+                if !self.ssh.master_up(&self.id, dir, &self.dest).await {
+                    let _ = child.kill().await;
+                    return Err(death_state(&master.stderr.finish().await, &self.label));
+                }
+                if last_measured.elapsed() >= cfg.latency_every {
+                    *last_measured = Instant::now();
+                    // The check passed: a failed measurement isn't a drop.
+                    let _ = self.measure("true").await;
+                }
+                Ok(())
+            }
+            _ if wanted && last_measured.elapsed() >= DIRECT_HEARTBEAT => {
+                *last_measured = Instant::now();
+                self.measure(DIRECT_CHECK).await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Times `remote_cmd` and shows the round trip. Err: it failed, and the
+    /// state that leaves.
+    async fn measure(&self, remote_cmd: &str) -> Result<(), ConnState> {
+        let started = Instant::now();
+        let out = self
+            .ssh
+            .exec(&self.id, &self.dest, remote_cmd, None, CHECK_TIMEOUT, false)
+            .await
+            .map_err(|e| error_state(&e))?;
+        // Another status is the command's: ssh got through.
+        if out.status == SSH_FAILED {
+            return Err(death_state(&out.stderr, &self.label));
+        }
+        let ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        self.with_entry(|e, m| {
+            if let ConnState::Connected { since, .. } = &e.state {
+                let state = ConnState::Connected {
+                    latency_ms: Some(ms),
+                    since: since.clone(),
+                };
+                e.set(&m.events, state);
+            }
+        })
+        .await;
+        Ok(())
+    }
+
+    /// Closes the master with `-O exit`, so ssh removes its socket; kills it
+    /// if it lingers.
+    async fn close(&self, master: &mut Master) {
+        let Some(child) = master.child.as_mut() else {
+            return;
+        };
+        if let Some(dir) = &self.ssh.cfg.control_dir {
+            let _ = self.ssh.control(&self.id, dir, &self.dest, "exit").await;
+        }
+        if timeout(STOP_WAIT, child.wait()).await.is_err() {
+            let _ = child.kill().await;
+        }
+    }
+}
+
+/// Resolves when the master exits; never without one.
+async fn exited(child: &mut Option<Child>) {
+    match child {
+        Some(child) => {
+            let _ = child.wait().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Where a connection that dropped ends: Error when ssh's stderr names a
+/// failure, else Disconnected.
+fn death_state(stderr: &str, label: &str) -> ConnState {
+    match classify(stderr) {
+        ErrorKind::Other => ConnState::Disconnected,
+        kind => ConnState::Error {
+            error: kind,
+            message: user_message(kind, label),
+            detail: stderr_tail(stderr),
+        },
+    }
+}
+
+fn error_state(err: &RemoteError) -> ConnState {
+    match err {
+        RemoteError::Ssh {
+            kind,
+            message,
+            detail,
+        } => ConnState::Error {
+            error: *kind,
+            message: message.clone(),
+            detail: detail.clone(),
+        },
+        other => ConnState::Error {
+            error: other.kind(),
+            message: other.to_string(),
+            detail: String::new(),
+        },
+    }
+}
