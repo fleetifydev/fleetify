@@ -102,6 +102,13 @@ describe("The Browser panel's mirror of the agent's browser", () => {
     expect(opened()).toEqual([]);
   });
 
+  it("never shows a refused address in the address bar either", async () => {
+    await renderView();
+    agentOn("http://127.0.0.1:8765/");
+    const bar = screen.getByPlaceholderText("Search or enter URL") as HTMLInputElement;
+    expect(bar.value).not.toBe("http://127.0.0.1:8765/");
+  });
+
   it("shows the shell's refusal when it won't navigate the open page", async () => {
     await renderView();
     agentOn("https://example.com/");

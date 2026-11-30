@@ -83,6 +83,8 @@ describe("browserUrlAllowed", () => {
   it("never opens the bare metadata names or the app's Tauri hosts", () => {
     for (const url of [
       "http://metadata/computeMetadata/v1/",
+      "http://metadata../",
+      "http://tauri.localhost../",
       "http://instance-data/latest/meta-data/",
       "http://tauri.localhost/",
       "https://tauri.localhost/",
@@ -101,5 +103,16 @@ describe("browserUrlAllowed", () => {
     expect(browserUrlAllowed("http://127.0.0.1:8765/", DEV, [8765, 3000])).toBe(false);
     expect(browserUrlAllowed("http://localhost:8765/", DEV, [8765, 3000])).toBe(false);
     expect(browserUrlAllowed("http://192.168.1.10:8765/", DEV, [8765, 3000])).toBe(true);
+  });
+
+  it("never opens Alibaba Cloud's metadata address", () => {
+    for (const url of [
+      "http://100.100.100.200/latest/meta-data/",
+      "http://[::ffff:100.100.100.200]/",
+      "http://1684301000/",
+    ]) {
+      expect(browserUrlAllowed(url, APP), url).toBe(false);
+    }
+    expect(browserUrlAllowed("http://100.100.100.201/", APP)).toBe(true);
   });
 });

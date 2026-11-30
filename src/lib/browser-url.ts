@@ -5,8 +5,8 @@
  *
  * - http, https and `about:blank` only;
  * - never a link-local address (169.254.0.0/16, fe80::/10) or a cloud
- *   metadata endpoint (`fd00:ec2::254`, `metadata.google.internal`,
- *   `metadata`, `instance-data`);
+ *   metadata endpoint (`fd00:ec2::254`, Alibaba's `100.100.100.200`,
+ *   `metadata.google.internal`, `metadata`, `instance-data`);
  * - never the app itself: its own origin, a loopback host on one of its
  *   ports (the backend's and the dev server's, which the shell reports:
  *   `browser_url_app_ports`), or a host Tauri serves its schemes on.
@@ -53,11 +53,14 @@ function ipv4Octets(hostname: string): number[] | null {
   return m ? m.slice(1).map(Number) : null;
 }
 
-const v4LinkLocal = (o: number[]) => o[0] === 169 && o[1] === 254;
+/** 169.254.0.0/16, or Alibaba Cloud's metadata address 100.100.100.200. */
+const v4LinkLocal = (o: number[]) =>
+  (o[0] === 169 && o[1] === 254) || (o[0] === 100 && o[1] === 100 && o[2] === 100 && o[3] === 200);
 const v4Loopback = (o: number[]) => o[0] === 127 || o.every((n) => n === 0);
 
+/** The hostname without its trailing dots, as the backend trims them. */
 function bareName(hostname: string): string {
-  return hostname.replace(/\.$/, "");
+  return hostname.replace(/\.+$/, "");
 }
 
 /** A link-local address or a cloud metadata endpoint. */

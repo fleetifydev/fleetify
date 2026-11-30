@@ -8,8 +8,9 @@
 //!   in their frames ([`check_page_navigation`]). `file:` and every other
 //!   scheme are refused.
 //! - Link-local addresses (169.254.0.0/16, fe80::/10) and the cloud metadata
-//!   endpoints (`fd00:ec2::254`, `metadata.google.internal`, and the bare
-//!   names `metadata` and `instance-data`) are always refused.
+//!   endpoints (`fd00:ec2::254`, Alibaba's `100.100.100.200`,
+//!   `metadata.google.internal`, and the bare names `metadata` and
+//!   `instance-data`) are always refused.
 //! - So is the app itself: a loopback URL on one of the app's own ports (the
 //!   backend's, and in a debug build the dev server's), whose pages would
 //!   share the app's origin, and the hosts Tauri serves the app's own
@@ -162,18 +163,24 @@ fn is_link_local(host: &Host<&str>) -> bool {
             let name = name.trim_end_matches('.');
             METADATA_NAMES.iter().any(|m| name.eq_ignore_ascii_case(m))
         }
-        Host::Ipv4(v4) => v4.is_link_local(),
+        Host::Ipv4(v4) => ipv4_is_link_local(*v4),
         Host::Ipv6(v6) => ipv6_is_link_local(*v6),
     }
 }
 
+/// 169.254.0.0/16, or Alibaba Cloud's metadata address.
+fn ipv4_is_link_local(v4: Ipv4Addr) -> bool {
+    const ALIBABA_METADATA: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
+    v4.is_link_local() || v4 == ALIBABA_METADATA
+}
+
 /// fe80::/10, the EC2 metadata address `fd00:ec2::254`, or an address that
-/// carries a link-local IPv4 one.
+/// carries an IPv4 one [`ipv4_is_link_local`] refuses.
 fn ipv6_is_link_local(v6: Ipv6Addr) -> bool {
     const EC2_METADATA: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
     (v6.segments()[0] & 0xffc0) == 0xfe80
         || v6 == EC2_METADATA
-        || embedded_ipv4(v6).is_some_and(|v4| v4.is_link_local())
+        || embedded_ipv4(v6).is_some_and(ipv4_is_link_local)
 }
 
 /// A name or address that reaches this machine: `localhost` and its
@@ -331,10 +338,26 @@ mod tests {
     }
 
     #[test]
+    fn alibabas_metadata_address_never_opens() {
+        for raw in [
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[::ffff:100.100.100.200]/",
+            "http://1684301000/",
+        ] {
+            assert_eq!(open(raw), Err(Refusal::LinkLocal), "{raw}");
+            assert_eq!(page(raw), Err(Refusal::LinkLocal), "{raw}");
+        }
+        for raw in ["http://100.100.100.201/", "http://100.64.0.1/"] {
+            assert_eq!(open(raw), Ok(()), "{raw}");
+        }
+    }
+
+    #[test]
     fn bare_metadata_names_never_open() {
         for raw in [
             "http://metadata/computeMetadata/v1/",
             "http://METADATA./",
+            "http://metadata../",
             "http://instance-data/latest/meta-data/",
             "https://instance-data.:8443/",
         ] {

@@ -251,7 +251,7 @@ function BrowserView() {
           try {
             const m = JSON.parse(typeof ev.data === "string" ? ev.data : "") as { type?: string; url?: string };
             if (m.type === "url" && typeof m.url === "string" && m.url && m.url !== lastMirror.current
-              && browserUrlAllowed(m.url)) {
+              && browserUrlAllowed(m.url, window.location.origin, appPortsRef.current)) {
               lastMirror.current = m.url;
               setEditUrl(m.url);
               openOrNavigate(m.url);
