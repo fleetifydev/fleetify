@@ -159,7 +159,7 @@ fn tools_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "filename": { "type": "string", "description": "Relative filename (no path separators)." },
+                    "filename": { "type": "string", "description": "A plain file name: no path separators, ':' or control characters." },
                     "content":  { "type": "string", "description": "File content. Binary callers should base64-encode and set encoding='base64'." },
                     "encoding": { "type": "string", "enum": ["utf-8", "base64"], "default": "utf-8" }
                 },
@@ -583,13 +583,6 @@ async fn save_asset(args: Value) -> Result<Value, String> {
         .unwrap_or("")
         .trim()
         .to_string();
-    if filename.is_empty()
-        || filename.contains('/')
-        || filename.contains('\\')
-        || filename.contains("..")
-    {
-        return Err("filename must be a leaf name (no separators or '..')".into());
-    }
     let content = args
         .get("content")
         .and_then(|v| v.as_str())
@@ -602,11 +595,6 @@ async fn save_asset(args: Value) -> Result<Value, String> {
         .to_string();
     let project = std::env::var("FLEETIFY_PROJECT_PATH")
         .map_err(|_| "FLEETIFY_PROJECT_PATH env var missing".to_string())?;
-    let dir = PathBuf::from(project)
-        .join(".fleetify")
-        .join("reveng-assets");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(&filename);
     let bytes: Vec<u8> = match encoding.as_str() {
         "utf-8" => content.into_bytes(),
         "base64" => base64::engine::general_purpose::STANDARD
@@ -614,11 +602,107 @@ async fn save_asset(args: Value) -> Result<Value, String> {
             .map_err(|e| format!("base64 decode: {e}"))?,
         other => return Err(format!("unsupported encoding: {other}")),
     };
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let path = write_asset(std::path::Path::new(&project), &filename, &bytes)?;
     Ok(json!({
         "path": path.to_string_lossy(),
         "bytes": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
     }))
+}
+
+/// Why [`write_asset`] refuses a file name, or `None` for a plain file
+/// name: no separators, no `..`, no `:` (on Windows `C:x` names a file
+/// relative to another drive, and `x:y` a stream of `x`), no control
+/// characters, and not a Windows device name (`CON`, `NUL`, `COM1`, …).
+fn bad_asset_name(name: &str) -> Option<&'static str> {
+    if name.is_empty() || name == "." || name.contains("..") {
+        return Some("filename must be a leaf name (no separators or '..')");
+    }
+    if name.contains(['/', '\\', ':']) {
+        return Some("filename must be a leaf name (no separators or ':')");
+    }
+    if name.chars().any(char::is_control) {
+        return Some("filename must not contain control characters");
+    }
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    if device {
+        return Some("filename must not be a device name");
+    }
+    None
+}
+
+/// `dir`, made sure to be a real folder: created when missing, and refused
+/// when it is a symlink or not a folder.
+fn real_dir(dir: &std::path::Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "{} is a symlink; nothing is saved through it",
+            dir.display()
+        )),
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(format!("{} is not a folder", dir.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(dir).map_err(|e| format!("create {}: {e}", dir.display()))
+        }
+        Err(e) => Err(format!("{}: {e}", dir.display())),
+    }
+}
+
+/// Write `bytes` as `filename` under `<project>/.fleetify/reveng-assets/`.
+/// The project is resolved first, and both folders below it must be real
+/// folders, so nothing lands outside the project. The file is written to a
+/// fresh temporary file in that folder and then renamed over the name: an
+/// asset that is a symlink is replaced, never written through.
+fn write_asset(project: &std::path::Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    if let Some(why) = bad_asset_name(filename) {
+        return Err(why.into());
+    }
+    let project = std::fs::canonicalize(project)
+        .map_err(|e| format!("project folder {}: {e}", project.display()))?;
+    if !project.is_dir() {
+        return Err(format!("project {} is not a folder", project.display()));
+    }
+    let base = project.join(".fleetify");
+    real_dir(&base)?;
+    let dir = base.join("reveng-assets");
+    real_dir(&dir)?;
+    let path = dir.join(filename);
+
+    let mut tmp = None;
+    for attempt in 0..16u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let candidate = dir.join(format!(
+            ".save-asset.{}.{nanos}.{attempt}.tmp",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                tmp = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("write {filename}: {e}")),
+        }
+    }
+    let Some((tmp_path, mut file)) = tmp else {
+        return Err(format!("write {filename}: no free temporary name"));
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp_path, &path)) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("write {filename}: {e}"));
+    }
+    Ok(path)
 }
 
 // Allow Write import — only used inside `tokio::io::AsyncWriteExt` paths
@@ -632,6 +716,135 @@ fn _ensure_write_in_scope() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fresh folder under the system temp folder, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!(
+                "reveng-test-{}-{}-{nanos}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn assets(project: &std::path::Path) -> PathBuf {
+        project.join(".fleetify").join("reveng-assets")
+    }
+
+    #[test]
+    fn save_asset_writes_into_the_project_and_replaces_an_earlier_copy() {
+        let project = Scratch::new();
+        let path = write_asset(project.path(), "app.js", b"one").unwrap();
+        assert_eq!(path, assets(project.path()).join("app.js"));
+        write_asset(project.path(), "app.js", b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        // Nothing but the asset is left behind in the folder.
+        let names: Vec<_> = std::fs::read_dir(assets(project.path()))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["app.js"]);
+    }
+
+    #[test]
+    fn save_asset_refuses_names_that_are_not_a_plain_file_name() {
+        let project = Scratch::new();
+        for name in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "C:x",
+            "D:",
+            "a:b",
+            "x\u{0}y",
+            "x\ny",
+            "x\u{7f}",
+            "\u{1b}[31m",
+            "CON",
+            "nul.txt",
+            "Com1.js",
+            "lpt9",
+        ] {
+            assert!(
+                write_asset(project.path(), name, b"x").is_err(),
+                "{name:?} must be refused"
+            );
+        }
+        assert!(!project.path().join(".fleetify").exists());
+    }
+
+    #[test]
+    fn save_asset_refuses_a_project_that_is_not_a_folder() {
+        let project = Scratch::new();
+        let file = project.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(write_asset(&file, "a.js", b"x").is_err());
+        assert!(write_asset(&project.path().join("missing"), "a.js", b"x").is_err());
+    }
+
+    /// A planted symlink for the asset folder, or for either folder on the way,
+    /// could point anywhere: the save is refused and nothing lands there.
+    #[cfg(unix)]
+    #[test]
+    fn save_asset_refuses_a_symlinked_folder() {
+        let elsewhere = Scratch::new();
+        let project = Scratch::new();
+        std::os::unix::fs::symlink(elsewhere.path(), project.path().join(".fleetify")).unwrap();
+        assert!(write_asset(project.path(), "a.js", b"x").is_err());
+
+        let project = Scratch::new();
+        std::fs::create_dir(project.path().join(".fleetify")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), assets(project.path())).unwrap();
+        assert!(write_asset(project.path(), "a.js", b"x").is_err());
+
+        assert!(std::fs::read_dir(elsewhere.path())
+            .unwrap()
+            .next()
+            .is_none());
+    }
+
+    /// An asset that is a symlink is replaced, not written through.
+    #[cfg(unix)]
+    #[test]
+    fn save_asset_replaces_a_symlinked_file_instead_of_writing_through_it() {
+        let elsewhere = Scratch::new();
+        let target = elsewhere.path().join("victim");
+        std::fs::write(&target, "keep").unwrap();
+        let project = Scratch::new();
+        std::fs::create_dir_all(assets(project.path())).unwrap();
+        let link = assets(project.path()).join("a.js");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_asset(project.path(), "a.js", b"new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&link).unwrap(), b"new");
+    }
 
     /// A body far over the cap is read only up to it.
     #[tokio::test]
