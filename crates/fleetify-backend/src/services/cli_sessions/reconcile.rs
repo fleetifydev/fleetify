@@ -106,7 +106,7 @@ pub async fn reconcile(
         }
     }
 
-    report.closed = close_gone(pool, listings, &live, &stamp).await;
+    report.closed = close_gone(pool, listings, &live, failures, &stamp).await;
     report.archived = archive_untouched(pool, now).await?;
     Ok(report)
 }
@@ -120,12 +120,14 @@ pub async fn reconcile(
 /// succeeded, and none has its session (`live`).
 ///
 /// A row that can't be closed is logged and left for the next tick, and the
-/// others are closed all the same. When the open rows can't be read, none
-/// is closed this tick.
+/// others are closed all the same: a warning the first time, debug from then
+/// on until it closes or fails another way ([`Failures`]). When the open
+/// rows can't be read, none is closed this tick.
 async fn close_gone(
     pool: &SqlitePool,
     listings: &[AccountListing],
     live: &[LiveSession],
+    failures: &Failures,
     stamp: &str,
 ) -> usize {
     let open: HashSet<(&str, &str)> = live
@@ -162,11 +164,11 @@ async fn close_gone(
             .execute(pool)
             .await
         {
-            Ok(done) => closed += done.rows_affected() as usize,
-            Err(e) => tracing::warn!(
-                session = %id,
-                "could not close the row of a session that is no longer open elsewhere: {e}"
-            ),
+            Ok(done) => {
+                closed += done.rows_affected() as usize;
+                failures.closed(&id);
+            }
+            Err(e) => failures.unclosed(&id, &e),
         }
     }
     closed
@@ -182,6 +184,9 @@ pub struct Failures {
     /// until they surface. One that is never listed again keeps its entry
     /// for as long as the loop runs: a few bytes.
     unsurfaced: Mutex<HashSet<String>>,
+    /// The rows whose close failed, each with the error it last failed
+    /// with, from the first failure until they close.
+    unclosed: Mutex<HashMap<String, String>>,
 }
 
 impl Failures {
@@ -206,6 +211,32 @@ impl Failures {
     /// about again.
     fn surfaced(&self, session: &LiveSession) {
         lock(&self.unsurfaced).remove(&session.upstream_id);
+    }
+
+    /// Log that row `id` couldn't be closed this tick, with `error`: a
+    /// warning when it is the row's first failure, or another than its
+    /// last, and debug when it is the same again.
+    fn unclosed(&self, id: &str, error: &sqlx::Error) {
+        let error = error.to_string();
+        let mut unclosed = lock(&self.unclosed);
+        if unclosed.get(id) == Some(&error) {
+            tracing::debug!(
+                session = %id,
+                "could not close the row of a session that is no longer open elsewhere, \
+                 as on the last tick: {error}"
+            );
+        } else {
+            tracing::warn!(
+                session = %id,
+                "could not close the row of a session that is no longer open elsewhere: {error}"
+            );
+            unclosed.insert(id.to_string(), error);
+        }
+    }
+
+    /// Row `id` closed: a failure after this is warned about again.
+    fn closed(&self, id: &str) {
+        lock(&self.unclosed).remove(id);
     }
 }
 
@@ -1323,6 +1354,73 @@ mod tests {
                 && line.contains("this row cannot be closed")),
             "{logged}"
         );
+    }
+
+    /// Bm5: a row whose close fails fails the same way on every tick,
+    /// every few seconds. It is warned about once, with what went wrong,
+    /// and logged at debug on the ticks after that. It is warned about
+    /// again when it fails another way, and when it fails after it closed.
+    #[tokio::test]
+    async fn a_row_whose_close_keeps_failing_is_warned_about_once() {
+        let logs = crate::test_support::LogCapture::start();
+        let fx = Fixture::new().await;
+        let open = [listing(
+            SYSTEM,
+            Some(vec![fx.live(CONV, Terminal, Idle, Some(SYSTEM))]),
+        )];
+        fx.tick(&open, t0()).await;
+        let row = fx.only_row_for(CONV).await.id;
+        // Its id is no name for a trigger.
+        let refuse_close = |why: &'static str| {
+            let (pool, row) = (&fx.pool, &row);
+            async move {
+                sqlx::query("DROP TRIGGER IF EXISTS refuse_close")
+                    .execute(pool)
+                    .await
+                    .unwrap();
+                sqlx::query(&format!(
+                    "CREATE TRIGGER refuse_close BEFORE UPDATE ON sessions WHEN OLD.id = '{row}' \
+                     BEGIN SELECT RAISE(ABORT, '{why}'); END"
+                ))
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        };
+        // The lines logged about the row's close so far: warnings, and the
+        // lines at debug level.
+        let logged = || {
+            let text = logs.text();
+            let count = |level: &str| {
+                text.lines()
+                    .filter(|line| line.contains("could not close the row"))
+                    .filter(|line| line.contains(&format!("session={row}")))
+                    .filter(|line| line.contains(level))
+                    .count()
+            };
+            (count("WARN"), count("DEBUG"))
+        };
+        let at = |n: i64| t0() + Duration::seconds(5 * n);
+
+        refuse_close("the disk is full").await;
+        for n in 1..=3 {
+            fx.tick(&nothing_open(), at(n)).await;
+        }
+        assert_eq!(logged(), (1, 2), "the same failure three times");
+
+        refuse_close("the database is locked").await;
+        fx.tick(&nothing_open(), at(4)).await;
+        assert_eq!(logged(), (2, 2), "another failure");
+
+        sqlx::query("DROP TRIGGER refuse_close")
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(fx.tick(&nothing_open(), at(5)).await.closed, 1);
+        fx.tick(&open, at(6)).await;
+        refuse_close("the database is locked").await;
+        fx.tick(&nothing_open(), at(7)).await;
+        assert_eq!(logged(), (3, 2), "the same failure after it closed");
     }
 
     #[tokio::test]
