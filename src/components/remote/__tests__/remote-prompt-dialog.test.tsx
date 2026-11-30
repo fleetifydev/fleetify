@@ -63,6 +63,19 @@ describe("RemotePromptDialog", () => {
     expect(answerPrompt).toHaveBeenCalledWith("p1", "yes");
   });
 
+  it("trusts a host key only on a click, never on Enter", () => {
+    showing([HOST_KEY]);
+    render(<RemotePromptDialog />);
+
+    // Cancel has the focus, so a stray Enter can't land on the trust button.
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Enter" });
+    fireEvent.keyDown(document.body, { key: "Enter" });
+
+    expect(answerPrompt).not.toHaveBeenCalledWith("p1", "yes");
+    expect(screen.getByText("Trust this server?")).toBeInTheDocument();
+  });
+
   it("masks the password and cancel sends null", () => {
     showing([PASSWORD]);
     render(<RemotePromptDialog />);

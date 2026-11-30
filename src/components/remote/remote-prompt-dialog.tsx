@@ -45,7 +45,8 @@ export function RemotePromptDialog() {
 }
 
 /** ssh's host key question: the host (its first line) and the key's
- *  fingerprint, else the rest of what ssh said. */
+ *  fingerprint, else the rest of what ssh said. Trusting takes a click on
+ *  the button: Enter doesn't trust, and Cancel has the focus. */
 function HostKeyPrompt({ text, fingerprint, onAnswer }: {
   text: string;
   fingerprint: string | null;
@@ -62,6 +63,7 @@ function HostKeyPrompt({ text, fingerprint, onAnswer }: {
       onConfirm={() => onAnswer("yes")}
       onCancel={() => onAnswer(null)}
       zIndex={PROMPT_LAYER}
+      confirmOnEnter={false}
     >
       {fingerprint ? (
         <div style={detailStyle}>

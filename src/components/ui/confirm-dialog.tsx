@@ -6,6 +6,8 @@ import { claimEscape } from "@/hooks/use-escape-to-stop";
    button shapes). Scrim-click and Escape both cancel; Enter confirms;
    the primary action focuses on open, unless a field inside took focus
    (autoFocus). `children` go under the message: a field, a detail block.
+   `confirmOnEnter={false}` is for a choice that takes a click (trusting a
+   server's host key): Enter doesn't confirm, and Cancel has the focus.
 
    Extracted from WorkflowsPage so any destructive surface (sidebar
    session delete, routine delete, …) shares one polished confirmation. */
@@ -19,6 +21,7 @@ export function ConfirmDialog({
   onCancel,
   children,
   zIndex = 200,
+  confirmOnEnter = true,
 }: {
   title: string;
   message?: string;
@@ -30,22 +33,26 @@ export function ConfirmDialog({
   children?: ReactNode;
   /** Raised to show over another dialog. */
   zIndex?: number;
+  /** False: Enter doesn't confirm, and Cancel takes the focus on open. */
+  confirmOnEnter?: boolean;
 }) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!panelRef.current?.contains(document.activeElement)) confirmRef.current?.focus();
-  }, []);
+    if (panelRef.current?.contains(document.activeElement)) return;
+    (confirmOnEnter ? confirmRef : cancelRef).current?.focus();
+  }, [confirmOnEnter]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       // Claim it: cancelling must not also stop a stream or deny a card.
       if (e.key === "Escape") { claimEscape(e); onCancel(); }
-      if (e.key === "Enter")  { e.preventDefault(); onConfirm(); }
+      if (e.key === "Enter" && confirmOnEnter) { e.preventDefault(); onConfirm(); }
     };
     document.addEventListener("keydown", h);
     return () => document.removeEventListener("keydown", h);
-  }, [onCancel, onConfirm]);
+  }, [onCancel, onConfirm, confirmOnEnter]);
 
   return (
     <div
@@ -104,7 +111,7 @@ export function ConfirmDialog({
           display: "flex", justifyContent: "flex-end", gap: 6,
           marginTop: 18,
         }}>
-          <button onClick={onCancel} style={secondaryBtnStyle}>{cancelLabel}</button>
+          <button ref={cancelRef} onClick={onCancel} style={secondaryBtnStyle}>{cancelLabel}</button>
           <button
             ref={confirmRef}
             onClick={onConfirm}

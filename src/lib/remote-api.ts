@@ -179,7 +179,7 @@ export type RemoteFrame =
 
 /** The 409 codes' messages. */
 const CONFLICTS: Record<string, string> = {
-  duplicate_name: "A server with that name already exists.",
+  duplicate_name: "You already have a server with that name.",
 };
 
 /** The refused request's message: a plain-text body (a validation message)

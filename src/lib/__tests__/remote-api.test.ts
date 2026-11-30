@@ -100,7 +100,7 @@ describe("remote API calls", () => {
 
   it("explains a name that is taken", async () => {
     answering(409, { error: "duplicate_name" });
-    await expect(createConnection({ name: "staging", host: "h" })).rejects.toThrow("A server with that name already exists.");
+    await expect(createConnection({ name: "staging", host: "h" })).rejects.toThrow("You already have a server with that name.");
   });
 
   it("removes a server, or names the sessions that keep it", async () => {
