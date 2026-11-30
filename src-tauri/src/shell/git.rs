@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use fleetify_backend::services::clone::CloneAuth;
 use fleetify_core::git::Profile as GitProfile;
 use fleetify_core::process::tokio_command;
 use serde_json::{json, Value};
@@ -29,22 +30,45 @@ async fn run_as(
     cwd: &Path,
     timeout: Duration,
 ) -> (i32, String, String) {
+    run_with_auth(profile, bin, args, cwd, timeout, None).await
+}
+
+/// [`run`] for a git call that goes to the network (a fetch or a push) in
+/// `folder`. In a clone Fleetify manages that passes the clone service's
+/// checks (`clone::clone_auth`), git gets the linked GitHub token through
+/// its environment, as the clone service's own fetch does: in no URL, on no
+/// command line, and gone from the output. Anywhere else git uses the
+/// user's own credentials, as before.
+pub(crate) async fn run_network(
+    args: &[&str],
+    folder: &Path,
+    timeout: Duration,
+) -> (i32, String, String) {
+    let auth = fleetify_backend::services::clone::clone_auth(folder).await;
+    run_with_auth(
+        GitProfile::Fleetify,
+        "git",
+        args,
+        folder,
+        timeout,
+        auth.as_ref(),
+    )
+    .await
+}
+
+/// [`run_as`], and with `auth`, git gets the token through its environment
+/// and the output loses it.
+async fn run_with_auth(
+    profile: GitProfile,
+    bin: &str,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+    auth: Option<&CloneAuth>,
+) -> (i32, String, String) {
     let fut = async {
-        let mut cmd = if is_program(bin, "git") {
-            fleetify_core::git::tokio_command_as(bin, profile, Some(cwd), args).await
-        } else {
-            let mut cmd = tokio_command(bin);
-            cmd.args(args).current_dir(cwd);
-            if is_program(bin, "gh") {
-                cmd.envs(fleetify_core::git::child_env("git", Some(cwd)).await);
-            }
-            cmd
-        };
-        let out = cmd
-            // Nothing can answer a prompt here: fail fast instead of waiting
-            // out the timeout on a credential or passphrase question.
-            .stdin(std::process::Stdio::null())
-            .env("GIT_TERMINAL_PROMPT", "0")
+        let out = command_for(profile, bin, args, cwd, auth)
+            .await
             .output()
             .await;
         match out {
@@ -56,10 +80,42 @@ async fn run_as(
             Err(e) => (-1, String::new(), e.to_string()),
         }
     };
-    match tokio::time::timeout(timeout, fut).await {
+    let (rc, out, err) = match tokio::time::timeout(timeout, fut).await {
         Ok(r) => r,
         Err(_) => (-1, String::new(), format!("{bin} timed out")),
+    };
+    match auth {
+        Some(auth) => (rc, auth.redact(&out), auth.redact(&err)),
+        None => (rc, out, err),
     }
+}
+
+/// The command [`run_with_auth`] runs.
+async fn command_for(
+    profile: GitProfile,
+    bin: &str,
+    args: &[&str],
+    cwd: &Path,
+    auth: Option<&CloneAuth>,
+) -> tokio::process::Command {
+    let mut cmd = if is_program(bin, "git") {
+        fleetify_core::git::tokio_command_as(bin, profile, Some(cwd), args).await
+    } else {
+        let mut cmd = tokio_command(bin);
+        cmd.args(args).current_dir(cwd);
+        if is_program(bin, "gh") {
+            cmd.envs(fleetify_core::git::child_env("git", Some(cwd)).await);
+        }
+        cmd
+    };
+    // Nothing can answer a prompt here: fail fast instead of waiting out the
+    // timeout on a credential or passphrase question.
+    cmd.stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let (true, Some(auth)) = (is_program(bin, "git"), auth) {
+        cmd.envs(auth.env());
+    }
+    cmd
 }
 
 /// The error envelope for a branch or base name git doesn't take, or would
@@ -748,7 +804,7 @@ pub async fn snapshot(folder: &Path, message: &str) -> Value {
 }
 
 pub async fn push(folder: &Path) -> Value {
-    let (rc, out, err) = git(&["push"], folder).await;
+    let (rc, out, err) = run_network(&["push"], folder, Duration::from_secs(8)).await;
     if rc == 0 {
         json!({ "ok": true, "out": out.trim() })
     } else {
@@ -834,17 +890,30 @@ pub async fn pull_latest(folder: &Path, base: &str) -> Value {
     if let Some(bad) = bad_branch_name(base) {
         return bad;
     }
-    let (rc1, _o, err1) = git(&["fetch", "origin"], folder).await;
+    let (rc1, _o, err1) = run_network(&["fetch", "origin"], folder, Duration::from_secs(8)).await;
     if rc1 != 0 {
         return json!({ "ok": false, "error": format!("fetch: {}", err1.trim()) });
     }
-    // `pull` hands its refspecs to `fetch` without `--end-of-options`: the
-    // name check above is what keeps `base` a refspec there.
-    let (rc2, _o, err2) = git(
-        &["pull", "--ff-only", "--end-of-options", "origin", base],
+    // What `pull --ff-only origin <base>` does, in two steps: the fetch goes
+    // to the network (with the token, in a clone), and the fast-forward, which
+    // checks files out, runs locally with no token in its environment.
+    let (rc2, _o, err2) = run_network(
+        &[
+            "-c",
+            "fetch.writeFetchHEAD=true",
+            "fetch",
+            "--end-of-options",
+            "origin",
+            base,
+        ],
         folder,
+        Duration::from_secs(8),
     )
     .await;
+    if rc2 != 0 {
+        return json!({ "ok": false, "error": err2.trim() });
+    }
+    let (rc2, _o, err2) = git(&["merge", "--ff-only", "FETCH_HEAD"], folder).await;
     if rc2 == 0 {
         json!({ "ok": true })
     } else {
@@ -2084,8 +2153,7 @@ pub async fn create_pr_via_gh(
             return step_fail("git push --all", err.trim(), &trace);
         }
     } else {
-        let (rc, _, err) = run(
-            "git",
+        let (rc, _, err) = run_network(
             &["push", "-u", "origin", "HEAD"],
             folder,
             Duration::from_secs(60),
@@ -2685,9 +2753,10 @@ pub async fn delete_remote_branch_gh(folder: &Path, branch: &str) -> Value {
     if let Some(bad) = bad_branch_name(branch) {
         return bad;
     }
-    let (rc, _o, err) = git(
+    let (rc, _o, err) = run_network(
         &["push", "--delete", "--end-of-options", "origin", branch],
         folder,
+        Duration::from_secs(8),
     )
     .await;
     if rc == 0 || remote_delete_is_noop(&err) {
@@ -2832,7 +2901,7 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
     // between the two checkouts went to the network again under the 8 s
     // local cap; on a timeout the restoring checkout then ran while the
     // pull was still going.
-    let (rcf, _o, errf) = run("git", &["fetch", "origin"], folder, NETWORK_GIT_TIMEOUT).await;
+    let (rcf, _o, errf) = run_network(&["fetch", "origin"], folder, NETWORK_GIT_TIMEOUT).await;
     if rcf != 0 {
         return json!({ "ok": false, "error": format!("fetch: {}", errf.trim()) });
     }
@@ -2864,7 +2933,12 @@ pub async fn fetch_base(folder: &Path, base: &str) -> Value {
     if let Some(bad) = bad_branch_name(base) {
         return bad;
     }
-    let (rc, _o, err) = git(&["fetch", "--end-of-options", "origin", base], folder).await;
+    let (rc, _o, err) = run_network(
+        &["fetch", "--end-of-options", "origin", base],
+        folder,
+        Duration::from_secs(8),
+    )
+    .await;
     if rc != 0 {
         return json!({ "ok": false, "error": err.trim() });
     }
@@ -2888,7 +2962,12 @@ pub async fn carve_next_round(folder: &Path, branch: &str, base: &str) -> Value 
     if let Some(bad) = bad_branch_name(branch).or_else(|| bad_branch_name(base)) {
         return bad;
     }
-    let _ = git(&["fetch", "--end-of-options", "origin", base], folder).await;
+    let _ = run_network(
+        &["fetch", "--end-of-options", "origin", base],
+        folder,
+        Duration::from_secs(8),
+    )
+    .await;
     let (rc_ref, _, _) = git(
         &[
             "rev-parse",
@@ -3059,6 +3138,135 @@ mod tests {
             .unwrap();
         fleetify_backend::services::cli_sessions::attach_pool(&pool);
         (pool, DetachPool)
+    }
+
+    // ── Network calls in a clone carry the token in the environment only ──
+
+    const TOKEN: &str = "ghu_shellTestToken0123456789";
+
+    #[tokio::test]
+    async fn a_network_call_carries_the_token_in_its_environment_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = CloneAuth::for_tests(TOKEN);
+        let cmd = command_for(
+            GitProfile::Fleetify,
+            "git",
+            &["fetch", "origin"],
+            dir.path(),
+            Some(&auth),
+        )
+        .await;
+        let std = cmd.as_std();
+        assert!(
+            std.get_args().all(|a| !a.to_string_lossy().contains(TOKEN)),
+            "{:?}",
+            std.get_args().collect::<Vec<_>>()
+        );
+        let envs: Vec<(String, String)> = std
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        for pair in auth.env() {
+            assert!(envs.contains(&pair), "{pair:?} missing from {envs:?}");
+        }
+        // Without one, nothing of it.
+        let plain = command_for(
+            GitProfile::Fleetify,
+            "git",
+            &["fetch", "origin"],
+            dir.path(),
+            None,
+        )
+        .await;
+        assert!(plain
+            .as_std()
+            .get_envs()
+            .all(|(_, v)| !v.is_some_and(|v| v.to_string_lossy().contains("Authorization"))));
+    }
+
+    #[tokio::test]
+    async fn a_network_call_s_output_loses_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rc, _, err) = run("git", &["init", "-q"], dir.path(), Duration::from_secs(15)).await;
+        assert_eq!(rc, 0, "{err}");
+        // A local path that names the token: git quotes it back in its error.
+        let missing = dir.path().join(TOKEN);
+        let auth = CloneAuth::for_tests(TOKEN);
+        let (rc, out, err) = run_with_auth(
+            GitProfile::Fleetify,
+            "git",
+            &["fetch", "--end-of-options", &missing.to_string_lossy()],
+            dir.path(),
+            Duration::from_secs(15),
+            Some(&auth),
+        )
+        .await;
+        assert_ne!(rc, 0);
+        assert!(!err.contains(TOKEN) && !out.contains(TOKEN), "{err}");
+        assert!(err.contains("***"), "{err}");
+    }
+
+    /// A local `origin` and a clone of it, outside the clones root, for the
+    /// pull tests.
+    async fn origin_and_clone(root: &Path) -> (PathBuf, PathBuf) {
+        let (origin, local) = (root.join("origin"), root.join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        commit_in(&origin, &["init", "-b", "main"]).await;
+        commit_in(&origin, &["commit", "--allow-empty", "-m", "one"]).await;
+        let (rc, _, err) = run(
+            "git",
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+            root,
+            Duration::from_secs(15),
+        )
+        .await;
+        assert_eq!(rc, 0, "{err}");
+        (origin, local)
+    }
+
+    /// git in `dir` with a committer identity, asserting it succeeds.
+    async fn commit_in(dir: &Path, args: &[&str]) {
+        let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        full.extend_from_slice(args);
+        let (rc, _, err) = run("git", &full, dir, Duration::from_secs(15)).await;
+        assert_eq!(rc, 0, "git {args:?}: {err}");
+    }
+
+    async fn head_of(dir: &Path, rev: &str) -> String {
+        let (_, out, _) = run("git", &["rev-parse", rev], dir, Duration::from_secs(5)).await;
+        out.trim().to_string()
+    }
+
+    /// Pull, now a fetch plus a local fast-forward, still fast-forwards, and
+    /// still refuses what isn't one.
+    #[tokio::test]
+    async fn pull_latest_fast_forwards_and_refuses_a_diverged_base() {
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = origin_and_clone(root.path()).await;
+        commit_in(&origin, &["commit", "--allow-empty", "-m", "two"]).await;
+        let answer = pull_latest(&local, "main").await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(
+            head_of(&local, "HEAD").await,
+            head_of(&origin, "main").await
+        );
+
+        commit_in(&origin, &["commit", "--allow-empty", "-m", "three"]).await;
+        commit_in(&local, &["commit", "--allow-empty", "-m", "mine"]).await;
+        let before = head_of(&local, "HEAD").await;
+        let answer = pull_latest(&local, "main").await;
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(head_of(&local, "HEAD").await, before);
     }
 
     /// Regression: the PR flow decided "not a repo yet" by looking for
