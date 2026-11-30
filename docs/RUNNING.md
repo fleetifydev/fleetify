@@ -141,6 +141,12 @@ UI itself still needs the app window: a plain browser tab has no Tauri bridge
 and stops at sign-in. Add `FLEETIFY_REQUIRE_API_TOKEN=1` to keep the token
 check on in a no-auth run.
 
+In every mode, the backend refuses a request whose `Origin` header isn't one
+of the app's own: its address (`http://127.0.0.1:<port>`,
+`http://localhost:<port>`), the Vite dev server's in a debug build, and
+Tauri's. So a web page open in a browser can't call it, WebSockets included.
+Scripts send no `Origin` and aren't affected.
+
 ### Where things live
 
 | Path                                       | Contents |
