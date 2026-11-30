@@ -2419,7 +2419,7 @@ async fn run_send_flow(
         account_env,
         account_id: session.account_id.clone(),
         // Written out, not `..Default::default()`: that left this `false` on
-        // the user's own turns, so "Mount my credentials" never took effect
+        // the user's own turns, so the credential opt-in never took effect
         // and every turn failed the credential pre-flight.
         container_mount_credentials: mounts_credentials(&session),
         base_url_override: None,
@@ -4631,11 +4631,10 @@ async fn report_dispatch_without_a_turn(
 /// session's transcript. Used in early-exit paths where the target's
 /// project_path isn't readily available — see
 /// [`persist_dispatch_result_with_path`] for the regular path.
-/// Whether a turn in `session` mounts the provider's own credential
-/// directory into its container. Compose owns the service's mounts, so a
-/// credential mount can never actually be applied there; claiming it was
-/// would make the pre-flight report credentials as bridged when nothing
-/// crossed.
+/// Whether a turn in `session` has the provider's sign-in copied into its
+/// container. Compose starts its own services, so no copy is made there;
+/// claiming one was would make the pre-flight report credentials as bridged
+/// when nothing crossed.
 fn mounts_credentials(session: &Session) -> bool {
     session.container_mount_credentials && session.container_source != "compose"
 }

@@ -56,9 +56,9 @@ Run mode provisions from one of three recipes, all operating around the
   `docker compose up -d`, and the agent runs inside the service you name (a
   single-service file picks itself).
   **The stack is yours**: Fleetify starts it idempotently, never tears it
-  down — deleting the session leaves it running — and cannot mount
-  credentials into it (your compose file owns the service's mounts), so use
-  an API key or sign in inside the service.
+  down — deleting the session leaves it running — and does not copy your
+  sign-in into it (compose starts the service itself), so use an API key or
+  sign in inside the service.
 
 ### Agent auto-install
 
@@ -149,14 +149,25 @@ are rewritten to `host.docker.internal`, because inside a container
 `127.0.0.1` is *the container* — without the rewrite a proxy-backed session
 silently reaches nothing and the agent runs unauthenticated.
 
-**Tier B — mount my credentials (opt-in, per session).** Mounts **only** that
-agent's own credential directory (`~/.claude`, `~/.codex`,
-`~/.local/share/opencode`, …) into the container.
+**Tier B — use a copy of my login (opt-in, per session).** When Fleetify
+starts the container, it copies **only** the file that holds that agent's
+sign-in (`~/.claude/.credentials.json`, `~/.codex/auth.json`,
+`~/.local/share/opencode/auth.json`, …) into the container's own home.
+Nothing is mounted: the agent's folder on your machine also holds its
+settings, hooks and MCP config, which the agent on your machine runs
+commands from, so the container gets no way to change it.
 
-> Anything running in the container can read what you mount, including the
-> repository's own code. Fleetify never mounts your whole home directory and
-> never mounts `~/.ssh`. Use this with repositories you trust; prefer signing
-> the agent in inside the container for anything else.
+The copy is the container's own. A token the agent refreshes inside stays
+inside, and a sign-in you redo on your machine reaches a container only when
+Fleetify starts a new one. With a provider that rotates refresh tokens, a
+refresh on one side can sign the other side out; sign in again there. On
+macOS, Claude Code and Cursor keep their login in the keychain rather than a
+file, so there is nothing to copy: use the API key or sign in inside.
+
+> Anything running in the container can read the copy, including the
+> repository's own code. Fleetify never copies your whole home directory or
+> `~/.ssh`. Use this with repositories you trust; prefer signing the agent in
+> inside the container for anything else.
 
 **Tier C — sign in inside the container.** Nothing crosses. If Tier A found no
 credential and Tier B is off, Fleetify refuses the turn *before* spawning and
@@ -192,9 +203,9 @@ Then pick `my-workspace` in **Run in container → Attach**.
 - **Antigravity CLI and SDK** are unsupported (see above).
 - **Windows containers** are untested. Every in-container command assumes a
   POSIX `sh`.
-- **`docker-attach` cannot gain mounts.** Mounts are fixed when a container
-  starts, so the credential mount and any future sidecar mount only apply to
-  `docker-run`.
+- **The sign-in copy only applies to `docker-run`.** An attached container
+  is yours, so Fleetify copies nothing into it; mounts are fixed when a
+  container starts, so it can't gain any either.
 
 ---
 
@@ -205,8 +216,8 @@ inside that container, or switch the session to a local folder. Fleetify
 re-probes each turn, so no restart is needed after installing.
 
 **"No credential to pass into the container for this agent"** — set the
-variable the message names on Fleetify's environment, turn on *Mount my
-credentials*, or run the login command it suggests inside the container.
+variable the message names on Fleetify's environment, choose *Use a copy of
+my login*, or run the login command it suggests inside the container.
 
 **The container chip shows a red dot** — the container has stopped, or the
 Docker daemon is unreachable. Start it and the chip recovers within ~15s.

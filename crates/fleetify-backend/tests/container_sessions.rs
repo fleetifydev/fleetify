@@ -360,10 +360,10 @@ async fn a_run_session_is_created_without_a_container_yet() {
     );
 }
 
-/// The build-source fields round-trip, and compose can never claim a
-/// credential mount: compose owns the service's mounts, so the flag being
-/// true would make the pre-flight report credentials as bridged when
-/// nothing crossed.
+/// The build-source fields round-trip, and compose can never claim the
+/// credential opt-in: compose starts its own services, so no sign-in copy is
+/// made, and the flag being true would make the pre-flight report
+/// credentials as bridged when nothing crossed.
 #[tokio::test]
 async fn compose_sessions_never_carry_a_credential_mount() {
     let (base, _handle) = boot().await;
@@ -385,7 +385,7 @@ async fn compose_sessions_never_carry_a_credential_mount() {
     assert_eq!(s["container_service"], "web");
     assert_eq!(
         s["container_mount_credentials"], false,
-        "compose cannot apply a credential mount, so the opt-in must not survive create"
+        "compose gets no sign-in copy, so the opt-in must not survive create"
     );
 }
 

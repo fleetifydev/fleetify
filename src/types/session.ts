@@ -106,9 +106,9 @@ export interface Session {
   /** Image to provision from. Only meaningful for `docker-run` — an
    *  attached container already exists and its image is not ours to pick. */
   container_image?: string | null;
-  /** Tier B of the credential strategy: mount this provider's own
-   *  credential directory into the container. Off by default — it carries
-   *  a host login across the boundary, so it is never implicit. */
+  /** Tier B of the credential strategy: copy this provider's sign-in file
+   *  into the container. Off by default — it carries a host login across
+   *  the boundary, so it is never implicit. */
   container_mount_credentials?: boolean;
   /** Recipe a `docker-run` container comes from: a named `image` (default),
    *  the project's `dockerfile`, or a `compose` service. */
