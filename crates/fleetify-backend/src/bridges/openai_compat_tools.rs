@@ -131,7 +131,7 @@ impl OpenAICompatToolAdapter {
             extra_headers: ctx.extra_headers.clone(),
             effort: None,
             streaming: streams_tool_calls(spec.id),
-            http: reqwest::Client::new(),
+            http: fleetify_core::tls::http_client(),
         })
     }
 
@@ -161,7 +161,7 @@ impl OpenAICompatToolAdapter {
             extra_headers: http::HeaderMap::new(),
             effort: None,
             streaming: true,
-            http: reqwest::Client::new(),
+            http: fleetify_core::tls::http_client(),
         }
     }
 

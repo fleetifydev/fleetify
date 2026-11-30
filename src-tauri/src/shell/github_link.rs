@@ -211,7 +211,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
         "begin_oauth: POST /begin"
     );
 
-    let begin: Value = match reqwest::Client::new()
+    let begin: Value = match fleetify_core::tls::http_client()
         .post(&begin_url)
         .bearer_auth(&bearer)
         .json(&json!({ "device_id": device_id, "mode": mode }))
@@ -355,7 +355,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
 
     let started = Instant::now();
     let poll_timeout = Duration::from_secs(10);
-    let client = reqwest::Client::builder()
+    let client = fleetify_core::tls::http_client_builder()
         .timeout(poll_timeout)
         .build()
         .unwrap_or_default();
@@ -529,7 +529,7 @@ pub async fn refresh_link(app: AppHandle) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let r = reqwest::Client::new()
+    let r = fleetify_core::tls::http_client()
         .post(format!(
             "{}/api/integrations/github/link/refresh",
             api_base()
@@ -733,7 +733,7 @@ async fn oauth_list_repos(app: &AppHandle) -> Value {
     }
 
     async fn fetch(token: &str, inst: &str) -> Result<reqwest::Response, reqwest::Error> {
-        reqwest::Client::new()
+        fleetify_core::tls::http_client()
             .get(format!(
                 "https://api.github.com/user/installations/{inst}/repositories?per_page=100"
             ))
@@ -830,7 +830,7 @@ pub async fn list_installations(app: AppHandle) -> Value {
         "{}/api/integrations/github/link/installations?sync=1",
         api_base()
     );
-    let fresh = match reqwest::Client::new()
+    let fresh = match fleetify_core::tls::http_client()
         .get(&url)
         .bearer_auth(&bearer)
         .send()

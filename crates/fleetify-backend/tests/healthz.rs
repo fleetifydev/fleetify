@@ -16,7 +16,9 @@ async fn healthz_returns_ok_json_with_the_crate_version() {
         .expect("serve");
     let bound = handle.local_addr();
 
-    let body: serde_json::Value = reqwest::get(format!("http://{bound}/healthz"))
+    let body: serde_json::Value = fleetify_core::tls::http_client()
+        .get(format!("http://{bound}/healthz"))
+        .send()
         .await
         .unwrap()
         .json()

@@ -87,7 +87,7 @@ impl NotDiamondRouter {
     }
 
     pub fn with_base_url(api_key: String, base_url: String) -> Self {
-        let client = Client::builder()
+        let client = fleetify_core::tls::http_client_builder()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap_or_default();

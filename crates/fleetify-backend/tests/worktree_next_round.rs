@@ -57,7 +57,7 @@ async fn next_round_advances_worktree_and_branch() {
         .await
         .expect("serve");
     let base = format!("http://{}", handle.local_addr());
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
 
     // 1. Create a worktree-on session. The create path eagerly carves round 1
     //    via session_manager::attach_git_setup → worktree::ensure_worktree.

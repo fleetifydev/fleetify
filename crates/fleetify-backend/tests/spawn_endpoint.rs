@@ -28,7 +28,7 @@ async fn spawn_endpoints() {
         .await
         .expect("serve");
     let base = format!("http://{}", handle.local_addr());
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     let tmp = std::env::temp_dir().to_string_lossy().to_string();
 
     // 1. Happy path: a fully-specified spec (incl. the required first task)

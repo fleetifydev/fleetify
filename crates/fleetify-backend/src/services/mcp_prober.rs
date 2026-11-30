@@ -36,7 +36,7 @@ const STDERR_CLOSE_WAIT: Duration = Duration::from_millis(250);
 /// TLS session cache (the Tier-2 background loop re-probes on an interval).
 fn http_client() -> &'static reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    C.get_or_init(reqwest::Client::new)
+    C.get_or_init(fleetify_core::tls::http_client)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

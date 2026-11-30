@@ -4220,7 +4220,7 @@ pub async fn providers_test_connection(
         key
     };
 
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(std::time::Duration::from_secs(4))
         .build()
     {
@@ -4345,7 +4345,7 @@ pub async fn providers_ollama_probe(
         std::env::var("OLLAMA_HOST").ok().as_deref(),
     );
 
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4483,7 +4483,7 @@ pub async fn providers_ollama_ps(
         })
         .unwrap_or_else(|| "http://localhost:11434".into());
 
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4604,7 +4604,7 @@ pub async fn providers_ollama_pull(
     };
 
     // No overall timeout — pulls take minutes — but cap the initial connect.
-    let built = reqwest::Client::builder()
+    let built = fleetify_core::tls::http_client_builder()
         .connect_timeout(std::time::Duration::from_secs(4))
         .build();
     let url = format!("{}/api/pull", resolved.trim_end_matches('/'));
@@ -4737,7 +4737,7 @@ pub async fn providers_ollama_delete(
         })
         .unwrap_or_else(|| "http://localhost:11434".into());
 
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(std::time::Duration::from_secs(4))
         .build()
     {
