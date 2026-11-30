@@ -280,10 +280,12 @@ struct CodexLaunch {
 }
 
 /// The argv and `thread/start` config for a launch with `effort`, the MCP
-/// servers in `mcp_map`, and the `extra_args` a container preflight adds.
+/// servers in `mcp_map` (none in a container), and the `extra_args` a
+/// container preflight adds.
 fn codex_launch(
     effort: &str,
     mcp_map: &std::collections::BTreeMap<String, Value>,
+    in_container: bool,
     extra_args: &[String],
 ) -> CodexLaunch {
     let mut args: Vec<String> = vec![
@@ -302,7 +304,16 @@ fn codex_launch(
     // servers, and a command line is readable by every local user. The
     // dotted keys are the ones `-c` takes, so they merge into the user's
     // own codex config the same way.
-    let config = crate::services::mcp_dispatch::to_codex_config(mcp_map);
+    //
+    // A container turn mounts none, as the ACP bridges do: the fleet
+    // sidecars resolve to host paths that don't exist inside and the
+    // backend URL points at the container's own loopback, and the
+    // container doesn't get the secret or the user's tokens.
+    let config = if in_container {
+        Default::default()
+    } else {
+        crate::services::mcp_dispatch::to_codex_config(mcp_map)
+    };
     CodexLaunch {
         args,
         thread_config: (!config.is_empty()).then_some(Value::Object(config)),
@@ -422,14 +433,15 @@ impl CodexBridge {
             self.is_staff,
             self.agent_template.as_deref(),
         );
-        let launch = codex_launch(&self.effort, &mcp_map, &preflight.args);
+        let launch = codex_launch(&self.effort, &mcp_map, in_container, &preflight.args);
         tracing::info!(
             target: "codex",
             session_id = %self.session_id,
             is_staff = self.is_staff,
             agent_template = self.agent_template.as_deref().unwrap_or(""),
+            in_container,
             mcp_mounted = ?mcp_map.keys().collect::<Vec<_>>(),
-            "codex MCP servers built"
+            "codex MCP servers built (none are sent to a container turn)"
         );
         let CodexLaunch {
             args,
@@ -1403,7 +1415,7 @@ mod tests {
     #[test]
     fn no_mcp_secret_reaches_the_codex_command_line() {
         let secret = crate::services::internal_auth::internal_secret();
-        let launch = codex_launch("high", &mcp_map_with_secrets(), &[]);
+        let launch = codex_launch("high", &mcp_map_with_secrets(), false, &[]);
         for needle in [
             secret,
             "sess-7f3a",
@@ -1457,8 +1469,22 @@ mod tests {
     }
 
     #[test]
+    fn a_container_launch_mounts_no_mcp_servers() {
+        let extra = vec!["-c".to_string(), "x=1".to_string()];
+        let launch = codex_launch("high", &mcp_map_with_secrets(), true, &extra);
+        assert!(
+            launch.thread_config.is_none(),
+            "a container turn gets no MCP servers: {:?}",
+            launch.thread_config
+        );
+        let secret = crate::services::internal_auth::internal_secret();
+        assert!(!launch.args.iter().any(|a| a.contains(secret)));
+        assert!(launch.args.ends_with(&extra));
+    }
+
+    #[test]
     fn a_launch_with_no_mcp_servers_sends_no_thread_config() {
-        let launch = codex_launch("", &Default::default(), &[]);
+        let launch = codex_launch("", &Default::default(), false, &[]);
         assert!(launch.thread_config.is_none());
         assert_eq!(launch.args, ["app-server", "--listen", "stdio://"]);
     }
