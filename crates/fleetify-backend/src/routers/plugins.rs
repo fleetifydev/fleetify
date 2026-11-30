@@ -418,13 +418,11 @@ async fn secrets_put(
     Path(id): Path<String>,
     Json(b): Json<SecretsBody>,
 ) -> Result<Json<Value>, ApiError> {
-    use crate::services::plugins::{mcp_materialize, plugin_secrets};
-    let dir = install_dir(&id)?;
-    let home = fleetify_core::fleetify_home();
-    plugin_secrets::merge(&home, &id, &b.secrets).map_err(ApiError::Internal)?;
-    // Re-apply the full (updated) secret map into the registry so the
-    // plugin's MCP servers pick up the new values on next spawn.
-    mcp_materialize::rematerialize_mcp(&dir, &plugin_secrets::get(&home, &id));
+    install_dir(&id)?;
+    // Store the secrets and re-apply them to the plugin's own MCP servers so
+    // they pick up the new values on next spawn.
+    crate::services::plugins::installer::set_secrets(&id, &b.secrets)
+        .map_err(ApiError::Internal)?;
     Ok(Json(secret_status_list(&id)?))
 }
 

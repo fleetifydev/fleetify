@@ -72,6 +72,11 @@ pub struct PluginState {
     /// before they were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub materialized: Option<Vec<String>>,
+    /// The registry names of the MCP servers this install added, the only
+    /// entries its update, secret edit, disable and uninstall may touch.
+    /// `None` for an install made before they were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
 }
 
 // Manual Default so master_enabled mirrors the serde `default_true` —
@@ -86,6 +91,7 @@ impl Default for PluginState {
             source_id: None,
             plugin_path: None,
             materialized: None,
+            mcp_servers: None,
         }
     }
 }
@@ -178,6 +184,25 @@ pub fn set_materialized(install_id: &str, paths: Vec<String>) -> std::io::Result
             .entry(install_id.to_string())
             .or_default()
             .materialized = Some(paths);
+    })
+}
+
+/// Record the MCP servers an install added.
+pub fn set_mcp_servers(install_id: &str, names: Vec<String>) -> std::io::Result<()> {
+    update(|doc| {
+        doc.plugins
+            .entry(install_id.to_string())
+            .or_default()
+            .mcp_servers = Some(names);
+    })
+}
+
+/// The install that recorded the MCP server `name` as its own, if any.
+pub fn mcp_owner(name: &str) -> Option<String> {
+    load().plugins.into_iter().find_map(|(id, st)| {
+        st.mcp_servers
+            .is_some_and(|names| names.iter().any(|n| n == name))
+            .then_some(id)
     })
 }
 
