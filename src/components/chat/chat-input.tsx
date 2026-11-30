@@ -2465,9 +2465,14 @@ export function ChatInput({
     } catch (err) {
       // Surface the actual failure rather than the misleading
       // "Looks good as is" — the user wants to know when the
-      // CLI couldn't be reached or the request timed out.
+      // CLI couldn't be reached or the request timed out. A refusal for a
+      // terminal-linked session, whose row this composer still showed as
+      // Fleetify's own, says why in the menu row's words: trying again
+      // won't help.
       const msg = err instanceof Error ? err.message : "Enhance failed";
-      setEnhanceToast(msg.includes("timed out") ? "Enhance timed out" : "Enhance unavailable, try again");
+      setEnhanceToast(msg === ENHANCE_UNAVAILABLE
+        ? ENHANCE_UNAVAILABLE
+        : msg.includes("timed out") ? "Enhance timed out" : "Enhance unavailable, try again");
     } finally {
       setEnhancing(false);
     }

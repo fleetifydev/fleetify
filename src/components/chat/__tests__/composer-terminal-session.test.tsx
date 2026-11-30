@@ -252,6 +252,19 @@ describe("ChatInput — Enhance on a terminal-linked session", () => {
     pressShortcut();
     expect(rewrite).toHaveBeenCalledWith("s1", DRAFT);
   });
+
+  it("says why when the backend refuses it for a session the composer hadn't seen linked yet", async () => {
+    // The composer's copy of the row is from before the terminal opened it:
+    // the backend refuses the rewrite, with the words the menu row shows.
+    vi.spyOn(wsManager, "enhance").mockRejectedValue(new Error(ENHANCE_UNAVAILABLE));
+    composerWithDraft({});
+
+    pressShortcut();
+
+    expect(await screen.findByText(ENHANCE_UNAVAILABLE)).toBeInTheDocument();
+    expect(screen.queryByText("Enhance unavailable, try again")).toBeNull();
+    expect(input().value).toBe(DRAFT);
+  });
 });
 
 describe("ChatInput — the branch strip of a session", () => {
