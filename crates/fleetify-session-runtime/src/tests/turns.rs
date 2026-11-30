@@ -891,51 +891,50 @@ async fn a_stop_with_no_turn_stops_the_session_and_an_interrupt_does_nothing() {
 
 #[tokio::test]
 async fn a_send_made_after_a_stop_waits_and_runs_once_the_turn_has_ended() {
-    let h = harness_with(RuntimeConfig {
-        turn_grace: Duration::from_millis(300),
-        ..Default::default()
-    })
-    .await;
-    h.driver.script(vec![Step::Running, Step::Park]); // it ignores the stop
-    let mut sub = h.rt.subscribe("s1", None).await;
-    h.rt.command("s1", send("c1", "one")).await;
-    settle(&h.rt, "s1", SessionState::Running).await;
-    h.rt.command("s1", send("c2", "queued before the stop"))
-        .await;
-    let rt = h.rt.clone();
-    let stopping = tokio::spawn(async move { rt.command("s1", op("x1", Op::Stop)).await });
-    eventually("the stop is applied", || h.driver.stops() == 1).await;
+    // The default grace, and a turn that sees the stop but returns only when
+    // the test lets it: c3 always arrives while the turn is still ending.
+    let (rt, driver) = gated(RuntimeConfig::default()).await;
+    driver
+        .hold_end
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut sub = rt.subscribe("s1", None).await;
+    rt.command("s1", send("c1", "one")).await;
+    settle(&rt, "s1", SessionState::Running).await;
+    rt.command("s1", send("c2", "queued before the stop")).await;
+    let stopper = rt.clone();
+    let stopping = tokio::spawn(async move { stopper.command("s1", op("x1", Op::Stop)).await });
+    let applied = frames(&mut sub, |f| f["type"] == "send_cancelled").await;
+    assert_eq!(applied.last().unwrap()["command_id"], "c2");
     assert!(matches!(
-        h.rt.command("s1", send("c3", "sent after the stop")).await,
+        rt.command("s1", send("c3", "sent after the stop")).await,
         CommandOutcome::Accepted { queued: true, .. }
     ));
+    driver.end_gate.add_permits(1);
     assert!(matches!(
         stopping.await.unwrap(),
         CommandOutcome::Accepted { .. }
     ));
     let got = frames(&mut sub, |f| is_state(f, "stopped")).await;
-    let cancelled: Vec<&str> = got
-        .iter()
-        .filter(|f| f["type"] == "send_cancelled")
-        .filter_map(|f| f["command_id"].as_str())
-        .collect();
-    assert_eq!(
-        cancelled,
-        ["c2"],
+    assert!(
+        !got.iter().any(|f| f["type"] == "send_cancelled"),
         "the stop cancels only what was queued when it came"
     );
-    settle(&h.rt, "s1", SessionState::Running).await;
-    assert_eq!(h.driver.turns_started(), ["c1", "c3"]);
+    settle(&rt, "s1", SessionState::Running).await;
+    assert_eq!(driver.started(), ["c1", "c3"]);
 }
 
 /// A driver whose turns run until they are interrupted, and whose interrupt
 /// and control each wait for a permit of their own: a host that takes its time.
+/// With `hold_end` set, an interrupted turn also waits for a permit of
+/// `end_gate` before it returns.
 struct Gated {
     current: std::sync::Mutex<String>,
     started: std::sync::Mutex<Vec<String>>,
     interrupted_on: std::sync::Mutex<Vec<String>>,
     interrupt_gate: tokio::sync::Semaphore,
     control_gate: tokio::sync::Semaphore,
+    hold_end: std::sync::atomic::AtomicBool,
+    end_gate: tokio::sync::Semaphore,
 }
 
 impl Gated {
@@ -955,6 +954,9 @@ impl TurnDriver for Gated {
         ctx.mark_running().await;
         while !ctx.is_interrupted() {
             tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        if self.hold_end.load(std::sync::atomic::Ordering::SeqCst) {
+            self.end_gate.acquire().await.unwrap().forget();
         }
         TurnEnd::Completed
     }
@@ -982,6 +984,8 @@ async fn gated(cfg: RuntimeConfig) -> (std::sync::Arc<Supervisor>, std::sync::Ar
         interrupted_on: Default::default(),
         interrupt_gate: tokio::sync::Semaphore::new(0),
         control_gate: tokio::sync::Semaphore::new(0),
+        hold_end: Default::default(),
+        end_gate: tokio::sync::Semaphore::new(0),
     });
     rt.install_driver(driver.clone());
     (rt, driver)
