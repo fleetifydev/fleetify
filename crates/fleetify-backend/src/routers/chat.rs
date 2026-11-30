@@ -1239,10 +1239,11 @@ where
 /// Provider-agnostic: the summary rides on the text every bridge sends. The
 /// guard judges such a row the same way (`cli_sessions::guard`).
 ///
-/// Nothing is written here. The one-shot flag is consumed once the turn has
-/// started ([`consume_reseed`]): a turn that can't start, for want of a
-/// bridge or because its CLI couldn't be started, leaves the row as it was,
-/// and the next turn reseeds. Any other row's text is left as it is.
+/// Nothing is written here. The one-shot flag is consumed once the turn's
+/// bridge has taken it ([`consume_reseed`]). A turn that gets no bridge, or
+/// whose bridge refuses it (`send_message` returns an error), leaves the row
+/// as it was, and the next turn reseeds. Any other row's text is left as it
+/// is.
 fn reseed_after_compaction(session: &Session, text: String) -> String {
     if !session.compact_reseed_pending {
         return text;
@@ -1272,14 +1273,42 @@ fn turn_mode(session: &Session) -> String {
     }
 }
 
-/// Consume the reseed of a turn on `session` that has started: its CLI runs
-/// ([`reseed_after_compaction`]).
+/// The Claude bridge for a turn on `row`, run in `cwd`, as both senders
+/// build it: the composer ([`run_send_flow`]) and a dispatch
+/// ([`run_dispatched_task`]). Each sets what is its own afterwards: staff or
+/// not, the system prompt, the handlers.
 ///
-/// A turn whose CLI ends before the provider has established a session
-/// leaves the row with neither the flag nor an upstream id. The next turn
-/// then runs the row's own mode: `--continue` on a row made to continue or
-/// resume a conversation, which the guard judges as such, and a new
-/// conversation without the summary on any other row.
+/// This is where the turn's conversation is decided: the row's upstream id,
+/// `keep_upstream` for a terminal-linked row, and the mode of
+/// [`turn_mode`]. The guard judges the same row by the same rules
+/// (`cli_sessions::guard`), so a turn it clears as a new conversation runs
+/// as one.
+fn claude_bridge_for(row: &Session, cwd: String) -> ClaudeBridge {
+    let mut b = ClaudeBridge::new(row.id.clone(), cwd);
+    b.claude_session_id = row.claude_session_id.clone();
+    b.keep_upstream = cli_sessions::is_terminal_linked(row);
+    b.session_mode = turn_mode(row);
+    b.permission_mode = row.permission_mode.clone();
+    b.model_name = row.model_name.clone();
+    b.session_title = Some(row.title.clone());
+    b.agent_template = row.agent_template.clone();
+    b
+}
+
+/// Consume the reseed of a turn on `session` that its bridge has taken:
+/// `send_message` returned `Ok` ([`reseed_after_compaction`]).
+///
+/// That isn't always a CLI that runs. The Claude bridge starts its CLI before
+/// it answers, except for a terminal-linked row whose conversation it can't
+/// find, which fails without one. Codex, Kimi, OpenCode and the HTTP bridges
+/// answer first and start in a task of their own, so a start that fails
+/// comes as an error event, after the flag is gone.
+///
+/// A turn that ends before the provider has established a session leaves
+/// the row with neither the flag nor an upstream id. The next turn then runs
+/// the row's own mode: `--continue` on a row made to continue or resume a
+/// conversation, which the guard judges as such, and a new conversation
+/// without the summary on any other row.
 async fn consume_reseed(pool: &sqlx::SqlitePool, session: &Session) {
     if !session.compact_reseed_pending {
         return;
@@ -1625,21 +1654,14 @@ async fn run_send_flow(
     };
     let any_bridge: AnyBridge = match session.tool.as_str() {
         "claude-code" => {
-            let mut b = ClaudeBridge::new(sid.clone(), agent_cwd.clone());
-            b.claude_session_id = session.claude_session_id.clone();
-            b.keep_upstream = cli_sessions::is_terminal_linked(&session);
-            b.permission_mode = session.permission_mode.clone();
+            let mut b = claude_bridge_for(&session, agent_cwd.clone());
             b.effort = session.effort.clone().unwrap_or_default();
-            b.model_name = session.model_name.clone();
-            b.session_title = Some(session.title.clone());
-            b.session_mode = turn_mode(&session);
             // Staff vs non-staff (parity with chat.py: title gates the
             // orchestrator role). Staff gets the dispatch-protocol
             // system prompt; non-staff inherits its template's prompt
             // (e.g. reverse_engineering) when one is set.
             let is_staff = session.title == "Staff Agent";
             b.is_staff = is_staff;
-            b.agent_template = session.agent_template.clone();
             if is_staff {
                 b.system_prompt = Some(
                     crate::services::staff_prompt::build(
@@ -3509,15 +3531,8 @@ async fn run_dispatched_task(
         .unwrap_or_else(|| target.project_path.clone());
     let any_bridge: AnyBridge = match target.tool.as_str() {
         "claude-code" => {
-            let mut b = ClaudeBridge::new(target_id.clone(), target_cwd.clone());
-            b.claude_session_id = target.claude_session_id.clone();
-            b.keep_upstream = cli_sessions::is_terminal_linked(&target);
-            b.permission_mode = target.permission_mode.clone();
-            b.model_name = target.model_name.clone();
-            b.session_title = Some(target.title.clone());
-            b.session_mode = turn_mode(&target);
+            let mut b = claude_bridge_for(&target, target_cwd.clone());
             b.is_staff = false; // dispatched tasks always land on non-staff agents
-            b.agent_template = target.agent_template.clone();
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
@@ -5315,12 +5330,11 @@ mod tests {
         }
     }
 
-    /// N1m1: a dispatch to a row whose compaction waits to reseed it takes
-    /// the reseed only with a turn that starts. One that can't start leaves
-    /// the row as it was, and the next turn carries the summary. Here one
-    /// target's folder is one Fleetify can't run in (`ssh://`, refused
-    /// before anything is spawned), and the other is set to Auto, which a
-    /// dispatch has no bridge for.
+    /// N1m1: a dispatch that can't start a turn on a row whose compaction
+    /// waits to reseed it leaves the row as it was, and the next turn carries
+    /// the summary. Here one target's folder is one Fleetify can't run in
+    /// (`ssh://`, which the bridge refuses before anything is spawned), and
+    /// the other is set to Auto, which a dispatch has no bridge for.
     #[tokio::test]
     async fn a_dispatch_that_cannot_start_a_turn_leaves_the_reseed_waiting() {
         let pool = fresh_pool().await;
@@ -5357,11 +5371,53 @@ mod tests {
         }
     }
 
+    /// N1m2: both senders build the Claude bridge from the row in one place
+    /// ([`claude_bridge_for`]). A row whose reseed waits, and that has no
+    /// id, runs a conversation of its own: no `--resume` and no
+    /// `--continue`, also when it was made to resume one. That is what the
+    /// guard cleared it as, without asking what is open in its folder. A
+    /// row that stored an id since resumes that id, and one with no reseed
+    /// waiting continues the newest conversation in its folder: the guard
+    /// judges both the same way.
+    #[tokio::test]
+    async fn the_bridge_of_a_row_whose_reseed_waits_starts_a_new_conversation() {
+        let pool = fresh_pool().await;
+        insert_minimal_session(&pool, "compacted", "Fix login").await;
+        let argv = |row: Session| claude_bridge_for(&row, "/tmp/compacted".to_string());
+        let set = |assignment: &'static str| {
+            let pool = &pool;
+            async move {
+                sqlx::query(&format!(
+                    "UPDATE sessions SET {assignment} WHERE id = 'compacted'"
+                ))
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        };
+        let continues = |c: &[String]| c.iter().any(|a| a == "--resume" || a == "--continue");
+
+        set("session_mode = 'resume', claude_session_id = NULL, compact_reseed_pending = 1").await;
+        let reseeded = argv(session(&pool, "compacted").await).build_command("go on", None);
+        assert!(!continues(&reseeded), "{reseeded:?}");
+
+        set("claude_session_id = 'conv-2'").await;
+        let resumed = argv(session(&pool, "compacted").await).build_command("go on", None);
+        assert!(
+            resumed.windows(2).any(|w| w == ["--resume", "conv-2"]),
+            "{resumed:?}"
+        );
+
+        set("claude_session_id = NULL, compact_reseed_pending = 0").await;
+        let continued = argv(session(&pool, "compacted").await).build_command("go on", None);
+        assert!(continued.iter().any(|a| a == "--continue"), "{continued:?}");
+    }
+
     /// The turn after a compaction, from the composer or a dispatch alike,
     /// starts a conversation of its own, also on a row made to resume one,
-    /// with the summary in front of what it sends. Only a turn that started
-    /// consumes that, once. A row with no reseed waiting runs its own mode
-    /// and sends its text as it is.
+    /// with the summary in front of what it sends. Building the text
+    /// consumes nothing; `consume_reseed` does, once. A row with no reseed
+    /// waiting runs its own mode and sends its text as it is.
     #[tokio::test]
     async fn the_turn_after_a_compaction_starts_a_new_conversation_with_the_summary() {
         let pool = fresh_pool().await;
