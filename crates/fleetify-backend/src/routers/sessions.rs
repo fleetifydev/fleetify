@@ -799,21 +799,34 @@ async fn clear_messages(
     owned(&st, &id, &user.id).await?;
     // Clear empties a session and takes it off its CLI conversation. A
     // terminal-linked row mirrors that conversation, so it can do neither.
-    if !clear_unlinked(&st.auth.pool, &id).await? {
-        return Err(linked_refusal());
+    match clear_unlinked(&st.auth.pool, &id).await? {
+        Cleared::Yes => Ok(Json(json!({"ok": true}))),
+        Cleared::Linked => Err(linked_refusal()),
+        Cleared::Gone => Err(ApiError::NotFound("Session not found".into())),
     }
-    Ok(Json(json!({"ok": true})))
+}
+
+/// What [`clear_unlinked`] did with a row.
+#[derive(Debug, PartialEq)]
+enum Cleared {
+    /// It cleared it.
+    Yes,
+    /// The row is terminal-linked, and was left as it is.
+    Linked,
+    /// There is no such row.
+    Gone,
 }
 
 /// Clear session `id`, unless it is terminal-linked: take it off its CLI
-/// conversation and delete its messages. Returns whether it did.
+/// conversation and delete its messages.
 ///
 /// One transaction, and the check is the write's own: the `UPDATE` changes
 /// the row only while it isn't linked. The poller can link a row at any
 /// time, when the user opens its conversation in a terminal, also between a
 /// read of the row and this. Such a row keeps its conversation and its
-/// messages.
-async fn clear_unlinked(pool: &sqlx::SqlitePool, id: &str) -> Result<bool, sqlx::Error> {
+/// messages. So can the row be deleted, which the same transaction tells
+/// apart from a linked one.
+async fn clear_unlinked(pool: &sqlx::SqlitePool, id: &str) -> Result<Cleared, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let changed = sqlx::query(&format!(
         "UPDATE sessions SET claude_session_id = NULL WHERE id = ? AND {}",
@@ -825,14 +838,21 @@ async fn clear_unlinked(pool: &sqlx::SqlitePool, id: &str) -> Result<bool, sqlx:
     .rows_affected();
     if changed == 0 {
         // Nothing was written: the transaction ends with nothing to undo.
-        return Ok(false);
+        let still_there: Option<i64> = sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        return Ok(match still_there {
+            Some(_) => Cleared::Linked,
+            None => Cleared::Gone,
+        });
     }
     sqlx::query("DELETE FROM messages WHERE session_id = ?")
         .bind(id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(Cleared::Yes)
 }
 
 async fn fork_session(
@@ -2615,11 +2635,30 @@ mod tests {
 
         let cleared = clear_unlinked(&st.auth.pool, "row").await.unwrap();
 
-        assert!(!cleared, "the row was cleared");
+        assert_eq!(cleared, Cleared::Linked);
         assert_eq!(
             conversation_and_messages(&st.auth.pool, "row").await,
             (Some("conv-1".to_string()), 1)
         );
+    }
+
+    /// Dm6: a row that is deleted between Clear's read of it and the clear
+    /// is gone, not linked: the answer is a 404, not the linked row's 409.
+    #[tokio::test]
+    async fn clear_tells_a_row_deleted_after_it_was_read_from_a_linked_one() {
+        let st = app_state().await;
+        row_on_a_conversation(&st.auth.pool, "row", "").await;
+        owned(&st, "row", ME).await.unwrap();
+        for sql in [
+            "DELETE FROM messages WHERE session_id = 'row'",
+            "DELETE FROM sessions WHERE id = 'row'",
+        ] {
+            sqlx::query(sql).execute(&st.auth.pool).await.unwrap();
+        }
+
+        let cleared = clear_unlinked(&st.auth.pool, "row").await.unwrap();
+
+        assert_eq!(cleared, Cleared::Gone);
     }
 
     #[tokio::test]
