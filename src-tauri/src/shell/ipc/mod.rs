@@ -2012,45 +2012,15 @@ pub async fn git_apply_recovery(
         return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") });
     }
 
-    // What reaches git or gh is only what the app vetted: the base branch
-    // as a branch name, never an option, and a custom command in one of the
-    // forms `ai_git::vet_recovery_command` knows.
-    let refused =
-        |reason: String| json!({ "ok": false, "error": format!("recovery refused: {reason}") });
-    let (bin, argv): (String, Vec<String>) = match action.as_str() {
-        "pull-rebase" => {
-            if !ai_git::is_ref_name(&base) {
-                return refused(format!("base branch {base:?} is not a branch name"));
-            }
-            (
-                "git".into(),
-                vec![
-                    "pull".into(),
-                    "--rebase".into(),
-                    "origin".into(),
-                    base.clone(),
-                ],
-            )
-        }
-        "force-with-lease" => (
-            "git".into(),
-            vec![
-                "push".into(),
-                "--force-with-lease".into(),
-                "origin".into(),
-                "HEAD".into(),
-            ],
-        ),
-        "set-upstream" => (
-            "git".into(),
-            vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()],
-        ),
-        "custom-command" => match ai_git::vet_recovery_command(command.as_deref().unwrap_or("")) {
-            Ok(vetted) => (vetted.bin.to_string(), vetted.args),
-            Err(reason) => return refused(reason),
-        },
-        _ => {
-            return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") })
+    // What reaches git or gh is only what the app planned: a named action's
+    // own command, which needs an `origin` remote and a base branch that is
+    // a branch name, or a custom command in one of the forms
+    // `ai_git::vet_recovery_command` knows, with remotes the repository has.
+    let ctx = ai_git::recovery_context(&folder_pb, &base).await;
+    let (bin, argv) = match ai_git::plan_recovery(&action, &base, command.as_deref(), &ctx) {
+        Ok(planned) => (planned.bin.to_string(), planned.args),
+        Err(reason) => {
+            return json!({ "ok": false, "error": format!("recovery refused: {reason}") })
         }
     };
 
@@ -4917,6 +4887,87 @@ mod tests {
             error.starts_with("recovery refused: "),
             "the base reached git: {error}"
         );
+    }
+
+    /// A remote a recovery pushes to is a remote the repository has. Git
+    /// takes any other name as a path, and a bare repository committed into
+    /// the project under that name would run its own hooks on the push.
+    /// Here two are, `upstream` and `origin`, in a repository with no
+    /// remote, and their `pre-receive` hooks leave a marker.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recovery_pushes_only_to_a_configured_remote() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        let git_ok = |args: &'static [&'static str], dir: std::path::PathBuf| async move {
+            git::run("git", args, &dir, std::time::Duration::from_secs(20))
+                .await
+                .0
+                == 0
+        };
+        if !git_ok(&["init", "-b", "main"], repo.clone()).await {
+            return; // no usable git here
+        }
+        assert!(git_ok(&["config", "user.email", "t@x"], repo.clone()).await);
+        assert!(git_ok(&["config", "user.name", "T"], repo.clone()).await);
+        let marker = tmp.path().join("hook-ran");
+        for name in ["upstream", "origin"] {
+            assert!(
+                git_ok(&["init", "--bare", "-q"], {
+                    let bare = repo.join(name);
+                    std::fs::create_dir(&bare).unwrap();
+                    bare
+                })
+                .await
+            );
+            let hook = repo.join(name).join("hooks").join("pre-receive");
+            std::fs::write(
+                &hook,
+                format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(git_ok(&["add", "-A"], repo.clone()).await);
+        assert!(git_ok(&["commit", "-q", "-m", "vendored"], repo.clone()).await);
+        let folder = repo.to_string_lossy().into_owned();
+
+        let custom = git_apply_recovery(
+            folder.clone(),
+            "custom-command".into(),
+            None,
+            Some("git push upstream HEAD".into()),
+        )
+        .await;
+        let named = git_apply_recovery(folder.clone(), "set-upstream".into(), None, None).await;
+        let forced =
+            git_apply_recovery(folder.clone(), "force-with-lease".into(), None, None).await;
+
+        assert!(!marker.exists(), "a committed repository's hook ran");
+        for result in [custom, named, forced] {
+            assert_eq!(result["ok"], false, "{result}");
+            let error = result["error"].as_str().unwrap_or_default();
+            assert!(error.starts_with("recovery refused: "), "{error}");
+        }
+
+        // With `origin` configured, the push goes where it points, and the
+        // folder of that name stays out of it.
+        let remote = tmp.path().join("remote.git");
+        std::fs::create_dir(&remote).unwrap();
+        assert!(git_ok(&["init", "--bare", "-q"], remote.clone()).await);
+        let added = git::run(
+            "git",
+            &["remote", "add", "origin", &remote.to_string_lossy()],
+            &repo,
+            std::time::Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(added.0, 0, "{}", added.2);
+        let pushed = git_apply_recovery(folder, "set-upstream".into(), None, None).await;
+        assert_eq!(pushed["ok"], true, "{pushed}");
+        assert!(!marker.exists(), "a committed repository's hook ran");
     }
 
     #[test]
