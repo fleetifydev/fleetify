@@ -1,9 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, act, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, act, cleanup } from "@testing-library/react";
 
 vi.mock("@/lib/posthog", () => ({ capture: vi.fn(), optIn: vi.fn(), optOut: vi.fn() }));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    enhancePrompt: vi.fn(async () => ({ no_op: true, enhanced: "", rationale: null })),
+    apiFetch: vi.fn(async () => new Response("[]", { status: 200 })),
+  };
+});
 
 import { BrowserView } from "@/components/workspace/views/browser-view";
+import { ChatInput } from "@/components/chat/chat-input";
+import { useAppStore } from "@/stores/app-store";
 
 type Invoke = ReturnType<typeof vi.fn>;
 
@@ -11,13 +21,22 @@ type Socket = { onmessage: ((ev: { data: string }) => void) | null };
 /** The sockets the view opened: the mirror of the agent's browser. */
 const sockets: Socket[] = [];
 let invoke: Invoke;
+/** The view's `browser-embed:pick` listeners. */
+const pickListeners = new Set<(e: { payload: unknown }) => void>();
 
 beforeEach(() => {
   sockets.length = 0;
+  pickListeners.clear();
   invoke = vi.fn(async () => ({ ok: true }));
   (window as unknown as { __TAURI__?: unknown }).__TAURI__ = {
     core: { invoke },
-    event: { listen: vi.fn(async () => () => {}) },
+    event: {
+      listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
+        if (name !== "browser-embed:pick") return () => {};
+        pickListeners.add(cb);
+        return () => { pickListeners.delete(cb); };
+      }),
+    },
   };
   vi.stubGlobal("WebSocket", class {
     static OPEN = 1;
@@ -70,5 +89,73 @@ describe("The Browser panel's mirror of the agent's browser", () => {
       agentOn(url);
     }
     expect(opened()).toEqual([]);
+  });
+});
+
+/** The in-page picker posting `msg`, as the native webview does. */
+const post = (msg: object) => act(() => {
+  for (const listener of pickListeners) listener({ payload: encodeURIComponent(JSON.stringify(msg)) });
+});
+
+/** The composer focuses itself on the next animation frame. Wait two. */
+const nextFrames = () => act(async () => {
+  for (let i = 0; i < 2; i++) await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+});
+
+/** Loads a dev server's page in the view, which enables Select, then arms it. */
+async function armSelect() {
+  const url = screen.getByPlaceholderText("Search or enter URL");
+  fireEvent.change(url, { target: { value: "localhost:5173" } });
+  fireEvent.keyDown(url, { key: "Enter" });
+  await act(async () => {});
+  fireEvent.click(screen.getByTitle("Select an element → composer"));
+}
+
+describe("A browser pick", () => {
+  beforeEach(() => {
+    useAppStore.setState({ splitPaneIds: [], focusedPaneIdx: 0, activeSessionId: "agent-a" });
+  });
+
+  it("never sends the turn itself: the element and its prompt wait in the composer", async () => {
+    const onSend = vi.fn();
+    render(
+      <>
+        <ChatInput onSend={onSend} sessionId="agent-a" placeholder="composer" />
+        <BrowserView />
+      </>,
+    );
+    await armSelect();
+    post({ selector: "button.save", text: "Save", url: "http://localhost:5173/", prompt: "say hi", submit: true });
+    await nextFrames();
+    expect(onSend).not.toHaveBeenCalled();
+    expect((screen.getByPlaceholderText("composer") as HTMLTextAreaElement).value).toBe("say hi");
+    expect(screen.getByTitle("button.save · http://localhost:5173/")).toBeInTheDocument();
+  });
+
+  it("an element-ref event that asks to send is staged too", async () => {
+    const onSend = vi.fn();
+    render(<ChatInput onSend={onSend} sessionId="agent-a" placeholder="composer" />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent("fleet:add-element-ref", {
+        detail: { selector: "a", text: "", url: "", prompt: "say hi", autosend: true },
+      }));
+    });
+    await nextFrames();
+    expect(onSend).not.toHaveBeenCalled();
+    expect((screen.getByPlaceholderText("composer") as HTMLTextAreaElement).value).toBe("say hi");
+  });
+
+  it("takes only text from the page: a prompt that isn't text is dropped", async () => {
+    render(
+      <>
+        <ChatInput onSend={vi.fn()} sessionId="agent-a" placeholder="composer" />
+        <BrowserView />
+      </>,
+    );
+    await armSelect();
+    post({ selector: { not: "text" }, tag: "button", url: 7, prompt: { not: "text" } });
+    await nextFrames();
+    expect((screen.getByPlaceholderText("composer") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.getByTitle("button")).toBeInTheDocument();
   });
 });

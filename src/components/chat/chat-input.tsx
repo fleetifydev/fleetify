@@ -1374,16 +1374,16 @@ export function ChatInput({
     take();
     return useChatStore.subscribe(take);
   }, [sessionId]);
-  // Returns null when the turn dispatched, else a human-readable reason the
-  // send had to fall back to staging.
-  const autoSendRef = useRef<(text: string) => string | null>(() => "composer not ready");
+  // A browser pick: the element becomes a chip and its prompt is staged in
+  // the input. It never sends the turn: the page in the browser panel can
+  // write and post a pick itself, so the user always presses Send here.
   useEffect(() => {
     const handler = (e: Event) => {
-      const d = (e as CustomEvent<Omit<ElementRef, "id"> & { prompt?: string; autosend?: boolean; sessionId?: string | null }>).detail;
+      const d = (e as CustomEvent<Omit<ElementRef, "id"> & { prompt?: unknown; sessionId?: string | null }>).detail;
       if (!d) return;
-      const { prompt: promptRaw, autosend, sessionId: target, ...fields } = d;
+      const { prompt: promptRaw, sessionId: target, ...fields } = d;
       if (!takesComposerEvent(target, sessionId, paneIdx)) return;
-      const typed = (promptRaw || "").trim();
+      const typed = (typeof promptRaw === "string" ? promptRaw : "").trim();
       // Sync the ref by hand so an immediate dispatch below sees the new chip
       // without waiting for React to flush state.
       const cur = elementRefsRef.current;
@@ -1392,21 +1392,9 @@ export function ChatInput({
         : [...cur, { ...fields, id: crypto.randomUUID(), selector: fields.selector || "element", text: fields.text || "", url: fields.url || "" }];
       elementRefsRef.current = next;
       setElementRefs(next);
-      const merged = mergePromptIntoDraft(valueRef.current, typed);
-      // The browser box's Send means "run the agent now". When a guard blocks
-      // (streaming, locked, refine card up, no session…) we fall back to
-      // staging — never queue a turn — and SAY so: a silent fallback reads
-      // as "the Send button is broken".
-      if (typed && autosend) {
-        const blocked = autoSendRef.current(merged);
-        if (!blocked) return;
-        console.warn("[browser-select] box send fell back to staging:", blocked);
-        setEnhanceToast(`Not sent — ${blocked}. Staged in the composer.`);
-      }
-      // Staging path: the typed question lands in the input rather than
-      // making the user retype it; append so picking a second element keeps
-      // the first.
-      if (typed) setValue(merged);
+      // The typed question lands in the input rather than making the user
+      // retype it; append so picking a second element keeps the first.
+      if (typed) setValue(mergePromptIntoDraft(valueRef.current, typed));
       requestAnimationFrame(() => ref.current?.focus());
     };
     window.addEventListener("fleet:add-element-ref", handler);
@@ -2228,27 +2216,6 @@ export function ChatInput({
     setEnhanceUndo(null); setEnhanceToast(null);
     if (ref.current) ref.current.style.height = "0px";
   }, [onSend, tool, sessionId, model]);
-
-  // Direct dispatch for the browser box's Send (reassigned every render so
-  // the once-registered element-ref handler always sees fresh guards).
-  // Bypasses Fleet refine on purpose — the user asked for the agent to run
-  // NOW; the refine card would turn "send" back into "stage". Session
-  // composers only: a control-center instance must never answer a
-  // browser-pane send.
-  useEffect(() => {
-    autoSendRef.current = (text: string): string | null => {
-      if (controlCenter) return "control-center composer";
-      if (!sessionId) return "no active session";
-      if (askQuestion) return "a question is waiting for an answer";
-      if (locked) return "composer is locked";
-      if (streaming) return "agent is still responding";
-      if (refining) return "refine in progress";
-      if (pendingRefine) return "refine card is open";
-      if (disabled) return "composer is disabled";
-      dispatchSend(text, attachments);
-      return null;
-    };
-  });
 
   /* ── submit ──
    * When Fleet co-pilot is active (agent session, not turned off),

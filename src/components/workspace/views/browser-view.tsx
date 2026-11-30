@@ -388,11 +388,11 @@ function BrowserView() {
       window.dispatchEvent(new CustomEvent("fleet:add-element-ref", {
         detail: {
           ...detail,
-          // Typed into the in-page composer that opens at the picked
-          // element. Empty when the user sent without writing anything.
-          prompt: msg.prompt || "",
-          // The box's Send dispatches the agent turn immediately; Add stages.
-          autosend: !!msg.submit,
+          // Typed into the in-page box that opens at the picked element.
+          // Empty when the user added the element without writing anything.
+          // It is only staged in the composer: a pick never sends a turn,
+          // since the page itself can write and post this message.
+          prompt: typeof msg.prompt === "string" ? msg.prompt : "",
           // In a split pane, this pane's composer takes it (pickSessionRef).
           sessionId: pickSessionRef.current,
         },

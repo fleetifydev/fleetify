@@ -178,9 +178,10 @@ describe("Trusted Types safety (YouTube / Google sign-in)", () => {
   });
 });
 
-describe("Enter and the Send button post identical dispatch payloads", () => {
+describe("the box stages the pick in the composer and never asks to send it", () => {
   type ShadowHost = { shadowRoot: { querySelector: (s: string) => unknown; querySelectorAll: (s: string) => unknown[] } };
-  const openBoxAndSend = (act: (host: ShadowHost, ta: { value: string; dispatchEvent: (e: Event) => boolean }, h: Harness) => void) => {
+  type Box = { host: ShadowHost; ta: { value: string; dispatchEvent: (e: Event) => boolean }; h: Harness };
+  const openBox = (): Box => {
     const h = boot();
     fleet(h).__fleetStartSelect("ask");
     h.click();
@@ -188,35 +189,38 @@ describe("Enter and the Send button post identical dispatch payloads", () => {
     const host = [...doc.documentElement.children, ...doc.body.children].find(
       (el) => (el as { shadowRoot?: unknown }).shadowRoot,
     ) as unknown as ShadowHost;
-    const ta = host.shadowRoot.querySelector("textarea") as { value: string; dispatchEvent: (e: Event) => boolean };
+    const ta = host.shadowRoot.querySelector("textarea") as Box["ta"];
     ta.value = "fix this";
-    act(host, ta, h);
-    const href = String(h.win.location.href);
+    return { host, ta, h };
+  };
+  const buttons = (box: Box) => [...box.host.shadowRoot.querySelectorAll("button")] as { textContent?: string; dispatchEvent: (e: Event) => boolean }[];
+  const posted = (box: Box) => {
+    const href = String(box.h.win.location.href);
     const i = href.indexOf("fleet.internal/pick/");
     expect(i).toBeGreaterThan(-1);
-    return JSON.parse(decodeURIComponent(href.slice(i + "fleet.internal/pick/".length))) as { submit?: boolean; prompt?: string };
+    return JSON.parse(decodeURIComponent(href.slice(i + "fleet.internal/pick/".length))) as Record<string, unknown>;
   };
 
-  it("Enter dispatches with submit:true and the typed prompt", () => {
-    const p = openBoxAndSend((_host, ta, h) => {
-      ta.dispatchEvent(new h.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
-    expect(p).toMatchObject({ submit: true, prompt: "fix this" });
+  it("Enter posts the element with the typed prompt, and no send flag", () => {
+    const box = openBox();
+    box.ta.dispatchEvent(new box.h.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    const p = posted(box);
+    expect(p.prompt).toBe("fix this");
+    expect(p).not.toHaveProperty("submit");
   });
 
-  it("the Send button (and its icon) posts the exact same payload", () => {
-    const viaButton = openBoxAndSend((host, _ta, h) => {
-      const send = [...host.shadowRoot.querySelectorAll("button")].find(
-        (b) => ((b as { textContent?: string }).textContent || "").includes("Send"),
-      ) as { dispatchEvent: (e: Event) => boolean };
-      send.dispatchEvent(new h.win.MouseEvent("click", { bubbles: true, cancelable: true }));
-    });
-    expect(viaButton).toMatchObject({ submit: true, prompt: "fix this" });
+  it("the Add to chat button posts the same payload", () => {
+    const box = openBox();
+    const add = buttons(box).find((b) => (b.textContent || "").includes("Add to chat"))!;
+    add.dispatchEvent(new box.h.win.MouseEvent("click", { bubbles: true, cancelable: true }));
+    const p = posted(box);
+    expect(p.prompt).toBe("fix this");
+    expect(p).not.toHaveProperty("submit");
+  });
 
-    const viaIcon = openBoxAndSend((host, _ta, h) => {
-      const svg = host.shadowRoot.querySelector("svg") as { dispatchEvent: (e: Event) => boolean };
-      svg.dispatchEvent(new h.win.MouseEvent("click", { bubbles: true, cancelable: true }));
-    });
-    expect(viaIcon).toMatchObject({ submit: true, prompt: "fix this" });
+  it("offers no button that sends", () => {
+    const labels = buttons(openBox()).map((b) => b.textContent || "");
+    expect(labels.some((l) => /send/i.test(l))).toBe(false);
+    expect(SELECT_JS).not.toContain("submit");
   });
 });

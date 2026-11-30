@@ -473,21 +473,27 @@ const BROWSER_EMBED_PROFILE: [u8; 16] = *b"fleetbrowser0001";
 // so it matches the real WKWebView engine — no fingerprint mismatch, no bot
 // captcha.
 const BROWSER_EMBED_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
-// URL-fragment marker the content script uses to hand a picked element back to
-// the app (read in on_navigation, never via page IPC).
-// The content script hands data back by navigating to `https://fleet.internal/
-// <kind>/<payload>`; on_navigation matches the marker, reads the payload, and
-// cancels the navigation. A full navigation reliably fires the navigation
-// delegate (WKWebView does NOT fire it for same-document hash changes).
-const PICK_MARKER: &str = "fleet.internal/pick/";
-const META_MARKER: &str = "fleet.internal/meta/";
-const READ_MARKER: &str = "fleet.internal/read/";
+// The content script hands data back to the app (read in on_navigation, never
+// via page IPC) by navigating to `https://fleet.internal/<kind>/<payload>`;
+// on_navigation matches the host and path exactly (panel_navigation), reads
+// the payload, and cancels the navigation. A full navigation reliably fires
+// the navigation delegate (WKWebView does NOT fire it for same-document hash
+// changes). `.internal` is reserved, so the host is never a real site.
+const SENTINEL_HOST: &str = "fleet.internal";
+const PICK_PATH: &str = "/pick/";
+const META_PATH: &str = "/meta/";
+const READ_PATH: &str = "/read/";
+
+/// Whether the user has Select armed in the Browser panel, as the renderer
+/// last set it (`browser_embed_set_select`). The panel takes a pick message
+/// only while it is, and a picked element or a dismissal turns it off.
+static SELECT_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 // Element-select overlay, injected at document-start on every page. Exposes
 // window.__fleetStartSelect(mode)/__fleetStopSelect(); modes are 'ask' (a
-// press opens an action box: copy CSS/XPath/HTML, add the element to the
-// chat, or write a prompt and Send — Send dispatches the agent turn
-// immediately via submit:true) and 'copy:<kind>' (every press copies that
-// representation and the picker stays armed). Picking triggers on
+// press opens an action box: copy CSS/XPath/HTML, or add the element and an
+// optional prompt to the chat, where they wait in the composer for the user
+// to send) and 'copy:<kind>' (every press copies that representation and the
+// picker stays armed). Picking triggers on
 // window-capture pointerdown — see PRESS_EVT inside for why. Right-click in either mode opens a one-off menu
 // (ask / copy css / xpath / component / html / text). Every capture carries a
 // rich payload (selector, xpath, rect, attrs, curated computed styles,
@@ -788,9 +794,10 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   // root so the host page's CSS cannot restyle it and ours cannot leak out.
   // It has to be injected INTO the page rather than drawn in the app: the
   // native webview renders above the app's DOM, so a React box at these
-  // coordinates would be hidden behind the page. One box, three intents:
-  // copy a representation (CSS/XPath/HTML), add the element straight to the
-  // chat, or write a prompt and send both.
+  // coordinates would be hidden behind the page. One box, two intents: copy
+  // a representation (CSS/XPath/HTML), or add the element, with whatever
+  // prompt was typed, to the chat. Adding never sends: the page can reach
+  // this box, so the user sends from the app's own composer.
   function hidePrompt() {
     if (promptKey) { document.removeEventListener('keydown', promptKey, true); promptKey = null; }
     if (promptHost) { try { promptHost.remove(); } catch (_) {} promptHost = null; }
@@ -813,10 +820,9 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
       'background:#1c1c1c;color:#e8e8e8;border:1px solid #3a3a3a;border-radius:10px;' +
       'box-shadow:0 10px 30px rgba(0,0,0,0.45);padding:9px;box-sizing:border-box;');
     var ta = document.createElement('textarea');
-    // Send = dispatch the agent turn immediately (submit:true; the composer
-    // falls back to staging when it can't safely send). Add = stage only.
-    function finish() { info.prompt = ta.value.trim(); info.submit = true; hidePrompt(); if (box) box.style.display = 'none'; send(info); }
-    function addOnly() { info.prompt = ''; info.submit = false; hidePrompt(); if (box) box.style.display = 'none'; send(info); }
+    // Add to chat: the element becomes a chip in the composer and the typed
+    // prompt, if any, waits in its input.
+    function finish() { info.prompt = ta.value.trim(); hidePrompt(); if (box) box.style.display = 'none'; send(info); }
     // Dismissing must also un-arm the app's Select pill — the picking
     // listeners are already gone, so without telling the app the pill would
     // stay lit until the next manual toggle. Idempotent: the document-level
@@ -888,34 +894,14 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
         (primary ? 'background:#4c8dff;color:#fff;border:1px solid #4c8dff;' : 'background:transparent;color:#aaa;border:1px solid #3a3a3a;'));
       return b;
     }
-    var add = mkBtn('Add', false), submit = mkBtn('Send', true);
-    add.setAttribute('title', 'Add element to the chat without a prompt');
-    submit.setAttribute('title', 'Send to the agent now (Enter)');
-    // Send icon built node-by-node, never from an HTML string: YouTube and
-    // the Google sign-in pages enforce Trusted Types
-    // (require-trusted-types-for 'script'), where assigning a plain string
-    // as element markup THROWS — it aborted showPrompt mid-way and the box
-    // never appeared on those sites. Guarded by a test that bans the setter
-    // outright.
-    var svgNS = 'http://www.w3.org/2000/svg';
-    var icon = document.createElementNS(svgNS, 'svg');
-    icon.setAttribute('width', '12'); icon.setAttribute('height', '12');
-    icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('fill', 'none');
-    icon.setAttribute('stroke', 'currentColor'); icon.setAttribute('stroke-width', '2');
-    icon.setAttribute('stroke-linecap', 'round'); icon.setAttribute('stroke-linejoin', 'round');
-    var iconPath1 = document.createElementNS(svgNS, 'path');
-    iconPath1.setAttribute('d', 'm22 2-7 20-4-9-9-4Z');
-    var iconPath2 = document.createElementNS(svgNS, 'path');
-    iconPath2.setAttribute('d', 'M22 2 11 13');
-    icon.appendChild(iconPath1); icon.appendChild(iconPath2);
-    var sendLabel = document.createElement('span');
-    sendLabel.textContent = 'Send';
-    submit.textContent = '';
-    submit.appendChild(icon); submit.appendChild(sendLabel);
-    submit.style.display = 'inline-flex'; submit.style.alignItems = 'center'; submit.style.gap = '5px';
-    add.addEventListener('click', addOnly);
-    submit.addEventListener('click', finish);
-    // Enter sends, Shift+Enter is a newline, Escape cancels — the composer
+    // Text labels only, never markup from an HTML string: YouTube and the
+    // Google sign-in pages enforce Trusted Types (require-trusted-types-for
+    // 'script'), where assigning a plain string as element markup THROWS and
+    // the box never appears. Guarded by a test that bans the setter outright.
+    var add = mkBtn('Add to chat', true);
+    add.setAttribute('title', 'Add the element and your prompt to the chat (Enter)');
+    add.addEventListener('click', finish);
+    // Enter adds, Shift+Enter is a newline, Escape cancels — the composer
     // convention the rest of the app already uses.
     ta.addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); finish(); }
@@ -927,7 +913,7 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
       if (ev.key === 'Escape') { ev.preventDefault(); dismiss(); }
       ev.stopPropagation();
     });
-    row.appendChild(add); row.appendChild(submit);
+    row.appendChild(add);
     wrap.appendChild(head); wrap.appendChild(ta); wrap.appendChild(row);
     root.appendChild(wrap);
     try { ta.focus(); } catch (_) {}
@@ -1049,11 +1035,30 @@ enum PanelNavigation {
     Load,
     /// Cancel it.
     Refuse,
-    /// Cancel it, and hand `payload` to the app as `event`.
+    /// Cancel it, and hand `payload` to the app as `event`. `ends_pick`: the
+    /// message is a picked element or a dismissal, after which Select is off.
     Message {
         event: &'static str,
         payload: String,
+        ends_pick: bool,
     },
+}
+
+/// Whether a pick message (its URL-encoded JSON `payload`) ends the pick: a
+/// picked element or a dismissal does, a copy or an error report doesn't.
+/// An unreadable one doesn't either; the renderer drops it.
+fn pick_ends_selection(payload: &str) -> bool {
+    let Ok(json) = percent_encoding::percent_decode_str(payload).decode_utf8() else {
+        return false;
+    };
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return false;
+    };
+    message.is_object()
+        && !matches!(
+            message.get("action").and_then(|a| a.as_str()),
+            Some("copy" | "error")
+        )
 }
 
 /// The URL a `browser_embed_*` command, or the agent's `navigate`, asked the
@@ -1063,21 +1068,37 @@ fn embed_url(raw: &str) -> Result<tauri::Url, String> {
     fleetify_backend::services::browser_url::check_open(raw).map_err(|refusal| refusal.to_string())
 }
 
-/// What the Browser panel does with a navigation to `url`.
-fn panel_navigation(url: &tauri::Url) -> PanelNavigation {
-    let s = url.as_str();
-    for (marker, event) in [
-        (PICK_MARKER, "browser-embed:pick"),
-        (META_MARKER, "browser-embed:meta"),
-        (READ_MARKER, "browser-embed:read"),
-    ] {
-        if let Some(idx) = s.find(marker) {
-            let enc = &s[idx + marker.len()..];
-            return PanelNavigation::Message {
+/// What the Browser panel does with a navigation to `url`, with Select armed
+/// or not (`select_armed`).
+///
+/// A navigation to the sentinel host is always cancelled. It is a message
+/// only when it is exactly `https://fleet.internal/<kind>/<payload>`, and a
+/// pick message only while Select is armed. The page can navigate there too,
+/// so a pick is trusted no further than the composer it is staged in. The
+/// handler can't tell the page from its frames, so that isn't checked.
+fn panel_navigation(url: &tauri::Url, select_armed: bool) -> PanelNavigation {
+    if url.host_str() == Some(SENTINEL_HOST) {
+        let exact = url.scheme() == "https" && url.port().is_none();
+        let path = url.path();
+        let message =
+            |event: &'static str, payload: &str, ends_pick: bool| PanelNavigation::Message {
                 event,
-                payload: enc.to_string(),
+                payload: payload.to_string(),
+                ends_pick,
             };
-        }
+        return match (exact, path) {
+            (true, p) if p.starts_with(PICK_PATH) && select_armed => {
+                let payload = &p[PICK_PATH.len()..];
+                message("browser-embed:pick", payload, pick_ends_selection(payload))
+            }
+            (true, p) if p.starts_with(META_PATH) => {
+                message("browser-embed:meta", &p[META_PATH.len()..], false)
+            }
+            (true, p) if p.starts_with(READ_PATH) => {
+                message("browser-embed:read", &p[READ_PATH.len()..], false)
+            }
+            _ => PanelNavigation::Refuse,
+        };
     }
     // Everything else follows the browser URL policy. The handler also sees
     // the page's frames on macOS and Linux and can't tell them apart, which
@@ -1122,6 +1143,8 @@ pub async fn browser_embed_create(
     };
     let app_nav = app.clone();
     let app_pick = app.clone();
+    // A new panel starts with Select off.
+    SELECT_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
     let builder = WebviewBuilder::new(BROWSER_EMBED_LABEL, WebviewUrl::External(parsed))
         .data_store_identifier(BROWSER_EMBED_PROFILE)
         .user_agent(BROWSER_EMBED_UA)
@@ -1136,10 +1159,18 @@ pub async fn browser_embed_create(
             // host; we read it here and CANCEL the navigation (return false) so
             // the page never actually changes. A full navigation reliably fires
             // this delegate — same-document hash changes do NOT on WKWebView.
-            match panel_navigation(url) {
+            use std::sync::atomic::Ordering;
+            match panel_navigation(url, SELECT_ARMED.load(Ordering::SeqCst)) {
                 PanelNavigation::Load => true,
                 PanelNavigation::Refuse => false,
-                PanelNavigation::Message { event, payload } => {
+                PanelNavigation::Message {
+                    event,
+                    payload,
+                    ends_pick,
+                } => {
+                    if ends_pick {
+                        SELECT_ARMED.store(false, Ordering::SeqCst);
+                    }
                     let _ = app_pick.emit(event, payload);
                     false
                 }
@@ -1311,6 +1342,7 @@ pub async fn browser_embed_set_select(
     mode: Option<String>,
 ) -> serde_json::Value {
     use tauri::Manager;
+    SELECT_ARMED.store(on, std::sync::atomic::Ordering::SeqCst);
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
         let js = if on {
             // The mode string is interpolated into page JS — never pass a
@@ -1380,6 +1412,7 @@ pub async fn browser_embed_clear_data(app: tauri::AppHandle) -> serde_json::Valu
 #[tauri::command]
 pub async fn browser_embed_close(app: tauri::AppHandle) -> serde_json::Value {
     use tauri::Manager;
+    SELECT_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
         let _ = wv.close();
     }
@@ -4929,7 +4962,97 @@ mod tests {
     use super::*;
 
     fn nav(url: &str) -> PanelNavigation {
-        panel_navigation(&url.parse().expect("a URL"))
+        nav_armed(url, false)
+    }
+
+    fn nav_armed(url: &str, armed: bool) -> PanelNavigation {
+        panel_navigation(&url.parse().expect("a URL"), armed)
+    }
+
+    /// The pick message the content script sends for `json`.
+    fn pick_url(json: &str) -> String {
+        let enc = percent_encoding::utf8_percent_encode(json, percent_encoding::NON_ALPHANUMERIC);
+        format!("https://fleet.internal/pick/{enc}")
+    }
+
+    #[test]
+    fn the_panel_takes_a_pick_only_from_the_sentinel_host_while_select_is_armed() {
+        let pick = pick_url(r#"{"selector":"a","prompt":"hi"}"#);
+        let payload = pick
+            .trim_start_matches("https://fleet.internal/pick/")
+            .to_string();
+        assert_eq!(
+            nav_armed(&pick, true),
+            PanelNavigation::Message {
+                event: "browser-embed:pick",
+                payload,
+                ends_pick: true,
+            }
+        );
+        // Not armed: cancelled, and the app hears nothing.
+        assert_eq!(nav_armed(&pick, false), PanelNavigation::Refuse);
+        // The marker anywhere but the sentinel host's path is no message.
+        for url in [
+            format!("https://example.com/?next={pick}"),
+            "https://example.com/fleet.internal/pick/%7B%7D".to_string(),
+            "https://fleet.internal.example.com/pick/%7B%7D".to_string(),
+            "http://fleet.internal/pick/%7B%7D".to_string(),
+            "https://fleet.internal:8443/pick/%7B%7D".to_string(),
+        ] {
+            assert!(
+                !matches!(nav_armed(&url, true), PanelNavigation::Message { .. }),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn copy_and_error_messages_leave_select_armed() {
+        for json in [
+            r#"{"action":"copy","kind":"fallback","value":"x"}"#,
+            r#"{"action":"error","message":"pick failed"}"#,
+        ] {
+            assert!(
+                matches!(
+                    nav_armed(&pick_url(json), true),
+                    PanelNavigation::Message {
+                        ends_pick: false,
+                        ..
+                    }
+                ),
+                "{json}"
+            );
+        }
+        assert!(matches!(
+            nav_armed(&pick_url(r#"{"action":"dismiss"}"#), true),
+            PanelNavigation::Message {
+                ends_pick: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_meta_and_read_channels_need_no_armed_select() {
+        assert!(matches!(
+            nav("https://fleet.internal/meta/%7B%7D"),
+            PanelNavigation::Message {
+                event: "browser-embed:meta",
+                ..
+            }
+        ));
+        assert!(matches!(
+            nav("https://fleet.internal/read/eyJ1cmwiOiIifQ"),
+            PanelNavigation::Message {
+                event: "browser-embed:read",
+                ..
+            }
+        ));
+        // Anything else on the sentinel host is cancelled.
+        assert_eq!(
+            nav_armed("https://fleet.internal/other", true),
+            PanelNavigation::Refuse
+        );
     }
 
     #[test]
