@@ -3280,6 +3280,33 @@ pub(crate) struct DispatchRun {
     pub(crate) routing: crate::services::routing::persist::RoutingResolution,
 }
 
+impl DispatchRun {
+    /// What [`admit_dispatch`] needs of the run.
+    fn dispatched(&self) -> DispatchedTask<'_> {
+        DispatchedTask {
+            caller_sid: &self.caller_sid,
+            target: &self.target,
+            task_for_card: &self.task_for_card,
+            task_message_id: &self.task_message_id,
+        }
+    }
+}
+
+/// The fields of a [`DispatchRun`] that its admission needs, and the report
+/// a run that gets no turn ends with ([`admit_dispatch`]). Named, as in the
+/// run, so that no two of its strings can trade places.
+#[derive(Clone, Copy)]
+struct DispatchedTask<'a> {
+    /// The session that dispatched the task.
+    caller_sid: &'a str,
+    /// The session that runs it.
+    target: &'a Session,
+    /// The task as the result card shows it.
+    task_for_card: &'a str,
+    /// The message that holds the task on the target.
+    task_message_id: &'a str,
+}
+
 /// Background task: run the target's bridge with `task` and emit a
 /// `dispatch_result` on the staff session's broadcast channel when
 /// done (success or failure). Faithful with `_run_agent_task` minus
@@ -3340,28 +3367,20 @@ async fn run_dispatched_task(
     sm: &'static crate::session_manager::SessionManager,
     run: DispatchRun,
 ) {
+    if !admit_dispatch(&pool, sm, run.dispatched()).await {
+        return;
+    }
+    // The task's message stays on the target from here on: it is the
+    // prompt the run answers.
     let DispatchRun {
         caller_sid: staff_sid,
         target,
         task,
         task_for_card,
-        task_message_id,
+        task_message_id: _,
         routing: routing_res,
     } = run;
     let target_id = target.id.clone();
-
-    if !admit_dispatch(
-        &pool,
-        sm,
-        &staff_sid,
-        &target,
-        &task_for_card,
-        &task_message_id,
-    )
-    .await
-    {
-        return;
-    }
 
     // Emit dispatch_progress(phase="received") to staff so the pending
     // card flips from a bare "Dispatching…" to a labeled phase
@@ -4273,41 +4292,22 @@ async fn run_dispatched_task(
 async fn admit_dispatch(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
-    staff_sid: &str,
-    target: &Session,
-    task_for_card: &str,
-    task_message_id: &str,
+    dispatched: DispatchedTask<'_>,
 ) -> bool {
+    let target = dispatched.target;
     if cli_sessions::is_unadopted(target) {
         tracing::warn!(
             target: "dispatch",
             session_id = %target.id,
-            staff = %staff_sid,
+            staff = %dispatched.caller_sid,
             "dispatch refused: the target was surfaced from a terminal and the user has not sent to it",
         );
-        report_dispatch_without_a_turn(
-            pool,
-            sm,
-            staff_sid,
-            target,
-            &cli_sessions::unadopted_reason(&target.title),
-            task_for_card,
-            task_message_id,
-        )
-        .await;
+        let reason = cli_sessions::unadopted_reason(&target.title);
+        report_dispatch_without_a_turn(pool, sm, dispatched, &reason).await;
         return false;
     }
     if let GuardOutcome::Refuse(info) = guard::begin_turn(pool, sm, target).await {
-        report_dispatch_refused(
-            pool,
-            sm,
-            staff_sid,
-            target,
-            &info,
-            task_for_card,
-            task_message_id,
-        )
-        .await;
+        report_dispatch_refused(pool, sm, dispatched, &info).await;
         return false;
     }
     true
@@ -4320,31 +4320,19 @@ async fn admit_dispatch(
 async fn report_dispatch_refused(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
-    staff_sid: &str,
-    target: &Session,
+    dispatched: DispatchedTask<'_>,
     info: &guard::ExternalInfo,
-    task_for_card: &str,
-    task_message_id: &str,
 ) {
-    let summary = guard::refusal_reason(&target.title, info);
+    let summary = guard::refusal_reason(&dispatched.target.title, info);
     tracing::warn!(
         target: "dispatch",
-        session_id = %target.id,
-        staff = %staff_sid,
+        session_id = %dispatched.target.id,
+        staff = %dispatched.caller_sid,
         open = ?info.open,
         held_by = ?info.where_,
         "dispatch refused: the target is open outside Fleetify, or that could not be checked",
     );
-    report_dispatch_without_a_turn(
-        pool,
-        sm,
-        staff_sid,
-        target,
-        &summary,
-        task_for_card,
-        task_message_id,
-    )
-    .await;
+    report_dispatch_without_a_turn(pool, sm, dispatched, &summary).await;
 }
 
 /// Tell a dispatch's caller that the target got no turn, and why
@@ -4362,12 +4350,15 @@ async fn report_dispatch_refused(
 async fn report_dispatch_without_a_turn(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
-    staff_sid: &str,
-    target: &Session,
+    dispatched: DispatchedTask<'_>,
     summary: &str,
-    task_for_card: &str,
-    task_message_id: &str,
 ) {
+    let DispatchedTask {
+        caller_sid: staff_sid,
+        target,
+        task_for_card,
+        task_message_id,
+    } = dispatched;
     if let Err(e) = sqlx::query("DELETE FROM messages WHERE id = ? AND session_id = ?")
         .bind(task_message_id)
         .bind(&target.id)
@@ -4603,6 +4594,17 @@ mod tests {
         assert_eq!(block["summary"], "summary preview");
     }
 
+    /// The task `for_card` that `staff-1` dispatched to `target`, held there
+    /// by message `task-msg`.
+    fn task<'a>(target: &'a Session, for_card: &'a str) -> DispatchedTask<'a> {
+        DispatchedTask {
+            caller_sid: "staff-1",
+            target,
+            task_for_card: for_card,
+            task_message_id: "task-msg",
+        }
+    }
+
     /// What the guard says of a target that is open elsewhere, or that it
     /// couldn't check.
     fn refusal(open: Option<bool>, where_: Option<&str>) -> guard::ExternalInfo {
@@ -4650,11 +4652,8 @@ mod tests {
         report_dispatch_refused(
             &pool,
             &sm,
-            "staff-1",
-            &target,
+            task(&target, "do the thing"),
             &refusal(Some(true), Some("terminal")),
-            "do the thing",
-            "task-msg",
         )
         .await;
 
@@ -4743,16 +4742,7 @@ mod tests {
             let mut live = sm.subscribe_session("staff-1");
             let mut target_live = sm.subscribe_session("target-2");
 
-            report_dispatch_refused(
-                &pool,
-                &sm,
-                "staff-1",
-                &target,
-                &info,
-                "do the thing",
-                "task-msg",
-            )
-            .await;
+            report_dispatch_refused(&pool, &sm, task(&target, "do the thing"), &info).await;
 
             let outcome =
                 crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
@@ -4830,8 +4820,7 @@ mod tests {
         let mut target_live = sm.subscribe_session("target-2");
         let mut statuses = sm.subscribe_status();
 
-        let admitted =
-            admit_dispatch(&pool, &sm, "staff-1", &target, "reply PONG", "task-msg").await;
+        let admitted = admit_dispatch(&pool, &sm, task(&target, "reply PONG")).await;
 
         assert!(!admitted, "the dispatch got a turn");
         // The row is as it was: a dispatch is not the user sending to it.
@@ -4890,8 +4879,7 @@ mod tests {
             let target = session(&pool, id).await;
             let mut live = sm.subscribe_session("staff-1");
 
-            let admitted =
-                admit_dispatch(&pool, &sm, "staff-1", &target, "reply PONG", "task-msg").await;
+            let admitted = admit_dispatch(&pool, &sm, task(&target, "reply PONG")).await;
 
             assert!(admitted, "{id}");
             assert!(live.try_recv().is_err(), "{id}: nothing is reported");
