@@ -107,8 +107,16 @@ pub async fn start(server_name: &str, config: &Value) -> Result<String> {
             })?;
             let www = mcp_status::cached(server_name).and_then(|r| r.auth_hint);
             let redirect_uri = format!("{}/api/mcp/auth/callback", callback_base());
-            let disc =
-                mcp_oauth_discovery::discover(server_url, www.as_deref(), &redirect_uri).await?;
+            // Plain http to this computer is for servers the user added; a
+            // plugin's server must use https throughout.
+            let user_added = crate::services::plugins::state::mcp_owner(server_name).is_none();
+            let disc = mcp_oauth_discovery::discover(
+                server_url,
+                www.as_deref(),
+                &redirect_uri,
+                user_added,
+            )
+            .await?;
             let new_oauth = serde_json::json!({
                 "authorize_url": disc.authorize_url,
                 "token_url": disc.token_url,
@@ -667,6 +675,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/.well-known/oauth-authorization-server"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": base,
                 "authorization_endpoint": format!("{base}/authorize"),
                 "token_endpoint": format!("{base}/token"),
                 "registration_endpoint": format!("{base}/register")

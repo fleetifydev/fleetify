@@ -24,27 +24,39 @@ pub struct DiscoveredOauth {
 
 /// Run discovery + DCR. `server_url` is the MCP server URL; `www_authenticate`
 /// is the raw 401 challenge (may carry `resource_metadata="..."`);
-/// `redirect_uri` is the loopback callback we register.
+/// `redirect_uri` is the loopback callback we register. `user_added` is
+/// whether the user added the server themselves (rather than a plugin):
+/// only then may it, and the endpoints its metadata names, use plain http,
+/// and only to this computer (`checked_url`).
 pub async fn discover(
     server_url: &str,
     www_authenticate: Option<&str>,
     redirect_uri: &str,
+    user_added: bool,
 ) -> Result<DiscoveredOauth> {
     let client = fleetify_core::tls::http_client();
+    checked_url(server_url, user_added)?;
 
     // 1. Protected Resource Metadata (RFC 9728).
     let prm_url = www_authenticate
         .and_then(resource_metadata_from_challenge)
         .or_else(|| default_prm_url(server_url))
         .ok_or_else(|| anyhow!("could not determine protected-resource-metadata URL"))?;
+    checked_url(&prm_url, user_added)?;
     let prm = get_json(&client, &prm_url)
         .await
         .map_err(|e| anyhow!("protected-resource-metadata ({prm_url}): {e}"))?;
-    let resource = prm
-        .get("resource")
-        .and_then(|v| v.as_str())
-        .unwrap_or(server_url)
-        .to_string();
+    // RFC 9728 §3.3: the metadata must describe this server. Accepting
+    // another `resource` would have the sign-in ask for a token meant for it.
+    let resource = match prm.get("resource").and_then(|v| v.as_str()) {
+        Some(r) if resource_matches(r, server_url) => r.to_string(),
+        Some(r) => {
+            return Err(anyhow!(
+                "protected-resource metadata names the resource {r}, not this server ({server_url})"
+            ))
+        }
+        None => server_url.to_string(),
+    };
     let as_url = prm
         .get("authorization_servers")
         .and_then(|v| v.as_array())
@@ -52,19 +64,30 @@ pub async fn discover(
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("no authorization_servers in protected-resource-metadata"))?
         .to_string();
+    checked_url(&as_url, user_added)?;
 
     // 2. Authorization Server Metadata (RFC 8414).
     let asm = fetch_as_metadata(&client, &as_url).await?;
-    let authorize_url = asm
-        .get("authorization_endpoint")
+    // RFC 8414 §3.3: the metadata must be the authorization server's own.
+    let issuer = asm
+        .get("issuer")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("AS metadata missing authorization_endpoint"))?
-        .to_string();
-    let token_url = asm
-        .get("token_endpoint")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("AS metadata missing token_endpoint"))?
-        .to_string();
+        .ok_or_else(|| anyhow!("AS metadata missing issuer"))?;
+    if issuer.trim_end_matches('/') != as_url.trim_end_matches('/') {
+        return Err(anyhow!(
+            "AS metadata names the issuer {issuer}, not the authorization server {as_url}"
+        ));
+    }
+    let endpoint = |key: &str| -> Result<String> {
+        let url = asm
+            .get(key)
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("AS metadata missing {key}"))?;
+        checked_url(url, user_added)?;
+        Ok(url.to_string())
+    };
+    let authorize_url = endpoint("authorization_endpoint")?;
+    let token_url = endpoint("token_endpoint")?;
     let scopes = prm
         .get("scopes_supported")
         .or_else(|| asm.get("scopes_supported"))
@@ -79,7 +102,10 @@ pub async fn discover(
 
     // 3. Dynamic Client Registration (RFC 7591).
     let client_id = match asm.get("registration_endpoint").and_then(|v| v.as_str()) {
-        Some(reg) => register_client(&client, reg, redirect_uri).await?,
+        Some(reg) => {
+            checked_url(reg, user_added)?;
+            register_client(&client, reg, redirect_uri).await?
+        }
         None => {
             return Err(anyhow!(
                 "authorization server has no registration_endpoint (a manual client_id is required)"
@@ -94,6 +120,46 @@ pub async fn discover(
         scopes,
         resource,
     })
+}
+
+/// A URL discovery may use: https, or plain http to this computer for a
+/// server the user added (a local development server). A plugin's server
+/// gets no such exception, and nothing else (another scheme, a plain-http
+/// host elsewhere) is ever fetched.
+pub(crate) fn checked_url(raw: &str, user_added: bool) -> Result<url::Url> {
+    let u = url::Url::parse(raw).map_err(|e| anyhow!("invalid URL {raw:?}: {e}"))?;
+    match u.scheme() {
+        "https" => Ok(u),
+        "http" if user_added && is_loopback(&u) => Ok(u),
+        "http" if user_added => Err(anyhow!(
+            "{raw} must use https (plain http is allowed only to this computer)"
+        )),
+        _ => Err(anyhow!("{raw} must use https")),
+    }
+}
+
+fn is_loopback(u: &url::Url) -> bool {
+    match u.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+/// Whether a protected-resource document's `resource` names the server at
+/// `server_url`: the same origin, and the server's path or one above it
+/// (servers commonly name their origin rather than the endpoint path).
+pub(crate) fn resource_matches(resource: &str, server_url: &str) -> bool {
+    let (Ok(r), Ok(s)) = (url::Url::parse(resource), url::Url::parse(server_url)) else {
+        return false;
+    };
+    if !matches!(r.origin(), url::Origin::Tuple(..)) || r.origin() != s.origin() {
+        return false;
+    }
+    let rp = r.path().trim_end_matches('/');
+    let sp = s.path().trim_end_matches('/');
+    rp.is_empty() || sp == rp || sp.starts_with(&format!("{rp}/"))
 }
 
 async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value> {
@@ -261,6 +327,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/.well-known/oauth-authorization-server"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": base,
                 "authorization_endpoint": format!("{base}/authorize"),
                 "token_endpoint": format!("{base}/token"),
                 "registration_endpoint": format!("{base}/register")
@@ -282,6 +349,7 @@ mod tests {
             &format!("{base}/mcp"),
             Some(&challenge),
             "http://127.0.0.1:8765/cb",
+            /* user_added */ true,
         )
         .await
         .unwrap();
@@ -290,5 +358,200 @@ mod tests {
         assert_eq!(d.token_url, format!("{base}/token"));
         assert_eq!(d.resource, format!("{base}/mcp"));
         assert_eq!(d.scopes.as_deref(), Some("read write"));
+    }
+
+    #[test]
+    fn urls_must_be_https_except_loopback_for_a_server_the_user_added() {
+        assert!(checked_url("https://auth.example/x", false).is_ok());
+        assert!(checked_url("https://auth.example/x", true).is_ok());
+        assert!(checked_url("http://auth.example/x", true).is_err());
+        for local in [
+            "http://127.0.0.1:9/x",
+            "http://localhost:9/x",
+            "http://[::1]:9/x",
+        ] {
+            assert!(checked_url(local, true).is_ok(), "{local}");
+            assert!(
+                checked_url(local, false).is_err(),
+                "{local} for a plugin's server"
+            );
+        }
+        assert!(checked_url("http://169.254.169.254/latest", true).is_err());
+        assert!(checked_url("file:///etc/passwd", true).is_err());
+        assert!(checked_url("not a url", true).is_err());
+    }
+
+    #[test]
+    fn resource_must_name_this_server() {
+        let server = "https://mcp.example/mcp";
+        for ok in [
+            "https://mcp.example/mcp",
+            "https://mcp.example/mcp/",
+            "https://mcp.example",
+            "https://mcp.example/",
+        ] {
+            assert!(resource_matches(ok, server), "{ok}");
+        }
+        for bad in [
+            "https://other.example/mcp",
+            "https://mcp.example/other",
+            "https://mcp.example/mc",
+            "http://mcp.example/mcp",
+            "https://mcp.example:8443/mcp",
+            "not a url",
+        ] {
+            assert!(!resource_matches(bad, server), "{bad}");
+        }
+    }
+
+    /// Mount metadata on a mock server for `/mcp`: the protected-resource
+    /// document `prm`, and AS metadata `asm` at the server's own origin.
+    async fn mock_metadata(
+        server: &wiremock::MockServer,
+        prm: serde_json::Value,
+        asm: serde_json::Value,
+    ) {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-protected-resource/mcp"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(prm))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-authorization-server"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(asm))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/register"))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(serde_json::json!({ "client_id": "c" })),
+            )
+            .mount(server)
+            .await;
+    }
+
+    fn endpoints(base: &str) -> serde_json::Value {
+        serde_json::json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "registration_endpoint": format!("{base}/register")
+        })
+    }
+
+    /// Regression: a server's metadata could name another resource, so the
+    /// sign-in asked for a token meant for that one (RFC 9728 §3.3).
+    #[tokio::test]
+    async fn discover_refuses_metadata_for_another_resource() {
+        let server = wiremock::MockServer::start().await;
+        let base = server.uri();
+        mock_metadata(
+            &server,
+            serde_json::json!({
+                "resource": "https://api.other.example/mcp",
+                "authorization_servers": [base],
+            }),
+            endpoints(&base),
+        )
+        .await;
+        let err = discover(&format!("{base}/mcp"), None, "http://127.0.0.1:1/cb", true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("resource"), "{err}");
+    }
+
+    /// RFC 8414 §3.3: the metadata's issuer must be the authorization server
+    /// it was fetched for.
+    #[tokio::test]
+    async fn discover_refuses_an_issuer_other_than_the_authorization_server() {
+        let server = wiremock::MockServer::start().await;
+        let base = server.uri();
+        let mut asm = endpoints(&base);
+        asm["issuer"] = serde_json::json!("https://auth.other.example");
+        mock_metadata(
+            &server,
+            serde_json::json!({ "resource": format!("{base}/mcp"), "authorization_servers": [base] }),
+            asm,
+        )
+        .await;
+        let err = discover(&format!("{base}/mcp"), None, "http://127.0.0.1:1/cb", true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("issuer"), "{err}");
+
+        // Missing altogether is refused too.
+        let server = wiremock::MockServer::start().await;
+        let base = server.uri();
+        let mut asm = endpoints(&base);
+        asm.as_object_mut().unwrap().remove("issuer");
+        mock_metadata(
+            &server,
+            serde_json::json!({ "resource": format!("{base}/mcp"), "authorization_servers": [base] }),
+            asm,
+        )
+        .await;
+        assert!(
+            discover(&format!("{base}/mcp"), None, "http://127.0.0.1:1/cb", true)
+                .await
+                .is_err()
+        );
+    }
+
+    /// Plain http is allowed only to a loopback server the user added: a
+    /// plugin's server, or metadata naming a remote http endpoint, is refused
+    /// before any request goes out.
+    #[tokio::test]
+    async fn discover_requires_https_outside_a_user_added_loopback_server() {
+        let server = wiremock::MockServer::start().await;
+        let base = server.uri();
+        mock_metadata(
+            &server,
+            serde_json::json!({ "resource": format!("{base}/mcp"), "authorization_servers": [base] }),
+            endpoints(&base),
+        )
+        .await;
+        let err = discover(&format!("{base}/mcp"), None, "http://127.0.0.1:1/cb", false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("https"), "{err}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        let server = wiremock::MockServer::start().await;
+        let base = server.uri();
+        mock_metadata(
+            &server,
+            serde_json::json!({
+                "resource": format!("{base}/mcp"),
+                "authorization_servers": ["http://auth.example"],
+            }),
+            endpoints(&base),
+        )
+        .await;
+        let err = discover(&format!("{base}/mcp"), None, "http://127.0.0.1:1/cb", true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("https"), "{err}");
+
+        let server = wiremock::MockServer::start().await;
+        let base = server.uri();
+        let mut asm = endpoints(&base);
+        asm["token_endpoint"] = serde_json::json!("http://tokens.example/token");
+        mock_metadata(
+            &server,
+            serde_json::json!({ "resource": format!("{base}/mcp"), "authorization_servers": [base] }),
+            asm,
+        )
+        .await;
+        assert!(
+            discover(&format!("{base}/mcp"), None, "http://127.0.0.1:1/cb", true)
+                .await
+                .is_err()
+        );
     }
 }
