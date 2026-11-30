@@ -1239,7 +1239,8 @@ async fn store_reported_upstream(pool: &sqlx::SqlitePool, session_id: &str, repo
     if let Err(e) = cli_sessions::store_turn_upstream(pool, session_id, reported).await {
         tracing::warn!(
             session = %session_id,
-            "could not store the upstream id a turn reported, so the row keeps the one it had: {e}"
+            error = %e,
+            "could not store the upstream id a turn reported, so the row keeps the one it had"
         );
     }
 }
@@ -5219,7 +5220,8 @@ mod tests {
 
     /// I-6: when the upstream id a turn reported can't be stored, the row
     /// keeps the one it had, and its next turn resumes that conversation.
-    /// That is said at warn, with the session it happened to.
+    /// That is said at warn, with the session it happened to, and the error
+    /// as a field of its own (Dm7).
     #[tokio::test]
     async fn an_upstream_id_that_cannot_be_stored_is_logged_with_its_session() {
         let log = crate::test_support::LogCapture::start();
@@ -5236,6 +5238,7 @@ mod tests {
             .expect("the failure is logged");
         assert!(line.contains(" WARN "), "the failure is logged below warn");
         assert!(line.contains("session=turn-1"), "the line names no session");
+        assert!(line.contains(" error="), "the error is no field: {line}");
     }
 
     #[tokio::test]
