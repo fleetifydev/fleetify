@@ -8,12 +8,14 @@
 //!   in their frames ([`check_page_navigation`]). `file:` and every other
 //!   scheme are refused.
 //! - Link-local addresses (169.254.0.0/16, fe80::/10) and the cloud metadata
-//!   endpoints (`fd00:ec2::254`, `metadata.google.internal`) are always
-//!   refused.
+//!   endpoints (`fd00:ec2::254`, `metadata.google.internal`, and the bare
+//!   names `metadata` and `instance-data`) are always refused.
 //! - So is the app itself: a loopback URL on one of the app's own ports (the
 //!   backend's, and in a debug build the dev server's), whose pages would
-//!   share the app's origin. [`crate::serve`] records the ports
-//!   ([`set_app_ports`]).
+//!   share the app's origin, and the hosts Tauri serves the app's own
+//!   schemes on (`tauri.localhost`, `asset.localhost`, `ipc.localhost`, and
+//!   the startup page's `fleetify-startup.localhost`). [`crate::serve`]
+//!   records the ports ([`set_app_ports`]).
 //! - Other loopback and private addresses stay allowed: dev servers and the
 //!   LAN.
 //!
@@ -68,7 +70,7 @@ pub fn set_app_ports(ports: Vec<u16>) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = ports;
 }
 
-fn app_ports() -> Vec<u16> {
+pub fn app_ports() -> Vec<u16> {
     app_ports_cell()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -119,6 +121,9 @@ fn check_web(url: &Url, app_ports: &[u16]) -> Result<(), Refusal> {
     if is_link_local(&host) {
         return Err(Refusal::LinkLocal);
     }
+    if is_app_host(&host) {
+        return Err(Refusal::App);
+    }
     let on_app_port = url
         .port_or_known_default()
         .is_some_and(|port| app_ports.contains(&port));
@@ -128,12 +133,35 @@ fn check_web(url: &Url, app_ports: &[u16]) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The cloud metadata names: GCE's, and the bare names that resolve to the
+/// metadata service inside GCE and EC2.
+const METADATA_NAMES: [&str; 3] = ["metadata.google.internal", "metadata", "instance-data"];
+
+/// The hosts Tauri serves the app's own schemes on (Windows spells
+/// `tauri://localhost` as `http://tauri.localhost`), and the startup page's.
+const APP_HOSTS: [&str; 4] = [
+    "tauri.localhost",
+    "asset.localhost",
+    "ipc.localhost",
+    "fleetify-startup.localhost",
+];
+
+/// One of [`APP_HOSTS`], on any port.
+fn is_app_host(host: &Host<&str>) -> bool {
+    let Host::Domain(name) = host else {
+        return false;
+    };
+    let name = name.trim_end_matches('.');
+    APP_HOSTS.iter().any(|app| name.eq_ignore_ascii_case(app))
+}
+
 /// A link-local address or a cloud metadata endpoint.
 fn is_link_local(host: &Host<&str>) -> bool {
     match host {
-        Host::Domain(name) => name
-            .trim_end_matches('.')
-            .eq_ignore_ascii_case("metadata.google.internal"),
+        Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            METADATA_NAMES.iter().any(|m| name.eq_ignore_ascii_case(m))
+        }
         Host::Ipv4(v4) => v4.is_link_local(),
         Host::Ipv6(v6) => ipv6_is_link_local(*v6),
     }
@@ -303,6 +331,42 @@ mod tests {
     }
 
     #[test]
+    fn bare_metadata_names_never_open() {
+        for raw in [
+            "http://metadata/computeMetadata/v1/",
+            "http://METADATA./",
+            "http://instance-data/latest/meta-data/",
+            "https://instance-data.:8443/",
+        ] {
+            assert_eq!(open(raw), Err(Refusal::LinkLocal), "{raw}");
+            assert_eq!(page(raw), Err(Refusal::LinkLocal), "{raw}");
+        }
+        for raw in [
+            "http://metadata.example/",
+            "http://instance-data.example.com/",
+        ] {
+            assert_eq!(open(raw), Ok(()), "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_apps_own_tauri_hosts_never_open_on_any_port() {
+        for raw in [
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+            "http://asset.localhost/C:/x",
+            "http://ipc.localhost/plugin%3Aevent%7Clisten",
+            "http://fleetify-startup.localhost/",
+            "http://TAURI.LOCALHOST.:8080/",
+        ] {
+            assert_eq!(open(raw), Err(Refusal::App), "{raw}");
+            assert_eq!(page(raw), Err(Refusal::App), "{raw}");
+        }
+        // Other localhost names are dev servers.
+        assert_eq!(open("http://myapp.localhost:5173/"), Ok(()));
+    }
+
+    #[test]
     fn check_open_trims_parses_and_uses_the_recorded_ports() {
         set_app_ports(vec![4321]);
         assert_eq!(
@@ -315,5 +379,6 @@ mod tests {
         assert_eq!(check_open(""), Err(Refusal::NotAUrl));
         let page_url = Url::parse("http://127.0.0.1:4321/").unwrap();
         assert_eq!(check_page_navigation(&page_url), Err(Refusal::App));
+        assert_eq!(app_ports(), [4321]);
     }
 }

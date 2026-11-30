@@ -113,6 +113,17 @@ function BrowserView() {
   // URL mirroring with the agent's backend CDP browser.
   const mirrorWsRef = useRef<WebSocket | null>(null);
   const lastMirror = useRef("");
+  // The app's own loopback ports, which the URL policy refuses. The shell
+  // knows them all; this page's origin alone doesn't show the backend's in
+  // a debug build, where the app loads from the dev server.
+  const appPortsRef = useRef<number[]>([]);
+  useEffect(() => {
+    void tauriInvoke("browser_url_app_ports")
+      .then((ports) => {
+        if (Array.isArray(ports)) appPortsRef.current = ports.filter((p): p is number => typeof p === "number");
+      })
+      .catch(() => { /* the shell refuses those URLs itself */ });
+  }, []);
 
   const measure = useCallback(() => {
     const el = slotRef.current;
@@ -144,12 +155,17 @@ function BrowserView() {
   // Every URL the panel opens passes the URL policy first (lib/browser-url;
   // the shell applies it again): the address bar's and the agent's mirror.
   const openOrNavigate = useCallback((url: string) => {
-    if (!browserUrlAllowed(url)) {
+    if (!browserUrlAllowed(url, window.location.origin, appPortsRef.current)) {
       setErr("This address can't be opened in the browser panel.");
       return;
     }
     if (activeRef.current) {
-      void tauriInvoke("browser_embed_navigate", { url });
+      void tauriInvoke("browser_embed_navigate", { url })
+        .then((res) => {
+          const r = res as { ok?: boolean; error?: string } | undefined;
+          setErr(r?.ok === false ? (r.error ?? "navigation failed") : null);
+        })
+        .catch((e) => setErr(String(e)));
       return;
     }
     const b = measure() ?? { x: 0, y: 0, width: 800, height: 600 };
@@ -665,6 +681,14 @@ function BrowserView() {
                 <span>{hostOf(u)}</span>
               </button>
             ))}
+        </div>
+      )}
+
+      {/* While a page is open, the webview covers the slot below, so an error
+          (a refused address, a navigation the shell turned down) shows here. */}
+      {active && err && (
+        <div role="alert" style={{ flexShrink: 0, padding: "5px 10px", fontSize: 11.5, fontFamily: SANS, color: "#f87171", background: "var(--sidebar)", borderBottom: "1px solid var(--sidebar-border)" }}>
+          {err}
         </div>
       )}
 

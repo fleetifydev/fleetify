@@ -24,10 +24,19 @@ let invoke: Invoke;
 /** The view's `browser-embed:pick` listeners. */
 const pickListeners = new Set<(e: { payload: unknown }) => void>();
 
+/** What the shell's browser_embed_navigate answers. */
+let navigateAnswer: { ok: boolean; error?: string } = { ok: true };
+
 beforeEach(() => {
   sockets.length = 0;
   pickListeners.clear();
-  invoke = vi.fn(async () => ({ ok: true }));
+  navigateAnswer = { ok: true };
+  invoke = vi.fn(async (cmd: string) => {
+    // The app's ports, as a debug build has them: the backend's and Vite's.
+    if (cmd === "browser_url_app_ports") return [8765, 3000];
+    if (cmd === "browser_embed_navigate") return navigateAnswer;
+    return { ok: true };
+  });
   (window as unknown as { __TAURI__?: unknown }).__TAURI__ = {
     core: { invoke },
     event: {
@@ -85,10 +94,22 @@ describe("The Browser panel's mirror of the agent's browser", () => {
       "javascript:alert(1)",
       "http://169.254.169.254/latest/meta-data/",
       `${window.location.origin}/`,
+      // The backend's port, which only the shell knows in a debug build.
+      "http://127.0.0.1:8765/",
     ]) {
       agentOn(url);
     }
     expect(opened()).toEqual([]);
+  });
+
+  it("shows the shell's refusal when it won't navigate the open page", async () => {
+    await renderView();
+    agentOn("https://example.com/");
+    await act(async () => {});
+    navigateAnswer = { ok: false, error: "only http and https URLs can be opened in the browser" };
+    agentOn("https://example.org/");
+    await act(async () => {});
+    expect(screen.getByText(/only http and https URLs can be opened/)).toBeInTheDocument();
   });
 });
 

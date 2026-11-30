@@ -65,4 +65,41 @@ describe("browserUrlAllowed", () => {
     // The same port on another machine is someone else's.
     expect(browserUrlAllowed("http://192.168.1.10:8765/", APP)).toBe(true);
   });
+
+  it("judges an IPv6 spelling of an IPv4 address by that address, as the backend does", () => {
+    for (const url of [
+      "http://[::ffff:7f00:1]:8765/", // IPv4-mapped 127.0.0.1, on the app's port
+      "http://[::a9fe:a9fe]/", // IPv4-compatible 169.254.169.254
+      "http://[2002:a9fe:a9fe::]/", // 6to4
+      "http://[64:ff9b::a9fe:a9fe]/", // NAT64
+      "http://[febf::1]/",
+    ]) {
+      expect(browserUrlAllowed(url, APP), url).toBe(false);
+    }
+    expect(browserUrlAllowed("http://[::ffff:7f00:1]:9000/", APP)).toBe(true);
+    expect(browserUrlAllowed("http://[2001:db8::1]/", APP)).toBe(true);
+  });
+
+  it("never opens the bare metadata names or the app's Tauri hosts", () => {
+    for (const url of [
+      "http://metadata/computeMetadata/v1/",
+      "http://instance-data/latest/meta-data/",
+      "http://tauri.localhost/",
+      "https://tauri.localhost/",
+      "http://asset.localhost/x",
+      "http://ipc.localhost/x",
+      "http://fleetify-startup.localhost/",
+    ]) {
+      expect(browserUrlAllowed(url, APP), url).toBe(false);
+    }
+    expect(browserUrlAllowed("http://myapp.localhost:5173/", APP)).toBe(true);
+  });
+
+  it("refuses the app's other ports it is given: the backend's, in a debug build", () => {
+    const DEV = "http://localhost:3000";
+    expect(browserUrlAllowed("http://127.0.0.1:8765/", DEV)).toBe(true);
+    expect(browserUrlAllowed("http://127.0.0.1:8765/", DEV, [8765, 3000])).toBe(false);
+    expect(browserUrlAllowed("http://localhost:8765/", DEV, [8765, 3000])).toBe(false);
+    expect(browserUrlAllowed("http://192.168.1.10:8765/", DEV, [8765, 3000])).toBe(true);
+  });
 });

@@ -164,6 +164,7 @@ pub fn run() {
             shell::ipc::browser_embed_devtools,
             shell::ipc::browser_embed_clear_data,
             shell::ipc::browser_embed_close,
+            shell::ipc::browser_url_app_ports,
             shell::ipc::window_start_dragging,
             shell::ipc::window_minimize,
             shell::ipc::window_maximize,

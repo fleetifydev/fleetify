@@ -1210,6 +1210,16 @@ pub async fn browser_embed_navigate(app: tauri::AppHandle, url: String) -> serde
     }
 }
 
+/// The app's own loopback ports (the backend's, and in a debug build the dev
+/// server's), which the browser URL policy refuses. The renderer's copy of
+/// the policy (src/lib/browser-url.ts) asks for them: in a debug build the
+/// app loads from the dev server, so its own origin doesn't show the
+/// backend's port.
+#[tauri::command]
+pub fn browser_url_app_ports() -> Vec<u16> {
+    fleetify_backend::services::browser_url::app_ports()
+}
+
 #[tauri::command]
 pub async fn browser_embed_set_bounds(
     app: tauri::AppHandle,
@@ -5075,6 +5085,12 @@ mod tests {
         ] {
             assert_eq!(nav(url), PanelNavigation::Refuse, "{url}");
         }
+    }
+
+    #[test]
+    fn the_renderer_gets_the_apps_ports_from_the_url_policy() {
+        fleetify_backend::services::browser_url::set_app_ports(vec![8765, 3000]);
+        assert_eq!(browser_url_app_ports(), [8765, 3000]);
     }
 
     #[test]
