@@ -16,9 +16,11 @@ use std::fmt;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::command::RejectReason;
+use crate::driver::{Port, TurnMsg};
 use crate::log::Remembered;
 
 /// What an agent wants to do, as the person is asked about it.
@@ -217,6 +219,20 @@ impl Prompts {
         answer: Value,
         always_tool: Option<&str>,
     ) -> Result<(), RejectReason> {
+        let i = self.check(id, digest)?;
+        let prompt = self.open.remove(i);
+        let approved = answer.get("approved") == Some(&Value::Bool(true));
+        if let Some(tool) = always_tool.filter(|tool| approved && !tool.is_empty()) {
+            self.always.insert(tool.to_owned());
+        }
+        (prompt.resolve)(Some(answer));
+        Ok(())
+    }
+
+    /// Whether [`answer`](Self::answer) would take an answer to `id` with
+    /// `digest`, without answering: the open prompt's index, or the reason it
+    /// would refuse. So a caller can record an answer before it applies it.
+    pub(crate) fn check(&self, id: &str, digest: &str) -> Result<usize, RejectReason> {
         let i = self
             .open
             .iter()
@@ -225,13 +241,7 @@ impl Prompts {
         if self.open[i].digest != digest {
             return Err(RejectReason::DigestMismatch);
         }
-        let prompt = self.open.remove(i);
-        let approved = answer.get("approved") == Some(&Value::Bool(true));
-        if let Some(tool) = always_tool.filter(|tool| approved && !tool.is_empty()) {
-            self.always.insert(tool.to_owned());
-        }
-        (prompt.resolve)(Some(answer));
-        Ok(())
+        Ok(i)
     }
 
     /// Cancels every open prompt, its resolver hearing `None`, and returns
@@ -296,10 +306,42 @@ fn frame(
 
 /// The handle a turn holds to put prompts to the person.
 ///
-/// Its prompts are kept by the session's actor, in [`Prompts`].
+/// Its prompts are kept by the session's actor, in [`Prompts`]. The book
+/// belongs to one turn: once that turn has ended, every prompt it opens is
+/// cancelled at once.
 #[derive(Clone)]
 pub struct PromptBook {
-    _private: (),
+    port: Port,
+}
+
+impl PromptBook {
+    pub(crate) fn new(port: Port) -> Self {
+        Self { port }
+    }
+
+    /// Puts `spec` to the person and waits for the answer: `Some(answer)`, or
+    /// `None` when the prompt was cancelled (by Interrupt or Stop, by the
+    /// turn's end, or because the turn had already ended). A prompt answered
+    /// without asking ([`Prompts::open`]) returns at once.
+    pub async fn ask(&self, spec: PromptSpec) -> Option<Value> {
+        let (tx, rx) = oneshot::channel();
+        self.adopt(
+            spec,
+            Box::new(move |answer| {
+                // The asker may have stopped waiting.
+                let _ = tx.send(answer);
+            }),
+        )
+        .await;
+        rx.await.ok().flatten()
+    }
+
+    /// Puts `spec` to the person, and has `resolve` hear the answer instead of
+    /// waiting for it: for a prompt whose answer goes to a callback of the
+    /// agent's. `resolve` hears `None` at once when the turn has ended.
+    pub async fn adopt(&self, spec: PromptSpec, resolve: Resolver) {
+        self.port.send(TurnMsg::Ask(spec, resolve)).await;
+    }
 }
 
 #[cfg(test)]

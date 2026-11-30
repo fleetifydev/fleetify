@@ -602,6 +602,9 @@ pub struct LogWriter {
     commands: Vec<PendingCommand>,
     /// Whether a flush has anything to write.
     dirty: bool,
+    /// Whether the meta row was changed through [`meta_mut`](Self::meta_mut)
+    /// since the last flush.
+    meta_dirty: bool,
     /// `next_seq` and `head_hash` as the store holds them: where the log goes
     /// on when the buffer is dropped.
     durable_next_seq: u64,
@@ -626,6 +629,7 @@ impl LogWriter {
             records: Vec::new(),
             commands: Vec::new(),
             dirty: false,
+            meta_dirty: false,
         })
     }
 
@@ -717,7 +721,23 @@ impl LogWriter {
         self.records.clear();
         self.commands.clear();
         self.dirty = false;
+        self.meta_dirty = false;
         Ok(())
+    }
+
+    /// Drops the buffered records and their dedup rows without writing them,
+    /// and rewinds `next_seq` and `head_hash` to where the store has them, so
+    /// the next record takes the first dropped one's seq. It does no I/O.
+    ///
+    /// For a command whose record couldn't be made durable: it is refused, so
+    /// nothing of it may reach the log later. A change made through
+    /// [`meta_mut`](Self::meta_mut) stays, and the next flush still writes it.
+    pub fn discard_pending(&mut self) {
+        self.records.clear();
+        self.commands.clear();
+        self.meta.next_seq = self.durable_next_seq;
+        self.meta.head_hash = self.durable_head.clone();
+        self.dirty = self.meta_dirty;
     }
 
     /// Whether a flush has anything to write: buffered records, or a meta row
@@ -736,6 +756,7 @@ impl LogWriter {
     /// hashes are the writer's to keep, and the floor is compaction's.
     pub fn meta_mut(&mut self) -> &mut SessionMeta {
         self.dirty = true;
+        self.meta_dirty = true;
         &mut self.meta
     }
 
@@ -755,6 +776,7 @@ impl LogWriter {
         self.records.clear();
         self.commands.clear();
         self.dirty = false;
+        self.meta_dirty = false;
         Ok(())
     }
 }
@@ -988,5 +1010,46 @@ mod tests {
         assert!(
             matches!(store.verify_chain("s1").await.unwrap(), ChainStatus::BrokenAt(p) if p == at(1, 3))
         );
+    }
+
+    #[tokio::test]
+    async fn discarding_drops_the_buffer_and_the_log_goes_on_from_the_last_durable_record() {
+        let store = LogStore::open_in_memory().await.unwrap();
+        let mut w = writer(&store, "s1").await;
+        w.push(RecordKind::Frame, json!({"n":1}), 1);
+        w.flush().await.unwrap();
+        store.fail_writes(true);
+        w.push_command("c1", 5_000, json!({"command_id":"c1"}), 2);
+        assert!(w.flush().await.is_err());
+        w.discard_pending();
+        assert!(!w.has_pending(), "nothing is left for a later flush");
+        assert_eq!(
+            w.meta().next_seq,
+            2,
+            "the dropped record's seq is used again"
+        );
+        store.fail_writes(false);
+        w.flush().await.unwrap();
+        assert!(store.command_pos("s1", "c1").await.unwrap().is_none());
+        let next = w.push(RecordKind::Frame, json!({"n":2}), 3);
+        w.flush().await.unwrap();
+        assert_eq!(next.pos, at(1, 2));
+        assert!(matches!(
+            store.verify_chain("s1").await.unwrap(),
+            ChainStatus::Intact { records: 2 }
+        ));
+    }
+
+    #[tokio::test]
+    async fn discarding_keeps_a_meta_change_for_the_next_flush() {
+        let store = LogStore::open_in_memory().await.unwrap();
+        let mut w = writer(&store, "s1").await;
+        w.meta_mut().owner_epoch = 3;
+        w.push(RecordKind::Frame, json!({"n":1}), 1);
+        w.discard_pending();
+        assert!(w.has_pending());
+        w.flush().await.unwrap();
+        let meta = store.meta("s1").await.unwrap().unwrap();
+        assert_eq!((meta.owner_epoch, meta.next_seq), (3, 1));
     }
 }

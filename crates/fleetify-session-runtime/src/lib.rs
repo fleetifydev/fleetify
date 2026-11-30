@@ -5,19 +5,30 @@
 //! It does no I/O beyond that log and starts no process, and it depends on
 //! neither the backend, axum, Tauri nor an agent bridge.
 
+mod actor;
 pub mod clock;
 pub mod coalesce;
 pub mod command;
+pub mod driver;
 pub mod log;
 pub mod prompt;
 pub mod state;
+pub mod supervisor;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
+mod wire;
 
 pub use clock::{Clock, SystemClock};
 pub use coalesce::{is_chunk, Coalescer};
 pub use command::{admit, Admission, Command, CommandOutcome, ControlOp, Op, RejectReason};
+pub use driver::{Emitter, TurnContext, TurnDriver, TurnEnd, TurnInput};
 pub use log::{
     chain_hash, ChainStatus, LogPos, LogStore, LogWriter, Record, RecordKind, Remembered,
     SessionMeta, StoreError, Tail,
 };
 pub use prompt::{request_digest, Opened, PromptBook, PromptSpec, Prompts, Resolver};
 pub use state::{FailStage, SessionState, ALL_STATES};
+pub use supervisor::{Attach, RuntimeConfig, SubEvent, Subscription, Supervisor, TurnView};
+
+#[cfg(test)]
+mod tests;
