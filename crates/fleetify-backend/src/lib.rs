@@ -606,6 +606,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         .ne("sqlite::memory:")
     {
         services::mcp_registry::purge_legacy_builtin_seeds();
+        // Sign-ins stored before secrets were bound get bound, once, to the
+        // server their name points at now.
+        services::mcp_secrets::bind_unbound(&services::mcp_registry::list_all());
     }
 
     tracing::info!("fleetify-backend listening on http://{local_addr}");

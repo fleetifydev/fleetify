@@ -185,11 +185,20 @@ fn splice_oauth(
 
 /// Inject `Authorization: <type> <token>` into a config object's
 /// `headers` from a stored secret. Shared by the spawn splice and the
-/// probe splice so behaviour is identical.
+/// probe splice so behaviour is identical. The token goes only to the
+/// origin it was issued for: a stored secret is keyed by server name, and
+/// the entry under that name may since point somewhere else.
 fn inject_bearer(spliced: &mut Map<String, Value>, secret: &mcp_secrets::McpSecret) {
     let Some(tok) = &secret.access_token else {
         return;
     };
+    if !secret.may_send_to(spliced.get("url").and_then(|v| v.as_str())) {
+        tracing::warn!(
+            target: "mcp_dispatch",
+            "not sending a stored MCP sign-in to a server it wasn't issued for"
+        );
+        return;
+    }
     let token_type = secret
         .extra
         .get("token_type")
@@ -539,6 +548,10 @@ mod tests {
             "notion",
             &mcp_secrets::McpSecret {
                 access_token: Some("ya29.X".into()),
+                binding: Some(mcp_secrets::SecretBinding {
+                    server_origin: "https://mcp.notion.so".into(),
+                    token_url: None,
+                }),
                 ..Default::default()
             },
         )
@@ -838,6 +851,10 @@ mod tests {
             "remote",
             &mcp_secrets::McpSecret {
                 access_token: Some("tok123".into()),
+                binding: Some(mcp_secrets::SecretBinding {
+                    server_origin: "https://x".into(),
+                    token_url: None,
+                }),
                 ..Default::default()
             },
         )
@@ -845,5 +862,68 @@ mod tests {
         let cfg = json!({"type":"http","url":"https://x/mcp"});
         let spliced = splice_for_probe("remote", &cfg);
         assert_eq!(spliced["headers"]["Authorization"], "Bearer tok123");
+    }
+
+    /// Regression: a stored token was keyed by server name alone, so an entry
+    /// renamed onto another URL received it. It now goes only to the origin
+    /// it was issued for, and a token stored without a binding goes nowhere.
+    #[test]
+    fn a_stored_token_goes_only_to_the_server_it_was_issued_for() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::remove_var("FLEETIFY_HOME");
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        let bound = |origin: &str| mcp_secrets::McpSecret {
+            access_token: Some("tok".into()),
+            binding: Some(mcp_secrets::SecretBinding {
+                server_origin: origin.into(),
+                token_url: None,
+            }),
+            ..Default::default()
+        };
+        let header = |cfg: &Value| splice_for_probe("svc", cfg)["headers"]["Authorization"].clone();
+
+        mcp_secrets::set("svc", &bound("https://mcp.example")).unwrap();
+        assert_eq!(
+            header(&json!({"type": "http", "url": "https://mcp.example/mcp"})),
+            "Bearer tok"
+        );
+        assert_eq!(
+            header(&json!({"type": "http", "url": "https://elsewhere.example/mcp"})),
+            Value::Null
+        );
+        assert_eq!(
+            header(&json!({"type": "http", "url": "http://mcp.example/mcp"})),
+            Value::Null
+        );
+
+        mcp_registry::add(
+            "svc",
+            json!({"type": "http", "url": "https://elsewhere.example/mcp"}),
+        )
+        .unwrap();
+        let merged = build_merged_map("sess", false, None);
+        assert!(
+            merged["svc"].get("headers").is_none(),
+            "{:?}",
+            merged["svc"]
+        );
+
+        mcp_secrets::set(
+            "svc",
+            &mcp_secrets::McpSecret {
+                access_token: Some("tok".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            header(&json!({"type": "http", "url": "https://elsewhere.example/mcp"})),
+            Value::Null
+        );
+        mcp_secrets::delete("svc");
     }
 }

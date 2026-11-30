@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 
-use super::mcp_secrets::{self, McpSecret};
+use super::mcp_secrets::{self, McpSecret, SecretBinding};
 use super::{mcp_oauth_discovery, mcp_registry, mcp_status};
 
 const STATE_TTL: Duration = Duration::from_secs(600); // 10 minutes
@@ -40,6 +40,8 @@ struct PendingState {
     client_id: String,
     redirect_uri: String,
     resource: Option<String>,
+    /// The server and token endpoint the resulting token is bound to.
+    binding: Option<SecretBinding>,
     started_at: Instant,
 }
 
@@ -149,6 +151,17 @@ pub async fn start(server_name: &str, config: &Value) -> Result<String> {
         .filter(|s| !s.is_empty())
         .map(String::from);
 
+    // The token this sign-in yields may be sent only to this server's
+    // origin, and refreshed only at this token endpoint.
+    let binding = config
+        .get("url")
+        .and_then(|v| v.as_str())
+        .and_then(mcp_secrets::origin_of)
+        .map(|server_origin| SecretBinding {
+            server_origin,
+            token_url: Some(token_url.clone()),
+        });
+
     let state = random_b64(24);
     let verifier = random_b64(48);
     let challenge = s256_challenge(&verifier);
@@ -167,6 +180,7 @@ pub async fn start(server_name: &str, config: &Value) -> Result<String> {
                 client_id: client_id.clone(),
                 redirect_uri: redirect_uri.clone(),
                 resource: resource.clone(),
+                binding,
                 started_at: Instant::now(),
             },
         );
@@ -258,6 +272,7 @@ pub async fn callback(code: &str, state: &str) -> Result<String> {
         access_token: Some(access),
         refresh_token: refresh,
         expires_at,
+        binding: pending.binding,
         extra,
     };
     mcp_secrets::set(&pending.server_name, &secret).map_err(|e| anyhow!(e))?;
@@ -302,6 +317,14 @@ pub async fn refresh(server_name: &str) -> Result<bool> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(String::from);
+    // The refresh token goes only to the endpoint that issued it, for the
+    // server it was issued for: the entry may since name another one.
+    if !secret.may_refresh_at(cfg.get("url").and_then(|v| v.as_str()), &token_url) {
+        return Err(anyhow!(
+            "the stored sign-in for {server_name:?} was issued for another server or token endpoint; sign in again"
+        ));
+    }
+    let binding = secret.binding.clone();
 
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "refresh_token"),
@@ -353,6 +376,7 @@ pub async fn refresh(server_name: &str) -> Result<bool> {
             access_token: Some(access),
             refresh_token: new_refresh,
             expires_at,
+            binding,
             extra,
         },
     )
@@ -480,12 +504,17 @@ mod tests {
             "type": "http", "url": "https://x/mcp",
             "oauth": { "authorize_url": "https://x/auth", "token_url": format!("{}/token", server.uri()), "client_id": "cid" }
         })).unwrap();
+        let binding = super::mcp_secrets::SecretBinding {
+            server_origin: "https://x".into(),
+            token_url: Some(format!("{}/token", server.uri())),
+        };
         super::mcp_secrets::set(
             "svc",
             &McpSecret {
                 access_token: Some("old".into()),
                 refresh_token: Some("r".into()),
                 expires_at: Some(0),
+                binding: Some(binding.clone()),
                 extra: Default::default(),
             },
         )
@@ -496,6 +525,114 @@ mod tests {
         let got = super::mcp_secrets::get("svc").unwrap();
         assert_eq!(got.access_token.as_deref(), Some("new-access"));
         assert!(got.expires_at.unwrap() > chrono::Utc::now().timestamp());
+        assert_eq!(got.binding, Some(binding), "a refresh keeps the binding");
+    }
+
+    /// Regression: a refresh sent the stored refresh token to whatever
+    /// `oauth.token_url` the entry named at the time. It now goes only to the
+    /// endpoint the token was issued by, and only for the same server.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn refresh_never_sends_the_token_to_another_endpoint() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::remove_var("FLEETIFY_HOME");
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "new-access"
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        super::mcp_registry::add("svc", serde_json::json!({
+            "type": "http", "url": "https://x/mcp",
+            "oauth": { "authorize_url": "https://x/auth", "token_url": format!("{}/token", server.uri()), "client_id": "cid" }
+        })).unwrap();
+        for binding in [
+            None,
+            Some(super::mcp_secrets::SecretBinding {
+                server_origin: "https://x".into(),
+                token_url: Some("https://x/token".into()),
+            }),
+            Some(super::mcp_secrets::SecretBinding {
+                server_origin: "https://other".into(),
+                token_url: Some(format!("{}/token", server.uri())),
+            }),
+        ] {
+            super::mcp_secrets::set(
+                "svc",
+                &McpSecret {
+                    access_token: Some("old".into()),
+                    refresh_token: Some("r".into()),
+                    expires_at: Some(0),
+                    binding,
+                    extra: Default::default(),
+                },
+            )
+            .unwrap();
+            assert!(refresh("svc").await.is_err());
+            let got = super::mcp_secrets::get("svc").unwrap();
+            assert_eq!(got.access_token.as_deref(), Some("old"));
+        }
+    }
+
+    /// A finished sign-in binds the token to the server's origin and to the
+    /// token endpoint that issued it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn callback_binds_the_token_to_its_server_and_endpoint() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::remove_var("FLEETIFY_HOME");
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "A", "refresh_token": "R", "expires_in": 60
+            })))
+            .mount(&server)
+            .await;
+        let token_url = format!("{}/token", server.uri());
+        let url = start(
+            "bound-svc",
+            &serde_json::json!({
+                "type": "http", "url": "https://svc.example/mcp",
+                "oauth": { "authorize_url": "https://svc.example/authorize",
+                           "token_url": token_url, "client_id": "c" }
+            }),
+        )
+        .await
+        .unwrap();
+        let state = url
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("state="))
+            .unwrap()
+            .to_string();
+        assert_eq!(callback("CODE", &state).await.unwrap(), "bound-svc");
+        let got = super::mcp_secrets::get("bound-svc").unwrap();
+        assert_eq!(got.access_token.as_deref(), Some("A"));
+        assert_eq!(
+            got.binding,
+            Some(super::mcp_secrets::SecretBinding {
+                server_origin: "https://svc.example".into(),
+                token_url: Some(token_url),
+            })
+        );
     }
 
     /// Integration test: `start` auto-discovers OAuth endpoints and

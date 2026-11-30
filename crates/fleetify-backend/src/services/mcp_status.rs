@@ -51,6 +51,7 @@ pub async fn status_for(name: &str) -> ProbeResult {
     let is_remote = matches!(kind, "http" | "sse");
     let has_oauth = cfg.get("oauth").is_some();
     let has_token = mcp_secrets::get(name)
+        .filter(|s| s.may_send_to(cfg.get("url").and_then(|v| v.as_str())))
         .and_then(|s| s.access_token)
         .is_some();
     if is_remote && has_oauth && !has_token {
