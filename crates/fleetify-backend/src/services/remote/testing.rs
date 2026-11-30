@@ -467,16 +467,44 @@ mod tests {
     async fn a_command_rides_a_live_master_without_signing_in_again() {
         let fake = fake_ssh();
         let ctl = control_dir(&fake);
-        // No askpass: signing in to needpass.test would fail.
-        let _master = command(&fake, &master_args(&ctl, "ok.test"))
+        // Without askpass, signing in to needpass.test is denied at once.
+        let no_askpass = || {
+            let mut ssh = command(&fake, &run_args(Some(&ctl), "needpass.test", "echo rode"));
+            ssh.env_remove("SSH_ASKPASS");
+            ssh
+        };
+        let out = tokio::time::timeout(WAIT, no_askpass().output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(255), "{out:?}");
+        assert_eq!(stderr(&out).trim_end(), "Permission denied (password).");
+
+        let (tx, mut events) = broadcast::channel(16);
+        let broker = Arc::new(PromptBroker::new(tx));
+        let _bridge = bridge_fake_askpass(Arc::clone(&broker), &fake);
+        let guard = broker.issue_token("c1", true);
+        let mut ssh = command(&fake, &master_args(&ctl, "needpass.test"));
+        let _master = ssh
+            .envs(fake_askpass_env(&fake, &guard.token))
             .spawn()
             .unwrap();
-        check_until(&fake, &ctl, "ok.test", 0).await;
-        let out = output(&fake, &run_args(Some(&ctl), "ok.test", "echo rode")).await;
+        let prompt = tokio::time::timeout(WAIT, next_prompt(&mut events))
+            .await
+            .expect("the master asks");
+        assert!(broker.answer(&prompt.id, Some("hunter2".into())));
+        check_until(&fake, &ctl, "needpass.test", 0).await;
+
+        let out = tokio::time::timeout(WAIT, no_askpass().output())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             (out.status.code(), stdout(&out)),
-            (Some(0), "rode\n".into())
+            (Some(0), "rode\n".into()),
+            "{out:?}"
         );
+        assert!(broker.pending().is_empty(), "the command asked again");
     }
 
     #[tokio::test]
@@ -538,6 +566,19 @@ mod tests {
         }
     }
 
+    /// The environment that sends the fake's questions, under `token`, to
+    /// [`bridge_fake_askpass`].
+    fn fake_askpass_env(fake: &FakeSsh, token: &str) -> Vec<(String, String)> {
+        ssh_cmd::askpass_env(
+            &AskpassEnv {
+                program: fake.askpass.clone(),
+                url: "http://127.0.0.1:9/unused".into(),
+                token: token.into(),
+            },
+            false,
+        )
+    }
+
     /// Runs `echo signed-in` straight on `host`, answering ssh's question
     /// with `answer` through a real broker: the question, ssh's output, and
     /// whether the token ended cancelled.
@@ -547,16 +588,11 @@ mod tests {
         let broker = Arc::new(PromptBroker::new(tx));
         let bridge = bridge_fake_askpass(Arc::clone(&broker), &fake);
         let guard = broker.issue_token("c1", true);
-        let env = ssh_cmd::askpass_env(
-            &AskpassEnv {
-                program: fake.askpass.clone(),
-                url: "http://127.0.0.1:9/unused".into(),
-                token: guard.token.clone(),
-            },
-            false,
-        );
         let mut ssh = command(&fake, &run_args(None, host, "echo signed-in"));
-        let child = ssh.envs(env).spawn().unwrap();
+        let child = ssh
+            .envs(fake_askpass_env(&fake, &guard.token))
+            .spawn()
+            .unwrap();
 
         let prompt = tokio::time::timeout(WAIT, next_prompt(&mut events))
             .await
