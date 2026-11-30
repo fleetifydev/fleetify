@@ -695,6 +695,8 @@ impl Actor {
         self.publish(&record);
     }
 
+    /// Flushes the writer. After a failure the next try comes one chunk flush
+    /// later, never sooner.
     async fn flush(&mut self) -> Result<(), StoreError> {
         let flushed = self.writer.flush().await;
         match &flushed {
@@ -703,6 +705,7 @@ impl Actor {
                 self.write_failing = false;
             }
             Err(error) => {
+                self.flush_at = Some(Instant::now() + self.shared.cfg.chunk_flush);
                 if !self.write_failing {
                     tracing::error!(
                         session_id = %self.session_id, %error,

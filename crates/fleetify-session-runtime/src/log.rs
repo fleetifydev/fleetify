@@ -17,7 +17,7 @@ use std::path::Path;
 use std::str::FromStr;
 #[cfg(any(test, feature = "test-util"))]
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 use std::time::Duration;
@@ -205,6 +205,8 @@ pub struct LogStore {
     pool: SqlitePool,
     #[cfg(any(test, feature = "test-util"))]
     writes_fail: Arc<AtomicBool>,
+    #[cfg(any(test, feature = "test-util"))]
+    write_attempts: Arc<AtomicU64>,
 }
 
 impl LogStore {
@@ -248,6 +250,8 @@ impl LogStore {
             pool,
             #[cfg(any(test, feature = "test-util"))]
             writes_fail: Arc::new(AtomicBool::new(false)),
+            #[cfg(any(test, feature = "test-util"))]
+            write_attempts: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -460,8 +464,11 @@ impl LogStore {
     /// timeout or not, when another write commits in between.
     async fn write_tx(&self) -> Result<Transaction<'static, Sqlite>, StoreError> {
         #[cfg(any(test, feature = "test-util"))]
-        if self.writes_fail.load(Ordering::Relaxed) {
-            return Err(StoreError::Unavailable);
+        {
+            self.write_attempts.fetch_add(1, Ordering::Relaxed);
+            if self.writes_fail.load(Ordering::Relaxed) {
+                return Err(StoreError::Unavailable);
+            }
         }
         Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }
@@ -478,6 +485,11 @@ impl LogStore {
     /// full or locked disk.
     pub fn fail_writes(&self, on: bool) {
         self.writes_fail.store(on, Ordering::Relaxed);
+    }
+
+    /// How many writes this store (and its clones) has begun or refused.
+    pub fn write_attempts(&self) -> u64 {
+        self.write_attempts.load(Ordering::Relaxed)
     }
 }
 

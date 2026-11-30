@@ -810,3 +810,21 @@ async fn a_detached_turn_shows_its_prompts_and_takes_their_answers() {
     turn.interrupt();
     assert!(ctx.is_interrupted());
 }
+
+// ---- Fix round 1 ----
+
+#[tokio::test]
+async fn a_failed_flush_is_retried_once_per_chunk_flush_not_in_a_spin() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_writes(true);
+    h.rt.publish("s1", tool("t1")).await;
+    let before = h.store.write_attempts();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let attempts = h.store.write_attempts() - before;
+    h.store.fail_writes(false);
+    // One retry every 250 ms; a slow runner makes fewer, never more.
+    assert!(attempts <= 6, "{attempts} write attempts in 600 ms");
+}
