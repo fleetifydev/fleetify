@@ -7,8 +7,9 @@
 //! sandbox override, with a mode its provider doesn't list or the routing
 //! sentinel ranked low. The target is ranked by what it will actually do,
 //! with doubt ranked high, which for a session in a container also counts
-//! what the container changes: Claude and agy skip every prompt there, and
-//! Codex runs without its own sandbox.
+//! what the container changes (Claude and agy skip every prompt there, and
+//! Codex runs without its own sandbox), and which counts the tools its
+//! per-tool overrides allow.
 
 use crate::models::session::Session;
 use crate::providers::capabilities::{
@@ -28,8 +29,29 @@ fn container_rank(tool: &str, mode: &str, codex_sandbox: Option<&str>) -> Permis
     }
 }
 
+/// What a session's per-tool overrides let it run without asking, which a
+/// dispatched turn honours whatever the mode: an allowed shell, MCP or
+/// unrecognised tool runs anything, an allowed edit or write edits. Allowed
+/// reads, searches and fetches raise nothing.
+fn overrides_rank(raw: Option<&str>) -> PermissionRank {
+    crate::bridges::parse_tool_overrides(raw)
+        .iter()
+        .filter(|(_, decision)| decision.as_str() == "allow")
+        .map(|(tool, _)| match tool.as_str() {
+            "read" | "glob" | "grep" | "search" | "webfetch" | "websearch" | "fetch" => {
+                PermissionRank::ReadOnly
+            }
+            "edit" | "write" | "multiedit" => PermissionRank::AcceptEdits,
+            _ => PermissionRank::Auto,
+        })
+        .max()
+        .unwrap_or(PermissionRank::ReadOnly)
+}
+
+/// Whether the agent in `s` runs in a container. A docker session with no
+/// container recorded yet counts: a dispatched turn provisions one first.
 fn in_container(s: &Session) -> bool {
-    matches!(s.exec_target(), ExecTarget::Container { .. })
+    s.exec_mode.starts_with("docker") || matches!(s.exec_target(), ExecTarget::Container { .. })
 }
 
 /// What the user granted the agent in `s`, as the agent asking.
@@ -43,9 +65,10 @@ fn caller_rank(s: &Session) -> PermissionRank {
 }
 
 /// What the agent in `s` will do when it runs, as the agent started or
-/// handed work.
+/// handed work: its mode where it runs, raised by any tool it may run
+/// without asking.
 fn target_rank(s: &Session) -> PermissionRank {
-    if in_container(s) {
+    let mode = if in_container(s) {
         container_rank(&s.tool, &s.permission_mode, s.sandbox.as_deref())
     } else {
         rank_for(
@@ -54,7 +77,8 @@ fn target_rank(s: &Session) -> PermissionRank {
             &s.permission_mode,
             s.sandbox.as_deref(),
         )
-    }
+    };
+    mode.max(overrides_rank(s.tool_overrides.as_deref()))
 }
 
 /// Refuses a spawn whose new agent, `tool` in `mode` on the host, would
@@ -127,6 +151,29 @@ mod tests {
         // The ACP agents still ask over their own protocol.
         assert_eq!(container_rank("cursor-cli", "ask", None), Ask);
         assert_eq!(container_rank("kimi-code", "yolo", None), Auto);
+    }
+
+    #[test]
+    fn allowed_overrides_raise_the_rank_by_what_they_run() {
+        assert_eq!(overrides_rank(None), ReadOnly);
+        assert_eq!(
+            overrides_rank(Some(r#"{"bash":"deny","read":"allow"}"#)),
+            ReadOnly
+        );
+        assert_eq!(
+            overrides_rank(Some(r#"{"glob":"allow","webfetch":"allow"}"#)),
+            ReadOnly
+        );
+        assert_eq!(overrides_rank(Some(r#"{"Write":"allow"}"#)), AcceptEdits);
+        assert_eq!(
+            overrides_rank(Some(r#"{"edit":"allow","read":"allow"}"#)),
+            AcceptEdits
+        );
+        for shell in ["bash", "Shell", "shell", "Mcp", "mcp_tool", "something_new"] {
+            let raw = format!(r#"{{"{shell}":"allow"}}"#);
+            assert_eq!(overrides_rank(Some(&raw)), Auto, "{shell}");
+        }
+        assert_eq!(overrides_rank(Some(r#"{"bash":"ask"}"#)), ReadOnly);
     }
 
     #[test]

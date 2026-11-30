@@ -1326,6 +1326,53 @@ mod tests {
         }
     }
 
+    /// Set columns on a seeded session with one `UPDATE … SET <assignments>`.
+    async fn update_session(pool: &sqlx::SqlitePool, id: &str, assignments: &str) {
+        sqlx::query(&format!("UPDATE sessions SET {assignments} WHERE id = ?"))
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// What a dispatched turn really does counts: a docker session gets its
+    /// container before the turn even when none is recorded yet, and a
+    /// per-tool allow runs that tool without asking.
+    #[tokio::test]
+    async fn dispatch_ranks_the_container_and_tool_overrides_a_turn_will_use() {
+        for (case, assignments) in [
+            (
+                "claude in a docker-run session with no container yet",
+                "exec_mode = 'docker-run', container_id = NULL",
+            ),
+            (
+                "cursor asking, with its shell allowed",
+                "tool = 'cursor-cli', permission_mode = 'ask', \
+                 tool_overrides = '{\"Shell\":\"allow\"}'",
+            ),
+            (
+                "opencode planning, with edits allowed",
+                "tool = 'opencode', permission_mode = 'plan', \
+                 tool_overrides = '{\"edit\":\"allow\"}'",
+            ),
+        ] {
+            let (app, pool, _sm) = build_app("s").await;
+            // The caller asks; the target would edit or run without asking.
+            update_session(&pool, OTHER, assignments).await;
+            let caller = if case.starts_with("opencode") {
+                "permission_mode = 'default'"
+            } else {
+                "permission_mode = 'acceptEdits'"
+            };
+            update_session(&pool, CALLER, caller).await;
+            let resp = app
+                .oneshot(dispatch_to_backend_agent("escalate"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{case}");
+        }
+    }
+
     /// A caller on the routing sentinel ranks as the lowest tool it routes
     /// to, and a caller in a mode its provider doesn't list ranks low: neither
     /// reaches a bypass target.

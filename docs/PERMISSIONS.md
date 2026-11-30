@@ -130,8 +130,10 @@ bridge does with it:
 - Codex ranks its approval policy in the sandbox the session actually gets, so `plan` with a
   `danger-full-access` sandbox override ranks auto.
 - The caller ranks by what the user granted it. The target ranks by what it will do: in a
-  container Claude and Antigravity skip their prompts and Codex runs without its own sandbox,
-  so those count.
+  container (any `docker` exec mode, with or without a container recorded yet) Claude and
+  Antigravity skip their prompts and Codex runs without its own sandbox, so those count, and so
+  does a per-tool override that allows a tool (an allowed shell, MCP or unrecognised tool ranks
+  auto, an allowed edit or write ranks accept edits).
 - A refused spawn or dispatch comes back to the agent as an error; nothing starts. A dispatch the
   user approves in the Fleet Hub, or sends with an @mention, isn't clamped.
 
