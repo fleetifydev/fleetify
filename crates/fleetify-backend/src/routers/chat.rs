@@ -1202,8 +1202,8 @@ where
     let fill = compactor::context_fill(pool, &session.id, session.model_name.as_deref())
         .await
         .map(f64::from);
-    let full = fill.is_some_and(|fill| fill >= f64::from(compactor::AUTO_COMPACT_THRESHOLD));
-    let compactable = full && compactor::is_compactable(pool, &session.id).await;
+    let compactable =
+        cli_sessions::context_is_full(fill) && compactor::is_compactable(pool, &session.id).await;
     if !should_auto_compact(fill, compactable, reseed_pending, terminal_linked) {
         return Admission::Turn;
     }

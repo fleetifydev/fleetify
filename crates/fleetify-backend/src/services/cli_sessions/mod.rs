@@ -274,7 +274,7 @@ pub fn linked_row_patch(
 /// Whether Fleetify compacts a session before its next turn.
 ///
 /// - `fill` is how full the model's context is, from 0.0 to 1.0. It is `None`
-///   when that isn't known.
+///   when that isn't known. It has to be full ([`context_is_full`]).
 /// - `compactable` says the conversation is long enough to compact.
 /// - `reseed_pending` says an earlier compaction still waits for its turn.
 ///
@@ -288,10 +288,16 @@ pub fn should_auto_compact(
     reseed_pending: bool,
     terminal_linked: bool,
 ) -> bool {
-    !terminal_linked
-        && !reseed_pending
-        && compactable
-        && fill.is_some_and(|fill| fill >= f64::from(AUTO_COMPACT_THRESHOLD))
+    !terminal_linked && !reseed_pending && compactable && context_is_full(fill)
+}
+
+/// Whether a model's context is full enough to compact before the next
+/// turn: `fill`, from 0.0 to 1.0, is known and at least
+/// `AUTO_COMPACT_THRESHOLD`. Part of the rule of [`should_auto_compact`],
+/// and what its caller asks before the dearer question of whether the
+/// conversation is long enough.
+pub fn context_is_full(fill: Option<f64>) -> bool {
+    fill.is_some_and(|fill| fill >= f64::from(AUTO_COMPACT_THRESHOLD))
 }
 
 /// Why Fleetify won't compact `s` when the user asks it to. `None` when it
