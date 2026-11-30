@@ -11,6 +11,7 @@
 //! its single responsibility.
 
 pub mod credentials;
+pub mod git_paths;
 pub mod lifecycle;
 pub mod providers;
 pub mod recipe;

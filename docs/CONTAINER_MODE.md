@@ -29,12 +29,43 @@ not implemented.
 ### What the container can change
 
 In Run mode your project folder is mounted read-write at `/workspace`, so the
-agent edits your real files. The project's `.git` (the folder, or a
-worktree's `.git` file) is mounted **read-only** on top of it. Inside the
-container the agent can still read history (`git status`, `git log`,
-`git diff`), but commits, checkouts and other git writes fail there: make
-them on your machine. Git on your machine runs the commands that `.git`'s
-config and hooks name, so the container gets no way to change them.
+agent edits your real files. What git on your machine reads or runs from is
+mounted **read-only** on top of it, wherever it sits inside the folder:
+
+- `.git`: the folder, or a worktree's `.git` file, plus the folder that file
+  points at when that is inside the project;
+- the hooks folder `core.hooksPath` names, such as Husky's `.husky/_`;
+- config files that `include.path` pulls in from the project;
+- the folders other sessions' worktrees live in, `.fleetify-worktrees/` and
+  `.claude/worktrees/`, and any other worktree of the repository inside the
+  project. On a repository's main checkout Fleetify creates
+  `.fleetify-worktrees/` before the container starts, so worktrees that later
+  sessions add there are covered too;
+- each submodule's `.git` file.
+
+Git on your machine runs the commands these name, so the container gets no
+way to change them. Commits, checkouts and other git writes fail inside the
+container: make them on your machine.
+
+Reading history inside the container (`git status`, `git log`, `git diff`)
+works only where git itself works there. It doesn't in a worktree session,
+whose `.git` file points at a folder on your machine the container can't
+see. In a container that runs as root, git refuses a repository your user
+owns ("dubious ownership") unless the container marks it safe
+(`git config --global --add safe.directory /workspace`).
+
+**What stays writable.** Everything else in the project, by design,
+including things a tool on your machine may act on later:
+
+- a script a git setting names other than a hook, such as a `filter`,
+  `textconv` or `fsmonitor` command that points at a file in the project;
+- a `.git` the container creates in a subfolder, a submodule's own
+  submodules, and a nested repository not listed in `.gitmodules`;
+- a worktree added after the container started anywhere other than
+  `.fleetify-worktrees/`, including `.claude/worktrees/` when that folder
+  didn't exist yet;
+- the project's own agent settings, such as `.claude/settings.json` or
+  `.codex/`, which an agent you run on your machine in the same folder reads.
 
 ### Run recipes
 
@@ -206,6 +237,11 @@ Then pick `my-workspace` in **Run in container → Attach**.
 - **The sign-in copy only applies to `docker-run`.** An attached container
   is yours, so Fleetify copies nothing into it; mounts are fixed when a
   container starts, so it can't gain any either.
+- **Containers started by an earlier Fleetify keep their old mounts**, with
+  the project's `.git` and any credential folder writable, until Fleetify
+  starts a new one: change the session's container recipe, or start a new
+  session. Fleetify reuses a running container rather than re-creating it,
+  because a new container starts without the agent's conversation history.
 
 ---
 
