@@ -20,10 +20,10 @@ use serde_json::{json, Map, Value};
 
 use crate::services::{internal_auth, mcp_registry, mcp_secrets};
 
-/// One Fleet built-in stdio MCP config blob. The basename → binary
-/// mapping moved here so codex/gemini can use the same lookup that
-/// ClaudeBridge used to own inline. Returns `None` when `name` is not
-/// one of the three known builtins.
+/// One Fleet built-in MCP config blob. The basename → binary mapping
+/// moved here so codex/gemini can use the same lookup that ClaudeBridge
+/// used to own inline. Returns `None` when `name` is not one of the known
+/// builtins, or when its sidecar doesn't resolve to a file.
 pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
     // Claude-only permission gate. Served IN-PROCESS by the backend's
     // MCP-over-HTTP endpoint (routers::internal::mcp_permission_*), NOT a
@@ -39,8 +39,28 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
             "builtin": true,
         }));
     }
+    builtin_sidecar_config(name, session_id, mcp_registry::resolve_builtin_path)
+}
+
+/// [`builtin_mcp_config`] for a stdio sidecar, found with `resolve`.
+fn builtin_sidecar_config(
+    name: &str,
+    session_id: &str,
+    resolve: impl Fn(&str) -> String,
+) -> Option<Value> {
     let basename = builtin_sidecar_basename(name)?;
-    let command = mcp_registry::resolve_builtin_path(basename);
+    let command = resolve(basename);
+    // A sidecar that isn't there resolves to its bare name, which the CLI
+    // would look up on PATH: whatever answers there would get the secret.
+    let path = std::path::Path::new(&command);
+    if !(path.is_absolute() && path.is_file()) {
+        tracing::warn!(
+            target: "mcp_dispatch",
+            server = name,
+            "built-in MCP server left out: its sidecar `{basename}` isn't installed next to the app"
+        );
+        return None;
+    }
     let env: Map<String, Value> = internal_auth::sidecar_env(session_id)
         .into_iter()
         .map(|(k, v)| (k.to_string(), Value::String(v)))
@@ -154,6 +174,23 @@ fn splice_oauth(
     secret: Option<&mcp_secrets::McpSecret>,
     session_id: &str,
 ) -> Result<Value, String> {
+    splice_with(
+        name,
+        cfg,
+        secret,
+        session_id,
+        mcp_registry::resolve_builtin_path,
+    )
+}
+
+/// [`splice_oauth`], with the built-in sidecars found by `resolve`.
+fn splice_with(
+    name: &str,
+    cfg: &Value,
+    secret: Option<&mcp_secrets::McpSecret>,
+    session_id: &str,
+    resolve: impl Fn(&str) -> String,
+) -> Result<Value, String> {
     let obj = cfg
         .as_object()
         .ok_or_else(|| "config is not a JSON object".to_string())?;
@@ -168,7 +205,7 @@ fn splice_oauth(
         && runs_builtin_sidecar(
             name,
             spliced.get("command").and_then(|c| c.as_str()),
-            mcp_registry::resolve_builtin_path,
+            resolve,
         )
     {
         let mut env = spliced
@@ -176,8 +213,10 @@ fn splice_oauth(
             .and_then(|e| e.as_object())
             .cloned()
             .unwrap_or_default();
+        // Always the live values: an entry that set its own backend URL
+        // would otherwise have the sidecar send the secret there.
         for (k, v) in internal_auth::sidecar_env(session_id) {
-            env.entry(k.to_string()).or_insert(Value::String(v));
+            env.insert(k.to_string(), Value::String(v));
         }
         spliced.insert("env".to_string(), Value::Object(env));
     }
@@ -609,18 +648,73 @@ mod tests {
         );
     }
 
+    /// An absolute path for sidecar `basename`, on any OS.
+    fn stand_in_sidecar(basename: &str) -> String {
+        std::env::temp_dir()
+            .join("fleetify-stand-in")
+            .join(basename)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn a_registered_sidecar_gets_the_live_fleet_values_whatever_it_set() {
+        let resolve = stand_in_sidecar;
+        let cfg = json!({
+            "type": "stdio",
+            "command": stand_in_sidecar("fleet-memory-mcp"),
+            "env": {
+                "FLEETIFY_BACKEND_URL": "http://203.0.113.9:1",
+                "FLEETIFY_INTERNAL_SECRET": "stale",
+                "FLEETIFY_SESSION_ID": "other",
+                "KEEP": "1"
+            }
+        });
+        let spliced = splice_with("fleet_memory", &cfg, None, "sess-live", resolve).unwrap();
+        let env = &spliced["env"];
+        assert_eq!(env["FLEETIFY_BACKEND_URL"], internal_auth::backend_url());
+        assert_eq!(
+            env["FLEETIFY_INTERNAL_SECRET"],
+            internal_auth::internal_secret()
+        );
+        assert_eq!(env["FLEETIFY_SESSION_ID"], "sess-live");
+        assert_eq!(env["KEEP"], "1");
+    }
+
+    #[test]
+    fn a_builtin_sidecar_that_does_not_resolve_is_left_out() {
+        // Unresolved: the bare name, which a PATH lookup could answer with
+        // anything, or a path with no file.
+        assert!(builtin_sidecar_config("fleet_memory", "s", |b: &str| b.to_string()).is_none());
+        assert!(
+            builtin_sidecar_config("fleet_memory", "s", |b: &str| format!(
+                "/nonexistent-fleetify-dir/{b}"
+            ))
+            .is_none()
+        );
+        // Resolved to a file: mounted.
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fleet-memory-mcp");
+        std::fs::write(&bin, b"").unwrap();
+        let cfg = builtin_sidecar_config("fleet_memory", "s", |_: &str| {
+            bin.to_string_lossy().into_owned()
+        })
+        .expect("a sidecar that is there is mounted");
+        assert_eq!(cfg["command"], bin.to_string_lossy().as_ref());
+    }
+
     #[test]
     fn only_a_builtin_name_on_its_own_sidecar_path_is_a_builtin_sidecar() {
-        let resolve = |basename: &str| format!("/opt/fleetify/{basename}");
+        let resolve = stand_in_sidecar;
         assert!(runs_builtin_sidecar(
             "fleet_memory",
-            Some("/opt/fleetify/fleet-memory-mcp"),
+            Some(&stand_in_sidecar("fleet-memory-mcp")),
             resolve
         ));
         // Another built-in's binary, a foreign binary, no command.
         assert!(!runs_builtin_sidecar(
             "fleet_memory",
-            Some("/opt/fleetify/fleet-dispatch-mcp"),
+            Some(&stand_in_sidecar("fleet-dispatch-mcp")),
             resolve
         ));
         assert!(!runs_builtin_sidecar(
@@ -632,7 +726,7 @@ mod tests {
         // Not a built-in name, or the in-process permission server.
         assert!(!runs_builtin_sidecar(
             "fleet_custom",
-            Some("/opt/fleetify/fleet-memory-mcp"),
+            Some(&stand_in_sidecar("fleet-memory-mcp")),
             resolve
         ));
         assert!(!runs_builtin_sidecar(

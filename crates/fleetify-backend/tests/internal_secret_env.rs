@@ -37,17 +37,18 @@ async fn serve_keeps_the_secret_and_url_out_of_the_environment() {
         "serve() leaves the environment as it found it"
     );
 
-    // The sidecars are told the bound loopback port, not the inherited URL.
-    let memory = fleetify_backend::services::mcp_dispatch::builtin_mcp_config("fleet_memory", "s1")
-        .expect("fleet_memory is a built-in");
+    // The sidecars are told the bound loopback port, not the inherited URL
+    // (the env every built-in sidecar's MCP config carries)…
+    let env: std::collections::HashMap<&str, String> =
+        fleetify_backend::services::internal_auth::sidecar_env("s1")
+            .into_iter()
+            .collect();
     assert_eq!(
-        memory["env"]["FLEETIFY_BACKEND_URL"],
+        env["FLEETIFY_BACKEND_URL"],
         format!("http://127.0.0.1:{}", server.port())
     );
     // …and still get the secret, explicitly, in their own environment.
-    let secret = memory["env"]["FLEETIFY_INTERNAL_SECRET"]
-        .as_str()
-        .expect("the sidecar env carries the secret");
+    let secret = env["FLEETIFY_INTERNAL_SECRET"].as_str();
     assert_eq!(secret.len(), 64, "32 random bytes, hex");
 
     // That secret is the one the internal routes accept: past the secret

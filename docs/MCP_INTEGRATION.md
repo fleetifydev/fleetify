@@ -87,14 +87,17 @@ build_merged_map(session_id, is_staff, agent_template) -> BTreeMap<String, Value
      `extra_mcp_servers`, as the built-in `reverse_engineering` template does.
    - `fleet_permission` — *not* here; the Claude bridge mounts it separately, as an in-process HTTP MCP (no sidecar).
 3. `builtin_mcp_config` resolves each built-in: the stdio sidecars
-   (memory/dispatch/browser/reveng) → `{ type: "stdio", command, args, env, builtin: true }`;
+   (memory/dispatch/browser/reveng) → `{ type: "stdio", command, args, env, builtin: true }`,
+   or nothing when the sidecar doesn't resolve to a file (its bare name
+   would be looked up on PATH);
    `fleet_permission` → `{ type: "http", url, headers, builtin: true }` pointing at
    the backend's own in-process MCP endpoint.
 4. `splice_oauth` injects stored OAuth Bearer tokens into http/sse `headers`
    (from `services/mcp_secrets.rs`), and the `FLEETIFY_*` env trio into a
    registry stdio entry only when it runs one of Fleetify's own sidecars: a
    built-in name (`fleet_memory`, `fleet_dispatch`, `fleet_reveng`,
-   `fleet_browser`) on the absolute path that sidecar resolves to. Any other
+   `fleet_browser`) on the absolute path that sidecar resolves to, and then
+   always the live values, over any the entry set itself. Any other
    `fleet_*` entry gets none of it.
 
 Per-server isolation: a single malformed user entry can't drop the whole map.
