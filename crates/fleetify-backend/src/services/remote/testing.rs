@@ -3,7 +3,8 @@
 //! sign-ins and askpass questions, so the connection manager, the probe and
 //! the router run against them instead of a server. The host part of the
 //! destination picks what happens (`authfail.*`, `unreachable.*`,
-//! `needpass.*`, `hostkey.*`; any other host is a good server). The fake
+//! `needpass.*`, `hostkey.*`, `slowexit.*`, `cmdfails.*`; any other host
+//! is a good server). The fake
 //! askpass hands its question to [`bridge_fake_askpass`] through files, so
 //! prompts travel through the real [`PromptBroker`] without HTTP.
 
@@ -20,9 +21,13 @@ const BRIDGE_POLL: Duration = Duration::from_millis(20);
 
 /// The fake `ssh`. Flags come first, then the destination, then an optional
 /// `--` and the remote command. Every run appends its arguments, joined by
-/// spaces, to `calls.log` next to it. A master's state is `<path>.pid`,
-/// where `<path>` is the `ControlPath` with `%C` replaced by the
-/// destination.
+/// spaces, to `calls.log` next to it. A master is `-o ControlMaster=yes`
+/// with `-N`; `-M` is refused, because with `ControlMaster=yes` it puts real
+/// ssh in ask mode, where every client must be allowed through askpass. A
+/// master's state is `<path>.pid`, where `<path>` is the `ControlPath` with
+/// `%C` replaced by the destination. `slowexit.*` takes a second to act on
+/// `-O exit`; `cmdfails.*` signs in but fails every command with exit 1, as
+/// a server whose shell can't run it does.
 const FAKE_SSH: &str = r#"#!/bin/sh
 dir=${0%/*}
 printf '%s\n' "$*" >> "$dir/calls.log"
@@ -31,16 +36,22 @@ HOST_KEY_PROMPT="The authenticity of host 'staging (10.0.0.5)' can't be establis
 ED25519 key fingerprint is SHA256:Ab+c/9=.
 Are you sure you want to continue connecting (yes/no/[fingerprint])? "
 
-control_path= op= master=
+control_path= op= master= no_command=
 while [ $# -gt 0 ]; do
 	case $1 in
 	-o)
-		case ${2-} in ControlPath=*) control_path=${2#ControlPath=} ;; esac
+		case ${2-} in
+		ControlPath=*) control_path=${2#ControlPath=} ;;
+		ControlMaster=yes) master=1 ;;
+		esac
 		shift 2 ;;
 	-O) op=${2-}; shift 2 ;;
 	-p | -i) shift 2 ;;
-	-M) master=1; shift ;;
-	-N | -T | -t) shift ;;
+	-M)
+		echo "fake ssh: -M with ControlMaster=yes means ask" >&2
+		exit 255 ;;
+	-N) no_command=1; shift ;;
+	-T | -t) shift ;;
 	-*) printf 'fake ssh: unexpected option %s\n' "$1" >&2; exit 255 ;;
 	*) break ;;
 	esac
@@ -122,6 +133,7 @@ if [ -n "$op" ]; then
 		printf 'Master running (pid=%s)\n' "$pid" >&2
 		exit 0 ;;
 	exit)
+		case $host in slowexit.*) sleep 1 ;; esac
 		rm -f "$state.pid"
 		kill "$pid" 2>/dev/null
 		# Returns once the master is gone (at most 2 s).
@@ -138,9 +150,9 @@ if [ -n "$op" ]; then
 	esac
 fi
 
-if [ -n "$master" ]; then
+if [ -n "$master" ] && [ -n "$no_command" ]; then
 	if [ -z "$state" ]; then
-		echo "fake ssh: -M needs a ControlPath" >&2
+		echo "fake ssh: a master needs a ControlPath" >&2
 		exit 255
 	fi
 	sign_in
@@ -158,6 +170,11 @@ if [ -z "$cmd" ]; then
 fi
 # A command rides a live master; without one, ssh signs in itself.
 master_alive || sign_in
+case $host in
+cmdfails.*)
+	printf "fake ssh: the server can't run %s\n" "$cmd" >&2
+	exit 1 ;;
+esac
 exec sh -c "$cmd"
 "#;
 
@@ -333,7 +350,7 @@ mod tests {
     fn master_args(ctl: &Path, host: &str) -> Vec<String> {
         let mut args = ssh_cmd::control_options(ctl, true);
         args.extend(ssh_cmd::common_options());
-        args.extend(["-M".into(), "-N".into()]);
+        args.push("-N".into());
         args.extend(dest(host));
         args
     }
@@ -457,7 +474,10 @@ mod tests {
             "{calls:?}"
         );
         assert_eq!(
-            calls.iter().filter(|line| line.contains(" -M -N ")).count(),
+            calls
+                .iter()
+                .filter(|line| line.contains("ControlMaster=yes"))
+                .count(),
             1,
             "{calls:?}"
         );
@@ -531,6 +551,17 @@ mod tests {
                 assert_eq!(stdout(&out), "", "{host}");
             }
         }
+        assert_eq!(master_pid(&ctl), None);
+
+        // `-M` with `ControlMaster=yes` is ssh's ask mode: refused loudly.
+        let mut ask_mode = master_args(&ctl, "ok.test");
+        ask_mode.insert(0, "-M".into());
+        let out = output(&fake, &ask_mode).await;
+        assert_eq!(out.status.code(), Some(255));
+        assert_eq!(
+            stderr(&out).trim_end(),
+            "fake ssh: -M with ControlMaster=yes means ask"
+        );
         assert_eq!(master_pid(&ctl), None);
     }
 

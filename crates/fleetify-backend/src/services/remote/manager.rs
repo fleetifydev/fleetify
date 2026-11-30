@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -54,6 +54,9 @@ const DIRECT_HEARTBEAT: Duration = Duration::from_secs(60);
 /// What a connection without a master runs to connect, and to stay checked.
 const DIRECT_CHECK: &str = "echo fleetify-ok";
 const ASKPASS_ROUTE: &str = "/api/internal/remote/askpass";
+/// The status ssh exits with when it fails itself; any other is the remote
+/// command's.
+const SSH_FAILED: i32 = 255;
 const EVENT_CAPACITY: usize = 256;
 
 /// What the manager runs, where, and how often.
@@ -191,7 +194,9 @@ struct Entry {
     /// Connected by the user: wanted until they disconnect.
     pinned: bool,
     usage: Arc<Usage>,
-    /// Which link may change this entry; bumped when one starts or stops.
+    /// Which link may change this entry: a fresh generation whenever one
+    /// starts or stops, unique in the manager, so a link from before a
+    /// `forget` can't pass for a later one.
     gen: u64,
     /// The connect under way, whose outcome every caller awaits.
     attempt: Option<watch::Receiver<Outcome>>,
@@ -236,10 +241,10 @@ impl Entry {
         !self.wanted() && self.usage.last_use.lock().elapsed() >= after
     }
 
-    /// Stops the link and marks the connection disconnected. What resolves
-    /// once the link's task is over.
-    fn stop_link(&mut self, events: &broadcast::Sender<RemoteEvent>) -> Option<Done> {
-        self.gen += 1;
+    /// Stops the link (`gen`: a fresh generation) and marks the connection
+    /// disconnected. What resolves once the link's task is over.
+    fn stop_link(&mut self, gen: u64, events: &broadcast::Sender<RemoteEvent>) -> Option<Done> {
+        self.gen = gen;
         self.stop = None;
         self.attempt = None;
         self.set(events, ConnState::Disconnected);
@@ -252,6 +257,11 @@ pub struct RemoteManager {
     ssh: Arc<Ssh>,
     events: broadcast::Sender<RemoteEvent>,
     entries: Mutex<HashMap<String, Entry>>,
+    /// The last generation handed out.
+    gens: AtomicU64,
+    /// Links of forgotten connections, by id, until they end: the next link
+    /// for that id waits for its predecessor to close its master.
+    closing: parking_lot::Mutex<HashMap<String, Done>>,
 }
 
 impl RemoteManager {
@@ -263,7 +273,13 @@ impl RemoteManager {
             ssh: Arc::new(Ssh { cfg, broker }),
             events,
             entries: Mutex::default(),
+            gens: AtomicU64::new(0),
+            closing: parking_lot::Mutex::default(),
         })
+    }
+
+    fn next_gen(&self) -> u64 {
+        self.gens.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// State changes and ssh's questions, as they happen.
@@ -324,7 +340,7 @@ impl RemoteManager {
                 return;
             };
             entry.pinned = false;
-            entry.stop_link(&self.events)
+            entry.stop_link(self.next_gen(), &self.events)
         };
         if let Some(done) = done {
             done.await;
@@ -370,12 +386,25 @@ impl RemoteManager {
     /// Disconnects `id` and drops all it knew: the connection was deleted,
     /// or its destination changed.
     pub async fn forget(&self, id: &str) {
-        let removed = self.entries.lock().await.remove(id);
-        let Some(mut entry) = removed else {
+        let done = {
+            let mut entries = self.entries.lock().await;
+            let Some(mut entry) = entries.remove(id) else {
+                return;
+            };
+            let done = entry.stop_link(self.next_gen(), &self.events);
+            if let Some(done) = &done {
+                // Under the lock: a connect for `id` after this finds it.
+                self.closing.lock().insert(id.to_owned(), done.clone());
+            }
+            done
+        };
+        let Some(done) = done else {
             return;
         };
-        if let Some(done) = entry.stop_link(&self.events) {
-            done.await;
+        done.clone().await;
+        let mut closing = self.closing.lock();
+        if closing.get(id).is_some_and(|d| d.ptr_eq(&done)) {
+            closing.remove(id);
         }
     }
 
@@ -422,7 +451,7 @@ impl RemoteManager {
     ) -> watch::Receiver<Outcome> {
         let (stop_tx, stop) = oneshot::channel();
         let (outcome, attempt) = watch::channel(None);
-        entry.gen += 1;
+        entry.gen = self.next_gen();
         entry.stop = Some(stop_tx);
         entry.attempt = Some(attempt.clone());
         entry.set(&self.events, ConnState::Connecting);
@@ -436,7 +465,10 @@ impl RemoteManager {
             dest,
             stop,
         };
-        let previous = entry.done.take();
+        let previous = entry
+            .done
+            .take()
+            .or_else(|| self.closing.lock().remove(&conn.id));
         let task = tokio::spawn(link.run(interactive, outcome, previous));
         entry.done = Some(task.map(|_| ()).boxed().shared());
         attempt
@@ -611,9 +643,9 @@ impl Link {
                 Attempt::Up(master) => master,
                 Attempt::Failed(err) => {
                     let state = error_state(&err);
-                    self.with_entry(|e, events| {
+                    self.with_entry(|e, m| {
                         e.attempt = None;
-                        e.set(events, state);
+                        e.set(&m.events, state);
                     })
                     .await;
                     // A connect someone asked for ends here. A reconnect
@@ -631,10 +663,10 @@ impl Link {
             };
             let since = chrono::Utc::now().to_rfc3339();
             let current = self
-                .with_entry(|e, events| {
+                .with_entry(|e, m| {
                     e.attempt = None;
                     e.set(
-                        events,
+                        &m.events,
                         ConnState::Connected {
                             latency_ms: None,
                             since,
@@ -657,14 +689,11 @@ impl Link {
 
     /// Runs `f` on this link's entry while the link is current: none once
     /// the manager is gone or the link was stopped or replaced.
-    async fn with_entry<R>(
-        &self,
-        f: impl FnOnce(&mut Entry, &broadcast::Sender<RemoteEvent>) -> R,
-    ) -> Option<R> {
+    async fn with_entry<R>(&self, f: impl FnOnce(&mut Entry, &RemoteManager) -> R) -> Option<R> {
         let mgr = self.mgr.upgrade()?;
         let mut entries = mgr.entries.lock().await;
         let entry = entries.get_mut(&self.id).filter(|e| e.gen == self.gen)?;
-        Some(f(entry, &mgr.events))
+        Some(f(entry, &mgr))
     }
 
     async fn wanted(&self) -> bool {
@@ -675,11 +704,11 @@ impl Link {
     /// of its outcome, which callers meanwhile share.
     async fn begin_reconnect(&self) -> Option<watch::Sender<Outcome>> {
         let (outcome, attempt) = watch::channel(None);
-        let wanted = self.with_entry(|e, events| {
+        let wanted = self.with_entry(|e, m| {
             let wanted = e.wanted();
             if wanted {
                 e.attempt = Some(attempt);
-                e.set(events, ConnState::Connecting);
+                e.set(&m.events, ConnState::Connecting);
             }
             wanted
         });
@@ -704,7 +733,9 @@ impl Link {
         }
         cmd.args(common_options());
         if dir.is_some() {
-            cmd.args(["-M", "-N"]);
+            // `ControlMaster=yes` makes it the master; adding `-M` would turn
+            // on ask mode, where every command must be allowed via askpass.
+            cmd.arg("-N");
         }
         cmd.args(self.dest.args(&ssh.cfg.home));
         if dir.is_none() {
@@ -732,7 +763,7 @@ impl Link {
                     },
                     None => ConnState::Connecting,
                 };
-                self.with_entry(|e, events| e.set(events, state)).await;
+                self.with_entry(|e, m| e.set(&m.events, state)).await;
                 asking = pending;
             }
             if asking.is_some() {
@@ -742,7 +773,11 @@ impl Link {
             match child.try_wait() {
                 Ok(None) => {}
                 Ok(Some(_)) if token.cancelled() => return Attempt::Failed(cancelled()),
-                Ok(Some(status)) if dir.is_none() && status.success() => {
+                // Without a master: any status but ssh's own failure is the
+                // check command's, so ssh got in.
+                Ok(Some(status))
+                    if dir.is_none() && status.code().is_some_and(|c| c != SSH_FAILED) =>
+                {
                     return Attempt::Up(Box::new(Master {
                         child: None,
                         stderr,
@@ -798,7 +833,16 @@ impl Link {
                 death_state(&master.stderr.finish().await, &self.label)
             } else {
                 let idle_after = ssh.cfg.idle_after;
-                let looked = self.with_entry(|e, _| (e.idle(idle_after), e.wanted()));
+                let looked = self.with_entry(|e, m| {
+                    let idle = e.idle(idle_after);
+                    if idle {
+                        // Disconnected and retired before it closes: a
+                        // connect meanwhile starts a link that waits for
+                        // this one.
+                        let _ = e.stop_link(m.next_gen(), &m.events);
+                    }
+                    (idle, e.wanted())
+                });
                 let Some((idle, wanted)) = looked.await else {
                     // The manager is gone, or another link took over.
                     self.close(&mut master).await;
@@ -806,8 +850,6 @@ impl Link {
                 };
                 if idle {
                     self.close(&mut master).await;
-                    self.with_entry(|e, events| e.set(events, ConnState::Disconnected))
-                        .await;
                     return false;
                 }
                 match self.beat(&mut master, &mut last_measured, wanted).await {
@@ -815,7 +857,7 @@ impl Link {
                     Err(state) => state,
                 }
             };
-            self.with_entry(|e, events| e.set(events, gone)).await;
+            self.with_entry(|e, m| e.set(&m.events, gone)).await;
             return true;
         }
     }
@@ -861,17 +903,18 @@ impl Link {
             .exec(&self.id, &self.dest, remote_cmd, None, CHECK_TIMEOUT, false)
             .await
             .map_err(|e| error_state(&e))?;
-        if out.status != 0 {
+        // Another status is the command's: ssh got through.
+        if out.status == SSH_FAILED {
             return Err(death_state(&out.stderr, &self.label));
         }
         let ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        self.with_entry(|e, events| {
+        self.with_entry(|e, m| {
             if let ConnState::Connected { since, .. } = &e.state {
                 let state = ConnState::Connected {
                     latency_ms: Some(ms),
                     since: since.clone(),
                 };
-                e.set(events, state);
+                e.set(&m.events, state);
             }
         })
         .await;
@@ -1160,10 +1203,10 @@ mod tests {
             .to_owned()
     }
 
-    /// Whether a `-M -N` process of `fake` runs. Not the pidfile: a killed
+    /// Whether a master process of `fake` runs. Not the pidfile: a killed
     /// master leaves its pidfile behind.
     fn master_running(fake: &FakeSsh) -> bool {
-        let pattern = format!("{} .*-M -N", fake.program.display());
+        let pattern = format!("{} .*ControlMaster=yes", fake.program.display());
         fleetify_core::process::command("pgrep")
             .args(["-f", &pattern])
             .output()
@@ -1175,7 +1218,7 @@ mod tests {
     fn masters_started(fake: &FakeSsh) -> usize {
         fake.calls()
             .iter()
-            .filter(|l| l.contains(" -M -N "))
+            .filter(|l| l.contains("ControlMaster=yes"))
             .count()
     }
 
@@ -1338,7 +1381,11 @@ mod tests {
         let started = Instant::now();
         state_where(&mut r.events, |s| *s == ConnState::Disconnected).await;
         assert!(started.elapsed() >= idle);
-        assert!(!master_running(&r.fake), "the master was left running");
+        // Announced as it starts closing.
+        while master_running(&r.fake) {
+            assert!(started.elapsed() < WAIT, "the master was left running");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert!(
             r.fake.calls().iter().any(|l| l.contains(" -O exit ")),
             "{:?}",
@@ -1417,6 +1464,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_a_master_only_ssh_failing_fails_the_connect() {
+        let r = rig(|cfg| cfg.control_dir = None);
+        // ssh got in; the command failed (as cmd.exe fails a POSIX one).
+        let c = conn("cmdfails.test");
+        r.mgr.connect(&c, true).await.unwrap();
+        assert_eq!(kind(&r.mgr.state(&c.id).await), "connected");
+        // ssh itself failing (exit 255) does.
+        let err = r.mgr.connect(&conn("authfail.test"), true).await;
+        assert_eq!(err.unwrap_err().kind(), ErrorKind::AuthFailed);
+    }
+
+    #[tokio::test]
     async fn disconnecting_closes_the_master() {
         let mut r = rig(|_| {});
         let c = conn("ok.test");
@@ -1427,6 +1486,57 @@ mod tests {
         state_where(&mut r.events, |s| *s == ConnState::Disconnected).await;
         r.mgr.forget(&c.id).await;
         assert!(r.mgr.snapshot().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn connecting_again_after_forget_waits_for_the_old_master() {
+        let mut r = rig(|_| {});
+        // `slowexit`: the old master takes a second to leave its socket.
+        let c = conn("slowexit.test");
+        r.mgr.connect(&c, true).await.unwrap();
+        // Edited (same socket) and used again at once.
+        let (_, again) = tokio::join!(r.mgr.forget(&c.id), r.mgr.connect(&c, true));
+        again.unwrap();
+        state_where(&mut r.events, |s| *s == ConnState::Disconnected).await;
+        state_where(&mut r.events, |s| kind(s) == "connected").await;
+        let dropped = timeout(
+            Duration::from_millis(500),
+            state_where(&mut r.events, |s| *s == ConnState::Disconnected),
+        );
+        assert!(dropped.await.is_err(), "the old link closed the new master");
+        assert!(master_running(&r.fake));
+        let calls = r.fake.calls();
+        let exit = calls.iter().position(|l| l.contains(" -O exit "));
+        let second = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.contains("ControlMaster=yes"))
+            .nth(1)
+            .map(|(i, _)| i);
+        assert!(
+            matches!((exit, second), (Some(exit), Some(second)) if exit < second),
+            "two masters overlapped: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lease_taken_while_an_idle_connection_closes_gets_a_new_one() {
+        let r = rig(|cfg| cfg.idle_after = Duration::from_millis(300));
+        let c = conn("slowexit.test");
+        drop(r.mgr.lease(&c, true).await.unwrap());
+        // The reaper's `-O exit` started; the master lives a second more.
+        let started = Instant::now();
+        while !r.fake.calls().iter().any(|l| l.contains(" -O exit ")) {
+            assert!(started.elapsed() < WAIT, "the idle connection stayed open");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let lease = r.mgr.lease(&c, true).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let state = r.mgr.state(&c.id).await;
+        assert_eq!(kind(&state), "connected", "{state:?}");
+        assert!(master_running(&r.fake), "the lease has no master");
+        assert_eq!(masters_started(&r.fake), 2, "{:?}", r.fake.calls());
+        drop(lease);
     }
 
     #[test]

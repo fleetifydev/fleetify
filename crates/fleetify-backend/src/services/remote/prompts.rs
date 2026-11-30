@@ -139,12 +139,18 @@ impl PromptBroker {
 
     /// Puts `text` to the user for the ssh run holding `token`, and waits
     /// for the answer: `None` when the user cancelled, the prompt waited
-    /// [`PROMPT_TIMEOUT`], or the token dropped.
+    /// [`PROMPT_TIMEOUT`], or the token dropped. Once a question under the
+    /// token went unanswered, the rest get `None` at once, unasked: ssh asks
+    /// a turned-down password again straight away, and the connection
+    /// manager is about to stop it.
     pub async fn ask(&self, token: &str, text: &str) -> Result<Option<String>, AskError> {
         let (reply, mut answered) = oneshot::channel();
         let id = {
             let mut state = self.shared.state.lock();
             let info = state.tokens.get(token).ok_or(AskError::UnknownToken)?;
+            if info.cancelled {
+                return Ok(None);
+            }
             let request = PromptRequest {
                 id: uuid::Uuid::new_v4().to_string(),
                 connection_id: info.connection_id.clone(),
@@ -244,8 +250,9 @@ impl Drop for CloseIfAbandoned<'_> {
     }
 }
 
-/// A live askpass token. ssh can ask questions under it until it drops;
-/// dropping it closes the ones still waiting, unanswered.
+/// A live askpass token. ssh can ask questions under it until it drops or
+/// one goes unanswered; dropping it closes the ones still waiting,
+/// unanswered.
 pub struct TokenGuard {
     /// The value for `FLEETIFY_ASKPASS_TOKEN`.
     pub token: String,
@@ -446,6 +453,23 @@ mod tests {
         assert_eq!(ask.await.unwrap(), Ok(None));
         assert_eq!(next_closed(&mut rx).await, prompt.id);
         assert!(guard.cancelled());
+    }
+
+    #[tokio::test]
+    async fn a_turned_down_token_asks_no_more() {
+        let (broker, mut rx) = broker();
+        let guard = broker.issue_token("c1", true);
+        let ask = spawn_ask(&broker, &guard.token, "pw: ");
+        let prompt = next_prompt(&mut rx).await;
+        broker.answer(&prompt.id, None);
+        assert_eq!(ask.await.unwrap(), Ok(None));
+        assert_eq!(next_closed(&mut rx).await, prompt.id);
+
+        // ssh asks a turned-down password again at once: no second dialog.
+        let again = tokio::time::timeout(Duration::from_secs(1), broker.ask(&guard.token, "pw: "));
+        assert_eq!(again.await, Ok(Ok(None)), "it asked again");
+        assert!(broker.pending().is_empty());
+        assert!(rx.try_recv().is_err(), "the repeat was announced");
     }
 
     #[tokio::test(start_paused = true)]
