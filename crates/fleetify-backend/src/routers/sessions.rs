@@ -226,6 +226,14 @@ async fn create_session(
         }
     }
 
+    // The recipe values reach the `docker` command line, so a bad one is
+    // refused here, before anything is stored.
+    crate::services::container::recipe::check(
+        data.container_image.as_deref(),
+        data.container_file.as_deref(),
+        data.container_service.as_deref(),
+    )
+    .map_err(ApiError::BadRequest)?;
     if !raw.is_empty() {
         // Target-aware: a host path is canonicalised (and stripped of the
         // Windows verbatim `\\?\` prefix, which some ACP agents reject with
@@ -309,6 +317,13 @@ async fn update_session(
     Json(mut p): Json<SessionUpdate>,
 ) -> Result<Json<Session>, ApiError> {
     let s = owned(&st, &id, &user.id).await?;
+    // Checked before any column is written, as create checks them.
+    crate::services::container::recipe::check(
+        p.container_image.as_ref().and_then(|v| v.as_deref()),
+        p.container_file.as_ref().and_then(|v| v.as_deref()),
+        p.container_service.as_ref().and_then(|v| v.as_deref()),
+    )
+    .map_err(ApiError::BadRequest)?;
     // PATCH was the only way to reach the DB with an unvalidated path, and
     // for a container session it was the only way in at all — so the one
     // endpoint that most needed a guard had none. Now that create accepts

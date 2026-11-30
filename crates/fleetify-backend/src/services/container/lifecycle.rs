@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use super::recipe::{ComposeService, ContainerFile, ContainerImage};
 use crate::routers::docker::{container_id_re, run_docker};
 use crate::services::exec_target::DOCKER_SCHEME as DOCKER_MARKER;
 
@@ -189,9 +190,9 @@ pub async fn is_alive(container_id: &str) -> bool {
 }
 
 /// What to provision.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSpec {
-    pub image: String,
+    pub image: ContainerImage,
     /// Host directory to bind-mount as the workspace — the git worktree when
     /// the session has one, so the agent edits the user's real checkout.
     pub host_workdir: String,
@@ -248,7 +249,9 @@ pub fn run_argv(spec: &RunSpec) -> Vec<String> {
         v.push("--add-host".into());
         v.push(format!("{}:host-gateway", super::credentials::HOST_GATEWAY));
     }
-    v.push(spec.image.clone());
+    // `--` ends docker's options: the image is never read as one.
+    v.push("--".into());
+    v.push(spec.image.as_str().to_string());
     // The overridden entrypoint's argument: sleep forever, so the container
     // outlives the turn and every turn is a plain `docker exec`.
     v.push("infinity".into());
@@ -301,8 +304,8 @@ fn report(tx: Option<&SetupTx>, step: &'static str, detail: impl Into<String>, p
 }
 
 /// Is the image already on this machine?
-async fn image_present(image: &str) -> bool {
-    let (rc, _, _) = run_docker(&["image", "inspect", image], 15).await;
+async fn image_present(image: &ContainerImage) -> bool {
+    let (rc, _, _) = run_docker(&["image", "inspect", "--", image.as_str()], 15).await;
     rc == 0
 }
 
@@ -313,12 +316,12 @@ async fn image_present(image: &str) -> bool {
 /// looks identical to a hang. Without a TTY docker emits discrete lines, so
 /// counting `Pull complete` against the number of layers it announced gives
 /// an honest progress fraction.
-async fn pull_image(image: &str, tx: Option<&SetupTx>) -> anyhow::Result<()> {
+async fn pull_image(image: &ContainerImage, tx: Option<&SetupTx>) -> anyhow::Result<()> {
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     report(tx, "pull", format!("Downloading {image}…"), Some(0.0));
     let mut child = fleetify_core::process::tokio_command("docker")
-        .args(["pull", image])
+        .args(["pull", "--", image.as_str()])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -371,7 +374,7 @@ async fn pull_image(image: &str, tx: Option<&SetupTx>) -> anyhow::Result<()> {
             let _ = e.read_to_string(&mut err).await;
         }
         let reason = last_line(&err).unwrap_or_else(|| "docker pull failed".into());
-        match pull_error_hint(image, &reason) {
+        match pull_error_hint(image.as_str(), &reason) {
             Some(hint) => anyhow::bail!("Couldn't pull '{image}': {reason}. {hint}"),
             None => anyhow::bail!("Couldn't pull '{image}': {reason}"),
         }
@@ -587,7 +590,10 @@ async fn compose_services(file: &std::path::Path) -> Vec<String> {
 }
 
 /// The running container id of one compose service, if it is up.
-async fn compose_service_container(file: &std::path::Path, service: &str) -> Option<String> {
+async fn compose_service_container(
+    file: &std::path::Path,
+    service: &ComposeService,
+) -> Option<String> {
     let (rc, out, _) = run_docker(
         &[
             "compose",
@@ -595,7 +601,7 @@ async fn compose_service_container(file: &std::path::Path, service: &str) -> Opt
             &file.to_string_lossy(),
             "ps",
             "-q",
-            service,
+            service.as_str(),
         ],
         30,
     )
@@ -774,23 +780,26 @@ pub async fn ensure_ready(
     // Dockerfile. A build happens only when provisioning a fresh container
     // (this code path); rebuilding after an edited Dockerfile is what the
     // user expects, and layer caching keeps the unchanged case fast.
-    let built_tag;
-    let image: &str = if session.container_source == "dockerfile" {
-        let file = session
+    let image = if session.container_source == "dockerfile" {
+        let file = match session
             .container_file
-            .clone()
+            .as_deref()
             .filter(|f| !f.trim().is_empty())
-            .unwrap_or_else(|| "Dockerfile".to_string());
-        let resolved = resolve_project_file(host_workdir, &file);
+        {
+            Some(f) => ContainerFile::parse(f).map_err(anyhow::Error::msg)?,
+            None => ContainerFile::parse("Dockerfile").map_err(anyhow::Error::msg)?,
+        };
+        let resolved = resolve_project_file(host_workdir, file.as_str());
         if !resolved.is_file() {
             anyhow::bail!(
                 "Couldn't find the Dockerfile at {} — check the path in the container settings.",
                 resolved.display()
             );
         }
-        built_tag = image_name_for(&session.id);
-        build_image(&built_tag, &resolved, host_workdir, tx).await?;
-        &built_tag
+        let tag =
+            ContainerImage::parse(&image_name_for(&session.id)).map_err(anyhow::Error::msg)?;
+        build_image(tag.as_str(), &resolved, host_workdir, tx).await?;
+        tag
     } else {
         let Some(image) = session.container_image.as_deref().filter(|i| !i.is_empty()) else {
             anyhow::bail!(
@@ -798,7 +807,9 @@ pub async fn ensure_ready(
                  Pick one from the container settings, or switch it back to this machine."
             );
         };
-        image
+        // Checked again here, not only when it was stored: a row written
+        // before the check existed reaches this point unchecked.
+        ContainerImage::parse(image).map_err(anyhow::Error::msg)?
     };
 
     // Tier B credential mounts have to be decided HERE: mounts are fixed when
@@ -813,8 +824,8 @@ pub async fn ensure_ready(
     // Pull explicitly so a slow download reports progress instead of
     // hiding inside `docker run`, where it is indistinguishable from a hang.
     // A tag we just built exists only locally — pulling it would 404.
-    if session.container_source != "dockerfile" && !image_present(image).await {
-        pull_image(image, tx).await?;
+    if session.container_source != "dockerfile" && !image_present(&image).await {
+        pull_image(&image, tx).await?;
     }
 
     report(tx, "start", format!("Starting {image}…"), None);
@@ -825,7 +836,7 @@ pub async fn ensure_ready(
     let _ = run_docker(&["rm", "-f", &name], 20).await;
 
     let spec = RunSpec {
-        image: image.to_string(),
+        image: image.clone(),
         host_workdir: host_workdir.to_string(),
         mounts: creds.mounts,
         // Docker Desktop resolves host.docker.internal on its own; Linux
@@ -881,7 +892,7 @@ pub async fn ensure_ready(
 
     tracing::info!(
         target: "fleetify::container",
-        session_id = %session.id, container = %id, image,
+        session_id = %session.id, container = %id, image = %image,
         credential_mounts = spec.mounts.len(),
         "provisioned a container for this session"
     );
@@ -913,12 +924,15 @@ async fn ensure_compose(
              Install the compose plugin, or start the session from an image instead."
         );
     }
-    let file = session
+    let file = match session
         .container_file
-        .clone()
+        .as_deref()
         .filter(|f| !f.trim().is_empty())
-        .unwrap_or_else(|| "docker-compose.yml".to_string());
-    let resolved = resolve_project_file(host_workdir, &file);
+    {
+        Some(f) => ContainerFile::parse(f).map_err(anyhow::Error::msg)?,
+        None => ContainerFile::parse("docker-compose.yml").map_err(anyhow::Error::msg)?,
+    };
+    let resolved = resolve_project_file(host_workdir, file.as_str());
     if !resolved.is_file() {
         anyhow::bail!(
             "Couldn't find the compose file at {} — check the path in the container settings.",
@@ -940,14 +954,14 @@ async fn ensure_compose(
     // is obvious; with several, refuse by NAME so the fix is a copy-paste.
     let service = match session
         .container_service
-        .clone()
+        .as_deref()
         .filter(|v| !v.trim().is_empty())
     {
-        Some(s) => s,
+        Some(s) => ComposeService::parse(s).map_err(anyhow::Error::msg)?,
         None => {
             let services = compose_services(&resolved).await;
             match services.as_slice() {
-                [only] => only.clone(),
+                [only] => ComposeService::parse(only).map_err(anyhow::Error::msg)?,
                 [] => anyhow::bail!("The compose file defines no services Fleetify can see."),
                 many => anyhow::bail!(
                     "The compose file defines several services ({}). Name the one the agent \
@@ -1094,7 +1108,7 @@ mod tests {
 
     fn spec() -> RunSpec {
         RunSpec {
-            image: "node:22".into(),
+            image: ContainerImage::parse("node:22").unwrap(),
             host_workdir: "/home/me/repo/.claude/worktrees/feat-x".into(),
             mounts: vec![],
             add_host_gateway: true,
@@ -1137,6 +1151,20 @@ mod tests {
         // And the image comes right before its single argument.
         let image_at = argv.iter().position(|a| a == "node:22").unwrap();
         assert_eq!(image_at + 2, argv.len());
+    }
+
+    /// `--` ends docker's options right before the image, so the image is
+    /// never read as one, whatever it is called.
+    #[test]
+    fn run_argv_ends_the_options_before_the_image() {
+        let argv = run_argv(&spec());
+        let image_at = argv.iter().position(|a| a == "node:22").unwrap();
+        assert_eq!(argv[image_at - 1], "--", "{argv:?}");
+        assert_eq!(
+            argv.iter().filter(|a| *a == "--").count(),
+            1,
+            "only one end-of-options marker: {argv:?}"
+        );
     }
 
     /// Linux does not resolve host.docker.internal without this, so a

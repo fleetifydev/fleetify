@@ -531,3 +531,81 @@ async fn patch_writes_and_clears_the_container_recipe() {
         "absent leaves it: {s}"
     );
 }
+
+/// The recipe values reach the `docker` command line as arguments of their
+/// own. One that starts with `-` would read as an option there, so create
+/// refuses it, naming the field, before anything is stored.
+#[tokio::test]
+async fn create_refuses_recipe_values_that_could_read_as_options() {
+    let (base, _handle) = boot().await;
+    let host_dir = std::env::temp_dir().to_string_lossy().to_string();
+    for (field, value, named) in [
+        ("container_image", "--privileged", "image"),
+        ("container_image", "node:22\nservices:", "image"),
+        ("container_service", "-d", "service"),
+        ("container_file", "Dockerfile\nx", "file"),
+    ] {
+        let mut body = serde_json::json!({
+            "title": "bad recipe", "project_path": host_dir, "tool": "claude-code",
+            "use_worktree": false, "exec_mode": "docker-run",
+        });
+        body[field] = serde_json::json!(value);
+        let (status, text) = create_session(&base, body).await;
+        assert_eq!(status, 400, "{field}={value:?} was accepted: {text}");
+        assert!(text.to_lowercase().contains(named), "{field}: {text}");
+    }
+}
+
+/// PATCH checks them on equal terms, and a refused patch writes nothing.
+#[tokio::test]
+async fn patch_refuses_recipe_values_that_could_read_as_options() {
+    let (base, _handle) = boot().await;
+    let host_dir = std::env::temp_dir().to_string_lossy().to_string();
+    let (status, created) = create_session(
+        &base,
+        serde_json::json!({
+            "title": "recipe", "project_path": host_dir, "tool": "claude-code",
+            "use_worktree": false, "exec_mode": "docker-run",
+            "container_image": "node:22",
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "body = {created}");
+    let id = as_json(&created)["id"].as_str().unwrap().to_string();
+    let client = fleetify_core::tls::http_client();
+    let url = format!("{base}/api/sessions/{id}");
+    let resp = client
+        .patch(&url)
+        .json(&serde_json::json!({ "container_image": "--privileged", "title": "x" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    let s: serde_json::Value = client.get(&url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(s["container_image"], "node:22", "{s}");
+    assert_eq!(s["title"], "recipe", "a refused patch writes nothing: {s}");
+}
+
+/// The image lands in the scaffolded YAML, so a line break in it would add
+/// lines of its own to the file. Refused, and nothing is written.
+#[tokio::test]
+async fn compose_scaffold_refuses_an_image_with_a_line_break() {
+    let (base, _handle) = boot().await;
+    let dir = std::env::temp_dir().join(format!("flt-scaffold-nl-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let resp = fleetify_core::tls::http_client()
+        .post(format!("{base}/api/docker/compose-scaffold"))
+        .json(&serde_json::json!({
+            "dir": dir.to_string_lossy(),
+            "image": "postgres:16\n    privileged: true",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    assert!(
+        !dir.join("docker-compose.yml").exists(),
+        "a refusal must write nothing"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

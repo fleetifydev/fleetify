@@ -290,6 +290,10 @@ async fn compose_scaffold(Json(req): Json<ScaffoldReq>) -> Result<Json<Value>, A
     if dir.is_empty() || image.is_empty() {
         return Err(ApiError::BadRequest("dir and image are required".into()));
     }
+    // The image is written into the YAML below, so only a real reference
+    // gets there: no line break can add lines of its own to the file.
+    let image = crate::services::container::recipe::ContainerImage::parse(image)
+        .map_err(ApiError::BadRequest)?;
     if !crate::services::exec_target::is_host_path(dir) {
         return Err(ApiError::BadRequest(
             "The compose file has to live in a local project folder.".into(),
@@ -314,7 +318,7 @@ async fn compose_scaffold(Json(req): Json<ScaffoldReq>) -> Result<Json<Value>, A
             )));
         }
     }
-    let service = scaffold_service_name(image);
+    let service = scaffold_service_name(image.as_str());
     // Built line-by-line: YAML is indentation-sensitive, and a multi-line
     // Rust string literal would smuggle the source code's own indentation
     // into the file.
