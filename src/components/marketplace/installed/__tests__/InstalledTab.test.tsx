@@ -53,6 +53,7 @@ function install(name: string, version: string): PluginInstall {
     plugin_name: name,
     version,
     source_id: "s",
+    plugin_path: name,
     commit_sha: "abc",
     install_path: "/tmp",
     auto_update: true,
@@ -79,7 +80,7 @@ beforeEach(() => {
   applyUpdateMock.mockReset().mockResolvedValue(undefined);
   fetchInstallsMock.mockReset().mockResolvedValue([]);
   usePluginStore.setState({
-    installs: [], catalog: [], loadingInstalls: false, heldUpdates: {}, updateReview: null,
+    installs: [], catalog: [], loadingInstalls: false, heldUpdates: {}, updateReviews: [],
   });
 });
 
@@ -118,7 +119,7 @@ describe("InstalledTab update banner", () => {
     usePluginStore.setState({
       installs: [install("alpha", "0.1.0")],
       catalog: [catalog("alpha", "0.2.0")],
-      updateReview: null,
+      updateReviews: [],
     });
     applyUpdateMock.mockReset()
       .mockRejectedValueOnce(Object.assign(new Error("more"), {
@@ -129,7 +130,7 @@ describe("InstalledTab update banner", () => {
           fingerprint: "fp-1",
           excess: [{ kind: "mcp_servers", declared: 0, found: 1 }],
           inventory: {
-            mcp_servers: [{ name: "hidden", kind: "stdio", command: "npx", args: ["extra-mcp"] }],
+            mcp_servers: [{ name: "hidden", kind: "stdio", command: "npx", args: ["extra-mcp"], env: ["API_TOKEN"] }],
             hooks: [], commands: [], skills: [], subagents: [], templates: [], workflows: [],
           },
         },
@@ -140,6 +141,12 @@ describe("InstalledTab update banner", () => {
     fireEvent.click(screen.getByText("Update"));
     expect(await screen.findByText("hidden")).toBeInTheDocument();
     expect(screen.getByText("npx extra-mcp")).toBeInTheDocument();
+    expect(screen.getByText("env: API_TOKEN")).toBeInTheDocument();
+    // A modal dialog that takes focus; only its heading is announced.
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(document.activeElement).toBe(dialog);
+    expect(screen.getByRole("alert")).toHaveTextContent("It ships more than its listing shows");
 
     fireEvent.click(screen.getByText("Update anyway"));
     await waitFor(() => expect(applyUpdateMock).toHaveBeenCalledTimes(2));
@@ -159,5 +166,55 @@ describe("InstalledTab update banner", () => {
 
     expect(screen.queryByText(/update.*available/i)).not.toBeInTheDocument();
     expect(screen.queryByText("Update all")).not.toBeInTheDocument();
+  });
+
+  it("Update all reports each failure on its row and queues each review", async () => {
+    usePluginStore.setState({
+      installs: [install("alpha", "0.1.0"), install("beta", "0.1.0"), install("gamma", "0.1.0")],
+      catalog: [catalog("alpha", "0.2.0"), catalog("beta", "0.2.0"), catalog("gamma", "0.2.0")],
+    });
+    const review = (fp: string) => Object.assign(new Error("more"), {
+      status: 409,
+      body: {
+        code: "inventory_exceeds_declared", detail: "more", fingerprint: fp,
+        excess: [{ kind: "hooks", declared: 0, found: 1 }],
+        inventory: {
+          mcp_servers: [], hooks: [`h-${fp}`], commands: [], skills: [], subagents: [], templates: [], workflows: [],
+        },
+      },
+    });
+    applyUpdateMock.mockReset().mockImplementation((id: string) => {
+      if (id === "alpha") {
+        return Promise.reject(Object.assign(new Error("refresh the marketplace and try again"), {
+          status: 409,
+          body: { code: "version_mismatch", detail: "refresh the marketplace and try again", expected: "0.2.0", found: "0.3.0" },
+        }));
+      }
+      return Promise.reject(review(id));
+    });
+
+    render(<InstalledTab onOpenDetail={() => {}} />);
+    fireEvent.click(screen.getByText("Update all"));
+    expect(await screen.findByText(/Update failed: refresh the marketplace/)).toBeInTheDocument();
+    expect(await screen.findByText("h-beta")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(await screen.findByText("h-gamma")).toBeInTheDocument();
+    expect(screen.queryByText("h-beta")).not.toBeInTheDocument();
+  });
+
+  it("offers no per-scope controls while scopes aren't enforced", () => {
+    usePluginStore.setState({
+      installs: [{
+        ...install("alpha", "0.1.0"),
+        enablements: [
+          { scope_type: "user", scope_id: null, enabled: true },
+          { scope_type: "project", scope_id: "/home/me/proj", enabled: true },
+        ],
+      }],
+      catalog: [],
+    });
+    render(<InstalledTab onOpenDetail={() => {}} />);
+    expect(screen.queryByLabelText("Remove scope")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Add scope")).not.toBeInTheDocument();
   });
 });

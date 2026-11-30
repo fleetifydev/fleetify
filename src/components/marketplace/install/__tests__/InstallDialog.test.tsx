@@ -112,4 +112,10 @@ describe("InstallDialog inventory", () => {
     expect(await screen.findByText("refresh the marketplace")).toBeInTheDocument();
     expect(screen.queryByText("Install anyway")).not.toBeInTheDocument();
   });
+
+  it("offers no per-project install while scopes aren't enforced", () => {
+    renderDialog();
+    expect(screen.getByText("All my projects")).toBeInTheDocument();
+    expect(screen.queryByText("Specific projects")).not.toBeInTheDocument();
+  });
 });

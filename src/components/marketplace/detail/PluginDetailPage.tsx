@@ -23,7 +23,7 @@ import { ChangelogBody } from "./ChangelogBody";
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import { computeUpdateInfo } from "@/lib/plugin-update";
 import type { CatalogPlugin, PluginDetail, PluginInstall } from "@/types/plugin";
-import { pluginLabel } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
 import { safeExternalUrl, usesInAppTitleBar } from "@/lib/utils";
 import { followLink } from "@/components/markdown-link";
 
@@ -62,6 +62,7 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   const [subTab, setSubTab] = useState<SubTab>("overview");
   const [installOpen, setInstallOpen] = useState(false);
   const [uninstallOpen, setUninstallOpen] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -221,21 +222,33 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
             <>
               {update?.updateAvailable && (
                 <button
-                  onClick={async () => { await applyUpdate(installed.id); }}
+                  onClick={async () => {
+                    setUpdateError(null);
+                    try {
+                      await applyUpdate(installed.id);
+                    } catch (e: unknown) {
+                      setUpdateError(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
                   style={primaryBtn}
                 >
                   Update to v{update.newVersion}
                 </button>
               )}
+              {updateError && (
+                <div role="alert" style={{ maxWidth: 260, fontSize: 11.5, color: "#f87171", textAlign: "right" }}>
+                  {updateError}
+                </div>
+              )}
               {/* Open the same install dialog in add-scope mode so the
                   user can layer additional scopes (project / global)
                   without going back to the marketplace cards. */}
-              <button
+              {PER_PROJECT_SCOPES_ENFORCED && <button
                 onClick={() => setInstallOpen(true)}
                 style={update?.updateAvailable ? ghostBtn : primaryBtn}
               >
                 Add scope
-              </button>
+              </button>}
               <button
                 onClick={onUninstall}
                 style={ghostBtn}
@@ -525,10 +538,11 @@ function ScopesBody({
         display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 10,
       }}>
         <div style={{ fontSize: 12.5, color: "var(--c-med)", lineHeight: 1.55 }}>
-          No active scopes. The plugin is installed but isn't bound to
-          any project or user-wide. Add a scope to materialise it.
+          {PER_PROJECT_SCOPES_ENFORCED
+            ? "No active scopes. The plugin is installed but isn't bound to any project or user-wide. Add a scope to materialise it."
+            : "No scopes recorded. An enabled plugin is active in every project: per-project scopes aren't enforced yet."}
         </div>
-        <button
+        {PER_PROJECT_SCOPES_ENFORCED && <button
           onClick={onAddScope}
           style={{
             display: "inline-flex", alignItems: "center", gap: 5,
@@ -542,7 +556,7 @@ function ScopesBody({
           }}
         >
           <Plus size={11} strokeWidth={2.5} /> Add scope
-        </button>
+        </button>}
       </div>
     );
   }
@@ -611,7 +625,7 @@ function ScopesBody({
                 </div>
               )}
             </div>
-            <button
+            {PER_PROJECT_SCOPES_ENFORCED && <button
               onClick={async () => {
                 setRemoving(key);
                 try {
@@ -648,7 +662,7 @@ function ScopesBody({
               }}
             >
               <X size={12} />
-            </button>
+            </button>}
           </div>
         );
       })}
@@ -656,8 +670,10 @@ function ScopesBody({
         padding: "10px 14px",
         borderTop: "1px solid var(--c-brd)",
         background: "var(--c-srf)",
+        fontSize: 11.5, color: "var(--c-dim)",
       }}>
-        <button
+        {!PER_PROJECT_SCOPES_ENFORCED && "Active in every project: per-project scopes are recorded but not enforced yet."}
+        {PER_PROJECT_SCOPES_ENFORCED && <button
           onClick={onAddScope}
           style={{
             display: "inline-flex", alignItems: "center", gap: 5,
@@ -680,7 +696,7 @@ function ScopesBody({
           }}
         >
           <Plus size={11} strokeWidth={2.5} /> Add scope
-        </button>
+        </button>}
       </div>
     </div>
   );

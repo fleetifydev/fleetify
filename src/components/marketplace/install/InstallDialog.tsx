@@ -25,7 +25,7 @@ import { Check, ChevronDown, Search, X, ExternalLink, ShieldCheck } from "lucide
 import { usePluginStore } from "@/stores/plugin-store";
 import { useAppStore } from "@/stores/app-store";
 import type { PluginInstall, PluginManifest } from "@/types/plugin";
-import { pluginLabel } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
 import { safeExternalUrl } from "@/lib/utils";
 import { followLink } from "@/components/markdown-link";
 import { approvalConflict, type InventoryReview } from "@/lib/plugin-update";
@@ -405,7 +405,7 @@ export function InstallDialog({
                 hint="Every Fleet session, including projects you haven't opened yet"
               />
             )}
-            <Radio
+            {PER_PROJECT_SCOPES_ENFORCED && <Radio
               checked={scopeChoice === "specific"}
               onChange={() => setScopeChoice("specific")}
               label="Specific projects"
@@ -417,7 +417,7 @@ export function InstallDialog({
                   : `Pick from ${projectPaths.length} ${isAddScopeMode ? "available" : "active"} session folder${projectPaths.length === 1 ? "" : "s"}`
               }
               disabled={projectPaths.length === 0}
-            />
+            />}
           </div>
           {scopeChoice === "specific" && projectPaths.length > 0 && (
             <div style={{ marginTop: 8 }}>

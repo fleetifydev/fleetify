@@ -15,7 +15,7 @@ import { Loader2, Package, Plus, Settings as SettingsIcon, Trash2, X } from "luc
 import { usePluginStore, updatesFor } from "@/stores/plugin-store";
 import type { UpdateInfo } from "@/lib/plugin-update";
 import type { PluginInstall } from "@/types/plugin";
-import { pluginLabel, totalDeclaredComponents } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel, totalDeclaredComponents } from "@/types/plugin";
 import { InstallDialog } from "../install/InstallDialog";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { UpdateReviewDialog } from "../install/InventoryReview";
@@ -31,6 +31,23 @@ export function InstalledTab({ onOpenDetail }: Props) {
   const applyUpdate = usePluginStore(s => s.applyUpdate);
   const updates = useMemo(() => updatesFor(installs, catalog), [installs, catalog]);
   const updatableIds = useMemo(() => [...updates.keys()], [updates]);
+  // Why an update the user asked for didn't apply (a version the catalog
+  // no longer matches, a failed clone), shown on its row.
+  const [updateErrors, setUpdateErrors] = useState<Record<string, string>>({});
+
+  const runUpdate = async (id: string) => {
+    try {
+      await applyUpdate(id);
+      setUpdateErrors(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      setUpdateErrors(prev => ({ ...prev, [id]: message }));
+    }
+  };
 
   if (loading && installs.length === 0) {
     return (
@@ -65,9 +82,9 @@ export function InstalledTab({ onOpenDetail }: Props) {
           <span>{updatableIds.length} update{updatableIds.length === 1 ? "" : "s"} available</span>
           <button
             onClick={async () => {
-              for (const id of updatableIds) {
-                try { await applyUpdate(id); } catch { /* per-row failures are non-fatal */ }
-              }
+              // One at a time; a failure shows on its row, and one that
+              // ships more than listed waits in the review dialog.
+              for (const id of updatableIds) await runUpdate(id);
             }}
             style={updateAllBtn}
           >Update all</button>
@@ -80,7 +97,8 @@ export function InstalledTab({ onOpenDetail }: Props) {
           last={i === arr.length - 1}
           onOpenDetail={onOpenDetail}
           update={updates.get(p.id)}
-          onUpdate={() => applyUpdate(p.id)}
+          updateError={updateErrors[p.id]}
+          onUpdate={() => runUpdate(p.id)}
         />
       ))}
     </div>
@@ -90,12 +108,13 @@ export function InstalledTab({ onOpenDetail }: Props) {
 }
 
 function InstalledRow({
-  install, last, onOpenDetail, update, onUpdate,
+  install, last, onOpenDetail, update, updateError, onUpdate,
 }: {
   install: PluginInstall;
   last: boolean;
   onOpenDetail: (source_id: string, plugin_path: string) => void;
   update?: UpdateInfo;
+  updateError?: string;
   onUpdate: () => void;
 }) {
   const setMasterEnabled = usePluginStore(s => s.setMasterEnabled);
@@ -209,6 +228,11 @@ function InstalledRow({
             Update waiting for you: it {held.join("; ")}
           </div>
         )}
+        {updateError && (
+          <div role="alert" style={{ fontSize: 11, color: "#f87171", marginTop: 3 }}>
+            Update failed: {updateError}
+          </div>
+        )}
       </div>
 
       <MasterEnableToggle
@@ -290,7 +314,7 @@ function ScopeChipsRow({
         <span style={{ fontSize: 11.5, color: "var(--c-dim)" }}>
           No active scopes
         </span>
-        <AddScopeButton onClick={onAddScope} />
+        {PER_PROJECT_SCOPES_ENFORCED && <AddScopeButton onClick={onAddScope} />}
       </div>
     );
   }
@@ -316,9 +340,9 @@ function ScopeChipsRow({
           <ScopeChip
             key={key}
             label={label}
-            tooltip={fullPath}
+            tooltip={fullPath ?? "Active in every project: per-project scopes aren't enforced yet"}
             disabled={isRemoving}
-            onRemove={async (e) => {
+            onRemove={!PER_PROJECT_SCOPES_ENFORCED ? undefined : async (e) => {
               e.stopPropagation();
               setRemoving(key);
               try {
@@ -334,7 +358,7 @@ function ScopeChipsRow({
           />
         );
       })}
-      <AddScopeButton onClick={onAddScope} />
+      {PER_PROJECT_SCOPES_ENFORCED && <AddScopeButton onClick={onAddScope} />}
     </div>
   );
 }
@@ -344,7 +368,8 @@ function ScopeChip({
 }: {
   label: string;
   tooltip?: string;
-  onRemove: (e: React.MouseEvent) => void;
+  /** Without it the chip is a plain label. */
+  onRemove?: (e: React.MouseEvent) => void;
   disabled?: boolean;
 }) {
   const [chipHover, setChipHover] = useState(false);
@@ -371,7 +396,7 @@ function ScopeChip({
         fontFamily: tooltip ? "var(--font-mono)" : undefined,
         fontSize: tooltip ? 10 : 10.5,
       }}>{label}</span>
-      <button
+      {onRemove && <button
         type="button"
         onClick={onRemove}
         disabled={disabled}
@@ -388,7 +413,7 @@ function ScopeChip({
         }}
       >
         <X size={9} strokeWidth={2.5} />
-      </button>
+      </button>}
     </span>
   );
 }
