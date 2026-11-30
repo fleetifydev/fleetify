@@ -28,6 +28,10 @@
 //!   (`edit_file`, `write_file`); shell still denied. Middle ground for
 //!   "I trust the model with my files, not my shell".
 //!
+//! Below `Autonomous`, the executor refuses writes into `.git/`, `.claude/`,
+//! `.codex/` and `.gemini/` (`workspace::PROTECTED_DIRS`) before any of this:
+//! they hold the config git and agent CLIs run commands from.
+//!
 //! - `Autonomous` ← `"bypassPermissions"` — every tool auto-allowed
 //!   including shell. The user takes responsibility; the renderer
 //!   surfaces a Stop button so they can abort runaway loops.

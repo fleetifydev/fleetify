@@ -22,6 +22,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
+/// Folders the agent writes into only in Autonomous mode. `.git/` holds the
+/// config git runs commands from (hooks, an fsmonitor, filters), which
+/// Fleetify and the user's own git calls then run; `.claude/`, `.codex/` and
+/// `.gemini/` hold the hooks, MCP servers and settings agent CLIs load from
+/// the project.
+pub const PROTECTED_DIRS: &[&str] = &[".git", ".claude", ".codex", ".gemini"];
+
 #[derive(Debug, Clone)]
 pub struct Workspace {
     /// Canonical absolute path of the workspace root. Set once at session
@@ -90,6 +97,27 @@ impl Workspace {
             ));
         }
         Ok(resolved)
+    }
+
+    /// The folder of [`PROTECTED_DIRS`] that `resolved`, a path from
+    /// [`Workspace::resolve`], lies in, at any depth below the root. Names
+    /// match without case and without what Windows and NTFS ignore (trailing
+    /// dots and spaces, a `:stream` suffix), which lead to the same folder on
+    /// those systems.
+    pub fn protected_dir(&self, resolved: &Path) -> Option<&'static str> {
+        let below = resolved.strip_prefix(&self.root).ok()?;
+        below.components().find_map(|part| {
+            let std::path::Component::Normal(name) = part else {
+                return None;
+            };
+            let name = name.to_string_lossy();
+            let name = name.split(':').next().unwrap_or_default();
+            let name = name.trim_end_matches(['.', ' ']);
+            PROTECTED_DIRS
+                .iter()
+                .copied()
+                .find(|dir| name.eq_ignore_ascii_case(dir))
+        })
     }
 }
 
