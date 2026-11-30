@@ -31,6 +31,11 @@ pub struct ParseState {
     streamed_tool_ids: HashSet<String>,
     tool_input_buffers: HashMap<i64, ToolBuf>,
     tool_states: HashMap<String, Value>, // tool_id → last input
+    /// Text of a `<synthetic>` assistant message (one the CLI writes itself,
+    /// such as "API Error: …"), held until the `result` says whether the
+    /// turn failed: an error is reported once as an error, anything else is
+    /// shown as text.
+    synthetic_text: Option<String>,
     /// This turn ended in a sign-in failure, already sent as `LoginRequired`.
     pub login_required: bool,
 }
@@ -46,6 +51,7 @@ impl ParseState {
             streamed_tool_ids: HashSet::new(),
             tool_input_buffers: HashMap::new(),
             tool_states: HashMap::new(),
+            synthetic_text: None,
             login_required: false,
         }
     }
@@ -138,6 +144,33 @@ fn drop_resume(mut cmd: Vec<String>) -> Vec<String> {
         }
     }
     cmd
+}
+
+/// Most of claude's stderr kept for the error the turn reports.
+const STDERR_KEEP: usize = 64 * 1024;
+
+/// Read the CLI's stderr to EOF so it never blocks on a full pipe, keeping
+/// the last [`STDERR_KEEP`] bytes: the line that explains a failure comes
+/// at the end.
+async fn read_stderr_capped(mut pipe: tokio::process::ChildStderr) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                kept.extend_from_slice(&chunk[..n]);
+                if kept.len() > 2 * STDERR_KEEP {
+                    kept.drain(..kept.len() - STDERR_KEEP);
+                }
+            }
+        }
+    }
+    if kept.len() > STDERR_KEEP {
+        kept.drain(..kept.len() - STDERR_KEEP);
+    }
+    String::from_utf8_lossy(&kept).into_owned()
 }
 
 /// Parse one stream-json event → normalized events (1:1 with `_parse_event`).
@@ -269,8 +302,18 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
                 .and_then(|c| c.as_array())
                 .cloned()
                 .unwrap_or_default();
+            let synthetic = event
+                .get("message")
+                .and_then(|m| m.get("model"))
+                .and_then(|m| m.as_str())
+                == Some("<synthetic>");
             for block in blocks {
                 match block.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                    "text" if synthetic => {
+                        if let Some(text) = s(&block, "text").filter(|t| !t.is_empty()) {
+                            st.synthetic_text = Some(text);
+                        }
+                    }
                     "text" => {
                         if st.streamed_any_text {
                             continue;
@@ -438,6 +481,21 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
                 cost_usd,
                 model: st.model.clone().unwrap_or_else(|| "unknown".into()),
             });
+            let synthetic = st.synthetic_text.take();
+            if event.get("is_error").and_then(|x| x.as_bool()) == Some(true) {
+                // The CLI exits 1 with an empty stderr after this, so this
+                // is the only place the reason shows up.
+                let error = s(event, "result")
+                    .filter(|r| !r.trim().is_empty())
+                    .or(synthetic)
+                    .unwrap_or_else(|| {
+                        let subtype = s(event, "subtype").unwrap_or_else(|| "error".into());
+                        format!("Claude Code ended the turn with an error ({subtype})")
+                    });
+                out.push(BridgeEvent::Error { error });
+            } else if let Some(text) = synthetic.filter(|_| !st.streamed_any_text) {
+                out.push(BridgeEvent::MessageDelta { text });
+            }
         }
         _ => {}
     }
@@ -658,6 +716,11 @@ impl ClaudeBridge {
     /// `--mcp-config <path>` so the agent spawns the configured MCP
     /// servers alongside its built-in tools.
     ///
+    /// The prompt is not part of the argv: `send_message` writes it to the
+    /// CLI's stdin. As the last argument, a message that starts with `-` (a
+    /// pasted bullet list) was parsed as an unknown option and failed the
+    /// turn, and a long one could pass the OS limit on argument length.
+    ///
     /// Staff path (`is_staff = true`) maps to two extra flags faithful
     /// to `sdk_bridge.py:240-265`:
     ///   • `--allowedTools <names>` — constrain claude to `Agent`,
@@ -666,7 +729,7 @@ impl ClaudeBridge {
     ///   • `--agents <json>` — register the 5 STAFF_SUBAGENTS so the
     ///     `Agent` tool can dispatch to `code-reviewer`, `bug-fixer`,
     ///     `test-writer`, `researcher`, `architect`.
-    pub fn build_command(&self, message: &str, mcp_config_path: Option<&str>) -> Vec<String> {
+    pub fn build_command(&self, mcp_config_path: Option<&str>) -> Vec<String> {
         let mut c = vec![
             "claude".into(),
             "-p".into(),
@@ -797,7 +860,6 @@ impl ClaudeBridge {
             c.push("--effort".into());
             c.push(level.into());
         }
-        c.push(message.to_string());
         c
     }
 
@@ -965,7 +1027,7 @@ impl ClaudeBridge {
         let mcp_cfg_path = mcp_config
             .as_ref()
             .map(|file| file.path().to_string_lossy().into_owned());
-        let mut cmd = self.build_command(message, mcp_cfg_path.as_deref());
+        let mut cmd = self.build_command(mcp_cfg_path.as_deref());
         // Self-heal an orphaned `--resume` target. If the stored Claude
         // conversation no longer exists on disk (cwd changed, `~/.claude`
         // cleared, or the id was persisted before its transcript was durably
@@ -1132,9 +1194,9 @@ impl ClaudeBridge {
                 args: &cmd[1..],
                 envs: &envs,
                 cwd: &cwd.to_string_lossy(),
-                // claude spawns one-shot (`claude -p …`) and never reads
-                // stdin, so this stays off — the one bridge for which it does.
-                pipe_stdin: false,
+                // `claude -p` with no prompt argument reads the prompt from
+                // stdin, which is where it goes (see `build_command`).
+                pipe_stdin: true,
             },
         )?;
         // One-line dispatch log so the user can grep `claude bridge spawn`
@@ -1165,6 +1227,26 @@ impl ClaudeBridge {
             )
         })?;
         let stderr = child.stderr.take();
+        // Hand over the prompt and close stdin, which tells the CLI the
+        // prompt is complete. From a task: a prompt bigger than the pipe
+        // buffer would otherwise block here until the CLI reads it.
+        if let Some(mut stdin) = child.stdin.take() {
+            let prompt = message.to_string();
+            let session = self.session_id.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                if let Err(e) = stdin.write_all(prompt.as_bytes()).await {
+                    // The CLI exited before reading it (bad flag, no auth):
+                    // its own error is what the turn reports.
+                    tracing::warn!(
+                        target: "fleetify::bridges::claude",
+                        session = %session,
+                        error = %e,
+                        "could not write the prompt to claude's stdin"
+                    );
+                }
+            });
+        }
         *self.child.lock().await = Some(child);
 
         let (tx, rx) = tokio::sync::mpsc::channel::<BridgeEvent>(256);
@@ -1182,11 +1264,31 @@ impl ClaudeBridge {
                     status: "running".into(),
                 })
                 .await;
+            // Drain stderr while the CLI runs. Read only after it exited, a
+            // CLI that writes more than a pipe buffer there blocks on the
+            // full pipe, never closes stdout, and the turn hangs.
+            let stderr_task = stderr.map(|pipe| tokio::spawn(read_stderr_capped(pipe)));
             let mut st = ParseState::new(our_id);
             let mut lines = BufReader::new(stdout).lines();
             let mut buffer = String::new();
             let mut logged_ttf = false;
-            while let Ok(Some(raw)) = lines.next_line().await {
+            let mut reached_eof = false;
+            loop {
+                let raw = match lines.next_line().await {
+                    Ok(Some(raw)) => raw,
+                    Ok(None) => {
+                        reached_eof = true;
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            target: "fleetify::bridges::claude",
+                            error = %e,
+                            "reading claude's stdout failed"
+                        );
+                        break;
+                    }
+                };
                 if aborted.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
@@ -1224,22 +1326,35 @@ impl ClaudeBridge {
                     }
                 }
             }
-            let code = {
-                let mut guard = child_h.lock().await;
-                if let Some(c) = guard.as_mut() {
+            // Take the child out rather than waiting under the lock, which
+            // `abort` needs. If we stopped reading before EOF (Stop, a read
+            // error), nobody drains stdout any more: kill it instead of
+            // waiting on a CLI that may block on a full pipe.
+            let child = child_h.lock().await.take();
+            let code = match child {
+                Some(mut c) => {
+                    if !reached_eof {
+                        let _ = c.start_kill();
+                    }
                     c.wait().await.ok().and_then(|s| s.code())
-                } else {
-                    None
                 }
+                None => None,
             };
             // The CLI has exited: its MCP config goes now.
             drop(mcp_config);
             // A signed-out turn exits non-zero by design; the sign-in card
             // already explains it, so its stderr isn't an error to show.
             if code.unwrap_or(0) != 0 && !st.login_required {
-                if let Some(mut e) = stderr {
-                    let mut buf = String::new();
-                    let _ = tokio::io::AsyncReadExt::read_to_string(&mut e, &mut buf).await;
+                // A process the CLI left behind can keep stderr open; don't
+                // wait on it for long.
+                let buf = match stderr_task {
+                    Some(task) => tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                        .await
+                        .ok()
+                        .and_then(Result::ok),
+                    None => None,
+                };
+                if let Some(buf) = buf {
                     let t = buf.trim();
                     if !t.is_empty() {
                         // Surface the raw stderr to the dev terminal so
@@ -1519,6 +1634,125 @@ mod tests {
         assert!(!config.exists(), "{config:?} outlived the turn");
     }
 
+    /// A stand-in `claude` first on PATH: a `/bin/sh` script with the given
+    /// body. HOME, USERPROFILE and FLEETIFY_HOME point into the same temp
+    /// directory, and the script can leave files in `$FLEETIFY_HOME` for the
+    /// test to read. Use it under `home_lock`; dropping it puts the
+    /// environment back.
+    #[cfg(unix)]
+    struct StandInClaude {
+        tmp: tempfile::TempDir,
+        _restore: RestoreEnv,
+    }
+
+    #[cfg(unix)]
+    impl StandInClaude {
+        fn install(body: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = tempfile::tempdir().unwrap();
+            let (bin, home) = (tmp.path().join("bin"), tmp.path().join("home"));
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::create_dir_all(&home).unwrap();
+            let claude = bin.join("claude");
+            std::fs::write(&claude, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let restore = RestoreEnv::saving(&["PATH", "HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let mut dirs = vec![bin];
+            dirs.extend(std::env::split_paths(&path));
+            std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+            for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+                std::env::set_var(name, &home);
+            }
+            Self {
+                tmp,
+                _restore: restore,
+            }
+        }
+
+        /// A file the script left in `$FLEETIFY_HOME`.
+        fn left(&self, name: &str) -> String {
+            let path = self.tmp.path().join("home").join(name);
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+        }
+
+        /// One whole turn: every event up to the end of the stream.
+        async fn turn(&self, bridge: &ClaudeBridge, message: &str) -> Vec<BridgeEvent> {
+            let mut rx = bridge
+                .send_message(message, super::super::BridgeContext::default())
+                .await
+                .expect("the turn starts");
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                let mut events = Vec::new();
+                while let Some(event) = rx.recv().await {
+                    events.push(event);
+                }
+                events
+            })
+            .await
+            .expect("the turn ends")
+        }
+    }
+
+    /// Regression: the prompt was the last argument, so the CLI's option
+    /// parser took a message that starts with `-` (a pasted bullet list) for
+    /// an unknown option and the turn died with exit 1. It goes in on stdin.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_prompt_reaches_the_cli_on_stdin_and_stays_out_of_its_arguments() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let cli = StandInClaude::install(
+            "printf '%s\\n' \"$@\" > \"$FLEETIFY_HOME/args\"\n\
+             cat > \"$FLEETIFY_HOME/stdin\"\n\
+             printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}'\n",
+        );
+        let prompt = "- first bullet\n- second, with \"quotes\" and a ş";
+        let bridge = ClaudeBridge::new("stdin-turn", cli.tmp.path().to_string_lossy());
+        cli.turn(&bridge, prompt).await;
+
+        assert_eq!(cli.left("stdin"), prompt);
+        let args = cli.left("args");
+        assert!(!args.contains("first bullet"), "{args}");
+    }
+
+    /// Regression: stderr was read only after the CLI exited. A CLI that
+    /// writes more than a pipe buffer to stderr before it finishes blocked on
+    /// the full pipe, never closed stdout, and the turn hung for good.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_cli_that_floods_stderr_still_finishes_its_turn() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let cli = StandInClaude::install(
+            "cat > /dev/null\n\
+             head -c 200000 /dev/zero | tr '\\0' x >&2\n\
+             echo 'final: upstream refused' >&2\n\
+             exit 1\n",
+        );
+        let bridge = ClaudeBridge::new("stderr-flood", cli.tmp.path().to_string_lossy());
+        let events = cli.turn(&bridge, "hi").await;
+
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                BridgeEvent::Error { error } if error.ends_with("final: upstream refused")
+                    && error.len() <= STDERR_KEEP
+            )),
+            "the failure is reported, ending with its last line"
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::Status { status } if status == "done")));
+    }
+
     /// Regression: stderr can quote Turkish text (the prompt, a path, an
     /// upstream error). A byte-2048 cut inside a letter panicked the task
     /// that reports the error, so the session never heard about it.
@@ -1702,12 +1936,93 @@ mod tests {
         );
     }
 
+    /// Regression: on an API failure the CLI ends the turn with a synthetic
+    /// assistant message ("API Error: …", model `<synthetic>`, not streamed)
+    /// and a `result` with `is_error: true`, exits 1 and writes nothing to
+    /// stderr. After any streamed text the synthetic text was deduped away
+    /// and `is_error` ignored, so the turn just stopped. The error must
+    /// reach the user once, as an error.
+    #[test]
+    fn an_api_error_after_streamed_text_is_reported_once_as_an_error() {
+        let mut st = ParseState::new("s");
+        let mut events = parse_event(
+            &json!({"type": "stream_event", "event": {
+                "type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "Looking at it"}
+            }}),
+            &mut st,
+        );
+        events.extend(parse_event(
+            &json!({"type": "assistant", "message": {
+                "model": "<synthetic>",
+                "content": [{"type": "text", "text": "API Error: 529 overloaded"}]
+            }}),
+            &mut st,
+        ));
+        events.extend(parse_event(
+            &json!({"type": "result", "subtype": "success", "is_error": true,
+                    "result": "API Error: 529 overloaded"}),
+            &mut st,
+        ));
+
+        let errors: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                BridgeEvent::Error { error } => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, ["API Error: 529 overloaded"]);
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            BridgeEvent::MessageDelta { text } if text.contains("API Error")
+        )));
+    }
+
+    #[test]
+    fn a_synthetic_error_message_before_any_text_is_reported_as_an_error_only() {
+        let mut st = ParseState::new("s");
+        let mut events = parse_event(
+            &json!({"type": "assistant", "message": {
+                "model": "<synthetic>",
+                "content": [{"type": "text", "text": "API Error: Connection error."}]
+            }}),
+            &mut st,
+        );
+        events.extend(parse_event(
+            &json!({"type": "result", "is_error": true, "result": "API Error: Connection error."}),
+            &mut st,
+        ));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::MessageDelta { .. })));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, BridgeEvent::Error { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_successful_result_adds_no_error() {
+        let mut st = ParseState::new("s");
+        let events = parse_event(
+            &json!({"type": "result", "subtype": "success", "is_error": false, "result": "done"}),
+            &mut st,
+        );
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::Error { .. })));
+    }
+
     #[test]
     fn build_command_is_faithful() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.model_name = Some("claude-opus-4-7".into());
         b.permission_mode = "acceptEdits".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert_eq!(
             &c[..6],
             &[
@@ -1723,7 +2038,6 @@ mod tests {
         assert!(c
             .windows(2)
             .any(|w| w == ["--permission-mode", "acceptEdits"]));
-        assert_eq!(c.last().unwrap(), "hi");
     }
 
     /// No MCP config can be mounted in a container — the stdio sidecars
@@ -1736,7 +2050,7 @@ mod tests {
         for mode in ["default", "plan", "acceptEdits"] {
             let mut b = ClaudeBridge::new("s", "docker://abc123/work");
             b.permission_mode = mode.into();
-            let c = b.build_command("hi", None);
+            let c = b.build_command(None);
             assert!(
                 c.iter().any(|a| a == "--dangerously-skip-permissions"),
                 "mode {mode} did not force bypass: {c:?}"
@@ -1752,7 +2066,7 @@ mod tests {
     fn local_session_keeps_its_permission_mode() {
         let mut b = ClaudeBridge::new("s", r"C:\proj");
         b.permission_mode = "plan".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(c.windows(2).any(|w| w == ["--permission-mode", "plan"]));
         assert!(!c.iter().any(|a| a == "--dangerously-skip-permissions"));
     }
@@ -1761,7 +2075,7 @@ mod tests {
     fn container_session_mounts_no_mcp_config() {
         let b = ClaudeBridge::new("s", "docker://abc123/work");
         // Even when a path is offered, container mode must not mount it.
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(
             !c.iter().any(|a| a.starts_with("--mcp-config")),
             "container session mounted an MCP config: {c:?}"
@@ -1777,7 +2091,7 @@ mod tests {
     fn container_session_does_not_disable_ask_user_question() {
         let mut b = ClaudeBridge::new("s", "docker://abc123/work");
         b.ask_user_enabled = true;
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(!c.iter().any(|a| a == "--disallowedTools"), "{c:?}");
         assert!(!c.iter().any(|a| a == "AskUserQuestion"), "{c:?}");
     }
@@ -1786,7 +2100,7 @@ mod tests {
     fn local_session_still_disables_ask_user_question() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.ask_user_enabled = true;
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c
             .windows(2)
             .any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
@@ -1795,7 +2109,7 @@ mod tests {
     #[test]
     fn local_session_still_mounts_the_mcp_config() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.iter().any(|a| a == "--mcp-config=/tmp/mcp.json"), "{c:?}");
     }
 
@@ -1836,7 +2150,7 @@ mod tests {
     #[test]
     fn build_command_passes_mcp_config_path_through() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         // `=` form prevents the claude CLI's variadic --mcp-config
         // <configs...> from slurping the trailing prompt as a second
         // MCP path. See the comment in build_command itself.
@@ -1845,8 +2159,6 @@ mod tests {
             !c.iter().any(|a| a == "--mcp-config"),
             "must NOT use space-separated form which slurps positional message"
         );
-        // Message is still the last arg even when --mcp-config is set.
-        assert_eq!(c.last().unwrap(), "hi");
     }
 
     #[test]
@@ -1858,7 +2170,7 @@ mod tests {
         // splices fleet_memory in for staff — and the tool names are only
         // advertised when one is actually mounted, so the path has to be
         // present for this assertion to mean anything.
-        let c = b.build_command("hi", Some("/tmp/fleetify-mcp-test.json"));
+        let c = b.build_command(Some("/tmp/fleetify-mcp-test.json"));
 
         // --system-prompt is set without the prior `--tools ""` pair.
         assert!(c
@@ -1899,7 +2211,7 @@ mod tests {
     #[test]
     fn build_command_non_staff_has_no_tool_restriction() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(!c.iter().any(|s| s == "--allowedTools"));
         assert!(!c.iter().any(|s| s == "--agents"));
     }
@@ -1913,7 +2225,7 @@ mod tests {
         let handler: super::super::permission::PermissionHandler =
             std::sync::Arc::new(|_n, _i| Box::pin(async { false }));
         let b = ClaudeBridge::new("s", "/tmp/x").with_permission_handler(handler);
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.windows(2).any(|w| w
             == [
                 "--permission-prompt-tool",
@@ -1926,7 +2238,7 @@ mod tests {
         // The flag must NOT appear when no handler is wired — claude
         // would otherwise fail with "MCP tool not found".
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(!c.iter().any(|a| a == "--permission-prompt-tool"));
     }
 
@@ -1938,7 +2250,7 @@ mod tests {
         // doesn't hit a permission gate.
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.ask_user_enabled = true;
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(
             c.windows(2)
                 .any(|w| w == ["--disallowedTools", "AskUserQuestion"]),
@@ -1958,7 +2270,7 @@ mod tests {
     #[test]
     fn no_ask_user_leaves_builtin_ask_question_untouched() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(!c.iter().any(|a| a == "AskUserQuestion"));
         assert!(!b
             .mcp_tool_names()
@@ -1975,7 +2287,7 @@ mod tests {
             std::sync::Arc::new(|_n, _i| Box::pin(async { false }));
         let mut b = ClaudeBridge::new("s", "/tmp/x").with_permission_handler(handler);
         b.permission_mode = "acceptEdits".into();
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.iter().any(|a| a == "--permission-mode"));
         assert!(c.windows(2).any(|w| w
             == [
@@ -1995,7 +2307,7 @@ mod tests {
             std::sync::Arc::new(|_n, _i| Box::pin(async { false }));
         let mut b = ClaudeBridge::new("s", "/tmp/x").with_permission_handler(handler);
         b.permission_mode = "bypassPermissions".into();
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert!(c.windows(2).any(|w| w
             == [
@@ -2081,7 +2393,7 @@ mod tests {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.model_name = Some("claude-opus-4-8".into());
         b.effort = "high".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(c.windows(2).any(|w| w == ["--effort", "high"]));
     }
 
@@ -2089,7 +2401,7 @@ mod tests {
     fn build_command_omits_effort_when_unset() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.model_name = Some("claude-opus-4-8".into());
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(!c.iter().any(|a| a == "--effort"));
     }
 
@@ -2097,7 +2409,7 @@ mod tests {
     fn build_command_plan_mode_sets_permission_mode_plan() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.permission_mode = "plan".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(c.windows(2).any(|w| w == ["--permission-mode", "plan"]));
     }
 
@@ -2112,7 +2424,7 @@ mod tests {
         b.is_staff = true;
         // Even when a config path IS handed in, the container branch drops
         // it — so the names must be dropped with it.
-        let c = b.build_command("hi", Some("/tmp/fleetify-mcp-test.json"));
+        let c = b.build_command(Some("/tmp/fleetify-mcp-test.json"));
         let idx = c
             .iter()
             .position(|s| s == "--allowedTools")
