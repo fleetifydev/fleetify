@@ -5,7 +5,8 @@
 //!
 //! Three output flavours:
 //!   * `to_claude_json(...)` — JSON object for claude's `--mcp-config <file>`
-//!   * `to_codex_cli_args(...)` — flat `-c mcp_servers.<n>.X=<toml>` args
+//!   * `to_codex_config(...)` — `thread/start` config overrides
+//!     (`mcp_servers.<n>.X` dotted keys), sent over codex's stdin
 //!   * `to_acp_servers(...)` — JSON array for gemini's ACP `session/new`
 //!
 //! All three start from the same registry+builtins map; they only
@@ -17,7 +18,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
-use crate::services::{codex_toml, internal_auth, mcp_registry, mcp_secrets};
+use crate::services::{internal_auth, mcp_registry, mcp_secrets};
 
 /// One Fleet built-in stdio MCP config blob. The basename → binary
 /// mapping moved here so codex/gemini can use the same lookup that
@@ -234,73 +235,41 @@ pub fn splice_for_probe(name: &str, cfg: &Value) -> Value {
     Value::Object(obj)
 }
 
-/// Emit Codex `-c mcp_servers.<n>.<key>=<toml>` args from a merged map.
-/// Mirrors `_registry_to_codex_cli_args` from codex_bridge.py.
-pub fn to_codex_cli_args(map: &BTreeMap<String, Value>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// Codex's MCP servers from a merged map, as `thread/start` config
+/// overrides: the dotted keys `-c` takes (`mcp_servers.<n>.url`,
+/// `mcp_servers.<n>.env`, …) with JSON values. They ride the app-server's
+/// stdin, never its command line, which every local user can read: the map
+/// carries the internal secret, OAuth bearers, and whatever env or args a
+/// user's server needs.
+pub fn to_codex_config(map: &BTreeMap<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
     for (name, cfg) in map {
         let Some(obj) = cfg.as_object() else {
             continue;
         };
+        let key = |field: &str| format!("mcp_servers.{name}.{field}");
         let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
             "http" | "sse" | "streamable_http" => {
                 if let Some(url) = obj.get("url").and_then(|v| v.as_str()) {
-                    out.push("-c".into());
-                    out.push(format!("mcp_servers.{name}.url={}", codex_toml::quote(url)));
+                    out.insert(key("url"), Value::String(url.to_string()));
                 }
-                if let Some(headers) = obj.get("headers").and_then(|v| v.as_object()) {
-                    if !headers.is_empty() {
-                        let pairs: Vec<(&str, String)> = headers
-                            .iter()
-                            .filter_map(|(k, v)| v.as_str().map(|s| (k.as_str(), s.to_string())))
-                            .collect();
-                        if !pairs.is_empty() {
-                            out.push("-c".into());
-                            out.push(format!(
-                                "mcp_servers.{name}.http_headers={}",
-                                codex_toml::inline_table(
-                                    pairs.iter().map(|(k, v)| (*k, v.as_str()))
-                                )
-                            ));
-                        }
-                    }
+                if let Some(headers) = string_table(obj.get("headers")) {
+                    out.insert(key("http_headers"), headers);
                 }
             }
             "stdio" => {
                 if let Some(cmd) = obj.get("command").and_then(|v| v.as_str()) {
-                    out.push("-c".into());
-                    out.push(format!(
-                        "mcp_servers.{name}.command={}",
-                        codex_toml::quote(cmd)
-                    ));
+                    out.insert(key("command"), Value::String(cmd.to_string()));
                 }
                 if let Some(arr) = obj.get("args").and_then(|v| v.as_array()) {
-                    let strs: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+                    let strs: Vec<Value> = arr.iter().filter(|v| v.is_string()).cloned().collect();
                     if !strs.is_empty() {
-                        out.push("-c".into());
-                        out.push(format!(
-                            "mcp_servers.{name}.args={}",
-                            codex_toml::inline_array(strs)
-                        ));
+                        out.insert(key("args"), Value::Array(strs));
                     }
                 }
-                if let Some(env) = obj.get("env").and_then(|v| v.as_object()) {
-                    if !env.is_empty() {
-                        let pairs: Vec<(&str, String)> = env
-                            .iter()
-                            .filter_map(|(k, v)| v.as_str().map(|s| (k.as_str(), s.to_string())))
-                            .collect();
-                        if !pairs.is_empty() {
-                            out.push("-c".into());
-                            out.push(format!(
-                                "mcp_servers.{name}.env={}",
-                                codex_toml::inline_table(
-                                    pairs.iter().map(|(k, v)| (*k, v.as_str()))
-                                )
-                            ));
-                        }
-                    }
+                if let Some(env) = string_table(obj.get("env")) {
+                    out.insert(key("env"), env);
                 }
             }
             _ => {
@@ -309,6 +278,17 @@ pub fn to_codex_cli_args(map: &BTreeMap<String, Value>) -> Vec<String> {
         }
     }
     out
+}
+
+/// The string entries of a JSON object, or `None` when there are none.
+fn string_table(v: Option<&Value>) -> Option<Value> {
+    let table: Map<String, Value> = v?
+        .as_object()?
+        .iter()
+        .filter(|(_, v)| v.is_string())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    (!table.is_empty()).then_some(Value::Object(table))
 }
 
 /// Emit Gemini ACP `mcpServers` array from a merged map. Each entry
@@ -670,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_args_emits_http_url_and_headers() {
+    fn codex_config_emits_http_url_and_headers() {
         let mut map = BTreeMap::new();
         map.insert(
             "github".to_string(),
@@ -680,20 +660,17 @@ mod tests {
                 "headers": {"Authorization": "Bearer abc"}
             }),
         );
-        let args = to_codex_cli_args(&map);
         assert_eq!(
-            args,
-            vec![
-                "-c",
-                "mcp_servers.github.url=\"https://api.example/mcp\"",
-                "-c",
-                "mcp_servers.github.http_headers={ \"Authorization\" = \"Bearer abc\" }",
-            ]
+            Value::Object(to_codex_config(&map)),
+            json!({
+                "mcp_servers.github.url": "https://api.example/mcp",
+                "mcp_servers.github.http_headers": { "Authorization": "Bearer abc" },
+            })
         );
     }
 
     #[test]
-    fn codex_args_emits_stdio_command_args_env() {
+    fn codex_config_emits_stdio_command_args_env() {
         let mut map = BTreeMap::new();
         map.insert(
             "local".to_string(),
@@ -704,22 +681,38 @@ mod tests {
                 "env": {"FOO": "bar"}
             }),
         );
-        let args = to_codex_cli_args(&map);
         assert_eq!(
-            args,
-            vec![
-                "-c",
-                "mcp_servers.local.command=\"node\"",
-                "-c",
-                "mcp_servers.local.args=[\"index.js\", \"--flag\"]",
-                "-c",
-                "mcp_servers.local.env={ \"FOO\" = \"bar\" }",
-            ]
+            Value::Object(to_codex_config(&map)),
+            json!({
+                "mcp_servers.local.command": "node",
+                "mcp_servers.local.args": ["index.js", "--flag"],
+                "mcp_servers.local.env": { "FOO": "bar" },
+            })
         );
     }
 
     #[test]
-    fn codex_args_skips_unknown_type_and_continues() {
+    fn codex_config_leaves_out_empty_args_env_and_headers() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "bare".to_string(),
+            json!({"type": "stdio", "command": "x", "args": [], "env": {}}),
+        );
+        map.insert(
+            "remote".to_string(),
+            json!({"type": "sse", "url": "https://x", "headers": {}}),
+        );
+        assert_eq!(
+            Value::Object(to_codex_config(&map)),
+            json!({
+                "mcp_servers.bare.command": "x",
+                "mcp_servers.remote.url": "https://x",
+            })
+        );
+    }
+
+    #[test]
+    fn codex_config_skips_unknown_type_and_continues() {
         let mut map = BTreeMap::new();
         map.insert(
             "weird".to_string(),
@@ -729,10 +722,10 @@ mod tests {
             "good".to_string(),
             json!({"type": "http", "url": "https://x"}),
         );
-        let args = to_codex_cli_args(&map);
+        let cfg = to_codex_config(&map);
         // Weird is skipped, good still emits.
-        assert!(args.iter().any(|s| s.contains("mcp_servers.good.url")));
-        assert!(!args.iter().any(|s| s.contains("mcp_servers.weird")));
+        assert!(cfg.contains_key("mcp_servers.good.url"));
+        assert!(!cfg.keys().any(|k| k.contains("weird")));
     }
 
     #[test]

@@ -12,7 +12,6 @@
 //!   tagging on forwarded events.
 //! - Unified-diff parsing from item/* fileChange payloads → ToolUpdate
 //!   { old_string, new_string } pairs.
-//! - TOML inline-table emission of MCP server config via `-c` flags.
 //! - Live approval flow (Fleet permission_handler routed through
 //!   on_approval_request). The skeleton wires NO handler so any
 //!   inbound approval gets a default `-32601 Method not handled`
@@ -271,6 +270,45 @@ fn effective_sandbox(requested: &str, in_container: bool) -> &str {
     }
 }
 
+/// What one `codex app-server` launch is given.
+struct CodexLaunch {
+    /// Its command line.
+    args: Vec<String>,
+    /// The config `thread/start` carries: the MCP servers, as dotted-key
+    /// overrides. `None` when there are none.
+    thread_config: Option<Value>,
+}
+
+/// The argv and `thread/start` config for a launch with `effort`, the MCP
+/// servers in `mcp_map`, and the `extra_args` a container preflight adds.
+fn codex_launch(
+    effort: &str,
+    mcp_map: &std::collections::BTreeMap<String, Value>,
+    extra_args: &[String],
+) -> CodexLaunch {
+    let mut args: Vec<String> = vec![
+        "app-server".to_string(),
+        "--listen".to_string(),
+        "stdio://".to_string(),
+    ];
+    let codex_effort = effort_to_codex(effort);
+    if !codex_effort.is_empty() {
+        args.push("-c".to_string());
+        args.push(format!("model_reasoning_effort={codex_effort}"));
+    }
+    args.extend(extra_args.iter().cloned());
+    // The MCP servers ride `thread/start`, over stdin: they carry the
+    // internal secret, OAuth bearers and the env and args of the user's
+    // servers, and a command line is readable by every local user. The
+    // dotted keys are the ones `-c` takes, so they merge into the user's
+    // own codex config the same way.
+    let config = crate::services::mcp_dispatch::to_codex_config(mcp_map);
+    CodexLaunch {
+        args,
+        thread_config: (!config.is_empty()).then_some(Value::Object(config)),
+    }
+}
+
 impl CodexBridge {
     pub fn new(
         session_id: impl Into<String>,
@@ -372,41 +410,31 @@ impl CodexBridge {
         // would attach it to the docker client instead of to the process
         // inside. That failure is silent — the agent just runs without its
         // key — which makes it the worst one available here.
-        let mut args: Vec<String> = vec![
-            "app-server".to_string(),
-            "--listen".to_string(),
-            "stdio://".to_string(),
-        ];
         let mut envs: Vec<(String, String)> = Vec::new();
         if let Some(ref url) = base_url_override {
             envs.push(("OPENAI_BASE_URL".to_string(), url.clone()));
         }
-        let codex_effort = effort_to_codex(&self.effort);
-        if !codex_effort.is_empty() {
-            args.push("-c".to_string());
-            args.push(format!("model_reasoning_effort={codex_effort}"));
-        }
-        // Materialize the merged MCP map (user registry + fleet
-        // builtins) into Codex `-c mcp_servers.<n>.X=<toml>` args.
-        // Logged so a missing fleet_dispatch on a non-staff session is
-        // visible without strace-ing the spawn.
+        // The merged MCP map (user registry + fleet builtins). Logged so a
+        // missing fleet_dispatch on a non-staff session is visible without
+        // strace-ing the spawn.
         let mcp_map = crate::services::mcp_dispatch::build_merged_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),
         );
-        let mcp_args = crate::services::mcp_dispatch::to_codex_cli_args(&mcp_map);
+        let launch = codex_launch(&self.effort, &mcp_map, &preflight.args);
         tracing::info!(
             target: "codex",
             session_id = %self.session_id,
             is_staff = self.is_staff,
             agent_template = self.agent_template.as_deref().unwrap_or(""),
             mcp_mounted = ?mcp_map.keys().collect::<Vec<_>>(),
-            mcp_arg_count = mcp_args.len(),
-            "codex MCP args built"
+            "codex MCP servers built"
         );
-        args.extend(mcp_args.iter().cloned());
-        args.extend(preflight.args.iter().cloned());
+        let CodexLaunch {
+            args,
+            thread_config,
+        } = launch;
         let cwd_raw = if self.project_path.is_empty() {
             std::env::var("USERPROFILE")
                 .or_else(|_| std::env::var("HOME"))
@@ -569,7 +597,7 @@ impl CodexBridge {
                 effective_sandbox,
                 approval,
                 self.model_name.as_deref(),
-                None,
+                thread_config,
             ),
         )
         .await
@@ -1341,6 +1369,99 @@ fn approval_response(method: &str, params: &Value, approved: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's MCP servers as Codex gets them: a fleet sidecar (the
+    /// internal secret and session id in its env), a remote server with
+    /// an OAuth bearer, and a user's stdio server with a key in its args
+    /// and its env.
+    fn mcp_map_with_secrets() -> std::collections::BTreeMap<String, Value> {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "fleet_memory".to_string(),
+            crate::services::mcp_dispatch::builtin_mcp_config("fleet_memory", "sess-7f3a").unwrap(),
+        );
+        map.insert(
+            "notion".to_string(),
+            json!({
+                "type": "http",
+                "url": "https://mcp.notion.example/mcp",
+                "headers": { "Authorization": "Bearer oauth-tok-123" }
+            }),
+        );
+        map.insert(
+            "local".to_string(),
+            json!({
+                "type": "stdio",
+                "command": "node",
+                "args": ["server.js", "--token", "arg-secret-456"],
+                "env": { "API_KEY": "env-secret-789" }
+            }),
+        );
+        map
+    }
+
+    #[test]
+    fn no_mcp_secret_reaches_the_codex_command_line() {
+        let secret = crate::services::internal_auth::internal_secret();
+        let launch = codex_launch("high", &mcp_map_with_secrets(), &[]);
+        for needle in [
+            secret,
+            "sess-7f3a",
+            "oauth-tok-123",
+            "arg-secret-456",
+            "env-secret-789",
+        ] {
+            assert!(
+                !launch.args.iter().any(|a| a.contains(needle)),
+                "{needle} is on the command line: {:?}",
+                launch.args
+            );
+        }
+        // The servers still reach codex, whole, through thread/start.
+        let cfg = launch
+            .thread_config
+            .expect("thread/start carries the servers");
+        assert_eq!(
+            cfg["mcp_servers.fleet_memory.env"]["FLEETIFY_INTERNAL_SECRET"],
+            secret
+        );
+        assert_eq!(
+            cfg["mcp_servers.fleet_memory.env"]["FLEETIFY_SESSION_ID"],
+            "sess-7f3a"
+        );
+        assert_eq!(
+            cfg["mcp_servers.notion.http_headers"]["Authorization"],
+            "Bearer oauth-tok-123"
+        );
+        assert_eq!(
+            cfg["mcp_servers.notion.url"],
+            "https://mcp.notion.example/mcp"
+        );
+        assert_eq!(
+            cfg["mcp_servers.local.args"],
+            json!(["server.js", "--token", "arg-secret-456"])
+        );
+        assert_eq!(cfg["mcp_servers.local.env"]["API_KEY"], "env-secret-789");
+        assert_eq!(cfg["mcp_servers.local.command"], "node");
+        // What stays on the command line.
+        assert_eq!(
+            launch.args,
+            [
+                "app-server",
+                "--listen",
+                "stdio://",
+                "-c",
+                "model_reasoning_effort=high"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_launch_with_no_mcp_servers_sends_no_thread_config() {
+        let launch = codex_launch("", &Default::default(), &[]);
+        assert!(launch.thread_config.is_none());
+        assert_eq!(launch.args, ["app-server", "--listen", "stdio://"]);
+    }
 
     #[test]
     fn codex_review_target_recognizes_bare_review() {

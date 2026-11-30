@@ -107,7 +107,7 @@ format-specific emitter:
 | Emitter | Output shape | Consumed by |
 |---|---|---|
 | `to_acp_servers(map)` | ACP `mcpServers` **array**; `headers`/`env` dicts → `[{name,value}]`; strips the internal `builtin` marker | GitHub Copilot, OpenCode, Cursor, Hermes, **Kimi**, Grok Build (all ACP bridges; Grok Build filters it, §4) |
-| `to_codex_cli_args(map)` | flat `-c mcp_servers.<n>.<key>=<toml>` CLI args | Codex (`codex app-server`) |
+| `to_codex_config(map)` | `thread/start` config overrides: dotted `mcp_servers.<n>.<key>` keys (the ones `-c` takes) with JSON values | Codex (`codex app-server`) |
 | `to_antigravity_cli_json(map)` | `{ "mcpServers": { … } }`; `url` → `serverUrl` for remote | Antigravity CLI (`agy`), written to a config file |
 | `to_sdk_mcp_servers(map)` | transport-tagged list; **omits `env` for stdio** (delivered out-of-band) | Antigravity SDK (Python) |
 | (Claude builds JSON directly) | `{ "mcpServers": { <name>: <config> } }` | Claude CLI (`--mcp-config`) |
@@ -125,7 +125,7 @@ format-specific emitter:
 |---|---|
 | **Claude** (`bridges/claude.rs`) | `build_merged_map` → JSON → `claude -p --mcp-config <path>`. Adds `fleet_permission` (in-process HTTP MCP served by the backend) + `--permission-prompt-tool` whenever a permission handler is set (every non-staff session). |
 | **ACP** — GitHub Copilot / OpenCode / Cursor / Hermes / **Kimi** | `build_merged_map` → `to_acp_servers` → `ensure_stdio_env` → sent in the ACP `session/new` request's `mcpServers`. |
-| **Codex** (`bridges/codex.rs`) | `build_merged_map` → `to_codex_cli_args` → `-c mcp_servers.…` flags on `codex app-server`. |
+| **Codex** (`bridges/codex.rs`) | `build_merged_map` → `to_codex_config` → the `config` of the app-server's `thread/start` request, over its stdin. Never `-c` flags: the map carries the internal secret, OAuth bearers and the env and args of user servers, and a command line is readable by every local user. |
 | **Antigravity CLI** (`bridges/antigravity.rs`) | `build_merged_map` → `to_antigravity_cli_json` → writes `~/.gemini/config/mcp_config.json`; cleans up its own keys after the turn (preserves user entries). |
 | **Antigravity SDK** (`bridges/antigravity_sdk.rs`) | `build_merged_map` → `to_sdk_mcp_servers` → Python SDK `mcp_servers` list. |
 | **Grok Build** (`bridges/grok_cli.rs`) | `build_merged_map` → `to_acp_servers` → `grok_acceptable_mcp` → sent in the ACP `session/new` `mcpServers`. **http/sse only** — Grok's ACP rejects stdio entries (`-32602`), so `grok_acceptable_mcp` drops any server carrying a `command`; `ensure_stdio_env` is intentionally NOT called (Grok also rejects stdio `env`). |
