@@ -24,9 +24,10 @@ pub fn helper_cwd() -> io::Result<PathBuf> {
 ///
 /// It is refused when a link or anything but a folder is in its place, and
 /// on Unix when another user owns it. A folder of the user's own that others
-/// may enter is closed to them.
+/// may enter is closed to them. `home` is checked too ([`check_home`]).
 pub fn in_home(home: &Path) -> io::Result<PathBuf> {
     std::fs::create_dir_all(home)?;
+    check_home(home)?;
     let dir = home.join(DIR_NAME);
     // Only Unix sets a mode on it.
     #[cfg_attr(not(unix), allow(unused_mut))]
@@ -46,24 +47,44 @@ pub fn in_home(home: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// That `home`, where it leads when it is a link, is a folder, and on Unix
+/// the user's own, which no one else may write to: a home others may write
+/// to is closed to their writes. A link is followed rather than refused, so
+/// a home kept on another disk keeps working, and checked where it leads.
+fn check_home(home: &Path) -> io::Result<()> {
+    let meta = std::fs::metadata(home)?;
+    if !meta.is_dir() {
+        return Err(refused(home, "the home", "it is not a folder"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.uid() != effective_uid() {
+            return Err(refused(home, "the home", "another user owns it"));
+        }
+        if meta.mode() & 0o022 != 0 {
+            // Follows a link, as `metadata` did: the folder it leads to.
+            std::fs::set_permissions(home, std::fs::Permissions::from_mode(meta.mode() & 0o7755))?;
+        }
+    }
+    Ok(())
+}
+
 /// That `dir` is a folder, not a link, and on Unix the user's own, closed
 /// to everyone else.
 fn check_private(dir: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(dir)?;
     if meta.file_type().is_symlink() {
-        return Err(refused(dir, "it is a link"));
+        return Err(refused(dir, "the helper folder", "it is a link"));
     }
     if !meta.is_dir() {
-        return Err(refused(dir, "it is not a folder"));
+        return Err(refused(dir, "the helper folder", "it is not a folder"));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        // SAFETY: `geteuid` takes no arguments, touches none of our memory
-        // and always succeeds.
-        let me = unsafe { libc::geteuid() };
-        if meta.uid() != me {
-            return Err(refused(dir, "another user owns it"));
+        if meta.uid() != effective_uid() {
+            return Err(refused(dir, "the helper folder", "another user owns it"));
         }
         if meta.mode() & 0o077 != 0 {
             // Not a link (checked above), so this changes the folder itself.
@@ -73,10 +94,18 @@ fn check_private(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn refused(dir: &Path, why: &str) -> io::Error {
+/// The user this process runs as.
+#[cfg(unix)]
+fn effective_uid() -> u32 {
+    // SAFETY: `geteuid` takes no arguments, touches none of our memory and
+    // always succeeds.
+    unsafe { libc::geteuid() }
+}
+
+fn refused(path: &Path, what: &str, why: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        format!("refusing {} as the helper folder: {why}", dir.display()),
+        format!("refusing {} as {what}: {why}", path.display()),
     )
 }
 
@@ -145,6 +174,52 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o755, "{mode:o}");
+    }
+
+    /// A home others may write to is closed to them: they could put a
+    /// folder of their own in place of the helper folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_others_may_write_to_is_closed_to_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        in_home(&home).expect("the helper folder");
+
+        let mode = std::fs::metadata(&home).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "{mode:o}");
+    }
+
+    /// A home reached through a link is checked, and closed, where the
+    /// link leads: a user may keep Fleetify's home on another disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_home_is_checked_where_it_leads() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let home = tmp.path().join("home");
+        std::os::unix::fs::symlink(&target, &home).unwrap();
+
+        let dir = in_home(&home).expect("the helper folder");
+
+        assert!(target.join(DIR_NAME).is_dir(), "{}", dir.display());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "{mode:o}");
+    }
+
+    #[test]
+    fn a_file_as_the_home_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::write(&home, "").unwrap();
+
+        assert!(in_home(&home).is_err());
     }
 
     #[test]
