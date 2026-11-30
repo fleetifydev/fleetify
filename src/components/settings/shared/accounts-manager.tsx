@@ -151,6 +151,9 @@ export function AccountsManager({
       res = await providersApi.deleteAccount(providerId, acc.id, true);
     }
     if (res.ok && kind === "http") await providersApi.deleteAccountKey(providerId, acc.id);
+    // The account stays when its files can't be removed (a CLI still has
+    // them open): say so, or the click looks like it did nothing.
+    if (!res.ok) window.alert(`Couldn't delete "${acc.label}": ${res.error ?? "unknown error"}`);
     setBusy(null);
     await refresh();
   }

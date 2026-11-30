@@ -6,9 +6,10 @@
 //! shell exposes its own native PTY via portable-pty in shell::pty,
 //! used by the renderer's xterm-shell directly).
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
-use axum::extract::Query;
+use axum::extract::{DefaultBodyLimit, Query};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -19,7 +20,12 @@ use crate::routers::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/fs/dir", get(list_directory))
-        .route("/fs/file", get(read_file).put(write_file))
+        .route(
+            "/fs/file",
+            get(read_file)
+                .put(write_file)
+                .layer(DefaultBodyLimit::max(MAX_SAVE_BODY_BYTES)),
+        )
         .route("/fs/create", post(create_entry))
         .route("/fs/delete", axum::routing::delete(delete_entry))
         .route("/fs/rename", post(rename_entry))
@@ -58,18 +64,25 @@ struct PathQ {
     path: String,
 }
 
+/// The panel polls this every few seconds: read the folder off the async
+/// runtime, where a slow (network-mounted) one stalled a worker thread.
 async fn list_directory(Query(q): Query<PathQ>) -> Json<Value> {
-    let raw = q.path.trim();
+    let listed = tokio::task::spawn_blocking(move || list_directory_sync(&q.path)).await;
+    Json(listed.unwrap_or_else(|_| json!([])))
+}
+
+fn list_directory_sync(raw: &str) -> Value {
+    let raw = raw.trim();
     if raw.is_empty() {
-        return Json(json!([]));
+        return json!([]);
     }
     let p = PathBuf::from(raw);
     let resolved = fleetify_core::canonicalize_or_keep(&p);
     if !resolved.is_dir() {
-        return Json(json!([]));
+        return json!([]);
     }
     let Ok(rd) = std::fs::read_dir(&resolved) else {
-        return Json(json!([]));
+        return json!([]);
     };
     let mut entries: Vec<Value> = rd
         .filter_map(|e| e.ok())
@@ -96,12 +109,51 @@ async fn list_directory(Query(q): Query<PathQ>) -> Json<Value> {
             an.to_lowercase().cmp(&bn.to_lowercase())
         })
     });
-    Json(Value::Array(entries))
+    Value::Array(entries)
+}
+
+/// Largest file the editor and the chat preview open.
+const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Body limit for saving one: the file inside JSON, where escaping can
+/// grow it. axum's 2 MiB default made every file over 2 MB unsavable.
+const MAX_SAVE_BODY_BYTES: usize = 4 * MAX_EDIT_FILE_BYTES as usize;
+
+/// Read a text file of at most `cap` bytes. Only regular files: opening a
+/// FIFO blocked the handler forever, and a device like `/dev/zero` (or a
+/// multi-gigabyte log) was read until memory ran out. The `take` bounds
+/// files whose size the metadata doesn't tell, like those in `/proc`.
+fn read_text_capped(path: &Path, cap: u64) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Not a regular file".into());
+    }
+    let too_large = || {
+        format!(
+            "File is too large to open here (over {} MB)",
+            cap / (1024 * 1024)
+        )
+    };
+    if meta.len() > cap {
+        return Err(too_large());
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(cap + 1).read_to_string(&mut text))
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > cap {
+        return Err(too_large());
+    }
+    Ok(text)
 }
 
 async fn read_file(Query(q): Query<PathQ>) -> Json<Value> {
-    match std::fs::read_to_string(&q.path) {
-        Ok(s) => Json(json!({ "content": s })),
+    let read = tokio::task::spawn_blocking(move || {
+        read_text_capped(Path::new(&q.path), MAX_EDIT_FILE_BYTES)
+    })
+    .await;
+    match read {
+        Ok(Ok(s)) => Json(json!({ "content": s })),
+        Ok(Err(e)) => Json(json!({ "error": e })),
         Err(e) => Json(json!({ "error": e.to_string() })),
     }
 }
@@ -113,10 +165,10 @@ struct WriteBody {
 }
 
 async fn write_file(Json(b): Json<WriteBody>) -> Json<Value> {
-    if let Some(parent) = std::path::Path::new(&b.path).parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if let Some(parent) = Path::new(&b.path).parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
     }
-    match std::fs::write(&b.path, b.content) {
+    match tokio::fs::write(&b.path, b.content).await {
         Ok(_) => Json(json!({ "ok": true })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
@@ -150,12 +202,18 @@ struct DeleteBody {
 }
 
 async fn delete_entry(Json(b): Json<DeleteBody>) -> Json<Value> {
-    let p = std::path::Path::new(&b.path);
-    let res = if p.is_dir() {
-        std::fs::remove_dir_all(p)
-    } else {
-        std::fs::remove_file(p)
-    };
+    // Off the async runtime: deleting a big tree (node_modules) takes
+    // seconds.
+    let res = tokio::task::spawn_blocking(move || {
+        let p = Path::new(&b.path);
+        if p.is_dir() {
+            std::fs::remove_dir_all(p)
+        } else {
+            std::fs::remove_file(p)
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
     match res {
         Ok(_) => Json(json!({ "ok": true })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
@@ -194,62 +252,88 @@ async fn run_git(args: &[&str], cwd: &str) -> (String, i32) {
             );
         }
     };
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    // Untrimmed: a porcelain status line starts with a meaningful space.
+    let s = String::from_utf8_lossy(&out.stdout).into_owned();
     let rc = out.status.code().unwrap_or(-1);
     (s, rc)
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct GitStatusLists {
+    staged: Vec<String>,
+    modified: Vec<String>,
+    untracked: Vec<String>,
+}
+
+/// Parse `git status --porcelain -z`. Trimming the whole output used to
+/// eat the leading space of the first entry (` M a.rs` became `M a.rs`:
+/// listed as staged, named `.rs`), and with a multi-byte name the shifted
+/// byte offsets panicked the handler. `-z` also gives raw names, not
+/// C-quoted ones, and puts a rename's old path in a field of its own.
+fn parse_porcelain_z(out: &str) -> GitStatusLists {
+    let mut lists = GitStatusLists::default();
+    let mut fields = out.split('\0');
+    while let Some(entry) = fields.next() {
+        let (Some(xy), Some(name)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        let mut xy_chars = xy.chars();
+        let x = xy_chars.next().unwrap_or(' ');
+        let y = xy_chars.next().unwrap_or(' ');
+        if matches!(x, 'R' | 'C') {
+            // The next field is the path it was renamed or copied from.
+            fields.next();
+        }
+        if matches!(x, 'M' | 'A' | 'D' | 'R' | 'C') {
+            lists.staged.push(name.to_string());
+        } else if matches!(y, 'M' | 'D') {
+            lists.modified.push(name.to_string());
+        } else if xy == "??" {
+            lists.untracked.push(name.to_string());
+        }
+    }
+    lists
+}
+
+/// Parse `git log --oneline`. The abbreviated hash grows past seven
+/// characters in big repositories, so split on the first space instead
+/// of at a fixed offset.
+fn parse_oneline_log(out: &str) -> Vec<Value> {
+    out.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let (hash, msg) = l.split_once(' ').unwrap_or((l, ""));
+            json!({ "hash": hash, "msg": msg })
+        })
+        .collect()
 }
 
 async fn git_status(Query(q): Query<PathQ>) -> Json<Value> {
     let path = q.path.clone();
     let (branch_r, status_r, log_r, diff_r) = tokio::join!(
         run_git(&["rev-parse", "--abbrev-ref", "HEAD"], &path),
-        run_git(&["status", "--porcelain"], &path),
+        run_git(&["status", "--porcelain", "-z"], &path),
         run_git(&["log", "--oneline", "-8"], &path),
         run_git(&["diff", "--stat"], &path),
     );
-    let branch = branch_r.0;
+    let branch = branch_r.0.trim();
     if branch.is_empty() {
         return Json(json!({ "error": "Not a git repository" }));
     }
-    let mut staged: Vec<String> = vec![];
-    let mut modified: Vec<String> = vec![];
-    let mut untracked: Vec<String> = vec![];
-    for line in status_r.0.lines() {
-        if line.len() < 3 {
-            continue;
-        }
-        let xy = &line[..2];
-        let name = &line[3..];
-        let x = xy.as_bytes()[0] as char;
-        let y = xy.as_bytes()[1] as char;
-        if matches!(x, 'M' | 'A' | 'D' | 'R' | 'C') {
-            staged.push(name.to_string());
-        } else if matches!(y, 'M' | 'D') {
-            modified.push(name.to_string());
-        } else if xy == "??" {
-            untracked.push(name.to_string());
-        }
-    }
-    let commits: Vec<Value> = log_r
-        .0
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            let (hash, msg) = if l.len() >= 8 {
-                (&l[..7], &l[8..])
-            } else {
-                (l, "")
-            };
-            json!({ "hash": hash, "msg": msg })
-        })
-        .collect();
+    let GitStatusLists {
+        staged,
+        modified,
+        untracked,
+    } = parse_porcelain_z(&status_r.0);
+    let commits = parse_oneline_log(&log_r.0);
     Json(json!({
         "branch": branch,
         "staged": staged,
         "modified": modified,
         "untracked": untracked,
         "commits": commits,
-        "diff_stat": diff_r.0,
+        "diff_stat": diff_r.0.trim(),
     }))
 }
 
@@ -305,7 +389,7 @@ async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
         let (so, _) = run_git_keep_out(sv(&["status", "--porcelain", "--", f]), path.clone()).await;
         if so.trim_start().starts_with("??") {
             let abs = std::path::Path::new(&path).join(f);
-            let body = std::fs::read_to_string(&abs).unwrap_or_default();
+            let body = read_text_capped(&abs, MAX_EDIT_FILE_BYTES).unwrap_or_default();
             let mut lines: Vec<&str> = body.split('\n').collect();
             if lines.last() == Some(&"") {
                 lines.pop();
@@ -646,6 +730,56 @@ fn search_project(root: &std::path::Path, q: &str, limit: usize) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_editor_reads_only_regular_files_up_to_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("a.txt");
+        std::fs::write(&small, "merhaba").unwrap();
+        assert_eq!(read_text_capped(&small, 64).unwrap(), "merhaba");
+
+        let big = dir.path().join("big.log");
+        std::fs::write(&big, "x".repeat(65)).unwrap();
+        assert!(read_text_capped(&big, 64)
+            .unwrap_err()
+            .contains("too large"));
+        assert!(read_text_capped(dir.path(), 64).is_err(), "a directory");
+
+        #[cfg(unix)]
+        {
+            // Opening a FIFO for reading blocks until a writer shows up.
+            let fifo = dir.path().join("pipe");
+            let made = fleetify_core::process::command("mkfifo")
+                .arg(&fifo)
+                .status();
+            if made.is_ok_and(|s| s.success()) {
+                assert_eq!(
+                    read_text_capped(&fifo, 64).unwrap_err(),
+                    "Not a regular file"
+                );
+            }
+            assert!(read_text_capped(Path::new("/dev/zero"), 64).is_err());
+        }
+    }
+
+    #[test]
+    fn porcelain_status_keeps_the_first_entry_and_multibyte_names() {
+        let out = " M ğüş.rs\0M  staged.rs\0R  new.rs\0old.rs\0?? yeni dosya.txt\0 D gone.rs\0";
+        let lists = parse_porcelain_z(out);
+        assert_eq!(lists.modified, ["ğüş.rs", "gone.rs"]);
+        assert_eq!(lists.staged, ["staged.rs", "new.rs"]);
+        assert_eq!(lists.untracked, ["yeni dosya.txt"]);
+    }
+
+    #[test]
+    fn oneline_log_splits_long_hashes_at_the_space() {
+        let commits =
+            parse_oneline_log("1a2b3c4d5e fix: ünicode başlık\nabc1234 short\nlonelyhash\n");
+        assert_eq!(commits[0]["hash"], "1a2b3c4d5e");
+        assert_eq!(commits[0]["msg"], "fix: ünicode başlık");
+        assert_eq!(commits[1]["hash"], "abc1234");
+        assert_eq!(commits[2]["msg"], "");
+    }
+
     use super::*;
 
     #[test]
