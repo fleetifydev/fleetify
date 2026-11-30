@@ -11,6 +11,7 @@ import { useAppStore } from "@/stores/app-store";
 import { usePluginStore } from "@/stores/plugin-store";
 import { useUpdateStore } from "@/stores/update-store";
 import { clearToken, type AuthUser } from "@/lib/api";
+import { readCachedUser } from "@/lib/cached-user";
 import { handleAuthEvent } from "@/lib/auth-events";
 import { identifyUser, initPostHog, pageview } from "@/lib/posthog";
 import { isIntroComplete } from "@/lib/onboarding-gate";
@@ -249,6 +250,18 @@ export function App() {
         // any port / run mode) goes straight to main.
         const introComplete = await resolveIntroComplete();
         setScreen(introComplete ? "main" : "onboarding-chat");
+      } else if (state.transient) {
+        // The shell couldn't reach the sign-in server (offline at launch,
+        // server down) and kept the saved sign-in. Carry on as the last
+        // signed-in user; requests pick up a fresh token once it's back.
+        const cached = readCachedUser(localStorage.getItem("fleet:user"));
+        if (cached) {
+          setAuthedUser(cached);
+          const introComplete = await resolveIntroComplete();
+          setScreen(introComplete ? "main" : "onboarding-chat");
+        } else {
+          setScreen("splash");
+        }
       } else {
         clearToken();
         localStorage.removeItem("fleet:onboarded");

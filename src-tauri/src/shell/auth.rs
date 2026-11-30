@@ -103,6 +103,56 @@ impl AuthError {
             kind: k.into(),
         }
     }
+
+    /// The request failed without the server judging the sign-in: no
+    /// network, a timeout, the server down or rate limiting. The stored
+    /// sign-in may be perfectly good, so it must survive this.
+    fn is_transient(&self) -> bool {
+        self.kind == TRANSIENT
+    }
+}
+
+/// [`AuthError::kind`] of a failure that says nothing about the sign-in.
+const TRANSIENT: &str = "network";
+
+fn transport_error(e: reqwest::Error) -> AuthError {
+    AuthError::new(e.to_string(), TRANSIENT)
+}
+
+/// The kind of failure an HTTP status means: the server down (5xx), rate
+/// limiting (429) or a request timeout (408) are transient; any other
+/// error status is the server rejecting the request.
+fn status_kind(status: u16) -> &'static str {
+    if status >= 500 || status == 429 || status == 408 {
+        TRANSIENT
+    } else {
+        "auth"
+    }
+}
+
+/// One HTTP client for the auth server, with timeouts: without them a
+/// captive portal or a black-holed network left sign-in calls (and the
+/// backend start that waits on one) hanging until the OS gave up.
+fn http() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+/// The refresh token to keep after a token response: the server may leave
+/// it out when it doesn't rotate refresh tokens, and the old one is still
+/// the one that works.
+fn refresh_token_to_keep(issued: &str, previous: &str) -> String {
+    if issued.is_empty() {
+        previous.to_string()
+    } else {
+        issued.to_string()
+    }
 }
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -201,13 +251,10 @@ async fn decode_token_response(r: reqwest::Response) -> Result<Tokens, AuthError
         }
         return Err(AuthError::new(
             format!("Token endpoint returned {}", status.as_u16()),
-            "auth",
+            status_kind(status.as_u16()),
         ));
     }
-    let j: serde_json::Value = r
-        .json()
-        .await
-        .map_err(|e| AuthError::new(e.to_string(), "auth"))?;
+    let j: serde_json::Value = r.json().await.map_err(transport_error)?;
     Ok(Tokens {
         access_token: j
             .get("access_token")
@@ -362,9 +409,8 @@ pub async fn sign_in() -> Result<Tokens, AuthError> {
         .map_err(|e| AuthError::new(e.to_string(), "auth"))?;
     let code = joined.map_err(|_| AuthError::new("Sign-in timed out.", "auth"))??;
 
-    let client = reqwest::Client::new();
     let res = resource();
-    let r = client
+    let r = http()
         .post(format!("{}/oauth2/token", auth_base()))
         .form(&[
             ("grant_type", "authorization_code"),
@@ -376,10 +422,14 @@ pub async fn sign_in() -> Result<Tokens, AuthError> {
         ])
         .send()
         .await
-        .map_err(|e| AuthError::new(e.to_string(), "auth"))?;
+        .map_err(transport_error)?;
     let tokens = decode_token_response(r).await?;
     *cached().lock().unwrap() = Some(tokens.clone());
-    save_refresh_token(&tokens.refresh_token);
+    // A new sign-in may be another account: drop the previous user's id.
+    *cached_uid().lock().unwrap() = None;
+    if !tokens.refresh_token.is_empty() {
+        save_refresh_token(&tokens.refresh_token);
+    }
     Ok(tokens)
 }
 
@@ -410,9 +460,8 @@ async fn refresh_if_needed(force: bool) -> Result<Tokens, AuthError> {
         .or_else(keyring_get)
         .ok_or_else(|| AuthError::new("No refresh token — call signIn() first.", "auth"))?;
 
-    let client = reqwest::Client::new();
     let res = resource();
-    let r = client
+    let r = http()
         .post(format!("{}/oauth2/token", auth_base()))
         .form(&[
             ("grant_type", "refresh_token"),
@@ -422,8 +471,9 @@ async fn refresh_if_needed(force: bool) -> Result<Tokens, AuthError> {
         ])
         .send()
         .await
-        .map_err(|e| AuthError::new(e.to_string(), "auth"))?;
-    let tokens = decode_token_response(r).await?;
+        .map_err(transport_error)?;
+    let mut tokens = decode_token_response(r).await?;
+    tokens.refresh_token = refresh_token_to_keep(&tokens.refresh_token, &refresh_token);
     *cached().lock().unwrap() = Some(tokens.clone());
     save_refresh_token(&tokens.refresh_token);
     emit_event(serde_json::json!({"kind":"refreshed","expiresAt":tokens.expires_at}));
@@ -451,21 +501,19 @@ pub async fn userinfo() -> Result<serde_json::Value, AuthError> {
         return Ok(noauth_user_value());
     }
     let t = refresh_if_needed(false).await?;
-    let r = reqwest::Client::new()
+    let r = http()
         .get(format!("{}/oauth2/userinfo", auth_base()))
         .bearer_auth(&t.access_token)
         .send()
         .await
-        .map_err(|e| AuthError::new(e.to_string(), "auth"))?;
+        .map_err(transport_error)?;
     if !r.status().is_success() {
         return Err(AuthError::new(
             format!("userinfo failed: {}", r.status().as_u16()),
-            "auth",
+            status_kind(r.status().as_u16()),
         ));
     }
-    r.json()
-        .await
-        .map_err(|e| AuthError::new(e.to_string(), "auth"))
+    r.json().await.map_err(transport_error)
 }
 
 pub async fn sign_out() {
@@ -481,7 +529,7 @@ pub async fn sign_out() {
         .map(|t| t.refresh_token.clone())
         .or_else(keyring_get);
     if let Some(rt) = rt {
-        let _ = reqwest::Client::new()
+        let _ = http()
             .post(format!("{}/oauth2/revoke", auth_base()))
             .form(&[
                 ("token", rt.as_str()),
@@ -515,17 +563,26 @@ pub async fn get_state() -> serde_json::Value {
     if keyring_get().is_none() {
         return serde_json::json!({"signedIn": false});
     }
-    match refresh_if_needed(false).await {
-        Ok(_) => match userinfo().await {
-            Ok(u) => serde_json::json!({"signedIn": true, "user": u}),
-            Err(_) => {
-                keyring_del();
-                emit_event(serde_json::json!({"kind":"signed-out","reason":"refresh-failed"}));
-                serde_json::json!({"signedIn": false})
-            }
-        },
+    let user = match refresh_if_needed(false).await {
+        Ok(_) => userinfo().await,
+        Err(e) => Err(e),
+    };
+    match user {
+        Ok(u) => serde_json::json!({"signedIn": true, "user": u}),
+        // Offline, or the sign-in server is down: the saved sign-in is not
+        // in question. Deleting it here signed the user out of every launch
+        // that happened without a network.
+        Err(e) if e.is_transient() => {
+            tracing::warn!(
+                error = %e,
+                "auth: the sign-in server is unreachable; keeping the saved sign-in"
+            );
+            serde_json::json!({"signedIn": false, "transient": true})
+        }
         Err(_) => {
             keyring_del();
+            *cached().lock().unwrap() = None;
+            *cached_uid().lock().unwrap() = None;
             emit_event(serde_json::json!({"kind":"signed-out","reason":"refresh-failed"}));
             serde_json::json!({"signedIn": false})
         }
@@ -537,11 +594,9 @@ pub async fn get_access_token(force: bool) -> Option<serde_json::Value> {
     if is_no_auth() {
         return Some(serde_json::json!({"token": "noauth", "expiresAt": i64::MAX}));
     }
-    if !force {
-        if let Some(t) = cached().lock().unwrap().clone() {
-            return Some(serde_json::json!({"token": t.access_token, "expiresAt": t.expires_at}));
-        }
-    }
+    // `refresh_if_needed` returns the cached token while it is fresh, and
+    // refreshes it once it has expired: handing out the cached one as is
+    // gave Rust-side callers an expired bearer.
     match refresh_if_needed(force).await {
         Ok(t) => Some(serde_json::json!({"token": t.access_token, "expiresAt": t.expires_at})),
         Err(_) => None,
@@ -586,6 +641,24 @@ mod tests {
         let backend = fleetify_backend::auth::AuthConfig::from_env();
         assert_eq!(auth_base(), backend.auth_base);
         assert_eq!(resource(), backend.expected_audience);
+    }
+
+    #[test]
+    fn only_a_server_rejection_counts_against_the_sign_in() {
+        for transient in [500, 502, 503, 504, 429, 408] {
+            assert_eq!(status_kind(transient), TRANSIENT, "{transient}");
+        }
+        for rejected in [400, 401, 403] {
+            assert_eq!(status_kind(rejected), "auth", "{rejected}");
+        }
+        assert!(AuthError::new("x", TRANSIENT).is_transient());
+        assert!(!AuthError::new("invalid_grant: expired", "auth").is_transient());
+    }
+
+    #[test]
+    fn a_token_response_without_a_refresh_token_keeps_the_old_one() {
+        assert_eq!(refresh_token_to_keep("", "old"), "old");
+        assert_eq!(refresh_token_to_keep("new", "old"), "new");
     }
 
     /// The renderer raises its keychain warning banner on exactly this

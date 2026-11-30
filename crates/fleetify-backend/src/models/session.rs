@@ -211,13 +211,43 @@ pub struct SessionUpdate {
     pub use_worktree: Option<bool>,
     pub account_id: Option<String>,
     pub exec_mode: Option<String>,
-    pub container_id: Option<String>,
-    pub container_workdir: Option<String>,
-    pub container_image: Option<String>,
+    // The container fields can be cleared: JSON `null` is `Some(None)` (set
+    // the column to NULL), an absent field is `None` (leave it). As plain
+    // `Option`s a `null` read as "absent", so "Run locally" or a new recipe
+    // left the old container id in place to be reused.
+    #[serde(default, deserialize_with = "nullable")]
+    pub container_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub container_workdir: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub container_image: Option<Option<String>>,
     pub container_mount_credentials: Option<bool>,
     pub container_source: Option<String>,
-    pub container_file: Option<String>,
-    pub container_service: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub container_file: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub container_service: Option<Option<String>>,
+}
+
+impl SessionUpdate {
+    /// Whether this update changes what the session's container is built
+    /// from (its source, image, Dockerfile or compose service).
+    pub fn changes_container_recipe(&self) -> bool {
+        self.container_source.is_some()
+            || self.container_image.is_some()
+            || self.container_file.is_some()
+            || self.container_service.is_some()
+    }
+}
+
+/// A field that tells "absent" (`None`) from an explicit `null`
+/// (`Some(None)`).
+fn nullable<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 /// `groups` row. Mirrors `Group` in Python.

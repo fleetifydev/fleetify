@@ -37,11 +37,53 @@ fn registry() -> &'static Mutex<HashMap<String, PtyEntry>> {
 struct ProcEntry {
     output: Arc<Mutex<String>>,
     child: std::process::Child,
+    /// The child's stdin, so the renderer can answer a prompt the login
+    /// prints ("Paste code here if prompted >") through [`write`].
+    stdin: Option<std::process::ChildStdin>,
 }
 
 fn proc_registry() -> &'static Mutex<HashMap<String, ProcEntry>> {
     static R: OnceLock<Mutex<HashMap<String, ProcEntry>>> = OnceLock::new();
     R.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// How long a finished child's last output and exit code stay readable.
+const FINISHED_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A child that exited on its own: what it printed and how it ended. Kept for
+/// [`FINISHED_TTL`] so a renderer still learns both when it missed the
+/// `pty:exit:<id>` event (its listener registers asynchronously, and a login
+/// that fails at once exits before that) or read the output just before the
+/// last lines — the ones that say why a sign-in failed.
+struct Finished {
+    output: String,
+    code: i64,
+    at: std::time::Instant,
+}
+
+fn finished() -> &'static Mutex<HashMap<String, Finished>> {
+    static R: OnceLock<Mutex<HashMap<String, Finished>>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn record_finished(id: &str, output: &Arc<Mutex<String>>, code: i64) {
+    let output = output.lock().map(|o| o.clone()).unwrap_or_default();
+    let mut map = finished().lock().unwrap_or_else(|p| p.into_inner());
+    map.retain(|_, f| f.at.elapsed() < FINISHED_TTL);
+    map.insert(
+        id.to_string(),
+        Finished {
+            output,
+            code,
+            at: std::time::Instant::now(),
+        },
+    );
+}
+
+/// What a process has printed, and its exit code once it exited on its own.
+pub enum Output {
+    Running(String),
+    Exited { output: String, code: i64 },
 }
 
 /// Spawn `program args` with piped stdout+stderr (NOT a PTY) and stream both
@@ -52,7 +94,8 @@ fn proc_registry() -> &'static Mutex<HashMap<String, ProcEntry>> {
 /// clean, whereas a ConPTY wraps everything in cursor-positioning escape codes
 /// that mangle the URL. Inherits the parent environment (the System account's
 /// real HOME) plus any `env` overrides; `std::process::Command` inherits env by
-/// default, so we only layer overrides on top.
+/// default, so we only layer overrides on top. Stdin stays open for [`write`]:
+/// Claude Code's login falls back to a pasted code.
 pub fn spawn_piped(
     app: AppHandle,
     program: String,
@@ -62,7 +105,7 @@ pub fn spawn_piped(
 ) -> Result<String, String> {
     let mut cmd = fleetify_core::process::command(&program);
     cmd.args(&args)
-        .stdin(std::process::Stdio::null())
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     if let Some(c) = cwd {
@@ -76,6 +119,7 @@ pub fn spawn_piped(
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let id = uuid::Uuid::new_v4().to_string();
     let output = Arc::new(Mutex::new(String::new()));
+    let stdin = child.stdin.take();
 
     // Drain stdout AND stderr into the shared buffer (capped tail). grok writes
     // to stderr; capture both so nothing is missed.
@@ -114,10 +158,14 @@ pub fn spawn_piped(
         });
     }
 
-    proc_registry()
-        .lock()
-        .unwrap()
-        .insert(id.clone(), ProcEntry { output, child });
+    proc_registry().lock().unwrap().insert(
+        id.clone(),
+        ProcEntry {
+            output,
+            child,
+            stdin,
+        },
+    );
 
     // Exit-watch: poll for the child's exit, emit pty:exit:<id>, then reap.
     let id_exit = id.clone();
@@ -131,7 +179,11 @@ pub fn spawn_piped(
         match entry.child.try_wait() {
             Ok(Some(status)) => {
                 let code = status.code().unwrap_or(-1) as i64;
+                // Give the pump threads a moment to drain the last lines.
+                let output = entry.output.clone();
                 drop(guard);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                record_finished(&id_exit, &output, code);
                 let _ = app_exit.emit(
                     &format!("pty:exit:{id_exit}"),
                     json!({ "id": id_exit, "exitCode": code }),
@@ -301,7 +353,10 @@ pub fn spawn_argv(
             match entry.child.try_wait() {
                 Ok(Some(status)) => {
                     let code = status.exit_code() as i64;
+                    let output = entry.output.clone();
                     drop(guard);
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    record_finished(&id_exit, &output, code);
                     let _ = app_exit.emit(
                         &format!("pty:exit:{id_exit}"),
                         json!({ "id": id_exit, "exitCode": code }),
@@ -322,31 +377,60 @@ pub fn spawn_argv(
     Ok(id)
 }
 
+/// Send one line of input, ended the way the process reads a line: Enter
+/// (`\r`) for a PTY, a newline for a piped child.
+pub fn submit_line(id: &str, text: &str) -> Result<(), String> {
+    let is_pty = registry().lock().unwrap().contains_key(id);
+    write(id, &format!("{text}{}", if is_pty { "\r" } else { "\n" }))
+}
+
+/// Send input to a PTY, or to a piped child's stdin.
 pub fn write(id: &str, data: &str) -> Result<(), String> {
-    let mut guard = registry().lock().unwrap();
+    if let Some(entry) = registry().lock().unwrap().get_mut(id) {
+        return std::io::Write::write_all(&mut entry.writer, data.as_bytes())
+            .map_err(|e| e.to_string());
+    }
+    let mut guard = proc_registry().lock().unwrap();
     let entry = guard
         .get_mut(id)
         .ok_or_else(|| "unknown pty id".to_string())?;
-    std::io::Write::write_all(&mut entry.writer, data.as_bytes()).map_err(|e| e.to_string())
+    let stdin = entry
+        .stdin
+        .as_mut()
+        .ok_or_else(|| "process has no stdin".to_string())?;
+    std::io::Write::write_all(stdin, data.as_bytes())
+        .and_then(|_| std::io::Write::flush(stdin))
+        .map_err(|e| e.to_string())
 }
 
-/// All output a PTY (or piped proc) has emitted so far (capped tail). `None`
-/// once the child has exited and its entry was reaped. Lets a renderer recover
-/// output printed before its `pty:data:<id>` listener finished registering.
-pub fn snapshot(id: &str) -> Option<String> {
+/// All output a PTY (or piped proc) has emitted so far (capped tail), and its
+/// exit code once it exited on its own (for [`FINISHED_TTL`]). `None` for an
+/// unknown id, a killed one, or one that finished long ago. Lets a renderer
+/// recover output printed before its `pty:data:<id>` listener registered.
+pub fn snapshot(id: &str) -> Option<Output> {
     if let Some(s) = registry()
         .lock()
         .unwrap()
         .get(id)
         .map(|e| e.output.lock().unwrap().clone())
     {
-        return Some(s);
+        return Some(Output::Running(s));
     }
-    proc_registry()
+    if let Some(s) = proc_registry()
         .lock()
         .unwrap()
         .get(id)
         .map(|e| e.output.lock().unwrap().clone())
+    {
+        return Some(Output::Running(s));
+    }
+    let map = finished().lock().unwrap_or_else(|p| p.into_inner());
+    map.get(id)
+        .filter(|f| f.at.elapsed() < FINISHED_TTL)
+        .map(|f| Output::Exited {
+            output: f.output.clone(),
+            code: f.code,
+        })
 }
 
 pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -363,6 +447,16 @@ pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Stop every process [`spawn_piped`] started (in-chat logins). A PTY's
+/// child gets SIGHUP when the app's end of it closes; a piped child doesn't,
+/// and a login waiting for its browser callback would outlive the app.
+pub fn kill_piped() {
+    let mut registry = proc_registry().lock().unwrap_or_else(|p| p.into_inner());
+    for (_, mut entry) in registry.drain() {
+        let _ = entry.child.kill();
+    }
+}
+
 pub fn kill(id: &str) -> Result<(), String> {
     if let Some(mut entry) = registry().lock().unwrap().remove(id) {
         let _ = entry.child.kill();
@@ -372,4 +466,25 @@ pub fn kill(id: &str) -> Result<(), String> {
         let _ = entry.child.kill();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_that_exited_keeps_its_last_output_and_exit_code() {
+        let output = Arc::new(Mutex::new(
+            "Opening browser…\nError: the sign-in was denied\n".to_string(),
+        ));
+        record_finished("test-finished-login", &output, 1);
+        match snapshot("test-finished-login") {
+            Some(Output::Exited { output, code }) => {
+                assert_eq!(code, 1);
+                assert!(output.ends_with("the sign-in was denied\n"));
+            }
+            _ => panic!("expected the finished child's output"),
+        }
+        assert!(snapshot("test-never-spawned").is_none());
+    }
 }

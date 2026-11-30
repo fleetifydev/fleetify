@@ -7,7 +7,8 @@
 //! calls use the link's access_token directly from this module.
 //!
 //! Surface (5 IPC commands + 2 events):
-//!   - `github:getLink`           → `{ ok, link, error? }`
+//!   - `github:getLink`           → `{ ok, link, error? }` (every `link`
+//!     sent over IPC goes through `public_link`: no tokens)
 //!   - `github:beginOAuth`        → `{ ok, link? , code? , error? }`
 //!   - `github:refreshLink`       → `{ ok, link? , code? , error? }`
 //!   - `github:disconnect`        → `{ ok }`
@@ -143,9 +144,24 @@ fn get_device_id(app: &AppHandle) -> String {
     id
 }
 
+/// The link as the renderer may see it: the keychain record without its
+/// access and refresh tokens. REST calls happen in this module, so nothing
+/// on the other side of IPC needs them, and none of it should hold them.
+pub fn public_link(link: &Value) -> Value {
+    let mut link = link.clone();
+    if let Some(fields) = link.as_object_mut() {
+        fields.remove("access_token");
+        fields.remove("refresh_token");
+    }
+    link
+}
+
 // ── Broadcast (Tauri emit ≡ Electron broadcastLinkChanged) ────────
 fn broadcast_link_changed(app: &AppHandle, link: Option<&Value>) {
-    let _ = app.emit("github-link-changed", json!({ "link": link }));
+    let _ = app.emit(
+        "github-link-changed",
+        json!({ "link": link.map(public_link) }),
+    );
 }
 fn broadcast_browser_fallback(app: &AppHandle, url: &str) {
     let _ = app.emit("github-link-browser-fallback", json!({ "url": url }));
@@ -277,7 +293,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
                 target: LOG_TARGET,
                 "begin_oauth: instant relink (status=linked) — skipped browser"
             );
-            return json!({ "ok": true, "link": link });
+            return json!({ "ok": true, "link": public_link(&link) });
         }
     }
 
@@ -444,7 +460,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
                     elapsed_s = started.elapsed().as_secs(),
                     "begin_oauth: completed successfully"
                 );
-                break json!({ "ok": true, "link": link });
+                break json!({ "ok": true, "link": public_link(&link) });
             }
             other => {
                 tracing::debug!(target: LOG_TARGET, poll = poll_n, status = %other, "begin_oauth: unknown body.status, retrying");
@@ -582,7 +598,7 @@ pub async fn refresh_link(app: AppHandle) -> Value {
         return fail("KEYCHAIN", &e.to_string());
     }
     broadcast_link_changed(&app, Some(&updated));
-    json!({ "ok": true, "link": updated })
+    json!({ "ok": true, "link": public_link(&updated) })
 }
 
 pub async fn disconnect(app: AppHandle) {
@@ -891,6 +907,18 @@ fn urlencoding_minimal(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_link_sent_to_the_renderer_carries_no_tokens() {
+        let link = serde_json::json!({
+            "access_token": "gho_x", "refresh_token": "ghr_y",
+            "github_login": "octocat", "installation_id": 7
+        });
+        assert_eq!(
+            super::public_link(&link),
+            serde_json::json!({"github_login": "octocat", "installation_id": 7})
+        );
+    }
+
     use super::*;
 
     #[test]

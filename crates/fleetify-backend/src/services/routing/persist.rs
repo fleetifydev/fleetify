@@ -250,17 +250,17 @@ pub struct RoutingResolution {
 ///    user would see their agent/model swap to the manual fields under
 ///    them. The pin is per-session sticky; the master toggle only gates
 ///    *new* routing decisions.
-/// 2. Orchestrator is disabled AND no pin → use the caller-supplied
-///    `manual_tool` + `manual_model` (`session.tool` / `session.model_name`).
-///    No DB write.
+/// 2. No pin, and the orchestrator is disabled or `manual_tool` isn't a
+///    routable agent → use the caller-supplied `manual_tool` + `manual_model`
+///    (`session.tool` / `session.model_name`). No DB write.
 /// 3. Orchestrator enabled and session has no pin → call `route()`, insert
 ///    a `routing_decisions` row, UPDATE the session's `pinned_*` columns,
 ///    emit a `routing_decision` telemetry event, return the new id.
 ///
-/// `manual_tool` MUST be one of `"claude-code" | "openai" | "gemini-api" | "codex-cli"`;
-/// anything else falls through to `AgentKind::Claude` so we never crash on
-/// a row with a bogus tool string (the chat handler already rejects unknown
-/// tools earlier in the flow, so this is purely defensive).
+/// Only the tools [`str_to_agent_kind`] knows are routed. Any other
+/// `manual_tool` (opencode, cursor-cli, ollama, deepseek, …) keeps its pin or
+/// its manual model and never reaches branch 3; `agent` is then
+/// `AgentKind::Claude` as a stand-in, since the type has no variant for it.
 pub async fn resolve_routing_for_turn(
     pool: &SqlitePool,
     routing: &Arc<RoutingOrchestrator>,
@@ -290,12 +290,22 @@ pub async fn resolve_routing_for_turn(
     // as missing so we fall through to Branch 2 (routing off ⇒ honor
     // manual_tool/manual_model) or Branch 3 (route fresh) and pin the
     // correct identity on the way out.
+    //
+    // "Agrees" is by tool id first, by `AgentKind` second. Most tools
+    // have no `AgentKind` (opencode, cursor-cli, ollama, deepseek, …) and
+    // their sessions are pinned to the tool's own id, so comparing kinds
+    // alone never matched them; and an unknown pin agent must not default
+    // to Claude here, or another tool's model would pass for a Claude pin.
+    // The kind comparison keeps the legacy "claude" id matching
+    // "claude-code".
+    let manual_kind = str_to_agent_kind(manual_tool);
     if let (Some(agent_str), Some(model)) = (pin.agent.as_deref(), pin.model.as_deref()) {
-        let agent = str_to_agent_kind(agent_str).unwrap_or(AgentKind::Claude);
-        let manual_kind = str_to_agent_kind(manual_tool);
-        if Some(agent) == manual_kind {
+        let pin_kind = str_to_agent_kind(agent_str);
+        if agent_str == manual_tool || (pin_kind.is_some() && pin_kind == manual_kind) {
             return RoutingResolution {
-                agent,
+                // No `AgentKind` for the tool: Claude stands in, as in
+                // Branch 2. The bridge is built from `session.tool`.
+                agent: pin_kind.unwrap_or(AgentKind::Claude),
                 model: model.to_string(),
                 decision_id: pin.decision_id,
                 freshly_routed: false,
@@ -316,20 +326,36 @@ pub async fn resolve_routing_for_turn(
     // Branch 2: orchestrator master toggle off AND no pin → pass through
     // to the user's manual selection. (A pinned session does NOT reach
     // this branch — see comment on Branch 1.)
-    if !routing.enabled() {
-        let agent = str_to_agent_kind(manual_tool).unwrap_or(AgentKind::Claude);
-        return RoutingResolution {
-            agent,
-            model: manual_model.unwrap_or_default().to_string(),
-            decision_id: None,
-            freshly_routed: false,
-            base_url_override: None,
-            extra_headers: http::HeaderMap::new(),
-            tool_override: None,
-        };
-    }
+    //
+    // A tool with no `AgentKind` passes through as well, as it does in
+    // `resolve_routing_for_dispatch`: the routers only know model tiers
+    // for the routable agents, so routing it would hand (say) an Ollama
+    // session a Claude tier as its model override.
+    let manual_agent = match manual_kind {
+        Some(kind) if routing.enabled() => kind,
+        _ => {
+            return RoutingResolution {
+                agent: manual_kind.unwrap_or(AgentKind::Claude),
+                model: manual_model.unwrap_or_default().to_string(),
+                decision_id: None,
+                freshly_routed: false,
+                base_url_override: None,
+                extra_headers: http::HeaderMap::new(),
+                tool_override: None,
+            };
+        }
+    };
 
     // Branch 3: route now, persist, pin.
+    //
+    // The decision picks a model tier for the session's own agent: the
+    // bridge is built from `session.tool` and can't be swapped mid-turn,
+    // so a pick for another agent would be pinned, mismatch
+    // `session.tool` on the next turn and be routed all over again.
+    let task = RoutingTask {
+        allowed_agents: vec![manual_agent],
+        ..task
+    };
     let outcome = routing.route(&task, &[]).await;
     let decision_id = uuid::Uuid::new_v4().to_string();
     let agent_str = agent_kind_to_str(outcome.decision.agent);
@@ -1106,5 +1132,207 @@ mod tests {
         assert_eq!(res.model, "gpt-5.2");
         assert!(res.decision_id.is_none());
         assert!(!res.freshly_routed);
+    }
+
+    /// Seed a session row the way `create_session` + its pin seed leave
+    /// it: `tool` / `model_name` set, and (when `pin` is given) the pin
+    /// columns pointing at an (agent, model) with no decision row.
+    async fn seed_session_with_pin(
+        pool: &SqlitePool,
+        id: &str,
+        tool: &str,
+        model: &str,
+        pin: Option<(&str, &str)>,
+    ) {
+        sqlx::query(
+            "INSERT INTO sessions (id, title, project_path, group_path, tool, model_name, command, status, \
+             permission_mode, session_mode, pinned, order_idx, created_at, budget_used, \
+             pinned_agent, pinned_model) \
+             VALUES (?,'t','/p','',?,?,'','idle','default','new',0,0,'2026-01-01',0.0,?,?)",
+        )
+        .bind(id)
+        .bind(tool)
+        .bind(model)
+        .bind(pin.map(|p| p.0))
+        .bind(pin.map(|p| p.1))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn chat_task(session_id: &str, allowed: Vec<AgentKind>) -> RoutingTask {
+        use crate::services::routing::traits::WorkspaceHints;
+        RoutingTask {
+            flow: TaskFlow::Chat {
+                session_id: session_id.into(),
+            },
+            user_prompt: "hi".into(),
+            conversation_history: None,
+            workspace_context: WorkspaceHints::default(),
+            user_hint: None,
+            allowed_agents: allowed,
+            budget_remaining: None,
+        }
+    }
+
+    async fn routing_decision_count(pool: &SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM routing_decisions")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// A session on a tool outside the routing `AgentKind`s (Ollama,
+    /// OpenCode, DeepSeek, …) is pinned to that tool's own id. The pin
+    /// must count as matching `session.tool`: it used to be compared by
+    /// `AgentKind` only, so it never matched and every turn logged the
+    /// "stale pin" warning and fell through.
+    #[tokio::test]
+    async fn pin_for_unroutable_tool_matches_session_tool() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        // The pin's model differs from `model_name` only so the test can
+        // tell Branch 1 (the pin) from Branch 2 (the manual fields).
+        seed_session_with_pin(
+            &pool,
+            "s-ollama",
+            "ollama",
+            "llama3.3",
+            Some(("ollama", "qwen3-coder")),
+        )
+        .await;
+
+        let orch = RoutingOrchestrator::with_empty_defaults(false);
+        let res = resolve_routing_for_turn(
+            &pool,
+            &orch,
+            "s-ollama",
+            "ollama",
+            Some("llama3.3"),
+            // chat.rs hands every tool it doesn't know [Claude].
+            chat_task("s-ollama", vec![AgentKind::Claude]),
+        )
+        .await;
+        assert_eq!(res.model, "qwen3-coder");
+        assert!(!res.freshly_routed);
+    }
+
+    /// With routing ON, a pinned session on an unroutable tool must stay
+    /// on its own model. It used to fall to Branch 3, which routed among
+    /// `[Claude]`, pinned `claude-code` + a Claude tier and returned that
+    /// tier as the model override: an Ollama session asked Ollama for
+    /// `claude-haiku-*`, and wrote a decision row on every turn.
+    #[tokio::test]
+    async fn pinned_unroutable_tool_is_not_rerouted_when_routing_enabled() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        seed_session_with_pin(
+            &pool,
+            "s-deepseek",
+            "deepseek",
+            "deepseek-chat",
+            Some(("deepseek", "deepseek-chat")),
+        )
+        .await;
+
+        let orch = RoutingOrchestrator::with_empty_defaults(true);
+        let res = resolve_routing_for_turn(
+            &pool,
+            &orch,
+            "s-deepseek",
+            "deepseek",
+            Some("deepseek-chat"),
+            chat_task("s-deepseek", vec![AgentKind::Claude]),
+        )
+        .await;
+        assert_eq!(res.model, "deepseek-chat");
+        assert!(!res.freshly_routed);
+        assert_eq!(routing_decision_count(&pool).await, 0);
+        let pin = load_session_pin(&pool, "s-deepseek").await;
+        assert_eq!(pin.agent.as_deref(), Some("deepseek"));
+        assert_eq!(pin.model.as_deref(), Some("deepseek-chat"));
+    }
+
+    /// With routing ON and no pin yet (a session created without a
+    /// model), an unroutable tool passes through to the manual fields
+    /// like `resolve_routing_for_dispatch` does: no decision row, no pin
+    /// to a Claude tier the tool can't run.
+    #[tokio::test]
+    async fn unpinned_unroutable_tool_passes_through_when_routing_enabled() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        seed_session_with_pin(&pool, "s-opencode", "opencode", "big-pickle", None).await;
+
+        let orch = RoutingOrchestrator::with_empty_defaults(true);
+        let res = resolve_routing_for_turn(
+            &pool,
+            &orch,
+            "s-opencode",
+            "opencode",
+            Some("big-pickle"),
+            chat_task("s-opencode", vec![AgentKind::Claude]),
+        )
+        .await;
+        assert_eq!(res.model, "big-pickle");
+        assert!(!res.freshly_routed);
+        assert!(res.decision_id.is_none());
+        assert_eq!(routing_decision_count(&pool).await, 0);
+        let pin = load_session_pin(&pool, "s-opencode").await;
+        assert!(pin.agent.is_none());
+        assert!(pin.model.is_none());
+    }
+
+    /// A pin left by an unroutable tool must not be read as a Claude pin
+    /// once the session moves to Claude Code: an unknown pin agent used
+    /// to default to `AgentKind::Claude` and so "matched" `claude-code`,
+    /// handing Claude Code the other tool's model.
+    #[tokio::test]
+    async fn stale_unroutable_pin_does_not_match_claude() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        seed_session_with_pin(
+            &pool,
+            "s-moved",
+            "claude-code",
+            "claude-sonnet-4-6",
+            Some(("ollama", "llama3.3")),
+        )
+        .await;
+
+        let orch = RoutingOrchestrator::with_empty_defaults(false);
+        let res = resolve_routing_for_turn(
+            &pool,
+            &orch,
+            "s-moved",
+            "claude-code",
+            Some("claude-sonnet-4-6"),
+            chat_task("s-moved", vec![AgentKind::Claude]),
+        )
+        .await;
+        assert_eq!(res.agent, AgentKind::Claude);
+        assert_eq!(res.model, "claude-sonnet-4-6");
+    }
+
+    /// A routed turn picks a model tier for the session's own agent. The
+    /// bridge is built from `session.tool` and can't be swapped mid-turn,
+    /// so a decision for another agent (chat.rs passes `[Claude]` for the
+    /// tools it doesn't list, `gemini-api` and `kimi-code` among them)
+    /// would pin `claude-code` on a Gemini session and re-route it on
+    /// every later turn.
+    #[tokio::test]
+    async fn routed_turn_stays_on_the_session_agent() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        seed_session_with_pin(&pool, "s-gemini", "gemini-api", "gemini-2.5-pro", None).await;
+
+        let orch = RoutingOrchestrator::with_empty_defaults(true);
+        let res = resolve_routing_for_turn(
+            &pool,
+            &orch,
+            "s-gemini",
+            "gemini-api",
+            Some("gemini-2.5-pro"),
+            chat_task("s-gemini", vec![AgentKind::Claude]),
+        )
+        .await;
+        assert_eq!(res.agent, AgentKind::Gemini);
+        assert!(res.freshly_routed);
+        let pin = load_session_pin(&pool, "s-gemini").await;
+        assert_eq!(pin.agent.as_deref(), Some("gemini-api"));
     }
 }

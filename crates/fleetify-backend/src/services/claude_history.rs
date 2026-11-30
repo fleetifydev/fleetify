@@ -245,6 +245,13 @@ pub fn scan_sessions(project_path: &str) -> Vec<ClaudeSessionPreview> {
 /// Capped to `MAX_RETURNED` entries (newest first) so the picker stays snappy.
 pub fn scan_sessions_all_accounts(project_path: Option<&str>) -> Vec<ClaudeSessionPreview> {
     let mut out: Vec<ClaudeSessionPreview> = Vec::new();
+    let mut found: Vec<(
+        std::time::SystemTime,
+        String,
+        PathBuf,
+        String,
+        Option<String>,
+    )> = Vec::new();
     let home = home();
 
     // Build the list of (label, config_dir) pairs we'll walk.
@@ -288,6 +295,9 @@ pub fn scan_sessions_all_accounts(project_path: Option<&str>) -> Vec<ClaudeSessi
             let Ok(rd) = std::fs::read_dir(&project_dir) else {
                 continue;
             };
+            // Once per project, not once per transcript: it may read the
+            // project's sessions-index.json.
+            let project = project_path_for_dir(&project_dir);
             for entry in rd.flatten() {
                 let p = entry.path();
                 if p.extension().and_then(|s| s.to_str()) != Some("jsonl") {
@@ -296,26 +306,36 @@ pub fn scan_sessions_all_accounts(project_path: Option<&str>) -> Vec<ClaudeSessi
                 let Some(session_id) = p.file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };
-                let mtime = match entry.metadata().and_then(|m| m.modified()) {
-                    Ok(t) => chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339(),
-                    Err(_) => chrono::Utc::now().to_rfc3339(),
-                };
-                let summary = first_user_text(&p).unwrap_or_else(|| "No preview".to_string());
-                out.push(ClaudeSessionPreview {
-                    session_id: session_id.to_string(),
-                    summary,
-                    updated_at: mtime,
-                    account_label: Some(label.clone()),
-                    project_path: project_path_for_dir(&project_dir),
-                });
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or_else(|_| std::time::SystemTime::now());
+                found.push((
+                    modified,
+                    session_id.to_string(),
+                    p,
+                    label.clone(),
+                    project.clone(),
+                ));
             }
         }
     }
     // Newest first across all accounts + cap so a user with hundreds of
     // transcripts (we've seen 100+ per account) doesn't ship a megabyte of
-    // history through the resume picker's tiny menu.
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    out.truncate(MAX_RETURNED);
+    // history through the resume picker's tiny menu. Capped BEFORE reading
+    // any transcript: the preview used to be read from every file, all of
+    // them in full, to then show the newest 120 (hundreds of MB per open).
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    found.truncate(MAX_RETURNED);
+    for (modified, session_id, path, label, project) in found {
+        out.push(ClaudeSessionPreview {
+            session_id,
+            summary: first_user_text(&path).unwrap_or_else(|| "No preview".to_string()),
+            updated_at: chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339(),
+            account_label: Some(label),
+            project_path: project,
+        });
+    }
     out
 }
 
@@ -475,11 +495,22 @@ fn find_claude_project_dirs_prefix(config_dir: &Path, path: &str) -> Vec<PathBuf
     out
 }
 
+/// How far into a transcript to look for its first prompt. The prompt is
+/// almost always among the first lines; a transcript that has none there
+/// shows "No preview" instead of being read to the end.
+const PREVIEW_SCAN_BYTES: u64 = 2 * 1024 * 1024;
+
 /// First meaningful user-prompt preview from a JSONL transcript,
 /// capped at 120 chars. Skip-prefixes match Python `_SKIP_PREFIXES`.
+/// Reads line by line and stops at the first prompt: reading the whole
+/// file first cost as much as the transcript was long.
 pub fn first_user_text(jsonl_path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(jsonl_path).ok()?;
-    for raw in text.lines() {
+    use std::io::{BufRead, Read};
+    let file = std::fs::File::open(jsonl_path).ok()?;
+    let reader = std::io::BufReader::new(file.take(PREVIEW_SCAN_BYTES));
+    for raw in reader.split(b'\n') {
+        let Ok(raw) = raw else { break };
+        let raw = String::from_utf8_lossy(&raw);
         let line = raw.trim();
         if line.is_empty() {
             continue;
@@ -889,6 +920,54 @@ mod tests {
         ]);
         let s = first_user_text(f.path()).unwrap();
         assert_eq!(s, "actual prompt");
+    }
+
+    #[test]
+    fn the_resume_picker_lists_the_newest_transcripts_across_accounts() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let total = MAX_RETURNED + 5;
+        for i in 0..total {
+            let account = if i % 2 == 0 { ".claude" } else { ".claude-2" };
+            let dir = tmp.path().join(account).join("projects").join("-work-p");
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("s{i:03}.jsonl"));
+            let line = format!(r#"{{"type":"user","message":{{"content":"prompt {i}"}}}}"#);
+            std::fs::write(&path, line).unwrap();
+            let f = std::fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(base + std::time::Duration::from_secs(i as u64))
+                .unwrap();
+        }
+        let rows = scan_sessions_all_accounts(None);
+        assert_eq!(rows.len(), MAX_RETURNED);
+        assert_eq!(rows[0].session_id, format!("s{:03}", total - 1));
+        assert_eq!(rows[0].summary, format!("prompt {}", total - 1));
+        assert_eq!(
+            rows.last().unwrap().session_id,
+            "s005",
+            "the five oldest are left out"
+        );
+        assert!(rows
+            .iter()
+            .any(|r| r.account_label.as_deref() == Some(".claude-2")));
+    }
+
+    #[test]
+    fn a_preview_is_looked_for_only_near_the_start_of_a_transcript() {
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        use std::io::Write;
+        let filler = format!(r#"{{"type":"system","text":"{}"}}"#, "x".repeat(1024));
+        for _ in 0..(PREVIEW_SCAN_BYTES / 1024 + 10) {
+            writeln!(f, "{filler}").unwrap();
+        }
+        writeln!(f, r#"{{"type":"user","message":{{"content":"too far"}}}}"#).unwrap();
+        assert_eq!(first_user_text(f.path()), None);
     }
 
     #[test]

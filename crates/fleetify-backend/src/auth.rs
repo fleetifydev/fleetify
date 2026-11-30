@@ -159,11 +159,19 @@ struct JwksDoc {
 }
 
 const JWKS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// After a fetch, how long before the JWKS is fetched again for a refresh
+/// or an unknown `kid`. Without it, every request went to the network
+/// while the identity provider was down (one after another, each up to the
+/// 10 s timeout, behind the refresh lock), and every token with an unknown
+/// `kid` forced a fetch of its own.
+const JWKS_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 pub struct JwksCache {
     url: String,
     keys: RwLock<HashMap<String, Arc<DecodingKey>>>,
     fetched_at: RwLock<Option<Instant>>,
+    /// When the last fetch ran, and whether it worked.
+    last_attempt: RwLock<Option<(Instant, bool)>>,
     refresh_lock: tokio::sync::Mutex<()>,
 }
 
@@ -173,8 +181,17 @@ impl JwksCache {
             url: url.into(),
             keys: RwLock::new(HashMap::new()),
             fetched_at: RwLock::new(None),
+            last_attempt: RwLock::new(None),
             refresh_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    fn has_keys(&self) -> bool {
+        !self
+            .keys
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     fn is_stale(&self) -> bool {
@@ -186,7 +203,15 @@ impl JwksCache {
 
     pub async fn get_signing_key(&self, kid: &str) -> Result<Option<Arc<DecodingKey>>, AuthError> {
         if self.is_stale() {
-            self.refresh(false, None).await?;
+            // A day-old JWKS whose refresh fails still holds good keys: keep
+            // using them. Failing here turned every API call into a 503
+            // once the app had run a day without reaching the provider (a
+            // laptop gone offline). Only an empty cache is an error.
+            if let Err(e) = self.refresh(false, None).await {
+                if !self.has_keys() {
+                    return Err(e);
+                }
+            }
         }
         if let Some(k) = self.keys.read().unwrap_or_else(|e| e.into_inner()).get(kid) {
             return Ok(Some(k.clone()));
@@ -218,16 +243,25 @@ impl JwksCache {
                 }
             }
         }
-        let resp = reqwest::Client::new()
-            .get(&self.url)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|_| AuthError::JwksUnreachable)?;
-        if !resp.status().is_success() {
-            return Err(AuthError::JwksUnreachable);
+        // Fetched a moment ago (by us or a sibling we queued behind): answer
+        // with that outcome instead of going to the network again.
+        let recent = *self.last_attempt.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, ok)) = recent {
+            if at.elapsed() < JWKS_RETRY_AFTER {
+                return if ok {
+                    Ok(())
+                } else {
+                    Err(AuthError::JwksUnreachable)
+                };
+            }
         }
-        let doc: JwksDoc = resp.json().await.map_err(|_| AuthError::JwksUnreachable)?;
+        let fetched = self.fetch().await;
+        *self.last_attempt.write().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), fetched.is_ok()));
+        if fetched.is_err() {
+            tracing::warn!(target: "fleetify.auth", url = %self.url, "JWKS fetch failed");
+        }
+        let doc = fetched?;
 
         let mut new_keys: HashMap<String, Arc<DecodingKey>> = HashMap::new();
         for jwk in doc.keys {
@@ -260,6 +294,19 @@ impl JwksCache {
         *self.keys.write().unwrap_or_else(|e| e.into_inner()) = new_keys;
         *self.fetched_at.write().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         Ok(())
+    }
+
+    async fn fetch(&self) -> Result<JwksDoc, AuthError> {
+        let resp = reqwest::Client::new()
+            .get(&self.url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|_| AuthError::JwksUnreachable)?;
+        if !resp.status().is_success() {
+            return Err(AuthError::JwksUnreachable);
+        }
+        resp.json().await.map_err(|_| AuthError::JwksUnreachable)
     }
 }
 
@@ -552,6 +599,75 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod jwks_cache {
+        use super::*;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        fn jwks_with(kid: &str) -> serde_json::Value {
+            serde_json::json!({ "keys": [{
+                "kty": "OKP", "crv": "Ed25519", "kid": kid,
+                "x": URL_SAFE_NO_PAD.encode([7u8; 32]),
+            }]})
+        }
+
+        async fn server(status: u16, body: serde_json::Value) -> MockServer {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/jwks"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .mount(&server)
+                .await;
+            server
+        }
+
+        fn age(cache: &JwksCache) {
+            let long_ago = Instant::now().checked_sub(JWKS_TTL + JWKS_RETRY_AFTER);
+            *cache.fetched_at.write().unwrap() = long_ago;
+            *cache.last_attempt.write().unwrap() = long_ago.map(|t| (t, true));
+        }
+
+        #[tokio::test]
+        async fn a_stale_cache_keeps_its_keys_when_the_refresh_fails() {
+            let ok = server(200, jwks_with("k1")).await;
+            let cache = JwksCache::new(format!("{}/jwks", ok.uri()));
+            assert!(cache.get_signing_key("k1").await.unwrap().is_some());
+
+            // A day later the provider can't be reached.
+            age(&cache);
+            let down = server(503, serde_json::json!({})).await;
+            let cache = JwksCache {
+                url: format!("{}/jwks", down.uri()),
+                ..cache
+            };
+            assert!(
+                cache.get_signing_key("k1").await.unwrap().is_some(),
+                "the cached key still works"
+            );
+        }
+
+        #[tokio::test]
+        async fn failures_and_unknown_kids_do_not_refetch_on_every_request() {
+            let down = server(503, serde_json::json!({})).await;
+            let cache = JwksCache::new(format!("{}/jwks", down.uri()));
+            for _ in 0..3 {
+                assert!(matches!(
+                    cache.get_signing_key("k1").await,
+                    Err(AuthError::JwksUnreachable)
+                ));
+            }
+            assert_eq!(down.received_requests().await.unwrap().len(), 1);
+
+            let ok = server(200, jwks_with("k1")).await;
+            let cache = JwksCache::new(format!("{}/jwks", ok.uri()));
+            for _ in 0..3 {
+                assert!(cache.get_signing_key("nope").await.unwrap().is_none());
+            }
+            assert!(cache.get_signing_key("k1").await.unwrap().is_some());
+            assert_eq!(ok.received_requests().await.unwrap().len(), 1);
+        }
+    }
 
     #[test]
     fn auth_config_new_derives_prod_urls() {

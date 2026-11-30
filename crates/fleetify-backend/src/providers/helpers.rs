@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(spec.bin, "copilot");
         assert_eq!(spec.kind, super::ProviderKind::Cli);
         assert!(matches!(spec.auth, AuthSpec::None));
-        // OAuth file + 3 env vars = 4 indicators
-        assert_eq!(spec.auth_indicators.len(), 4);
+        // config.json's users list (camelCase + legacy snake_case) + 3 env vars
+        assert_eq!(spec.auth_indicators.len(), 5);
     }
 }

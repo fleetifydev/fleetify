@@ -261,8 +261,9 @@ pub fn run() {
             shell::ipc::providers_set_account_key,
             shell::ipc::providers_get_account_key_preview,
             shell::ipc::providers_delete_account_key,
-            shell::ipc::providers_open_account_login,
             shell::ipc::agent_login_default,
+            shell::ipc::agent_login_submit,
+            shell::ipc::agent_add_provider_key,
             shell::ipc::git_generate_commit_message,
             shell::ipc::git_generate_pr_summary,
             shell::ipc::git_review_diff,
@@ -592,7 +593,27 @@ pub fn run() {
                 };
                 let routing_setup = match app_data_dir {
                     Some(dir) => {
-                        let uid = shell::auth::get_user_id().await;
+                        // The window loads only once the backend is bound, so
+                        // don't let a slow or unreachable sign-in server hold
+                        // it: ask for the user id only when a connected router
+                        // needs it, and not for long. Without it the routers
+                        // fall back to the built-in one until their settings
+                        // are next saved.
+                        let uid = if shell::routing_setup::needs_user_id(&dir) {
+                            let fetched = tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                shell::auth::get_user_id(),
+                            )
+                            .await;
+                            if fetched.is_err() {
+                                tracing::warn!(
+                                    "the sign-in server didn't answer in time; external routers start unresolved"
+                                );
+                            }
+                            fetched.ok().flatten()
+                        } else {
+                            None
+                        };
                         shell::routing_setup::build(&dir, uid.as_deref())
                     }
                     None => {
