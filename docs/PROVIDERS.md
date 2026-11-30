@@ -61,7 +61,12 @@ Ollama Cloud is the exception: like a local Ollama, it is chat only.
 - **OpenRouter** is an aggregator: its full catalog (hundreds of models) is
   discovered live from `GET /api/v1/models` (proxied at
   `GET /providers/openrouter/models`, TTL-cached) and shown with a search box; the
-  static catalog ships only a small curated fallback.
+  static catalog ships only a small curated fallback. Every request to OpenRouter
+  carries its [app-attribution headers](https://openrouter.ai/docs/app-attribution)
+  (`HTTP-Referer: https://fleetify.dev`, `X-OpenRouter-Title: Fleetify`,
+  `X-OpenRouter-Categories: programming-app`), so OpenRouter credits the usage to
+  Fleetify in its public app rankings. They name the app, never the user, and no
+  other provider gets them.
 - **Cloudflare Workers AI** uses a base-URL template with `{account_id}`,
   substituted at dispatch from the saved account id.
 - **Ollama Cloud** is Ollama's hosted service, a sibling of the local Ollama
