@@ -2070,7 +2070,15 @@ pub async fn git_apply_recovery(
     };
 
     let args_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let (rc, out, err) = git::run(
+    // The pull and pushes the user picks run as theirs (hooks, their ssh
+    // command and credentials); a command text from elsewhere doesn't.
+    let profile = if action == "custom-command" {
+        fleetify_core::git::Profile::Fleetify
+    } else {
+        fleetify_core::git::Profile::UserAction
+    };
+    let (rc, out, err) = git::run_as(
+        profile,
         &bin,
         &args_ref,
         &folder_pb,

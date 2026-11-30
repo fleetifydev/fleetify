@@ -13,7 +13,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::git::{run, without_credentials};
+use super::git::{run, run_as, without_credentials};
+use fleetify_core::git::Profile as GitProfile;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -548,7 +549,9 @@ pub async fn create_pr_via_link(
     let mut full_args: Vec<String> = vec!["-c".into(), "credential.helper=".into()];
     full_args.extend(push_args);
     let argv: Vec<&str> = full_args.iter().map(String::as_str).collect();
-    let (rc, _, err) = run("git", &argv, folder, Duration::from_secs(60)).await;
+    // The user's Create PR: their pre-push hook runs, as with git push.
+    let user = GitProfile::UserAction;
+    let (rc, _, err) = run_as(user, "git", &argv, folder, Duration::from_secs(60)).await;
     if rc != 0 {
         let msg = err.replace(&push_url, "https://x-access-token:***@…");
         return fail("PUSH_REJECTED", msg.trim());
