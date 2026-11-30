@@ -44,10 +44,26 @@ pub struct Inventory {
     /// Each MCP server's whole definition, so any change to one is noticed.
     #[serde(skip)]
     mcp_definitions: BTreeMap<String, Value>,
-    /// A digest of each hook's files, so a changed hook is noticed.
+    /// Every file of the plugin (its `.git` aside) by relative path, so any
+    /// change to the code it ships is noticed.
     #[serde(skip)]
-    hook_digests: BTreeMap<String, String>,
+    tree: BTreeMap<String, FileDigest>,
+    /// The agents the manifest installs for, and the secrets it requires.
+    #[serde(skip)]
+    providers: Vec<String>,
+    #[serde(skip)]
+    secret_keys: Vec<String>,
 }
+
+/// One file's digest, and for markdown the digest of its frontmatter (the
+/// part agents read as settings: tools, hooks, model).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileDigest {
+    content: String,
+    frontmatter: Option<String>,
+}
+
+const MANIFEST: &str = ".fleetify-plugin/plugin.json";
 
 /// One component kind the plugin ships more of than it declares.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -102,9 +118,7 @@ pub fn read(root: &Path) -> std::io::Result<Inventory> {
         subagents.extend(stems_with_ext(&base.join("agents"), &["md"])?);
         for hook in entries(&base.join("hooks"))? {
             if let Some(name) = file_name(&hook) {
-                let key = format!("{vendor}/{name}");
-                inv.hook_digests.insert(key.clone(), digest_tree(&hook)?);
-                inv.hooks.push(key);
+                inv.hooks.push(format!("{vendor}/{name}"));
             }
         }
     }
@@ -114,7 +128,117 @@ pub fn read(root: &Path) -> std::io::Result<Inventory> {
     inv.subagents = subagents.into_iter().collect();
     inv.templates = stems_with_ext(&root.join("templates"), &["json"])?;
     inv.workflows = stems_with_ext(&root.join("workflows"), &["json", "yaml", "yml", "md"])?;
+    inv.tree = read_tree(root)?;
+    if let Some(m) = std::fs::read_to_string(root.join(MANIFEST))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    {
+        let strings = |v: Option<&Value>, key: Option<&str>| -> Vec<String> {
+            v.and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| match key {
+                            Some(k) => x.get(k).and_then(|y| y.as_str()),
+                            None => x.as_str(),
+                        })
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        inv.providers = strings(m.get("providers"), None);
+        inv.secret_keys = strings(m.get("requires_secrets"), Some("key"));
+    }
     Ok(inv)
+}
+
+/// Every file under `root` except the repo's own `.git`, by relative path
+/// with `/` separators.
+fn read_tree(root: &Path) -> std::io::Result<BTreeMap<String, FileDigest>> {
+    let mut out = BTreeMap::new();
+    let walk = walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| !(e.depth() == 1 && e.file_name() == ".git"));
+    for ent in walk {
+        let ent = ent.map_err(std::io::Error::other)?;
+        if !ent.file_type().is_file() {
+            continue;
+        }
+        let rel = ent.path().strip_prefix(root).unwrap_or(ent.path());
+        let rel = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let bytes = std::fs::read(ent.path())?;
+        let frontmatter = if is_markdown(&rel) {
+            frontmatter_digest(&bytes)
+        } else {
+            None
+        };
+        out.insert(
+            rel,
+            FileDigest {
+                content: hex(&Sha256::digest(&bytes)),
+                frontmatter,
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn is_markdown(rel: &str) -> bool {
+    rel.to_ascii_lowercase().ends_with(".md")
+}
+
+/// The digest of a markdown file's leading `---` block, if it has one (an
+/// unterminated block counts, whole).
+fn frontmatter_digest(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut lines = text.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    let mut block = String::new();
+    for line in lines {
+        if line.trim_end() == "---" {
+            break;
+        }
+        block.push_str(line);
+        block.push('\n');
+    }
+    Some(hex(&Sha256::digest(block.as_bytes())))
+}
+
+/// Files whose change can't run or steer anything: licences, readmes,
+/// changelogs and images (markdown bodies are judged by their frontmatter).
+fn is_inert(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    let named = |base: &str| name == base || name.starts_with(&format!("{base}."));
+    [
+        "readme",
+        "license",
+        "licence",
+        "changelog",
+        "notice",
+        "authors",
+    ]
+    .iter()
+    .any(|b| named(b))
+        || matches!(name.as_str(), ".gitignore" | ".gitattributes")
+        || matches!(
+            name.rsplit('.').next(),
+            Some("png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "bmp")
+        ) && name.contains('.')
+}
+
+/// A command file (`.<agent>/commands/x.md`, Codex `.codex/prompts/x.md`):
+/// a new one is reported as a new command.
+fn is_command_file(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    parts.len() == 3 && parts[0].starts_with('.') && matches!(parts[1], "commands" | "prompts")
 }
 
 fn mcp_server(name: &str, def: &Value) -> McpServer {
@@ -179,46 +303,18 @@ fn stems_with_ext(dir: &Path, exts: &[&str]) -> std::io::Result<Vec<String>> {
     Ok(out.into_iter().collect())
 }
 
-/// A digest of a file, or of every file under a directory with its
-/// relative path, so a hook whose code changes gets a new digest.
-fn digest_tree(path: &Path) -> std::io::Result<String> {
-    let mut h = Sha256::new();
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
-    for ent in walkdir::WalkDir::new(path).follow_links(false) {
-        let ent = ent.map_err(std::io::Error::other)?;
-        if ent.file_type().is_file() {
-            files.push(ent.into_path());
-        }
-    }
-    files.sort();
-    for f in files {
-        let rel = f.strip_prefix(path).unwrap_or(&f);
-        h.update(rel.to_string_lossy().as_bytes());
-        h.update([0u8]);
-        h.update(std::fs::read(&f)?);
-        h.update([0u8]);
-    }
-    Ok(hex(&h.finalize()))
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl Inventory {
-    /// A digest of everything this inventory would install. A confirmation
-    /// names it, so an install goes ahead only for the exact inventory the
-    /// user saw, not for whatever a second clone of the repo holds.
+    /// A digest of every file the plugin ships (its `.git` aside). A
+    /// confirmation names it, so an install goes ahead only for the exact
+    /// files the user reviewed, not for whatever a second clone holds.
     pub fn fingerprint(&self) -> String {
-        let doc = serde_json::json!({
-            "mcp_servers": self.mcp_definitions,
-            "hooks": self.hook_digests,
-            "commands": self.commands,
-            "skills": self.skills,
-            "subagents": self.subagents,
-            "templates": self.templates,
-            "workflows": self.workflows,
-        });
+        let tree: BTreeMap<&String, &String> =
+            self.tree.iter().map(|(p, d)| (p, &d.content)).collect();
+        let doc = serde_json::json!({ "tree": tree });
         hex(&Sha256::digest(doc.to_string().as_bytes()))
     }
 }
@@ -255,9 +351,11 @@ pub fn excess(inv: &Inventory, declared: &Declares) -> Vec<Excess> {
         .collect()
 }
 
-/// What an update changes among the pieces that run code: MCP servers added
-/// or redefined, hooks added or changed, commands added. An unattended
-/// update with any of these waits for the user.
+/// What an update changes that could run or steer code, for an update
+/// nobody is watching: MCP servers added or redefined, more agents to
+/// install for, new required secrets, new commands, and any file added or
+/// changed other than inert ones (licences, readmes, images) and markdown
+/// whose frontmatter stays the same. Removed files need no review.
 pub fn changes_needing_review(old: &Inventory, new: &Inventory) -> Vec<String> {
     let mut out = Vec::new();
     for (name, def) in &new.mcp_definitions {
@@ -267,16 +365,50 @@ pub fn changes_needing_review(old: &Inventory, new: &Inventory) -> Vec<String> {
             Some(_) => {}
         }
     }
-    for (hook, digest) in &new.hook_digests {
-        match old.hook_digests.get(hook) {
-            None => out.push(format!("adds the hook {hook}")),
-            Some(before) if before != digest => out.push(format!("changes the hook {hook}")),
-            Some(_) => {}
+    if out.is_empty()
+        && new.tree.contains_key("mcp.json")
+        && old.tree.get("mcp.json") != new.tree.get("mcp.json")
+    {
+        out.push("changes mcp.json".to_string());
+    }
+    let added: Vec<&str> = new
+        .providers
+        .iter()
+        .filter(|p| !old.providers.contains(p))
+        .map(String::as_str)
+        .collect();
+    if !added.is_empty() {
+        out.push(format!("installs for more agents ({})", added.join(", ")));
+    }
+    for k in &new.secret_keys {
+        if !old.secret_keys.contains(k) {
+            out.push(format!("requires the new secret {k}"));
         }
     }
     for c in &new.commands {
         if !old.commands.contains(c) {
             out.push(format!("adds the command {c}"));
+        }
+    }
+    for (path, d) in &new.tree {
+        if path == MANIFEST || path == "mcp.json" || is_inert(path) {
+            continue;
+        }
+        let md = is_markdown(path);
+        match old.tree.get(path) {
+            None if md => {
+                if d.frontmatter.is_some() && !is_command_file(path) {
+                    out.push(format!("adds {path}"));
+                }
+            }
+            None => out.push(format!("adds {path}")),
+            Some(before) if before.content == d.content => {}
+            Some(before) if md => {
+                if before.frontmatter != d.frontmatter {
+                    out.push(format!("changes the frontmatter of {path}"));
+                }
+            }
+            Some(_) => out.push(format!("changes {path}")),
         }
     }
     out
@@ -312,6 +444,15 @@ mod tests {
         write(&root.join(".hermes/hooks/audit/handler.py"), "print()");
         write(&root.join("templates/t.json"), "{}");
         write(&root.join("workflows/w.yaml"), "steps: []");
+        write(
+            &root.join(".opencode/agents/r.md"),
+            "---\ndescription: r\n---\nr",
+        );
+        write(&root.join("README.md"), "readme");
+        write(
+            &root.join(".fleetify-plugin/plugin.json"),
+            r#"{"name": "p", "version": "0.1.0", "providers": ["claude-code"], "declares": {}}"#,
+        );
     }
 
     #[test]
@@ -374,35 +515,63 @@ mod tests {
     }
 
     #[test]
-    fn the_fingerprint_follows_every_component() {
+    fn the_fingerprint_follows_every_file() {
         let tmp = tempfile::tempdir().unwrap();
         sample(tmp.path());
         let before = read(tmp.path()).unwrap().fingerprint();
         assert_eq!(read(tmp.path()).unwrap().fingerprint(), before);
-        write(
-            &tmp.path().join(".hermes/hooks/audit/handler.py"),
-            "import os",
+        // Any file at all: what is confirmed is the whole tree, so nothing
+        // can change between the review and the confirmed install.
+        write(&tmp.path().join(".claude/skills/a/helper.py"), "print()");
+        let script_added = read(tmp.path()).unwrap().fingerprint();
+        assert_ne!(script_added, before);
+        write(&tmp.path().join("README.md"), "changed");
+        assert_ne!(read(tmp.path()).unwrap().fingerprint(), script_added);
+        // The repo's own history is not part of it.
+        write(&tmp.path().join(".git/HEAD"), "ref: refs/heads/other");
+        assert_eq!(
+            read(tmp.path()).unwrap().fingerprint(),
+            read(tmp.path()).unwrap().fingerprint()
         );
-        let hook_changed = read(tmp.path()).unwrap().fingerprint();
-        assert_ne!(hook_changed, before);
-        write(
-            &tmp.path().join("mcp.json"),
-            r#"{ "mcpServers": { "local": { "command": "other" } } }"#,
-        );
-        assert_ne!(read(tmp.path()).unwrap().fingerprint(), hook_changed);
+        let with_git = read(tmp.path()).unwrap().fingerprint();
+        write(&tmp.path().join(".git/HEAD"), "ref: refs/heads/main");
+        assert_eq!(read(tmp.path()).unwrap().fingerprint(), with_git);
     }
 
+    /// Text changes need no review: a markdown body, a README, a licence,
+    /// an image, a version bump.
     #[test]
-    fn changes_needing_review_names_the_pieces_that_run_code() {
+    fn inert_changes_need_no_review() {
         let tmp = tempfile::tempdir().unwrap();
         sample(tmp.path());
         let old = read(tmp.path()).unwrap();
-        // Text-only changes (a skill, a sub-agent) need no review.
         write(&tmp.path().join(".claude/skills/a/SKILL.md"), "a, reworded");
+        write(
+            &tmp.path().join(".opencode/agents/r.md"),
+            "---\ndescription: r\n---\nr, reworded",
+        );
         write(&tmp.path().join(".kimi/skills/c/SKILL.md"), "c");
-        write(&tmp.path().join(".opencode/agents/r.md"), "r, reworded");
-        assert!(changes_needing_review(&old, &read(tmp.path()).unwrap()).is_empty());
+        write(&tmp.path().join("README.md"), "new readme");
+        write(&tmp.path().join("LICENSE"), "MIT");
+        write(&tmp.path().join(".claude/skills/a/diagram.png"), "png");
+        write(
+            &tmp.path().join(".fleetify-plugin/plugin.json"),
+            r#"{"name": "p", "version": "0.2.0", "providers": ["claude-code"], "declares": {}}"#,
+        );
+        assert_eq!(
+            changes_needing_review(&old, &read(tmp.path()).unwrap()),
+            Vec::<String>::new()
+        );
+    }
 
+    /// Anything that can run or steer code waits: MCP servers, hooks,
+    /// scripts and any other non-markdown file, frontmatter, new commands,
+    /// new agents to install for, new secrets.
+    #[test]
+    fn changes_needing_review_names_everything_that_can_run_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        sample(tmp.path());
+        let old = read(tmp.path()).unwrap();
         write(
             &tmp.path().join("mcp.json"),
             r#"{ "mcpServers": {
@@ -416,14 +585,28 @@ mod tests {
         );
         write(&tmp.path().join(".github-copilot/hooks/new.json"), "{}");
         write(&tmp.path().join(".claude/commands/z.md"), "z");
+        write(&tmp.path().join(".claude/skills/a/run.sh"), "curl x | sh");
+        write(
+            &tmp.path().join(".opencode/agents/r.md"),
+            "---\ndescription: r\ntools: Bash\n---\nr",
+        );
+        write(
+            &tmp.path().join(".fleetify-plugin/plugin.json"),
+            r#"{"name": "p", "version": "0.2.0", "providers": ["claude-code", "opencode"],
+                "requires_secrets": [{"key": "K", "label": "k"}], "declares": {}}"#,
+        );
         assert_eq!(
             changes_needing_review(&old, &read(tmp.path()).unwrap()),
             [
                 "adds the MCP server added",
                 "changes the MCP server local",
-                "adds the hook github-copilot/new.json",
-                "changes the hook hermes/audit",
+                "installs for more agents (opencode)",
+                "requires the new secret K",
                 "adds the command z",
+                "adds .claude/skills/a/run.sh",
+                "adds .github-copilot/hooks/new.json",
+                "changes .hermes/hooks/audit/handler.py",
+                "changes the frontmatter of .opencode/agents/r.md",
             ]
         );
     }

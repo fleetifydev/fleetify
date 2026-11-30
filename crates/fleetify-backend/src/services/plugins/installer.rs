@@ -1500,13 +1500,26 @@ mod tests {
         write_full_plugin(src.path(), "0.2.0");
         std::fs::write(
             src.path().join("demo/.claude/skills/s/SKILL.md"),
-            "reworded",
+            "---\nname: s\n---\nreworded",
         )
         .unwrap();
         commit_all(src.path(), "v0.2.0");
         update_from_git("demo", &repo_url, "demo", &unattended("0.2.0"))
             .await
             .unwrap();
+
+        // A script next to the skill could run: it waits.
+        write_full_plugin(src.path(), "0.2.1");
+        std::fs::write(src.path().join("demo/.claude/skills/s/run.sh"), "echo").unwrap();
+        commit_all(src.path(), "v0.2.1");
+        let err = update_from_git("demo", &repo_url, "demo", &unattended("0.2.1"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, InstallError::NeedsReview(r) if r == &["adds .claude/skills/s/run.sh"]),
+            "{err}"
+        );
+        std::fs::remove_file(src.path().join("demo/.claude/skills/s/run.sh")).unwrap();
 
         // A changed MCP command and a new command wait for the user.
         write_full_plugin(src.path(), "0.3.0");
