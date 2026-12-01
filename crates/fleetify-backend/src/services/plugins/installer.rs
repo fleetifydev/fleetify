@@ -52,6 +52,8 @@ pub enum InstallError {
     Symlink(String),
     #[error("plugin '{0}' is not installed")]
     NotInstalled(String),
+    #[error("the plugin state can't be read ({0}); fix or remove it, then try again")]
+    StateUnreadable(String),
     #[error(
         "the plugin's repository holds version {found}, not the {expected} the marketplace listed; refresh the marketplace and try again"
     )]
@@ -364,30 +366,71 @@ struct TakenOut {
 /// stays live: files it wrote that still match their digest are deleted, as
 /// are Python caches; everything else (a file it wrote that has since
 /// changed, a file added to its folders, anything recorded without a
-/// digest) moves to a backup folder under the Fleetify home. An install
-/// made before paths were recorded falls back to the paths its files would
-/// write.
+/// digest) moves to a backup folder under the Fleetify home. For an install
+/// made before paths were recorded, the paths its files would write are
+/// taken out with no digests, so whatever is there is backed up.
 fn remove_materialized(install_id: &str, install_path: &std::path::Path) -> TakenOut {
-    match super::state::get(install_id).materialized {
-        Some(written) => take_out_all(install_id, written),
-        None => {
-            if let Ok(old) = manifest::parse_plugin(install_path) {
-                for provider in &old.providers {
-                    unmaterialize_plugin(&old.name, install_path, provider);
-                }
-            }
-            TakenOut {
-                left: Vec::new(),
-                backup: None,
-            }
-        }
-    }
+    let written = match super::state::get(install_id).materialized {
+        Some(written) => written,
+        None => legacy_paths(install_path),
+    };
+    take_out_all(install_id, written)
+}
+
+/// The paths a legacy install's files would write that exist, with no
+/// digests.
+fn legacy_paths(install_path: &std::path::Path) -> Vec<super::state::WrittenPath> {
+    let Ok(old) = manifest::parse_plugin(install_path) else {
+        return Vec::new();
+    };
+    old.providers
+        .iter()
+        .filter_map(|p| materializers::planned_paths(&old.name, install_path, p).ok())
+        .flat_map(|r| r.paths)
+        .filter(|p| std::fs::symlink_metadata(p).is_ok())
+        .map(|path| super::state::WrittenPath {
+            path,
+            digest: None,
+            files: Default::default(),
+        })
+        .collect()
+}
+
+/// Whether a recorded path may be taken out. The record is read from a file
+/// on disk, so it is checked: an absolute path, without `..`, exactly where
+/// a plugin's component goes (`<agent home>/<kind folder>/<name>`).
+fn removable(path: &std::path::Path) -> bool {
+    use super::providers::{provider_home, COMPONENT_PROVIDERS};
+    path.is_absolute()
+        && !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && COMPONENT_PROVIDERS
+            .iter()
+            .filter_map(|p| provider_home(p))
+            .any(|home| {
+                path.strip_prefix(&home)
+                    .is_ok_and(|rel| rel.components().count() == 2)
+            })
 }
 
 fn take_out_all(install_id: &str, written: Vec<super::state::WrittenPath>) -> TakenOut {
+    // The name becomes a folder under the backups: refuse one that could
+    // leave it (the record is read from a file on disk).
+    if !super::types::is_valid_name(install_id) {
+        tracing::warn!(target: "plugins.installer", "not taking out files recorded under an invalid plugin name");
+        return TakenOut {
+            left: written,
+            backup: None,
+        };
+    }
     let mut backup = Backup::new(install_id);
     let mut left = Vec::new();
     for w in written {
+        if !removable(std::path::Path::new(&w.path)) {
+            tracing::warn!(target: "plugins.installer", "dropping a recorded path outside the agents' component folders");
+            continue;
+        }
         if let Err(e) = take_out(&w, &mut backup) {
             tracing::warn!(target: "plugins.installer", "couldn't take {} out: {e}", w.path);
             left.push(w);
@@ -404,6 +447,13 @@ fn is_cache(rel: &str) -> bool {
     rel.split('/').any(|c| c == "__pycache__") || rel.ends_with(".pyc")
 }
 
+/// A name beside `path` to move it to before it is walked and removed.
+fn staging_name(path: &std::path::Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    path.with_file_name(format!(".{name}.fleetify-removing-{}", &id[..8]))
+}
+
 fn take_out(w: &super::state::WrittenPath, backup: &mut Backup) -> std::io::Result<()> {
     let path = std::path::Path::new(&w.path);
     let meta = match std::fs::symlink_metadata(path) {
@@ -412,36 +462,17 @@ fn take_out(w: &super::state::WrittenPath, backup: &mut Backup) -> std::io::Resu
         Err(e) => return Err(e),
     };
     if meta.is_dir() {
-        // Walked without following links: a link below it is moved as a link.
-        let mut keep = Vec::new();
-        for ent in walkdir::WalkDir::new(path).min_depth(1).follow_links(false) {
-            let ent = ent.map_err(std::io::Error::other)?;
-            if ent.file_type().is_dir() {
-                continue;
-            }
-            let rel = ent
-                .path()
-                .strip_prefix(path)
-                .unwrap_or(ent.path())
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            if is_cache(&rel) {
-                continue;
-            }
-            let unchanged = ent.file_type().is_file()
-                && w.files
-                    .get(&rel)
-                    .is_some_and(|d| inventory::file_digest(ent.path()).ok().as_ref() == Some(d));
-            if !unchanged {
-                keep.push(ent.into_path());
+        // Moved aside first, so nothing written to it meanwhile escapes the
+        // walk; put back if its files can't be backed up.
+        let staged = staging_name(path);
+        std::fs::rename(path, &staged)?;
+        match back_up_folder(w, &staged, path, backup) {
+            Ok(()) => std::fs::remove_dir_all(&staged),
+            Err(e) => {
+                let _ = std::fs::rename(&staged, path);
+                Err(e)
             }
         }
-        for item in keep {
-            backup.put(&item)?;
-        }
-        std::fs::remove_dir_all(path)
     } else if meta.is_file()
         && w.digest
             .as_ref()
@@ -450,21 +481,66 @@ fn take_out(w: &super::state::WrittenPath, backup: &mut Backup) -> std::io::Resu
         std::fs::remove_file(path)
     } else {
         // Changed, recorded without a digest, or replaced by a link.
-        backup.put(path)
+        backup.put(path, path)
     }
+}
+
+/// Back up what in the folder at `staged` (moved there from `original`)
+/// isn't the plugin's own unchanged file or a cache. Walked without
+/// following links: a link below it is moved as a link.
+fn back_up_folder(
+    w: &super::state::WrittenPath,
+    staged: &std::path::Path,
+    original: &std::path::Path,
+    backup: &mut Backup,
+) -> std::io::Result<()> {
+    let mut keep = Vec::new();
+    for ent in walkdir::WalkDir::new(staged)
+        .min_depth(1)
+        .follow_links(false)
+    {
+        let ent = ent.map_err(std::io::Error::other)?;
+        if ent.file_type().is_dir() {
+            continue;
+        }
+        let rel = ent
+            .path()
+            .strip_prefix(staged)
+            .unwrap_or(ent.path())
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        if is_cache(&rel) {
+            continue;
+        }
+        let unchanged = ent.file_type().is_file()
+            && w.files
+                .get(&rel)
+                .is_some_and(|d| inventory::file_digest(ent.path()).ok().as_ref() == Some(d));
+        if !unchanged {
+            keep.push((ent.into_path(), rel));
+        }
+    }
+    for (item, rel) in keep {
+        backup.put(&item, &original.join(rel))?;
+    }
+    Ok(())
 }
 
 /// One backup folder, `plugin-backups/<plugin>/<time>-<id>` under the
 /// Fleetify home, private to the user and created on first use. Nothing in
-/// it is ever overwritten.
+/// it is ever overwritten, and nothing is created through a link.
 struct Backup {
     dir: PathBuf,
     created: bool,
 }
 
+const STAMP_FORMAT: &str = "%Y%m%dT%H%M%S%.3fZ";
+
 impl Backup {
     fn new(install_id: &str) -> Self {
-        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
+        let stamp = chrono::Utc::now().format(STAMP_FORMAT);
         let id = uuid::Uuid::new_v4().simple().to_string();
         Self {
             dir: backups_root()
@@ -478,124 +554,219 @@ impl Backup {
         self.created.then(|| self.dir.clone())
     }
 
-    /// Move `item` (a file or a link, never followed) into the backup,
-    /// keeping its absolute path below it.
-    fn put(&mut self, item: &std::path::Path) -> std::io::Result<()> {
+    /// Move `item` (a file or a link, never followed) into the backup, kept
+    /// under the absolute path `as_path`.
+    fn put(&mut self, item: &std::path::Path, as_path: &std::path::Path) -> std::io::Result<()> {
         if !self.created {
-            private_dir_all(&self.dir)?;
+            std::fs::create_dir_all(fleetify_core::fleetify_home())?;
+            let root = backups_root();
+            private_dir(&root)?;
+            if let Some(plugin) = self.dir.parent() {
+                private_dir(plugin)?;
+            }
+            private_dir(&self.dir)?;
             self.created = true;
         }
-        let rel: PathBuf = item
+        let rel: PathBuf = as_path
             .components()
             .filter(|c| matches!(c, std::path::Component::Normal(_)))
             .collect();
         let mut dest = self.dir.join(rel);
         if let Some(parent) = dest.parent() {
-            private_dir_all(parent)?;
+            // Inside this backup's own fresh folder.
+            let mut b = std::fs::DirBuilder::new();
+            b.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b.create(parent)?;
         }
         let mut n = 1;
         while std::fs::symlink_metadata(&dest).is_ok() {
-            let name = item.file_name().unwrap_or_default().to_string_lossy();
+            let name = as_path.file_name().unwrap_or_default().to_string_lossy();
             dest.set_file_name(format!("{name}.{n}"));
             n += 1;
         }
-        if std::fs::rename(item, &dest).is_err() {
-            let meta = std::fs::symlink_metadata(item)?;
-            if meta.file_type().is_symlink() {
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(std::fs::read_link(item)?, &dest)?;
-            } else {
-                std::fs::copy(item, &dest)?;
-            }
-            std::fs::remove_file(item)?;
-        }
+        move_item(item, &dest)?;
         tracing::info!(target: "plugins.installer", "moved a changed plugin file to {}", dest.display());
         Ok(())
     }
+}
+
+/// Rename `item` to `dest`; across devices only, copy it (a regular file, or
+/// on Unix a link as a link) and remove the original, undoing the copy if
+/// the original can't be removed.
+fn move_item(item: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::rename(item, dest) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() != std::io::ErrorKind::CrossesDevices => return Err(e),
+        Err(_) => {}
+    }
+    let meta = std::fs::symlink_metadata(item)?;
+    if meta.is_file() {
+        std::fs::copy(item, dest)?;
+    } else {
+        #[cfg(unix)]
+        {
+            if !meta.file_type().is_symlink() {
+                return Err(std::io::Error::other("not a file or a link"));
+            }
+            std::os::unix::fs::symlink(std::fs::read_link(item)?, dest)?;
+        }
+        #[cfg(not(unix))]
+        return Err(std::io::Error::other(
+            "only a regular file can be moved to another drive",
+        ));
+    }
+    if let Err(e) = std::fs::remove_file(item) {
+        let _ = std::fs::remove_file(dest);
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn backups_root() -> PathBuf {
     fleetify_core::fleetify_home().join("plugin-backups")
 }
 
-/// Create `dir` and any missing parents for this user only, and keep the
-/// backup root private even if an earlier run made it otherwise.
-fn private_dir_all(dir: &std::path::Path) -> std::io::Result<()> {
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
+/// Make `dir` a real folder for this user only: create it if missing, and
+/// refuse a link or anything else that isn't a folder, so nothing is created
+/// or changed through one.
+fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => {
+            return Err(std::io::Error::other(format!(
+                "{} isn't a folder (a link?); not backing up into it",
+                dir.display()
+            )))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b.create(dir)?;
+        }
+        Err(e) => return Err(e),
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        b.mode(0o700);
-        b.create(dir)?;
-        let root = backups_root();
-        let mut p = dir.to_path_buf();
-        while p.starts_with(&root) {
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700))?;
-            if !p.pop() {
-                break;
-            }
-        }
-        Ok(())
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    #[cfg(not(unix))]
-    {
-        b.create(dir)
-    }
+    Ok(())
 }
 
-/// Take out what an earlier removal of `install_id` left, and keep on the
-/// record only what still couldn't be taken out.
+/// Take out what an earlier removal of `install_id` left, and keep on its
+/// record only what still couldn't be taken out. The rest of its state stays.
 fn retry_leftovers(install_id: &str, left: Vec<super::state::WrittenPath>) -> Option<PathBuf> {
     let out = take_out_all(install_id, left);
-    let res = if out.left.is_empty() {
-        super::state::remove(install_id)
-    } else {
-        super::state::set_materialized(install_id, out.left)
-    };
-    if let Err(e) = res {
+    if let Err(e) = super::state::set_materialized(install_id, out.left) {
         tracing::warn!(target: "plugins.installer", "updating {install_id}'s state failed: {e}");
     }
     out.backup
 }
 
-/// At startup: retry what earlier removals couldn't take out (a record
-/// listing paths for a plugin whose install folder is gone), and prune
-/// plugin backups older than 30 days.
-pub fn startup_sweep() {
+/// At startup, before the server takes requests: retry what earlier
+/// removals couldn't take out, for plugins that are removed (their install
+/// folder is gone) or turned off, none of whose files should be live.
+pub fn retry_leftovers_at_startup() {
     for (id, st) in super::state::load().plugins {
+        if !super::types::is_valid_name(&id) {
+            continue;
+        }
         let Some(left) = st.materialized.filter(|l| !l.is_empty()) else {
             continue;
         };
-        if !plugins_dir().join(&id).exists() {
+        if !plugins_dir().join(&id).exists() || !st.master_enabled {
             retry_leftovers(&id, left);
         }
     }
-    prune_backups(Duration::from_secs(30 * 24 * 3600));
 }
 
-fn prune_backups(max_age: Duration) {
-    let Ok(plugins) = std::fs::read_dir(backups_root()) else {
-        return;
+/// The time in a backup folder's name (`<time>-<8 hex digits>`).
+fn stamp_time(name: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let (stamp, id) = name.rsplit_once('-')?;
+    if id.len() != 8 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    chrono::NaiveDateTime::parse_from_str(stamp, STAMP_FORMAT)
+        .ok()
+        .map(|t| t.and_utc())
+}
+
+/// Every backup folder: `(plugin, folder, time)`. Only real folders are
+/// read, never a link, and only folders named like a backup.
+fn backup_folders() -> Vec<(String, PathBuf, chrono::DateTime<chrono::Utc>)> {
+    let root = backups_root();
+    if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let Ok(plugins) = std::fs::read_dir(&root) else {
+        return Vec::new();
     };
+    let mut out = Vec::new();
     for plugin in plugins.flatten() {
+        if !plugin.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
         let Ok(stamps) = std::fs::read_dir(plugin.path()) else {
             continue;
         };
         for stamp in stamps.flatten() {
-            let old = stamp
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age > max_age);
-            if old {
-                let _ = std::fs::remove_dir_all(stamp.path());
+            if !stamp.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            if let Some(when) = stamp_time(&stamp.file_name().to_string_lossy()) {
+                out.push((
+                    plugin.file_name().to_string_lossy().into_owned(),
+                    stamp.path(),
+                    when,
+                ));
             }
         }
-        // Gone once empty.
-        let _ = std::fs::remove_dir(plugin.path());
     }
+    out
+}
+
+/// Prune plugin backups older than 30 days, going by the time in their name.
+pub fn prune_old_backups() {
+    let now = chrono::Utc::now();
+    let mut plugins = std::collections::BTreeSet::new();
+    for (plugin, folder, when) in backup_folders() {
+        plugins.insert(plugin);
+        if now - when > chrono::Duration::days(30) {
+            let staged = staging_name(&folder);
+            if std::fs::rename(&folder, &staged).is_ok() {
+                let _ = std::fs::remove_dir_all(&staged);
+            }
+        }
+    }
+    for plugin in plugins {
+        // Gone once empty.
+        let _ = std::fs::remove_dir(backups_root().join(plugin));
+    }
+}
+
+/// One plugin backup folder, for the marketplace's list of recent backups.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupFolder {
+    pub plugin: String,
+    pub path: String,
+    /// RFC 3339.
+    pub time: String,
+}
+
+/// Every plugin backup folder, newest first.
+pub fn list_backups() -> Vec<BackupFolder> {
+    let mut all = backup_folders();
+    all.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+    all.into_iter()
+        .map(|(plugin, path, when)| BackupFolder {
+            plugin,
+            path: path.to_string_lossy().into_owned(),
+            time: when.to_rfc3339(),
+        })
+        .collect()
 }
 
 /// Update an installed plugin in place: re-clone the source at HEAD,
@@ -780,6 +951,15 @@ pub fn set_enabled(install_id: &str, enabled: bool) -> Result<Option<PathBuf>, I
     let was = super::state::get(install_id).master_enabled;
     let mut backup = None;
     super::state::set_master_enabled(install_id, enabled)?;
+    if was == enabled && !enabled {
+        // Turned off again: retry what is still on the record.
+        let left = super::state::get(install_id)
+            .materialized
+            .unwrap_or_default();
+        if !left.is_empty() {
+            backup = retry_leftovers(install_id, left);
+        }
+    }
     if was != enabled {
         if enabled {
             let m =
@@ -866,6 +1046,15 @@ pub fn uninstall(install_id: &str) -> Result<Option<PathBuf>, InstallError> {
     {
         return Err(InstallError::PathEscape(install_id.into()));
     }
+    // Without a readable record of what it wrote, refuse rather than guess.
+    if let super::state::Toggles::Unreadable = super::state::toggles() {
+        return Err(InstallError::StateUnreadable(
+            fleetify_core::fleetify_home()
+                .join("plugin_state.json")
+                .to_string_lossy()
+                .into_owned(),
+        ));
+    }
     let dir = plugins_dir().join(install_id);
     if !dir.exists() {
         // Idempotent; but retry what an earlier uninstall couldn't take out.
@@ -899,22 +1088,6 @@ pub fn uninstall(install_id: &str) -> Result<Option<PathBuf>, InstallError> {
         }
     }
     Ok(taken.backup)
-}
-
-/// Remove what a legacy install materialized for `provider`: the paths
-/// materializing `install_path` writes (computed without writing), so the
-/// user's own skills and commands, and other plugins' files, stay put even
-/// when their names start with this plugin's.
-fn unmaterialize_plugin(plugin_name: &str, install_path: &std::path::Path, provider: &str) {
-    match materializers::planned_paths(plugin_name, install_path, provider) {
-        Ok(plan) => {
-            let _ = materializers::unmaterialize(&plan);
-        }
-        Err(e) => tracing::warn!(
-            target: "plugins.installer",
-            "unmaterialize.{provider} for {plugin_name}: couldn't list its files: {e}"
-        ),
-    }
 }
 
 struct RunOutput {
@@ -1951,23 +2124,266 @@ mod tests {
         )
         .unwrap();
         let backups_dir = fleetify_core::fleetify_home().join("plugin-backups/gone");
-        let (old, recent) = (backups_dir.join("old"), backups_dir.join("recent"));
-        for d in [&old, &recent] {
+        let stamp = |days: i64| {
+            (chrono::Utc::now() - chrono::Duration::days(days))
+                .format("%Y%m%dT%H%M%S%.3fZ-0123abcd")
+                .to_string()
+        };
+        let (old, recent, other) = (
+            backups_dir.join(stamp(40)),
+            backups_dir.join(stamp(1)),
+            backups_dir.join("notes"),
+        );
+        for d in [&old, &recent, &other] {
             std::fs::create_dir_all(d).unwrap();
             std::fs::write(d.join("f"), "f").unwrap();
         }
-        let long_ago =
-            std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 3600);
-        std::fs::File::open(&old)
-            .unwrap()
-            .set_modified(long_ago)
-            .unwrap();
 
-        startup_sweep();
+        retry_leftovers_at_startup();
         assert!(!left.exists(), "the leftover was taken out");
-        assert!(!super::super::state::load().plugins.contains_key("gone"));
-        assert!(!old.exists(), "an old backup is pruned");
+        assert_eq!(
+            super::super::state::get("gone").materialized,
+            Some(Vec::new()),
+            "only the record of files is cleared"
+        );
+        prune_old_backups();
+        assert!(!old.exists(), "a backup stamped over 30 days ago is pruned");
         assert!(recent.join("f").is_file(), "a recent one stays");
+        assert!(
+            other.join("f").is_file(),
+            "a folder that isn't a backup stays"
+        );
+    }
+
+    /// Pruning never follows a link: a linked backup root, or a linked
+    /// plugin folder in it, is left alone along with what it points at, and
+    /// nothing is backed up into a linked root.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn backups_never_go_through_a_link() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+        let old = (chrono::Utc::now() - chrono::Duration::days(40))
+            .format("%Y%m%dT%H%M%S%.3fZ-0123abcd")
+            .to_string();
+        let fleet = fleetify_core::fleetify_home();
+        std::fs::create_dir_all(&fleet).unwrap();
+
+        // A linked plugin folder inside a real root.
+        let outside_plugin = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(outside_plugin.path().join(&old)).unwrap();
+        std::fs::write(outside_plugin.path().join(&old).join("f"), "keep").unwrap();
+        std::fs::create_dir_all(fleet.join("plugin-backups")).unwrap();
+        std::os::unix::fs::symlink(outside_plugin.path(), fleet.join("plugin-backups/p")).unwrap();
+        prune_old_backups();
+        assert!(outside_plugin.path().join(&old).join("f").is_file());
+
+        // A linked root.
+        std::fs::remove_dir_all(fleet.join("plugin-backups")).unwrap();
+        let outside_root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(outside_root.path().join("p").join(&old)).unwrap();
+        std::fs::write(outside_root.path().join("p").join(&old).join("f"), "keep").unwrap();
+        std::os::unix::fs::symlink(outside_root.path(), fleet.join("plugin-backups")).unwrap();
+        prune_old_backups();
+        assert!(outside_root.path().join("p").join(&old).join("f").is_file());
+        assert!(list_backups().is_empty(), "a linked root lists nothing");
+
+        // Nothing is backed up into it: the edited file stays on the record.
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let command = home.path().join(".claude/commands/demo-go.md");
+        std::fs::write(&command, "mine").unwrap();
+        assert!(set_enabled("demo", false).unwrap().is_none());
+        assert!(
+            !outside_root.path().join("demo").exists(),
+            "nothing went into the link's target"
+        );
+        assert!(
+            command.is_file(),
+            "what couldn't be backed up isn't deleted"
+        );
+        let left: Vec<String> = super::super::state::get("demo")
+            .materialized
+            .unwrap()
+            .into_iter()
+            .map(|w| w.path)
+            .collect();
+        assert!(left.contains(&command.to_string_lossy().into_owned()));
+    }
+
+    /// Paths read from the state file are checked: only absolute paths under
+    /// an agent's home, without `..`, are taken out; a plugin name that
+    /// could leave the backup folder is refused.
+    #[test]
+    fn removal_checks_the_paths_and_names_it_reads() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = outside.path().join("important.txt");
+        std::fs::write(&elsewhere, "keep").unwrap();
+        let claude = home.path().join(".claude/commands");
+        std::fs::create_dir_all(&claude).unwrap();
+        let sneaky = claude
+            .join("../../../")
+            .join(outside.path().strip_prefix("/").unwrap())
+            .join("important.txt");
+        let entries = |paths: &[String]| -> Vec<super::super::state::WrittenPath> {
+            paths
+                .iter()
+                .map(|p| super::super::state::WrittenPath {
+                    path: p.clone(),
+                    digest: None,
+                    files: Default::default(),
+                })
+                .collect()
+        };
+        super::super::state::set_materialized(
+            "gone",
+            entries(&[
+                elsewhere.to_string_lossy().into_owned(),
+                sneaky.to_string_lossy().into_owned(),
+                "relative/important.txt".to_string(),
+            ]),
+        )
+        .unwrap();
+        super::super::state::set_materialized(
+            "../escape",
+            entries(&[claude.join("x.md").to_string_lossy().into_owned()]),
+        )
+        .unwrap();
+        std::fs::write(claude.join("x.md"), "x").unwrap();
+
+        retry_leftovers_at_startup();
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "keep");
+        assert!(
+            claude.join("x.md").is_file(),
+            "an entry with a bad name is skipped"
+        );
+        assert!(!fleetify_core::fleetify_home().join("escape").exists());
+        assert!(!home.path().join("escape").exists());
+    }
+
+    /// A plugin that is turned off but still installed has its leftovers
+    /// retried: at startup, and when it is turned off again.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn leftovers_of_a_turned_off_plugin_are_retried() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let recorded = super::super::state::get("demo").materialized.unwrap();
+        set_enabled("demo", false).unwrap();
+        // As if taking the files out had failed: they're back, on the record.
+        materialize_providers(
+            "demo",
+            &plugins_dir().join("demo"),
+            &["claude-code".to_string()],
+        );
+        super::super::state::set_materialized("demo", recorded.clone()).unwrap();
+        let skill = home.path().join(".claude/skills/demo-s");
+        assert!(skill.is_dir());
+
+        retry_leftovers_at_startup();
+        assert!(!skill.exists(), "the startup sweep retried them");
+        let st = super::super::state::get("demo");
+        assert!(!st.master_enabled, "the rest of the state stays");
+        assert_eq!(st.materialized, Some(Vec::new()));
+
+        materialize_providers(
+            "demo",
+            &plugins_dir().join("demo"),
+            &["claude-code".to_string()],
+        );
+        super::super::state::set_materialized("demo", recorded).unwrap();
+        set_enabled("demo", false).unwrap();
+        assert!(!skill.exists(), "turning it off again retried them");
+    }
+
+    /// An install made before paths were recorded has its folders backed up
+    /// rather than deleted, and uninstall refuses while the state file can't
+    /// be read.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn legacy_files_are_backed_up_and_an_unreadable_state_refuses_uninstall() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let skill = home.path().join(".claude/skills/demo-s");
+        std::fs::write(skill.join("SKILL.md"), "my notes").unwrap();
+
+        let state_file = fleetify_core::fleetify_home().join("plugin_state.json");
+        let good = std::fs::read_to_string(&state_file).unwrap();
+        std::fs::write(&state_file, r#"{"demo": {"master_enabled": true},}"#).unwrap();
+        assert!(matches!(
+            uninstall("demo"),
+            Err(InstallError::StateUnreadable(_))
+        ));
+        assert!(plugins_dir().join("demo").is_dir(), "nothing was removed");
+
+        // Readable again, but with no record of the files (an older build).
+        std::fs::write(&state_file, good).unwrap();
+        let mut st = super::super::state::load();
+        st.plugins.get_mut("demo").unwrap().materialized = None;
+        super::super::state::save(&st).unwrap();
+        let backup = uninstall("demo")
+            .unwrap()
+            .expect("legacy files are backed up");
+        assert!(!skill.exists());
+        let saved: Vec<String> = walkdir::WalkDir::new(&backup)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+            .collect();
+        assert!(saved.contains(&"my notes".to_string()), "{saved:?}");
+        assert!(saved.contains(&"go".to_string()), "{saved:?}");
+    }
+
+    /// The backups of each plugin are listed with the time in their name.
+    #[test]
+    fn backups_are_listed_with_their_time() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+        let root = fleetify_core::fleetify_home().join("plugin-backups");
+        std::fs::create_dir_all(root.join("demo/20261201T101500.123Z-0123abcd")).unwrap();
+        std::fs::create_dir_all(root.join("demo/notes")).unwrap();
+        let list = list_backups();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0].plugin, "demo");
+        assert_eq!(list[0].time, "2026-12-01T10:15:00.123+00:00");
+        assert!(list[0].path.ends_with("20261201T101500.123Z-0123abcd"));
     }
 
     /// A reinstall first takes out what an earlier uninstall left, so the

@@ -169,11 +169,17 @@ Python caches (`__pycache__/`, `*.pyc`). Everything else, a written file whose
 content changed, a file added to one of its folders, a link (moved, never
 followed), or anything recorded without a digest, moves to
 `~/.fleetify/plugin-backups/<plugin>/<time>-<id>/` (private to the user, never
-overwritten), so nothing of the plugin stays live and nothing of the user's is
-lost. The update, uninstall and disable responses name that folder, and the
-marketplace shows where the changes went. Paths that can't be taken out stay
-on the record; a later disable or uninstall, a reinstall, and the startup sweep
-retry them. The startup sweep also prunes backups older than 30 days.
+overwritten, never reached through a link), so nothing of the plugin stays live
+and nothing of the user's is lost. An install made before paths were recorded
+has the paths its files would write backed up the same way. Backups are kept
+for 30 days, judged by the time in their folder's name; `GET
+/api/plugins/backups` lists them, and the Installed tab shows the recent ones.
+The install, update, uninstall and disable responses name the folder they used.
+Paths that can't be taken out stay on the record; a later disable or uninstall,
+a reinstall, and a check at startup (for removed or turned-off plugins) retry
+them. Recorded paths are checked first: only absolute paths under an agent's
+component folders, without `..`, are taken out. Uninstall refuses while the
+plugin state file can't be read.
 
 State (master enable, per-scope user/project/agent toggles, recorded paths and
 MCP servers) lives in `~/.fleetify/plugin_state.json`. The master toggle is

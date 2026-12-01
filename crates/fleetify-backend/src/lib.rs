@@ -509,8 +509,8 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         // Plugins installed before their files and MCP servers were
         // recorded get them recorded, once.
         services::plugins::installer::record_legacy_installs();
-        // Retry what earlier removals couldn't take out; prune old backups.
-        services::plugins::installer::startup_sweep();
+        // Retry what earlier removals couldn't take out.
+        services::plugins::installer::retry_leftovers_at_startup();
         // Sign-ins stored before secrets were bound get bound, once, to the
         // server their name points at now, except under a name a plugin
         // owns: those sign in again.
@@ -566,6 +566,16 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         routers::providers::prewarm_remote_catalog().await;
         tracing::debug!("remote_catalog_cache: warmed at startup");
     });
+
+    // Prune plugin backups older than 30 days, off the request path.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        tokio::task::spawn_blocking(services::plugins::installer::prune_old_backups);
+    }
 
     // Warm MCP server statuses at boot so Settings → Tools & MCPs and the
     // composer show real connection state on first open instead of "Unknown"
