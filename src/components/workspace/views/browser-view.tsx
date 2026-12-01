@@ -38,9 +38,6 @@ function tauriInvoke(cmd: string, args?: Record<string, unknown>): Promise<unkno
 }
 
 type HistEntry = { url: string; title: string; ts: number };
-function faviconFor(url: string): string {
-  try { return `https://www.google.com/s2/favicons?domain=${new URL(url).host}&sz=64`; } catch { return ""; }
-}
 function looksLikeUrl(s: string): boolean {
   const t = s.trim();
   if (/^https?:\/\//i.test(t)) return true;
@@ -537,7 +534,7 @@ function BrowserView() {
               </BrowserPopItem>
               {matches.map((e, i) => (
                 <BrowserPopItem key={`sg-${i}-${e.url}`} onClick={() => go(e.url)}>
-                  <img src={faviconFor(e.url)} width={15} height={15} style={{ borderRadius: 3, flexShrink: 0 }} alt="" />
+                  <Globe size={15} style={{ color: "#9a9a9a", flexShrink: 0 }} />
                   <span style={POP_URL}>{e.title || hostOf(e.url)}</span>
                   <span style={{ ...POP_URL, color: "#5f5f5f", marginLeft: "auto", paddingLeft: 10 }}>{hostOf(e.url)}</span>
                 </BrowserPopItem>
@@ -555,7 +552,7 @@ function BrowserView() {
           const older = all.filter((e) => now - e.ts >= 7 * 864e5);
           const row = (e: HistEntry, i: number) => (
             <BrowserPopItem key={`h-${i}-${e.url}`} onClick={() => { setHistOpen(false); go(e.url); }}>
-              <img src={faviconFor(e.url)} width={16} height={16} style={{ borderRadius: 3, flexShrink: 0 }} alt="" />
+              <Globe size={16} style={{ color: "#9a9a9a", flexShrink: 0 }} />
               <span style={POP_URL}>{e.title || hostOf(e.url)}</span>
             </BrowserPopItem>
           );
@@ -649,7 +646,7 @@ function BrowserView() {
                 onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(255,255,255,0.06)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
               >
-                <img src={faviconFor(u)} width={13} height={13} style={{ borderRadius: 2 }} alt="" />
+                <Globe size={13} style={{ color: "#9a9a9a", flexShrink: 0 }} />
                 <span>{hostOf(u)}</span>
               </button>
             ))}

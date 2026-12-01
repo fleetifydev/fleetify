@@ -130,7 +130,8 @@ no cached key falls back to the spec's `auth.env_hint` env var.
 Sonar models emit `citations` + `search_results` arrays alongside the streamed
 text. `PerplexityBridge` parses them into `BridgeEvent::Citation` /
 `BridgeEvent::SearchResult`; the renderer buffers them and renders a
-`<CitationCard>` footer (favicon + title + hostname + snippet) per source.
+`<CitationCard>` footer (a globe glyph + title + hostname + snippet) per
+source. No favicon is fetched, so no third party learns the cited hosts.
 
 ## Test Connection
 
