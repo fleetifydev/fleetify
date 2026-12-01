@@ -400,9 +400,9 @@ mod tests {
     }
 
     /// A `.cmd` shim (npm's Codex, Copilot and OpenCode) is spawned as the
-    /// program itself. Rust's `Command` runs a batch file through `cmd.exe`
-    /// with its own escaping, which a hand-built `cmd /C <shim> args…` skipped:
-    /// an argument with a `"` and a `&` in it ran a second command.
+    /// program itself, so Rust's `Command` runs it through `cmd.exe` with the
+    /// quoting a batch file needs, and each argument reaches the shim as one
+    /// argument, exactly as given.
     #[test]
     fn a_windows_shim_is_spawned_directly_on_the_host() {
         let t = ExecTarget::Local;
@@ -418,16 +418,16 @@ mod tests {
                 r"C:\Users\me\AppData\Local\cursor-agent\cursor-agent.cmd",
             ),
         ] {
-            let args = s(&["acp", r#"--model=x"&calc&""#]);
+            let args = s(&["acp", r#"--model=a"&b&""#]);
             let argv = argv_for(&req(&t, provider, shim, &args, &[])).unwrap();
-            assert_eq!(argv, [shim, "acp", r#"--model=x"&calc&""#], "{provider}");
+            assert_eq!(argv, [shim, "acp", r#"--model=a"&b&""#], "{provider}");
             let cmd = command(&req(&t, provider, shim, &args, &[])).unwrap();
             assert_eq!(cmd.as_std().get_program(), shim, "{provider}");
         }
     }
 
-    /// On Windows, the shim gets each argument as it was given, quotes and
-    /// `&` included, and nothing after a `&` runs as a command of its own.
+    /// On Windows, the shim receives each argument whole and as given,
+    /// quotes and `&` included.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_windows_shim_gets_its_arguments_intact() {
@@ -437,7 +437,7 @@ mod tests {
         std::fs::write(&shim, "@echo off\r\necho ARG=%1\r\n").unwrap();
         let shim = shim.to_string_lossy().into_owned();
         let t = ExecTarget::Local;
-        let args = s(&[r#"x"&echo INJECTED&""#]);
+        let args = s(&[r#"x"&echo SPLIT&""#]);
         let out = command(&req(&t, "codex-cli", &shim, &args, &[]))
             .unwrap()
             .output()
@@ -445,8 +445,8 @@ mod tests {
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            !stdout.lines().any(|l| l.trim() == "INJECTED"),
-            "a second command ran: {stdout}"
+            !stdout.lines().any(|l| l.trim() == "SPLIT"),
+            "the argument didn't arrive whole: {stdout}"
         );
         assert!(stdout.contains("ARG="), "{stdout}");
     }
