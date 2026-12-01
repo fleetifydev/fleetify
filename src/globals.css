@@ -1466,12 +1466,6 @@ textarea:focus { outline: none; }
 .fr-grad--done .a { stop-color: color-mix(in srgb, var(--c-high) 18%, transparent); }
 .fr-grad--done .b { stop-color: color-mix(in srgb, var(--c-high) 10%, transparent); }
 /* a slow current along every live line, toward the hub */
-.fr-flow { fill: none; stroke-width: 1.4; stroke-linecap: round; stroke-dasharray: 1.5 9; animation: fr-current 1.1s linear infinite; pointer-events: none; transition: opacity .3s; }
-.fr-flow--working { stroke: color-mix(in srgb, var(--c-high) 55%, transparent); }
-.fr-flow--needs { stroke: #fdba74; animation-duration: .7s; }
-.fr-flow--failed { stroke: rgba(248, 113, 113, .7); animation-duration: 2.4s; }
-.fr-flow.is-off { opacity: .15; }
-@keyframes fr-current { to { stroke-dashoffset: 21; } }
 /* session rows, drawn like the sidebar's agent rows (src/components/layout/sidebar.tsx):
    status mark, title, mono time; an amber inset strip when it needs you; a quiet line under it */
 .fr-srow { width: var(--fr-row-w, 290px); box-sizing: border-box; border-radius: 9px; background: var(--sidebar);
@@ -1489,7 +1483,8 @@ textarea:focus { outline: none; }
 .fr-srow-time { flex-shrink: 0; font: 11px 'SF Mono', 'Menlo', 'Consolas', monospace; line-height: 1; color: var(--c-ghost); font-variant-numeric: tabular-nums; }
 /* the hover tools fit the title's line, so showing them never changes the row's height (and the tree's) */
 .fr-srow-hover { display: none; align-items: center; gap: 6px; flex-shrink: 0; margin-right: -3px; height: 18px; }
-.fr-srow-main:hover .fr-srow-hover { display: inline-flex; }
+.fr-srow-main:hover .fr-srow-hover { display: inline-flex; animation: fr-hover-in .16s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes fr-hover-in { from { opacity: 0; transform: translateX(3px); } }
 .fr-srow-main:hover .fr-srow-time { display: none; }
 .fr-srow-cost { font: 10.5px 'SF Mono', 'Menlo', 'Consolas', monospace; color: var(--c-dim); font-variant-numeric: tabular-nums; }
 .fr-srow-line { padding-left: 23px; font-size: 11.5px; line-height: 16px; color: var(--c-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1603,7 +1598,7 @@ textarea:focus { outline: none; }
 .fr-spark .halo { fill: color-mix(in srgb, var(--c-high) 20%, transparent); }
 .fr-spark .core { fill: #fff; }
 @media (prefers-reduced-motion: reduce) {
-  .fr-sec, .fr-flow, .fr-mark rect, .fr-wordmark, .fr-zoom-wait i,
+  .fr-sec, .fr-comet, .fr-mark rect, .fr-wordmark, .fr-zoom-wait i,
   .fr-now-tile.is-live::before, .fr-strip i, .fr-tl-step, .fr-segs i.t-in_progress, .fr-socket .halo, .fr-hub-mark::after, .fr-caret { animation: none; }
   .fr-node { transition: none; }
 }
@@ -1759,8 +1754,12 @@ textarea:focus { outline: none; }
 .fr-chip[data-on] { opacity: 1; pointer-events: auto; }
 .fr-chip span { overflow: hidden; text-overflow: ellipsis; }
 .fr-chip svg { flex-shrink: 0; transition: transform .2s; }
-.fr-chip--needs { border-color: rgba(251, 146, 60, .55); } .fr-chip--needs svg { color: #fb923c; }
-.fr-chip--failed { border-color: rgba(248, 113, 113, .5); } .fr-chip--failed svg { color: #f87171; }
+/* one per edge: the arrow in the waiting colour, red only when everything that way failed; the count after the name */
+.fr-chip svg { color: #fb923c; }
+.fr-chip.is-failed svg { color: #f87171; }
+.fr-chip .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fr-chip .n { flex-shrink: 0; font-style: normal; color: var(--c-dim); font-variant-numeric: tabular-nums; }
+.fr-chip .n:empty { display: none; }
 .fr-chip:hover { background: var(--c-srf2); }
 /* what happened while the window was hidden */
 .fr-welcome { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 6; display: inline-flex; align-items: center; gap: 10px; height: 30px; padding: 0 14px; border-radius: 15px;
@@ -1905,7 +1904,7 @@ textarea:focus { outline: none; }
 .fr-head-slot { display: flex; align-items: center; min-width: 0; }
 .fr-filter.in-head, .fr-zoom.in-head { position: static; padding: 0; border: none; background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none; z-index: auto; }
 .fr-filter.in-head { margin-left: 4px; }
-.fr-zoom.in-head { margin-right: 6px; }
+.fr-zoom.in-head { margin-right: 6px; margin-left: 12px; flex-shrink: 0; }
 .fr-filter.in-head button, .fr-zoom.in-head button { height: 24px; border-radius: 6px; }
 .fr-filter.in-head > i, .fr-zoom.in-head > i { height: 14px; }
 
@@ -2000,15 +1999,6 @@ textarea:focus { outline: none; }
 .fr-viewswitch button:hover { color: var(--c-high); }
 .fr-viewswitch button.is-on { background: var(--c-srf2); color: var(--c-high); }
 
-/* the hub opens into Fleet's own conversation */
-.fr-hub.is-open { width: 460px; padding: 10px 12px 12px; box-sizing: border-box; border-radius: 14px; background: var(--background); }
-.fr-hub-busy { color: var(--c-med); animation: fr-bar-wave 2.4s ease-in-out infinite; --o: 1; }
-.fr-fleetthread { width: 100%; margin-top: 10px; padding: 10px 12px; box-sizing: border-box; border-radius: 10px; background: var(--sidebar); box-shadow: 0 0 0 1px var(--c-brd);
-  text-align: left; cursor: default; animation: fr-in .3s cubic-bezier(.2,.7,.2,1) both; }
-.fr-fleetthread .fr-transcript { max-height: 300px; overflow-y: auto; scrollbar-width: thin; }
-.fr-fleetthread .fr-openchat { margin-top: 6px; }
-.fr-fleet-empty { display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 1.5; color: var(--c-dim); }
-.fr-fleet-empty b { font-weight: 600; color: var(--c-high); }
 .fr-hub { transition: width .3s cubic-bezier(.2,.7,.2,1); }
 /* ── smooth: what opens and closes grows and shrinks, it does not jump ── */
 .fr-collapse { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows .32s cubic-bezier(.2,.7,.2,1), opacity .24s ease; }
@@ -2075,11 +2065,6 @@ textarea:focus { outline: none; }
 .fr-tt-reply.is-full .fr-tt-text { display: block; }
 .fr-tt-reply .fr-link { margin-top: 2px; }
 /* light flowing along a working agent's cables, toward the hub */
-.fr-flow { fill: none; pointer-events: none; stroke: color-mix(in srgb, var(--c-high) 70%, transparent); stroke-width: 1.5; stroke-linecap: round;
-  stroke-dasharray: 2 18; animation: fr-flow 1.4s linear infinite; opacity: .75; }
-.fr-flow.is-root { stroke-dasharray: 3 22; animation-duration: 1.8s; }
-@keyframes fr-flow { to { stroke-dashoffset: 40; } }
-@media (prefers-reduced-motion: reduce) { .fr-flow { display: none; } }
 /* the card's live turn: calm, like the sidebar, no green glow */
 .fr-tt-turn.is-live .fr-tt-node { border-color: color-mix(in srgb, var(--c-high) 80%, transparent); background: var(--sidebar); animation: fr-tt-breathe 1.6s ease-in-out infinite; box-shadow: none; }
 @keyframes fr-tt-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
@@ -2256,3 +2241,932 @@ textarea:focus { outline: none; }
 
 .fr-cockpit { will-change: transform, opacity; }
 .fr-ck-shell { will-change: auto; }
+
+/* Fleet's latest word under the hub: no box, no edge — the text, a soft halo of the canvas so cables pass behind it, a hint on hover */
+.fr-caption { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); width: 400px; display: flex; flex-direction: column; align-items: center; gap: 5px;
+  padding: 10px 22px 12px; border: none; background: radial-gradient(closest-side, var(--background) 72%, transparent); color: var(--c-med); font: 12.5px/1.5 inherit; font-family: inherit;
+  text-align: center; cursor: pointer; animation: fr-caption-in .5s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes fr-caption-in { from { opacity: 0; transform: translate(-50%, -4px); } to { opacity: 1; transform: translate(-50%, 0); } }
+.fr-caption-t { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; transition: color .2s; }
+.fr-caption:hover .fr-caption-t, .fr-node.is-selected .fr-caption-t { color: var(--c-high); }
+.fr-caption.is-live .fr-caption-t { color: var(--c-high); }
+.fr-caption em { font-style: normal; font-size: 11px; color: var(--c-ghost); opacity: 0; transform: translateY(-2px); transition: opacity .2s, transform .2s; display: inline-flex; align-items: center; gap: 5px; }
+.fr-caption em kbd { font: 600 10px 'Geist Variable', 'Inter', system-ui, sans-serif; }
+.fr-caption:hover em, .fr-node.is-selected .fr-caption em { opacity: 1; transform: none; }
+.fr-caption .fr-caret { display: inline-block; width: 6px; height: 12px; margin-left: 2px; vertical-align: -1px; background: currentColor; opacity: .6; animation: fr-caption-blink 1s steps(2) infinite; }
+@keyframes fr-caption-blink { 50% { opacity: 0; } }
+.fr-zoom button, .fr-filter button { white-space: nowrap; }
+
+/* a working agent's light: a short comet that rides its route from the card to the hub, at an even pace,
+   with a bright head, a soft body and a long faint tail. Four strokes share one 220px rhythm; each sits at
+   its own place along the comet (its offset), so together they read as one moving light. */
+.fr-comet { pointer-events: none; animation: fr-fade .5s ease both; }
+.fr-comet path { fill: none; stroke-linecap: round; stroke: var(--c-high);
+  animation: fr-comet 2.2s linear infinite; animation-delay: var(--fr-comet-at, 0s); }
+.fr-comet .tail { stroke-width: 1.3; opacity: .18; stroke-dasharray: 46 174; }
+.fr-comet .body { stroke-width: 1.6; opacity: .45; stroke-dasharray: 20 200; animation-name: fr-comet-body; }
+.fr-comet .head { stroke-width: 2.2; opacity: .95; stroke-dasharray: 4 216; animation-name: fr-comet-head; }
+.fr-comet .glow { stroke-width: 7; opacity: .07; stroke-dasharray: 18 202; animation-name: fr-comet-glow; }
+@keyframes fr-comet      { from { stroke-dashoffset: 220px; } to { stroke-dashoffset: 0; } }
+@keyframes fr-comet-body { from { stroke-dashoffset: 194px; } to { stroke-dashoffset: -26px; } }
+@keyframes fr-comet-head { from { stroke-dashoffset: 178px; } to { stroke-dashoffset: -42px; } }
+@keyframes fr-comet-glow { from { stroke-dashoffset: 186px; } to { stroke-dashoffset: -34px; } }
+@media (prefers-reduced-motion: reduce) { .fr-comet { display: none; } }
+/* on the map a reply is just its words: no message spacing, no bookmark or copy row */
+.fr-peek .fr-rb-fleet > .msg-in { padding: 0; margin: 0 !important; animation: none; }
+.fr-peek .msg-in > div > div:has(button) { display: none; }
+
+/* Fleet's voice in its composer: one quiet line after the token; Fleet's last word, or its words as they come */
+.fr-fl { position: relative; flex: 1; min-width: 0; display: flex; margin-left: 6px; }
+.fr-fl-line { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 2px 6px; margin: -2px 0; border-radius: 6px;
+  font-size: 12px; color: var(--c-dim); text-align: left; background: none; border: 0; cursor: default; transition: background .15s, color .15s; }
+.fr-fl.has-word .fr-fl-line { cursor: pointer; color: var(--c-med); }
+.fr-fl.has-word .fr-fl-line:hover, .fr-fl.is-peek .fr-fl-line { background: var(--c-srf2); color: var(--c-high); }
+.fr-fl-line > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fr-fl-idle { color: var(--c-ghost); }
+.fr-fl-said { animation: fr-fl-in .5s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes fr-fl-in { from { opacity: 0; transform: translateY(5px); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
+/* while Fleet answers, its newest words stay in view: the line is held at its end, the start fades out */
+.fr-fl-live { flex: 1; display: flex; justify-content: flex-end; text-overflow: clip !important;
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 36px); mask-image: linear-gradient(to right, transparent 0, #000 36px); }
+.fr-fl-live > span { white-space: nowrap; color: var(--c-high); }
+.fr-fl-live > span::after { content: ""; display: inline-block; width: 5px; height: 11px; margin-left: 3px; vertical-align: -1px; border-radius: 1px; background: currentColor; animation: fr-caption-blink 1s steps(1) infinite; }
+.fr-fl-wait { color: var(--c-dim); animation: fr-tt-breathe 1.6s ease-in-out infinite; }
+.fr-fl-more { flex-shrink: 0; font-style: normal; font-size: 10.5px; color: var(--c-ghost); padding: 1px 6px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--c-brd); }
+
+/* the last exchange, as the chat shows it: what you wrote on the right, Fleet's reply in its own rich text */
+.fr-rb-you { display: flex; justify-content: flex-end; }
+.fr-rb-you span { max-width: 80%; padding: 6px 11px; border-radius: 12px 12px 4px 12px; background: var(--c-srf2); color: var(--c-high); font-size: 12.5px; line-height: 1.45; }
+.fr-rb-fleet { color: var(--c-med); }
+.fr-rb-fleet table { font-size: 12px; }
+.fr-rb-fleet.is-wait { font-size: 12px; color: var(--c-dim); animation: fr-tt-breathe 1.6s ease-in-out infinite; }
+
+/* the peek: the last exchange in full, just above the composer; the map stays where it is */
+.fr-peek { position: absolute; left: -6px; bottom: calc(100% + 16px); width: min(640px, 70vw); z-index: 30; display: flex; flex-direction: column;
+  border-radius: 14px; background: var(--background); box-shadow: 0 0 0 1px var(--c-brd), 0 18px 48px -12px rgba(0,0,0,.45);
+  animation: fr-peek-in .22s cubic-bezier(.2,.8,.2,1) both; transform-origin: 24px 100%; cursor: auto; }
+@keyframes fr-peek-in { from { opacity: 0; transform: translateY(6px) scale(.98); } to { opacity: 1; transform: none; } }
+.fr-peek::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 18px; } /* a bridge, so the pointer can cross the gap */
+.fr-peek-body { display: flex; flex-direction: column; gap: 10px; max-height: min(52vh, 460px); overflow: auto; padding: 14px 16px 6px; overscroll-behavior: contain; }
+.fr-peek .fr-rb-fleet { zoom: .92; }
+.fr-peek-foot { align-self: stretch; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 8px 14px 10px; border: 0; background: none;
+  font-size: 11.5px; color: var(--c-dim); cursor: pointer; border-top: 1px solid var(--c-brd); }
+.fr-peek-foot:hover { color: var(--c-high); }
+.fr-peek-foot kbd { font: 600 10px 'Geist Variable', 'Inter', system-ui, sans-serif; }
+.fr-bar-top:has(> .fr-fl) > .fr-bar-gap { display: none; }
+.fr-fl-line > .fr-fl-said, .fr-fl-line > .fr-fl-wait, .fr-fl-line > .fr-fl-idle { flex: 0 1 auto; }
+
+/* the lit cable of the hovered or selected node: a light runs out from the hub, a ring answers at the node,
+   then the cable breathes, brighter and softer, until it is let go and fades */
+.fr-glow { pointer-events: none; --tone: var(--c-high); }
+.fr-glow[data-state="needs"] { --tone: #fb923c; }
+.fr-glow[data-state="failed"] { --tone: #f87171; }
+.fr-glow path { fill: none; stroke: var(--tone); stroke-linecap: round; stroke-linejoin: round; }
+.fr-glow .halo { stroke-width: 6; opacity: .14; }
+.fr-glow .core { stroke-width: 1.5; opacity: .9; }
+.fr-glow.is-lit .halo { animation: fr-glow-halo 3.4s ease-in-out infinite; }
+.fr-glow.is-lit .core { animation: fr-glow-core 3.4s ease-in-out infinite; }
+@keyframes fr-glow-halo { 0%, 100% { opacity: .14; } 50% { opacity: .04; } }
+@keyframes fr-glow-core { 0%, 100% { opacity: .9; } 50% { opacity: .5; } }
+.fr-glow .spark { fill: var(--tone); filter: drop-shadow(0 0 4px var(--tone)); }
+.fr-glow .ring { fill: none; stroke: var(--tone); stroke-width: 1.2; }
+@media (prefers-reduced-motion: reduce) { .fr-glow.is-lit .halo, .fr-glow.is-lit .core { animation: none; } }
+/* a crowded header keeps the search as its icon and ⌘K, so the filters never run into the zoom controls */
+@media (max-width: 1520px) { .fr-filter.in-head .fr-filter-k > span { display: none; } }
+
+/* ── the dived page ── */
+.fr-ck-main { flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; }
+
+/* a narrow map (the right panel open) keeps only what the camera needs */
+.fr-zoom.is-narrow .fr-zoom-pct, .fr-zoom.is-narrow .fr-zoom-wait { display: none; }
+.fr-zoom.is-narrow .fr-zoom-auto { font-size: 0; gap: 0; }
+.fr-zoom.is-narrow .fr-zoom-auto i { margin: 0; }
+
+/* ── the dived page: who it is in the app header, the run in one line, the conversation ── */
+.fr-ck-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; animation: fr-fade .25s ease both; }
+.fr-ck-who .fr-ck-back { margin-left: -4px; }
+.fr-ck-slash { font-style: normal; color: var(--c-ghost); margin: 0 -2px; }
+.fr-ck-who .fr-facts-line { margin-left: 2px; }
+.fr-head-slot .fr-ctrl { margin-right: 4px; }
+.fr-ck-chat { position: relative; flex-direction: column; }
+.fr-ck-chat > .fr-ck-status ~ * { flex: 1; min-height: 0; }
+.fr-ck-status { align-self: center; flex: none !important; display: inline-flex; align-items: center; gap: 10px; margin: 10px auto 2px; padding: 5px 12px; border: 0; border-radius: 999px;
+  background: var(--c-srf); color: var(--c-dim); font-size: 12px; cursor: pointer; transition: background .15s, color .15s; max-width: calc(100% - 32px); white-space: nowrap; overflow: hidden; }
+.fr-ck-status:hover { background: var(--c-srf2); color: var(--c-med); }
+.fr-ck-status b { font-weight: 600; color: var(--c-high); }
+.fr-ck-status.t-needs b { color: #fb923c; } .fr-ck-status.t-failed b { color: #f87171; }
+.fr-ck-status span + span::before, .fr-ck-status b + span::before { content: "·"; margin-right: 10px; color: var(--c-ghost); }
+.fr-ck-status .is-bad { color: #f87171; }
+/* the agent's controls in the app header look like the header's own icons */
+.fr-head-slot .fr-controls { gap: 2px; }
+.fr-head-slot .fr-ctl { width: 26px; height: 26px; padding: 0; justify-content: center; border: 0; background: none; box-shadow: none; color: var(--c-dim); border-radius: 6px; }
+.fr-head-slot .fr-ctl:hover, .fr-head-slot .fr-ctl.is-on { background: var(--c-srf); color: var(--c-high); }
+.fr-head-slot .fr-ctl.t-danger { color: #f87171; }
+.fr-head-slot .fr-ctrl { display: flex; align-items: center; flex-wrap: nowrap; }
+.fr-head-slot .fr-controls { flex-wrap: nowrap; margin: 0; }
+.fr-head-slot .fr-ctrl-note { display: none; }
+
+/* The dive lands, then the page fills in. No entrance animation here on purpose: an animation that starts from
+   transparent leaves the conversation or the workspace invisible if WebKit holds it back, and it has. */
+.fr-ws-in { height: 100%; min-height: 0; }
+/* the same for each message's slide-in inside the dived page: a message must never wait on an animation to be seen */
+.fr-cockpit .msg-in { animation: none; }
+
+/* ── Fleet's island ─────────────────────────────────────────────────────────────────────────────
+   A box in the middle of the header, square-cornered like the rest of the app. Its frame takes the measured size of what is inside and
+   gets there on a spring (a slight overshoot), growing from its middle; what is inside is laid out on its
+   own, so a change of size never lays the page out again. Status colours only, as everywhere on the map. */
+.fr-head-mid { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 50; height: 30px; }
+.fr-is-wrap { position: relative; display: flex; justify-content: center;
+  /* the chat input's own surface and edge (the sidebar's colour), so the island is one family with them, in either theme */
+  --fr-is-bg: var(--chat-input-bg); --fr-is-ink: var(--c-high); --fr-is-dim: var(--c-dim); --fr-is-line: var(--c-brd); --fr-is-chip: var(--c-srf); --fr-is-chip-h: var(--c-srf2);
+  --fr-is-needs: #fb923c; --fr-is-failed: var(--c-err); --fr-is-working: var(--c-med); --fr-is-done: var(--c-ghost);
+  --fr-is-spring: cubic-bezier(.32,1.28,.48,1); }
+.fr-is { position: relative; height: 30px; min-width: 120px; border-radius: 8px; background: var(--fr-is-bg); color: var(--fr-is-ink); overflow: hidden; cursor: default;
+  box-shadow: inset 0 0 0 1px var(--fr-is-line), inset 0 1px 0 rgba(var(--fg-rgb),0.04); contain: layout paint;
+  transition: width .5s var(--fr-is-spring), height .5s var(--fr-is-spring), border-radius .5s var(--fr-is-spring), box-shadow .3s; }
+.fr-is.m-open { border-radius: 8px; box-shadow: inset 0 0 0 1px var(--c-brd2), inset 0 1px 0 rgba(var(--fg-rgb),0.05), 0 16px 40px rgba(0,0,0,.32); cursor: auto; }
+.fr-is-in { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: max-content; }
+.fr-is-row { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 13px; font-size: 12.5px; white-space: nowrap; animation: fr-is-in .32s ease-out; }
+@keyframes fr-is-in { from { opacity: 0; filter: blur(3px); } }
+.fr-is-dim { color: var(--fr-is-dim); }
+.fr-is-mark { display: inline-flex; animation: fr-is-breathe 3.4s ease-in-out infinite; }
+@keyframes fr-is-breathe { 50% { opacity: .5; transform: scale(.86); } }
+.fr-is-tick { display: inline-flex; gap: 6px; max-width: 360px; overflow: hidden; animation: fr-is-in .35s ease-out; }
+.fr-is-tick b { font-weight: 500; flex-shrink: 0; }
+.fr-is-tick span { color: var(--fr-is-dim); overflow: hidden; text-overflow: ellipsis; }
+.fr-is-who { border: none; background: none; padding: 0; color: inherit; font: inherit; font-weight: 500; cursor: pointer; }
+.fr-is-who:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fr-is-event.t-done svg { color: var(--fr-is-working); }
+.fr-is-event.t-failed svg { color: var(--fr-is-failed); }
+.fr-is-text { color: var(--fr-is-dim); max-width: 260px; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 11.5px; }
+.fr-is-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--fr-is-needs); box-shadow: 0 0 0 0 rgba(251,146,60,.5); animation: fr-is-pulse 1.8s ease-out infinite; }
+@keyframes fr-is-pulse { 70% { box-shadow: 0 0 0 7px rgba(251,146,60,0); } 100% { box-shadow: 0 0 0 0 rgba(251,146,60,0); } }
+.fr-is-acts { display: inline-flex; gap: 4px; margin-left: 4px; margin-right: -6px; }
+/* waiting on the user: the same line, the request in it; a command reads as one, cut to the room there is */
+.fr-is-need .fr-is-tick { max-width: 420px; }
+.fr-is-need .fr-is-tick em { font-style: normal; color: var(--fr-is-ink); }
+.fr-is-need .fr-is-tick em.fr-is-cmd { font-family: var(--font-mono); font-size: 11.5px; color: var(--c-med); }
+.fr-is-ask { height: auto; min-height: 30px; padding-bottom: 10px; margin-top: -4px; white-space: normal; }
+.fr-is-ask span { max-width: 520px; font-family: var(--font-mono); font-size: 11.5px; color: var(--c-med); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.fr-is-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.fr-is-badge { font-style: normal; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 4px; background: var(--fr-is-needs); color: #1a1a1a; font-size: 10px; display: inline-grid; place-items: center; }
+/* the two bubbles that split off: the camera's state on the left, the agents waiting on the right */
+.fr-is-sat { position: absolute; top: 2px; height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 11px; border: none; border-radius: 7px; background: var(--fr-is-bg); color: var(--fr-is-ink);
+  font: 500 11.5px inherit; font-family: inherit; white-space: nowrap; cursor: pointer; box-shadow: inset 0 0 0 1px var(--fr-is-line);
+  opacity: 0; pointer-events: none; transition: transform .5s var(--fr-is-spring), opacity .25s ease; }
+.fr-is-sat.is-right { left: 100%; transform: translateX(-40px) scale(.6); }
+.fr-is-sat.is-on { opacity: 1; pointer-events: auto; }
+.fr-is-sat.is-right.is-on { transform: translateX(8px); }
+.fr-is-sat:hover { background: var(--fr-is-chip); }
+@media (prefers-reduced-motion: reduce) {
+  .fr-is, .fr-is-sat { transition-duration: 0s; }
+  .fr-is-row, .fr-is-tick, .fr-is-open, .fr-is-mark, .fr-is-eq i, .fr-is-dots i, .fr-is-pulse { animation: none; }
+}
+/* narrow windows: the island keeps to the middle and stays clear of the header's left side */
+@media (max-width: 1280px) { .fr-is-tick { max-width: 240px; } .fr-is-text { max-width: 140px; } .fr-is-plan { display: none; } }
+@media (max-width: 1080px) {
+  .fr-is-sat { padding: 0; width: 26px; justify-content: center; font-size: 0; gap: 0; }
+  .fr-is-sat svg, .fr-is-sat .fr-is-dot { font-size: 11px; }
+  .fr-is-tick span, .fr-is-text, .fr-is-need .fr-is-dim { display: none; }
+}
+
+/* the island's buttons, as the docked bar's: quiet until hovered; the answer that moves things on is the solid one */
+.fr-is-b { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border: none; border-radius: 6px; background: transparent; color: var(--c-med); font: 500 11.5px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; transition: background .12s, color .12s; }
+.fr-is-b:hover { background: var(--c-srf2); color: var(--c-high); }
+.fr-is-b.is-primary { background: var(--c-high); color: var(--sidebar); }
+.fr-is-b.is-primary:hover { background: color-mix(in srgb, var(--c-high) 88%, transparent); }
+
+
+/* opened: a launcher in the app's menu style — the field and the filter on top, the agents on the left, the one
+   picked on the right with what can be done to it, the keys and the camera along the bottom */
+.fr-isl { box-sizing: border-box; width: var(--fr-is-open-w, 640px); display: flex; flex-direction: column; animation: fr-is-in .26s ease-out; }
+.fr-isl-top { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--c-brd); }
+.fr-isl-field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; color: var(--c-ghost); cursor: text; }
+.fr-isl-field input { flex: 1; min-width: 0; height: 30px; border: none; outline: none; background: transparent; color: var(--c-high); font: 13px inherit; font-family: inherit; }
+.fr-isl-field input::placeholder { color: var(--c-ghost); }
+.fr-isl-body { display: grid; grid-template-columns: minmax(0, 46%) minmax(0, 1fr); height: 340px; }
+.fr-isl-list { overflow-y: auto; padding: 4px 6px 8px; scrollbar-width: thin; border-right: 1px solid var(--c-brd); }
+.fr-isl-h { display: flex; align-items: center; gap: 6px; padding: 9px 8px 4px; font: 500 10.5px inherit; font-family: inherit; letter-spacing: .06em; text-transform: uppercase; color: var(--c-ghost); }
+.fr-isl-h em { font-style: normal; font-family: var(--font-mono); letter-spacing: 0; margin-left: auto; }
+.fr-isl-row { display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 4px 8px; border-radius: 7px; color: var(--c-med); cursor: pointer; }
+.fr-isl-row.is-cmd { min-height: 30px; }
+.fr-isl-row.is-on { background: var(--c-srf2); color: var(--c-high); }
+.fr-isl-list:not(.is-active) .fr-isl-row.is-on { background: var(--c-srf); }
+.fr-isl-ic { display: inline-grid; place-items: center; width: 14px; flex-shrink: 0; color: var(--c-dim); align-self: flex-start; margin-top: 3px; }
+.fr-isl-row.is-cmd .fr-isl-ic { align-self: center; margin-top: 0; }
+.fr-isl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.fr-isl-main b { font-weight: 500; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-isl-main span { font-size: 11.5px; color: var(--c-ghost); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-isl-row.s-needs .fr-isl-main span { color: var(--fr-is-needs); }
+.fr-isl-row.s-failed .fr-isl-main span { color: var(--c-err); }
+.fr-isl-row em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); align-self: flex-start; margin-top: 3px; flex-shrink: 0; }
+.fr-isl-row.is-danger { color: var(--c-err); }
+.fr-isl-none { padding: 14px 10px; font-size: 12px; color: var(--c-ghost); }
+.fr-isl-detail { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.fr-isl-info { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; padding: 14px 14px 10px; scrollbar-width: thin; }
+.fr-isl-dh { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fr-isl-dh b { font-weight: 500; font-size: 14px; color: var(--c-high); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-isl-state { margin-left: auto; flex-shrink: 0; font-size: 11px; color: var(--c-dim); }
+.fr-isl-state.s-needs { color: var(--fr-is-needs); } .fr-isl-state.s-failed { color: var(--c-err); } .fr-isl-state.s-working { color: var(--fr-is-working); }
+.fr-isl-facts { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: -6px; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); }
+.fr-isl-facts .is-bad { color: var(--c-err); }
+.fr-isl-label { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font: 500 10.5px inherit; font-family: inherit; letter-spacing: .06em; text-transform: uppercase; color: var(--c-ghost); }
+.fr-isl-label em { font-style: normal; font-family: var(--font-mono); letter-spacing: 0; color: var(--c-low); }
+.fr-isl-text { font-size: 12.5px; line-height: 1.5; color: var(--c-med); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.fr-isl-text.is-dim { color: var(--c-dim); -webkit-line-clamp: 2; }
+.fr-isl-code { padding: 7px 9px; border-radius: 6px; background: var(--c-srf); font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; color: var(--c-high); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.fr-isl-now.k-perm .fr-isl-label, .fr-isl-now.k-ask .fr-isl-label { color: var(--fr-is-needs); }
+.fr-isl-now.k-failed .fr-isl-label, .fr-isl-now.k-failed .fr-isl-code { color: var(--c-err); }
+.fr-isl-bar { height: 3px; border-radius: 2px; background: var(--c-srf2); overflow: hidden; margin: 2px 0 6px; }
+.fr-isl-bar i { display: block; height: 100%; background: var(--c-low); border-radius: 2px; transition: width .4s; }
+/* what can be done, pinned under the detail: the docked bar's buttons, the answer that moves things on the solid one */
+.fr-isl-acts { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 10px 10px; border-top: 1px solid var(--c-brd); }
+.fr-isl-act { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: none; border-radius: 6px; background: transparent; color: var(--c-med); font: 500 12px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--c-brd); }
+.fr-isl-act:hover { background: var(--c-srf2); color: var(--c-high); }
+.fr-isl-act.is-on { background: var(--c-srf2); color: var(--c-high); box-shadow: inset 0 0 0 1px var(--c-brd2); }
+.fr-isl-act.t-primary { background: var(--c-high); color: var(--sidebar); box-shadow: none; }
+.fr-isl-act.t-primary.is-on { box-shadow: 0 0 0 2px var(--c-brd2); }
+.fr-isl-act .fr-kbd { background: transparent; }
+.fr-isl-act.t-danger { color: var(--c-err); }
+.fr-isl-detail:not(.is-active) .fr-isl-act.is-on:not(.t-primary) { background: transparent; box-shadow: inset 0 0 0 1px var(--c-brd); }
+.fr-isl-foot { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px 0 14px; border-top: 1px solid var(--c-brd); }
+.fr-isl-hints { display: flex; gap: 12px; min-width: 0; overflow: hidden; font-size: 11px; color: var(--c-ghost); white-space: nowrap; }
+.fr-isl-hints span { display: inline-flex; align-items: center; gap: 4px; }
+.fr-isl-cam { margin-left: auto; display: inline-flex; align-items: center; gap: 1px; flex-shrink: 0; }
+.fr-isl-cam > i { width: 1px; height: 14px; margin: 0 4px; background: var(--c-brd); }
+.fr-isl-cb { position: relative; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 7px; border: none; border-radius: 5px; background: transparent; color: var(--c-dim); font: 500 11px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; }
+.fr-isl-cb.is-ic { width: 24px; padding: 0; justify-content: center; }
+.fr-isl-cb:hover { background: var(--c-srf2); color: var(--c-high); }
+.fr-isl-cb.is-on { color: var(--c-high); }
+.fr-isl-pct { font-family: var(--font-mono); font-variant-numeric: tabular-nums; min-width: 40px; justify-content: center; }
+.fr-isl-cb .fr-is-badge { position: absolute; top: -2px; right: -3px; transform: scale(.85); }
+
+/* the sections, under the field: the docked bar's tabs */
+.fr-isl-top { border-bottom: none; }
+.fr-isl-tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px 6px; border-bottom: 1px solid var(--c-brd); overflow-x: auto; scrollbar-width: none; }
+.fr-isl-tab { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: none; border-radius: 6px; background: transparent; color: var(--c-dim); font: 500 12px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.fr-isl-tab:hover { color: var(--c-high); background: var(--c-srf); }
+.fr-isl-tab.is-on { background: var(--c-srf2); color: var(--c-high); }
+.fr-isl-tab em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); }
+.fr-isl-tab em.is-needs { color: var(--fr-is-needs); }
+.fr-isl-tab em.is-bad { color: var(--c-err); }
+.fr-isl-tab.is-search { cursor: default; color: var(--c-low); background: transparent; }
+.fr-isl-act.is-asking { background: color-mix(in srgb, var(--c-err) 14%, transparent); color: var(--c-err); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-err) 40%, transparent); }
+/* the overview: three numbers, the agents by state, and how the fleet runs */
+.fr-isl-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.fr-isl-stats > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 7px; background: var(--c-srf); min-width: 0; }
+.fr-isl-stats span { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--c-ghost); }
+.fr-isl-stats b { font-weight: 500; font-size: 18px; color: var(--c-high); font-variant-numeric: tabular-nums; }
+.fr-isl-stats small { font-size: 10.5px; color: var(--c-ghost); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-isl-states { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 10px; }
+.fr-isl-states > div { display: flex; align-items: center; gap: 8px; height: 24px; font-size: 12px; color: var(--c-med); }
+.fr-isl-states b { margin-left: auto; font-weight: 500; font-family: var(--font-mono); font-size: 11.5px; color: var(--c-high); }
+.fr-isl-states .is-zero { color: var(--c-ghost); } .fr-isl-states .is-zero b { color: var(--c-ghost); }
+.fr-isl-states .s-needs:not(.is-zero) b { color: var(--fr-is-needs); } .fr-isl-states .s-failed:not(.is-zero) b { color: var(--c-err); }
+/* a setting's choices, the current one marked */
+.fr-isl-opts { display: flex; flex-direction: column; gap: 2px; }
+.fr-isl-opts > div { display: flex; align-items: center; gap: 9px; height: 26px; padding: 0 8px; border-radius: 6px; font-size: 12.5px; color: var(--c-dim); }
+.fr-isl-opts > div i { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--c-ghost); flex-shrink: 0; }
+.fr-isl-opts > div span { margin-left: auto; font-size: 11px; color: var(--c-ghost); }
+.fr-isl-opts > div.is-on { background: var(--c-srf); color: var(--c-high); }
+.fr-isl-opts > div.is-on i { background: var(--c-high); box-shadow: none; }
+.fr-isl-rules { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.fr-isl-rules textarea { flex: 1; min-height: 180px; resize: none; padding: 9px 10px; border: 1px solid var(--c-brd); border-radius: 7px; background: var(--c-srf); color: var(--c-high); font: 12px/1.55 var(--font-mono); outline: none; }
+.fr-isl-rules textarea:focus { border-color: var(--c-brd2); }
+/* a project's agents, as small sidebar rows */
+.fr-isl-mini { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; padding: 0 6px; border: none; border-radius: 6px; background: transparent; color: var(--c-med); font: 12px inherit; font-family: inherit; text-align: left; cursor: pointer; }
+.fr-isl-mini:hover { background: var(--c-srf); color: var(--c-high); }
+.fr-isl-mini b { font-weight: 500; flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-isl-mini .fr-isl-ic { margin-top: 0; align-self: center; }
+.fr-isl-mini-sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-ghost); }
+.fr-isl-mini em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); }
+.fr-isl-kv { display: flex; flex-direction: column; gap: 10px; }
+.fr-isl-sets .fr-sets { margin: 0; }
+.fr-isl-row.is-danger b { color: var(--c-err); }
+
+/* steering: Re-center at the end of the island's line, after a hairline */
+.fr-is-line { display: flex; align-items: center; }
+.fr-is-line > .fr-is-row { padding-right: 8px; }
+.fr-is-recenter { display: inline-flex; align-items: center; gap: 6px; height: 22px; margin-right: 5px; padding: 0 9px 0 10px; border: none; border-left: 1px solid var(--c-brd); border-radius: 0 6px 6px 0; background: transparent; color: var(--c-med); font: 500 11.5px inherit; font-family: inherit; white-space: nowrap; cursor: pointer; animation: fr-is-in .3s ease-out; }
+.fr-is-recenter:hover { background: var(--c-srf2); color: var(--c-high); border-radius: 6px; }
+
+/* the live line: the sidebar's working mark, the agent and what it is doing in words, its plan, and for how long */
+.fr-is-ic { display: inline-grid; place-items: center; width: 14px; flex-shrink: 0; }
+.fr-is-plan { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-dim); }
+.fr-is-plan i { display: block; width: 34px; height: 3px; border-radius: 2px; background: var(--c-srf2); overflow: hidden; }
+.fr-is-plan b { display: block; height: 100%; background: var(--c-low); border-radius: 2px; transition: width .4s; }
+.fr-is-time { flex-shrink: 0; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); font-variant-numeric: tabular-nums; }
+
+/* ── use: a subscription's plan windows, or money on an API key (stores/usage-store.ts) ───────────
+   Status colours only: a window near its limit is orange, a reached one red; an estimate is dim. */
+.use-text.use-plan.s-warning, .fr-is-time.use-s-warning { color: #fb923c; }
+.use-text.use-plan.s-limited, .fr-is-time.use-s-limited { color: var(--c-err); }
+.use-text.is-estimate { opacity: .75; }
+.fr-isl-stats > div.s-warning b { color: #fb923c; }
+.fr-isl-stats > div.s-limited b { color: var(--c-err); }
+.fr-isl-plans { display: flex; flex-direction: column; gap: 10px; }
+.fr-isl-plan-acc { display: flex; flex-direction: column; gap: 4px; }
+.fr-isl-win { display: grid; grid-template-columns: 92px minmax(0, 1fr) 40px 82px; align-items: center; gap: 8px; font-size: 12px; color: var(--c-med); }
+.fr-isl-win i { display: block; height: 4px; border-radius: 2px; background: var(--c-srf2); overflow: hidden; }
+.fr-isl-win i b { display: block; height: 100%; border-radius: 2px; background: var(--c-low); transition: width .4s; }
+.fr-isl-win.s-warning i b { background: #fb923c; } .fr-isl-win.s-limited i b { background: var(--c-err); }
+.fr-isl-win.s-warning .fr-isl-win-v { color: #fb923c; } .fr-isl-win.s-limited .fr-isl-win-v { color: var(--c-err); }
+.fr-isl-win-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-isl-win-v { font-family: var(--font-mono); font-size: 11px; text-align: right; color: var(--c-high); font-variant-numeric: tabular-nums; }
+.fr-isl-win em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); text-align: right; white-space: nowrap; }
+
+/* the context meter: how full a session's context window is; orange getting full, red about to compact */
+.ctx-meter { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-dim); white-space: nowrap; }
+.ctx-meter i { display: block; width: 26px; height: 3px; border-radius: 2px; background: var(--c-srf2); overflow: hidden; }
+.ctx-meter i b { display: block; height: 100%; border-radius: 2px; background: var(--c-low); transition: width .4s; }
+.ctx-meter.t-warning, .ctx-meter.t-warning .ctx-v { color: #fb923c; } .ctx-meter.t-warning i b { background: #fb923c; }
+.ctx-meter.t-limited, .ctx-meter.t-limited .ctx-v { color: var(--c-err); } .ctx-meter.t-limited i b { background: var(--c-err); }
+.ctx-meter.is-wide { display: grid; grid-template-columns: 92px minmax(0, 1fr) 40px 82px; gap: 8px; font-family: inherit; font-size: 12px; color: var(--c-med); }
+.ctx-meter.is-wide .ctx-l { font: 500 10.5px inherit; font-family: inherit; letter-spacing: .06em; text-transform: uppercase; color: var(--c-ghost); }
+.ctx-meter.is-wide i { width: auto; height: 4px; }
+.ctx-meter.is-wide .ctx-v { font-family: var(--font-mono); font-size: 11px; text-align: right; color: var(--c-high); }
+.ctx-meter.is-wide .ctx-n { font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); text-align: right; }
+
+/* what an agent is going through right now: a retry or a model switch in orange, an error in red */
+.live-text { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--c-dim); }
+.live-text.t-warning, .fr-is-tick.live-warning span, .fr-isl-livenow.t-warning .fr-isl-text { color: #fb923c; }
+.live-text.t-error, .fr-is-tick.live-error span, .fr-isl-livenow.t-error .fr-isl-text { color: var(--c-err); }
+.fr-isl-livenow.t-warning .fr-isl-label { color: #fb923c; } .fr-isl-livenow.t-error .fr-isl-label { color: var(--c-err); }
+
+/* the last turn: its times, then a line per model with its tokens */
+.fr-isl-turn { display: flex; flex-direction: column; gap: 5px; }
+.fr-isl-label em.is-bad { color: var(--c-err); }
+.fr-isl-model { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; color: var(--c-med); }
+.fr-isl-model b { font-weight: 500; color: var(--c-high); }
+.fr-isl-model span { font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); }
+/* what a session runs with: its MCP servers as small chips, a down one in red */
+.fr-isl-env { display: flex; flex-direction: column; gap: 5px; }
+.fr-isl-mcp { display: flex; flex-wrap: wrap; gap: 4px; }
+.fr-isl-mcp span { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 5px; background: var(--c-srf); font-size: 11px; color: var(--c-med); }
+.fr-isl-mcp i { width: 6px; height: 6px; border-radius: 50%; background: var(--c-ghost); }
+.fr-isl-mcp .is-up i { background: #4ade80; }
+.fr-isl-mcp .is-down { color: var(--c-err); } .fr-isl-mcp .is-down i { background: var(--c-err); }
+
+/* ── The map's space ─────────────────────────────────────────────────────────────────────────────
+   The ground is the app's own plain black; only Light beams and Living roots add a light around the mark.
+   Roots are brightest where they leave it. (Circuit's grid is placed by
+   fleet-roots, which pans and scales it with the camera.) */
+:root[data-fleet-look="beams"] .fr-node[data-id="fleet"]::before, :root[data-fleet-look="roots"] .fr-node[data-id="fleet"]::before { content: ""; position: absolute; left: 50%; top: 20px; width: 820px; height: 820px; transform: translate(-50%, -50%); border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(var(--fg-rgb), .055), rgba(var(--fg-rgb), .018) 45%, transparent); pointer-events: none; z-index: -1; }
+/* neutral roots take their gradient (status colours and a lit cable keep theirs) */
+:root:not([data-fleet-look="classic"]) .fr-edge.fr-root--working:not(.is-on), :root:not([data-fleet-look="classic"]) .fr-edge.fr-root--done:not(.is-on) { stroke: var(--fr-root-paint, color-mix(in srgb, var(--c-high) 18%, transparent)); }
+/* the light that draws each line in, at its tip */
+.fr-tip { fill: var(--c-high); filter: drop-shadow(0 0 4px rgba(var(--fg-rgb), .9)) drop-shadow(0 0 10px rgba(var(--fg-rgb), .45)); pointer-events: none; }
+/* the mark's arrival: one ring of light spreads from it */
+.fr-node.fr-hub-ring::after { content: ""; position: absolute; left: 50%; top: 20px; width: 44px; height: 44px; border-radius: 50%; pointer-events: none;
+  border: 1px solid rgba(var(--fg-rgb), .5); transform: translate(-50%, -50%) scale(.6); opacity: 0; animation: fr-hub-ring 1.3s cubic-bezier(.2,.7,.2,1) .05s forwards; }
+@keyframes fr-hub-ring { 0% { opacity: .9; transform: translate(-50%, -50%) scale(.6); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(7); } }
+@media (prefers-reduced-motion: reduce) { .fr-node.fr-hub-ring::after { animation: none; } }
+
+/* ── Fleet's composer, floating over the map: a lit glass panel (the normal chat keeps its own; Classic keeps the plain one) ── */
+:root:not([data-fleet-look="classic"]) [data-fleet-composer] [style*="chat-input-bg"] {
+  background: color-mix(in srgb, var(--chat-input-bg) 82%, transparent) !important;
+  backdrop-filter: blur(18px) saturate(1.25); -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  border-color: color-mix(in srgb, var(--c-high) 11%, transparent) !important;
+  box-shadow: inset 0 1px 0 rgba(var(--fg-rgb), .07), 0 18px 50px -12px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .25) !important;
+}
+:root:not([data-fleet-look="classic"]) [data-fleet-composer] [style*="chat-input-bg"]:focus-within { border-color: color-mix(in srgb, var(--c-high) 20%, transparent) !important; }
+
+/* ── Looks (fleet-look.ts): the house style being tried. Classic is everything above; each look below
+   repaints the space, the cables, the cards, the mark and the composer. Status colours stay status. ── */
+.fr-taper { fill: none; pointer-events: none; transition: fill .4s; }
+
+/* Light beams: deep space, cables of light, glass cards */
+:root[data-fleet-look="beams"] .fr-view { background-image: none; }
+:root[data-fleet-look="beams"] .fr-map { background: radial-gradient(ellipse at 50% 42%, color-mix(in srgb, var(--c-high) 7%, var(--card)) 0%, var(--card) 55%, color-mix(in srgb, #000 45%, var(--card)) 100%); }
+:root[data-fleet-look="beams"] .fr-node[data-id="fleet"]::before { width: 980px; height: 980px; background: radial-gradient(closest-side, rgba(var(--fg-rgb), .11), rgba(var(--fg-rgb), .03) 45%, transparent); }
+:root[data-fleet-look="beams"] .fr-edge.fr-root:not(.fr-root--needs):not(.fr-root--failed) { stroke: rgba(var(--fg-rgb), .5); filter: drop-shadow(0 0 2.5px rgba(var(--fg-rgb), .55)); stroke-dasharray: none; }
+:root[data-fleet-look="beams"] .fr-edge.fr-root--needs { filter: drop-shadow(0 0 3px rgba(251, 146, 60, .7)); }
+:root[data-fleet-look="beams"] .fr-edge.fr-root--failed { filter: drop-shadow(0 0 3px rgba(248, 113, 113, .6)); }
+:root[data-fleet-look="beams"] .fr-edge--br--working, :root[data-fleet-look="beams"] .fr-edge--br--done, :root[data-fleet-look="beams"] .fr-edge--trunk { stroke: rgba(var(--fg-rgb), .3); stroke-dasharray: none; }
+:root[data-fleet-look="beams"] .fr-srow, :root[data-fleet-look="beams"] .fr-proj { background: rgba(var(--fg-rgb), .035); border: 1px solid rgba(var(--fg-rgb), .1); border-radius: 12px; }
+:root[data-fleet-look="beams"] .fr-comet .head { stroke-width: 3; opacity: 1; }
+:root[data-fleet-look="beams"] .fr-comet .glow { stroke-width: 9; opacity: .2; }
+:root[data-fleet-look="beams"] [data-fleet-composer] [style*="chat-input-bg"] { background: color-mix(in srgb, var(--chat-input-bg) 62%, transparent) !important; backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); border-radius: 14px !important; }
+
+/* Circuit: a board. Square traces, chips with corner marks, a terminal composer */
+:root[data-fleet-look="circuit"] .fr-view { background-image: linear-gradient(rgba(var(--fg-rgb), .045) 1px, transparent 1px), linear-gradient(90deg, rgba(var(--fg-rgb), .045) 1px, transparent 1px); }
+:root[data-fleet-look="circuit"] .fr-node[data-id="fleet"]::before { display: none; }
+:root[data-fleet-look="circuit"] .fr-edge { stroke-linejoin: round; stroke-linecap: butt; }
+:root[data-fleet-look="circuit"] .fr-edge.fr-root:not(.fr-root--needs):not(.fr-root--failed):not(.is-on),
+:root[data-fleet-look="circuit"] .fr-edge--br--working, :root[data-fleet-look="circuit"] .fr-edge--br--done, :root[data-fleet-look="circuit"] .fr-edge--trunk { stroke: rgba(var(--fg-rgb), .3); stroke-width: 1.3; stroke-dasharray: none; }
+:root[data-fleet-look="circuit"] .fr-srow { position: relative; border-radius: 3px; background: color-mix(in srgb, #000 30%, var(--sidebar)); border: 1px solid rgba(var(--fg-rgb), .1); }
+:root[data-fleet-look="circuit"] .fr-srow::after { content: ""; position: absolute; inset: -1px; border: 1px solid rgba(var(--fg-rgb), .35); border-radius: 3px; pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) top left / 9px 9px no-repeat, linear-gradient(#000 0 0) top right / 9px 9px no-repeat, linear-gradient(#000 0 0) bottom left / 9px 9px no-repeat, linear-gradient(#000 0 0) bottom right / 9px 9px no-repeat;
+          mask: linear-gradient(#000 0 0) top left / 9px 9px no-repeat, linear-gradient(#000 0 0) top right / 9px 9px no-repeat, linear-gradient(#000 0 0) bottom left / 9px 9px no-repeat, linear-gradient(#000 0 0) bottom right / 9px 9px no-repeat; }
+:root[data-fleet-look="circuit"] .fr-srow--working::after { border-color: #4ade80; }
+:root[data-fleet-look="circuit"] .fr-srow--needs::after { border-color: #fb923c; }
+:root[data-fleet-look="circuit"] .fr-srow--failed::after { border-color: var(--c-err); }
+:root[data-fleet-look="circuit"] .fr-srow-title { font-family: var(--font-mono); font-size: 12px; letter-spacing: -.01em; }
+:root[data-fleet-look="circuit"] .fr-srow-line { font-family: var(--font-mono); font-size: 11px; }
+:root[data-fleet-look="circuit"] .fr-proj { border-radius: 2px; background: color-mix(in srgb, #000 30%, var(--sidebar)); }
+:root[data-fleet-look="circuit"] .fr-proj-name { text-transform: uppercase; letter-spacing: .06em; font-size: 11px; }
+:root[data-fleet-look="circuit"] .fr-lockup { outline: 1px solid rgba(var(--fg-rgb), .22); outline-offset: 9px; border-radius: 2px; box-shadow: 0 0 0 9px color-mix(in srgb, #000 30%, var(--card)); }
+:root[data-fleet-look="circuit"] .fr-comet path { stroke-linecap: butt; }
+:root[data-fleet-look="circuit"] .fr-comet .head { stroke: #4ade80; stroke-width: 3; }
+:root[data-fleet-look="circuit"] [data-fleet-composer] [style*="chat-input-bg"] { border-radius: 3px !important; background: color-mix(in srgb, #000 35%, var(--chat-input-bg)) !important; backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none !important; }
+:root[data-fleet-look="circuit"] [data-fleet-composer] textarea { font-family: var(--font-mono) !important; font-size: 13px !important; }
+
+/* Living roots: roots that taper from the core, bare cards, a pill composer */
+:root[data-fleet-look="roots"] .fr-view { background-image: none; }
+:root[data-fleet-look="roots"] .fr-map { background: radial-gradient(circle at 50% 42%, color-mix(in srgb, #e9e2d3 6%, var(--card)) 0%, var(--card) 62%); }
+:root[data-fleet-look="roots"] .fr-node[data-id="fleet"]::before { background: radial-gradient(closest-side, rgba(233, 226, 211, .07), transparent); }
+:root[data-fleet-look="roots"] .fr-edge.fr-root { stroke: transparent !important; filter: none; }
+:root[data-fleet-look="roots"] .fr-taper { fill: rgba(236, 230, 218, .26); }
+:root[data-fleet-look="roots"] .fr-taper--needs { fill: rgba(251, 146, 60, .6); }
+:root[data-fleet-look="roots"] .fr-taper--failed { fill: rgba(248, 113, 113, .55); }
+:root[data-fleet-look="roots"] .fr-taper.is-on { fill: rgba(236, 230, 218, .55); }
+:root[data-fleet-look="roots"] .fr-edge--br--working, :root[data-fleet-look="roots"] .fr-edge--br--done, :root[data-fleet-look="roots"] .fr-edge--trunk { stroke: rgba(236, 230, 218, .2); stroke-width: 1.4; stroke-dasharray: none; }
+:root[data-fleet-look="roots"] .fr-srow { background: transparent; border: none; }
+:root[data-fleet-look="roots"] .fr-srow:hover { background: rgba(var(--fg-rgb), .035); }
+:root[data-fleet-look="roots"] .fr-proj { background: transparent; border-color: transparent; }
+:root[data-fleet-look="roots"] [data-fleet-composer] [style*="chat-input-bg"] { border-radius: 28px !important; backdrop-filter: none; -webkit-backdrop-filter: none; }
+/* bare cards on the left read toward their root: mark and title by the line, the time outside */
+:root[data-fleet-look="roots"] .fr-row--left .fr-srow-top { flex-direction: row-reverse; }
+:root[data-fleet-look="roots"] .fr-row--left .fr-srow-title { text-align: right; }
+:root[data-fleet-look="roots"] .fr-row--left .fr-srow-line { text-align: right; }
+:root[data-fleet-look="roots"] .fr-srow, :root[data-fleet-look="roots"] .fr-srow.is-open { box-shadow: none !important; }
+
+/* Studio: calm and exact, the way Apple's own tools are drawn. The map sits on the app's plain
+   black ground; hairline cables in one quiet grey (status colours keep their meaning);
+   cards as soft raised material with continuous corners and a real shadow; system type, tightly set; the
+   composer frosted like a macOS panel. Motion settles; nothing flashes. */
+:root[data-fleet-look="studio"] .fr-view { background-image: none; }
+:root[data-fleet-look="studio"] .fr-node.fr-hub-ring::after { display: none; }
+:root[data-fleet-look="studio"] .fr-tip { display: none; }
+:root[data-fleet-look="studio"] .fr-edge { stroke-width: 1; stroke-dasharray: none; }
+:root[data-fleet-look="studio"] .fr-edge.fr-root:not(.fr-root--needs):not(.fr-root--failed):not(.is-on),
+:root[data-fleet-look="studio"] .fr-edge--br--working, :root[data-fleet-look="studio"] .fr-edge--br--done, :root[data-fleet-look="studio"] .fr-edge--trunk { stroke: rgba(var(--fg-rgb), .16); }
+:root[data-fleet-look="studio"] .fr-edge.fr-root { stroke-width: 1.15; }
+:root[data-fleet-look="studio"] .fr-edge.is-on { stroke: rgba(var(--fg-rgb), .48); }
+:root[data-fleet-look="studio"] .fr-node, :root[data-fleet-look="studio"] .fr-lockup { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", var(--font-sans); -webkit-font-smoothing: antialiased; }
+:root[data-fleet-look="studio"] .fr-srow { border-radius: 12px; background: color-mix(in srgb, var(--c-high) 4.5%, var(--card)); border: 1px solid rgba(var(--fg-rgb), .075);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, .14), 0 10px 28px -10px rgba(0, 0, 0, .45) !important; }
+:root[data-fleet-look="studio"] .fr-srow:hover { background: color-mix(in srgb, var(--c-high) 6.5%, var(--card)); }
+/* status as the border's tint, not a stripe */
+:root[data-fleet-look="studio"] .fr-srow--needs { border-color: rgba(251, 146, 60, .42); }
+:root[data-fleet-look="studio"] .fr-srow--failed { border-color: rgba(248, 113, 113, .4); }
+:root[data-fleet-look="studio"] .fr-srow-title { font-weight: 590; font-size: 13px; letter-spacing: -.012em; }
+:root[data-fleet-look="studio"] .fr-srow-line { font-size: 12px; letter-spacing: -.005em; color: var(--c-dim); }
+:root[data-fleet-look="studio"] .fr-srow-time { font-variant-numeric: tabular-nums; font-family: inherit; }
+:root[data-fleet-look="studio"] .fr-proj { background: transparent; border-color: transparent; }
+:root[data-fleet-look="studio"] .fr-proj-name { font: 600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-sans); letter-spacing: .015em; color: var(--c-dim); }
+:root[data-fleet-look="studio"] .fr-proj-meta, :root[data-fleet-look="studio"] .fr-proj-n { font-family: inherit; }
+:root[data-fleet-look="studio"] .fr-comet .head { stroke-width: 2; }
+:root[data-fleet-look="studio"] .fr-comet .glow { opacity: .05; }
+:root[data-fleet-look="studio"] [data-fleet-composer] [style*="chat-input-bg"] {
+  border-radius: 16px !important; background: color-mix(in srgb, var(--chat-input-bg) 78%, transparent) !important;
+  backdrop-filter: blur(30px) saturate(1.8); -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  border-color: rgba(var(--fg-rgb), .09) !important;
+  box-shadow: inset 0 .5px 0 rgba(var(--fg-rgb), .08), 0 0 0 .5px rgba(0, 0, 0, .35), 0 22px 54px -20px rgba(0, 0, 0, .75) !important; }
+:root[data-fleet-look="studio"] .fr-proj-name { text-transform: none; font-size: 12px; }
+:root[data-fleet-look="studio"] .fr-fold, :root[data-fleet-look="studio"] .fr-fold * { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-sans); }
+
+
+/* ── a card's facts: the model, branch, plan, files, sub-agents, context and plan window, on one quiet line ── */
+.fr-srow { --fr-row-w: 330px; }
+.fr-srow--sub { --fr-row-w: 280px; }
+.fr-srow-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; margin-top: 3px; padding-left: 23px; min-width: 0;
+  font-size: 10.5px; line-height: 16px; color: var(--c-ghost); font-variant-numeric: tabular-nums; }
+.fr-srow-facts:empty { display: none; }
+.fr-srow-facts > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
+.fr-srow-facts .f-model { color: var(--c-dim); }
+.fr-srow-facts .f-branch { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+.fr-srow-facts .f-branch svg, .fr-srow-facts .f-subs svg { flex-shrink: 0; }
+.fr-srow-facts .f-plan i { display: block; width: 26px; height: 3px; border-radius: 2px; background: var(--c-srf2); overflow: hidden; }
+.fr-srow-facts .f-plan i b { display: block; height: 100%; border-radius: inherit; background: color-mix(in srgb, var(--c-high) 65%, transparent); transition: width .6s cubic-bezier(.2,.8,.2,1); }
+.fr-srow-facts em { font-style: normal; font-weight: 600; }
+.fr-srow-facts em.add { color: #4ade80; } .fr-srow-facts em.del { color: #f87171; }
+.fr-srow-facts .ctx-meter .ctx-l { display: none; }
+.fr-srow-facts .fr-srow-cost { font: inherit; color: var(--c-ghost); }
+
+/* the open card: its numbers in one row, then the plan, the recent turns and the files */
+.fr-ms-stats { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--c-dim); font-variant-numeric: tabular-nums; }
+.fr-ms-stats b { font-weight: 600; color: var(--c-high); }
+.fr-ms-stats em { font-style: normal; font-weight: 600; } .fr-ms-stats em.add { color: #4ade80; } .fr-ms-stats em.del { color: #f87171; }
+.fr-ms-stats .bad b { color: #f87171; }
+.fr-ms-stats .now { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-med); }
+
+/* ── Metro: the cables drawn like a transit map. Even 2px lines with round ends and joins, straight runs and
+   rounded corners; each side's line leaves Fleetify at one point and turns off toward its projects at a
+   junction station; every card is a station on its line. Status keeps its colour. ── */
+.fr-junction { display: none; }
+:root[data-fleet-look="metro"] .fr-edge { stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: none; }
+:root[data-fleet-look="metro"] .fr-edge.fr-root, :root[data-fleet-look="metro"] .fr-edge--trunk { stroke-width: 2.2; }
+:root[data-fleet-look="metro"] .fr-edge.fr-root--working:not(.is-on), :root[data-fleet-look="metro"] .fr-edge--trunk,
+:root[data-fleet-look="metro"] .fr-edge--br--working { stroke: color-mix(in srgb, var(--c-high) 34%, var(--background)); }
+:root[data-fleet-look="metro"] .fr-edge.fr-root--done:not(.is-on), :root[data-fleet-look="metro"] .fr-edge--br--done { stroke: color-mix(in srgb, var(--c-high) 18%, var(--background)); }
+:root[data-fleet-look="metro"] .fr-edge.fr-root--needs, :root[data-fleet-look="metro"] .fr-edge--br--needs { stroke: rgba(251, 146, 60, .85); }
+:root[data-fleet-look="metro"] .fr-edge.fr-root--failed, :root[data-fleet-look="metro"] .fr-edge--br--failed { stroke: rgba(248, 113, 113, .78); }
+:root[data-fleet-look="metro"] .fr-edge.is-on { stroke: color-mix(in srgb, var(--c-high) 70%, var(--background)); }
+/* a lit line keeps its status colour, only brighter */
+:root[data-fleet-look="metro"] .fr-edge.fr-root--needs.is-on, :root[data-fleet-look="metro"] .fr-edge--br--needs.is-on { stroke: #fdba74; }
+:root[data-fleet-look="metro"] .fr-edge.fr-root--failed.is-on, :root[data-fleet-look="metro"] .fr-edge--br--failed.is-on { stroke: #fca5a5; }
+:root[data-fleet-look="metro"] .fr-junction { display: inline; --jn: color-mix(in srgb, var(--c-high) 82%, var(--background)); }
+:root[data-fleet-look="metro"] .fr-junction--needs { --jn: #fb923c; }
+:root[data-fleet-look="metro"] .fr-junction--failed { --jn: #f87171; }
+:root[data-fleet-look="metro"] .fr-junction--working { --jn: color-mix(in srgb, var(--c-high) 88%, var(--background)); }
+/* a station: one clean ring over the lines it splits, nothing inside it; it answers the pointer */
+:root[data-fleet-look="metro"] .fr-junction { pointer-events: auto; cursor: pointer; }
+.fr-junction .hit { fill: transparent; }
+.fr-junction .ring { fill: var(--background, #0c0c0c); stroke: var(--jn); stroke-width: 2; transform-box: fill-box; transform-origin: center;
+  transition: transform .25s cubic-bezier(.2,.8,.2,1), stroke .4s ease, filter .25s ease; }
+.fr-junction.is-hover .ring { transform: scale(1.3); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--jn) 55%, transparent)); }
+.fr-junction:active .ring { transform: scale(1.08); }
+/* a station's card: what branches to its side, under the hub, while the pointer is on the station */
+.fr-jn-pop { position: absolute; left: 0; top: 0; z-index: 6; width: 210px; box-sizing: border-box; padding: 10px 12px; border-radius: 12px; pointer-events: none;
+  background: color-mix(in srgb, var(--c-high) 4%, var(--card)); border: 1px solid rgba(var(--fg-rgb), .1); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, .75);
+  font: 12px -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-sans); color: var(--c-med); animation: fr-jn-in .18s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes fr-jn-in { from { opacity: 0; margin-top: -4px; } }
+.fr-jn-h { display: flex; align-items: baseline; gap: 8px; }
+.fr-jn-h b { font-weight: 600; color: var(--c-high); }
+.fr-jn-h span { color: var(--c-ghost); font-size: 11px; }
+.fr-jn-sum { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 3px; font-size: 11px; }
+.fr-jn-sum .t-needs { color: #fb923c; } .fr-jn-sum .t-failed { color: #f87171; } .fr-jn-sum .t-working { color: var(--c-dim); }
+.fr-jn-row { display: flex; align-items: center; gap: 8px; margin-top: 7px; min-width: 0; }
+.fr-jn-row:first-of-type { margin-top: 9px; }
+.fr-jn-row i { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: rgba(var(--fg-rgb), .3); }
+.fr-jn-row i.d-needs { background: #fb923c; } .fr-jn-row i.d-failed { background: #f87171; } .fr-jn-row i.d-working { background: var(--c-high); }
+.fr-jn-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-jn-row em { font-style: normal; font-size: 11px; color: var(--c-ghost); font-variant-numeric: tabular-nums; }
+.fr-jn-f { margin-top: 9px; padding-top: 8px; border-top: 1px solid rgba(var(--fg-rgb), .07); font-size: 10.5px; color: var(--c-ghost); }
+/* stations: a ring on the line where it meets the card, filled while that agent needs you or failed */
+:root[data-fleet-look="metro"] .fr-socket .dot { r: 3; fill: var(--background, #0c0c0c); stroke: rgba(var(--fg-rgb), .5); stroke-width: 1.8; }
+:root[data-fleet-look="metro"] .fr-socket--done .dot { stroke: rgba(var(--fg-rgb), .28); }
+:root[data-fleet-look="metro"] .fr-socket--needs .dot { stroke: #fb923c; fill: #fb923c; }
+:root[data-fleet-look="metro"] .fr-socket--failed .dot { stroke: #f87171; fill: #f87171; }
+/* Breathe: nothing travels along the lines. No trains, no sparks, no light riding a line as it draws, no burst
+   from the mark: a line draws itself in cleanly, and a working agent's line slowly brightens and dims. */
+:root[data-fleet-look="metro"] .fr-comet, :root[data-fleet-look="metro"] .fr-spark, :root[data-fleet-look="metro"] .fr-tip,
+:root[data-fleet-look="metro"] .fr-node.fr-hub-ring::after { display: none; }
+:root[data-fleet-look="metro"] .fr-edge.fr-root--working:not(.is-on), :root[data-fleet-look="metro"] .fr-edge--br--working:not(.is-on) {
+  stroke: var(--c-high); animation: fr-breathe 3.6s ease-in-out infinite; }
+@keyframes fr-breathe { 0%, 100% { stroke-opacity: .3; } 50% { stroke-opacity: .78; } }
+/* a working agent's station breathes with its line, in the same light: no colour of its own */
+:root[data-fleet-look="metro"] .fr-socket--working .dot { stroke: var(--c-high); animation: fr-breathe 3.6s ease-in-out infinite; }
+:root[data-fleet-look="metro"] .fr-socket .halo { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-fleet-look="metro"] .fr-edge.fr-root--working, :root[data-fleet-look="metro"] .fr-edge--br--working { animation: none; stroke-opacity: .7; }
+}
+:root[data-fleet-look="metro"] .fr-taper { display: none; }
+/* the keyboard number sits above the line that enters its card, not on it */
+:root[data-fleet-look="metro"] .fr-kbadge { top: -6px; }
+.fr-jn-pop.is-closing { animation: fr-jn-out .16s ease both; }
+@keyframes fr-jn-out { to { opacity: 0; margin-top: -3px; } }
+/* no running light on hover or on the selected card either: a hovered route is lit by its colour alone (is-on),
+   drawn from state, so it can never be left half-run on screen */
+:root[data-fleet-look="metro"] .fr-glow { display: none; }
+
+/* the activity ring (components/ui/spinner.tsx): the arc turns on its track */
+.ui-spinner-arc { transform-origin: 8px 8px; animation: ui-spin .9s linear infinite; }
+@keyframes ui-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ui-spinner-arc { animation: none; } }
+/* an open card while its history is on the way: a ring and a word, not an empty box */
+.fr-ms-loading { display: flex; align-items: center; gap: 9px; padding: 6px 0 2px; font-size: 12px; color: var(--c-dim); }
+
+/* ── one island, one frame: every mode but open has the same width and height and the same three slots: the mark
+   on the left, the line in the middle (it takes the room and cuts what does not fit), and what that mode has
+   on the right (the plan's use, the time, the answers, Re-center). Only what is inside changes. */
+.fr-is-wrap { --fr-is-w: 520px; }
+@media (max-width: 1280px) { .fr-is-wrap { --fr-is-w: 420px; } }
+.fr-is:not(.m-open) .fr-is-in { left: 0; right: 0; transform: none; width: auto; }
+.fr-is:not(.m-open) .fr-is-in > .fr-is-row, .fr-is:not(.m-open) .fr-is-line { width: 100%; box-sizing: border-box; }
+.fr-is:not(.m-open) .fr-is-line { display: flex; align-items: center; }
+.fr-is:not(.m-open) .fr-is-line > .fr-is-row { flex: 1; min-width: 0; }
+.fr-is:not(.m-open) .fr-is-tick, .fr-is:not(.m-open) .fr-is-need .fr-is-tick, .fr-is-main { flex: 1; min-width: 0; max-width: none; }
+.fr-is-main { display: inline-flex; overflow: hidden; }
+.fr-is-main > span, .fr-is-main > button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* ── a card's sub-agents: a count in a closed card's facts, a list of quiet rows on an open one ── */
+.fr-sub-row { display: flex; align-items: flex-start; gap: 9px; padding: 6px 0; border-top: 1px solid rgba(var(--fg-rgb), .05); }
+.fr-sub-row:first-of-type { border-top: 0; }
+.fr-sub-ic { display: inline-grid; place-items: center; width: 14px; height: 18px; flex-shrink: 0; color: var(--c-med); }
+.fr-sub-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.fr-sub-txt b { font-size: 12px; font-weight: 550; color: var(--c-high); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-sub-txt span { font-size: 11px; color: var(--c-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-sub-row.s-failed .fr-sub-txt span { color: color-mix(in srgb, var(--c-err) 80%, var(--c-med)); }
+.fr-sub-row em { flex-shrink: 0; font-style: normal; font-size: 10.5px; color: var(--c-ghost); font-variant-numeric: tabular-nums; margin-top: 2px; }
+
+/* ── Metro, quiet: the lines are the map's ground, not its news. Every line is thin and faint, in one neutral
+   tone (fainter still where all is done); status stays where it is read (the card's edge, the dot by a
+   project's name, the small station where a line meets its card), never painted along a whole route, so the
+   long ways round to the outer columns stop drawing frames. A working line breathes, barely; a hovered route
+   comes up clearly. */
+:root[data-fleet-look="metro"] .fr-edge,
+:root[data-fleet-look="metro"] .fr-edge.fr-root, :root[data-fleet-look="metro"] .fr-edge--trunk {
+  stroke-width: 1.5; stroke: color-mix(in srgb, var(--c-high) 17%, var(--background)); }
+:root[data-fleet-look="metro"] .fr-edge.fr-root--needs, :root[data-fleet-look="metro"] .fr-edge--br--needs,
+:root[data-fleet-look="metro"] .fr-edge.fr-root--failed, :root[data-fleet-look="metro"] .fr-edge--br--failed {
+  stroke: color-mix(in srgb, var(--c-high) 19%, var(--background)); }
+:root[data-fleet-look="metro"] .fr-edge.fr-root--done:not(.is-on), :root[data-fleet-look="metro"] .fr-edge--br--done:not(.is-on) {
+  stroke: color-mix(in srgb, var(--c-high) 11%, var(--background)); }
+:root[data-fleet-look="metro"] .fr-edge.fr-root--working:not(.is-on), :root[data-fleet-look="metro"] .fr-edge--br--working:not(.is-on) {
+  stroke: var(--c-high); animation: fr-breathe-quiet 3.6s ease-in-out infinite; }
+@keyframes fr-breathe-quiet { 0%, 100% { stroke-opacity: .17; } 50% { stroke-opacity: .34; } }
+:root[data-fleet-look="metro"] .fr-edge.is-on, :root[data-fleet-look="metro"] .fr-edge.fr-root--needs.is-on, :root[data-fleet-look="metro"] .fr-edge--br--needs.is-on,
+:root[data-fleet-look="metro"] .fr-edge.fr-root--failed.is-on, :root[data-fleet-look="metro"] .fr-edge--br--failed.is-on {
+  stroke: color-mix(in srgb, var(--c-high) 62%, var(--background)); stroke-width: 1.5; }
+:root[data-fleet-look="metro"] .fr-junction, :root[data-fleet-look="metro"] .fr-junction--needs, :root[data-fleet-look="metro"] .fr-junction--failed,
+:root[data-fleet-look="metro"] .fr-junction--working { --jn: color-mix(in srgb, var(--c-high) 45%, var(--background)); }
+:root[data-fleet-look="metro"] .fr-junction .ring { stroke-width: 1.6; }
+/* the stations where lines meet cards: small; colour only for what waits on you or failed */
+:root[data-fleet-look="metro"] .fr-socket .dot { r: 2.6; stroke-width: 1.4; stroke: color-mix(in srgb, var(--c-high) 30%, var(--background)); }
+:root[data-fleet-look="metro"] .fr-socket--working .dot { stroke: color-mix(in srgb, var(--c-high) 55%, var(--background)); animation: none; }
+@media (prefers-reduced-motion: reduce) { :root[data-fleet-look="metro"] .fr-edge { animation: none !important; } }
+/* the island's one line: the fleet at a glance in one tone, a mark and a number per part */
+.fr-is-sum { align-items: center; gap: 14px; }
+.fr-is-sum > * { flex-shrink: 0; }
+.fr-is-seg { display: inline-flex; align-items: center; gap: 5px; border: none; background: none; padding: 0; font: inherit; font-variant-numeric: tabular-nums; color: var(--c-med); white-space: nowrap; }
+.fr-is-seg svg { color: var(--c-dim); flex-shrink: 0; }
+button.fr-is-seg { cursor: pointer; border-radius: 5px; padding: 2px 5px; margin: -2px -5px; transition: background .12s, color .12s; }
+button.fr-is-seg:hover { background: var(--c-srf2); color: var(--c-high); }
+button.fr-is-seg:hover svg { color: var(--c-high); }
+.fr-is-use { flex-shrink: 0; font-size: 11px; color: var(--c-dim); font-variant-numeric: tabular-nums; }
+.fr-is-use.use-s-warning { color: var(--c-med); } .fr-is-use.use-s-limited { color: var(--c-high); }
+/* the running count leads; what needs your attention is amber, what failed red: the icon only, the number stays plain */
+.fr-is-seg.is-label { color: var(--fr-is-ink); font-weight: 500; }
+.fr-is-seg.is-label svg { color: var(--c-med); }
+.fr-is-seg.t-needs svg { color: #fbbf24; }
+.fr-is-seg.t-failed svg { color: #f87171; }
+button.fr-is-seg.t-needs:hover svg { color: #fbbf24; } button.fr-is-seg.t-failed:hover svg { color: #f87171; }
+/* what the fleet should know now: it changes every few seconds, fading in; a shade brighter when it needs care */
+.fr-is-fact { flex-shrink: 1; min-width: 0; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--c-dim);
+  font-variant-numeric: tabular-nums; animation: fr-fact-in .45s cubic-bezier(.2,.8,.2,1) both; }
+.fr-is-fact.is-warn { color: var(--c-high); }
+@keyframes fr-fact-in { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { .fr-is-fact { animation: none; } }
+/* calmer: no mark (the turning ring says it is live), a soft dot and a number for what waits on you and what
+   failed, the passing fact always in grey (a shade lighter when it needs care), Re-center as a quiet icon */
+.fr-is-seg .fr-is-dot { width: 6px; height: 6px; border-radius: 50%; }
+.fr-is-seg.t-needs .fr-is-dot { background: #d9a441; }
+.fr-is-seg.t-failed .fr-is-dot { background: #d9534f; }
+.fr-is-sum { gap: 12px; }
+.fr-is-seg.is-act { color: var(--c-med); }
+.fr-is-fact, .fr-is-fact.is-warn { color: var(--c-dim); }
+.fr-is-fact.is-warn { color: var(--c-med); }
+.fr-is:not(.m-open) .fr-is-recenter { width: 24px; height: 22px; padding: 0; margin-right: 4px; justify-content: center; border-left: 0; border-radius: 6px; color: var(--c-dim); }
+.fr-is:not(.m-open) .fr-is-recenter:hover { color: var(--c-high); background: var(--c-srf2); }
+/* Fleetify's mark leads the line: still when nothing runs, a slow breath while agents work */
+.fr-is-sum ~ *, .fr-is-row > .fr-is-mark { flex-shrink: 0; }
+.fr-is-row > .fr-is-mark { color: var(--fr-is-ink); animation: none; }
+.fr-is-row > .fr-is-mark.is-working { animation: fr-is-breathe 3.4s ease-in-out infinite; }
+
+/* ── the island, two lines tall: C · Rings and A · Live activity (fleet-look.ts → useIslandStyle) ── */
+.fr-is-wrap { --fr-is-h: 40px; }
+.fr-head-mid { height: 40px; top: 8px; }
+.fr-is { border-radius: 10px; }
+.fr-is:not(.m-open) .fr-is-row { height: var(--fr-is-h); }
+.fr-is-row.is-tall { gap: 10px; padding: 0 12px 0 11px; }
+.fr-is-row.is-tall > .fr-is-two:not(.is-right) { flex: 1; min-width: 0; }
+.fr-is-two { display: inline-flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; line-height: 1.2; }
+.fr-is-two > b { font-size: 12.5px; font-weight: 600; letter-spacing: -.01em; color: var(--fr-is-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-is-sub { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--c-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-is-two.is-right { align-items: flex-end; text-align: right; flex-shrink: 1; max-width: 42%; }
+.fr-is-two.is-right > b { font-size: 11.5px; font-weight: 550; }
+.fr-is-two.fr-is-fact > b { color: var(--c-med); }
+.fr-is-two.fr-is-fact.is-warn > b { color: var(--fr-is-ink); }
+.fr-is-sep { color: var(--c-ghost); }
+.fr-is-lk { border: 0; background: none; padding: 0; font: inherit; cursor: pointer; }
+/* the words in the line's one grey: the colour is the ring's */
+.fr-is-lk.t-needs, .fr-is-lk.t-failed { color: inherit; }
+.fr-is-lk:hover { color: var(--c-high); }
+.fr-is-lk:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* C: the fleet's ring */
+.fr-is-ring { flex-shrink: 0; }
+.fr-is-ring circle { fill: none; stroke-width: 2; transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1), stroke-dashoffset .6s cubic-bezier(.2,.8,.2,1); }
+.fr-is-ring .track { stroke: rgba(var(--fg-rgb), .12); }
+.fr-is-ring .run { stroke: rgba(var(--fg-rgb), .88); }
+.fr-is-ring .need { stroke: #ff9f0a; }
+.fr-is-ring .fail { stroke: #ff453a; }
+/* A: the app tile, the badges, the plan's ring */
+.fr-is-tile { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 7px; color: #f2f2f7;
+  background: linear-gradient(180deg, #3a3a3e, #1f1f22); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14), 0 1px 2px rgba(0, 0, 0, .4); }
+.fr-is-tile.is-working svg { animation: fr-is-breathe 3.4s ease-in-out infinite; }
+.fr-is-badges { display: inline-flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.fr-is-badge2 { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 2px 4px; margin: -2px -4px; border-radius: 6px; font: 600 12px inherit; font-family: inherit; color: var(--fr-is-ink); font-variant-numeric: tabular-nums; cursor: pointer; }
+.fr-is-badge2:hover { background: var(--c-srf2); }
+.fr-is-badge2 i { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; font: 800 11px -apple-system, BlinkMacSystemFont, sans-serif; font-style: normal; color: #1c1c1e; }
+.fr-is-badge2.t-needs i { background: #ff9f0a; }
+.fr-is-badge2.t-failed i { background: #ff453a; color: #fff; }
+.fr-is-plan2 { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; padding-left: 12px; border-left: 1px solid var(--c-brd); }
+.fr-is-plan2 circle { fill: none; stroke-width: 2.6; stroke-linecap: round; }
+.fr-is-plan2 .track { stroke: rgba(var(--fg-rgb), .14); }
+.fr-is-plan2 .fill { stroke: rgba(var(--fg-rgb), .88); transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1); }
+.fr-is-plan2.s-warning .fill { stroke: #ff9f0a; } .fr-is-plan2.s-limited .fill { stroke: #ff453a; }
+.fr-is-plan2 .fr-is-two > b { font-size: 11.5px; }
+
+/* C: Fleetify's mark inside its fleet's ring, one element */
+.fr-is-ringed { position: relative; display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; }
+.fr-is-ringed .fr-is-ring { position: absolute; inset: 0; }
+.fr-is-ringed .fr-is-ring circle { stroke-width: 2; }
+.fr-is-ringed .fr-is-ring .track { stroke: rgba(var(--fg-rgb), .16); }
+.fr-is-ringed-mark rect { fill: var(--fr-is-ink); }
+.fr-is-ringed.is-working .fr-is-ringed-mark { animation: fr-mark-breathe 3.4s ease-in-out infinite; }
+@keyframes fr-mark-breathe { 50% { opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { .fr-is-ringed .fr-is-ringed-mark { animation: none; } }
+
+/* a size up: wider, taller, the ringed mark and the type a step larger */
+.fr-is-wrap { --fr-is-w: 560px; --fr-is-h: 46px; }
+@media (max-width: 1280px) { .fr-is-wrap { --fr-is-w: 460px; } }
+.fr-head-mid { height: 46px; top: 6px; }
+.fr-is { border-radius: 12px; }
+.fr-is-row.is-tall { gap: 11px; padding: 0 14px 0 9px; }
+.fr-is-ringed { width: 32px; height: 32px; }
+.fr-is-two { gap: 2px; }
+.fr-is-two > b { font-size: 13.5px; }
+.fr-is-sub { font-size: 11.5px; }
+.fr-is-two.is-right > b { font-size: 12.5px; }
+
+/* ── the island's line does things: a state filters the map, a fact goes where it leads, the right-hand slot
+   shows quick actions under the pointer, and what happened while you were away sits on the mark ── */
+.fr-is-head { border: 0; background: none; padding: 0; margin: 0; font: 600 13.5px inherit; font-family: inherit; letter-spacing: -.01em; color: var(--fr-is-ink); text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fr-is-head:hover, .fr-is-lk:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(var(--fg-rgb), .35); }
+.fr-is-head.is-on, .fr-is-lk.is-on { color: var(--fr-is-ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: currentColor; }
+.fr-is-unread { position: absolute; top: -3px; right: -5px; min-width: 15px; height: 15px; padding: 0 4px; box-sizing: border-box; border: 1.5px solid var(--fr-is-bg); border-radius: 8px;
+  background: #d9534f; color: #fff; font: 700 9px/1 -apple-system, BlinkMacSystemFont, sans-serif; font-variant-numeric: tabular-nums; display: grid; place-items: center; cursor: pointer; }
+.fr-is-unread:hover { background: #e5605c; }
+.fr-is-tile { position: relative; }
+.fr-is-right { position: relative; display: inline-flex; justify-content: flex-end; align-items: center; flex: 0 0 auto; min-width: 128px; max-width: 46%; height: 100%; margin-left: auto; }
+.fr-is-right-fact { display: inline-flex; justify-content: flex-end; min-width: 0; max-width: 100%; transition: opacity .16s ease; }
+.fr-is-right-fact > .fr-is-two.is-right { max-width: 100%; }
+button.fr-is-two { border: 0; background: none; padding: 3px 6px; margin: -3px -6px; border-radius: 6px; font: inherit; color: inherit; cursor: pointer; }
+button.fr-is-two:hover { background: var(--c-srf2); }
+.fr-is-quick { position: absolute; right: -4px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 2px; opacity: 0; pointer-events: none; transition: opacity .16s ease; }
+.fr-is-quick button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 28px; height: 28px; padding: 0 7px; border: 0; border-radius: 7px; background: transparent; color: var(--c-dim); font: 500 11.5px inherit; font-family: inherit; cursor: pointer; transition: background .12s, color .12s; }
+.fr-is-quick button:hover { background: var(--c-srf2); color: var(--c-high); }
+.fr-is-quick button.is-armed { background: color-mix(in srgb, #d9534f 18%, transparent); color: #f08a87; }
+.fr-is-right:hover .fr-is-quick { opacity: 1; pointer-events: auto; }
+.fr-is-right:hover .fr-is-right-fact { opacity: 0; pointer-events: none; }
+/* inside the slot the fact takes the slot's width (the island-wide cap on facts does not apply here) */
+.fr-is-right .fr-is-right-fact > .fr-is-fact { max-width: 100%; overflow: visible; }
+
+/* ── the right-hand gauge: a small visual, a value, a caption. The value carries the weight, the caption the
+   sense; a share is a ring, a time or a count an icon, a change across the fleet a dot that pulses once ── */
+.fr-is-fx { display: inline-flex; align-items: center; }
+button.fr-is-fx { border: 0; background: none; padding: 4px 7px; margin: -4px -7px; border-radius: 8px; font: inherit; color: inherit; cursor: pointer; transition: background .12s; }
+button.fr-is-fx:hover { background: var(--c-srf2); }
+.fr-is-gauge { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+.fx-txt { display: inline-flex; flex-direction: column; min-width: 0; line-height: 1.15; text-align: left; }
+.fx-txt b { font-size: 14px; font-weight: 600; letter-spacing: -.015em; color: var(--fr-is-ink); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+.fx-txt span { font-size: 10.5px; color: var(--c-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+.fr-is-fact.is-warn .fx-txt span { color: var(--c-med); }
+.fx-ring { flex-shrink: 0; }
+.fx-ring circle { fill: none; stroke-width: 2.2; stroke-linecap: round; transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1); }
+.fx-ring .track { stroke: rgba(var(--fg-rgb), .14); }
+.fx-ring .fill { stroke: rgba(var(--fg-rgb), .85); }
+.fx-ring.t-needs .fill { stroke: #ff9f0a; }
+.fx-ring.t-failed .fill { stroke: #ff453a; }
+.fx-ic { flex-shrink: 0; color: var(--c-med); }
+.fx-ic.k-retry { color: #ff9f0a; animation: fx-spin 2.4s linear infinite; }
+@keyframes fx-spin { to { transform: rotate(360deg); } }
+.fx-dot { position: relative; flex-shrink: 0; width: 8px; height: 8px; margin: 0 4px; border-radius: 50%; background: rgba(var(--fg-rgb), .8); }
+.fx-dot.t-needs { background: #ff9f0a; } .fx-dot.t-failed { background: #ff453a; }
+.fx-dot::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 1.5px solid currentColor; opacity: 0; animation: fx-ping 1.2s cubic-bezier(.2,.8,.2,1) 1; }
+.fx-dot.t-needs::after { color: #ff9f0a; } .fx-dot.t-failed::after { color: #ff453a; } .fx-dot.t-done::after { color: rgba(var(--fg-rgb), .8); }
+@keyframes fx-ping { 0% { opacity: .9; transform: scale(.6); } 100% { opacity: 0; transform: scale(1.8); } }
+@media (prefers-reduced-motion: reduce) { .fx-ic.k-retry, .fx-dot::after { animation: none; } }
+/* the gauge takes its own width: shrink-to-fit across the nested boxes otherwise measured the caption at its narrowest */
+.fr-is-gauge { width: max-content; flex-shrink: 0; }
+
+/* ── gauges that fit, and marks of one family ── */
+/* never past the island's edge: the gauge takes what it needs up to the slot, and the caption gives way with an ellipsis */
+.fr-is-gauge { width: max-content; max-width: 100%; }
+.fx-txt { flex-shrink: 1; min-width: 0; }
+.fx-txt b, .fx-txt span { max-width: 210px; }
+.fr-is-right button.fr-is-fx { margin: -4px 0 -4px -7px; padding: 4px 0 4px 7px; max-width: 100%; }
+.fr-is-right button.fr-is-fx:hover { background: none; }
+.fr-is-right button.fr-is-fx:hover .fx-txt b { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(var(--fg-rgb), .35); }
+/* the marks: one circle, one weight */
+.fx-mark { flex-shrink: 0; overflow: visible; }
+.fx-mark circle, .fx-mark path { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.fx-mark .track { stroke: rgba(var(--fg-rgb), .16); }
+.fx-mark .fill { stroke: rgba(var(--fg-rgb), .85); transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1); }
+.fx-mark.t-needs .fill { stroke: #ff9f0a; } .fx-mark.t-failed .fill { stroke: #ff453a; }
+/* a clock (a wait, a run) and a finished tick: the circle is their face */
+.fx-mark.k-wait .track, .fx-mark.k-run .track, .fx-mark.k-done .track { stroke: rgba(var(--fg-rgb), .5); }
+.fx-mark .hand, .fx-mark .tick { stroke: var(--fr-is-ink); }
+.fx-mark.k-wait .hand { stroke-width: 1.5; }
+/* a retry: an amber arc turning on the circle */
+.fx-mark .arc { stroke: #ff9f0a; transform-origin: 0 0; animation: fx-spin 1.6s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .fx-mark .arc { animation: none; } }
+/* the slot holds room enough for a gauge and its caption; the gauge sits at its right edge */
+.fr-is-right { min-width: 196px; }
+.fr-is-right-fact { width: 100%; justify-content: flex-end; }
+
+/* the mark on the right, the words to its left, set right against it */
+.fr-is-gauge { gap: 10px; }
+.fx-txt { align-items: flex-end; text-align: right; }
+/* one fact gives way to the next: the old one rises and fades, the new one rises in from below, together */
+.fr-is-right-fact { position: relative; }
+.fr-is-right-fact > .fr-is-fact { animation: fx-in .46s cubic-bezier(.22,.8,.24,1) both; }
+.fr-is-out { position: absolute; right: 0; top: 50%; pointer-events: none; animation: fx-out .38s cubic-bezier(.4,0,.6,1) both; }
+@keyframes fx-in { from { opacity: 0; transform: translateY(9px); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes fx-out { from { opacity: 1; transform: translateY(-50%); filter: none; } to { opacity: 0; transform: translateY(calc(-50% - 9px)); filter: blur(2px); } }
+@media (prefers-reduced-motion: reduce) { .fr-is-right-fact > .fr-is-fact, .fr-is-out { animation-duration: .01s; } }
+
+/* Apple's way: one fact gives way to the next with a quiet crossfade, nothing sliding, nothing blurring; when only
+   a number moves, its changed digits roll up in place (iOS's numeric text), the rest hold still */
+.fr-is-right-fact > .fr-is-fact { animation: fx-fade-in .55s cubic-bezier(.4, 0, .2, 1) both; }
+.fr-is-out { position: absolute; right: 0; top: 50%; transform: translateY(-50%); pointer-events: none; animation: fx-fade-out .45s cubic-bezier(.4, 0, .2, 1) both; }
+@keyframes fx-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fx-fade-out { from { opacity: 1; } to { opacity: 0; } }
+.fx-txt b { display: inline-flex; overflow: hidden; }
+.fx-roll { display: inline-block; animation: fx-roll .42s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes fx-roll { from { transform: translateY(70%); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .fr-is-right-fact > .fr-is-fact, .fr-is-out, .fx-roll { animation-duration: .01s; } }
+
+/* ── one family of state marks (components/ui/state-mark.tsx): a ring of one size, and what is inside says the
+   state. Only the two that call for the user carry a colour. */
+.ui-mark { color: var(--c-dim); }
+.ui-mark--idle .ui-mark-ring { stroke-opacity: .42; }
+.ui-mark--done .ui-mark-ring { stroke-opacity: .5; }
+.ui-mark--need { color: #fb923c; }
+.ui-mark--fail { color: #f87171; }
+.ui-mark--need .ui-mark-dot { animation: ui-mark-wait 2.2s ease-in-out infinite; }
+@keyframes ui-mark-wait { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+@media (prefers-reduced-motion: reduce) { .ui-mark--need .ui-mark-dot { animation: none; } }
+
+/* ── an even grid of cards: every closed card has the same three lines (title, what it is doing, its facts), and
+   the facts never wrap. Who it is (model, branch) gives way on the left; its numbers hold on the right. */
+.fr-srow-line.is-none { color: var(--c-ghost); }
+.fr-srow-facts { flex-wrap: nowrap; justify-content: space-between; gap: 12px; height: 16px; }
+.fr-srow-facts > span { display: flex; align-items: center; gap: 10px; }
+.fr-srow-facts .f-id { flex: 1 1 0; min-width: 0; overflow: hidden; }
+.fr-srow-facts .f-nums { flex: 0 0 auto; }
+.fr-srow-facts .f-id > span, .fr-srow-facts .f-nums > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
+.fr-srow-facts .f-model { flex-shrink: 0; }
+.fr-srow-facts .f-branch, .fr-srow-facts .f-from { flex: 0 1 auto; max-width: none; }
+.fr-srow-facts .f-branch > span, .fr-srow-facts .f-from > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fr-srow-facts svg { flex-shrink: 0; }
+.fr-srow-facts .f-plan svg, .fr-srow-facts .f-subs svg, .fr-srow-facts .f-from svg { color: var(--c-ghost); }
+.fr-srow-facts .f-plan, .fr-srow-facts .f-subs { color: var(--c-dim); }
+.fr-srow-facts .f-files { gap: 5px; }
+.ctx-meter.is-ring { gap: 4px; font: inherit; color: var(--c-dim); }
+.ctx-meter .ctx-track { stroke: rgba(var(--fg-rgb), .16); }
+.ctx-meter .ctx-arc { stroke: var(--c-dim); transition: stroke-dasharray .5s cubic-bezier(.2,.8,.2,1); }
+.ctx-meter.t-warning .ctx-arc { stroke: #fb923c; } .ctx-meter.t-limited .ctx-arc { stroke: var(--c-err); }
+/* finished work, folded: a quiet label at the end of its line, not a dashed box */
+.fr-fold { border: 0; background: transparent; padding: 2px 6px; }
+/* Metro: a line simply meets its card; the card's own mark and edge say its state */
+:root[data-fleet-look="metro"] .fr-socket { display: none; }
+/* the keyboard number sits inside its card, in the gutter under the state mark, off the lines */
+:root[data-fleet-look="metro"] .fr-kbadge { left: 9px; right: auto; top: 28px; width: 15px; height: 15px; border-radius: 4px; font-size: 9.5px; background: transparent; }
+/* an open card's plan: the step under way is the bright one */
+.fr-todo2--in_progress svg { color: var(--c-med); }
+.fr-todo2 .ui-mark--idle .ui-mark-ring, .fr-todo2 .ui-mark--done .ui-mark-ring { stroke-opacity: .7; }
+
+/* ── the card, redrawn (Metro). A thin edge all round, in amber while it waits on you and red when it failed; a
+   header (mark, title, how long); then either what it is doing over a labelled strip of its facts, or, closed
+   and waiting or failed, the question, permission or failure itself with its answers, in the chat's own blocks. ── */
+:root[data-fleet-look="metro"] .fr-srow { --fr-row-w: 340px; border-radius: 12px; box-shadow: 0 0 0 1px var(--c-brd2); }
+:root[data-fleet-look="metro"] .fr-srow--needs, :root[data-fleet-look="metro"] .fr-srow--needs.is-open,
+:root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow--needs { box-shadow: 0 0 0 1px color-mix(in srgb, #fb923c 48%, var(--c-brd2)); }
+:root[data-fleet-look="metro"] .fr-srow--failed, :root[data-fleet-look="metro"] .fr-srow--failed.is-open,
+:root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow--failed { box-shadow: 0 0 0 1px color-mix(in srgb, #f87171 46%, var(--c-brd2)); }
+:root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow:not(.fr-srow--needs):not(.fr-srow--failed) { box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-high) 30%, var(--c-brd2)); }
+:root[data-fleet-look="metro"] .fr-node.is-picked .fr-srow { box-shadow: 0 0 0 1.5px var(--c-high); }
+:root[data-fleet-look="metro"] .fr-srow-main { gap: 3px; padding: 11px 13px 0; border-radius: 12px; overflow: hidden; }
+:root[data-fleet-look="metro"] .fr-srow.has-ask .fr-srow-main { padding-bottom: 9px; border-radius: 12px 12px 0 0; }
+:root[data-fleet-look="metro"] .fr-srow.is-open .fr-srow-main { border-radius: 12px 12px 0 0; }
+:root[data-fleet-look="metro"] .fr-srow-top { gap: 10px; }
+:root[data-fleet-look="metro"] .fr-srow-title { font-size: 14px; line-height: 20px; font-weight: 500; }
+:root[data-fleet-look="metro"] .fr-srow-time { font-size: 11px; color: var(--c-dim); white-space: nowrap; }
+:root[data-fleet-look="metro"] .fr-srow-line { padding-left: 24px; font-size: 12.5px; line-height: 18px; }
+.fr-srow-subs { color: var(--c-ghost); }
+/* the facts: four labelled cells, a hairline between them; plan and context each with a thin meter under the figure */
+.fr-strip2 { display: grid; grid-template-columns: 1.25fr 1fr 1fr 1fr; margin: 9px -13px 0; border-top: 1px solid var(--c-brd); }
+.fr-cell { display: flex; flex-direction: column; min-width: 0; padding: 8px 0 10px 13px; }
+.fr-cell + .fr-cell { border-left: 1px solid var(--c-brd); }
+.fr-cell .lb { font: 500 9.5px/12px var(--font-sans); letter-spacing: .6px; text-transform: uppercase; color: var(--c-ghost); }
+.fr-cell .vl { display: flex; align-items: center; gap: 6px; height: 16px; margin-top: 5px; min-width: 0; font: 500 12px/16px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--c-med); white-space: nowrap; }
+.fr-cell .vl.is-none { color: var(--c-ghost); }
+.fr-cell .vl.md { font-family: var(--font-sans); } .fr-cell .vl.md > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fr-cell .vl em { font-style: normal; } .fr-cell .vl em.add { color: #4ade80; } .fr-cell .vl em.del { color: #f87171; }
+.fr-cell .mtr { display: block; height: 2px; margin: 6px 13px 0 0; }
+.fr-cell .mtr.sg { display: flex; gap: 3px; } .fr-cell .mtr.sg b { flex: 1; border-radius: 1px; background: var(--c-brd2); transition: background .4s ease; }
+.fr-cell .mtr.sg b.d { background: var(--c-low); } .fr-cell .mtr.sg b.w { background: var(--c-dim); }
+.fr-cell .mtr.bar { border-radius: 1px; background: var(--c-brd2); } .fr-cell .mtr.bar b { display: block; height: 100%; border-radius: 1px; background: var(--c-low); transition: width .5s cubic-bezier(.2,.8,.2,1); }
+.fr-cell.t-warning .vl { color: #fb923c; } .fr-cell.t-warning .mtr.bar b { background: #fb923c; }
+.fr-cell.t-limited .vl { color: var(--c-err); } .fr-cell.t-limited .mtr.bar b { background: var(--c-err); }
+.fr-srow--done .fr-cell .vl { color: var(--c-low); }
+/* closed, a card that waits or failed: the question, the permission or the failure itself, and its answers */
+.fr-srow-ask { display: flex; flex-direction: column; gap: 10px; padding: 0 13px 13px; }
+.fr-srow-ask .fr-kicker { font: 500 10px/13px var(--font-sans); letter-spacing: .6px; color: var(--c-dim); }
+.fr-srow-ask .fr-block--needs .fr-kicker b { color: var(--c-dim); font-weight: 500; } .fr-srow-ask .fr-kicker span { color: var(--c-low); font-weight: 600; }
+.fr-srow-ask .fr-prompt { font-size: 13.5px; line-height: 19px; }
+.fr-srow-ask .fr-inset { max-height: 74px; overflow: hidden; padding: 9px 11px; border: 0; border-radius: 8px; background: color-mix(in srgb, var(--c-high) 5%, transparent); font-size: 12px; line-height: 18px; }
+.fr-srow-ask .fr-target { font: 11.5px var(--font-mono); color: var(--c-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a session that has done nothing yet: one quiet row, its model and branch */
+.fr-strip2.is-bare { display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 13px; min-width: 0; font-size: 12px; color: var(--c-low); }
+.fr-strip2.is-bare .br { margin-left: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--c-ghost); }
+/* the question, in the chat's own card, without a second frame inside the card's */
+.fr-srow-ask .fr-embed > div > div { border: 0 !important; border-radius: 0 !important; background: transparent !important; }
+.fr-srow-ask .fr-embed > div > div > div:first-child { padding: 0 !important; }
+/* the keyboard number sits on the card's corner, clear of what is inside it */
+:root[data-fleet-look="metro"] .fr-kbadge { left: -7px; top: -7px; background: var(--background, #0c0c0c); }

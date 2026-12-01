@@ -9,10 +9,13 @@ import { ProviderLogo } from "@/components/ui/provider-logo";
 import { useSessionGitContext } from "@/hooks/use-session-git-context";
 import type { SessionChatState } from "@/stores/chat-store";
 import type { Session } from "@/types/session";
+import { UseText } from "@/components/usage/use-text";
+import { ContextMeter } from "@/components/usage/context-meter";
+import { LiveText } from "@/components/usage/live-text";
 import { AgentStatusIcon } from "@/components/layout/sidebar";
 import { GROUP_TITLE, matchCommands, matchSessions, score, type Activity, type Command, type CommandGroup, type Findable } from "./fleet-commands";
-import { filesTouched, logOf, money, ringOf } from "./fleet-cards";
-import { modelName } from "./fleet-text";
+import { filesTouched, logOf, ringOf } from "./fleet-cards";
+import { cleanQuery, modelName } from "./fleet-text";
 import type { NodeState } from "./roots-layout";
 
 /** A key as the app prints it. */
@@ -20,7 +23,7 @@ export function Kbd({ k }: { k: string }) {
   return <kbd className="fr-kbd">{k}</kbd>;
 }
 
-const ago = (now: number, at: number) => {
+export const ago = (now: number, at: number) => {
   const s = Math.max(0, Math.round((now - at) / 1000));
   return s < 45 ? "now" : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
 };
@@ -29,22 +32,16 @@ const ago = (now: number, at: number) => {
 
 type Item = { kind: "session"; s: Findable } | { kind: "cmd"; c: Command };
 
-export function Palette({ commands, sessions, query, setQuery, onClose, onSession, onRun }: {
-  commands: Command[];
-  /** run a command by its id */
-  onRun: (id: string) => void;
-  sessions: Findable[];
-  query: string;
-  setQuery: (q: string) => void;
-  onClose: () => void;
-  /** go to a session; with `chat`, open its full chat */
-  onSession: (id: string, chat: boolean) => void;
+/** The palette's mind: what a query finds (with nothing typed, what is selected, what waits, then every command by
+ *  group), which row is current, and the keys that move through it and run it. Shared by the pop-up palette and by
+ *  Fleet's island, which holds the same search. */
+export function usePalette({ commands, sessions, query, onClose, onSession, onRun }: {
+  commands: Command[]; sessions: Findable[]; query: string; onClose: () => void;
+  onSession: (id: string, chat: boolean) => void; onRun: (id: string) => void;
 }) {
   const [idx, setIdx] = useState(0);
   const [confirm, setConfirm] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  // with nothing typed: what is selected, what waits on the user, then every command by group;
-  // with a query: the sessions that answer it, then the commands
   const sections = useMemo(() => {
     const out: { title: string; items: Item[] }[] = [];
     const q = query.trim();
@@ -74,7 +71,6 @@ export function Palette({ commands, sessions, query, setQuery, onClose, onSessio
   const flat = sections.flatMap(s => s.items);
   const cur = Math.min(idx, Math.max(0, flat.length - 1));
   useEffect(() => { listRef.current?.querySelector<HTMLElement>(`[data-i="${cur}"]`)?.scrollIntoView({ block: "nearest" }); }, [cur]);
-
   const run = (it: Item | undefined, chat = false) => {
     if (!it) return;
     if (it.kind === "session") { onSession(it.s.id, chat); onClose(); return; }
@@ -82,25 +78,28 @@ export function Palette({ commands, sessions, query, setQuery, onClose, onSessio
     onClose();
     onRun(it.c.id);
   };
+  /** a new query starts at the top */
+  const typed = () => { setIdx(0); setConfirm(null); };
+  /** the input's keys: Esc closes, the arrows move, Enter runs (⌘Enter opens a session's chat) */
+  const onKeyDown = (e: { key: string; metaKey: boolean; ctrlKey: boolean; preventDefault: () => void; stopPropagation: () => void }) => {
+    e.stopPropagation();
+    // ⌘K in the field types nothing (macOS would put a control character there)
+    if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); return; }
+    if (e.key === "Escape") { e.preventDefault(); onClose(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); setIdx(Math.min(flat.length - 1, cur + 1)); setConfirm(null); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setIdx(Math.max(0, cur - 1)); setConfirm(null); }
+    else if (e.key === "Enter") { e.preventDefault(); run(flat[cur], e.metaKey || e.ctrlKey); }
+  };
+  return { sections, flat, cur, setIdx, confirm, run, typed, onKeyDown, listRef };
+}
+export type PaletteState = ReturnType<typeof usePalette>;
 
+/** The palette's rows: sessions and commands under their headings, the current one lit. */
+export function PaletteList({ pal, query }: { pal: PaletteState; query: string }) {
+  const { sections, flat, cur, setIdx, confirm, run, listRef } = pal;
   let n = -1;
   return (
-    <div className="fr-pal-scrim" onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="fr-pal" role="dialog" aria-label="Commands">
-        <div className="fr-pal-in">
-          <Search size={15} />
-          <input autoFocus value={query} placeholder="Find a session or run a command…" spellCheck={false}
-            onChange={e => { setQuery(e.target.value); setIdx(0); setConfirm(null); }}
-            onKeyDown={e => {
-              e.stopPropagation();
-              if (e.key === "Escape") { e.preventDefault(); onClose(); }
-              else if (e.key === "ArrowDown") { e.preventDefault(); setIdx(Math.min(flat.length - 1, cur + 1)); setConfirm(null); }
-              else if (e.key === "ArrowUp") { e.preventDefault(); setIdx(Math.max(0, cur - 1)); setConfirm(null); }
-              else if (e.key === "Enter") { e.preventDefault(); run(flat[cur], e.metaKey || e.ctrlKey); }
-            }} />
-          <Kbd k="esc" />
-        </div>
-        <div className="fr-pal-list" ref={listRef}>
+    <div className="fr-pal-list" ref={listRef}>
           {!flat.length && <div className="fr-pal-empty">Nothing matches “{query}”</div>}
           {sections.map(sec => (
             <div key={sec.title} className="fr-pal-sec">
@@ -130,7 +129,32 @@ export function Palette({ commands, sessions, query, setQuery, onClose, onSessio
               })}
             </div>
           ))}
+    </div>
+  );
+}
+
+export function Palette({ commands, sessions, query, setQuery, onClose, onSession, onRun }: {
+  commands: Command[];
+  /** run a command by its id */
+  onRun: (id: string) => void;
+  sessions: Findable[];
+  query: string;
+  setQuery: (q: string) => void;
+  onClose: () => void;
+  /** go to a session; with `chat`, open its full chat */
+  onSession: (id: string, chat: boolean) => void;
+}) {
+  const pal = usePalette({ commands, sessions, query, onClose, onSession, onRun });
+  return (
+    <div className="fr-pal-scrim" onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="fr-pal" role="dialog" aria-label="Commands">
+        <div className="fr-pal-in">
+          <Search size={15} />
+          <input autoFocus value={query} placeholder="Find a session or run a command…" spellCheck={false}
+            onChange={e => { setQuery(cleanQuery(e.target.value)); pal.typed(); }} onKeyDown={pal.onKeyDown} />
+          <Kbd k="esc" />
         </div>
+        <PaletteList pal={pal} query={query} />
         <div className="fr-pal-foot"><span><Kbd k="↑" /><Kbd k="↓" /> move</span><span><Kbd k="↵" /> run</span><span><Kbd k="⌘↵" /> open chat</span><span className="r">Every command here also has a place on screen</span></div>
       </div>
     </div>
@@ -290,7 +314,9 @@ export function AgentFacts({ session, cs }: { session: Session; cs: SessionChatS
       {(plus > 0 || minus > 0) && <span><b className="add">+{plus}</b><b className="del">−{minus}</b></span>}
       {files > 0 && <span>{files} file{files === 1 ? "" : "s"}</span>}
       {model && <span>{model}</span>}
-      {(session.budget_used ?? 0) > 0 && <span>{money(session.budget_used)}</span>}
+      <LiveText sessionId={session.id} />
+      <UseText session={session} />
+      <ContextMeter sessionId={session.id} />
     </span>
   );
 }

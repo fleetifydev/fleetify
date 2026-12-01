@@ -23,6 +23,7 @@ pub mod routing;
 pub mod runtime;
 pub mod sessions;
 pub mod ssh;
+pub mod usage;
 pub mod user;
 pub mod workflows;
 pub mod workspace;

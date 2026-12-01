@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   ArrowUpRight, Bot, Check, ChevronRight, Circle, FileText, GitFork, Globe, ListChecks, Pin, RotateCcw,
   Pencil, Search, Square, SquareTerminal, Wrench, type LucideIcon,
@@ -13,10 +13,16 @@ import { apiFetch, forkSession, restartSession, stopSession } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 import type { ContentBlock } from "@/types/chat";
 import type { Session } from "@/types/session";
+import { UseText } from "@/components/usage/use-text";
 import type { NodeState } from "./roots-layout";
 import { turnsOf, type TStep } from "./card-timeline";
-import { plain } from "./fleet-text";
+import { gist, modelName, plain } from "./fleet-text";
 import { AskQuestionCard } from "@/components/chat/ask-question-card";
+import { Spinner } from "@/components/ui/spinner";
+import { StateMark } from "@/components/ui/state-mark";
+import { useShallow } from "zustand/react/shallow";
+import { contextLevel, lineOfUse, pickView, useUsageStore } from "@/stores/usage-store";
+import { useHistoryLoading } from "./dive-store";
 
 /** The cards Fleet's tree hangs: one per session and one per sub-agent. A
  *  card tells the whole story and takes every decision without opening the
@@ -30,17 +36,20 @@ export const C_RED = "#f87171";
 
 /** One clock for every card, ticking once a second while the window shows. */
 export const NowCtx = createContext(0);
-export function useTicker() {
+export function useTicker(paused = false) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    // paused (nothing it times is on screen): no ticks, and the time is brought up to date on the way back
+    if (paused) return;
     let id = 0;
     const start = () => { if (!id) id = window.setInterval(() => setNow(Date.now()), 1000); };
     const stop = () => { window.clearInterval(id); id = 0; };
     const vis = () => (document.hidden ? stop() : (setNow(Date.now()), start()));
     document.addEventListener("visibilitychange", vis);
+    const now = window.setTimeout(() => setNow(Date.now()), 0);
     start();
-    return () => { stop(); document.removeEventListener("visibilitychange", vis); };
-  }, []);
+    return () => { stop(); window.clearTimeout(now); document.removeEventListener("visibilitychange", vis); };
+  }, [paused]);
   return now;
 }
 
@@ -299,6 +308,8 @@ export interface SessionCardProps {
   onOpen: () => void;
   /** the composer talks to this card: its own reply box steps aside */
   talk?: boolean;
+  /** the session that started this one, where the map draws them side by side: its title */
+  from?: string;
 }
 
 /** The one line under a row: what the agent needs, what broke, or what it is doing. */
@@ -420,7 +431,7 @@ export function PlanRows({ log }: { log: ProcessEvent[] }) {
     <Group title="Plan" count={undefined} action={<span className="fr-grp-n">{done} of {todos.length}</span>}>
       {todos.map((t, i) => (
         <div key={i} className={`fr-todo2 fr-todo2--${t.status}`}>
-          {t.status === "completed" ? <Check size={11} strokeWidth={2.4} /> : t.status === "in_progress" ? <AgentStatusIcon status="running" size={11} /> : <Circle size={10} />}
+          <StateMark kind={t.status === "completed" ? "done" : t.status === "in_progress" ? "work" : "idle"} size={11} />
           <span>{t.status === "in_progress" && t.activeForm ? t.activeForm : t.content}</span>
         </div>
       ))}
@@ -437,28 +448,51 @@ export function PlanRows({ log }: { log: ProcessEvent[] }) {
  *  and time, an amber strip when it needs the user, and one quiet line under
  *  it. A click opens everything underneath: the decision, the steps, the
  *  chat, the files, and a line to message the agent. */
-export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk }: SessionCardProps) {
+export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk, from }: SessionCardProps) {
   const now = useContext(NowCtx);
   const log = logOf(cs);
+  const files = useMemo(() => filesTouched(log), [log]);
+  const todos = planOf(log);
   const live = state === "working" || !!cs?.isStreaming;
   const started = cs?.streamStartTime ?? log.find(e => e.status === "running")?.startedAt ?? new Date(session.created_at).getTime();
   const line = lineOf(state, cs, now);
+  const ago = agoAt(now, session.last_accessed ?? session.created_at);
+  // closed, a card that waits on the user shows the question or the permission itself, and one that failed shows
+  // what broke: both with their answers, so neither has to be opened to be dealt with
+  const asks = !open && state === "needs" && hasPending(cs);
+  const broke = !open && state === "failed";
+  const tasks = Object.values(cs?.subagentTasks ?? {});
+  const atWork = tasks.filter(t => t.status === "running").length;
   return (
-    <div className={`fr-srow fr-srow--${state}${open ? " is-open" : ""}`}>
-      <div className="fr-srow-main" role="button" tabIndex={-1} onClick={e => { if (e.shiftKey || e.metaKey) return; stop(e); onToggle(); }}>
+    <div className={`fr-srow fr-srow--${state}${open ? " is-open" : ""}${asks || broke ? " has-ask" : ""}`}>
+      <div className="fr-srow-main" role="button" tabIndex={-1} title={from ? `Started by ${from}` : undefined} onClick={e => { if (e.shiftKey || e.metaKey) return; stop(e); onToggle(); }}>
         <div className="fr-srow-top">
-          <AgentStatusIcon status={ringOf(state)} size={13} />
+          <AgentStatusIcon status={ringOf(state)} size={14} />
           <span className="fr-srow-title" title={session.title}>{session.title || "Untitled"}</span>
-          <span className="fr-srow-time">{state === "working" ? clock(now - started) : agoAt(now, session.last_accessed ?? session.created_at)}</span>
+          <CardUse session={session} />
+          <span className="fr-srow-time">{state === "working" ? clock(now - started) : state === "needs" ? (ago === "now" ? "waiting" : `waiting ${ago}`) : ago === "now" ? "now" : `${ago} ago`}</span>
           <span className="fr-srow-hover">
-            {session.tool && <ProviderLogo tool={session.tool} size={12} />}
-            {(session.budget_used ?? 0) > 0 && <span className="fr-srow-cost">{money(session.budget_used)}</span>}
             {live && <button type="button" className="fr-icon-btn" aria-label="Stop" title="Stop this agent" onClick={e => { stop(e); void wsManager.abort(session.id); }}><Square size={9} fill="currentColor" /></button>}
             <button type="button" className="fr-icon-btn" aria-label="Open chat" title="Open the chat" onClick={e => { stop(e); onOpen(); }}><ArrowUpRight size={12} /></button>
           </span>
         </div>
-        {line && <div className="fr-srow-line" title={line}>{line}</div>}
+        {!asks && !broke && (
+          <div className={`fr-srow-line${line ? "" : " is-none"}`} title={line ?? undefined}>
+            {line ?? "Idle"}{tasks.length > 0 && <span className="fr-srow-subs" title={tasks.map(t => t.description || "Sub-agent").join("\n")}> · {atWork || tasks.length} sub-agent{(atWork || tasks.length) === 1 ? "" : "s"}{atWork ? " at work" : ""}</span>}
+          </div>
+        )}
+        {!asks && !broke && <CardStrip session={session} files={files} todos={todos} steps={log.length} />}
       </div>
+      {asks && <div className="fr-srow-ask"><Decision session={session} cs={cs} /></div>}
+      {broke && (
+        <div className="fr-srow-ask">
+          <Failure cs={cs} />
+          <div className="fr-buttons">
+            <button type="button" className="fr-btn" onClick={e => { stop(e); void wsManager.send(session.id, "Explain briefly what went wrong."); }}>Explain</button>
+            <button type="button" className="fr-btn fr-btn--primary" onClick={e => { stop(e); void wsManager.send(session.id, "Try again."); }}>Try again</button>
+          </div>
+        </div>
+      )}
 
       <Collapse open={open}><MissionBody session={session} cs={cs} state={state} onDive={onOpen} talk={!!talk} /></Collapse>
     </div>
@@ -507,27 +541,61 @@ export function SubagentCard({ task, open, onToggle }: { task: SubagentTask; ope
   );
 }
 
-/** Fleet's own conversation, under the hub: what the user asked Fleet and what it did across the agents (started, dispatched), live. */
-export function FleetThread({ sessionId, onShowChat }: { sessionId: string | null; onShowChat: () => void }) {
+/** Fleet's voice inside its own composer: the one line after the "Fleet" token says what Fleet last said
+ *  (the gist of its reply: its last paragraph, no tables), or, while it answers, its words as they come.
+ *  Nothing spreads over the map. Hover or click the line for a peek at the last exchange in full,
+ *  tables and all; Enter on the hub, or the peek's footer, opens the whole conversation. */
+export function FleetLine({ sessionId, onOpen, idle }: { sessionId: string | null; onOpen: () => void; idle: string }) {
   const cs = useChatStore(st => (sessionId ? st.sessions[sessionId] : undefined));
-  const msgs = (cs?.messages ?? []).filter(m => m.role !== "system" && !(m.role === "user" && m.content.every(b => b.type === "tool_result")));
-  const shown = msgs.slice(-4);
-  const live = !!(cs?.streamingText || cs?.streamingThinking || cs?.isStreaming);
+  const [peek, setPeek] = useState<"hover" | "pinned" | null>(null);
+  const timer = useRef(0);
+  const textOf = (m: { content: ContentBlock[] }) => m.content.filter((b): b is Extract<ContentBlock, { type: "text" }> => b.type === "text").map(b => b.text).join("\n").trim();
+  const msgs = (cs?.messages ?? []).filter(m => (m.role === "user" || m.role === "assistant") && textOf(m));
+  const reply = [...msgs].reverse().find(m => m.role === "assistant");
+  const asked = [...msgs].reverse().find(m => m.role === "user");
+  const live = cs?.streamingText ?? "";
+  const thinking = !!cs?.isStreaming && !live;
+  // waiting: you wrote after Fleet's last reply, and it has not started answering
+  const waiting = !live && !!asked && (!reply || msgs.indexOf(asked) > msgs.indexOf(reply));
+  const g = reply ? gist(textOf(reply)) : null;
+
+  useEffect(() => {
+    if (!peek) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setPeek(null); } };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [peek]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const hover = (on: boolean) => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setPeek(p => (p === "pinned" ? p : on ? "hover" : null)), on ? 280 : 220);
+  };
+
+  const has = !!(reply || live || thinking || waiting);
+  let line: ReactNode;
+  if (live) line = <span className="fr-fl-live"><span>{gist(live).text || plain(live)}</span></span>;
+  else if (thinking || waiting) line = <span className="fr-fl-wait">{asked ? <>“{plain(textOf(asked)).slice(0, 80)}” · </> : null}Thinking…</span>;
+  else if (g?.text) line = <span key={reply!.id} className="fr-fl-said">{g.text}</span>;
+  else line = <span className="fr-fl-idle">{idle}</span>;
+
   return (
-    <div className="fr-fleetthread" onPointerDown={stop} onDoubleClick={stop} onClick={stop}>
-      {msgs.length > 0 || live ? (
-        <div className="fr-transcript fr-scrollable">
-          {shown.map(m => <div key={m.id} className="fr-msgwrap"><MessageContent message={m} /></div>)}
-          {live && <StreamingMessage text={cs?.streamingText ?? ""} thinking={cs?.streamingThinking ?? ""} />}
-        </div>
-      ) : (
-        <div className="fr-fleet-empty">
-          <b>Tell Fleet what to do.</b>
-          <span>It starts new sessions, hands tasks to your agents and keeps an eye on them. Try “start a session in my blog to fix the RSS feed”.</span>
+    <span className={`fr-fl${has ? " has-word" : ""}${peek ? " is-peek" : ""}`} onMouseEnter={has ? () => hover(true) : undefined} onMouseLeave={has ? () => hover(false) : undefined}>
+      <button type="button" className="fr-fl-line" disabled={!has} title={has ? "The last reply (click to keep it open)" : undefined}
+        onClick={e => { stop(e); setPeek(p => (p === "pinned" ? null : "pinned")); }}>
+        {line}{g?.more && !live && !thinking && !waiting && <em className="fr-fl-more">more</em>}
+      </button>
+      {peek && has && (
+        <div className="fr-peek" role="dialog" aria-label="Fleet's last reply" onPointerDown={stop}>
+          <div className="fr-peek-body">
+            {asked && <div className="fr-rb-you"><span>{plain(textOf(asked))}</span></div>}
+            {live ? <div className="fr-rb-fleet"><StreamingMessage sessionId={sessionId} text={live} thinking={cs?.streamingThinking ?? ""} /></div>
+              : reply && !waiting ? <div className="fr-rb-fleet"><MessageContent message={{ ...reply, content: reply.content.filter(b => b.type === "text") }} /></div>
+              : <div className="fr-rb-fleet is-wait">Thinking…</div>}
+          </div>
+          <button type="button" className="fr-peek-foot" onClick={e => { stop(e); setPeek(null); onOpen(); }}>The whole conversation<kbd>↵</kbd></button>
         </div>
       )}
-      {msgs.length > 0 && <button type="button" className="fr-openchat" onClick={e => { stop(e); onShowChat(); }}>The whole conversation<ArrowUpRight size={11} /></button>}
-    </div>
+    </span>
   );
 }
 
@@ -545,7 +613,7 @@ export function Collapse({ open, children }: { open: boolean; children: ReactNod
 
 /** The session's work as a tree: each ask is a node; the steps and replies of its turn branch from it,
  *  and a sub-agent's own steps branch from the step that started it. The latest turn shows open. */
-export function Timeline({ cs }: { cs: SessionChatState | undefined }) {
+export function Timeline({ cs, sessionId }: { cs: SessionChatState | undefined; sessionId: string }) {
   const now = useContext(NowCtx);
   const turns = useMemo(() => turnsOf(cs?.messages ?? [], cs?.processLog ?? []), [cs?.messages, cs?.processLog]);
   const [all, setAll] = useState(false);
@@ -590,7 +658,7 @@ export function Timeline({ cs }: { cs: SessionChatState | undefined }) {
                     const st = steps.get(it.id);
                     return st ? <StepNode key={it.id} step={st} task={tasks.get(st.id)} now={now} /> : null;
                   })}
-                  {last && live && <div className="fr-tt-kid fr-tt-reply is-live"><StreamingMessage text={cs?.streamingText ?? ""} thinking={cs?.streamingThinking ?? ""} /></div>}
+                  {last && live && <div className="fr-tt-kid fr-tt-reply is-live"><StreamingMessage sessionId={sessionId} text={cs?.streamingText ?? ""} thinking={cs?.streamingThinking ?? ""} /></div>}
                 </div>
               </Collapse>
             </div>
@@ -641,6 +709,90 @@ function StepNode({ step, task, now }: { step: TStep; task: SubagentTask | undef
         </div>
       )}
     </div>
+  );
+}
+
+/** A closed card's facts, on one quiet line under what it is doing: the model, the branch, how far its plan
+ *  is, the files it changed, its sub-agents at work, how full its context is, and its plan window. */
+/** A card's facts, as a strip of labelled cells: the model, how far its plan is (or, with no plan, how many steps
+ *  it has taken), what it changed, and how full its context is (or, before it reports that, how many files it
+ *  touched). A session that has done nothing yet has one quiet row: its model and branch. */
+function CardStrip({ session, files, todos, steps }: { session: Session; files: Touched[]; todos: Todo[]; steps: number }) {
+  const model = modelName(session.model_name);
+  const done = todos.filter(t => t.status === "completed").length;
+  const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
+  const ctx = useUsageStore(u => u.context[session.id]);
+  const lv = contextLevel(ctx);
+  if (!steps && !todos.length && !files.length && !lv) {
+    return (
+      <div className="fr-strip2 is-bare">
+        {session.tool && <ProviderLogo tool={session.tool} size={12} />}<span className="md">{model || "—"}</span>
+        {session.worktree_branch && <span className="br" title={session.worktree_branch}>{session.worktree_branch.replace(/^fleet\//, "")}</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="fr-strip2">
+      <div className="fr-cell" title={session.worktree_branch ?? undefined}>
+        <span className="lb">Model</span>
+        <span className="vl md">{session.tool && <ProviderLogo tool={session.tool} size={12} />}<span>{model || "—"}</span></span>
+        <i className="mtr" />
+      </div>
+      <div className="fr-cell" title={todos.length ? `Plan: ${done} of ${todos.length} steps done` : `${steps} step${steps === 1 ? "" : "s"} taken; no plan written`}>
+        <span className="lb">{todos.length ? "Plan" : "Steps"}</span>
+        <span className={`vl${todos.length || steps ? "" : " is-none"}`}>{todos.length ? `${done}/${todos.length}` : steps || "—"}</span>
+        <i className="mtr sg">{todos.slice(0, 12).map((t, i) => <b key={i} className={t.status === "completed" ? "d" : t.status === "in_progress" ? "w" : ""} />)}</i>
+      </div>
+      <div className="fr-cell" title={files.length ? `${files.length} file${files.length === 1 ? "" : "s"} changed:\n${files.map(f => f.path).join("\n")}` : "No files changed yet"}>
+        <span className="lb">Changes</span>
+        <span className={`vl${files.length ? "" : " is-none"}`}>{files.length ? <><em className="add">+{kfmt(add)}</em><em className="del">−{kfmt(del)}</em></> : "—"}</span>
+        <i className="mtr" />
+      </div>
+      {lv ? (
+        <div className={`fr-cell t-${lv.tone}`} title={`Context window: ${lv.pct}% used`}>
+          <span className="lb">Context</span>
+          <span className="vl">{lv.pct}%</span>
+          <i className="mtr bar"><b style={{ width: `${Math.min(100, lv.pct)}%` }} /></i>
+        </div>
+      ) : (
+        <div className="fr-cell" title={files.map(f => f.path).join("\n") || undefined}>
+          <span className="lb">Files</span>
+          <span className={`vl${files.length ? "" : " is-none"}`}>{files.length || "—"}</span>
+          <i className="mtr" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A card's use, only where it differs from card to card or asks for care: what an API-key session cost, or a
+ *  plan window that is running out. A healthy window is the same on every card of that account, and the
+ *  island already shows it once. */
+function CardUse({ session }: { session: Session }) {
+  const line = lineOfUse(session, useUsageStore(useShallow(pickView)));
+  if (!line || (line.kind === "plan" && line.status === "ok")) return null;
+  return <UseText session={session} className="fr-srow-cost" />;
+}
+
+/** An open card's sub-agents, one quiet row each: what it was sent to do, how far it got, and what it came back with. */
+function SubRows({ tasks }: { tasks: SubagentTask[] }) {
+  const now = useContext(NowCtx);
+  if (!tasks.length) return null;
+  const list = [...tasks].sort((a, b) => (a.status === "running" ? 0 : 1) - (b.status === "running" ? 0 : 1) || b.startedAt - a.startedAt);
+  return (
+    <Group title="Sub-agents" count={tasks.length}>
+      {list.slice(0, 8).map(t => (
+        <div key={t.id} className={`fr-sub-row s-${t.status}`}>
+          <span className="fr-sub-ic"><StateMark kind={t.status === "running" ? "work" : t.status === "failed" ? "fail" : "done"} size={12} /></span>
+          <div className="fr-sub-txt">
+            <b>{t.description || "Sub-agent"}</b>
+            <span>{t.status === "running" ? `${t.lastToolName ? `${kindOf(t.lastToolName).verb} · ` : ""}${t.toolUses} step${t.toolUses === 1 ? "" : "s"}` : t.summary ? firstLine(t.summary) : `${t.toolUses} steps`}</span>
+          </div>
+          <em>{t.status === "running" ? clock(now - t.startedAt) : t.durationMs ? clock(t.durationMs) : ""}</em>
+        </div>
+      ))}
+      {list.length > 8 && <div className="fr-more">+{list.length - 8} more</div>}
+    </Group>
   );
 }
 
@@ -706,25 +858,33 @@ function MissionBody({ session, cs, state, onDive, talk }: { session: Session; c
   const steps = log.filter(e => !/^todowrite$/i.test(e.name));
   const running = [...steps].reverse().find(e => e.status === "running");
   const said = state === "done" ? firstLine(plain(lastText(cs, "assistant") ?? "")) : "";
+  // its history is still on the way (Fleet loads the latest messages of a session not opened since launch)
+  const loading = useHistoryLoading(s => !!s.ids[session.id]) && !cs?.messages?.length;
   return (
     <div className="fr-srow-body fr-mission" onDoubleClick={stop}>
       {state === "needs" && <Decision session={session} cs={cs} />}
       {state === "failed" && <Failure cs={cs} />}
       {goal && <div className="fr-ms-goal"><span>Goal</span><p>{askLabel(goal)}</p></div>}
-      {todos.length > 0 ? (
-        <div className="fr-ms-plan">
-          <div className="fr-ms-bar"><i style={{ width: `${(done / todos.length) * 100}%` }} /></div>
-          <div className="fr-ms-planline"><b>{done} of {todos.length}</b><span>{doing ? doing.activeForm || doing.content : done === todos.length ? "Plan done" : todos.find(t => t.status !== "completed")?.content}</span></div>
-        </div>
-      ) : steps.length > 0 ? (
-        <div className="fr-ms-planline"><b>{steps.length} step{steps.length === 1 ? "" : "s"}</b><span>{running ? `${kindOf(running.name).verb} ${targetOf(running)} · ${clock(now - running.startedAt)}` : live ? "Writing" : state === "working" ? "Thinking" : ""}</span></div>
-      ) : null}
-      {(files.length > 0 || said) && (
-        <div className="fr-ms-out">
-          {files.length > 0 && <span><FileText size={11} />{files.length} file{files.length === 1 ? "" : "s"} <b className="add">+{add}</b> <b className="del">−{del}</b></span>}
-          {said && <p>{said}</p>}
-        </div>
+      <div className="fr-ms-stats">
+        <span><b>{steps.length}</b> step{steps.length === 1 ? "" : "s"}</span>
+        {steps.some(e => e.status === "errored") && <span className="bad"><b>{steps.filter(e => e.status === "errored").length}</b> failed</span>}
+        {files.length > 0 && <span><b>{files.length}</b> file{files.length === 1 ? "" : "s"} <em className="add">+{add}</em> <em className="del">−{del}</em></span>}
+        {todos.length > 0 && <span><b>{done}/{todos.length}</b> planned</span>}
+        <span>started {clock(now - (new Date(session.created_at).getTime() || now))} ago</span>
+        {running && <span className="now">{kindOf(running.name).verb} {targetOf(running)} · {clock(now - running.startedAt)}</span>}
+        {!running && doing && <span className="now">{doing.activeForm || doing.content}</span>}
+      </div>
+      {loading ? (
+        <div className="fr-ms-loading"><Spinner size={14} />Loading its work…</div>
+      ) : (
+        <>
+          <PlanRows log={log} />
+          <SubRows tasks={Object.values(cs?.subagentTasks ?? {})} />
+          <Timeline cs={cs} sessionId={session.id} />
+          <FileRows log={log} />
+        </>
       )}
+      {said && !cs?.messages?.length && <div className="fr-ms-out"><p>{said}</p></div>}
       <div className="fr-ms-foot">
         <QuickReplies session={session} state={state} live={live} />
         <span className="fr-bar-gap" />

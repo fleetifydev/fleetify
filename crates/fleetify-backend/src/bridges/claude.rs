@@ -31,6 +31,12 @@ pub struct ParseState {
     streamed_tool_ids: HashSet<String>,
     tool_input_buffers: HashMap<i64, ToolBuf>,
     tool_states: HashMap<String, Value>, // tool_id → last input
+    /// the main conversation's last request: its input (with cache) and its output, which is
+    /// what the model holds when the turn ends (sub-agents' requests are left out)
+    last_request_in: Option<u64>,
+    last_request_out: u64,
+    /// the thinking estimate last passed on, so it is sent in steps rather than per delta
+    thinking_sent: u64,
 }
 
 impl ParseState {
@@ -44,6 +50,9 @@ impl ParseState {
             streamed_tool_ids: HashSet::new(),
             tool_input_buffers: HashMap::new(),
             tool_states: HashMap::new(),
+            last_request_in: None,
+            last_request_out: 0,
+            thinking_sent: 0,
         }
     }
 }
@@ -112,6 +121,90 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
                     model: model.unwrap_or_else(|| "unknown".into()),
                     tools_count,
                 });
+                // what the session runs with: its CLI, permission mode, MCP servers and their status, and what it has
+                let names = |k: &str| -> Vec<Value> {
+                    event
+                        .get(k)
+                        .and_then(|x| x.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .map(|x| x.get("name").cloned().unwrap_or_else(|| x.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                out.push(BridgeEvent::Env {
+                    detail: json!({
+                        "version": event.get("claude_code_version"),
+                        "permission_mode": event.get("permissionMode"),
+                        "output_style": event.get("output_style"),
+                        "mcp": event.get("mcp_servers").cloned().unwrap_or(json!([])),
+                        "tools": names("tools"),
+                        "skills": names("skills"),
+                        "plugins": names("plugins"),
+                        "agents": names("agents"),
+                        "slash_commands": event.get("slash_commands").and_then(|x| x.as_array()).map(|a| a.len()),
+                    }),
+                });
+                // how this account is billed: a claude.ai login (subscription) or an API key
+                if let Some(billing) =
+                    super::usage::claude_billing(event.get("apiKeySource").and_then(|x| x.as_str()))
+                {
+                    out.push(BridgeEvent::Usage {
+                        provider: "claude".into(),
+                        billing: Some(billing.into()),
+                        plan: None,
+                        windows: json!([]),
+                    });
+                }
+            } else if subtype == "api_retry" {
+                out.push(BridgeEvent::Live {
+                    kind: "retry".into(),
+                    detail: json!({
+                        "attempt": event.get("attempt"),
+                        "max": event.get("max_retries"),
+                        "delay_ms": event.get("retry_delay_ms"),
+                        "error": event.get("error"),
+                        "status": event.get("error_status"),
+                    }),
+                });
+            } else if subtype == "status" {
+                // compacting the conversation, and how it ended; a plain request clears what was shown
+                let status = event.get("status").and_then(|x| x.as_str());
+                if status == Some("compacting") {
+                    out.push(BridgeEvent::Live {
+                        kind: "compacting".into(),
+                        detail: json!({}),
+                    });
+                } else if let Some(r) = event.get("compact_result").and_then(|x| x.as_str()) {
+                    out.push(BridgeEvent::Live {
+                        kind: "compacted".into(),
+                        detail: json!({ "ok": r == "success", "error": event.get("compact_error") }),
+                    });
+                } else {
+                    out.push(BridgeEvent::Live {
+                        kind: "idle".into(),
+                        detail: json!({}),
+                    });
+                }
+            } else if subtype == "model_refusal_fallback" {
+                out.push(BridgeEvent::Live {
+                    kind: "fallback".into(),
+                    detail: json!({ "from": event.get("original_model"), "to": event.get("fallback_model") }),
+                });
+            } else if subtype == "thinking_tokens" {
+                // passed on in steps of 500 tokens: it arrives with every thinking delta
+                let n = event
+                    .get("estimated_tokens")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
+                if n >= st.thinking_sent + 500 || (n > 0 && st.thinking_sent == 0) {
+                    st.thinking_sent = n;
+                    out.push(BridgeEvent::Live {
+                        kind: "thinking".into(),
+                        detail: json!({ "tokens": n }),
+                    });
+                }
             } else if subtype == "compact_boundary" {
                 let meta = event.get("compact_metadata").cloned().unwrap_or(json!({}));
                 out.push(BridgeEvent::CompactBoundary {
@@ -125,6 +218,24 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
         "stream_event" => {
             let inner = event.get("event").cloned().unwrap_or(json!({}));
             let it = inner.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            // the context the main conversation holds: its last request's input, then that request's output
+            if event.get("parent_tool_use_id").is_none_or(|p| p.is_null()) {
+                let n = |u: &Value, k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                if it == "message_start" {
+                    if let Some(u) = inner.get("message").and_then(|m| m.get("usage")) {
+                        st.last_request_in = Some(
+                            n(u, "input_tokens")
+                                + n(u, "cache_read_input_tokens")
+                                + n(u, "cache_creation_input_tokens"),
+                        );
+                        st.last_request_out = 0;
+                    }
+                } else if it == "message_delta" {
+                    if let Some(u) = inner.get("usage") {
+                        st.last_request_out = n(u, "output_tokens");
+                    }
+                }
+            }
             if it == "content_block_start" {
                 let block = inner.get("content_block").cloned().unwrap_or(json!({}));
                 if block.get("type").and_then(|x| x.as_str()) == Some("tool_use") {
@@ -317,6 +428,17 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
                 });
             }
         }
+        // the plan's usage windows, sent when they change (subscriptions)
+        "rate_limit_event" => {
+            if let Some(info) = event.get("rate_limit_info").filter(|v| v.is_object()) {
+                out.push(BridgeEvent::Usage {
+                    provider: "claude".into(),
+                    billing: None,
+                    plan: None,
+                    windows: json!([super::usage::claude_window(info)]),
+                });
+            }
+        }
         "result" => {
             let usage = event.get("usage").cloned().unwrap_or(json!({}));
             let g = |k: &str| usage.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
@@ -344,6 +466,72 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
             } else {
                 0.0
             };
+            // how the turn went: its times, its model calls, why it stopped, what was denied, its tokens per model
+            let models: Vec<Value> = event
+                .get("modelUsage")
+                .and_then(|m| m.as_object())
+                .map(|m| {
+                    m.iter()
+                        .map(|(name, u)| {
+                            let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                            json!({
+                                "model": name,
+                                "input": n("inputTokens"),
+                                "output": n("outputTokens"),
+                                "cache_read": n("cacheReadInputTokens"),
+                                "cache_write": n("cacheCreationInputTokens"),
+                                "web_searches": n("webSearchRequests"),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let denied: Vec<Value> = event
+                .get("permission_denials")
+                .and_then(|d| d.as_array())
+                .map(|d| {
+                    d.iter()
+                        .filter_map(|x| x.get("tool_name").cloned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if event.get("duration_ms").is_some() {
+                out.push(BridgeEvent::TurnStats {
+                    detail: json!({
+                        "duration_ms": event.get("duration_ms"),
+                        "api_ms": event.get("duration_api_ms"),
+                        "ttft_ms": event.get("ttft_ms"),
+                        "turns": event.get("num_turns"),
+                        "stop_reason": event.get("stop_reason"),
+                        "is_error": event.get("is_error"),
+                        "denied": denied,
+                        "models": models,
+                    }),
+                });
+            }
+            // how full the context window is now: the model's window from `modelUsage`
+            // (the main model's, else the largest), against the last request's tokens
+            let model_usage = event.get("modelUsage").and_then(|m| m.as_object());
+            let window = model_usage.and_then(|m| {
+                st.model
+                    .as_ref()
+                    .and_then(|name| m.get(name))
+                    .and_then(|u| u.get("contextWindow"))
+                    .and_then(|x| x.as_u64())
+                    .or_else(|| {
+                        m.values()
+                            .filter_map(|u| u.get("contextWindow").and_then(|x| x.as_u64()))
+                            .max()
+                    })
+            });
+            if let (Some(window), Some(used_in)) = (window, st.last_request_in) {
+                if window > 0 {
+                    out.push(BridgeEvent::Context {
+                        used: used_in + st.last_request_out,
+                        window,
+                    });
+                }
+            }
             out.push(BridgeEvent::Cost {
                 usage: json!({
                     "input_tokens": input_tokens,
@@ -1359,15 +1547,17 @@ mod tests {
                     "model":"claude-opus-4-7","tools":[1,2,3]}),
             &mut st,
         );
+        // Init first; the session's environment follows it (see init_says_what_the_session_runs_with)
         assert_eq!(
-            evs,
-            vec![BridgeEvent::Init {
+            evs[0],
+            BridgeEvent::Init {
                 session_id: "our-sid".into(),
                 claude_session_id: Some("claude-123".into()),
                 model: "claude-opus-4-7".into(),
                 tools_count: 3
-            }]
+            }
         );
+        assert!(matches!(evs.get(1), Some(BridgeEvent::Env { .. })));
         assert_eq!(st.claude_session_id.as_deref(), Some("claude-123"));
     }
 
@@ -1505,6 +1695,183 @@ mod tests {
                 model: "claude-opus-4-7".into()
             }]
         );
+    }
+
+    #[test]
+    fn init_says_what_the_session_runs_with() {
+        let mut st = ParseState::new("s");
+        let evs = parse_event(
+            &json!({"type":"system","subtype":"init","session_id":"c","model":"m","tools":["Read","Bash"],
+            "mcp_servers":[{"name":"github","status":"connected"},{"name":"db","status":"failed"}],
+            "permissionMode":"default","claude_code_version":"2.1.187","skills":["pdf"],"plugins":[{"name":"x","path":"/p"}],"agents":["reviewer"],"slash_commands":["a","b"]}),
+            &mut st,
+        );
+        let env = evs
+            .iter()
+            .find_map(|e| {
+                if let BridgeEvent::Env { detail } = e {
+                    Some(detail.clone())
+                } else {
+                    None
+                }
+            })
+            .expect("env");
+        assert_eq!(env["version"], "2.1.187");
+        assert_eq!(env["mcp"][1]["status"], "failed");
+        assert_eq!(env["tools"], json!(["Read", "Bash"]));
+        assert_eq!(env["plugins"], json!(["x"]));
+        assert_eq!(env["slash_commands"], 2);
+    }
+
+    #[test]
+    fn result_says_how_the_turn_went() {
+        let mut st = ParseState::new("s");
+        let evs = parse_event(
+            &json!({"type":"result","duration_ms":134000,"duration_api_ms":100000,"ttft_ms":1200,"num_turns":12,"stop_reason":"end_turn","is_error":false,
+            "permission_denials":[{"tool_name":"Bash","tool_use_id":"t","tool_input":{}}],
+            "total_cost_usd":0.5,"usage":{},"modelUsage":{"claude-opus-4-7":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":30,"cacheCreationInputTokens":40,"webSearchRequests":3,"costUSD":0.5,"contextWindow":200000}}}),
+            &mut st,
+        );
+        let ts = evs
+            .iter()
+            .find_map(|e| {
+                if let BridgeEvent::TurnStats { detail } = e {
+                    Some(detail.clone())
+                } else {
+                    None
+                }
+            })
+            .expect("turn stats");
+        assert_eq!(ts["duration_ms"], 134000);
+        assert_eq!(ts["turns"], 12);
+        assert_eq!(ts["denied"], json!(["Bash"]));
+        assert_eq!(ts["models"][0]["web_searches"], 3);
+        assert_eq!(
+            BridgeEvent::TurnStats { detail: ts }.to_json()["type"],
+            "turn_stats"
+        );
+    }
+
+    #[test]
+    fn system_events_become_live_status() {
+        let mut st = ParseState::new("s");
+        let evs = parse_event(
+            &json!({"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":8000,"error_status":529,"error":"overloaded"}),
+            &mut st,
+        );
+        let BridgeEvent::Live { kind, detail } = &evs[0] else {
+            panic!("{evs:?}")
+        };
+        assert_eq!(kind, "retry");
+        assert_eq!(detail["error"], "overloaded");
+        assert_eq!(detail["attempt"], 2);
+        let evs = parse_event(
+            &json!({"type":"system","subtype":"status","status":"compacting"}),
+            &mut st,
+        );
+        assert!(matches!(&evs[0], BridgeEvent::Live { kind, .. } if kind == "compacting"));
+        let evs = parse_event(
+            &json!({"type":"system","subtype":"status","status":null,"compact_result":"success"}),
+            &mut st,
+        );
+        assert!(
+            matches!(&evs[0], BridgeEvent::Live { kind, detail } if kind == "compacted" && detail["ok"] == true)
+        );
+        // thinking goes out in steps, not per delta
+        assert_eq!(
+            parse_event(
+                &json!({"type":"system","subtype":"thinking_tokens","estimated_tokens":120}),
+                &mut st
+            )
+            .len(),
+            1
+        );
+        assert!(parse_event(
+            &json!({"type":"system","subtype":"thinking_tokens","estimated_tokens":300}),
+            &mut st
+        )
+        .is_empty());
+        assert_eq!(
+            parse_event(
+                &json!({"type":"system","subtype":"thinking_tokens","estimated_tokens":700}),
+                &mut st
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn result_says_how_full_the_context_is() {
+        let mut st = ParseState::new("s");
+        parse_event(
+            &json!({"type":"system","subtype":"init","session_id":"c","model":"claude-opus-4-7","tools":[]}),
+            &mut st,
+        );
+        parse_event(
+            &json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":50000,"cache_creation_input_tokens":2000}}}}),
+            &mut st,
+        );
+        // a sub-agent's request does not count
+        parse_event(
+            &json!({"type":"stream_event","parent_tool_use_id":"t1","event":{"type":"message_start","message":{"usage":{"input_tokens":9,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}),
+            &mut st,
+        );
+        parse_event(
+            &json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","usage":{"output_tokens":3000}}}),
+            &mut st,
+        );
+        let evs = parse_event(
+            &json!({"type":"result","total_cost_usd":0.1,"usage":{},"modelUsage":{"claude-opus-4-7":{"contextWindow":200000}}}),
+            &mut st,
+        );
+        assert!(
+            evs.contains(&BridgeEvent::Context {
+                used: 56000,
+                window: 200000
+            }),
+            "{evs:?}"
+        );
+    }
+
+    #[test]
+    fn init_says_how_the_account_is_billed() {
+        let mut st = ParseState::new("s");
+        let evs = parse_event(
+            &json!({"type":"system","subtype":"init","session_id":"c","model":"m","tools":[],"apiKeySource":"none"}),
+            &mut st,
+        );
+        assert!(evs.contains(&BridgeEvent::Usage {
+            provider: "claude".into(),
+            billing: Some("subscription".into()),
+            plan: None,
+            windows: json!([]),
+        }));
+        // without apiKeySource nothing is claimed
+        let evs = parse_event(
+            &json!({"type":"system","subtype":"init","session_id":"c","model":"m","tools":[]}),
+            &mut st,
+        );
+        assert!(!evs.iter().any(|e| matches!(e, BridgeEvent::Usage { .. })));
+    }
+
+    #[test]
+    fn rate_limit_event_emits_a_usage_window() {
+        let mut st = ParseState::new("s");
+        let evs = parse_event(
+            &json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"five_hour","utilization":0.9,"resetsAt":1764400000},"uuid":"u","session_id":"c"}),
+            &mut st,
+        );
+        let BridgeEvent::Usage {
+            provider, windows, ..
+        } = &evs[0]
+        else {
+            panic!("expected usage, got {evs:?}")
+        };
+        assert_eq!(provider, "claude");
+        assert_eq!(windows[0]["id"], "five_hour");
+        assert_eq!(windows[0]["status"], "warning");
+        assert_eq!(windows[0]["resets_at"], 1764400000000i64);
     }
 
     #[test]

@@ -5,13 +5,14 @@
  *  automatic camera (notes: .claude/mockups/refs/camera.md):
  *  - the moment the user steers, the camera is theirs, until they hand it back
  *    (the hub, the Auto button) or leave it alone for a while;
- *  - only a question or a permission request moves the camera; a failure, a new
- *    agent or a finished one is shown in place, or by a chip at the edge of the
- *    view when it is off screen;
+ *  - only a question or a permission request that arrives while the user is here
+ *    moves the camera; one already open when Fleet opened never does (the counts,
+ *    the chips and Tab show it). A failure, a new agent or a finished one is shown
+ *    in place, or by a chip at the edge of the view when it is off screen;
  *  - the camera never moves while the user is reading (pointer resting on a
  *    card, scrolling in one, typing, selecting, a card they opened);
  *  - right after the user answers is the moment to show the next question;
- *  - coming back to the window is the moment to show what waited;
+ *  - coming back to the window shows a note of what changed; the camera stays;
  *  - no move to what is already in view, none twice in quick succession, none
  *    to the same card again within a cooldown, and no stale replay: a deferred
  *    move is decided again from scratch when the moment comes. */
@@ -61,6 +62,8 @@ export interface PolicyState {
   resumeIdle: number;
   /** when the question in view was answered, to move on after a pause */
   answeredAt: number | null;
+  /** questions that arrived while the user was busy, to show once they are not */
+  deferred: string[];
 }
 
 export type Frame = "live" | { id: string };
@@ -96,10 +99,19 @@ export type CamEvent =
   | { type: "recenter" }
   /** the window shows again after being hidden */
   | { type: "return" }
+  /** Fleet opened: the camera starts on the overview */
+  | { type: "enter" }
   /** a periodic look at deferred work */
   | { type: "tick" };
 
-export const initialPolicy = (): PolicyState => ({ base: "overview", attendId: null, lastAutoAt: -Infinity, lastTargetAt: {}, resumeIdle: CAM.RESUME_IDLE, answeredAt: null });
+/** Has the camera drifted from where the overview would put it? (x, y, scale) now and wanted, in a view
+ *  `w` wide with `h` of room. Small differences are not worth a move; a window or map that changed size is. */
+export function drifted(now: [number, number, number], want: [number, number, number], w: number, h: number): boolean {
+  const [x, y, s] = now, [tx, ty, ts] = want;
+  return Math.abs(ts - s) / ts > 0.12 || Math.abs(tx - x) > w * 0.08 || Math.abs(ty - y) > h * 0.1;
+}
+
+export const initialPolicy = (): PolicyState => ({ base: "overview", attendId: null, lastAutoAt: -Infinity, lastTargetAt: {}, resumeIdle: CAM.RESUME_IDLE, answeredAt: null, deferred: [] });
 
 const none: Cmd = { kind: "none" };
 
@@ -112,7 +124,7 @@ function canFlyTo(s: PolicyState, id: string, ctx: Ctx): boolean {
 }
 
 function flyTo(s: PolicyState, id: string, now: number): [PolicyState, Cmd] {
-  return [{ ...s, base: "attend", attendId: id, lastAutoAt: now, lastTargetAt: { ...s.lastTargetAt, [id]: now }, answeredAt: null }, { kind: "fly", frame: { id } }];
+  return [{ ...s, base: "attend", attendId: id, lastAutoAt: now, lastTargetAt: { ...s.lastTargetAt, [id]: now }, answeredAt: null, deferred: s.deferred.filter(d => d !== id) }, { kind: "fly", frame: { id } }];
 }
 
 function flyLive(s: PolicyState, now: number): [PolicyState, Cmd] {
@@ -134,24 +146,21 @@ export function decide(s: PolicyState, ev: CamEvent, ctx: Ctx): [PolicyState, Cm
       return first ? flyTo(next, first, now) : flyLive(next, now);
     }
 
-    case "return": {
-      const first = ctx.waiting[0];
-      if (!first || ctx.reading) return [s, none];
-      if (s.base === "user" && ctx.idleFor < s.resumeIdle) return [s, none];
-      return ctx.inView(first) ? [s, none] : flyTo({ ...s, lastAutoAt: -Infinity }, first, now);
-    }
+    case "return":
+      return [s, none];
+
+    case "enter":
+      return flyLive({ ...initialPolicy(), lastAutoAt: -Infinity }, now);
 
     case "changes": {
       let st = s;
       // the question in view was answered (or went away): move on after a pause
       if (st.base === "attend" && st.attendId && ev.resolved.includes(st.attendId)) st = { ...st, answeredAt: now };
-      if (st.base !== "overview") return [st, none];
-      // a new question is the one thing that moves the camera; the oldest open one goes first
-      if (ev.needs.length) {
-        const first = ctx.waiting[0];
-        if (first && ctx.mayMove && canFlyTo(st, first, ctx)) return flyTo(st, first, now);
-        return [st, none];
-      }
+      // a new question is the one thing that moves the camera, now or once the user is free
+      const fresh = ctx.waiting.find(id => ev.needs.includes(id));
+      if (fresh && st.base === "overview" && ctx.mayMove && canFlyTo(st, fresh, ctx)) return flyTo(st, fresh, now);
+      if (ev.needs.length) st = { ...st, deferred: [...new Set([...st.deferred, ...ev.needs])] };
+      if (st.base !== "overview" || ev.needs.length) return [st, none];
       // a failure or a new agent off screen widens the overview, never a flight to it
       const outside = [...ev.failed, ...ev.fresh].some(id => !ctx.inView(id));
       if (outside && ctx.mayMove && now - st.lastAutoAt >= CAM.MIN_GAP) return flyLive(st, now);
@@ -160,6 +169,9 @@ export function decide(s: PolicyState, ev: CamEvent, ctx: Ctx): [PolicyState, Cm
 
     case "tick": {
       let st = s;
+      // questions answered elsewhere no longer wait to be shown
+      if (st.deferred.some(id => !ctx.waiting.includes(id))) st = { ...st, deferred: st.deferred.filter(id => ctx.waiting.includes(id)) };
+      const deferred = ctx.waiting.find(id => st.deferred.includes(id));
       // the question in view went away without being answered here: same as an answer
       if (st.base === "attend" && st.attendId && !ctx.waiting.includes(st.attendId) && st.answeredAt === null) st = { ...st, answeredAt: now };
       // after an answer: the next question, or back to the work
@@ -171,18 +183,16 @@ export function decide(s: PolicyState, ev: CamEvent, ctx: Ctx): [PolicyState, Cm
         return flyLive(base, now);
       }
       if (st.base === "user") {
-        // left alone long enough: hand the camera back, moving only if something needs it
+        // left alone long enough: hand the camera back, moving only for a question that came in meanwhile
         if (ctx.idleFor < st.resumeIdle || ctx.reading) return [st, none];
-        const first = ctx.waiting[0];
         const back = { ...st, base: "overview" as Base };
-        if (first && !ctx.inView(first)) return flyTo({ ...back, lastAutoAt: -Infinity }, first, now);
+        if (deferred && !ctx.inView(deferred)) return flyTo({ ...back, lastAutoAt: -Infinity }, deferred, now);
         if (ctx.liveOutOfView) return flyLive(back, now);
         return [back, none];
       }
       if (st.base === "overview" && ctx.mayMove) {
-        // a question that waited for a calmer moment
-        const first = ctx.waiting[0];
-        if (first && canFlyTo(st, first, ctx)) return flyTo(st, first, now);
+        // a question that came in while the user was busy, now that they are not
+        if (deferred && canFlyTo(st, deferred, ctx)) return flyTo(st, deferred, now);
         // the overview drifted out of true: reframe once the layout is still
         if (ctx.overviewStale && ctx.layoutStill >= CAM.LAYOUT_SETTLE && now - st.lastAutoAt >= CAM.MIN_GAP) return flyLive(st, now);
       }

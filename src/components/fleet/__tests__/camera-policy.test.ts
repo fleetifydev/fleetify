@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CAM, decide, initialPolicy, type Ctx, type PolicyState } from "../camera-policy";
+import { CAM, decide, drifted, initialPolicy, type Ctx, type PolicyState } from "../camera-policy";
 import { planFlight, stepFlight, zoomPath } from "../camera-flight";
 
 const ctx = (over: Partial<Ctx> = {}): Ctx => ({
@@ -80,9 +80,39 @@ describe("camera policy", () => {
     expect(c.kind).toBe("none");
   });
 
-  it("shows what waited when the window comes back", () => {
+  it("does not move when the window comes back (a note says what changed)", () => {
     const [, c] = decide(initialPolicy(), { type: "return" }, ctx({ waiting: ["a"] }));
-    expect(c).toEqual({ kind: "fly", frame: { id: "a" } });
+    expect(c.kind).toBe("none");
+  });
+
+  it("opens on the overview, and never flies to a question that was already open when Fleet opened", () => {
+    const [s1, c1] = decide(initialPolicy(), { type: "enter" }, ctx({ waiting: ["old"] }));
+    expect(c1).toEqual({ kind: "fly", frame: "live" });
+    const [s2, c2] = decide(s1, { type: "tick" }, ctx({ waiting: ["old"], now: 200_000 }));
+    expect(c2.kind).toBe("none");
+    // handing a taken camera back does not fly to it either
+    const [s3] = decide(s2, { type: "steer" }, ctx({ now: 200_000 }));
+    const [, c4] = decide(s3, { type: "tick" }, ctx({ waiting: ["old"], now: 300_000, idleFor: CAM.RESUME_IDLE }));
+    expect(c4.kind).toBe("none");
+  });
+
+  it("flies to the new question, not to an older one still open", () => {
+    const [, c] = decide(initialPolicy(), changes({ needs: ["new"] }), ctx({ waiting: ["old", "new"] }));
+    expect(c).toEqual({ kind: "fly", frame: { id: "new" } });
+  });
+});
+
+describe("overview drift", () => {
+  // the map was framed in a narrow window (52 %, left of centre), then the window grew: the overview now wants it at 99 %, centred
+  it("counts a window that grew since the frame as drift, so a fleet with nothing at work reframes too", () => {
+    expect(drifted([31, 216, 0.52], [7, 131, 0.99], 1460, 760)).toBe(true);
+  });
+  it("leaves small differences alone", () => {
+    expect(drifted([100, 120, 0.8], [110, 130, 0.84], 1460, 760)).toBe(false);
+  });
+  it("reframes the overview once the layout is still, when the frame drifted", () => {
+    const [, c] = decide(initialPolicy(), { type: "tick" }, ctx({ overviewStale: drifted([31, 216, 0.52], [7, 131, 0.99], 1460, 760) }));
+    expect(c).toEqual({ kind: "fly", frame: "live" });
   });
 });
 
