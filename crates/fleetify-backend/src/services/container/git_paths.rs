@@ -1132,33 +1132,49 @@ mod tests {
         let sub = root.join("sub");
         fs::create_dir(&sub).unwrap();
 
+        // Exists, so it can be compared in its canonical form on every OS.
+        fs::create_dir_all(root.join("libs/a")).unwrap();
+
         let facts = read_config_facts(&sub).await;
         let top = canon(root);
+        let git_config = canon(&root.join(".git/config"));
         assert!(
             facts
                 .config_files
                 .iter()
-                .any(|f| fs::canonicalize(f).ok() == Some(top.join(".git/config"))),
+                .any(|f| fs::canonicalize(f).ok().as_ref() == Some(&git_config)),
             "{:?}",
             facts.config_files
         );
+        // The include targets don't exist; their folder does.
+        let in_top = |f: &PathBuf, name: &str| {
+            let f = lexical(f);
+            f.file_name().is_some_and(|n| n == name)
+                && f.parent().and_then(|p| fs::canonicalize(p).ok()).as_ref() == Some(&top)
+        };
         for name in [".gitconfig", ".inactive.inc"] {
             assert!(
-                facts
-                    .include_files
-                    .iter()
-                    .any(|f| lexical(f) == top.join(name)),
+                facts.include_files.iter().any(|f| in_top(f, name)),
                 "{name}: {:?}",
                 facts.include_files
             );
         }
+        let submodule = canon(&root.join("libs/a"));
         assert_eq!(
-            facts
-                .submodule_git_files
-                .iter()
-                .map(|f| lexical(f))
-                .collect::<Vec<_>>(),
-            [top.join("libs/a/.git")]
+            facts.submodule_git_files.len(),
+            1,
+            "{:?}",
+            facts.submodule_git_files
+        );
+        let file = lexical(&facts.submodule_git_files[0]);
+        assert!(
+            file.file_name().is_some_and(|n| n == ".git"),
+            "{}",
+            file.display()
+        );
+        assert_eq!(
+            file.parent().and_then(|p| fs::canonicalize(p).ok()),
+            Some(submodule)
         );
     }
 
