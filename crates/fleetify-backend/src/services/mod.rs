@@ -19,6 +19,8 @@ pub mod exec_target;
 pub mod fleet_brain;
 pub mod fleet_delegate;
 pub mod fleet_rules;
+#[cfg(any(test, feature = "test-util"))]
+pub mod git_http_test;
 pub mod haiku_breaker;
 pub mod haiku_client;
 pub mod library;
