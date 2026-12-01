@@ -288,9 +288,57 @@ fn redirect(u: &url::Url) -> tiny_http::Response<std::io::Empty> {
     )
 }
 
+/// How long sign-in waits for the browser to come back to the loopback.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What the sign-in loopback makes of one request.
+#[derive(Debug, PartialEq)]
+enum Callback {
+    /// Not the callback path: answered 404.
+    NotFound,
+    /// The callback path without this sign-in's `state`, or with neither a
+    /// code nor an error: not this sign-in's answer, so it ends nothing.
+    Ignored,
+    /// The identity provider's `error` for this sign-in.
+    Denied(String),
+    /// The authorization code for this sign-in.
+    Code(String),
+}
+
+/// Reads one loopback request, `raw` being its request target
+/// (`/callback?code=…&state=…`), against this sign-in's `state`. Only a
+/// request that carries that state can end the sign-in; anything else on the
+/// port (a stray tab, another program) is answered and ignored.
+fn classify_callback(raw: &str, state: &str) -> Callback {
+    let Ok(parsed) = url::Url::parse(&format!("http://127.0.0.1{raw}")) else {
+        return Callback::NotFound;
+    };
+    if parsed.path() != "/callback" {
+        return Callback::NotFound;
+    }
+    let q: std::collections::HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+    if q.get("state").map(String::as_str) != Some(state) {
+        return Callback::Ignored;
+    }
+    if let Some(e) = q.get("error") {
+        return Callback::Denied(e.clone());
+    }
+    match q.get("code") {
+        Some(code) if !code.is_empty() => Callback::Code(code.clone()),
+        _ => Callback::Ignored,
+    }
+}
+
 /// RFC 8252 loopback: bind 127.0.0.1:0, serve one `/callback`, redirect the
 /// browser to the dashboard success/error page, hand the code back.
 fn capture_code() -> Result<Cb, AuthError> {
+    listen_for_code(SIGN_IN_TIMEOUT)
+}
+
+/// [`capture_code`], listening for at most `timeout`. The listener ends on
+/// this sign-in's callback ([`classify_callback`]) or at the deadline, and
+/// drops its sender either way.
+fn listen_for_code(timeout: Duration) -> Result<Cb, AuthError> {
     let server = tiny_http::Server::http("127.0.0.1:0")
         .map_err(|e| AuthError::new(e.to_string(), "loopback"))?;
     let port = server
@@ -305,54 +353,44 @@ fn capture_code() -> Result<Cb, AuthError> {
     let (tx, rx) = std::sync::mpsc::channel();
     let state_c = state.clone();
     let dash = dashboard_url();
+    let deadline = std::time::Instant::now() + timeout;
 
     std::thread::spawn(move || loop {
-        let req = match server.recv() {
-            Ok(r) => r,
-            Err(_) => break,
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let req = match server.recv_timeout(left) {
+            Ok(Some(r)) => r,
+            // The deadline, or the listener failed.
+            Ok(None) | Err(_) => break,
         };
-        let raw = req.url().to_string();
-        let parsed = url::Url::parse(&format!("http://127.0.0.1{raw}")).ok();
-        let path = parsed
-            .as_ref()
-            .map(|u| u.path().to_string())
-            .unwrap_or_default();
-        if path != "/callback" {
-            let _ = req.respond(tiny_http::Response::empty(404));
-            continue;
-        }
-        let q: std::collections::HashMap<String, String> = parsed
-            .as_ref()
-            .map(|u| u.query_pairs().into_owned().collect())
-            .unwrap_or_default();
-        let code = q.get("code").cloned();
-        let stt = q.get("state").cloned();
-        let err = q.get("error").cloned();
-        let mut success =
+        let mut page =
             url::Url::parse(&dash).unwrap_or_else(|_| url::Url::parse("http://localhost").unwrap());
-        if let Some(e) = &err {
-            success.set_path("/oauth/error");
-            success.query_pairs_mut().append_pair("error", e);
-            let _ = req.respond(redirect(&success));
-            let _ = tx.send(Err(AuthError::new(
-                format!("Authorize failed: {e}"),
-                "auth",
-            )));
-            break;
+        match classify_callback(req.url(), &state_c) {
+            Callback::NotFound => {
+                let _ = req.respond(tiny_http::Response::empty(404));
+            }
+            Callback::Ignored => {
+                page.set_path("/oauth/error");
+                page.query_pairs_mut()
+                    .append_pair("error", "invalid_callback");
+                let _ = req.respond(redirect(&page));
+            }
+            Callback::Denied(e) => {
+                page.set_path("/oauth/error");
+                page.query_pairs_mut().append_pair("error", &e);
+                let _ = req.respond(redirect(&page));
+                let _ = tx.send(Err(AuthError::new(
+                    format!("Authorize failed: {e}"),
+                    "auth",
+                )));
+                break;
+            }
+            Callback::Code(code) => {
+                page.set_path("/oauth/success");
+                let _ = req.respond(redirect(&page));
+                let _ = tx.send(Ok(code));
+                break;
+            }
         }
-        if code.is_none() || stt.as_deref() != Some(state_c.as_str()) {
-            success.set_path("/oauth/error");
-            success
-                .query_pairs_mut()
-                .append_pair("error", "invalid_callback");
-            let _ = req.respond(redirect(&success));
-            let _ = tx.send(Err(AuthError::new("Bad authorize callback.", "auth")));
-            break;
-        }
-        success.set_path("/oauth/success");
-        let _ = req.respond(redirect(&success));
-        let _ = tx.send(Ok(code.unwrap()));
-        break;
     });
 
     Ok(Cb {
@@ -404,7 +442,7 @@ pub async fn sign_in() -> Result<Tokens, AuthError> {
         .map_err(|e| AuthError::new(format!("browser-failed: {e}"), "browser"))?;
 
     let rx = cb.rx;
-    let joined = tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(300)))
+    let joined = tokio::task::spawn_blocking(move || rx.recv_timeout(SIGN_IN_TIMEOUT))
         .await
         .map_err(|e| AuthError::new(e.to_string(), "auth"))?;
     let code = joined.map_err(|_| AuthError::new("Sign-in timed out.", "auth"))??;
@@ -653,6 +691,81 @@ mod tests {
         }
         assert!(AuthError::new("x", TRANSIENT).is_transient());
         assert!(!AuthError::new("invalid_grant: expired", "auth").is_transient());
+    }
+
+    #[test]
+    fn the_loopback_answers_only_the_callback_for_this_sign_in() {
+        let state = "c3RhdGUtd2l0aC1zb21lLWJ5dGVz";
+        assert_eq!(
+            classify_callback(&format!("/callback?code=abc&state={state}"), state),
+            Callback::Code("abc".into())
+        );
+        assert_eq!(
+            classify_callback(
+                &format!("/callback?error=access_denied&state={state}"),
+                state
+            ),
+            Callback::Denied("access_denied".into())
+        );
+        // Another path: a 404, and the loopback keeps listening.
+        assert_eq!(classify_callback("/favicon.ico", state), Callback::NotFound);
+        // A callback without this sign-in's state, error or not, is not
+        // this sign-in's answer: it must not end it.
+        for stray in [
+            "/callback?code=abc&state=wrong".to_string(),
+            "/callback?code=abc".to_string(),
+            "/callback?error=access_denied".to_string(),
+            "/callback?error=access_denied&state=wrong".to_string(),
+            format!("/callback?state={state}"),
+            format!("/callback?code=&state={state}"),
+        ] {
+            assert_eq!(
+                classify_callback(&stray, state),
+                Callback::Ignored,
+                "{stray}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stray_request_doesnt_end_the_sign_in_and_the_loopback_stops_at_its_deadline() {
+        use std::io::{Read, Write};
+        let get = |port: u16, path: &str| {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                s,
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut answer = String::new();
+            let _ = s.read_to_string(&mut answer);
+            answer
+        };
+
+        let cb = listen_for_code(Duration::from_secs(30)).unwrap();
+        let port: u16 = cb
+            .redirect_uri
+            .trim_start_matches("http://127.0.0.1:")
+            .trim_end_matches("/callback")
+            .parse()
+            .unwrap();
+        get(port, "/callback?code=stolen&state=wrong");
+        get(port, "/callback?error=access_denied");
+        assert!(
+            cb.rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "a stray request ended the sign-in"
+        );
+        get(port, &format!("/callback?code=real&state={}", cb.state));
+        let code = cb.rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(code, "real");
+
+        // Nobody answers this one: its thread gives up at the deadline and
+        // drops the sender, so the receiver sees it disconnected.
+        let idle = listen_for_code(Duration::from_millis(300)).unwrap();
+        assert!(matches!(
+            idle.rx.recv_timeout(Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 
     #[test]
