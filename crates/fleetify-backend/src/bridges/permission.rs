@@ -1338,6 +1338,43 @@ mod tests {
         }
     }
 
+    /// The browser branch's rule and the keys together, on ACP calls: the
+    /// browser's eval under any title the rule recognises asks every time,
+    /// and an ordinary titled command is always-allowed for exactly its raw
+    /// input.
+    #[tokio::test]
+    async fn an_acp_eval_asks_every_time_and_a_titled_command_keys_on_its_raw_input() {
+        let (_s, h, shown) = answering_session(PromptSource::Acp, true, true);
+        for title in [
+            "fleet_browser: eval",
+            "eval (fleet_browser MCP Server)",
+            "eval",
+        ] {
+            let call = acp(json!({"title": title, "kind": "other",
+                                  "rawInput": {"script": "document.cookie"}}));
+            let before = shown.lock().unwrap().len();
+            assert!(h(title.into(), call.clone()).await);
+            assert!(h(title.into(), call).await);
+            let shown = shown.lock().unwrap();
+            assert_eq!(shown.len(), before + 2, "{title} asks every time");
+            assert_eq!(shown[before]["can_always_allow"], false, "{title}");
+        }
+        let run =
+            |raw: Value| acp(json!({"title": "Run shell", "kind": "execute", "rawInput": raw}));
+        let before = shown.lock().unwrap().len();
+        let first = run(json!({"command": "npm test", "cwd": "/p", "description": "a"}));
+        assert!(h("Run shell".into(), first).await);
+        assert_eq!(shown.lock().unwrap()[before]["can_always_allow"], true);
+        // The same raw input, descriptions aside: no prompt.
+        let again = run(json!({"command": "npm test", "cwd": "/p", "description": "b"}));
+        assert!(h("Run shell".into(), again).await);
+        assert_eq!(shown.lock().unwrap().len(), before + 1);
+        // Other raw input asks again.
+        let elsewhere = run(json!({"command": "npm test", "cwd": "/"}));
+        assert!(h("Run shell".into(), elsewhere).await);
+        assert_eq!(shown.lock().unwrap().len(), before + 2);
+    }
+
     /// A call whose name is only a kind or a protocol method can't be
     /// always-allowed: an "always" reply records nothing, and the next such
     /// call asks again.

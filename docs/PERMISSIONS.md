@@ -156,9 +156,13 @@ One "Always allow" covers the tool plus the exact command or path the card showe
 of the session: a Codex command in the same folder, a Codex patch to the same paths and
 renames, an ACP call with the same `rawInput` (less descriptions and timeouts). It never covers a tool or a protocol method on its own. The backend keeps the
 key with the pending request and records that key; the reply carries no tool name. A prompt with
-nothing that narrow to scope to (a Codex file change, which names no paths; a grant over a whole
-root; an ACP call that names only a kind or a title; a question) offers no "Always allow" at all,
-and neither does the browser's `eval`, which runs any script in whatever page the browser is on.
+nothing that narrow to scope to (a grant over a whole root; an ACP call that names only a kind or
+a title; a question) offers no "Always allow" at all. Nor does a call whose name says nothing about
+the tool (`can_always_allow`): a Codex approval, named by its protocol method, an ACP call without
+a title, or a name that is only an ACP kind. And neither does the browser's `eval`, which runs any
+script in whatever page the browser is on, however the agent reports it: by name, by an ACP
+call's title, by a raw input with a `script` beside the word `eval`, or by a Codex call's `server`
+and `tool`. The key and `can_always_allow` both have to allow it.
 
 ---
 
