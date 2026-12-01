@@ -55,6 +55,9 @@ pub struct RemoteManagerConfig {
     pub heartbeat: Duration,
     /// How often a master's round trip is measured.
     pub latency_every: Duration,
+    /// How often a connection without a master is tried while it is
+    /// wanted.
+    pub direct_every: Duration,
     /// How long a connection nobody wants stays open.
     pub idle_after: Duration,
     /// How long a connect may take, not counting time a question waits for
@@ -84,6 +87,7 @@ impl RemoteManagerConfig {
             home: fleetify_core::user_home(),
             heartbeat: Duration::from_secs(15),
             latency_every: Duration::from_secs(30),
+            direct_every: Duration::from_secs(60),
             idle_after: Duration::from_secs(10 * 60),
             connect_wait: Duration::from_secs(20),
             probe_wait: Duration::from_secs(30),
@@ -101,6 +105,7 @@ impl RemoteManagerConfig {
             home: "/nonexistent-home".into(),
             heartbeat: Duration::from_millis(500),
             latency_every: Duration::from_secs(1),
+            direct_every: Duration::from_secs(1),
             idle_after: Duration::from_secs(60),
             connect_wait: Duration::from_secs(10),
             probe_wait: Duration::from_secs(10),
@@ -336,11 +341,7 @@ impl RemoteManager {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let broker = Arc::new(PromptBroker::new(events.clone()));
         Arc::new(Self {
-            ssh: Arc::new(Ssh {
-                cfg,
-                broker,
-                no_master: false,
-            }),
+            ssh: Arc::new(Ssh::new(cfg, broker)),
             events,
             entries: Mutex::default(),
             gens: AtomicU64::new(0),
@@ -505,7 +506,8 @@ impl RemoteManager {
     /// Probes connection `id` over the connection its link `gen` just made,
     /// and keeps the result while that link is current. A link spawns it
     /// after each connect; a failure is only logged, and leaves the last
-    /// probe.
+    /// probe. Without a master it signs in again, asking nothing: a
+    /// question here would wait for nobody.
     pub(super) async fn probe_after_connect(
         mgr: Weak<Self>,
         ssh: Arc<Ssh>,
@@ -513,6 +515,11 @@ impl RemoteManager {
         gen: u64,
         dest: SshDest,
     ) {
+        let ssh = if ssh.has_masters() {
+            ssh
+        } else {
+            Arc::new(ssh.batch())
+        };
         match run_probe(&ssh, &id, &dest, false).await {
             Ok(result) => {
                 let Some(mgr) = mgr.upgrade() else {
@@ -997,6 +1004,8 @@ esac
         let connect_wait = Duration::from_secs(1);
         let mut r = rig(|cfg| cfg.connect_wait = connect_wait);
         let (prompt, connect) = connect_until_asked(&mut r, "needpass.test").await;
+        // A master keeps the sign-in: no notice about asking again.
+        assert!(!prompt.direct);
         // The user takes longer than a connect may: the wait doesn't count.
         tokio::time::sleep(connect_wait * 3 / 2).await;
         assert!(!connect.is_finished(), "the connect gave up on the user");
@@ -1209,6 +1218,65 @@ esac
         let calls = r.fake.calls();
         assert!(calls[0].ends_with(" -- echo fleetify-ok"), "{calls:?}");
         assert!(!calls.iter().any(|l| l.contains("Control")), "{calls:?}");
+    }
+
+    /// How long a few of `rig`'s direct heartbeats take, with time to spare.
+    const DIRECT_BEATS: Duration = Duration::from_millis(3500);
+
+    #[tokio::test]
+    async fn without_masters_the_checks_ask_nothing_and_a_password_stays_signed_in() {
+        let mut r = rig(|cfg| cfg.control_dir = None);
+        let (prompt, connect) = connect_until_asked(&mut r, "needpass.test").await;
+        // The dialog says why it will ask again.
+        assert!(prompt.direct, "{prompt:?}");
+        assert!(r.mgr.broker().answer(&prompt.id, Some("hunter2".into())));
+        timeout(WAIT, connect).await.unwrap().unwrap().unwrap();
+
+        // The probe after the connect, and a few heartbeats.
+        let mut asked = Vec::new();
+        let watched = timeout(DIRECT_BEATS, async {
+            loop {
+                if let RemoteEvent::Prompt { prompt } = next_event(&mut r.events).await {
+                    asked.push(prompt);
+                }
+            }
+        });
+        let _ = watched.await;
+        assert!(asked.is_empty(), "a background check asked: {asked:?}");
+        let state = r.mgr.state("c-needpass.test").await;
+        assert_eq!(kind(&state), "connected", "{state:?}");
+        let calls = r.fake.calls();
+        let checks: Vec<_> = calls.iter().skip(1).collect();
+        assert!(checks.len() >= 3, "{calls:?}");
+        for line in &checks {
+            assert!(line.contains(" -o BatchMode=yes "), "{line}");
+            assert!(!line.contains("BatchMode=no"), "{line}");
+        }
+        assert!(checks.iter().any(|l| l.ends_with(" -- sh -s")), "{calls:?}");
+        assert!(
+            checks.iter().any(|l| l.ends_with(" -- echo fleetify-ok")),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_masters_only_a_lost_server_ends_the_connection() {
+        let mut r = rig(|cfg| cfg.control_dir = None);
+        let c = conn("flaky.test");
+        r.mgr.connect(&c, true).await.unwrap();
+        // A sign-in the checks can't make (a password) isn't a drop.
+        r.fake.fail_flaky(Some("auth"));
+        tokio::time::sleep(DIRECT_BEATS).await;
+        let state = r.mgr.state(&c.id).await;
+        assert_eq!(kind(&state), "connected", "{state:?}");
+        // A server that is gone is.
+        r.fake.fail_flaky(Some("down"));
+        let state = state_where(&mut r.events, |s| kind(s) == "error").await;
+        assert_eq!(
+            state.error_kind(),
+            Some(ErrorKind::Unreachable),
+            "{state:?}"
+        );
     }
 
     #[tokio::test]

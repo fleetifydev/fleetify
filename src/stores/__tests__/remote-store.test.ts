@@ -104,6 +104,7 @@ function prompt(id: string, interactive = true): PromptRequest {
     kind: { kind: "password" },
     text: "ubuntu@staging.test's password: ",
     interactive,
+    direct: false,
   };
 }
 

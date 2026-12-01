@@ -34,7 +34,8 @@ const BRIDGE_POLL: Duration = Duration::from_millis(20);
 /// plain session. `slowexit.*` takes a second to act on `-O exit`;
 /// `cmdfails.*` signs in but fails every command with exit 1, as a server
 /// whose shell can't run it does; `flaky.*` is a good server until
-/// [`FakeSsh::fail_flaky`] makes its sign-ins fail. A remote command runs with the fake
+/// [`FakeSsh::fail_flaky`] makes its sign-ins fail. With `BatchMode=yes`
+/// nothing is asked: a sign-in that needs an answer fails. A remote command runs with the fake
 /// server's `HOME` and `SHELL`. `ControlPath=none` means no socket, as it
 /// does to ssh.
 const FAKE_SSH: &str = r#"#!/bin/sh
@@ -45,7 +46,7 @@ HOST_KEY_PROMPT="The authenticity of host 'staging (10.0.0.5)' can't be establis
 ED25519 key fingerprint is SHA256:Ab+c/9=.
 Are you sure you want to continue connecting (yes/no/[fingerprint])? "
 
-control_path= op= master= no_command=
+control_path= op= master= no_command= batch=
 while [ $# -gt 0 ]; do
 	case $1 in
 	-o)
@@ -53,6 +54,7 @@ while [ $# -gt 0 ]; do
 		ControlPath=none) control_path= ;;
 		ControlPath=*) control_path=${2#ControlPath=} ;;
 		ControlMaster=yes) master=1 ;;
+		BatchMode=yes) batch=1 ;;
 		esac
 		shift 2 ;;
 	-O) op=${2-}; shift 2 ;;
@@ -129,8 +131,10 @@ sign_in() {
 	esac
 }
 
-# Prints the askpass program's answer to $1.
+# Prints the askpass program's answer to $1. With BatchMode=yes ssh asks
+# nothing, and the sign-in fails as if the answer were wrong.
 ask() {
+	[ -z "$batch" ] || return 1
 	[ -n "${SSH_ASKPASS-}" ] || return 1
 	"$SSH_ASKPASS" "$1"
 }

@@ -67,6 +67,9 @@ pub struct PromptRequest {
     /// Whether the user started the connect, so the dialog opens at once.
     /// A background reconnect only shows a notice.
     pub interactive: bool,
+    /// Whether it comes from a connection without a master (Windows), which
+    /// can't keep a password sign-in open: every command signs in again.
+    pub direct: bool,
 }
 
 /// Why [`PromptBroker::ask`] refused a question.
@@ -97,6 +100,7 @@ struct State {
 struct TokenInfo {
     connection_id: String,
     interactive: bool,
+    direct: bool,
     cancelled: bool,
 }
 
@@ -122,12 +126,25 @@ impl PromptBroker {
     /// `FLEETIFY_ASKPASS_TOKEN`. `interactive`: the user started the
     /// connect.
     pub fn issue_token(&self, connection_id: &str, interactive: bool) -> TokenGuard {
+        self.issue_token_for(connection_id, interactive, false)
+    }
+
+    /// [`issue_token`](Self::issue_token) for a run that is `direct`: on a
+    /// connection without a master, whose prompts say so
+    /// ([`PromptRequest::direct`]).
+    pub fn issue_token_for(
+        &self,
+        connection_id: &str,
+        interactive: bool,
+        direct: bool,
+    ) -> TokenGuard {
         let token = random_token();
         self.shared.state.lock().tokens.insert(
             token.clone(),
             TokenInfo {
                 connection_id: connection_id.to_owned(),
                 interactive,
+                direct,
                 cancelled: false,
             },
         );
@@ -157,6 +174,7 @@ impl PromptBroker {
                 kind: classify_prompt(text),
                 text: text.to_owned(),
                 interactive: info.interactive,
+                direct: info.direct,
             };
             let id = request.id.clone();
             // Events go out under the lock, in the order the prompts change.
@@ -416,6 +434,24 @@ mod tests {
         assert_eq!(prompt.kind, PromptKind::Password);
         broker.answer(&prompt.id, Some("pw".into()));
         assert_eq!(ask.await.unwrap(), Ok(Some("pw".into())));
+    }
+
+    #[tokio::test]
+    async fn a_prompt_says_whether_its_run_has_no_master() {
+        let (broker, mut rx) = broker();
+        for direct in [false, true] {
+            let guard = broker.issue_token_for("c1", true, direct);
+            let ask = spawn_ask(&broker, &guard.token, "Password: ");
+            let prompt = next_prompt(&mut rx).await;
+            assert_eq!(prompt.direct, direct);
+            broker.answer(&prompt.id, Some("pw".into()));
+            ask.await.unwrap().unwrap();
+            next_closed(&mut rx).await;
+        }
+        // A plain token's run has a master.
+        let guard = broker.issue_token("c1", true);
+        let _ask = spawn_ask(&broker, &guard.token, "Password: ");
+        assert!(!next_prompt(&mut rx).await.direct);
     }
 
     #[tokio::test]

@@ -126,6 +126,9 @@ export interface PromptRequest {
   /** The user started the connect, so the dialog opens at once. A background
    *  reconnect's prompt waits until the user opens it. */
   interactive: boolean;
+  /** From a connection without a master (Windows), which can't keep a
+   *  password sign-in open: every command signs in again. */
+  direct: boolean;
 }
 
 /** A `Host` block from the user's `~/.ssh/config`. */

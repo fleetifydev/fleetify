@@ -123,13 +123,25 @@ fn expand_home(path: &str, home: &Path) -> String {
 /// config or OpenSSH's default (`ask`, which reaches the user through
 /// askpass): Fleetify never sets `StrictHostKeyChecking`.
 pub fn common_options() -> Vec<String> {
+    options(false)
+}
+
+/// [`common_options`] for a check nobody waits on, on a connection without
+/// a master (Windows): `BatchMode=yes`, so ssh asks nothing (no password,
+/// passphrase or host key question) and fails at once instead of waiting
+/// for an answer nobody gives. A key in ssh-agent still signs in.
+pub fn batch_options() -> Vec<String> {
+    options(true)
+}
+
+fn options(batch: bool) -> Vec<String> {
     [
         format!("ConnectTimeout={CONNECT_TIMEOUT_SECS}"),
         // A dead connection is noticed within 45 s (three missed 15 s pings).
         "ServerAliveInterval=15".into(),
         "ServerAliveCountMax=3".into(),
         // Prompts go to the askpass program instead of failing the call.
-        "BatchMode=no".into(),
+        format!("BatchMode={}", if batch { "yes" } else { "no" }),
     ]
     .into_iter()
     .flat_map(|option| ["-o".to_string(), option])
@@ -406,6 +418,16 @@ mod tests {
             o.chunks(2).all(|pair| pair[0] == "-o"),
             "every option is its own -o: {o:?}"
         );
+    }
+
+    #[test]
+    fn batch_options_ask_nothing_and_differ_in_that_alone() {
+        let batch = batch_options();
+        assert!(batch.contains(&"BatchMode=yes".to_string()), "{batch:?}");
+        assert!(!batch.contains(&"BatchMode=no".to_string()), "{batch:?}");
+        let common = common_options();
+        let differ: Vec<_> = batch.iter().zip(&common).filter(|(b, c)| b != c).collect();
+        assert_eq!(differ.len(), 1, "{batch:?} vs {common:?}");
     }
 
     // Control sockets are Unix-only; on Windows `join` adds a `\`.

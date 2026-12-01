@@ -27,6 +27,7 @@ const HOST_KEY: PromptRequest = {
     "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
   ].join("\n"),
   interactive: true,
+  direct: false,
 };
 
 const PASSWORD: PromptRequest = {
@@ -35,6 +36,7 @@ const PASSWORD: PromptRequest = {
   kind: { kind: "password" },
   text: "ubuntu@staging.test's password: ",
   interactive: true,
+  direct: false,
 };
 
 const initial = useRemoteStore.getState();
@@ -125,6 +127,30 @@ describe("RemotePromptDialog", () => {
     fireEvent.change(field, { target: { value: "123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(answerPrompt).toHaveBeenCalledWith("p2", "123456");
+  });
+
+  const WINDOWS_NOTICE = "On Windows, Fleetify can't keep a password sign-in open. Add this server's key to ssh-agent to stay connected.";
+
+  it.each([
+    ["password", PASSWORD],
+    ["passphrase", { ...PASSWORD, kind: { kind: "passphrase" }, text: "Enter passphrase for key '/home/me/.ssh/id_ed25519': " }],
+  ] as const)("says a %s on a connection without a master will be asked again", (_, prompt) => {
+    showing([{ ...prompt, direct: true }]);
+    render(<RemotePromptDialog />);
+
+    expect(screen.getByText(WINDOWS_NOTICE)).toBeInTheDocument();
+  });
+
+  it("leaves the notice out where the sign-in is kept, or for another question", () => {
+    showing([PASSWORD]);
+    const { unmount } = render(<RemotePromptDialog />);
+    expect(screen.queryByText(WINDOWS_NOTICE)).toBeNull();
+    unmount();
+
+    showing([{ ...PASSWORD, direct: true, kind: { kind: "other" }, text: "Verification code: " }]);
+    render(<RemotePromptDialog />);
+    expect(screen.getByText("Sign in to staging")).toBeInTheDocument();
+    expect(screen.queryByText(WINDOWS_NOTICE)).toBeNull();
   });
 
   it("does not open for a background reconnect prompt", () => {

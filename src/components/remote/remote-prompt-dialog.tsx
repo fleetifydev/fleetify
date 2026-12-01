@@ -6,7 +6,9 @@
  * oldest one from a connect the user started; a background reconnect's
  * prompt never opens on its own. The answer lives only in the field until
  * it is sent. Only Cancel or Escape cancels: a stray click outside must not
- * throw away a typed password.
+ * throw away a typed password. A password or passphrase asked on a
+ * connection without a master (Windows) comes with a note: every command
+ * there signs in again, so only a key in ssh-agent keeps it connected.
  */
 import { useRef, type CSSProperties } from "react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -15,6 +17,8 @@ import { useRemoteStore, type RemoteStore } from "@/stores/remote-store";
 
 /** Over Settings' dialogs (zIndex 1000): Test connection can ask too. */
 const PROMPT_LAYER = 1100;
+
+const WINDOWS_NOTICE = "On Windows, Fleetify can't keep a password sign-in open. Add this server's key to ssh-agent to stay connected.";
 
 /** The prompt the user opened, else the oldest interactive one. */
 function shownPrompt(s: RemoteStore): PromptRequest | null {
@@ -34,12 +38,14 @@ export function RemotePromptDialog() {
   }
   // A server being tested isn't saved yet, so it has no name here.
   const name = connections.find((c) => c.id === prompt.connection_id)?.name ?? "the server";
+  const masked = prompt.kind.kind !== "other";
   return (
     <SignInPrompt
       key={prompt.id}
       name={name}
       question={prompt.text.trim()}
-      masked={prompt.kind.kind !== "other"}
+      masked={masked}
+      notice={prompt.direct && masked ? WINDOWS_NOTICE : null}
       onAnswer={answer}
     />
   );
@@ -80,11 +86,12 @@ function HostKeyPrompt({ text, fingerprint, onAnswer }: {
 }
 
 /** A password, a key passphrase (both masked) or another question, in one
- *  field; Enter sends it. */
-function SignInPrompt({ name, question, masked, onAnswer }: {
+ *  field; Enter sends it. `notice`: a note under the field. */
+function SignInPrompt({ name, question, masked, notice, onAnswer }: {
   name: string;
   question: string;
   masked: boolean;
+  notice: string | null;
   onAnswer: (answer: string | null) => void;
 }) {
   // Uncontrolled: the answer is read from the field once, when it is sent.
@@ -108,6 +115,7 @@ function SignInPrompt({ name, question, masked, onAnswer }: {
         spellCheck={false}
         style={inputStyle}
       />
+      {notice && <p style={noticeStyle}>{notice}</p>}
     </ConfirmDialog>
   );
 }
@@ -135,6 +143,13 @@ const monoStyle: CSSProperties = {
   color: "var(--c-high)",
   whiteSpace: "pre-wrap",
   wordBreak: "break-all",
+};
+
+const noticeStyle: CSSProperties = {
+  margin: "10px 0 0",
+  fontSize: 11.5,
+  lineHeight: 1.5,
+  color: "var(--c-dim)",
 };
 
 const inputStyle: CSSProperties = {

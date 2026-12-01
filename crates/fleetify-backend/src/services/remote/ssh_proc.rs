@@ -16,8 +16,8 @@ use super::errors::{user_message, ErrorKind, RemoteError};
 use super::manager::{CmdOutput, RemoteManagerConfig};
 use super::prompts::{PromptBroker, TokenGuard};
 use super::ssh_cmd::{
-    askpass_env, common_options, control_options, control_path, no_master_options, AskpassEnv,
-    SshDest,
+    askpass_env, batch_options, common_options, control_options, control_path, no_master_options,
+    AskpassEnv, SshDest,
 };
 
 /// Longest an `-O check`/`-O exit` or a heartbeat command may take.
@@ -41,17 +41,60 @@ pub(super) struct Ssh {
     pub(super) broker: Arc<PromptBroker>,
     /// Every remote command connects by itself, whatever masters there are.
     pub(super) no_master: bool,
+    /// Remote commands ask nothing ([`batch_options`]).
+    pub(super) batch: bool,
 }
 
 impl Ssh {
+    pub(super) fn new(cfg: RemoteManagerConfig, broker: Arc<PromptBroker>) -> Ssh {
+        Ssh {
+            cfg,
+            broker,
+            no_master: false,
+            batch: false,
+        }
+    }
+
     /// This ssh with each remote command signing in by itself, off
     /// Fleetify's masters and any the user's ssh config asks for.
     pub(super) fn direct(&self) -> Ssh {
         Ssh {
+            no_master: true,
+            ..self.variant()
+        }
+    }
+
+    /// This ssh with remote commands that ask nothing: for the checks
+    /// nobody waits on when there are no masters, where each command signs
+    /// in by itself.
+    pub(super) fn batch(&self) -> Ssh {
+        Ssh {
+            batch: true,
+            ..self.variant()
+        }
+    }
+
+    fn variant(&self) -> Ssh {
+        Ssh {
             cfg: self.cfg.clone(),
             broker: Arc::clone(&self.broker),
-            no_master: true,
+            no_master: self.no_master,
+            batch: self.batch,
         }
+    }
+
+    /// Whether connections keep a master (macOS, Linux); without one
+    /// (Windows) every command signs in by itself.
+    pub(super) fn has_masters(&self) -> bool {
+        self.cfg.control_dir.is_some()
+    }
+
+    /// A token for one ssh run of connection `id`: its prompts say whether
+    /// the connection has no master, so the dialog can say why it asks
+    /// again.
+    pub(super) fn token(&self, id: &str, interactive: bool) -> TokenGuard {
+        self.broker
+            .issue_token_for(id, interactive, !self.has_masters())
     }
 
     /// An `ssh` whose questions go to the broker under `token`, with null
@@ -89,7 +132,7 @@ impl Ssh {
         dest: &SshDest,
         op: &str,
     ) -> Option<Output> {
-        let token = self.broker.issue_token(id, false);
+        let token = self.token(id, false);
         let mut cmd = self.command(&token);
         cmd.args(control_options(sock, false))
             .args(["-O", op])
@@ -124,7 +167,7 @@ impl Ssh {
         interactive: bool,
     ) -> Result<CmdOutput, RemoteError> {
         let label = dest.label();
-        let token = self.broker.issue_token(id, interactive);
+        let token = self.token(id, interactive);
         let finished = self.start(id, &token, dest, remote_cmd, stdin)?;
         match timeout(limit, finished).await {
             Ok(out) => cmd_output(out, &label),
@@ -146,7 +189,7 @@ impl Ssh {
         limit: Duration,
     ) -> Result<CmdOutput, RemoteError> {
         let label = dest.label();
-        let token = self.broker.issue_token(id, true);
+        let token = self.token(id, true);
         let finished = self.start(id, &token, dest, remote_cmd, stdin)?;
         tokio::pin!(finished);
         let cancelled = || ssh_error(ErrorKind::Cancelled, &label, String::new());
@@ -194,11 +237,15 @@ impl Ssh {
         } else if let Some(sock) = self.socket(id, dest) {
             cmd.args(control_options(&sock, false));
         }
-        cmd.args(common_options())
-            .args(dest.args(&self.cfg.home))
-            .args(["--", remote_cmd])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.args(if self.batch {
+            batch_options()
+        } else {
+            common_options()
+        })
+        .args(dest.args(&self.cfg.home))
+        .args(["--", remote_cmd])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         if stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }

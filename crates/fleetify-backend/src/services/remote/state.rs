@@ -163,6 +163,7 @@ mod tests {
                         },
                         text: "Are you sure (yes/no)? ".into(),
                         interactive: true,
+                        direct: false,
                     },
                 },
                 json!({"type": "prompt", "prompt": {
@@ -170,7 +171,8 @@ mod tests {
                     "connection_id": "c1",
                     "kind": {"kind": "host_key", "fingerprint": "SHA256:abc"},
                     "text": "Are you sure (yes/no)? ",
-                    "interactive": true
+                    "interactive": true,
+                    "direct": false
                 }}),
             ),
             (

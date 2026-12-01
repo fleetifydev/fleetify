@@ -30,8 +30,6 @@ const POLL: Duration = Duration::from_millis(200);
 const STOP_WAIT: Duration = Duration::from_secs(3);
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// How often a connection without a master is tried while it is wanted.
-const DIRECT_HEARTBEAT: Duration = Duration::from_secs(60);
 /// What a connection without a master runs to connect, and to stay checked.
 const DIRECT_CHECK: &str = "echo fleetify-ok";
 
@@ -214,7 +212,7 @@ impl Link {
             }
             ssh.clear_stale_socket(&self.id, sock, &self.dest).await;
         }
-        let token = ssh.broker.issue_token(&self.id, interactive);
+        let token = ssh.token(&self.id, interactive);
         let mut cmd = ssh.command(&token);
         if let Some(sock) = sock {
             cmd.args(control_options(sock, true));
@@ -368,7 +366,7 @@ impl Link {
 
     /// One heartbeat. With a master: `-O check`, and every `latency_every`
     /// a timed `true`. Without one: a timed check command every
-    /// `DIRECT_HEARTBEAT` while wanted. Err: the connection is gone, and
+    /// `direct_every` while wanted. Err: the connection is gone, and
     /// the state that leaves.
     async fn beat(
         &self,
@@ -386,24 +384,29 @@ impl Link {
                 if last_measured.elapsed() >= cfg.latency_every {
                     *last_measured = Instant::now();
                     // The check passed: a failed measurement isn't a drop.
-                    let _ = self.measure("true").await;
+                    let _ = self.measure(&self.ssh, "true").await;
                 }
                 Ok(())
             }
-            _ if wanted && last_measured.elapsed() >= DIRECT_HEARTBEAT => {
+            _ if wanted && last_measured.elapsed() >= cfg.direct_every => {
                 *last_measured = Instant::now();
-                self.measure(DIRECT_CHECK).await
+                // It asks nothing: a question here would wait for nobody.
+                // A sign-in it can't make that way (a password) isn't a
+                // drop: the server is there.
+                match self.measure(&self.ssh.batch(), DIRECT_CHECK).await {
+                    Err(gone) if gone.error_kind() == Some(ErrorKind::AuthFailed) => Ok(()),
+                    beat => beat,
+                }
             }
             _ => Ok(()),
         }
     }
 
-    /// Times `remote_cmd` and shows the round trip. Err: it failed, and the
-    /// state that leaves.
-    async fn measure(&self, remote_cmd: &str) -> Result<(), ConnState> {
+    /// Times `remote_cmd`, run through `ssh`, and shows the round trip.
+    /// Err: it failed, and the state that leaves.
+    async fn measure(&self, ssh: &Ssh, remote_cmd: &str) -> Result<(), ConnState> {
         let started = Instant::now();
-        let out = self
-            .ssh
+        let out = ssh
             .exec(&self.id, &self.dest, remote_cmd, None, CHECK_TIMEOUT, false)
             .await
             .map_err(|e| error_state(&e, false))?;
