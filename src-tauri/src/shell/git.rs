@@ -880,7 +880,7 @@ const SNAPSHOT_GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// [`run`], except that a command still running at `timeout` is killed, and
 /// waited for, before this returns: nothing else touches its folder while it
 /// might still be at work there. `run` drops a timed-out command without
-/// stopping it.
+/// stopping it. Git runs as Fleetify's own call, as in [`run`].
 pub async fn run_killing(
     bin: &str,
     args: &[&str],
@@ -895,9 +895,19 @@ pub async fn run_killing(
         }
         buf
     }
-    let mut child = match tokio_command(bin)
-        .args(args)
-        .current_dir(cwd)
+    let mut cmd = if is_program(bin, "git") {
+        match fleetify_core::git::tokio_command_as(bin, GitProfile::Fleetify, Some(cwd), args)
+            .await
+        {
+            Ok(cmd) => cmd,
+            Err(e) => return (-1, String::new(), e.to_string()),
+        }
+    } else {
+        let mut cmd = tokio_command(bin);
+        cmd.args(args).current_dir(cwd);
+        cmd
+    };
+    let mut child = match cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -4995,6 +5005,67 @@ mod tests {
             "M a.txt\n?? notes.txt",
             "the main checkout was changed"
         );
+    }
+
+    /// The snapshot before a delete is Fleetify's own call: in a worktree of
+    /// a repo whose config names commands (an fsmonitor, hooks), the stash
+    /// runs none of them and still saves the work. With a filter of the
+    /// repo's own it can't run, so it refuses, and the worktree is kept as
+    /// it is (the sidebar deletes only after `ok: true`).
+    #[tokio::test]
+    async fn the_snapshot_runs_no_command_the_repos_git_config_names() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        for filters in [false, true] {
+            let dir = tmp.path().join(if filters { "f" } else { "n" });
+            let trap = if filters {
+                fleetify_core::git::trap::TrapRepo::create(&dir)
+            } else {
+                fleetify_core::git::trap::TrapRepo::create_without_filters(&dir)
+            };
+            let wt = dir.join("wt");
+            let out = fleetify_core::git::trap::isolated(&trap.repo)
+                .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+                .args(["worktree", "add", "--no-checkout", "-b", "fleet/s1"])
+                .arg(&wt)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let out = fleetify_core::git::trap::isolated(&wt)
+                .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+                .args(["-c", "filter.trap.smudge=cat", "-c", "filter.trap.clean=cat"])
+                .args(["-c", "filter.crypt.smudge=cat", "-c", "filter.crypt.clean=cat"])
+                .args(["-c", "filter.inc.smudge=cat", "-c", "filter.inc.clean=cat"])
+                .args(["reset", "--hard", "--quiet"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            std::fs::write(wt.join("new.txt"), "work\n").unwrap();
+            std::fs::write(wt.join("a.txt"), "changed\n").unwrap();
+            trap.clear();
+
+            let v = snapshot(&wt, "Fleetify: snapshot before delete (T)").await;
+
+            trap.assert_untouched(if filters {
+                "the snapshot, filters set"
+            } else {
+                "the snapshot"
+            });
+            if filters {
+                assert_eq!(v["ok"], false, "{v}");
+                assert_eq!(
+                    std::fs::read_to_string(wt.join("new.txt")).unwrap(),
+                    "work\n",
+                    "a refused snapshot touched the worktree"
+                );
+            } else {
+                assert_eq!(v["ok"], true, "{v}");
+                assert!(v["stash"].is_string(), "{v}");
+                assert!(!wt.join("new.txt").exists(), "the work wasn't stashed");
+            }
+        }
     }
 
     /// A clean worktree has nothing to save: no stash is made.
