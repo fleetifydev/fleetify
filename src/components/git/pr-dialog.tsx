@@ -186,6 +186,8 @@ export function PRDialog({
       // Only sent for a bootstrap-shape session; omitted otherwise so a
       // session already on its feature branch keeps committing there.
       ...(featureBranch ? { featureBranch } : {}),
+      // The user's submit: commits and push run as theirs.
+      userInitiated: true,
     });
     if (!r.ok) {
       setError(r.error);

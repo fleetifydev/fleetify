@@ -13,7 +13,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::git::{run, without_credentials};
+use super::git::{run, run_as, without_credentials};
+use fleetify_core::git::Profile as GitProfile;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -415,7 +416,8 @@ async fn call_pr(
 }
 
 /// Main entrypoint for the link path. Faithful port of
-/// `electron/github-rest.cjs::createPRViaLink`.
+/// `electron/github-rest.cjs::createPRViaLink`. `profile` is whose action
+/// its push runs as (`git::create_pr`'s `user_initiated`).
 pub async fn create_pr_via_link(
     folder: &Path,
     token: &str,
@@ -423,6 +425,7 @@ pub async fn create_pr_via_link(
     body: &str,
     base: Option<&str>,
     draft: bool,
+    profile: GitProfile,
 ) -> Value {
     // 1. Origin: parse existing or create the GitHub repo + add remote.
     let (rc, remote_out, _) = run(
@@ -548,7 +551,9 @@ pub async fn create_pr_via_link(
     let mut full_args: Vec<String> = vec!["-c".into(), "credential.helper=".into()];
     full_args.extend(push_args);
     let argv: Vec<&str> = full_args.iter().map(String::as_str).collect();
-    let (rc, _, err) = run("git", &argv, folder, Duration::from_secs(60)).await;
+    // Create PR's push, as the user's when they started it: their pre-push
+    // hook runs, as with git push.
+    let (rc, _, err) = run_as(profile, "git", &argv, folder, Duration::from_secs(60)).await;
     if rc != 0 {
         let msg = err.replace(&push_url, "https://x-access-token:***@…");
         return fail("PUSH_REJECTED", msg.trim());
@@ -925,17 +930,21 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
             "ok · skip local cleanup · #{pr_number} (worktree → next-round cleans up)"
         );
     } else {
-        let _ = run(
+        // The names come from the PR on GitHub. The user's Merge: the local
+        // checkout of the base runs with the repo's hooks and filters.
+        let _ = run_as(
+            GitProfile::UserAction,
             "git",
-            &["checkout", &base_ref],
+            &["checkout", "--end-of-options", &base_ref, "--"],
             folder,
             Duration::from_secs(20),
         )
         .await;
         if let Some(branch) = &head_ref {
-            let _ = run(
+            let _ = run_as(
+                GitProfile::UserAction,
                 "git",
-                &["branch", "-D", branch],
+                &["branch", "-D", "--end-of-options", branch],
                 folder,
                 Duration::from_secs(10),
             )
