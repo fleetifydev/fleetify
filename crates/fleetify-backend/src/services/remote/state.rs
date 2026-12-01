@@ -25,12 +25,37 @@ pub enum ConnState {
         since: String,
     },
     /// The last connect failed. `message` is for the user, `detail` is the
-    /// end of ssh's stderr for a "Details" view.
+    /// end of ssh's stderr for a "Details" view; `retrying`: Fleetify tries
+    /// again shortly on its own (a wanted connection that dropped, with a
+    /// failure that may pass), so the user needn't.
     Error {
         error: ErrorKind,
         message: String,
         detail: String,
+        #[serde(default)]
+        retrying: bool,
     },
+}
+
+impl ConnState {
+    /// Its `kind` on the wire.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            ConnState::Disconnected => "disconnected",
+            ConnState::Connecting => "connecting",
+            ConnState::NeedsYou { .. } => "needs_you",
+            ConnState::Connected { .. } => "connected",
+            ConnState::Error { .. } => "error",
+        }
+    }
+
+    /// The kind of failure, for an Error.
+    pub fn error_kind(&self) -> Option<ErrorKind> {
+        match self {
+            ConnState::Error { error, .. } => Some(*error),
+            _ => None,
+        }
+    }
 }
 
 /// A change the UI shows.
@@ -99,13 +124,33 @@ mod tests {
                         error: ErrorKind::AuthFailed,
                         message: "staging refused the sign-in.".into(),
                         detail: "Permission denied (publickey).".into(),
+                        retrying: false,
                     },
                 },
                 json!({"type": "state", "id": "c1", "state": {
                     "kind": "error",
                     "error": "auth_failed",
                     "message": "staging refused the sign-in.",
-                    "detail": "Permission denied (publickey)."
+                    "detail": "Permission denied (publickey).",
+                    "retrying": false
+                }}),
+            ),
+            (
+                RemoteEvent::State {
+                    id: "c1".into(),
+                    state: ConnState::Error {
+                        error: ErrorKind::Unreachable,
+                        message: "Can't reach staging.".into(),
+                        detail: String::new(),
+                        retrying: true,
+                    },
+                },
+                json!({"type": "state", "id": "c1", "state": {
+                    "kind": "error",
+                    "error": "unreachable",
+                    "message": "Can't reach staging.",
+                    "detail": "",
+                    "retrying": true
                 }}),
             ),
             (
@@ -190,6 +235,9 @@ mod tests {
         ];
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected, "{event:?}");
+            if let RemoteEvent::State { state, .. } = &event {
+                assert_eq!(expected["state"]["kind"], state.kind_name());
+            }
         }
     }
 }

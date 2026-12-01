@@ -3,8 +3,8 @@
 //! sign-ins and askpass questions, so the connection manager, the probe and
 //! the router run against them instead of a server. The host part of the
 //! destination picks what happens (`authfail.*`, `unreachable.*`,
-//! `needpass.*`, `hostkey.*`, `slowexit.*`, `cmdfails.*`; any other host
-//! is a good server). Remote commands run here, as a user whose home is
+//! `needpass.*`, `hostkey.*`, `slowexit.*`, `cmdfails.*`, `flaky.*`; any
+//! other host is a good server). Remote commands run here, as a user whose home is
 //! `home/` in the fake's directory and whose login shell finds only what
 //! [`FakeSsh::install_cli`] put there, so a probe never reads this
 //! machine's dotfiles or runs its CLIs. The fake
@@ -33,7 +33,8 @@ const BRIDGE_POLL: Duration = Duration::from_millis(20);
 /// "ControlSocket … already exists, disabling multiplexing" and stays a
 /// plain session. `slowexit.*` takes a second to act on `-O exit`;
 /// `cmdfails.*` signs in but fails every command with exit 1, as a server
-/// whose shell can't run it does. A remote command runs with the fake
+/// whose shell can't run it does; `flaky.*` is a good server until
+/// [`FakeSsh::fail_flaky`] makes its sign-ins fail. A remote command runs with the fake
 /// server's `HOME` and `SHELL`. `ControlPath=none` means no socket, as it
 /// does to ssh.
 const FAKE_SSH: &str = r#"#!/bin/sh
@@ -116,6 +117,15 @@ sign_in() {
 			echo "Host key verification failed." >&2
 			exit 255
 		fi ;;
+	flaky.*)
+		case $(cat "$dir/flaky" 2>/dev/null) in
+		auth)
+			echo "ubuntu@flaky: Permission denied (publickey,password)." >&2
+			exit 255 ;;
+		down)
+			printf 'ssh: Could not resolve hostname %s: Name or service not known\n' "$host" >&2
+			exit 255 ;;
+		esac ;;
 	esac
 }
 
@@ -259,6 +269,18 @@ impl FakeSsh {
     /// The fake server's home.
     pub fn home(&self) -> PathBuf {
         self.dir().join("home")
+    }
+
+    /// From now on, signing in to a `flaky.*` server fails as `how` says:
+    /// `"auth"` refused, `"down"` unreachable; `None` lets it in again.
+    pub fn fail_flaky(&self, how: Option<&str>) {
+        let flag = self.dir().join("flaky");
+        match how {
+            Some(how) => std::fs::write(flag, how).expect("the flaky flag"),
+            None => {
+                let _ = std::fs::remove_file(flag);
+            }
+        }
     }
 
     /// Installs `script` as program `name` on the fake server's login

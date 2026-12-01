@@ -123,18 +123,19 @@ impl Link {
             let mut master = match self.establish(interactive).await {
                 Attempt::Up(master) => master,
                 Attempt::Failed(err) => {
-                    let state = error_state(&err);
-                    self.with_entry(|e, m| {
-                        e.attempt = None;
-                        e.set(&m.events, state);
-                    })
-                    .await;
                     // A connect someone asked for ends here. A reconnect
-                    // tries again while wanted, unless the user turned down
-                    // its question.
-                    let give_up = !reconnecting || err.kind() == ErrorKind::Cancelled;
+                    // tries again while wanted, after a failure that may
+                    // pass ([`ErrorKind::retries`]).
+                    let retry = reconnecting && err.kind().retries();
+                    let retrying = self.with_entry(|e, m| {
+                        let retrying = retry && e.wanted();
+                        e.attempt = None;
+                        e.set(&m.events, error_state(&err, retrying));
+                        retrying
+                    });
+                    let retrying = retrying.await.unwrap_or(false);
                     let _ = outcome.send(Some(Err(err)));
-                    if give_up {
+                    if !retrying {
                         return;
                     }
                     continue;
@@ -171,7 +172,7 @@ impl Link {
                 self.dest.clone(),
             )));
             (interactive, reconnecting, backoff) = (false, true, BACKOFF_START);
-            if !self.supervise(*master).await || !self.wanted().await {
+            if !self.supervise(*master).await {
                 return;
             }
         }
@@ -184,10 +185,6 @@ impl Link {
         let mut entries = mgr.entries.lock().await;
         let entry = entries.get_mut(&self.id).filter(|e| e.gen == self.gen)?;
         Some(f(entry, &mgr))
-    }
-
-    async fn wanted(&self) -> bool {
-        self.with_entry(|e, _| e.wanted()).await.unwrap_or(false)
     }
 
     /// Announces a reconnect, if the connection is still wanted: the sender
@@ -310,8 +307,9 @@ impl Link {
         }
     }
 
-    /// Watches a live connection until it is stopped or idle (false) or
-    /// drops (true, its state set).
+    /// Watches a live connection until it is stopped or idle, or drops; a
+    /// drop leaves its state set. Whether to reconnect: it dropped, it is
+    /// still wanted, and what ended it may pass.
     async fn supervise(&mut self, mut master: Master) -> bool {
         let ssh = Arc::clone(&self.ssh);
         let mut last_measured = Instant::now();
@@ -354,8 +352,17 @@ impl Link {
                     Err(state) => state,
                 }
             };
-            self.with_entry(|e, m| e.set(&m.events, gone)).await;
-            return true;
+            let retry = gone.error_kind().is_none_or(ErrorKind::retries);
+            let reconnect = self.with_entry(|e, m| {
+                let reconnect = retry && e.wanted();
+                let mut gone = gone;
+                if let ConnState::Error { retrying, .. } = &mut gone {
+                    *retrying = reconnect;
+                }
+                e.set(&m.events, gone);
+                reconnect
+            });
+            return reconnect.await.unwrap_or(false);
         }
     }
 
@@ -399,7 +406,7 @@ impl Link {
             .ssh
             .exec(&self.id, &self.dest, remote_cmd, None, CHECK_TIMEOUT, false)
             .await
-            .map_err(|e| error_state(&e))?;
+            .map_err(|e| error_state(&e, false))?;
         // Another status is the command's: ssh got through.
         if out.status == SSH_FAILED {
             return Err(death_state(&out.stderr, &self.label));
@@ -452,11 +459,13 @@ fn death_state(stderr: &str, label: &str) -> ConnState {
             error: kind,
             message: user_message(kind, label),
             detail: stderr_tail(stderr),
+            retrying: false,
         },
     }
 }
 
-fn error_state(err: &RemoteError) -> ConnState {
+/// The Error state `err` leaves; `retrying`: a reconnect is coming.
+fn error_state(err: &RemoteError, retrying: bool) -> ConnState {
     match err {
         RemoteError::Ssh {
             kind,
@@ -466,11 +475,13 @@ fn error_state(err: &RemoteError) -> ConnState {
             error: *kind,
             message: message.clone(),
             detail: detail.clone(),
+            retrying,
         },
         other => ConnState::Error {
             error: other.kind(),
             message: other.to_string(),
             detail: String::new(),
+            retrying,
         },
     }
 }

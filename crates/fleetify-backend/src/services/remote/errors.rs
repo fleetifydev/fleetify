@@ -29,6 +29,35 @@ pub enum ErrorKind {
     Other,
 }
 
+impl ErrorKind {
+    /// Its name on the wire, as serde writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorKind::SshMissing => "ssh_missing",
+            ErrorKind::Unreachable => "unreachable",
+            ErrorKind::AuthFailed => "auth_failed",
+            ErrorKind::HostKeyChanged => "host_key_changed",
+            ErrorKind::HostKeyRejected => "host_key_rejected",
+            ErrorKind::Timeout => "timeout",
+            ErrorKind::Cancelled => "cancelled",
+            ErrorKind::Other => "other",
+        }
+    }
+
+    /// Whether trying again on its own may get past it: a network that is
+    /// down or slow can come back. A refused sign-in or host key, a missing
+    /// ssh program or a question the user turned down stay until the user
+    /// acts, and trying again would only repeat them: a server can lock
+    /// the account out after a few refused sign-ins (fail2ban), and the
+    /// host key warning would be replaced by a "Connecting…".
+    pub fn retries(self) -> bool {
+        matches!(
+            self,
+            ErrorKind::Unreachable | ErrorKind::Timeout | ErrorKind::Other
+        )
+    }
+}
+
 /// What ssh's stderr contains for each kind, checked in this order: a
 /// changed host key also prints "Host key verification failed".
 const CLASSIFICATION: &[(&[&str], ErrorKind)] = &[
@@ -325,6 +354,33 @@ mod tests {
         let err = RemoteError::Io("couldn't start ssh".into());
         assert_eq!(err.kind(), ErrorKind::Other);
         assert_eq!(err.to_string(), "couldn't start ssh");
+    }
+
+    const ALL: [ErrorKind; 8] = [
+        ErrorKind::SshMissing,
+        ErrorKind::Unreachable,
+        ErrorKind::AuthFailed,
+        ErrorKind::HostKeyChanged,
+        ErrorKind::HostKeyRejected,
+        ErrorKind::Timeout,
+        ErrorKind::Cancelled,
+        ErrorKind::Other,
+    ];
+
+    #[test]
+    fn a_kinds_name_is_its_wire_name() {
+        for kind in ALL {
+            assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
+        }
+    }
+
+    #[test]
+    fn only_failures_that_may_pass_are_retried() {
+        let retried: Vec<_> = ALL.into_iter().filter(|k| k.retries()).collect();
+        assert_eq!(
+            retried,
+            [ErrorKind::Unreachable, ErrorKind::Timeout, ErrorKind::Other]
+        );
     }
 
     #[test]

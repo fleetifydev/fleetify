@@ -224,9 +224,27 @@ impl Entry {
         }
     }
 
-    /// Moves to `state`, announcing it if it changed.
+    /// Moves to `state`, announcing it if it changed. A new kind of state
+    /// (or of failure) is logged by the connection's id alone: the name,
+    /// host, user and paths stay out of the log.
     pub(super) fn set(&mut self, events: &broadcast::Sender<RemoteEvent>, state: ConnState) {
         if self.state != state {
+            let key = |s: &ConnState| (s.kind_name(), s.error_kind());
+            if key(&self.state) != key(&state) {
+                match state.error_kind() {
+                    Some(error) => tracing::info!(
+                        connection = %self.id,
+                        state = %state.kind_name(),
+                        error = %error.as_str(),
+                        "remote: connection state changed"
+                    ),
+                    None => tracing::info!(
+                        connection = %self.id,
+                        state = %state.kind_name(),
+                        "remote: connection state changed"
+                    ),
+                }
+            }
             self.state = state.clone();
             let _ = events.send(RemoteEvent::State {
                 id: self.id.clone(),
@@ -836,6 +854,26 @@ esac
         }
     }
 
+    /// Set in the process [`run_alone`] starts.
+    const ALONE: &str = "FLEETIFY_REMOTE_TEST_ALONE";
+
+    /// Runs this module's test `name` by itself, in a process of its own:
+    /// for a test of something process-wide, which would reach the other
+    /// tests' masters.
+    fn run_alone(name: &str) {
+        let module = module_path!().split_once("::").map_or("", |(_, m)| m);
+        let test = format!("{module}::{name}");
+        let out = fleetify_core::process::command(std::env::current_exe().unwrap())
+            .args([test.as_str(), "--exact", "--test-threads=1", "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the test binary runs");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let report = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{test} failed alone:\n{report}");
+        assert!(stdout.contains("1 passed"), "{test} didn't run:\n{report}");
+    }
+
     /// Saved server `id`, at the same address as `conn(host)`.
     fn twin(host: &str, id: &str) -> RemoteConnection {
         RemoteConnection {
@@ -881,13 +919,48 @@ esac
                 error,
                 message,
                 detail,
+                retrying,
             } => {
                 assert_eq!(error, ErrorKind::AuthFailed);
                 assert!(message.contains("authfail.test"), "{message}");
                 assert!(detail.contains("Permission denied"), "{detail}");
+                // A connect the user asked for ends here.
+                assert!(!retrying);
             }
             other => panic!("expected an error, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn state_changes_are_logged_without_naming_the_server() {
+        // Alone: every connecting test reaches these log lines, and tracing
+        // caches a line's interest process-wide (see `LogCapture`).
+        if std::env::var_os(ALONE).is_none() {
+            return run_alone("state_changes_are_logged_without_naming_the_server");
+        }
+        let logs = crate::test_support::LogCapture::start();
+        let r = rig(|_| {});
+        let refused = twin("authfail.secret-host.test", "c-1");
+        let good = twin("good.secret-host.test", "c-2");
+        let _ = r.mgr.connect(&refused, true).await;
+        r.mgr.connect(&good, true).await.unwrap();
+        r.mgr.disconnect(&good.id).await;
+
+        let text = logs.text();
+        for line in [
+            "connection=c-1 state=connecting",
+            "connection=c-1 state=error error=auth_failed",
+            "connection=c-2 state=connecting",
+            "connection=c-2 state=connected",
+            "connection=c-2 state=disconnected",
+        ] {
+            let found = text
+                .lines()
+                .filter(|l| l.contains(" INFO ") && l.ends_with(line));
+            assert_eq!(found.count(), 1, "{line} in:\n{text}");
+        }
+        assert!(!text.contains("secret-host"), "a server named in:\n{text}");
+        assert!(!text.contains("ubuntu"), "a user named in:\n{text}");
     }
 
     /// Starts connecting to `host` and waits for its question: the
@@ -988,6 +1061,58 @@ esac
         assert_eq!(kind(&next_state(&mut r.events).await), "connected");
         assert_eq!(masters_started(&r.fake), 2, "{:?}", r.fake.calls());
         assert_ne!(master_pid(&r.ctl), Some(pid));
+    }
+
+    /// Kills `ctl`'s master as a dropped network would end it.
+    fn kill_master(ctl: &Path) {
+        let pid = master_pid(ctl).expect("a master");
+        // SAFETY: `kill` takes plain integers; `pid` is the fake master.
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_after_a_drop_is_tried_once_and_left_alone() {
+        let mut r = rig(|_| {});
+        let c = conn("flaky.test");
+        r.mgr.connect(&c, true).await.unwrap();
+        // The server now turns the key down (a reinstall, a lockout).
+        r.fake.fail_flaky(Some("auth"));
+        kill_master(&r.ctl);
+        let state = state_where(&mut r.events, |s| matches!(s, ConnState::Error { .. })).await;
+        assert!(
+            matches!(
+                state,
+                ConnState::Error {
+                    error: ErrorKind::AuthFailed,
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+        // Past the 1 s and 2 s backoffs: no more tries, the error stays.
+        tokio::time::sleep(Duration::from_millis(4500)).await;
+        assert_eq!(masters_started(&r.fake), 2, "{:?}", r.fake.calls());
+        assert_eq!(r.mgr.state(&c.id).await, state);
+    }
+
+    #[tokio::test]
+    async fn a_drop_the_server_doesnt_take_back_yet_is_retried_and_says_so() {
+        let mut r = rig(|_| {});
+        let c = conn("flaky.test");
+        r.mgr.connect(&c, true).await.unwrap();
+        r.fake.fail_flaky(Some("down"));
+        kill_master(&r.ctl);
+        let state = state_where(&mut r.events, |s| matches!(s, ConnState::Error { .. })).await;
+        let ConnState::Error {
+            error, retrying, ..
+        } = state
+        else {
+            unreachable!()
+        };
+        assert_eq!((error, retrying), (ErrorKind::Unreachable, true));
+
+        r.fake.fail_flaky(None);
+        state_where(&mut r.events, |s| kind(s) == "connected").await;
     }
 
     #[tokio::test]
@@ -1208,26 +1333,6 @@ esac
         assert!(MASTERS.contains(pid), "quitting wouldn't stop it");
         r.mgr.disconnect(&c.id).await;
         assert!(!MASTERS.contains(pid), "a closed master is still tracked");
-    }
-
-    /// Set in the process [`run_alone`] starts.
-    const ALONE: &str = "FLEETIFY_REMOTE_TEST_ALONE";
-
-    /// Runs this module's test `name` by itself, in a process of its own:
-    /// for a test of something process-wide, which would reach the other
-    /// tests' masters.
-    fn run_alone(name: &str) {
-        let module = module_path!().split_once("::").map_or("", |(_, m)| m);
-        let test = format!("{module}::{name}");
-        let out = fleetify_core::process::command(std::env::current_exe().unwrap())
-            .args([test.as_str(), "--exact", "--test-threads=1", "--nocapture"])
-            .env(ALONE, "1")
-            .output()
-            .expect("the test binary runs");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let report = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success(), "{test} failed alone:\n{report}");
-        assert!(stdout.contains("1 passed"), "{test} didn't run:\n{report}");
     }
 
     #[tokio::test]
