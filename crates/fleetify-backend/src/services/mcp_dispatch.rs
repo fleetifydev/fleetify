@@ -99,7 +99,7 @@ pub fn name_warning(name: &str) -> Option<&'static str> {
     Some(if crate::services::plugins::state::is_plugin_owned(name) {
         "Its name uses characters other than letters, digits, _ and -, so no session gets this plugin server."
     } else {
-        "Its name uses characters other than letters, digits, _ and -, so Codex sessions don't get it. Rename it to use it there."
+        "Its name uses characters other than letters, digits, _ and -, so Codex sessions don't get it. To use it there, remove it and add it again under a name of letters, digits, _ and -."
     })
 }
 
@@ -1040,6 +1040,7 @@ mod tests {
         );
 
         assert!(name_warning("my.server").unwrap().contains("Codex"));
+        assert!(name_warning("my.server").unwrap().contains("add it again"));
         assert!(name_warning("plug.srv").unwrap().contains("no session"));
         assert!(name_warning("fine_name").is_none());
     }

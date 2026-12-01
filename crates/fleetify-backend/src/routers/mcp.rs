@@ -279,7 +279,7 @@ mod tests {
                 .find(|r| r["name"] == name)
                 .and_then(|r| r["warning"].as_str().map(str::to_string))
         };
-        assert!(warning("my.server").unwrap().contains("Rename it"));
+        assert!(warning("my.server").unwrap().contains("add it again"));
         assert!(warning("fine").is_none());
     }
 }

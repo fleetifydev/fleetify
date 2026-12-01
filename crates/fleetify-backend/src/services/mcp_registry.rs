@@ -108,8 +108,10 @@ pub fn add(name: &str, config: Value) -> Result<(), String> {
     })
 }
 
+/// Replace an existing entry's config. The name isn't checked: it isn't new,
+/// and an entry an older build stored under a name outside the rule must
+/// still save its sign-in settings.
 pub fn update(name: &str, config: Value) -> Result<(), String> {
-    check_name(name)?;
     modify(|doc| {
         if !doc.mcp_servers.contains_key(name) {
             return Err(format!("MCP server {name:?} not found"));
@@ -410,6 +412,29 @@ mod tests {
             .unwrap();
             remove("bad.name").unwrap();
             assert!(list_all().is_empty());
+        });
+    }
+
+    /// An entry an older build stored under a name outside the rule can
+    /// still be updated (sign-in settings are saved that way); only a new
+    /// name is checked.
+    #[test]
+    fn an_old_style_name_can_still_be_updated() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            let _ = std::fs::create_dir_all(fleetify_dir());
+            std::fs::write(
+                registry_path(),
+                r#"{"mcpServers": {"my.server": {"type": "http", "url": "https://x"}}}"#,
+            )
+            .unwrap();
+            update(
+                "my.server",
+                json!({"type": "http", "url": "https://x", "oauth": {"token_url": "https://t"}}),
+            )
+            .unwrap();
+            assert_eq!(get("my.server").unwrap()["oauth"]["token_url"], "https://t");
+            assert!(add("other.server", json!({"type": "http"})).is_err());
         });
     }
 }
