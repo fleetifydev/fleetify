@@ -412,3 +412,116 @@ async fn ed25519_jwk_whose_x_is_not_32_bytes_is_skipped() {
         other => panic!("expected UnknownKey, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn a_token_used_before_its_nbf_is_rejected() {
+    let f = Fixture::new(Vec::new()).await;
+    for key in keys() {
+        let early = claims_with("nbf", json!(now() + 3600));
+        assert_invalid(
+            f.validate(&mint(key, &early)).await,
+            &format!("{:?}, nbf an hour ahead", key.alg),
+        );
+        // The same 60 s of leeway as `exp`.
+        let within = claims_with("nbf", json!(now() + 30));
+        if let Err(e) = f.validate(&mint(key, &within)).await {
+            panic!(
+                "{:?}: nbf 30 s ahead is within the leeway, got {e:?}",
+                key.alg
+            );
+        }
+    }
+}
+
+/// A token signed with a test key under `kid`, where the JWKS publishes the
+/// same public key under that kid with one field changed: the key must not be
+/// used.
+#[track_caller]
+fn assert_unknown_key(res: Result<Principal, AuthError>, case: &str) {
+    match res {
+        Err(AuthError::UnknownKey) => {}
+        other => panic!("{case}: expected UnknownKey, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_jwk_that_is_not_for_signatures_is_not_used() {
+    let mut enc = key("ed").jwk.clone();
+    enc["kid"] = json!("ed-enc");
+    enc["use"] = json!("enc");
+    let f = Fixture::new(vec![enc]).await;
+    let token = sign(Algorithm::EdDSA, "ed-enc", &key("ed").enc, &claims());
+    assert_unknown_key(f.validate(&token).await, "use = enc");
+}
+
+#[tokio::test]
+async fn a_jwk_whose_alg_is_another_algorithm_is_not_used() {
+    // Each key republished under a kid of its own, naming an algorithm that
+    // isn't the one its type and curve allow here.
+    let cases = [
+        ("rsa", "RS512"),
+        ("rsa", "EdDSA"),
+        ("ec", "ES384"),
+        ("ed", "RS256"),
+    ];
+    let mut extra = Vec::new();
+    for (kid, alg) in cases {
+        let mut jwk = key(kid).jwk.clone();
+        jwk["kid"] = json!(format!("{kid}-{alg}"));
+        jwk["alg"] = json!(alg);
+        extra.push(jwk);
+    }
+    let f = Fixture::new(extra).await;
+    for (kid, alg) in cases {
+        let signer = key(kid);
+        let token = sign(signer.alg, &format!("{kid}-{alg}"), &signer.enc, &claims());
+        assert_unknown_key(
+            f.validate(&token).await,
+            &format!("{kid} published as {alg}"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_jwk_on_another_curve_is_not_used() {
+    let mut p384 = key("ec").jwk.clone();
+    p384["kid"] = json!("ec-p384");
+    p384["crv"] = json!("P-384");
+    let mut x25519 = key("ed").jwk.clone();
+    x25519["kid"] = json!("ed-x25519");
+    x25519["crv"] = json!("X25519");
+    let mut no_crv = key("ed").jwk.clone();
+    no_crv["kid"] = json!("ed-no-crv");
+    no_crv.as_object_mut().unwrap().remove("crv");
+    let f = Fixture::new(vec![p384, x25519, no_crv]).await;
+    let ec = key("ec");
+    let ed = key("ed");
+    for (alg, kid, enc) in [
+        (ec.alg, "ec-p384", &ec.enc),
+        (ed.alg, "ed-x25519", &ed.enc),
+        (ed.alg, "ed-no-crv", &ed.enc),
+    ] {
+        assert_unknown_key(f.validate(&sign(alg, kid, enc, &claims())).await, kid);
+    }
+}
+
+#[tokio::test]
+async fn a_jwk_without_alg_or_use_is_still_used() {
+    // Both are optional in a JWK (RFC 7517): the key type and curve decide.
+    let mut extra = Vec::new();
+    for k in keys() {
+        let mut jwk = k.jwk.clone();
+        jwk["kid"] = json!(format!("{}-bare", k.kid));
+        let obj = jwk.as_object_mut().unwrap();
+        obj.remove("alg");
+        obj.remove("use");
+        extra.push(jwk);
+    }
+    let f = Fixture::new(extra).await;
+    for k in keys() {
+        let token = sign(k.alg, &format!("{}-bare", k.kid), &k.enc, &claims());
+        if let Err(e) = f.validate(&token).await {
+            panic!("{:?} without alg or use: {e:?}", k.alg);
+        }
+    }
+}

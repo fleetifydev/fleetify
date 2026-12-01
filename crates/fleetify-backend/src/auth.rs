@@ -142,6 +142,15 @@ impl IntoResponse for AuthError {
 struct Jwk {
     kty: String,
     kid: Option<String>,
+    /// `sig` or `enc` (RFC 7517 4.2); absent means either.
+    #[serde(default, rename = "use")]
+    key_use: Option<String>,
+    /// The one algorithm the key is for (RFC 7517 4.4); absent means any.
+    #[serde(default)]
+    alg: Option<String>,
+    /// The curve of an EC or OKP key.
+    #[serde(default)]
+    crv: Option<String>,
     #[serde(default)]
     n: Option<String>,
     #[serde(default)]
@@ -165,10 +174,61 @@ const JWKS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// 10 s timeout, behind the refresh lock), and every token with an unknown
 /// `kid` forced a fetch of its own.
 const JWKS_RETRY_AFTER: Duration = Duration::from_secs(30);
+/// How long past [`JWKS_TTL`] a JWKS whose refreshes keep failing is still
+/// used. Past that its keys may have been rotated out for a reason, so the
+/// cache stops answering until a refresh works again.
+const JWKS_STALE_GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// A key from the JWKS, with the one algorithm it verifies.
+pub(crate) struct SigningKey {
+    key: DecodingKey,
+    alg: Algorithm,
+}
+
+impl Jwk {
+    /// The key and its algorithm, for a JWK that is for signatures (`use`
+    /// absent or `sig`) and is one of the three kinds tokens are signed with
+    /// here: RSA for RS256, EC on P-256 for ES256 and OKP on Ed25519 for
+    /// EdDSA. A JWK that names another algorithm (`alg`), another curve, or
+    /// none for an EC or OKP key, is left out.
+    fn signing_key(&self) -> Option<SigningKey> {
+        if self.key_use.as_deref().is_some_and(|u| u != "sig") {
+            return None;
+        }
+        let (alg, key) = match self.kty.as_str() {
+            "RSA" => (
+                Algorithm::RS256,
+                DecodingKey::from_rsa_components(self.n.as_deref()?, self.e.as_deref()?).ok()?,
+            ),
+            "EC" if self.crv.as_deref() == Some("P-256") => (
+                Algorithm::ES256,
+                DecodingKey::from_ec_components(self.x.as_deref()?, self.y.as_deref()?).ok()?,
+            ),
+            // OKP = Ed25519 (better-auth's default). Dropping these
+            // historically made every Bearer fail kid lookup. An Ed25519
+            // public key is 32 bytes: leave out a JWK whose x is any other
+            // size (jsonwebtoken 10 and later panic when they verify with a
+            // shorter one).
+            "OKP" if self.crv.as_deref() == Some("Ed25519") => {
+                let x = self
+                    .x
+                    .as_deref()
+                    .filter(|x| URL_SAFE_NO_PAD.decode(x).is_ok_and(|b| b.len() == 32))?;
+                (Algorithm::EdDSA, DecodingKey::from_ed_components(x).ok()?)
+            }
+            _ => return None,
+        };
+        let named = match self.alg.as_deref() {
+            None => alg,
+            Some(name) => name.parse::<Algorithm>().ok()?,
+        };
+        (named == alg).then_some(SigningKey { key, alg })
+    }
+}
 
 pub struct JwksCache {
     url: String,
-    keys: RwLock<HashMap<String, Arc<DecodingKey>>>,
+    keys: RwLock<HashMap<String, Arc<SigningKey>>>,
     fetched_at: RwLock<Option<Instant>>,
     /// When the last fetch ran, and whether it worked.
     last_attempt: RwLock<Option<(Instant, bool)>>,
@@ -195,20 +255,29 @@ impl JwksCache {
     }
 
     fn is_stale(&self) -> bool {
+        self.older_than(JWKS_TTL)
+    }
+
+    /// Whether the keys were fetched more than `age` ago, or never.
+    fn older_than(&self, age: Duration) -> bool {
         match *self.fetched_at.read().unwrap_or_else(|e| e.into_inner()) {
             None => true,
-            Some(t) => t.elapsed() > JWKS_TTL,
+            Some(t) => t.elapsed() > age,
         }
     }
 
-    pub async fn get_signing_key(&self, kid: &str) -> Result<Option<Arc<DecodingKey>>, AuthError> {
+    pub(crate) async fn get_signing_key(
+        &self,
+        kid: &str,
+    ) -> Result<Option<Arc<SigningKey>>, AuthError> {
         if self.is_stale() {
             // A day-old JWKS whose refresh fails still holds good keys: keep
             // using them. Failing here turned every API call into a 503
             // once the app had run a day without reaching the provider (a
-            // laptop gone offline). Only an empty cache is an error.
+            // laptop gone offline). An empty cache is an error, and so is
+            // one past its grace period (`JWKS_STALE_GRACE`).
             if let Err(e) = self.refresh(false, None).await {
-                if !self.has_keys() {
+                if !self.has_keys() || self.older_than(JWKS_TTL + JWKS_STALE_GRACE) {
                     return Err(e);
                 }
             }
@@ -263,31 +332,10 @@ impl JwksCache {
         }
         let doc = fetched?;
 
-        let mut new_keys: HashMap<String, Arc<DecodingKey>> = HashMap::new();
+        let mut new_keys: HashMap<String, Arc<SigningKey>> = HashMap::new();
         for jwk in doc.keys {
             let Some(kid) = jwk.kid.clone() else { continue };
-            let key = match jwk.kty.as_str() {
-                "RSA" => match (jwk.n.as_deref(), jwk.e.as_deref()) {
-                    (Some(n), Some(e)) => DecodingKey::from_rsa_components(n, e).ok(),
-                    _ => None,
-                },
-                "EC" => match (jwk.x.as_deref(), jwk.y.as_deref()) {
-                    (Some(x), Some(y)) => DecodingKey::from_ec_components(x, y).ok(),
-                    _ => None,
-                },
-                // OKP = Ed25519 (better-auth's default). Dropping these
-                // historically made every Bearer fail kid lookup. An Ed25519
-                // public key is 32 bytes: leave out a JWK whose x is any other
-                // size (jsonwebtoken 10 and later panic when they verify with
-                // a shorter one).
-                "OKP" => jwk
-                    .x
-                    .as_deref()
-                    .filter(|x| URL_SAFE_NO_PAD.decode(x).is_ok_and(|b| b.len() == 32))
-                    .and_then(|x| DecodingKey::from_ed_components(x).ok()),
-                _ => None,
-            };
-            if let Some(k) = key {
+            if let Some(k) = jwk.signing_key() {
                 new_keys.insert(kid, Arc::new(k));
             }
         }
@@ -350,8 +398,19 @@ pub async fn validate_token(
     if !matches!(alg, Algorithm::EdDSA | Algorithm::RS256 | Algorithm::ES256) {
         return Err(AuthError::Invalid(format!("Disallowed alg: {alg:?}")));
     }
+    // The kid selects a key for one algorithm: a token naming another is
+    // refused here rather than by the signature check.
+    if alg != key.alg {
+        return Err(AuthError::Invalid(format!(
+            "alg {alg:?} doesn't match the key's {:?}",
+            key.alg
+        )));
+    }
     let mut v = Validation::new(alg);
     v.leeway = 60;
+    // Off by default in jsonwebtoken: a token isn't good before its `nbf`,
+    // with the same leeway as `exp`.
+    v.validate_nbf = true;
     v.set_audience(&[cfg.expected_audience.as_str()]);
     v.set_issuer(&[cfg.auth_base.as_str()]);
     // jsonwebtoken treats a claim of the wrong JSON type as absent, and
@@ -359,7 +418,7 @@ pub async fn validate_token(
     // `iss` as well as `exp` keeps a malformed one from skipping its check.
     v.set_required_spec_claims(&["exp", "aud", "iss"]);
 
-    let data = decode::<serde_json::Value>(token, &key, &v).map_err(|e| {
+    let data = decode::<serde_json::Value>(token, &key.key, &v).map_err(|e| {
         use jsonwebtoken::errors::ErrorKind::*;
         match e.kind() {
             ExpiredSignature => AuthError::Expired,
@@ -645,6 +704,29 @@ mod tests {
                 cache.get_signing_key("k1").await.unwrap().is_some(),
                 "the cached key still works"
             );
+        }
+
+        #[tokio::test]
+        async fn a_cache_stale_past_the_grace_period_stops_answering() {
+            let ok = server(200, jwks_with("k1")).await;
+            let cache = JwksCache::new(format!("{}/jwks", ok.uri()));
+            assert!(cache.get_signing_key("k1").await.unwrap().is_some());
+
+            // Over a week past its refresh, with the provider still down:
+            // the keys may have been rotated out long ago.
+            let long_ago =
+                Instant::now().checked_sub(JWKS_TTL + JWKS_STALE_GRACE + Duration::from_secs(3600));
+            *cache.fetched_at.write().unwrap() = long_ago;
+            *cache.last_attempt.write().unwrap() = long_ago.map(|t| (t, true));
+            let down = server(503, serde_json::json!({})).await;
+            let cache = JwksCache {
+                url: format!("{}/jwks", down.uri()),
+                ..cache
+            };
+            assert!(matches!(
+                cache.get_signing_key("k1").await,
+                Err(AuthError::JwksUnreachable)
+            ));
         }
 
         #[tokio::test]
