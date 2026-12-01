@@ -2016,8 +2016,14 @@ mod tests {
         .unwrap()
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn providers_scan_refresh_rescans_instead_of_serving_the_cache() {
+        // The scan runs the Python probe, which starts in the helper folder.
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         // The check after a sign-in must not read the scan from before it.
         let state = test_app_state().await;
         let mut stale = HashMap::new();
@@ -2139,8 +2145,14 @@ mod tests {
         assert!(cache.get().await.is_none());
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn scan_endpoint_caches_repeated_calls() {
+        // The scan runs the Python probe, which starts in the helper folder.
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let cache = AgentScanCache::default();
         // Cold call populates the cache.
         let cold = scan_all_agents().await;
@@ -2149,8 +2161,14 @@ mod tests {
         assert_eq!(cold, warm, "cached and fresh scans must match shape");
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn scan_all_agents_returns_one_entry_per_cli_provider() {
+        // The scan runs the Python probe, which starts in the helper folder.
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let snapshot = scan_all_agents().await;
         let cli_count = crate::providers::CATALOG
             .iter()
@@ -2336,8 +2354,14 @@ mod tests {
         assert!(cache.get().await.is_some());
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn scan_rows_carry_login_kind_and_whether_sign_in_is_required() {
+        // The scan runs the Python probe, which starts in the helper folder.
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let snapshot = scan_all_agents().await;
         assert_eq!(snapshot["opencode"]["auth_required"], false);
         assert_eq!(snapshot["claude-code"]["auth_required"], true);

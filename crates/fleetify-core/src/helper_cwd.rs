@@ -15,7 +15,17 @@ pub const DIR_NAME: &str = "helper-cwd";
 
 /// The folder helper CLI runs start in, `<fleetify home>/helper-cwd`, made
 /// when missing ([`in_home`]).
+///
+/// With the `test-pinned-home` feature, which only the tests of the crates
+/// that use this one turn on, it refuses to run while `FLEETIFY_HOME` is
+/// unset or empty: a test never makes the folder in the developer's home.
 pub fn helper_cwd() -> io::Result<PathBuf> {
+    #[cfg(feature = "test-pinned-home")]
+    if std::env::var_os("FLEETIFY_HOME").is_none_or(|home| home.is_empty()) {
+        return Err(io::Error::other(
+            "helper_cwd in a test build without FLEETIFY_HOME: pin it to a temp folder",
+        ));
+    }
     in_home(&crate::fleetify_home())
 }
 

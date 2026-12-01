@@ -28,6 +28,11 @@ libc = "0.2"
 
 [features]
 tokio = ["dep:tokio"]
+# For the tests of crates that depend on this one, which turn it on from
+# their `[dev-dependencies]`: `helper_cwd::helper_cwd` refuses to run while
+# FLEETIFY_HOME is unset or empty, so no test makes the helper folder in the
+# developer's own Fleetify home. Never part of a normal build.
+test-pinned-home = []
 tls = ["dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots", "dep:tracing", "reqwest/rustls-tls"]
 
 [dev-dependencies]

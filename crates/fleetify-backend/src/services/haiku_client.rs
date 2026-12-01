@@ -435,6 +435,25 @@ mod tests {
         assert!(parse_stream_delta("not json").is_none());
     }
 
+    /// In a test build the helper folder is never made in the developer's
+    /// own Fleetify home: `helper_cwd` refuses while `FLEETIFY_HOME` isn't
+    /// pinned, whichever test reaches it.
+    #[test]
+    fn the_helper_folder_needs_a_pinned_home_in_tests() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let restore = crate::test_support::RestoreEnv::saving(&["FLEETIFY_HOME"]);
+        std::env::remove_var("FLEETIFY_HOME");
+        let unpinned = fleetify_core::helper_cwd::helper_cwd();
+        std::env::set_var("FLEETIFY_HOME", "");
+        let empty = fleetify_core::helper_cwd::helper_cwd();
+        drop(restore);
+
+        assert!(unpinned.is_err(), "{unpinned:?}");
+        assert!(empty.is_err(), "{empty:?}");
+    }
+
     /// R43: Claude Code lists a running `claude --print` like a session in
     /// a terminal. A helper run is Fleetify's own process, and is
     /// registered as that for as long as it runs: both ways of running one,
