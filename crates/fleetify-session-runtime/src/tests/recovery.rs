@@ -992,3 +992,33 @@ async fn a_send_still_queued_at_shutdown_is_recorded_as_cancelled() {
     assert_eq!(got[0]["resumed"], true, "{got:?}");
     assert_eq!(got.last().unwrap()["command_id"], "c2");
 }
+
+// ---- A log left mid-turn ----
+
+/// Leaves `s1`'s log as a process that died mid-turn leaves it: `running`,
+/// its turn starting at seq 1, with one frame of that turn kept.
+async fn left_running(store: &LogStore) {
+    let mut w = LogWriter::load(store.clone(), "s1").await.unwrap();
+    w.meta_mut().state = SessionState::Running;
+    w.meta_mut().turn_start_seq = Some(1);
+    w.push(RecordKind::Frame, tool("t0"), 1);
+    w.flush().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_state_row_the_log_cannot_read_does_not_stop_reconcile_marking_the_others() {
+    let h = harness().await;
+    left_running(&h.store).await;
+    sqlx::query(
+        "INSERT INTO session_meta (session_id, epoch, next_seq, floor_seq, floor_hash, \
+         head_hash, owner_epoch, state) VALUES ('s0', 1, 1, 1, '', '', 0, 'from_a_newer_version')",
+    )
+    .execute(h.store.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(h.store.live_sessions().await.unwrap(), ["s1"]);
+    let (rt, _) = next_process(&h);
+    assert_eq!(rt.reconcile(&[]).await, ["s1"]);
+    assert_eq!(rt.state("s1").await, SessionState::Interrupted);
+}

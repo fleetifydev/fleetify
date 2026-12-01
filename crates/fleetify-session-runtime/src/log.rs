@@ -391,15 +391,26 @@ impl LogStore {
     }
 
     /// The sessions whose stored state has a turn in flight
-    /// ([`SessionState::has_live_turn`]), sorted.
+    /// ([`SessionState::has_live_turn`]), sorted. A row it can't read, such
+    /// as one with a state this version doesn't know, is left out with a
+    /// warning, so it never hides the others.
     pub async fn live_sessions(&self) -> Result<Vec<String>, StoreError> {
         let rows = sqlx::query("SELECT session_id, state FROM session_meta ORDER BY session_id")
             .fetch_all(&self.pool)
             .await?;
         let mut live = Vec::new();
         for row in &rows {
-            if parse_state(row.try_get("state")?)?.has_live_turn() {
-                live.push(row.try_get("session_id")?);
+            let read = row.try_get::<&str, _>("state").map_err(StoreError::from);
+            match read.and_then(parse_state) {
+                Ok(state) if state.has_live_turn() => live.push(row.try_get("session_id")?),
+                Ok(_) => {}
+                Err(error) => {
+                    let session_id = row.try_get::<&str, _>("session_id").unwrap_or("?");
+                    tracing::warn!(
+                        %session_id, %error,
+                        "a session's state couldn't be read; it is left out of the reconcile"
+                    );
+                }
             }
         }
         Ok(live)
