@@ -55,6 +55,7 @@ export function RemoteSshPanel({ onPick }: {
 }) {
   const connections = useRemoteStore((s) => s.connections);
   const states = useRemoteStore((s) => s.states);
+  const probes = useRemoteStore((s) => s.probes);
   const loaded = useRemoteStore((s) => s.loaded);
   const refresh = useRemoteStore((s) => s.refresh);
   const focusPrompt = useRemoteStore((s) => s.focusPrompt);
@@ -190,7 +191,11 @@ export function RemoteSshPanel({ onPick }: {
         </Note>
       )}
       {listing && (
-        <RemoteFolderListing listing={listing} onOpen={(path) => void browse({ id: server.id, path })} />
+        <RemoteFolderListing
+          listing={listing}
+          home={(probes[server.id] ?? server.probe)?.home || null}
+          onOpen={(path) => void browse({ id: server.id, path })}
+        />
       )}
 
       <div style={{ display: "flex", justifyContent: "flex-end", padding: "7px 10px", borderTop: "1px solid var(--c-brd)" }}>

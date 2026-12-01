@@ -2,7 +2,9 @@
  * A folder on a saved server, as the source picker's Remote tab shows it:
  * breadcrumbs built from the folder the server listed, `..` to go up, then
  * its folders, which open, and its files. Paths are joined from the names as
- * shown, so a name with spaces reaches the server as it is.
+ * shown, so a name with spaces reaches the server as it is. Inside the
+ * server's home the breadcrumbs start at one `~`, so a deep home doesn't
+ * wrap them over several lines.
  */
 import { Fragment, type CSSProperties, type MouseEvent } from "react";
 import { ChevronRight, FileText, Folder } from "lucide-react";
@@ -40,22 +42,29 @@ function parentPath(dir: string): string | null {
   return cut <= 0 ? "/" : trimmed.slice(0, cut);
 }
 
-/** The root, then each folder down to `dir`. */
-function crumbs(dir: string): { name: string; path: string }[] {
-  const names = dir.split("/").filter(Boolean);
+/** The root, then each folder down to `dir`. With `dir` in `home`, the
+ *  home is the first crumb instead, as `~`. */
+function crumbs(dir: string, home: string | null): { name: string; path: string }[] {
+  const base = home?.replace(/\/+$/, "") ?? "";
+  const inHome = base !== "" && (dir === base || dir.startsWith(`${base}/`));
+  const root = inHome ? { name: "~", path: base } : { name: "/", path: "/" };
+  const names = (inHome ? dir.slice(base.length) : dir).split("/").filter(Boolean);
+  const prefix = inHome ? base : "";
   return [
-    { name: "/", path: "/" },
-    ...names.map((name, i) => ({ name, path: `/${names.slice(0, i + 1).join("/")}` })),
+    root,
+    ...names.map((name, i) => ({ name, path: `${prefix}/${names.slice(0, i + 1).join("/")}` })),
   ];
 }
 
-export function RemoteFolderListing({ listing, onOpen }: {
+export function RemoteFolderListing({ listing, home = null, onOpen }: {
   listing: RemoteDirListing;
+  /** The server's home folder, from its probe; none when unknown. */
+  home?: string | null;
   /** Lists folder `path` (absolute). */
   onOpen: (path: string) => void;
 }) {
   const up = parentPath(listing.path);
-  const trail = crumbs(listing.path);
+  const trail = crumbs(listing.path, home);
   return (
     <>
       <nav
@@ -72,6 +81,7 @@ export function RemoteFolderListing({ listing, onOpen }: {
             <button
               type="button"
               onClick={() => onOpen(crumb.path)}
+              title={crumb.name === "~" ? crumb.path : undefined}
               aria-current={i === trail.length - 1 ? "location" : undefined}
               {...rowHandlers}
               style={{

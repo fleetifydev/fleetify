@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { CONNECTED, view } from "@/components/settings/remote/__tests__/fixtures";
+import { CONNECTED, probe, view } from "@/components/settings/remote/__tests__/fixtures";
 import { connectServer, listServerDir, type RemoteDirListing } from "@/lib/remote-api";
 import { useRemoteStore } from "@/stores/remote-store";
 import { RemoteSshPanel } from "../remote-ssh-panel";
@@ -214,6 +214,30 @@ describe("RemoteSshPanel", () => {
     await waitFor(() => expect(crumbs()).toEqual(["/", "srv"]));
     expect(screen.getByRole("button", { name: "app" })).toBeInTheDocument();
     expect(listServerDir).toHaveBeenLastCalledWith("c1", "/srv");
+  });
+
+  it("shows the server's home as ~ in the folder path", async () => {
+    const home = probe({ home: "/home/ubuntu" });
+    showServers(view({ id: "c1", name: "staging", state: CONNECTED, probe: home }));
+    useRemoteStore.setState({ probes: { c1: home } });
+    serverFolders({
+      "(default)": { path: "/home/ubuntu/projects/app", entries: [] },
+      "/home/ubuntu": { path: "/home/ubuntu", entries: [{ name: "projects", type: "folder", size: null }] },
+      "/home": { path: "/home", entries: [{ name: "ubuntu", type: "folder", size: null }] },
+    });
+    render(<RemoteSshPanel onPick={() => {}} />);
+    fireEvent.click(server("staging"));
+
+    const crumbs = () =>
+      within(screen.getByRole("navigation", { name: "Folder path" })).getAllByRole("button").map((b) => b.textContent);
+    await waitFor(() => expect(crumbs()).toEqual(["~", "projects", "app"]));
+    fireEvent.click(screen.getByRole("button", { name: "~" }));
+    await waitFor(() => expect(crumbs()).toEqual(["~"]));
+    expect(listServerDir).toHaveBeenLastCalledWith("c1", "/home/ubuntu");
+
+    // Outside the home, the whole path.
+    fireEvent.click(screen.getByRole("button", { name: ".." }));
+    await waitFor(() => expect(crumbs()).toEqual(["/", "home"]));
   });
 
   it("shows the server's error with a retry", async () => {
