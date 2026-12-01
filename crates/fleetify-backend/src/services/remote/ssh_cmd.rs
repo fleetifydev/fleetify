@@ -1,6 +1,11 @@
 //! The parts of every `ssh` command line Fleetify runs: the destination, the
 //! options it always sets, the control socket (macOS/Linux) and the askpass
 //! environment. Pure functions; the connection manager spawns ssh with them.
+//!
+//! Each saved server has a control socket of its own ([`control_path`]),
+//! named after the server and its destination, not after the address ssh
+//! reaches: two saved servers at one `user@host:port` (or two aliases whose
+//! `ProxyCommand`s reach different machines) never share a master.
 
 use std::path::{Path, PathBuf};
 
@@ -11,9 +16,13 @@ use super::model::RemoteConnection;
 pub const CONNECT_TIMEOUT_SECS: u32 = 15;
 
 /// Longest control directory whose sockets still fit: macOS's `sun_path`
-/// holds 104 bytes (103 and a NUL), less the `/`, the 40-char `%C` hash and
-/// the 17-char temporary suffix ssh adds to the name while binding.
+/// holds 104 bytes (103 and a NUL), less the `/`, the socket's 40-character
+/// name ([`control_path`], as long as OpenSSH's `%C`) and the 17-char
+/// temporary suffix ssh adds to the name while binding.
 pub const MAX_CONTROL_DIR_LEN: usize = 45;
+
+/// How many hex characters name a control socket.
+const SOCKET_NAME_LEN: usize = 40;
 
 const DEFAULT_PORT: u16 = 22;
 
@@ -149,10 +158,41 @@ pub fn control_dir(fleetify_home: &Path, uid: u32) -> PathBuf {
     }
 }
 
-/// Options that route a call through the control socket in `dir`. The master
-/// (`master`) owns the socket and exits with its connection
-/// (`ControlPersist=no`); the others only use it.
-pub fn control_options(dir: &Path, master: bool) -> Vec<String> {
+/// The control socket in `dir` of saved server `id`, reached with
+/// `dest_args` ([`SshDest::args`]): `<dir>/<40 lowercase hex characters>`,
+/// the start of a SHA-256 of both. The same server at the same destination
+/// always gets the same socket; another server, or a new destination, gets
+/// another.
+pub fn control_path(dir: &Path, id: &str, dest_args: &[String]) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut hash = Sha256::new();
+    hash.update(id.as_bytes());
+    // NUL can't occur in an argument, so the parts can't run together.
+    for arg in dest_args {
+        hash.update([0]);
+        hash.update(arg.as_bytes());
+    }
+    let mut name = String::with_capacity(64);
+    for byte in hash.finalize() {
+        let _ = write!(name, "{byte:02x}");
+    }
+    name.truncate(SOCKET_NAME_LEN);
+    dir.join(name)
+}
+
+/// Whether `name` could be a control socket [`control_path`] named.
+pub fn is_control_socket_name(name: &str) -> bool {
+    name.len() == SOCKET_NAME_LEN
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Options that route a call through the control socket `path`
+/// ([`control_path`]). The master (`master`) owns the socket and exits with
+/// its connection (`ControlPersist=no`); the others only use it.
+pub fn control_options(path: &Path, master: bool) -> Vec<String> {
     let mut options = vec![
         "-o".to_string(),
         format!("ControlMaster={}", if master { "yes" } else { "no" }),
@@ -162,8 +202,7 @@ pub fn control_options(dir: &Path, master: bool) -> Vec<String> {
         options.push("ControlPersist=no".into());
     }
     options.push("-o".into());
-    // Joined with `/` by hand: the path is only used on macOS and Linux.
-    options.push(format!("ControlPath={}/%C", dir.display()));
+    options.push(format!("ControlPath={}", path.display()));
     options
 }
 
@@ -409,27 +448,58 @@ mod tests {
 
     #[test]
     fn control_options_mark_the_master() {
-        let d = Path::new("/tmp/fleetify-1");
+        let sock = Path::new("/tmp/fleetify-1/0123456789abcdef0123456789abcdef01234567");
         assert_eq!(
-            control_options(d, true),
+            control_options(sock, true),
             vec![
                 "-o",
                 "ControlMaster=yes",
                 "-o",
                 "ControlPersist=no",
                 "-o",
-                "ControlPath=/tmp/fleetify-1/%C"
+                "ControlPath=/tmp/fleetify-1/0123456789abcdef0123456789abcdef01234567"
             ]
         );
         assert_eq!(
-            control_options(d, false),
+            control_options(sock, false),
             vec![
                 "-o",
                 "ControlMaster=no",
                 "-o",
-                "ControlPath=/tmp/fleetify-1/%C"
+                "ControlPath=/tmp/fleetify-1/0123456789abcdef0123456789abcdef01234567"
             ]
         );
+    }
+
+    #[test]
+    fn each_saved_server_and_destination_has_a_socket_of_its_own() {
+        let dir = Path::new("/tmp/fleetify-1");
+        let args = |host: &str| SshDest::Alias(host.into()).args(Path::new("/home/me"));
+        let sock = control_path(dir, "c1", &args("staging"));
+        assert_eq!(sock.parent(), Some(dir));
+        let name = sock.file_name().unwrap().to_str().unwrap();
+        assert!(is_control_socket_name(name), "{name}");
+        // Stable, so every call for the server finds its master.
+        assert_eq!(control_path(dir, "c1", &args("staging")), sock);
+        // Another server at the same address, or a new destination: another.
+        assert_ne!(control_path(dir, "c2", &args("staging")), sock);
+        assert_ne!(control_path(dir, "c1", &args("prod")), sock);
+        // The parts don't run together.
+        assert_ne!(
+            control_path(dir, "c1", &["a".into(), "b".into()]),
+            control_path(dir, "c1", &["ab".into()])
+        );
+        // As long as `%C`: the longest control directory still fits.
+        assert_eq!(name.len(), 40);
+    }
+
+    #[test]
+    fn only_forty_lowercase_hex_characters_name_a_socket() {
+        assert!(is_control_socket_name(&"0a".repeat(20)));
+        assert!(!is_control_socket_name(&"0A".repeat(20)));
+        assert!(!is_control_socket_name(&"0a".repeat(19)));
+        assert!(!is_control_socket_name(&format!("{}g", "0".repeat(39))));
+        assert!(!is_control_socket_name(&format!("{}.pid", "0".repeat(36))));
     }
 
     #[test]

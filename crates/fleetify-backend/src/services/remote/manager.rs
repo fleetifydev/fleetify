@@ -185,6 +185,9 @@ pub(super) type Done = Shared<BoxFuture<'static, ()>>;
 
 pub(super) struct Entry {
     id: String,
+    /// Where the connection goes. A connect or lease for another
+    /// destination finds the server changed and starts over.
+    dest: SshDest,
     pub(super) state: ConnState,
     /// Connected by the user: wanted until they disconnect.
     pinned: bool,
@@ -203,9 +206,10 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn new(id: &str) -> Self {
+    fn new(id: &str, dest: SshDest) -> Self {
         Self {
             id: id.to_owned(),
+            dest,
             state: ConnState::Disconnected,
             pinned: false,
             usage: Arc::new(Usage {
@@ -406,10 +410,7 @@ impl RemoteManager {
     ) -> Result<Lease, RemoteError> {
         let usage = {
             let mut entries = self.entries.lock().await;
-            let entry = entries
-                .entry(conn.id.clone())
-                .or_insert_with(|| Entry::new(&conn.id));
-            Arc::clone(&entry.usage)
+            Arc::clone(&self.entry_for(&mut entries, conn).usage)
         };
         // Taken first: the connection is wanted while it connects, and the
         // use is returned if connecting fails.
@@ -532,6 +533,29 @@ impl RemoteManager {
         }
     }
 
+    /// `conn`'s entry, made if there is none. One kept for another
+    /// destination is the old server's (the row was edited meanwhile): it
+    /// is dropped as [`forget`](Self::forget) drops it, its link closing in
+    /// the background, and a fresh entry takes its place.
+    fn entry_for<'a>(
+        &self,
+        entries: &'a mut HashMap<String, Entry>,
+        conn: &RemoteConnection,
+    ) -> &'a mut Entry {
+        let dest = SshDest::from_connection(conn);
+        if let Some(mut old) = entries.remove(&conn.id) {
+            if old.dest == dest {
+                entries.insert(conn.id.clone(), old);
+            } else if let Some(done) = old.stop_link(self.next_gen(), &self.events) {
+                // The next link for this id waits for the old one to close.
+                self.closing.lock().insert(conn.id.clone(), done);
+            }
+        }
+        entries
+            .entry(conn.id.clone())
+            .or_insert_with(|| Entry::new(&conn.id, dest))
+    }
+
     /// Returns once `conn` is connected, starting a connect unless one is
     /// under way; then it shares that one's outcome.
     async fn ensure(
@@ -541,9 +565,7 @@ impl RemoteManager {
     ) -> Result<(), RemoteError> {
         let mut attempt = {
             let mut entries = self.entries.lock().await;
-            let entry = entries
-                .entry(conn.id.clone())
-                .or_insert_with(|| Entry::new(&conn.id));
+            let entry = self.entry_for(&mut entries, conn);
             // A fresh connect isn't idle, even before anyone pins or leases.
             entry.usage.touch();
             if matches!(entry.state, ConnState::Connected { .. }) {
@@ -579,13 +601,14 @@ impl RemoteManager {
         entry.stop = Some(stop_tx);
         entry.attempt = Some(attempt.clone());
         entry.set(&self.events, ConnState::Connecting);
-        let dest = SshDest::from_connection(conn);
+        let dest = entry.dest.clone();
         let link = Link {
             mgr: Arc::downgrade(self),
             ssh: Arc::clone(&self.ssh),
             id: conn.id.clone(),
             gen: entry.gen,
             label: dest.label(),
+            sock: self.ssh.socket(&conn.id, &dest),
             dest,
             stop,
         };
@@ -772,6 +795,49 @@ esac
             .iter()
             .filter(|l| l.contains("ControlMaster=yes"))
             .count()
+    }
+
+    /// Whether process `pid` runs: a master killed and not reaped yet is a
+    /// zombie, which `kill -0` still finds, and dead all the same.
+    fn running(pid: u32) -> bool {
+        let stat = fleetify_core::process::command("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps runs");
+        stat.status.success() && !String::from_utf8_lossy(&stat.stdout).contains('Z')
+    }
+
+    /// The pids of the fake masters running in `ctl`, by their pidfiles.
+    fn live_masters(ctl: &Path) -> Vec<u32> {
+        let Ok(dir) = std::fs::read_dir(ctl) else {
+            return Vec::new();
+        };
+        let mut pids: Vec<u32> = dir
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".pid"))
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok()?.trim().parse().ok())
+            .filter(|&pid| running(pid))
+            .collect();
+        pids.sort_unstable();
+        pids
+    }
+
+    /// Waits until `ready` holds, for at most [`WAIT`].
+    async fn until(what: &str, ready: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !ready() {
+            assert!(started.elapsed() < WAIT, "{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Saved server `id`, at the same address as `conn(host)`.
+    fn twin(host: &str, id: &str) -> RemoteConnection {
+        RemoteConnection {
+            id: id.into(),
+            name: format!("{host} ({id})"),
+            ..conn(host)
+        }
     }
 
     #[tokio::test]
@@ -1069,6 +1135,63 @@ esac
             matches!((exit, second), (Some(exit), Some(second)) if exit < second),
             "two masters overlapped: {calls:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn two_servers_at_one_address_keep_a_master_each() {
+        let r = rig(|_| {});
+        let (a, b) = (twin("ok.test", "c-a"), twin("ok.test", "c-b"));
+        r.mgr.connect(&a, true).await.unwrap();
+        r.mgr.connect(&b, true).await.unwrap();
+        let both = live_masters(&r.ctl);
+        assert_eq!(
+            both.len(),
+            2,
+            "one master for two servers: {:?}",
+            r.fake.calls()
+        );
+
+        r.mgr.disconnect(&a.id).await;
+        // A few heartbeats: b's master is checked, and still there.
+        tokio::time::sleep(r.cfg_heartbeat * 3).await;
+        let state = r.mgr.state(&b.id).await;
+        assert_eq!(kind(&state), "connected", "{state:?}");
+        let left = live_masters(&r.ctl);
+        assert_eq!(left.len(), 1, "{left:?} of {both:?}");
+        assert!(both.contains(&left[0]));
+    }
+
+    #[tokio::test]
+    async fn a_connection_whose_destination_changed_starts_over() {
+        let r = rig(|_| {});
+        let c = conn("ok.test");
+        r.mgr.connect(&c, true).await.unwrap();
+        let first = live_masters(&r.ctl);
+        assert_eq!(first.len(), 1);
+
+        // Edited between a route's read of the row and its connect.
+        let moved = RemoteConnection {
+            host: Some("other.test".into()),
+            ..c.clone()
+        };
+        r.mgr.connect(&moved, true).await.unwrap();
+        assert_eq!(masters_started(&r.fake), 2, "{:?}", r.fake.calls());
+        until("the old master closed", || {
+            let live = live_masters(&r.ctl);
+            live.len() == 1 && live != first
+        })
+        .await;
+        let calls = r.fake.calls();
+        let last = calls.iter().rfind(|l| l.contains("ControlMaster=yes"));
+        assert!(
+            last.is_some_and(|l| l.ends_with(" ubuntu@other.test")),
+            "{calls:?}"
+        );
+
+        // A lease for the old row starts over as well.
+        let lease = r.mgr.lease(&c, true).await.unwrap();
+        assert_eq!(masters_started(&r.fake), 3, "{:?}", r.fake.calls());
+        drop(lease);
     }
 
     #[tokio::test]

@@ -16,7 +16,8 @@ use super::errors::{user_message, ErrorKind, RemoteError};
 use super::manager::{CmdOutput, RemoteManagerConfig};
 use super::prompts::{PromptBroker, TokenGuard};
 use super::ssh_cmd::{
-    askpass_env, common_options, control_options, no_master_options, AskpassEnv, SshDest,
+    askpass_env, common_options, control_options, control_path, no_master_options, AskpassEnv,
+    SshDest,
 };
 
 /// Longest an `-O check`/`-O exit` or a heartbeat command may take.
@@ -72,37 +73,44 @@ impl Ssh {
         cmd
     }
 
-    /// `ssh -O <op>` on `dest`'s socket in `dir`. None when ssh didn't start
-    /// or took too long.
+    /// Saved server `id`'s control socket at `dest`: none without a
+    /// control directory.
+    pub(super) fn socket(&self, id: &str, dest: &SshDest) -> Option<PathBuf> {
+        let dir = self.cfg.control_dir.as_deref()?;
+        Some(control_path(dir, id, &dest.args(&self.cfg.home)))
+    }
+
+    /// `ssh -O <op>` on the control socket `sock` of connection `id` at
+    /// `dest`. None when ssh didn't start or took too long.
     pub(super) async fn control(
         &self,
         id: &str,
-        dir: &Path,
+        sock: &Path,
         dest: &SshDest,
         op: &str,
     ) -> Option<Output> {
         let token = self.broker.issue_token(id, false);
         let mut cmd = self.command(&token);
-        cmd.args(control_options(dir, false))
+        cmd.args(control_options(sock, false))
             .args(["-O", op])
             .args(dest.args(&self.cfg.home))
             .stderr(Stdio::piped());
         timeout(CHECK_TIMEOUT, cmd.output()).await.ok()?.ok()
     }
 
-    pub(super) async fn master_up(&self, id: &str, dir: &Path, dest: &SshDest) -> bool {
-        let check = self.control(id, dir, dest, "check").await;
+    pub(super) async fn master_up(&self, id: &str, sock: &Path, dest: &SshDest) -> bool {
+        let check = self.control(id, sock, dest, "check").await;
         check.is_some_and(|out| out.status.success())
     }
 
-    /// Removes the socket a killed master left for `dest`: while it is there
-    /// a new master can't listen, and ssh carries on without one.
-    pub(super) async fn clear_stale_socket(&self, id: &str, dir: &Path, dest: &SshDest) {
-        let Some(check) = self.control(id, dir, dest, "check").await else {
+    /// Removes the socket `sock` a killed master left: while it is there a
+    /// new master can't listen, and ssh carries on without one.
+    pub(super) async fn clear_stale_socket(&self, id: &str, sock: &Path, dest: &SshDest) {
+        let Some(check) = self.control(id, sock, dest, "check").await else {
             return;
         };
-        if let Some(path) = stale_socket(&String::from_utf8_lossy(&check.stderr), dir) {
-            let _ = std::fs::remove_file(path);
+        if stale_socket(&String::from_utf8_lossy(&check.stderr), sock) {
+            let _ = std::fs::remove_file(sock);
         }
     }
 
@@ -117,7 +125,7 @@ impl Ssh {
     ) -> Result<CmdOutput, RemoteError> {
         let label = dest.label();
         let token = self.broker.issue_token(id, interactive);
-        let finished = self.start(&token, dest, remote_cmd, stdin)?;
+        let finished = self.start(id, &token, dest, remote_cmd, stdin)?;
         match timeout(limit, finished).await {
             Ok(out) => cmd_output(out, &label),
             // Dropping the child killed it.
@@ -139,7 +147,7 @@ impl Ssh {
     ) -> Result<CmdOutput, RemoteError> {
         let label = dest.label();
         let token = self.broker.issue_token(id, true);
-        let finished = self.start(&token, dest, remote_cmd, stdin)?;
+        let finished = self.start(id, &token, dest, remote_cmd, stdin)?;
         tokio::pin!(finished);
         let cancelled = || ssh_error(ErrorKind::Cancelled, &label, String::new());
         let mut deadline = Instant::now() + limit;
@@ -168,12 +176,13 @@ impl Ssh {
         }
     }
 
-    /// Starts `remote_cmd` on `dest` (through the master, when there is
-    /// one and `no_master` doesn't keep it off) with ssh's questions under
-    /// `token`: what feeds it `stdin` and resolves to its output. Dropping
-    /// that kills ssh.
+    /// Starts `remote_cmd` on `dest` (through connection `id`'s master,
+    /// when there is one and `no_master` doesn't keep it off) with ssh's
+    /// questions under `token`: what feeds it `stdin` and resolves to its
+    /// output. Dropping that kills ssh.
     fn start(
         &self,
+        id: &str,
         token: &TokenGuard,
         dest: &SshDest,
         remote_cmd: &str,
@@ -182,8 +191,8 @@ impl Ssh {
         let mut cmd = self.command(token);
         if self.no_master {
             cmd.args(no_master_options());
-        } else if let Some(dir) = &self.cfg.control_dir {
-            cmd.args(control_options(dir, false));
+        } else if let Some(sock) = self.socket(id, dest) {
+            cmd.args(control_options(&sock, false));
         }
         cmd.args(common_options())
             .args(dest.args(&self.cfg.home))
@@ -296,13 +305,13 @@ fn askpass_url() -> String {
     format!("{}{ASKPASS_ROUTE}", base.trim_end_matches('/'))
 }
 
-/// The socket an `-O check` found dead ("Connection refused": nothing
-/// listens on it), if it lies in `dir`.
-fn stale_socket(stderr: &str, dir: &Path) -> Option<PathBuf> {
-    stderr.lines().find_map(|line| {
-        let rest = line.trim().strip_prefix("Control socket connect(")?;
-        let path = PathBuf::from(rest.strip_suffix("): Connection refused")?);
-        (path.parent() == Some(dir)).then_some(path)
+/// Whether an `-O check` found socket `sock` dead ("Connection refused":
+/// nothing listens on it).
+fn stale_socket(stderr: &str, sock: &Path) -> bool {
+    stderr.lines().any(|line| {
+        let refused = line.trim().strip_prefix("Control socket connect(");
+        let path = refused.and_then(|rest| rest.strip_suffix("): Connection refused"));
+        path.is_some_and(|path| Path::new(path) == sock)
     })
 }
 
@@ -343,16 +352,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_refused_socket_in_the_control_directory_is_stale() {
-        let dir = Path::new("/tmp/fleetify-1000");
+    fn only_the_checked_socket_refusing_is_stale() {
+        let sock = Path::new("/tmp/fleetify-1000/0a1b");
         let refused = "Control socket connect(/tmp/fleetify-1000/0a1b): Connection refused\n";
-        assert_eq!(
-            stale_socket(refused, dir),
-            Some(PathBuf::from("/tmp/fleetify-1000/0a1b"))
-        );
+        assert!(stale_socket(refused, sock));
         let missing = "Control socket connect(/tmp/fleetify-1000/0a1b): No such file or directory";
-        assert_eq!(stale_socket(missing, dir), None);
+        assert!(!stale_socket(missing, sock));
         let elsewhere = "Control socket connect(/home/me/.ssh/0a1b): Connection refused";
-        assert_eq!(stale_socket(elsewhere, dir), None);
+        assert!(!stale_socket(elsewhere, sock));
+        let sibling = "Control socket connect(/tmp/fleetify-1000/ffff): Connection refused";
+        assert!(!stale_socket(sibling, sock));
     }
 }

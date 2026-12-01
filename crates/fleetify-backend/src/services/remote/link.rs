@@ -4,6 +4,7 @@
 //! is wanted, and closes it when it is stopped or idle. See the
 //! [manager](super::manager) for the states.
 
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -79,6 +80,9 @@ pub(super) struct Link {
     pub(super) gen: u64,
     pub(super) dest: SshDest,
     pub(super) label: String,
+    /// The connection's control socket ([`Ssh::socket`]): none without
+    /// masters.
+    pub(super) sock: Option<PathBuf>,
     /// Resolves when the link is to stop; never polled again after that.
     pub(super) stop: oneshot::Receiver<()>,
 }
@@ -201,26 +205,27 @@ impl Link {
     /// answers, or (without masters) the check command ran.
     async fn establish(&mut self, interactive: bool) -> Attempt {
         let ssh = Arc::clone(&self.ssh);
-        let dir = ssh.cfg.control_dir.as_deref();
-        if let Some(dir) = dir {
+        let sock = self.sock.clone();
+        let sock = sock.as_deref();
+        if let (Some(dir), Some(sock)) = (ssh.cfg.control_dir.as_deref(), sock) {
             if let Err(err) = ensure_private_dir(dir) {
                 return Attempt::Failed(err);
             }
-            ssh.clear_stale_socket(&self.id, dir, &self.dest).await;
+            ssh.clear_stale_socket(&self.id, sock, &self.dest).await;
         }
         let token = ssh.broker.issue_token(&self.id, interactive);
         let mut cmd = ssh.command(&token);
-        if let Some(dir) = dir {
-            cmd.args(control_options(dir, true));
+        if let Some(sock) = sock {
+            cmd.args(control_options(sock, true));
         }
         cmd.args(common_options());
-        if dir.is_some() {
+        if sock.is_some() {
             // `ControlMaster=yes` makes it the master; adding `-M` would turn
             // on ask mode, where every command must be allowed via askpass.
             cmd.arg("-N");
         }
         cmd.args(self.dest.args(&ssh.cfg.home));
-        if dir.is_none() {
+        if sock.is_none() {
             cmd.args(["--", DIRECT_CHECK]);
         }
         let mut child = match cmd.stderr(Stdio::piped()).spawn() {
@@ -258,7 +263,7 @@ impl Link {
                 // Without a master: any status but ssh's own failure is the
                 // check command's, so ssh got in.
                 Ok(Some(status))
-                    if dir.is_none() && status.code().is_some_and(|c| c != SSH_FAILED) =>
+                    if sock.is_none() && status.code().is_some_and(|c| c != SSH_FAILED) =>
                 {
                     return Attempt::Up(Box::new(Master {
                         child: None,
@@ -272,8 +277,8 @@ impl Link {
                 }
                 Err(e) => return Attempt::Failed(RemoteError::Io(format!("ssh: {e}"))),
             }
-            if let (Some(dir), None) = (dir, &asking) {
-                if ssh.master_up(&self.id, dir, &self.dest).await {
+            if let (Some(sock), None) = (sock, &asking) {
+                if ssh.master_up(&self.id, sock, &self.dest).await {
                     return Attempt::Up(Box::new(Master {
                         child: Some(child),
                         stderr,
@@ -355,9 +360,9 @@ impl Link {
         wanted: bool,
     ) -> Result<(), ConnState> {
         let cfg = &self.ssh.cfg;
-        match (cfg.control_dir.as_deref(), master.child.as_mut()) {
-            (Some(dir), Some(child)) => {
-                if !self.ssh.master_up(&self.id, dir, &self.dest).await {
+        match (self.sock.as_deref(), master.child.as_mut()) {
+            (Some(sock), Some(child)) => {
+                if !self.ssh.master_up(&self.id, sock, &self.dest).await {
                     let _ = child.kill().await;
                     return Err(death_state(&master.stderr.finish().await, &self.label));
                 }
@@ -409,8 +414,8 @@ impl Link {
         let Some(child) = master.child.as_mut() else {
             return;
         };
-        if let Some(dir) = &self.ssh.cfg.control_dir {
-            let _ = self.ssh.control(&self.id, dir, &self.dest, "exit").await;
+        if let Some(sock) = &self.sock {
+            let _ = self.ssh.control(&self.id, sock, &self.dest, "exit").await;
         }
         if timeout(STOP_WAIT, child.wait()).await.is_err() {
             let _ = child.kill().await;

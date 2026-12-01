@@ -27,12 +27,15 @@ const BRIDGE_POLL: Duration = Duration::from_millis(20);
 /// spaces, to `calls.log` next to it. A master is `-o ControlMaster=yes`
 /// with `-N`; `-M` is refused, because with `ControlMaster=yes` it puts real
 /// ssh in ask mode, where every client must be allowed through askpass. A
-/// master's state is `<path>.pid`, where `<path>` is the `ControlPath` with
-/// `%C` replaced by the destination. `slowexit.*` takes a second to act on
-/// `-O exit`; `cmdfails.*` signs in but fails every command with exit 1, as
-/// a server whose shell can't run it does. A remote command runs with the
-/// fake server's `HOME` and `SHELL`. `ControlPath=none` means no socket, as
-/// it does to ssh.
+/// master leaves a file at its `ControlPath`, as ssh leaves its socket, and
+/// keeps its state in `<ControlPath>.pid`. A master whose `ControlPath` a
+/// live master already holds doesn't replace it: as OpenSSH does, it says
+/// "ControlSocket … already exists, disabling multiplexing" and stays a
+/// plain session. `slowexit.*` takes a second to act on `-O exit`;
+/// `cmdfails.*` signs in but fails every command with exit 1, as a server
+/// whose shell can't run it does. A remote command runs with the fake
+/// server's `HOME` and `SHELL`. `ControlPath=none` means no socket, as it
+/// does to ssh.
 const FAKE_SSH: &str = r#"#!/bin/sh
 dir=${0%/*}
 printf '%s\n' "$*" >> "$dir/calls.log"
@@ -71,10 +74,7 @@ shift
 if [ "${1-}" = -- ]; then shift; fi
 cmd=$*
 host=${dest##*@}
-case $control_path in
-*%C*) state=${control_path%%"%C"*}$dest${control_path#*"%C"} ;;
-*) state=$control_path ;;
-esac
+state=$control_path
 
 # Whether process $1 runs. A killed master nobody reaped yet is a zombie,
 # which `kill -0` still finds: that one is dead too.
@@ -140,7 +140,7 @@ if [ -n "$op" ]; then
 		exit 0 ;;
 	exit)
 		case $host in slowexit.*) sleep 1 ;; esac
-		rm -f "$state.pid"
+		rm -f "$state.pid" "$state"
 		kill "$pid" 2>/dev/null
 		# Returns once the master is gone (at most 2 s).
 		n=0
@@ -162,8 +162,17 @@ if [ -n "$master" ] && [ -n "$no_command" ]; then
 		exit 255
 	fi
 	sign_in
-	trap 'if owns_pidfile; then rm -f "$state.pid"; fi; exit 0' HUP INT TERM
+	if master_alive; then
+		# ssh can't listen where a master listens: it carries on alone,
+		# connected and without a socket, until it is stopped.
+		printf 'ControlSocket %s already exists, disabling multiplexing\n' "$state" >&2
+		trap 'exit 0' HUP INT TERM
+		while [ -d "$dir" ]; do sleep 0.05; done
+		exit 0
+	fi
+	trap 'if owns_pidfile; then rm -f "$state.pid" "$state"; fi; exit 0' HUP INT TERM
 	echo "$$" > "$state.pid.$$" && mv -f "$state.pid.$$" "$state.pid"
+	: > "$state"
 	# Short sleeps: a SIGKILL leaves at most one behind, for 50 ms. A master
 	# whose pidfile is gone (its test's directory too) stops by itself.
 	while owns_pidfile; do sleep 0.05; done
@@ -379,8 +388,13 @@ mod tests {
         .args(Path::new("/nonexistent-home"))
     }
 
+    /// The control socket in `ctl` of a saved server `c1` at `host`.
+    fn sock(ctl: &Path, host: &str) -> PathBuf {
+        ssh_cmd::control_path(ctl, "c1", &dest(host))
+    }
+
     fn master_args(ctl: &Path, host: &str) -> Vec<String> {
-        let mut args = ssh_cmd::control_options(ctl, true);
+        let mut args = ssh_cmd::control_options(&sock(ctl, host), true);
         args.extend(ssh_cmd::common_options());
         args.push("-N".into());
         args.extend(dest(host));
@@ -388,7 +402,7 @@ mod tests {
     }
 
     fn op_args(ctl: &Path, host: &str, op: &str) -> Vec<String> {
-        let mut args = ssh_cmd::control_options(ctl, false);
+        let mut args = ssh_cmd::control_options(&sock(ctl, host), false);
         args.extend(["-O".into(), op.into()]);
         args.extend(dest(host));
         args
@@ -397,7 +411,9 @@ mod tests {
     /// A remote command through the control socket in `ctl`, or straight
     /// to the server without one.
     fn run_args(ctl: Option<&Path>, host: &str, cmd: &str) -> Vec<String> {
-        let mut args = ctl.map_or_else(Vec::new, |ctl| ssh_cmd::control_options(ctl, false));
+        let mut args = ctl.map_or_else(Vec::new, |ctl| {
+            ssh_cmd::control_options(&sock(ctl, host), false)
+        });
         args.extend(ssh_cmd::common_options());
         args.extend(dest(host));
         args.extend(["--".into(), cmd.into()]);
@@ -482,6 +498,8 @@ mod tests {
             "{check:?}"
         );
         assert_eq!(master_pid(&ctl), Some(pid));
+        // ssh leaves its socket where `ControlPath` says.
+        assert!(sock(&ctl, "ok.test").exists());
 
         let exit = output(&fake, &op_args(&ctl, "ok.test", "exit")).await;
         assert_eq!(exit.status.code(), Some(0), "{exit:?}");
@@ -490,10 +508,11 @@ mod tests {
         assert_eq!(
             stderr(&check).trim_end(),
             format!(
-                "Control socket connect({}/ubuntu@ok.test): No such file or directory",
-                ctl.display()
+                "Control socket connect({}): No such file or directory",
+                sock(&ctl, "ok.test").display()
             )
         );
+        assert!(!sock(&ctl, "ok.test").exists(), "the socket stayed behind");
         tokio::time::timeout(WAIT, master.wait())
             .await
             .expect("the master exits")
@@ -595,6 +614,53 @@ mod tests {
             "fake ssh: -M with ControlMaster=yes means ask"
         );
         assert_eq!(master_pid(&ctl), None);
+    }
+
+    #[tokio::test]
+    async fn a_second_master_on_a_live_masters_path_carries_on_without_it() {
+        let fake = fake_ssh();
+        let ctl = control_dir(&fake);
+        let mut first = command(&fake, &master_args(&ctl, "ok.test"))
+            .spawn()
+            .unwrap();
+        check_until(&fake, &ctl, "ok.test", 0).await;
+        let pid = first.id().unwrap();
+
+        let mut second = command(&fake, &master_args(&ctl, "ok.test"))
+            .spawn()
+            .unwrap();
+        let mut stderr = second.stderr.take().unwrap();
+        let mut line = Vec::new();
+        let read = async {
+            use tokio::io::AsyncReadExt;
+            let mut byte = [0u8; 1];
+            while stderr.read(&mut byte).await.unwrap() == 1 && byte[0] != b'\n' {
+                line.push(byte[0]);
+            }
+        };
+        tokio::time::timeout(WAIT, read)
+            .await
+            .expect("the second master says why");
+        let line = String::from_utf8(line).unwrap();
+        assert!(
+            line.starts_with("ControlSocket ")
+                && line.ends_with(" already exists, disabling multiplexing"),
+            "{line}"
+        );
+        // Still a session of its own, and the first master keeps the socket.
+        assert!(
+            second.try_wait().unwrap().is_none(),
+            "the second one exited"
+        );
+        assert_eq!(master_pid(&ctl), Some(pid));
+        second.kill().await.unwrap();
+        let check = output(&fake, &op_args(&ctl, "ok.test", "check")).await;
+        assert!(stderr_has_pid(&check, pid), "{check:?}");
+        first.kill().await.unwrap();
+    }
+
+    fn stderr_has_pid(out: &Output, pid: u32) -> bool {
+        out.status.code() == Some(0) && stderr(out).contains(&format!("Master running (pid={pid})"))
     }
 
     #[tokio::test]
