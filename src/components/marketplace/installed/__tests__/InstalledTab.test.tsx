@@ -6,14 +6,16 @@ import type { CatalogPlugin, PluginInstall } from "@/types/plugin";
 // factory must export EVERY symbol the store touches off that namespace — any
 // missing one is `undefined` and the store throws the moment an action runs.
 // `applyUpdate` is the one this test asserts on; the rest are inert stubs.
-const { applyUpdateMock, fetchInstallsMock } = vi.hoisted(() => ({
+const { applyUpdateMock, fetchInstallsMock, listBackupsMock } = vi.hoisted(() => ({
   applyUpdateMock: vi.fn(),
   fetchInstallsMock: vi.fn(),
+  listBackupsMock: vi.fn(),
 }));
 
 vi.mock("@/lib/plugin-api", () => ({
   applyUpdate: applyUpdateMock,
   fetchInstalls: fetchInstallsMock,
+  listBackups: listBackupsMock,
   listCatalog: vi.fn().mockResolvedValue([]),
   fetchSources: vi.fn().mockResolvedValue([]),
   setAutoUpdate: vi.fn(),
@@ -79,8 +81,9 @@ function catalog(name: string, version: string): CatalogPlugin {
 beforeEach(() => {
   applyUpdateMock.mockReset().mockResolvedValue(undefined);
   fetchInstallsMock.mockReset().mockResolvedValue([]);
+  listBackupsMock.mockReset().mockResolvedValue([]);
   usePluginStore.setState({
-    installs: [], catalog: [], loadingInstalls: false, heldUpdates: {}, updateReviews: [], backupNotices: [],
+    installs: [], catalog: [], loadingInstalls: false, heldUpdates: {}, updateReviews: [], backupNotices: [], backups: [],
   });
 });
 
@@ -290,5 +293,25 @@ describe("InstalledTab update banner", () => {
     (document.activeElement as HTMLElement | null)?.blur();
     fireEvent.keyDown(document, { key: "Tab" });
     expect(document.activeElement).toBe(dialog);
+  });
+
+  it("lists the backups of the last 30 days, also after a restart", async () => {
+    const day = 24 * 3600 * 1000;
+    listBackupsMock.mockResolvedValue([
+      { plugin: "alpha", path: "/b/alpha/recent", time: new Date(Date.now() - day).toISOString() },
+      { plugin: "alpha", path: "/b/alpha/old", time: new Date(Date.now() - 40 * day).toISOString() },
+    ]);
+    usePluginStore.setState({ installs: [install("alpha", "0.1.0")], catalog: [] });
+    render(<InstalledTab onOpenDetail={() => {}} />);
+    expect(await screen.findByText(/\/b\/alpha\/recent/)).toBeInTheDocument();
+    expect(screen.queryByText(/\/b\/alpha\/old/)).not.toBeInTheDocument();
+  });
+
+  it("opens a root install's detail with its own (empty) path", () => {
+    const open = vi.fn();
+    usePluginStore.setState({ installs: [{ ...install("alpha", "0.1.0"), plugin_path: null }], catalog: [] });
+    render(<InstalledTab onOpenDetail={open} />);
+    fireEvent.click(screen.getByTitle("Open detail"));
+    expect(open).toHaveBeenCalledWith("s", "");
   });
 });

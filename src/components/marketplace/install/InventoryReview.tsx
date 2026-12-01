@@ -264,3 +264,25 @@ export function BackupNotices() {
     </div>
   );
 }
+
+/** The backups of the last 30 days (how long they're kept), from the
+ *  backend, so they're listed after a restart and after the launch sweep. */
+export function RecentBackups() {
+  const recent = usePluginStore(s => s.backups);
+  if (recent.length === 0) return null;
+  return (
+    <div style={{ marginBottom: 10, fontSize: 12, color: "var(--c-med)" }}>
+      <div style={{
+        fontSize: 10, fontWeight: 600, color: "var(--c-ghost)",
+        textTransform: "uppercase", letterSpacing: "0.10em", marginBottom: 4,
+      }}>Backups of your changes (kept 30 days)</div>
+      <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6 }}>
+        {recent.map(b => (
+          <li key={b.path} style={{ wordBreak: "break-all" }}>
+            {`${b.plugin} · ${new Date(b.time).toLocaleString()} · ${b.path}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

@@ -24,9 +24,10 @@ let sweepInFlight = false;
 function noteBackup(
   set: (f: (s: { backupNotices: { id: string; path: string }[] }) => object) => void,
   id: string, path: string | null | undefined,
-) {
-  if (!path) return;
+): boolean {
+  if (!path) return false;
   set(s => ({ backupNotices: [...s.backupNotices.filter(n => n.id !== id), { id, path }] }));
+  return true;
 }
 
 /** The catalog entry an install updates from: the same source and path it
@@ -77,6 +78,10 @@ interface State {
   /** Where an update, an uninstall or turning a plugin off moved the
    *  user's changes to the plugin's files, until the user dismisses it. */
   backupNotices: { id: string; path: string }[];
+  /** The plugin backup folders of the last 30 days (how long they're
+   *  kept), from the backend. */
+  backups: api.BackupFolder[];
+  refreshBackups: () => Promise<void>;
 
   refreshAll: () => Promise<void>;
   refreshInstalls: () => Promise<void>;
@@ -110,6 +115,17 @@ export const usePluginStore = create<State>((set, get) => ({
   heldUpdates: {},
   updateReviews: [],
   backupNotices: [],
+  backups: [],
+
+  refreshBackups: async () => {
+    try {
+      const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+      const all = await api.listBackups();
+      set({ backups: all.filter(b => Date.parse(b.time) >= cutoff) });
+    } catch {
+      // The list is a convenience; the notices still say where things went.
+    }
+  },
 
   refreshAll: async () => {
     await Promise.all([get().refreshInstalls(), get().refreshSources()]);
@@ -147,6 +163,8 @@ export const usePluginStore = create<State>((set, get) => ({
 
   install: async (body) => {
     const result = await api.installPlugin(body);
+    // A reinstall takes out what an earlier uninstall left; say where it went.
+    if (noteBackup(set, result.install_id, result.backup)) await get().refreshBackups();
     await get().refreshInstalls();
     // A freshly installed plugin may contribute MCP servers. Refresh the MCP
     // list and probe so they show real status immediately, without the user
@@ -159,7 +177,7 @@ export const usePluginStore = create<State>((set, get) => ({
 
   uninstall: async (id) => {
     const res = await api.uninstallPlugin(id);
-    noteBackup(set, id, res?.backup);
+    if (noteBackup(set, id, res?.backup)) await get().refreshBackups();
     await get().refreshInstalls();
   },
 
@@ -196,7 +214,7 @@ export const usePluginStore = create<State>((set, get) => ({
       delete heldUpdates[id];
       return { heldUpdates, updateReviews: s.updateReviews.filter(r => r.id !== id) };
     });
-    noteBackup(set, id, backup);
+    if (noteBackup(set, id, backup)) await get().refreshBackups();
     await get().refreshInstalls();
     // An update re-materializes the plugin's components, including any MCP
     // servers — same as a fresh install. Refresh + probe the MCP list so
@@ -229,7 +247,7 @@ export const usePluginStore = create<State>((set, get) => ({
         try {
           // Not `attended`: the backend holds what needs the user.
           const res = await api.applyUpdate(i.id, shownFor(installs, catalog, i.id));
-          noteBackup(set, i.id, res?.backup);
+          if (noteBackup(set, i.id, res?.backup)) await get().refreshBackups();
         } catch (e) {
           const conflict = approvalConflict(e);
           if (conflict?.code === "update_needs_review") held[i.id] = conflict.reasons;
@@ -255,7 +273,7 @@ export const usePluginStore = create<State>((set, get) => ({
 
   setMasterEnabled: async (id, enabled) => {
     const res = await api.setMasterEnabled(id, enabled);
-    noteBackup(set, id, res?.backup);
+    if (noteBackup(set, id, res?.backup)) await get().refreshBackups();
     await get().refreshInstalls();
   },
 

@@ -10,7 +10,7 @@
  * without uninstalling the rest. The trailing Uninstall button opens
  * the scope picker dialog (Everywhere / Global / per-project).
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Loader2, Package, Plus, Settings as SettingsIcon, Trash2, X } from "lucide-react";
 import { usePluginStore, updatesFor } from "@/stores/plugin-store";
 import type { UpdateInfo } from "@/lib/plugin-update";
@@ -18,7 +18,7 @@ import type { PluginInstall } from "@/types/plugin";
 import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel, totalDeclaredComponents } from "@/types/plugin";
 import { InstallDialog } from "../install/InstallDialog";
 import { UninstallDialog } from "../install/UninstallDialog";
-import { BackupNotices, UpdateReviewDialog } from "../install/InventoryReview";
+import { BackupNotices, RecentBackups, UpdateReviewDialog } from "../install/InventoryReview";
 
 interface Props {
   onOpenDetail: (source_id: string, plugin_path: string) => void;
@@ -29,6 +29,8 @@ export function InstalledTab({ onOpenDetail }: Props) {
   const loading = usePluginStore(s => s.loadingInstalls);
   const catalog = usePluginStore(s => s.catalog);
   const applyUpdate = usePluginStore(s => s.applyUpdate);
+  const refreshBackups = usePluginStore(s => s.refreshBackups);
+  useEffect(() => { void refreshBackups(); }, [refreshBackups]);
   const updates = useMemo(() => updatesFor(installs, catalog), [installs, catalog]);
   const updatableIds = useMemo(() => [...updates.keys()], [updates]);
   // Why an update the user asked for didn't apply (a version the catalog
@@ -60,6 +62,7 @@ export function InstalledTab({ onOpenDetail }: Props) {
     return (
       <>
         <BackupNotices />
+        <RecentBackups />
         <CenteredHint
           icon={<Package size={14} style={{ color: "var(--c-ghost)" }} />}
           text="Nothing installed yet"
@@ -72,6 +75,7 @@ export function InstalledTab({ onOpenDetail }: Props) {
   return (
     <>
     <BackupNotices />
+    <RecentBackups />
     <div style={{
       borderRadius: 10,
       border: "1px solid var(--sidebar-border)",
@@ -110,6 +114,12 @@ export function InstalledTab({ onOpenDetail }: Props) {
     <UpdateReviewDialog />
     </>
   );
+}
+
+/** The path a detail page opens an install at: its own (empty for a
+ *  root install) when it has a source, else its name for the local view. */
+function detailPath(install: PluginInstall): string {
+  return install.source_id ? (install.plugin_path ?? "") : install.plugin_name;
 }
 
 function InstalledRow({
@@ -156,7 +166,7 @@ function InstalledRow({
     <div
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      onClick={() => onOpenDetail(install.source_id, install.plugin_path || install.plugin_name)}
+      onClick={() => onOpenDetail(install.source_id, detailPath(install))}
       style={{
         display: "flex", alignItems: "center", gap: 14,
         width: "100%",
@@ -261,7 +271,7 @@ function InstalledRow({
         >Update</button>
       )}
       <button
-        onClick={(e) => { e.stopPropagation(); onOpenDetail(install.source_id, install.plugin_path || install.plugin_name); }}
+        onClick={(e) => { e.stopPropagation(); onOpenDetail(install.source_id, detailPath(install)); }}
         title="Open detail"
         style={iconBtn}
       ><SettingsIcon size={12} /></button>

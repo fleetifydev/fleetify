@@ -113,10 +113,21 @@ export interface UpdateRequest extends ShownToUser {
 
 export const installPlugin = (
   body: InstallRequest,
-): Promise<{ install_id: string; plugin_name: string; version: string }> =>
+): Promise<{ install_id: string; plugin_name: string; version: string; backup?: string | null }> =>
   http("/api/plugins/install", { method: "POST", body: JSON.stringify(body) });
 
 /** Full uninstall (every scope is torn down, install dir + DB rows go away). */
+/** One folder where removing a plugin's files moved the user's changes. */
+export interface BackupFolder {
+  plugin: string;
+  path: string;
+  /** RFC 3339. */
+  time: string;
+}
+
+/** Every plugin backup folder, newest first. */
+export const listBackups = (): Promise<BackupFolder[]> => http("/api/plugins/backups");
+
 /** `backup`: the folder the user's changes to the plugin's files moved to. */
 export const uninstallPlugin = (id: string): Promise<{ ok: boolean; backup?: string | null }> =>
   http(`/api/plugins/${encodeURIComponent(id)}/uninstall`, { method: "POST" });

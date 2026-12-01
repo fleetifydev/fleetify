@@ -45,7 +45,8 @@ function localDetailFromInstall(install: PluginInstall, plugin_path: string): Pl
     source_id: install.source_id ?? "",
     source_name: "Installed",
     source_is_official: false,
-    path: install.plugin_path || plugin_path,
+    // An install with a source is at its own path (empty for a root install).
+    path: install.source_id ? (install.plugin_path ?? "") : (install.plugin_path || plugin_path),
     manifest: install.manifest,
     readme_md: null,
     changelog_md: null,
@@ -72,12 +73,15 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
     // source that was removed). Render those from the local install record
     // instead of fetching — and fall back to it if a marketplace fetch
     // fails for any other reason (offline, deleted source).
-    const local = installs.find(
-      i => i.plugin_path === plugin_path
-        || i.plugin_name === plugin_path
-        || i.manifest?.name === plugin_path,
-    );
     const noSource = !source_id || source_id === "undefined";
+    // With a source, only an install from that source counts; its path may
+    // come as its own (empty for a root install) or as its name.
+    const local = installs.find(i => (!noSource && i.source_id)
+      ? i.source_id === source_id
+        && ((i.plugin_path ?? "") === plugin_path || i.plugin_name === plugin_path)
+      : i.plugin_path === plugin_path
+        || i.plugin_name === plugin_path
+        || i.manifest?.name === plugin_path);
     if (noSource) {
       if (local) setDetail(localDetailFromInstall(local, plugin_path));
       else setError("Plugin not found");

@@ -7,6 +7,10 @@ const { applyUpdateMock, fetchInstallsMock, listCatalogMock, uninstallMock, setM
   uninstallMock: vi.fn(),
   setMasterEnabledMock: vi.fn(),
 }));
+const { installPluginMock, listBackupsMock } = vi.hoisted(() => ({
+  installPluginMock: vi.fn(),
+  listBackupsMock: vi.fn(),
+}));
 
 // The plugin-store does `import * as api from "@/lib/plugin-api"`, so the mock
 // factory must export EVERY symbol the store touches off that namespace — any
@@ -17,7 +21,8 @@ vi.mock("@/lib/plugin-api", () => ({
   listCatalog: listCatalogMock,
   fetchSources: vi.fn().mockResolvedValue([]),
   setAutoUpdate: vi.fn(),
-  installPlugin: vi.fn(),
+  installPlugin: installPluginMock,
+  listBackups: listBackupsMock,
   uninstallPlugin: uninstallMock,
   uninstallScope: vi.fn(),
   setMasterEnabled: setMasterEnabledMock,
@@ -173,5 +178,17 @@ describe("autoUpdateSweep", () => {
     ]);
     usePluginStore.getState().dismissBackupNotice("gone");
     expect(usePluginStore.getState().backupNotices.map(n => n.id)).toEqual(["safe", "off"]);
+  });
+
+  it("records the backup an install reports, and loads the list of backups", async () => {
+    installPluginMock.mockResolvedValue({ install_id: "again", plugin_name: "again", version: "1", backup: "/b/5" });
+    listBackupsMock.mockResolvedValue([{ plugin: "again", path: "/b/5", time: "2026-12-01T10:00:00+00:00" }]);
+    await usePluginStore.getState().install({
+      source_id: "s", plugin_path: "again", scope: { scope_type: "user", scope_id: null },
+    });
+    expect(usePluginStore.getState().backupNotices).toEqual([{ id: "again", path: "/b/5" }]);
+    expect(usePluginStore.getState().backups).toEqual([
+      { plugin: "again", path: "/b/5", time: "2026-12-01T10:00:00+00:00" },
+    ]);
   });
 });

@@ -73,7 +73,7 @@ describe("PluginDetailPage Update", () => {
     usePluginStore.setState({
       installs: [installed],
       catalog: [{ source_id: "s", source_name: "Src", source_is_official: false, path: "alpha", featured: false, manifest: manifest("0.2.0") }],
-      heldUpdates: {}, updateReviews: [], backupNotices: [],
+      heldUpdates: {}, updateReviews: [], backupNotices: [], backups: [],
     });
   });
 
@@ -127,5 +127,16 @@ describe("PluginDetailPage Update", () => {
     await screen.findByText("v0.2.0");
     expect(screen.queryByText("Update to v0.2.0")).not.toBeInTheDocument();
     expect(screen.queryByText("Uninstall")).not.toBeInTheDocument();
+  });
+
+  it("shows a root-installed plugin as installed when the marketplace can't be reached", async () => {
+    const root = { ...installed, plugin_path: null };
+    usePluginStore.setState({ installs: [root], catalog: [] });
+    api.getPluginDetail.mockRejectedValue(new Error("offline"));
+    for (const path of ["", "alpha"]) {
+      const { unmount } = render(<PluginDetailPage source_id="s" plugin_path={path} onBack={() => {}} />);
+      expect(await screen.findByText("Uninstall")).toBeInTheDocument();
+      unmount();
+    }
   });
 });
