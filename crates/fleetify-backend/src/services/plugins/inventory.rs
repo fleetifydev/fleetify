@@ -64,6 +64,10 @@ pub struct Inventory {
     /// A digest of each hook (file or folder), by `<agent folder>/<name>`.
     #[serde(skip)]
     hook_digests: BTreeMap<String, String>,
+    /// A digest of each command file, by `<agent folder>/<dir>/<name>`: an
+    /// agent reads its own folder's copy, so each is reviewed on its own.
+    #[serde(skip)]
+    command_digests: BTreeMap<String, String>,
     /// The agents the manifest installs for, and the secrets it requires.
     #[serde(skip)]
     providers: Vec<String>,
@@ -121,7 +125,18 @@ pub fn read(root: &Path) -> std::io::Result<Inventory> {
             command_dirs.push(base.join("prompts"));
         }
         for d in command_dirs {
-            commands.extend(stems_with_ext(&d, &["md"])?);
+            let dir_name = file_name(&d).unwrap_or_default();
+            for p in entries(&d)? {
+                let is_md = p.extension().and_then(|e| e.to_str()) == Some("md");
+                let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if p.is_file() && is_md {
+                    commands.insert(stem.to_string());
+                    inv.command_digests
+                        .insert(format!("{vendor}/{dir_name}/{stem}"), file_digest(&p)?);
+                }
+            }
         }
         subagents.extend(stems_with_ext(&base.join("agents"), &["md"])?);
         for hook in entries(&base.join("hooks"))? {
@@ -213,10 +228,18 @@ fn is_hook_file(rel: &str) -> bool {
 }
 
 /// A command file (`.<agent>/commands/x.md`, Codex `.codex/prompts/x.md`):
-/// a new one is reported as a new command.
+/// reported as a command, by `<agent folder>/<dir>/<name>`.
 fn is_command_file(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
-    parts.len() == 3 && parts[0].starts_with('.') && matches!(parts[1], "commands" | "prompts")
+    let [folder, dir, file] = parts.as_slice() else {
+        return false;
+    };
+    let Some(vendor) = folder.strip_prefix('.') else {
+        return false;
+    };
+    vendor_dirs().contains(&vendor)
+        && (*dir == "commands" || (vendor == "codex" && *dir == "prompts"))
+        && file.ends_with(".md")
 }
 
 fn mcp_server(name: &str, def: &Value) -> McpServer {
@@ -445,7 +468,7 @@ pub fn excess(inv: &Inventory, declared: &Declares) -> Vec<Excess> {
 /// What an update changes that could run or steer code, for an update
 /// nobody is watching: MCP servers added or redefined (naming the settings
 /// that decide what runs), more agents to install for, new required
-/// secrets, new commands, hooks added or changed, and any other file added
+/// secrets, commands and hooks added or changed, and any other file added
 /// or changed except the plugin's root-level docs and images. Markdown
 /// counts too: a skill's or command's body is what the agent follows.
 /// Removed files need no review.
@@ -496,9 +519,11 @@ pub fn changes_needing_review(old: &Inventory, new: &Inventory) -> Vec<String> {
             out.push(format!("requires the new secret {k}"));
         }
     }
-    for c in &new.commands {
-        if !old.commands.contains(c) {
-            out.push(format!("adds the command {c}"));
+    for (cmd, digest) in &new.command_digests {
+        match old.command_digests.get(cmd) {
+            None => out.push(format!("adds the command {cmd}")),
+            Some(before) if before != digest => out.push(format!("changes the command {cmd}")),
+            Some(_) => {}
         }
     }
     for (hook, digest) in &new.hook_digests {
@@ -509,12 +534,15 @@ pub fn changes_needing_review(old: &Inventory, new: &Inventory) -> Vec<String> {
         }
     }
     for (path, digest) in &new.tree {
-        if path == MANIFEST || path == "mcp.json" || is_root_doc(path) || is_hook_file(path) {
+        if path == MANIFEST
+            || path == "mcp.json"
+            || is_root_doc(path)
+            || is_hook_file(path)
+            || is_command_file(path)
+        {
             continue;
         }
         match old.tree.get(path) {
-            // Reported above as a new command.
-            None if is_command_file(path) => {}
             None => out.push(format!("adds {path}")),
             Some(before) if before == digest => {}
             Some(_) => out.push(format!("changes {path}")),
@@ -790,15 +818,34 @@ mod tests {
                 "changes what the MCP server local runs (args, headersHelper)",
                 "installs for more agents (opencode)",
                 "requires the new secret K",
-                "adds the command z",
+                "changes the command claude/commands/x",
+                "adds the command claude/commands/z",
                 "adds the hook github-copilot/new.json",
                 "changes the hook hermes/audit",
-                "changes .claude/commands/x.md",
                 "adds .kimi/skills/c/SKILL.md",
                 "changes .opencode/agents/r.md",
                 "adds docs/README.md",
                 "changes templates/t.json",
                 "adds workflows/w.md",
+            ]
+        );
+    }
+
+    /// Regression: commands were compared by name alone, so a new command
+    /// file for another agent under a name already used passed unreviewed,
+    /// and that agent's own folder is the one it reads.
+    #[test]
+    fn a_command_added_for_another_agent_is_reviewed() {
+        let tmp = tempfile::tempdir().unwrap();
+        sample(tmp.path());
+        let old = read(tmp.path()).unwrap();
+        write(&tmp.path().join(".opencode/commands/x.md"), "another body");
+        write(&tmp.path().join(".codex/prompts/x.md"), "another body");
+        assert_eq!(
+            changes_needing_review(&old, &read(tmp.path()).unwrap()),
+            [
+                "adds the command codex/prompts/x",
+                "adds the command opencode/commands/x",
             ]
         );
     }

@@ -1839,7 +1839,7 @@ mod tests {
             reasons,
             [
                 "changes what the MCP server demo_srv runs (command)",
-                "adds the command more"
+                "adds the command claude/commands/more"
             ]
         );
         let installed = manifest::parse_plugin(&plugins_dir().join("demo")).unwrap();
