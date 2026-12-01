@@ -160,8 +160,9 @@ of the session: a Codex command with the same params (the command, its folder, a
 or extra permissions: everything but ids and fields that only describe it, so an unknown field asks
 again), a Codex permissions grant in the same folder, a Codex patch with the same paths, change
 types and renames,
-an ACP call with the same `rawInput` (less descriptions and timeouts), or locations when it has no
-`rawInput`. It never covers a tool or a protocol method on its own. The backend keeps the key with
+an ACP call with the same `rawInput` (less descriptions and timeouts when the call is a command:
+for an MCP tool a description is often the content), or, for a call on paths (read, edit, delete,
+move, search) with no `rawInput`, the same locations. It never covers a tool or a protocol method on its own. The backend keeps the key with
 the pending request and records that key; the reply carries no tool name.
 
 A call can be always-allowed (`can_always_allow`) only when its bridge's parser built such a
@@ -172,8 +173,9 @@ offers no "Always allow": a request in a shape its bridge doesn't document, an A
 empty `rawInput` and no locations or with only a title, a Codex file change (no paths), a grant over
 a whole root, or a question. The browser's `eval`, which runs any script in whatever page the
 browser is on, is never always-allowed, whatever key it would have, however the agent reports it:
-by name, by an ACP call's title, by a raw input with a `script` beside the word `eval`, or by a
-Codex call's `server` and `tool`.
+by name, by an ACP call's title or name, by a raw input (or its `arguments`) with a `script` beside a
+label that mentions `eval` or `fleet_browser`, or by a `server` and `tool` in Codex's params or
+`item` or in an ACP call's raw input.
 
 ---
 

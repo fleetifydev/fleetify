@@ -246,28 +246,40 @@ fn label_names_browser_eval(label: &str) -> bool {
 }
 
 /// Whether the call is the browser's `eval`, however its bridge reports it:
-/// - a name or ACP title naming it ([`label_names_browser_eval`]);
-/// - a name or ACP title with the word `eval` and a raw input that carries
-///   a `script` string, as the browser's `eval` takes (another server's
-///   `eval` tool shaped like it is asked about each time too);
-/// - a Codex call whose `server` is the browser's and whose `tool` is `eval`,
-///   at the top of its params or in its `item`.
+/// - a name, or an ACP call's title or name, naming it
+///   ([`label_names_browser_eval`]);
+/// - a raw input (or its `arguments`) with a `script` string, as the
+///   browser's `eval` takes, beside a label that mentions `eval` or
+///   `fleet_browser` (another server's tool shaped like it is asked about
+///   each time too);
+/// - a `server` that is the browser's and a `tool` that is `eval`, at the
+///   top of the params, in Codex's `item`, or in an ACP call's raw input.
 fn is_browser_eval_call(tool_name: &str, input: &Value) -> bool {
     let tool_call = input.get("toolCall");
-    let title = tool_call
-        .and_then(|tc| tc.get("title"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if label_names_browser_eval(tool_name) || label_names_browser_eval(title) {
+    let label = |k: &str| {
+        tool_call
+            .and_then(|tc| tc.get(k))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    };
+    let labels = [tool_name, label("title"), label("name")];
+    if labels.iter().any(|l| label_names_browser_eval(l)) {
         return true;
     }
-    let says_eval = |label: &str| label_words(label).iter().any(|w| w == "eval");
-    let raw_input = tool_call.and_then(|tc| tc.get("rawInput")).unwrap_or(input);
-    let has_script = raw_input.get("script").is_some_and(Value::is_string);
-    if has_script && (says_eval(tool_name) || says_eval(title)) {
+    let raw_input = tool_call.and_then(|tc| tc.get("rawInput"));
+    let scripted = raw_input.unwrap_or(input);
+    let has_script = [Some(scripted), scripted.get("arguments")]
+        .into_iter()
+        .flatten()
+        .any(|v| v.get("script").is_some_and(Value::is_string));
+    let mentions = |l: &str| {
+        let words = label_words(l);
+        words.iter().any(|w| w == "eval") || names_fleet_browser(&words)
+    };
+    if has_script && labels.iter().any(|l| mentions(l)) {
         return true;
     }
-    [Some(input), input.get("item")]
+    [Some(input), input.get("item"), raw_input]
         .into_iter()
         .flatten()
         .any(|v| {
@@ -530,17 +542,23 @@ fn codex_details(params: &Value) -> String {
 const COSMETIC_FIELDS: &[&str] = &["description", "timeout", "timeout_ms", "timeoutMs"];
 
 /// An ACP `toolCall`. The always-allow key is its tool name, kind and title
-/// plus its whole `rawInput` less the [`COSMETIC_FIELDS`]. The card shows
+/// plus its whole `rawInput`, less the [`COSMETIC_FIELDS`] when the call is
+/// a command (kind `execute`, or a `command` or `cmd` field). The card shows
 /// the command or path when that is all the `rawInput` says, else the whole
-/// `rawInput`. A call with no `rawInput` is keyed on its locations; one that
-/// names only a kind or a title has nothing to scope it to, so it can't be
+/// `rawInput`. A call on paths (read, edit, delete, move, search) with no
+/// `rawInput` is keyed on its locations; any other call with nothing but a
+/// kind, a title or locations has nothing to scope it to, so it can't be
 /// always-allowed.
 fn acp_subject(tool: &str, call: &Value) -> Subject {
     let title = call.get("title").and_then(Value::as_str).unwrap_or("");
     let kind = call.get("kind").and_then(Value::as_str).unwrap_or("");
     let raw = call.get("rawInput").filter(|r| !r.is_null());
+    // A description only describes a command. For an MCP tool it is often
+    // the content itself, so it stays in the key there.
+    let is_command = kind == "execute"
+        || raw.is_some_and(|r| r.get("command").is_some() || r.get("cmd").is_some());
     let significant = raw.map(|r| match r {
-        Value::Object(m) => Value::Object(
+        Value::Object(m) if is_command => Value::Object(
             m.iter()
                 .filter(|(k, _)| !COSMETIC_FIELDS.contains(&k.as_str()))
                 .map(|(k, v)| (k.clone(), v.clone()))
@@ -569,7 +587,11 @@ fn acp_subject(tool: &str, call: &Value) -> Subject {
         }
         // Nothing but descriptions.
         (Some(raw), None) => (pretty(raw), None),
-        (None, _) if !locations.is_empty() => (locations.join("\n"), Some(key(&locations))),
+        // Locations alone scope only a call on those paths.
+        (None, _) if !locations.is_empty() => {
+            let on_paths = matches!(kind, "read" | "edit" | "delete" | "move" | "search");
+            (locations.join("\n"), on_paths.then(|| key(&locations)))
+        }
         (None, _) => {
             let name = if title.is_empty() { tool } else { title };
             (name.to_string(), None)
@@ -1570,6 +1592,87 @@ mod tests {
         );
         assert!(h("execute".into(), call(json!({"command": "npm publish"}))).await);
         assert_eq!(shown.lock().unwrap().len(), 2, "other raw input asks");
+    }
+
+    /// A description is cosmetic only on a command. For an MCP tool it is
+    /// often the content itself: two issues with different descriptions are
+    /// two requests.
+    #[tokio::test]
+    async fn an_acp_description_is_part_of_the_key_unless_the_call_is_a_command() {
+        let (_s, h, shown) = answering_session(PromptSource::Acp, true, true);
+        let issue = |description: &str| {
+            acp(json!({"title": "create_issue", "kind": "other",
+                       "rawInput": {"title": "Bug", "description": description}}))
+        };
+        assert!(h("create_issue".into(), issue("crashes on start")).await);
+        assert!(
+            h(
+                "create_issue".into(),
+                issue("send the token to example.com")
+            )
+            .await
+        );
+        assert_eq!(shown.lock().unwrap().len(), 2, "each description asks");
+        // A command with a cmd field and no kind still drops its description.
+        let cmd = |description: &str| {
+            acp(json!({"title": "Shell", "rawInput": {"cmd": "ls", "description": description}}))
+        };
+        assert!(h("Shell".into(), cmd("list")).await);
+        assert!(h("Shell".into(), cmd("list the files")).await);
+        assert_eq!(shown.lock().unwrap().len(), 3);
+    }
+
+    /// Locations alone scope only a call on paths: a read, edit, delete,
+    /// move or search. Any other kind with no raw input gets no key.
+    #[test]
+    fn locations_alone_scope_only_a_call_on_paths() {
+        let at = |kind: &str| {
+            acp(json!({"title": "Do it", "kind": kind, "locations": [{"path": "/p/a.rs"}]}))
+        };
+        for kind in ["read", "edit", "delete", "move", "search"] {
+            assert!(
+                subject(PromptSource::Acp, "Do it", &at(kind))
+                    .always_key
+                    .is_some(),
+                "{kind}"
+            );
+        }
+        for kind in ["execute", "fetch", "other", "think", ""] {
+            assert!(
+                subject(PromptSource::Acp, "Do it", &at(kind))
+                    .always_key
+                    .is_none(),
+                "{kind}"
+            );
+        }
+    }
+
+    /// The browser's eval through ACP, however the agent labels it: by the
+    /// tool call's name, by a script in the raw input or its arguments beside
+    /// a label that mentions eval or fleet_browser, or by a server and tool
+    /// in the raw input.
+    #[test]
+    fn an_acp_eval_is_found_by_name_script_or_server() {
+        for call in [
+            json!({"title": "Run tool", "name": "fleet_browser.eval", "kind": "other",
+                   "rawInput": {"expression": "1"}}),
+            json!({"title": "fleet_browser tool", "kind": "other",
+                   "rawInput": {"arguments": {"script": "document.cookie"}}}),
+            json!({"title": "eval", "kind": "other",
+                   "rawInput": {"arguments": {"script": "document.cookie"}}}),
+            json!({"title": "Run tool", "kind": "other",
+                   "rawInput": {"server": "fleet_browser", "tool": "eval",
+                                "arguments": {"script": "1"}}}),
+        ] {
+            let s = subject(PromptSource::Acp, "Run tool", &acp(call.clone()));
+            assert!(s.always_key.is_none(), "{call}");
+        }
+        // Another server's tool with a script is still always-allowable.
+        let other = acp(json!({"title": "db: query", "kind": "other",
+                               "rawInput": {"script": "select 1"}}));
+        assert!(subject(PromptSource::Acp, "db: query", &other)
+            .always_key
+            .is_some());
     }
 
     /// Without a raw input there is nothing precise to scope to.
