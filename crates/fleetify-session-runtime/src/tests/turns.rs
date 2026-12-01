@@ -1192,6 +1192,70 @@ async fn interrupt_and_stop_apply_when_the_log_cannot_be_read() {
 }
 
 #[tokio::test]
+async fn a_late_interrupt_is_refused_when_the_log_cannot_be_read_too() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_reads(true);
+    let late = Command {
+        expires_at_ms: h.clock.now_ms() - 1,
+        ..op("i1", Op::Interrupt)
+    };
+    assert_eq!(
+        h.rt.command("s1", late).await,
+        CommandOutcome::Rejected(RejectReason::Expired)
+    );
+    assert_eq!(h.rt.state("s1").await, SessionState::Running);
+    h.store.fail_reads(false);
+    h.driver.release();
+    settle(&h.rt, "s1", SessionState::Idle).await;
+    assert_eq!(h.driver.interrupts(), 0, "the turn ran to its end");
+}
+
+#[tokio::test]
+async fn a_stop_from_another_owner_is_refused_when_the_log_cannot_be_read_too() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_reads(true);
+    let stale = Command {
+        owner_epoch: Some(7), // the session's is 0
+        ..op("x1", Op::Stop)
+    };
+    assert_eq!(
+        h.rt.command("s1", stale).await,
+        CommandOutcome::Rejected(RejectReason::StaleOwner)
+    );
+    assert_eq!(h.rt.state("s1").await, SessionState::Running);
+    h.store.fail_reads(false);
+    h.driver.release();
+    settle(&h.rt, "s1", SessionState::Idle).await;
+    assert_eq!(h.driver.stops(), 0, "the turn ran to its end");
+}
+
+#[tokio::test]
+async fn a_current_stop_on_time_still_applies_when_the_log_cannot_be_read() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_reads(true);
+    let current = Command {
+        owner_epoch: Some(0),
+        expires_at_ms: h.clock.now_ms(), // a command arriving at its expiry is on time
+        ..op("x1", Op::Stop)
+    };
+    assert!(matches!(
+        h.rt.command("s1", current).await,
+        CommandOutcome::Accepted { queued: false, .. }
+    ));
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+    h.store.fail_reads(false);
+}
+
+#[tokio::test]
 async fn waits_too_long_to_count_from_now_never_end_the_actor() {
     let h = harness_with(RuntimeConfig {
         idle_evict: Duration::MAX,

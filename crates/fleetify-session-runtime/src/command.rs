@@ -160,16 +160,22 @@ pub async fn admit(
     if let Some(pos) = store.command_pos(session_id, &cmd.id).await? {
         return Ok(Admission::Duplicate(pos));
     }
+    Ok(admit_unrecorded(meta, cmd, now_ms))
+}
+
+/// [`admit`]'s checks after the first, for a command the log hasn't recorded
+/// or whose ID couldn't be looked up: expiry, then owner epoch.
+pub(crate) fn admit_unrecorded(meta: &SessionMeta, cmd: &Command, now_ms: i64) -> Admission {
     if now_ms > cmd.expires_at_ms {
-        return Ok(Admission::Rejected(RejectReason::Expired));
+        return Admission::Rejected(RejectReason::Expired);
     }
     if cmd
         .owner_epoch
         .is_some_and(|epoch| epoch != meta.owner_epoch)
     {
-        return Ok(Admission::Rejected(RejectReason::StaleOwner));
+        return Admission::Rejected(RejectReason::StaleOwner);
     }
-    Ok(Admission::Fresh)
+    Admission::Fresh
 }
 
 #[cfg(test)]

@@ -25,7 +25,9 @@ use tokio::time::Instant;
 
 use crate::clock::Clock;
 use crate::coalesce::{is_chunk, Coalescer};
-use crate::command::{admit, Admission, Command, CommandOutcome, ControlOp, Op, RejectReason};
+use crate::command::{
+    admit, admit_unrecorded, Admission, Command, CommandOutcome, ControlOp, Op, RejectReason,
+};
 use crate::driver::{Emitter, Port, TurnContext, TurnDriver, TurnEnd, TurnInput, TurnMsg};
 use crate::log::{LogPos, LogStore, LogWriter, Record, RecordKind, StoreError};
 use crate::prompt::{Opened, PromptSpec, Prompts, Resolver};
@@ -515,32 +517,30 @@ impl Actor {
 
     async fn command(&mut self, cmd: Command, reply: oneshot::Sender<CommandOutcome>) {
         let kind = cmd.op.kind();
-        let admission = admit(
+        let now = self.now();
+        let refuse = |reply: oneshot::Sender<CommandOutcome>, reason| {
+            let _ = reply.send(CommandOutcome::Rejected(reason));
+        };
+        let admission = match admit(
             &self.shared.store,
             &self.session_id,
             self.writer.meta(),
             &cmd,
-            self.now(),
+            now,
         )
-        .await;
-        let refuse = |reply: oneshot::Sender<CommandOutcome>, reason| {
-            let _ = reply.send(CommandOutcome::Rejected(reason));
-        };
-        match admission {
-            Ok(Admission::Fresh) => {}
-            Ok(Admission::Duplicate(pos)) => {
-                let _ = reply.send(CommandOutcome::Duplicate { pos });
-                return;
-            }
-            Ok(Admission::Rejected(reason)) => return refuse(reply, reason),
+        .await
+        {
+            Ok(admission) => admission,
             // A person must always be able to end a turn, and an Interrupt or
             // a Stop carried out twice does no harm, so one whose ID can't be
-            // looked up is taken as new.
+            // looked up is judged as one the log hasn't recorded: still
+            // refused when late or from another owner.
             Err(error) if matches!(cmd.op, Op::Interrupt | Op::Stop) => {
                 tracing::warn!(
                     session_id = %self.session_id, command_id = %cmd.id, kind, %error,
-                    "a command couldn't be checked against the log; it is carried out as new"
+                    "a command couldn't be checked against the log; it is judged as new"
                 );
+                admit_unrecorded(self.writer.meta(), &cmd, now)
             }
             Err(error) => {
                 tracing::warn!(
@@ -549,6 +549,14 @@ impl Actor {
                 );
                 return refuse(reply, RejectReason::NotReady);
             }
+        };
+        match admission {
+            Admission::Fresh => {}
+            Admission::Duplicate(pos) => {
+                let _ = reply.send(CommandOutcome::Duplicate { pos });
+                return;
+            }
+            Admission::Rejected(reason) => return refuse(reply, reason),
         }
         let Command {
             id,
