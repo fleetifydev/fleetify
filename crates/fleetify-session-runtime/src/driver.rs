@@ -141,8 +141,9 @@ pub enum TurnEnd {
     Failed { stage: FailStage, reason: String },
 }
 
-/// What a host implements to run turns. The runtime calls it from the
-/// session's actor; each method gets the session's ID.
+/// What a host implements to run turns. Each call runs in a task of its own,
+/// so the session's actor never waits on one, and each method gets the
+/// session's ID.
 #[async_trait::async_trait]
 pub trait TurnDriver: Send + Sync + 'static {
     /// Runs one turn to its end. It runs in a task of its own, which is
@@ -161,6 +162,9 @@ pub trait TurnDriver: Send + Sync + 'static {
     /// own; until it returns, no turn starts and the session's later controls
     /// wait, so commands apply in order. A Stop stops waiting for it.
     ///
-    /// `Ok(Some(frame))` is published to the session; `Err(text)` becomes an `error` frame.
+    /// Its result is published to the session when it arrives, also after a
+    /// Stop stopped waiting: `Ok(Some(frame))` as that frame, `Err(text)` as
+    /// an `error` frame. `Ok(None)`, or a control that panics, publishes
+    /// nothing.
     async fn control(&self, session_id: &str, op: ControlOp) -> Result<Option<Value>, String>;
 }

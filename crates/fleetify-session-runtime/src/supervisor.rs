@@ -271,6 +271,12 @@ impl Supervisor {
     /// returned, without waiting for the turn to finish; a Stop also asks the
     /// driver to stop the session's container.
     ///
+    /// Once the grace after an Interrupt or a Stop has run out, the session
+    /// ends the turn whether or not its runner has finished, and the next
+    /// turn may start: `interrupt` has to really end the runner, not merely
+    /// ask it to. It must not call this session's [`stop`](Self::stop) or
+    /// [`interrupt`](Self::interrupt) itself.
+    ///
     /// A session that takes no turn (forgotten, archived, or after
     /// [`shutdown`](Self::shutdown)) gives a turn that has already ended, and
     /// so does a Stop that comes while this waits: the turn never starts.
@@ -412,7 +418,11 @@ impl Supervisor {
 }
 
 /// What Interrupt and Stop call to end an [`ExternalTurn`]: the host's own
-/// way to stop the runner that holds it.
+/// way to stop the runner that holds it. It runs in a task of its own, and
+/// has to really end the runner: once the grace after the Interrupt or Stop
+/// is over, the session ends the turn anyway. It must not call
+/// [`Supervisor::stop`] or [`Supervisor::interrupt`] for its own session,
+/// which would wait on it in turn until the grace ran out.
 pub type InterruptFn = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// A turn the host runs itself, holding the session's turn, from
@@ -421,8 +431,11 @@ pub type InterruptFn = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> 
 /// Its frames go through its [`emitter`](Self::emitter), and
 /// [`finish`](Self::finish) ends it as a turn ends: after a Stop the session
 /// is `stopped` whatever it ends with. Dropped without `finish`, it ends
-/// `failed` at the stage `agent` with the reason `turn dropped`. Once it has
-/// ended, its emitter does nothing.
+/// `failed` at the stage `agent` with the reason `turn dropped`. Once the
+/// grace after an Interrupt or a Stop has run out, the session ends it
+/// whether or not its runner is still going, so the runner's
+/// [`InterruptFn`] has to really stop it. Once it has ended, its emitter does
+/// nothing.
 #[must_use = "an external turn dropped without `finish` ends as failed"]
 pub struct ExternalTurn {
     emitter: Emitter,
@@ -452,6 +465,10 @@ impl ExternalTurn {
     /// session took no turn (it was forgotten or archived, or the runtime had
     /// shut down), or a Stop cancelled the wait. Its runner then runs nothing:
     /// the emitter reaches nothing and [`finish`](Self::finish) does nothing.
+    ///
+    /// It tells only how the turn stood at the hand-over: a turn handed over
+    /// live stays `false` here after an Interrupt, a Stop or the grace has
+    /// ended it.
     pub fn is_ended(&self) -> bool {
         self.end.is_none()
     }

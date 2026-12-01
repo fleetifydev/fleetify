@@ -21,11 +21,13 @@ pub enum SessionState {
     WaitingApproval,
     /// No turn: the session waits for a message.
     Idle,
-    /// A permission prompt went unanswered past its timeout, so the turn gave
-    /// up its slot; the prompt can still be answered.
+    /// A permission prompt went unanswered past its timeout and the turn was
+    /// set aside; the prompt can still be answered.
     Parked,
-    /// The turn was cut short, by Interrupt or because its process died. A new
-    /// message carries the session on.
+    /// The turn was cut short because the process running it went away: a
+    /// reconcile sets it, with the reason `process_restarted`. A new message
+    /// carries the session on. (A turn ended by Interrupt ends `idle`, with
+    /// the reason `interrupted_by_user`.)
     Interrupted,
     /// A cap on usage ended the turn.
     Capped,

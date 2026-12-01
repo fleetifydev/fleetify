@@ -94,7 +94,8 @@ fn write_sorted_json(value: &Value, out: &mut String) {
 }
 
 /// Hears a prompt's answer once: `Some(answer)`, or `None` when the prompt was
-/// cancelled.
+/// cancelled. Called by the prompts' owner, the session's actor, on its own
+/// task: it must not block or panic ([`PromptBook::adopt`]).
 pub type Resolver = Box<dyn FnOnce(Option<Value>) + Send>;
 
 /// What [`Prompts::open`] did with a prompt.
@@ -360,6 +361,10 @@ impl PromptBook {
     /// Puts `spec` to the person, and has `resolve` hear the answer instead of
     /// waiting for it: for a prompt whose answer goes to a callback of the
     /// agent's. `resolve` hears `None` at once when the turn has ended.
+    ///
+    /// `resolve` is called on the session's actor's task, which every command
+    /// and frame of the session goes through: it must hand the answer on and
+    /// return, never block or panic.
     pub async fn adopt(&self, spec: PromptSpec, resolve: Resolver) {
         self.port.send(TurnMsg::Ask(spec, resolve)).await;
     }

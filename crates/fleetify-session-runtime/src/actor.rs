@@ -1142,7 +1142,8 @@ impl Actor {
 
     /// A control has returned: publishes the driver's frame, or an `error`
     /// frame, also for a control a Stop let go of, then lets what waited on
-    /// it go on.
+    /// it go on. A control that panicked comes back as `Ok(None)` and
+    /// publishes nothing.
     async fn control_done(&mut self, call: u64, result: Result<Option<Value>, String>) {
         self.outstanding = self.outstanding.saturating_sub(1);
         match result {

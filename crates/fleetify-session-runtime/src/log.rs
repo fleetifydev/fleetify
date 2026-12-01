@@ -6,7 +6,8 @@
 //! [`LogStore::verify_chain`] can tell when a kept record was changed or
 //! removed.
 //!
-//! A [`LogWriter`] is the only writer of its session's records and meta row. It
+//! A [`LogWriter`] is the only writer of its session's records and meta row
+//! (while the runtime runs a session, its actor holds it). It
 //! numbers and hashes records as they are pushed, and a flush writes them with
 //! the meta row in one transaction. Records never flushed are lost with the
 //! process, so the next one starts a new epoch ([`LogWriter::bump_epoch`]) and
@@ -671,6 +672,12 @@ struct PendingCommand {
 
 /// The one writer of a session's log. It numbers and hashes each record as it
 /// is pushed and buffers it; [`flush`](Self::flush) makes the buffer durable.
+///
+/// There is one per session, owned by that session's actor while the
+/// [`Supervisor`](crate::Supervisor) runs it. A host must never load a second
+/// one for a session the runtime owns: the two would number records over each
+/// other and break the chain. Load one only for a session no supervisor is
+/// running.
 #[derive(Debug)]
 pub struct LogWriter {
     store: LogStore,
