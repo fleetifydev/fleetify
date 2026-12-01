@@ -9,7 +9,10 @@
 //! a window, and the console programs it starts share that console unless they
 //! ask for a new one, so they open no window either. The flag changes nothing
 //! for a GUI program (an editor, the file manager, a browser), which shows its
-//! windows as usual. On other platforms both are a plain `Command::new`.
+//! windows as usual. On Windows they also set `NoDefaultCurrentDirectoryInExePath`
+//! ([`NO_CWD_EXE_LOOKUP`]), so cmd.exe and the npm shims it runs don't pick
+//! a `node.exe` or `git.bat` up from a project folder. On other platforms both
+//! are a plain `Command::new`.
 //!
 //! The workspace's `clippy.toml` disallows `std::process::Command::new` and
 //! `tokio::process::Command::new`, so every child process in the workspace
@@ -31,6 +34,7 @@ pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
     #[allow(clippy::disallowed_methods)] // every other spawn goes through here
     let mut command = std::process::Command::new(program);
     hide_console_window(&mut command);
+    look_programs_up_on_path_only(&mut command);
     command
 }
 
@@ -42,6 +46,12 @@ pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(command(program))
 }
 
+/// Set in every child's environment on Windows: cmd.exe, and the npm shims
+/// it runs, then look a bare program name (`node`, `git`) up on PATH only,
+/// not first in the working directory, which is often a project folder.
+#[cfg(windows)]
+pub const NO_CWD_EXE_LOOKUP: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "1");
+
 #[cfg(windows)]
 fn hide_console_window(command: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
@@ -50,6 +60,14 @@ fn hide_console_window(command: &mut std::process::Command) {
 
 #[cfg(not(windows))]
 fn hide_console_window(_: &mut std::process::Command) {}
+
+#[cfg(windows)]
+fn look_programs_up_on_path_only(command: &mut std::process::Command) {
+    command.env(NO_CWD_EXE_LOOKUP.0, NO_CWD_EXE_LOOKUP.1);
+}
+
+#[cfg(not(windows))]
+fn look_programs_up_on_path_only(_: &mut std::process::Command) {}
 
 #[cfg(test)]
 mod tests {
@@ -66,6 +84,19 @@ mod tests {
         let command = command("git");
         assert_eq!(command.get_program(), "git");
         assert_eq!(command.get_args().len(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_child_looks_programs_up_on_path_only() {
+        let command = command("cmd");
+        let (name, value) = NO_CWD_EXE_LOOKUP;
+        assert!(
+            command
+                .get_envs()
+                .any(|(k, v)| k == name && v == Some(OsStr::new(value))),
+            "{name} isn't set"
+        );
     }
 
     #[cfg(feature = "tokio")]

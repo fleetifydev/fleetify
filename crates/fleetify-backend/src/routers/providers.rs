@@ -456,18 +456,11 @@ pub async fn prewarm_remote_catalog() {
 async fn discover_opencode_models() -> ModelList {
     let bin =
         cli_auth::resolve_bin("opencode", "opencode").unwrap_or_else(|| "opencode".to_string());
-    // npm ships a `.cmd`/`.ps1` shim on Windows; `cmd /C` runs it (CreateProcess
-    // can't exec a `.cmd` directly).
-    let lower = bin.to_ascii_lowercase();
-    let mut cmd = if cfg!(windows) && (lower.ends_with(".cmd") || lower.ends_with(".bat")) {
-        let mut c = tokio_command("cmd");
-        c.arg("/C").arg(&bin).arg("models");
-        c
-    } else {
-        let mut c = tokio_command(&bin);
-        c.arg("models");
-        c
-    };
+    // npm ships a `.cmd` shim on Windows. It too is spawned as itself: Rust
+    // runs a `.cmd` or `.bat` through cmd.exe with the escaping a batch file
+    // needs (`spawn::argv_for`).
+    let mut cmd = tokio_command(&bin);
+    cmd.arg("models");
     let out = match tokio::time::timeout(Duration::from_secs(15), cmd.output()).await {
         Ok(Ok(o)) if o.status.success() => o,
         _ => return Vec::new(),

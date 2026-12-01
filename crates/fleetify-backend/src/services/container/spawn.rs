@@ -61,38 +61,16 @@ fn program_for<'a>(req: &'a SpawnRequest<'a>) -> anyhow::Result<&'a str> {
     }
 }
 
-/// Windows batch shims (`cursor-agent.cmd`, `copilot.cmd`, …) cannot be
-/// exec'd by `CreateProcess`, so on the host they have to run through
-/// `cmd /C`.
-///
-/// Strictly host-only, which is why it lives on this branch rather than in
-/// each bridge: inside a container the binary is a real executable on PATH,
-/// and a `cmd /C` prefix would try to run Windows' shell inside a Linux
-/// container. Bridges that used to build the shim themselves leaked it into
-/// the container argv.
-fn wrap_host_shim(program: &str, args: &[String]) -> (String, Vec<String>) {
-    if cfg!(windows) && program.to_ascii_lowercase().ends_with(".cmd") {
-        let mut wrapped = Vec::with_capacity(args.len() + 2);
-        wrapped.push("/C".to_string());
-        wrapped.push(program.to_string());
-        wrapped.extend(args.iter().cloned());
-        return ("cmd".to_string(), wrapped);
-    }
-    (program.to_string(), args.to_vec())
-}
-
-/// Pure argv construction. `Local` → `[program, args…]` (through `cmd /C`
-/// when the host program is a batch shim); `Container` →
+/// Pure argv construction. `Local` → `[program, args…]`; `Container` →
 /// `docker exec -i -w <dir> -e K=V … <id> <binary> args…`.
+///
+/// A Windows batch shim on the host (`codex.cmd`, `copilot.cmd`, …) is the
+/// program itself, not `cmd /C <shim>`: Rust's `Command` runs a `.cmd` or
+/// `.bat` through `cmd.exe` with the escaping batch files need, and refuses
+/// an argument it can't pass safely. A hand-built `cmd /C` line got neither.
 pub fn argv_for(req: &SpawnRequest) -> anyhow::Result<Vec<String>> {
     let program = program_for(req)?;
-    match req.target {
-        ExecTarget::Local => {
-            let (prog, args) = wrap_host_shim(program, req.args);
-            build_argv(req.target, &prog, &args, req.envs).map_err(|e| anyhow::anyhow!(e))
-        }
-        _ => build_argv(req.target, program, req.args, req.envs).map_err(|e| anyhow::anyhow!(e)),
-    }
+    build_argv(req.target, program, req.args, req.envs).map_err(|e| anyhow::anyhow!(e))
 }
 
 /// The working directory to hand to the **agent**, as opposed to the one we
@@ -421,25 +399,56 @@ mod tests {
         assert_eq!(err.to_string(), "no ssh yet");
     }
 
-    /// A `.cmd` shim needs `cmd /C` on the host — CreateProcess cannot exec a
-    /// batch file directly.
+    /// A `.cmd` shim (npm's Codex, Copilot and OpenCode) is spawned as the
+    /// program itself. Rust's `Command` runs a batch file through `cmd.exe`
+    /// with its own escaping, which a hand-built `cmd /C <shim> args…` skipped:
+    /// an argument with a `"` and a `&` in it ran a second command.
     #[test]
-    #[cfg(windows)]
-    fn a_windows_shim_runs_through_cmd_on_the_host() {
+    fn a_windows_shim_is_spawned_directly_on_the_host() {
         let t = ExecTarget::Local;
-        let args = s(&["acp"]);
-        let argv = argv_for(&req(
-            &t,
-            "cursor-cli",
-            r"C:\Users\me\AppData\Local\cursor-agent\cursor-agent.cmd",
-            &args,
-            &[],
-        ))
-        .unwrap();
-        assert_eq!(argv[0], "cmd");
-        assert_eq!(argv[1], "/C");
-        assert!(argv[2].ends_with("cursor-agent.cmd"));
-        assert_eq!(argv[3], "acp");
+        for (provider, shim) in [
+            ("codex-cli", r"C:\Users\me\AppData\Roaming\npm\codex.cmd"),
+            (
+                "github-copilot",
+                r"C:\Users\me\AppData\Roaming\npm\copilot.CMD",
+            ),
+            ("opencode", r"C:\Users\me\AppData\Roaming\npm\opencode.cmd"),
+            (
+                "cursor-cli",
+                r"C:\Users\me\AppData\Local\cursor-agent\cursor-agent.cmd",
+            ),
+        ] {
+            let args = s(&["acp", r#"--model=x"&calc&""#]);
+            let argv = argv_for(&req(&t, provider, shim, &args, &[])).unwrap();
+            assert_eq!(argv, [shim, "acp", r#"--model=x"&calc&""#], "{provider}");
+            let cmd = command(&req(&t, provider, shim, &args, &[])).unwrap();
+            assert_eq!(cmd.as_std().get_program(), shim, "{provider}");
+        }
+    }
+
+    /// On Windows, the shim gets each argument as it was given, quotes and
+    /// `&` included, and nothing after a `&` runs as a command of its own.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_shim_gets_its_arguments_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("echo-args.cmd");
+        // `%1` keeps the quotes the argument came in, as npm's `%*` does.
+        std::fs::write(&shim, "@echo off\r\necho ARG=%1\r\n").unwrap();
+        let shim = shim.to_string_lossy().into_owned();
+        let t = ExecTarget::Local;
+        let args = s(&[r#"x"&echo INJECTED&""#]);
+        let out = command(&req(&t, "codex-cli", &shim, &args, &[]))
+            .unwrap()
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.lines().any(|l| l.trim() == "INJECTED"),
+            "a second command ran: {stdout}"
+        );
+        assert!(stdout.contains("ARG="), "{stdout}");
     }
 
     /// …and must NOT inside one. `cmd /C` would try to run Windows' shell in
