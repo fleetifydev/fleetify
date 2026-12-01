@@ -142,13 +142,19 @@ REST endpoint (`bridges/openai_compat.rs`), a different provider with no MCP pat
 
 ## 5. Resolving the sidecar binaries
 
-`mcp_registry::resolve_builtin_path(basename)` resolves a `fleet-*-mcp` binary at
-runtime, in order:
+`mcp_registry::resolve_builtin_sidecar(basename)` resolves a `fleet-*-mcp` binary
+at runtime, in order:
 
 1. **Beside the running executable** — `current_exe()`'s dir (the Tauri bundle
    layout, where `fleetify-app(.exe)` and the `fleet-*-mcp(.exe)` ship together).
-2. **`which::which(basename)`** — PATH (honors `PATHEXT` on Windows).
-3. **Bare basename** — last-resort fallback (errors at spawn if not on PATH).
+2. Debug builds only: **`which::which(basename)`** — PATH (honors `PATHEXT` on
+   Windows).
+3. Debug builds only: **bare basename** — last-resort fallback (errors at spawn
+   if not on PATH).
+
+A release build looks beside its executable and nowhere else. A sidecar that
+isn't there is left out of the session's MCP servers rather than started by bare
+name, which the agent CLI would look up on its own PATH.
 
 Because each worktree builds its own `target/`, every dev instance resolves its
 own copy of the sidecars — no cross-instance conflict. The release sidecar set is

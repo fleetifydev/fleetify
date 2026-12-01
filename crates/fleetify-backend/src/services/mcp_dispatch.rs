@@ -22,7 +22,8 @@ use crate::services::{codex_toml, mcp_registry, mcp_secrets};
 /// One Fleet built-in stdio MCP config blob. The basename → binary
 /// mapping moved here so codex/gemini can use the same lookup that
 /// ClaudeBridge used to own inline. Returns `None` when `name` is not
-/// one of the three known builtins.
+/// one of the known builtins, or when a release build doesn't have its
+/// sidecar (`mcp_registry::resolve_builtin_sidecar`).
 pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
     // Claude-only permission gate. Served IN-PROCESS by the backend's
     // MCP-over-HTTP endpoint (routers::internal::mcp_permission_*), NOT a
@@ -46,7 +47,9 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
         "fleet_browser" => "fleet-browser-mcp",
         _ => return None,
     };
-    let command = mcp_registry::resolve_builtin_path(basename);
+    // Not bundled next to a release build's executable: left out, never run
+    // by bare name.
+    let command = mcp_registry::resolve_builtin_sidecar(basename)?;
     let mut env = Map::new();
     env.insert(
         "FLEETIFY_SESSION_ID".into(),
