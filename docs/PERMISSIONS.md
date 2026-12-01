@@ -120,10 +120,10 @@ bridge does with it:
 
 | Rank | Meaning | Examples |
 |---|---|---|
-| read-only | reads, no edits or commands | Claude/Grok/Cursor `plan`, Codex `plan` (`never` + `read-only`), Perplexity |
+| read-only | reads, no edits or commands | Claude/Grok/Cursor `plan`, Codex `plan` (`never` + `read-only`) as the agent asking, Perplexity |
 | ask | asks before edits and commands | `default`, Cursor/Copilot/Kimi `ask`, Codex `untrusted`, Copilot/Kimi/Hermes/HTTP `plan` (run as ask), OpenCode `plan`, Antigravity `request-review`, Cursor/Kimi/Grok `acceptEdits` (their bridges ask for every tool) |
-| accept edits | edits without asking, or a middle tier | `acceptEdits` elsewhere, Codex `on-request`, Antigravity `proceed-in-sandbox` |
-| auto | runs tools without asking | `bypassPermissions`, Kimi `yolo`, Copilot `autopilot`, Antigravity `always-proceed`, Cursor/Grok `agent`, OpenCode `build`, Codex `never` |
+| accept edits | edits without asking, or a middle tier | `acceptEdits` elsewhere, Codex `on-request`, Antigravity `proceed-in-sandbox` as a target (as the agent asking it ranks ask: neither bridge acts on it) |
+| auto | runs tools without asking | `bypassPermissions`, Kimi `yolo`, Copilot `autopilot`, Antigravity `always-proceed`, Cursor/Grok `agent`, OpenCode `build`, Codex `never` (and Codex `plan` as a target) |
 
 - A mode a provider doesn't list ranks **auto** for the agent being started or handed work, and
   **read-only** for the agent asking. The bypass ids each bridge still honours
@@ -132,7 +132,9 @@ bridge does with it:
   routing can pick (`AUTO_ROUTE_TOOLS`): as a target it takes the highest rank the mode has there,
   as a caller the lowest.
 - Codex ranks its approval policy in the sandbox the session actually gets, so `plan` with a
-  `danger-full-access` sandbox override ranks auto.
+  `danger-full-access` sandbox override ranks auto. As a target, approval `never` ranks auto in any
+  sandbox: MCP tools run outside Codex's sandbox, every non-staff Codex session mounts
+  `fleet_browser` and the user's MCP servers, and under `never` Codex calls them without asking.
 - The caller ranks by what the user granted it. The target ranks by what it will do: in a
   container (any `docker` exec mode, with or without a container recorded yet) Claude and
   Antigravity skip their prompts and Codex runs without its own sandbox, so those count, and so

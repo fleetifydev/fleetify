@@ -435,14 +435,14 @@ pub fn rank_for(
     if crate::providers::find_provider(provider_id).is_none() {
         let ranks = AUTO_ROUTE_TOOLS
             .iter()
-            .map(|tool| known_rank(tool, mode, codex_sandbox).unwrap_or(side.unknown()));
+            .map(|tool| known_rank(side, tool, mode, codex_sandbox).unwrap_or(side.unknown()));
         let rank = match side {
             RankSide::Caller => ranks.min(),
             RankSide::Target => ranks.max(),
         };
         return rank.unwrap_or(side.unknown());
     }
-    known_rank(provider_id, mode, codex_sandbox).unwrap_or(side.unknown())
+    known_rank(side, provider_id, mode, codex_sandbox).unwrap_or(side.unknown())
 }
 
 /// The rank of `mode` as a target, with no sandbox override.
@@ -450,9 +450,10 @@ pub fn permission_rank(provider_id: &str, mode: &str) -> PermissionRank {
     rank_for(RankSide::Target, provider_id, mode, None)
 }
 
-/// The rank of `mode` on `provider_id`, or `None` when the provider doesn't
-/// know it.
+/// The rank of `mode` on `provider_id` for `side`, or `None` when the
+/// provider doesn't know it.
 fn known_rank(
+    side: RankSide,
     provider_id: &str,
     mode: &str,
     codex_sandbox: Option<&str>,
@@ -460,7 +461,18 @@ fn known_rank(
     match permission_capability(provider_id) {
         // No tools to authorize.
         PermissionCapability::None => Some(PermissionRank::ReadOnly),
-        PermissionCapability::ApprovalSandbox { .. } => codex_known_rank(mode, codex_sandbox),
+        PermissionCapability::ApprovalSandbox { .. } => codex_known_rank(side, mode, codex_sandbox),
+        // Neither Antigravity bridge acts on `proceed-in-sandbox` (the CLI
+        // runs it as `request-review`, the SDK as its chat tier), so the
+        // agent asking gets no more than asking from it. As a target it keeps
+        // the native tier's rank.
+        PermissionCapability::Modes { .. }
+            if side == RankSide::Caller
+                && mode == "proceed-in-sandbox"
+                && provider_id.starts_with("antigravity-") =>
+        {
+            Some(PermissionRank::Ask)
+        }
         PermissionCapability::Modes { modes, .. } => modes
             .iter()
             .find(|m| m.id == mode)
@@ -509,8 +521,22 @@ pub fn codex_rank(approval: &str, sandbox: &str) -> PermissionRank {
 /// The rank of a Codex session in `mode`, in the sandbox it gets: the
 /// session's override when Codex knows it, as the bridge applies it, else
 /// the mode's own. `None` for a mode Codex doesn't know.
-fn codex_known_rank(mode: &str, sandbox_override: Option<&str>) -> Option<PermissionRank> {
+///
+/// As a target, approval `never` ranks auto whatever the sandbox. Codex's
+/// sandbox covers its commands and edits, not MCP tools, which run outside
+/// it; every non-staff Codex session mounts `fleet_browser` and the user's
+/// MCP servers, and under `never` Codex calls them without asking (its MCP
+/// approvals never reach Fleetify's handler). As a caller it keeps the rank
+/// of what the user granted.
+fn codex_known_rank(
+    side: RankSide,
+    mode: &str,
+    sandbox_override: Option<&str>,
+) -> Option<PermissionRank> {
     let (approval, derived) = codex_policy(mode)?;
+    if side == RankSide::Target && approval == "never" {
+        return Some(PermissionRank::Auto);
+    }
     let sandbox = sandbox_override
         .filter(|s| CODEX_SANDBOXES.contains(s))
         .unwrap_or(derived);
@@ -722,8 +748,9 @@ mod tests {
             ("antigravity-cli", "request-review", Ask),
             ("antigravity-cli", "proceed-in-sandbox", AcceptEdits),
             ("antigravity-cli", "default", Ask),
-            // Codex, by approval policy in the mode's own sandbox.
-            ("codex-cli", "plan", ReadOnly),
+            // Codex, by approval policy in the mode's own sandbox; as a
+            // target, `never` (plan's policy) ranks auto.
+            ("codex-cli", "plan", Auto),
             ("codex-cli", "untrusted", Ask),
             ("codex-cli", "default", Ask),
             ("codex-cli", "on-request", AcceptEdits),
@@ -732,6 +759,57 @@ mod tests {
             ("perplexity", "bypassPermissions", ReadOnly),
         ] {
             assert_eq!(permission_rank(provider, mode), rank, "{provider} {mode}");
+        }
+    }
+
+    /// As a target, Codex in approval `never` runs MCP tools without asking,
+    /// outside its own sandbox, so it ranks auto whatever its sandbox. As a
+    /// caller it keeps what the user granted.
+    #[test]
+    fn codex_never_ranks_auto_as_a_target_whatever_its_sandbox() {
+        use PermissionRank::*;
+        use RankSide::*;
+        for (mode, sandbox) in [
+            ("plan", None),
+            ("never", Some("read-only")),
+            ("plan", Some("read-only")),
+            ("never", None),
+        ] {
+            assert_eq!(
+                rank_for(Target, "codex-cli", mode, sandbox),
+                Auto,
+                "{mode} {sandbox:?}"
+            );
+        }
+        assert_eq!(rank_for(Caller, "codex-cli", "plan", None), ReadOnly);
+        assert_eq!(
+            rank_for(Caller, "codex-cli", "never", Some("read-only")),
+            ReadOnly
+        );
+        // The other policies keep their rank on both sides.
+        assert_eq!(rank_for(Target, "codex-cli", "untrusted", None), Ask);
+        assert_eq!(
+            rank_for(Target, "codex-cli", "on-request", None),
+            AcceptEdits
+        );
+    }
+
+    /// Neither Antigravity bridge acts on `proceed-in-sandbox`, so the agent
+    /// asking gets no more than asking from it; as a target it keeps the
+    /// native tier's rank.
+    #[test]
+    fn proceed_in_sandbox_ranks_ask_for_a_caller() {
+        for provider in ["antigravity-cli", "antigravity-sdk"] {
+            assert_eq!(
+                rank_for(RankSide::Caller, provider, "proceed-in-sandbox", None),
+                PermissionRank::Ask,
+                "{provider}"
+            );
+            assert_eq!(
+                rank_for(RankSide::Target, provider, "proceed-in-sandbox", None),
+                PermissionRank::AcceptEdits,
+                "{provider}"
+            );
         }
     }
 
@@ -747,13 +825,22 @@ mod tests {
             Auto
         );
         assert_eq!(codex_session_rank("on-request", Some("read-only")), Ask);
-        assert_eq!(codex_session_rank("never", Some("read-only")), ReadOnly);
+        // As a target `never` ranks auto in any sandbox; as a caller the
+        // read-only sandbox keeps it read-only.
+        assert_eq!(codex_session_rank("never", Some("read-only")), Auto);
+        assert_eq!(
+            rank_for(RankSide::Caller, "codex-cli", "never", Some("read-only")),
+            ReadOnly
+        );
         assert_eq!(
             codex_session_rank("untrusted", Some("danger-full-access")),
             Ask
         );
         // An override Codex doesn't know is ignored, as the bridge ignores it.
-        assert_eq!(codex_session_rank("plan", Some("bogus")), ReadOnly);
+        assert_eq!(
+            rank_for(RankSide::Caller, "codex-cli", "plan", Some("bogus")),
+            ReadOnly
+        );
         assert_eq!(codex_session_rank("nope", None), Auto);
     }
 
@@ -765,7 +852,8 @@ mod tests {
         use PermissionRank::*;
         use RankSide::*;
         assert_eq!(permission_rank("auto", "default"), Ask);
-        assert_eq!(permission_rank("auto", "plan"), Ask);
+        // Codex's plan runs MCP tools without asking.
+        assert_eq!(permission_rank("auto", "plan"), Auto);
         assert_eq!(permission_rank("auto", "bypassPermissions"), Auto);
         assert_eq!(rank_for(Caller, "auto", "default", None), Ask);
         assert_eq!(rank_for(Caller, "auto", "plan", None), ReadOnly);
