@@ -1502,7 +1502,7 @@ class WSManager {
           tool_description: data.tool_description ?? undefined,
           command: data.command,
           input: data.input,
-          can_always_allow: data.can_always_allow,
+          can_always_allow: typeof data.can_always_allow === "boolean" ? data.can_always_allow : undefined,
         });
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
         break;

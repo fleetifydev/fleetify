@@ -44,6 +44,7 @@ import { HelpDialog } from "./help-dialog";
 import { listPrompts, resolvePromptArg } from "@/lib/prompts-api";
 import { buildElementContextBlock, elementRefLabel, elementRefTitle, mergePromptIntoDraft, type ElementRef } from "@/lib/element-ref";
 import { isTerminalLinked, PROVIDER_LOCKED, ENHANCE_UNAVAILABLE } from "@/lib/cli-sessions";
+import { canAlwaysAllow } from "@/lib/always-allow";
 
 /* ─────────────────── source kinds (Fleet hub) ─────────────────── */
 
@@ -1194,10 +1195,6 @@ export function ChatInput({
   const permVerb = permissionRequest
     ? (permissionRequest.tool_description ?? PERM_VERB[permTool] ?? humanizeToolName(permTool).toLowerCase())
     : "";
-  // One "Always allow" covers the tool plus this exact command or path. A
-  // prompt with nothing that narrow (a Codex file change names no paths)
-  // offers none, and Mod+Shift+Enter then allows it once.
-  const permCanAlwaysAllow = permissionRequest?.can_always_allow !== false;
   // Keyboard: Esc → deny, Mod+Enter → allow, Mod+Shift+Enter → always
   // allow, with Mod as the labels show it: ⌘ on macOS, Ctrl elsewhere
   // (`cardShortcut`). Pane guarded: a split view shows every pane's card at
@@ -1220,12 +1217,14 @@ export function ChatInput({
       if (!isOnScreen(wrapperRef.current)) return;
       e.preventDefault();
       if (shortcut === "deny") onPermissionDeny?.(permissionRequest.id, permissionRequest.tool_name);
-      else if (shortcut === "allowAlways" && permCanAlwaysAllow) onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
+      // A call the backend says can't be always-allowed: Mod+Shift+Enter
+      // allows it once (canAlwaysAllow).
+      else if (shortcut === "allowAlways" && canAlwaysAllow(permissionRequest)) onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
       else onPermissionAllow?.(permissionRequest.id, permissionRequest.tool_name);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [permissionRequest, permCanAlwaysAllow, paneIdx, onPermissionAllow, onPermissionAllowAlways, onPermissionDeny]);
+  }, [permissionRequest, paneIdx, onPermissionAllow, onPermissionAllowAlways, onPermissionDeny]);
   const askAnyPicked = askActive && (askQuestion?.questions ?? []).some((_, i) => (askSelected[i] ?? []).length > 0);
   const toggleAskOption = useCallback((qIdx: number, label: string, multi: boolean) => {
     setAskSelected(prev => {
@@ -1376,16 +1375,16 @@ export function ChatInput({
     take();
     return useChatStore.subscribe(take);
   }, [sessionId]);
-  // Returns null when the turn dispatched, else a human-readable reason the
-  // send had to fall back to staging.
-  const autoSendRef = useRef<(text: string) => string | null>(() => "composer not ready");
+  // A browser pick: the element becomes a chip and its prompt is staged in
+  // the input. It never sends the turn: the page in the browser panel can
+  // write and post a pick itself, so the user always presses Send here.
   useEffect(() => {
     const handler = (e: Event) => {
-      const d = (e as CustomEvent<Omit<ElementRef, "id"> & { prompt?: string; autosend?: boolean; sessionId?: string | null }>).detail;
+      const d = (e as CustomEvent<Omit<ElementRef, "id"> & { prompt?: unknown; sessionId?: string | null }>).detail;
       if (!d) return;
-      const { prompt: promptRaw, autosend, sessionId: target, ...fields } = d;
+      const { prompt: promptRaw, sessionId: target, ...fields } = d;
       if (!takesComposerEvent(target, sessionId, paneIdx)) return;
-      const typed = (promptRaw || "").trim();
+      const typed = (typeof promptRaw === "string" ? promptRaw : "").trim();
       // Sync the ref by hand so an immediate dispatch below sees the new chip
       // without waiting for React to flush state.
       const cur = elementRefsRef.current;
@@ -1394,21 +1393,9 @@ export function ChatInput({
         : [...cur, { ...fields, id: crypto.randomUUID(), selector: fields.selector || "element", text: fields.text || "", url: fields.url || "" }];
       elementRefsRef.current = next;
       setElementRefs(next);
-      const merged = mergePromptIntoDraft(valueRef.current, typed);
-      // The browser box's Send means "run the agent now". When a guard blocks
-      // (streaming, locked, refine card up, no session…) we fall back to
-      // staging — never queue a turn — and SAY so: a silent fallback reads
-      // as "the Send button is broken".
-      if (typed && autosend) {
-        const blocked = autoSendRef.current(merged);
-        if (!blocked) return;
-        console.warn("[browser-select] box send fell back to staging:", blocked);
-        setEnhanceToast(`Not sent — ${blocked}. Staged in the composer.`);
-      }
-      // Staging path: the typed question lands in the input rather than
-      // making the user retype it; append so picking a second element keeps
-      // the first.
-      if (typed) setValue(merged);
+      // The typed question lands in the input rather than making the user
+      // retype it; append so picking a second element keeps the first.
+      if (typed) setValue(mergePromptIntoDraft(valueRef.current, typed));
       requestAnimationFrame(() => ref.current?.focus());
     };
     window.addEventListener("fleet:add-element-ref", handler);
@@ -2230,27 +2217,6 @@ export function ChatInput({
     setEnhanceUndo(null); setEnhanceToast(null);
     if (ref.current) ref.current.style.height = "0px";
   }, [onSend, tool, sessionId, model]);
-
-  // Direct dispatch for the browser box's Send (reassigned every render so
-  // the once-registered element-ref handler always sees fresh guards).
-  // Bypasses Fleet refine on purpose — the user asked for the agent to run
-  // NOW; the refine card would turn "send" back into "stage". Session
-  // composers only: a control-center instance must never answer a
-  // browser-pane send.
-  useEffect(() => {
-    autoSendRef.current = (text: string): string | null => {
-      if (controlCenter) return "control-center composer";
-      if (!sessionId) return "no active session";
-      if (askQuestion) return "a question is waiting for an answer";
-      if (locked) return "composer is locked";
-      if (streaming) return "agent is still responding";
-      if (refining) return "refine in progress";
-      if (pendingRefine) return "refine card is open";
-      if (disabled) return "composer is disabled";
-      dispatchSend(text, attachments);
-      return null;
-    };
-  });
 
   /* ── submit ──
    * When Fleet co-pilot is active (agent session, not turned off),
@@ -3369,7 +3335,7 @@ export function ChatInput({
                       }}
                     >Allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd></button>
 
-                    {permCanAlwaysAllow && (
+                    {canAlwaysAllow(permissionRequest) && (
                       <button
                         onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
                         onMouseDown={e => e.preventDefault()}

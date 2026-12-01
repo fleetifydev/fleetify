@@ -33,6 +33,7 @@ permissions = [
   "allow-browser-embed-devtools",
   "allow-browser-embed-clear-data",
   "allow-browser-embed-close",
+  "allow-browser-url-app-ports",
   "allow-window-start-dragging",
   "allow-window-minimize",
   "allow-window-maximize",

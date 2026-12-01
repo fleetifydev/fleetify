@@ -498,8 +498,10 @@ export interface WSPermissionRequest {
   /** The input the tool runs with, for the card's full view: Claude's tool
    *  input, Codex's approval params, an ACP tool call's `rawInput`. */
   input?: unknown;
-  /** False when the prompt has nothing narrow enough to scope one "Always
-   *  allow" to; the card then offers none. */
+  /** Whether the card offers "Always allow", as the backend decided: false
+   *  for the browser's eval, for a name that is only a tool kind or a
+   *  protocol method, and for a prompt with nothing narrow enough to scope
+   *  one "Always allow" to. */
   can_always_allow?: boolean;
 }
 

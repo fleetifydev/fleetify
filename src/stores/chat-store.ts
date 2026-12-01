@@ -9,11 +9,12 @@ export interface PermissionRequest {
   tool_description?: string;
   /** What the user approves: the command, path or raw input, in full. */
   command: string;
-  /** The tool's whole input, when the backend sent it. */
+  /** The input the tool runs with, when the backend sent it. */
   input?: unknown;
-  /** False when one "Always allow" can't be scoped to this prompt, so the
-   *  card offers none. Absent means it can. An "Always allow" covers the
-   *  tool plus this exact command or path, never the tool alone. */
+  /** Whether the card offers "Always allow": the backend's decision
+   *  (`can_always_allow` on `tool_permission_request`, read through
+   *  `canAlwaysAllow`). Absent means yes. An "Always allow" covers the tool
+   *  plus this exact command or path, never the tool alone. */
   can_always_allow?: boolean;
   /** Wall-clock millis at which the request was registered. Captured
    *  ONCE in setPermissionRequest so any consumer rendering relative

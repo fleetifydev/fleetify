@@ -160,6 +160,12 @@ pub struct ServeOptions {
     pub routing_setup: services::routing::setup::RoutingSetup,
     /// This run's API token. The shell gives the same token to the renderer.
     pub api_token: access::ApiToken,
+    /// The origins the app's UI loads from besides the backend's own: in a
+    /// debug build, the Vite dev server's (`http://localhost:<VITE_PORT>`).
+    /// The access guard refuses a request whose `Origin` is neither one of
+    /// these nor the backend's ([`access::app_origins`]), and the
+    /// browser never opens their loopback ports ([`services::browser_url`]).
+    pub app_origins: Vec<String>,
 }
 
 impl ServeOptions {
@@ -172,6 +178,7 @@ impl ServeOptions {
             ui: None,
             routing_setup: services::routing::setup::RoutingSetup::default(),
             api_token,
+            app_origins: Vec::new(),
         }
     }
 }
@@ -224,6 +231,29 @@ fn resolve_db_path_in(configured: &str, home: &Path, noauth_on_shared_home: bool
     path.with_file_name(name)
 }
 
+/// The app's own loopback ports: the backend's, and the port of each of
+/// `app_origins` on a loopback host.
+fn app_loopback_ports(backend_port: u16, app_origins: &[String]) -> Vec<u16> {
+    let mut ports = vec![backend_port];
+    for origin in app_origins {
+        let Ok(url) = url::Url::parse(origin) else {
+            continue;
+        };
+        let loopback = match url.host() {
+            Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        };
+        if let Some(port) = url.port_or_known_default().filter(|_| loopback) {
+            if !ports.contains(&port) {
+                ports.push(port);
+            }
+        }
+    }
+    ports
+}
+
 /// Whether startup loads a `.env` file into the process environment. Only
 /// debug builds do. `dotenvy` searches the working directory and its
 /// ancestors, so a release build launched from a terminal inside some
@@ -250,6 +280,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         ui,
         routing_setup,
         api_token,
+        app_origins,
     } = opts;
     // Debug builds load the first `.env` found walking up from the working
     // directory (the workspace root's under `npm run dev:tauri`) into the
@@ -472,6 +503,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
             format!("http://127.0.0.1:{}", local_addr.port()),
         );
     }
+    // The browser never opens the backend itself, nor the dev server
+    // (services::browser_url).
+    services::browser_url::set_app_ports(app_loopback_ports(local_addr.port(), &app_origins));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
     let agent_scan_cache = state.agent_scan_cache.clone();
@@ -492,6 +526,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     );
     let policy = access::AccessPolicy {
         port: local_addr.port(),
+        origins: access::app_origins(local_addr.port(), &app_origins),
         token: api_token,
         token_required,
         refusal_log: Default::default(),
@@ -743,6 +778,29 @@ mod stale_state_tests {
             assert_eq!(count, stored, "{id}");
             assert_eq!(imported(&pool, id).await, holds, "{id}");
         }
+    }
+}
+
+#[cfg(test)]
+mod app_port_tests {
+    use super::app_loopback_ports;
+
+    #[test]
+    fn the_apps_loopback_ports_are_the_backends_and_its_loopback_origins() {
+        let origins = |list: &[&str]| list.iter().map(|o| o.to_string()).collect::<Vec<_>>();
+        assert_eq!(app_loopback_ports(8765, &[]), [8765]);
+        assert_eq!(
+            app_loopback_ports(8765, &origins(&["http://localhost:3000"])),
+            [8765, 3000]
+        );
+        assert_eq!(
+            app_loopback_ports(8765, &origins(&["http://127.0.0.1:8765"])),
+            [8765]
+        );
+        assert_eq!(
+            app_loopback_ports(8765, &origins(&["https://example.com", "not a url"])),
+            [8765]
+        );
     }
 }
 

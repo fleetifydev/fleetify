@@ -98,3 +98,24 @@ describe("sendPermissionResponse", () => {
     spy.mockRestore();
   });
 });
+
+describe("tool_permission_request from the browser branch", () => {
+  beforeEach(() => useChatStore.setState({ sessions: {} } as never));
+
+  it("keeps the backend's say on whether the call can be always-allowed", () => {
+    const event = (sid: string, data: Record<string, unknown>) =>
+      internals.handleEvent(sid, { data: JSON.stringify({ session_id: sid, ...data }) } as MessageEvent);
+    const request = (sid: string) => useChatStore.getState().sessions[sid]?.permissionRequest;
+    event("s-a", {
+      type: "tool_permission_request",
+      id: "req-1",
+      tool_name: "fleet_browser: eval",
+      command: "{}",
+      can_always_allow: false,
+    });
+    expect(request("s-a")).toMatchObject({ id: "req-1", tool_name: "fleet_browser: eval", can_always_allow: false });
+
+    event("s-b", { type: "tool_permission_request", id: "req-2", tool_name: "Bash", command: "ls", can_always_allow: true });
+    expect(request("s-b")).toMatchObject({ id: "req-2", can_always_allow: true });
+  });
+});

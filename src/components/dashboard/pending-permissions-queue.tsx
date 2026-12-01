@@ -17,6 +17,7 @@
 import { Check, X, ChevronRight } from "lucide-react";
 import { wsManager } from "@/services/ws-manager";
 import { PermissionDetail } from "@/components/chat/permission-detail";
+import { canAlwaysAllow } from "@/lib/always-allow";
 import type { Session } from "@/types/session";
 import type { SessionChatState } from "@/stores/chat-store";
 
@@ -197,7 +198,7 @@ export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Prop
                   <Check size={10} strokeWidth={2.5} />
                   {isQuestion ? "Reply" : "Allow"}
                 </button>
-                {req.can_always_allow !== false && (
+                {canAlwaysAllow(req) && (
                   <button
                     onClick={() =>
                       wsManager.sendPermissionResponse(session.id, req.id, true, true)

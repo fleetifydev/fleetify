@@ -192,18 +192,124 @@ impl PermissionSession {
     }
 }
 
-/// Whether `tool_name` is asked about every time, whatever "Always allow"
-/// said before: the browser's `eval`, which runs any script in whatever page
-/// the browser is on, so one approval can't stand for the next. Matched as
-/// the agents name it: `mcp__fleet_browser__eval`, `fleet_browser.eval`,
-/// `fleet_browser_eval` and the like, in any letter case.
+/// Whether a name alone rules out "Always allow": the browser's `eval`
+/// however it is spelled ([`label_names_browser_eval`]), an ACP tool kind
+/// (the bridges' stand-in for a missing title), or one of Codex's generic
+/// approval methods. Such a name is never recorded as always-allowed.
 pub fn never_always_allowed(tool_name: &str) -> bool {
-    let name = tool_name.to_ascii_lowercase();
-    let Some(rest) = name.strip_suffix("eval") else {
-        return false;
-    };
-    let server = rest.trim_end_matches(['_', '.', '/', ':', '-']);
-    server.len() < rest.len() && server.ends_with("fleet_browser")
+    label_names_browser_eval(tool_name) || is_acp_kind(tool_name) || is_codex_method(tool_name)
+}
+
+/// Whether the user may "Always allow" this call. Decided from the call
+/// itself, since only Claude names its tools precisely: the ACP bridges pass
+/// the free-form `toolCall.title`, or its kind when there is none, and Codex
+/// passes the JSON-RPC method. So it is false:
+///
+/// - for the browser's `eval`, which runs any script in whatever page the
+///   browser is on, so one approval can't stand for the next. It is
+///   recognised by its name, an ACP call's title and raw input, or a Codex
+///   call's `server` and `tool` ([`is_browser_eval_call`]);
+/// - for a name that says nothing about the tool: an empty one, an ACP call
+///   without a title, an ACP kind, or a Codex approval method.
+///
+/// `tool_permission_request` carries the answer (`can_always_allow`), so the
+/// card offers "Always allow" only when it is true.
+pub fn can_always_allow(tool_name: &str, tool_input: &Value) -> bool {
+    !(tool_name.trim().is_empty()
+        || never_always_allowed(tool_name)
+        || is_browser_eval_call(tool_name, tool_input)
+        || is_acp_call_without_title(tool_input))
+}
+
+/// The words of a label, lowercase: every run of other characters is a
+/// separator, so `mcp__fleet_browser__eval`, `fleet_browser: eval` and
+/// `eval (fleet_browser MCP Server)` all give `fleet`, `browser` and `eval`.
+fn label_words(label: &str) -> Vec<String> {
+    label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Whether the words hold `fleet` followed by `browser`: the server's name,
+/// `fleet_browser` or `fleet-browser`.
+fn names_fleet_browser(words: &[String]) -> bool {
+    words
+        .windows(2)
+        .any(|w| w[0] == "fleet" && w[1] == "browser")
+}
+
+/// Whether a label names the browser server's `eval` tool.
+fn label_names_browser_eval(label: &str) -> bool {
+    let words = label_words(label);
+    names_fleet_browser(&words) && words.iter().any(|w| w == "eval")
+}
+
+/// Whether the call is the browser's `eval`, however its bridge reports it:
+/// - a name or ACP title naming it ([`label_names_browser_eval`]);
+/// - a name or ACP title with the word `eval` and a raw input that carries
+///   a `script` string, as the browser's `eval` takes (another server's
+///   `eval` tool shaped like it is asked about each time too);
+/// - a Codex call whose `server` is the browser's and whose `tool` is `eval`,
+///   at the top of its params or in its `item`.
+fn is_browser_eval_call(tool_name: &str, input: &Value) -> bool {
+    let tool_call = input.get("toolCall");
+    let title = tool_call
+        .and_then(|tc| tc.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if label_names_browser_eval(tool_name) || label_names_browser_eval(title) {
+        return true;
+    }
+    let says_eval = |label: &str| label_words(label).iter().any(|w| w == "eval");
+    let raw_input = tool_call.and_then(|tc| tc.get("rawInput")).unwrap_or(input);
+    let has_script = raw_input.get("script").is_some_and(Value::is_string);
+    if has_script && (says_eval(tool_name) || says_eval(title)) {
+        return true;
+    }
+    [Some(input), input.get("item")]
+        .into_iter()
+        .flatten()
+        .any(|v| {
+            let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+            names_fleet_browser(&label_words(field("server")))
+                && label_words(field("tool")) == ["eval"]
+        })
+}
+
+/// The ACP tool kinds, which the ACP bridges pass as the name when a call
+/// has no title.
+fn is_acp_kind(name: &str) -> bool {
+    matches!(
+        name,
+        "read"
+            | "edit"
+            | "delete"
+            | "move"
+            | "search"
+            | "execute"
+            | "think"
+            | "fetch"
+            | "switch_mode"
+            | "other"
+    )
+}
+
+/// An ACP permission request (it has a `toolCall`) whose call has no title,
+/// so the name the bridge passed is only its kind or a fallback.
+fn is_acp_call_without_title(input: &Value) -> bool {
+    input.get("toolCall").is_some_and(|tc| {
+        tc.get("title")
+            .and_then(Value::as_str)
+            .is_none_or(|title| title.trim().is_empty())
+    })
+}
+
+/// Codex's approval methods, which its bridge passes as the name.
+fn is_codex_method(name: &str) -> bool {
+    name.ends_with("/requestApproval")
+        || matches!(name, "execCommandApproval" | "applyPatchApproval")
 }
 
 /// What one permission prompt asks the user to approve, read from the tool
@@ -248,15 +354,11 @@ pub fn subject(source: PromptSource, tool_name: &str, input: &Value) -> Subject 
             None => unknown_subject(tool_name, input),
         },
     };
-    let acp_title = match source {
-        PromptSource::Acp => input
-            .get("toolCall")
-            .and_then(|c| c.get("title"))
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-        _ => "",
-    };
-    if never_always_allowed(tool_name) || never_always_allowed(acp_title) {
+    // The key says what one "Always allow" would cover; whether the call may
+    // be always-allowed at all is decided from the call ([`can_always_allow`]):
+    // never for the browser's eval, for a name that is only a kind or a
+    // protocol method, or for an ACP call without a title. Both must allow it.
+    if !can_always_allow(tool_name, input) {
         subject.always_key = None;
     }
     subject
@@ -734,8 +836,11 @@ mod tests {
         assert_eq!(shown.lock().unwrap().len(), 2);
     }
 
-    /// Codex names the protocol method as the tool. One "Always allow" on a
-    /// command approval must not cover every later command.
+    /// Codex names the protocol method as the tool. The card names a tool
+    /// and shows the command, and the key a reply would record is scoped to
+    /// that command, never the method. A Codex approval method says nothing
+    /// about the tool, so [`can_always_allow`] keeps it from being
+    /// always-allowed at all: the card offers no "Always allow".
     #[tokio::test]
     async fn codex_always_allow_is_scoped_to_the_command_not_the_method() {
         let (_s, h, shown) = answering_session(PromptSource::Codex, true, true);
@@ -746,18 +851,17 @@ mod tests {
                 "command": command, "cwd": "/p",
             })
         };
-        assert!(h(method.into(), ask("ls -la")).await);
-        assert!(h(method.into(), ask("ls -la")).await);
-        assert_eq!(shown.lock().unwrap().len(), 1);
         assert!(h(method.into(), ask("rm -rf target")).await);
-        assert_eq!(shown.lock().unwrap().len(), 2);
-        let card = shown.lock().unwrap()[1].clone();
+        let card = shown.lock().unwrap()[0].clone();
         assert_eq!(card["command"], "rm -rf target\nin /p");
-        assert_eq!(card["can_always_allow"], true);
+        assert_eq!(card["can_always_allow"], false);
         assert_ne!(
             card["tool_name"], method,
             "the card names a tool, not a method"
         );
+        let parsed = |command: &str| codex_subject(method, &ask(command)).unwrap().always_key;
+        assert!(parsed("ls -la").is_some());
+        assert_ne!(parsed("ls -la"), parsed("rm -rf target"));
     }
 
     /// A Codex file-change approval names no paths, so nothing on the card
@@ -952,16 +1056,23 @@ mod tests {
             let s = subject(PromptSource::Acp, "other", &params);
             assert!(s.always_key.is_none(), "{call}");
         }
-        // Locations are concrete.
-        let params = json!({"sessionId": "s", "options": [],
-                            "toolCall": {"kind": "read", "locations": [{"path": "/p/a.rs"}]}});
+        // Locations are concrete, on a call with a title.
+        let call =
+            json!({"title": "Read a.rs", "kind": "read", "locations": [{"path": "/p/a.rs"}]});
+        let params = json!({"sessionId": "s", "options": [], "toolCall": call});
         assert_eq!(
-            subject(PromptSource::Acp, "read", &params).summary,
+            subject(PromptSource::Acp, "Read a.rs", &params).summary,
             "/p/a.rs"
         );
-        assert!(subject(PromptSource::Acp, "read", &params)
+        assert!(subject(PromptSource::Acp, "Read a.rs", &params)
             .always_key
             .is_some());
+        // Without a title the name is only the kind ([`can_always_allow`]).
+        let untitled = json!({"sessionId": "s", "options": [],
+                              "toolCall": {"kind": "read", "locations": [{"path": "/p/a.rs"}]}});
+        assert!(subject(PromptSource::Acp, "read", &untitled)
+            .always_key
+            .is_none());
     }
 
     fn acp(call: Value) -> Value {
@@ -1021,12 +1132,14 @@ mod tests {
             json!({"title": "Read", "kind": "read", "locations": locations})
         };
         assert_ne!(acp_key(at(&["/p/a\n/p/b"])), acp_key(at(&["/p/a", "/p/b"])));
+        // The key the patch would record (Codex approvals can't be
+        // always-allowed at all, see [`can_always_allow`]).
         let patch = |changes: Value| {
-            subject(
-                PromptSource::Codex,
+            codex_subject(
                 "applyPatchApproval",
                 &json!({"callId": "c", "conversationId": "v", "fileChanges": changes}),
             )
+            .unwrap()
         };
         assert_ne!(
             patch(json!({"/p/a\n/p/b": {}})).always_key,
@@ -1049,23 +1162,25 @@ mod tests {
     /// says which.
     #[test]
     fn a_codex_command_keys_on_its_folder() {
+        // The key the command would record (Codex approvals can't be
+        // always-allowed at all, see [`can_always_allow`]).
         let run = |cwd: &str| {
-            subject(
-                PromptSource::Codex,
+            codex_subject(
                 "item/commandExecution/requestApproval",
                 &json!({"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1,
                         "command": "rm -rf build", "cwd": cwd}),
             )
+            .unwrap()
         };
         assert_ne!(run("/p").always_key, run("/").always_key);
         assert!(run("/").summary.contains("in /"), "{}", run("/").summary);
         let legacy = |cwd: &str| {
-            subject(
-                PromptSource::Codex,
+            codex_subject(
                 "execCommandApproval",
                 &json!({"command": ["rm", "-rf", "build"], "cwd": cwd, "callId": "c",
                         "conversationId": "v", "parsedCmd": []}),
             )
+            .unwrap()
             .always_key
         };
         assert_ne!(legacy("/p"), legacy("/"));
@@ -1099,7 +1214,8 @@ mod tests {
             legacy.summary,
             r#"bash -lc 'echo '"'"'hi there'"'"''"#.to_owned() + "\nin /p"
         );
-        assert!(legacy.always_key.is_some());
+        // A Codex approval method is never always-allowed ([`can_always_allow`]).
+        assert!(legacy.always_key.is_none());
         let patch = subject(
             PromptSource::Codex,
             "applyPatchApproval",
@@ -1116,6 +1232,135 @@ mod tests {
             broad.always_key.is_none(),
             "a grant over a root is never always-allowed"
         );
+    }
+
+    /// The `tool_permission_request` a call sends, answered with a denial.
+    async fn payload_for(source: PromptSource, tool_name: &str, tool_input: Value) -> Value {
+        let s = Arc::new(PermissionSession::new());
+        let sent = Arc::new(std::sync::Mutex::new(None::<Value>));
+        let (s2, sent2) = (Arc::clone(&s), Arc::clone(&sent));
+        let h = s.make_handler(source, move |payload| {
+            *sent2.lock().unwrap() = Some(payload.clone());
+            let s2 = Arc::clone(&s2);
+            Box::pin(async move {
+                let id = payload["id"].as_str().unwrap().to_string();
+                tokio::spawn(async move {
+                    s2.resolve(&id, false, false).await;
+                });
+            })
+        });
+        h(tool_name.into(), tool_input).await;
+        let payload = sent.lock().unwrap().take().expect("a request was sent");
+        payload
+    }
+
+    #[tokio::test]
+    async fn the_request_says_whether_the_call_can_be_always_allowed() {
+        let payload = payload_for(PromptSource::Claude, "Bash", json!({ "command": "ls" })).await;
+        assert_eq!(payload["can_always_allow"], true, "{payload}");
+        assert_eq!(payload["type"], "tool_permission_request");
+        let payload = payload_for(
+            PromptSource::Claude,
+            "mcp__fleet_browser__eval",
+            json!({ "script": "1" }),
+        )
+        .await;
+        assert_eq!(payload["can_always_allow"], false, "{payload}");
+    }
+
+    #[test]
+    fn the_browsers_eval_is_never_always_allowed_however_the_agent_reports_it() {
+        let eval_calls = [
+            // Claude: the MCP tool name.
+            ("mcp__fleet_browser__eval", json!({ "script": "1" })),
+            // ACP agents: a free-form title, sometimes with the raw input.
+            (
+                "fleet_browser: eval",
+                acp(json!({ "title": "fleet_browser: eval", "kind": "other" })),
+            ),
+            (
+                "eval (fleet_browser MCP Server)",
+                acp(json!({ "title": "eval (fleet_browser MCP Server)", "kind": "other" })),
+            ),
+            (
+                "eval",
+                acp(json!({ "title": "eval", "kind": "other", "rawInput": { "script": "1" } })),
+            ),
+            // Codex: the server and tool, beside a generic method.
+            (
+                "mcpServer/toolCall/requestApproval",
+                json!({ "server": "fleet_browser", "tool": "eval", "arguments": { "script": "1" } }),
+            ),
+            (
+                "Run tool",
+                json!({ "item": { "type": "mcpToolCall", "server": "fleet-browser", "tool": "eval" } }),
+            ),
+        ];
+        for (name, input) in eval_calls {
+            assert!(!can_always_allow(name, &input), "{name}: {input}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_only_a_kind_or_a_protocol_method_is_never_always_allowed() {
+        let generic = [
+            // An ACP call without a title: its kind stands in.
+            ("other", acp(json!({ "kind": "other" }))),
+            ("execute", acp(json!({ "kind": "execute", "title": "" }))),
+            ("custom", acp(json!({ "kind": "custom" }))),
+            // Codex's approval methods.
+            (
+                "item/commandExecution/requestApproval",
+                json!({ "command": "ls" }),
+            ),
+            ("item/fileChange/requestApproval", json!({})),
+            ("execCommandApproval", json!({})),
+            ("", json!({})),
+        ];
+        for (name, input) in generic {
+            assert!(!can_always_allow(name, &input), "{name:?}: {input}");
+        }
+        // Calls with a real name still can be.
+        for (name, input) in [
+            ("Bash", json!({ "command": "ls" })),
+            ("Read", json!({ "file_path": "x" })),
+            (
+                "mcp__fleet_browser__navigate",
+                json!({ "url": "https://example.com" }),
+            ),
+            ("mcp__other__eval", json!({ "code": "1" })),
+            (
+                "Run tests",
+                acp(json!({ "title": "Run tests", "kind": "execute" })),
+            ),
+        ] {
+            assert!(can_always_allow(name, &input), "{name}: {input}");
+        }
+    }
+
+    /// A call whose name is only a kind or a protocol method can't be
+    /// always-allowed: an "always" reply records nothing, and the next such
+    /// call asks again.
+    #[tokio::test]
+    async fn a_kind_or_method_name_is_never_recorded_and_never_skips_the_question() {
+        let (_s, h, shown) = answering_session(PromptSource::Acp, true, true);
+        let untitled = acp(json!({ "kind": "other", "rawInput": { "query": "x" } }));
+        assert!(h("other".into(), untitled.clone()).await);
+        assert!(h("other".into(), untitled).await);
+        {
+            let shown = shown.lock().unwrap();
+            assert_eq!(shown.len(), 2, "an untitled call asks every time");
+            assert_eq!(shown[0]["can_always_allow"], false);
+        }
+        let (_s, h, shown) = answering_session(PromptSource::Codex, true, true);
+        let method = "item/commandExecution/requestApproval";
+        let ask = json!({"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1,
+                         "command": "ls", "cwd": "/p"});
+        assert!(h(method.into(), ask.clone()).await);
+        assert!(h(method.into(), ask).await);
+        let shown = shown.lock().unwrap();
+        assert_eq!(shown.len(), 2, "a Codex approval asks every time");
+        assert_eq!(shown[0]["can_always_allow"], false);
     }
 
     #[tokio::test]

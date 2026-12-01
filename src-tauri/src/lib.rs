@@ -164,6 +164,7 @@ pub fn run() {
             shell::ipc::browser_embed_devtools,
             shell::ipc::browser_embed_clear_data,
             shell::ipc::browser_embed_close,
+            shell::ipc::browser_url_app_ports,
             shell::ipc::window_start_dragging,
             shell::ipc::window_minimize,
             shell::ipc::window_maximize,
@@ -570,6 +571,7 @@ pub fn run() {
             let ui_files =
                 shell::ui_files::served_ui(release, tauri::is_dev(), app.asset_resolver());
             let app_data_dir = app.path().app_data_dir().ok();
+            let app_origin = shell::startup_window::app_origin(release, backend, vite);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = grant {
                     tracing::error!(
@@ -628,6 +630,10 @@ pub fn run() {
                     ui,
                     routing_setup,
                     api_token,
+                    // The origin the main window loads the app from: the
+                    // backend's own in release, the Vite dev server's in
+                    // debug. The access guard allows it as an Origin.
+                    app_origins: vec![app_origin],
                 };
                 match fleetify_backend::serve(addr, opts).await {
                     Ok(handle) => {

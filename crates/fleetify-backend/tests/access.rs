@@ -1,6 +1,7 @@
 //! The access guard over the real `serve()` stack: the backend answers only
 //! requests addressed to its own host (`127.0.0.1:<port>` or
-//! `localhost:<port>`), on every path, and sends no CORS headers. API
+//! `localhost:<port>`) and, when they carry an `Origin`, sent from one of the
+//! app's own origins, on every path, and sends no CORS headers. API
 //! requests also need this run's token: in the `X-Fleetify-Token` header,
 //! or, for a WebSocket upgrade or the status stream, in the `api_token`
 //! query parameter.
@@ -111,24 +112,110 @@ async fn a_request_without_a_host_is_refused() {
     assert!(response.ends_with("\r\n\r\nforbidden"), "{response}");
 }
 
+/// A preflight from the app's own origin reaches the router, which sends no
+/// CORS headers; one from any other origin is refused by the guard.
 #[tokio::test]
-async fn a_cross_origin_preflight_gets_no_cors_headers() {
+async fn a_preflight_gets_no_cors_headers_and_another_origins_is_refused() {
     let server = start().await;
-    let resp = server
-        .client()
-        .request(reqwest::Method::OPTIONS, server.url("/api/groups"))
-        .header("Origin", "http://localhost:3000")
-        .header("Access-Control-Request-Method", "POST")
-        .send()
+    let preflight = |origin: String| {
+        server
+            .client()
+            .request(reqwest::Method::OPTIONS, server.url("/api/groups"))
+            .header("Origin", origin)
+            .header("Access-Control-Request-Method", "POST")
+            .send()
+    };
+
+    let own = preflight(format!("http://127.0.0.1:{}", server.port()))
         .await
         .unwrap();
     // It reached the router: the guard would have answered 403.
-    assert_ne!(resp.status(), 403, "the guard refused the preflight");
+    assert_ne!(own.status(), 403, "the guard refused the preflight");
     assert!(
-        resp.headers().get("access-control-allow-origin").is_none(),
+        own.headers().get("access-control-allow-origin").is_none(),
         "CORS headers sent: {:?}",
-        resp.headers()
+        own.headers()
     );
+
+    let other = preflight("http://localhost:3000".to_string())
+        .await
+        .unwrap();
+    assert_eq!(other.status(), 403);
+    assert!(other.headers().get("access-control-allow-origin").is_none());
+}
+
+/// The app's sockets and status stream send the app's origin; a web page in
+/// a browser sends its own, which is refused even with the token. Scripts
+/// send none (the other tests).
+#[tokio::test]
+async fn the_sockets_and_the_status_stream_take_only_the_apps_own_origin() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    test_env();
+    // A debug build's dev server is one of the app's origins.
+    let server = TestServer::start_with(ServeOptions {
+        app_origins: vec!["http://localhost:3000".to_string()],
+        ..ServeOptions::api_only(ApiToken::generate())
+    })
+    .await;
+    let token = server.token.as_str();
+    let socket_url = format!(
+        "ws://{}/ws/browser-url?{API_TOKEN_QUERY}={token}",
+        server.addr()
+    );
+    let upgrade = |origin: &str| {
+        let mut req = socket_url.as_str().into_client_request().unwrap();
+        req.headers_mut()
+            .insert("origin", HeaderValue::from_str(origin).unwrap());
+        fleetify_backend::websocket::connect(req)
+    };
+
+    let backend = format!("http://127.0.0.1:{}", server.port());
+    for origin in [backend.as_str(), "http://localhost:3000"] {
+        match upgrade(origin).await {
+            Ok((socket, response)) => {
+                assert_eq!(response.status(), 101, "{origin}");
+                drop(socket);
+            }
+            Err(e) => panic!(
+                "the upgrade from {origin} failed: {}",
+                handshake_failure(&e)
+            ),
+        }
+    }
+    for origin in [
+        "https://evil.example",
+        "http://localhost:5173",
+        "null",
+        "tauri://localhost",
+    ] {
+        match upgrade(origin).await {
+            Err(WsError::Http(resp)) => assert_eq!(resp.status(), 403, "{origin}"),
+            Err(e) => panic!(
+                "the upgrade from {origin} failed another way: {}",
+                handshake_failure(&e)
+            ),
+            Ok(_) => panic!("the upgrade from {origin} was accepted"),
+        }
+    }
+
+    let stream = format!("{}?{API_TOKEN_QUERY}={token}", server.url("/events/status"));
+    let status = |origin: &str| {
+        server
+            .client_without_token()
+            .get(&stream)
+            .header("Origin", origin)
+            .send()
+    };
+    let own = status(&backend).await.map_err(|e| e.without_url()).unwrap();
+    assert_eq!(own.status(), 200);
+    drop(own);
+    let other = status("https://evil.example")
+        .await
+        .map_err(|e| e.without_url())
+        .unwrap();
+    assert_eq!(other.status(), 403);
 }
 
 /// The guard is the outermost layer, so the UI fallback is behind it too:
