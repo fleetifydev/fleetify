@@ -929,8 +929,8 @@ impl RecoveryRisk {
 /// What a value in a recovery command may be.
 #[derive(Debug, Clone, Copy)]
 enum Arg {
-    /// A remote the repository has ([`RecoveryContext::remotes`]): git
-    /// takes any other name as a path or a URL.
+    /// A remote the repository has configured with a URL
+    /// ([`RecoveryContext::remotes`]).
     Remote,
     /// A branch or `HEAD` ([`is_ref_name`]).
     Ref,
@@ -981,9 +981,9 @@ impl Arg {
 /// `flags`, each at most once, any of `options` with its value (`--name
 /// value`, or `--name=value` for a long one), and up to `positional.len()`
 /// values in that order, at least `min_positional`. With `needs_option`, one
-/// of the options must be given. With `needs_lfs`, git-lfs must be installed:
-/// without it git would look for an alias named `lfs`. A form that `pushes`
-/// is rated high when it pushes to a protected branch ([`push_risk`]).
+/// of the options must be given. With `needs_lfs`, git-lfs must be on PATH.
+/// A form that `pushes` is rated high when it pushes to a protected branch
+/// ([`push_risk`]).
 struct RecoveryForm {
     bin: &'static str,
     sub: &'static [&'static str],
@@ -1236,9 +1236,9 @@ impl RecoveryCommand {
 
 /// The command recovery `action` runs: a named action's own, or a
 /// `custom-command`'s `command` once [`vet_recovery_command`] passed it.
-/// The named actions pull from or push to `origin`, which the repository
-/// must have (git would take the name as a path otherwise); a pull-rebase
-/// pulls `base`, which must be a branch name. `Err` says why it is refused.
+/// The named actions pull from or push to `origin`, which must be a remote
+/// the repository has configured; a pull-rebase pulls `base`, which must be
+/// a branch name. `Err` says why it is refused.
 pub fn plan_recovery(
     action: &str,
     base: &str,
@@ -2113,7 +2113,7 @@ mod tests {
             "git push origin :main",
             "git push https://example.com/x.git HEAD",
             "git push ../elsewhere HEAD",
-            // Names of no configured remote: git would take them as paths.
+            // Names of no remote the repository has configured.
             "git push upstream HEAD",
             "git fetch upstream",
             "git pull --rebase upstream main",
