@@ -168,7 +168,7 @@ async fn the_sockets_and_the_status_stream_take_only_the_apps_own_origin() {
         let mut req = socket_url.as_str().into_client_request().unwrap();
         req.headers_mut()
             .insert("origin", HeaderValue::from_str(origin).unwrap());
-        tokio_tungstenite::connect_async(req)
+        fleetify_backend::websocket::connect(req)
     };
 
     let backend = format!("http://127.0.0.1:{}", server.port());
