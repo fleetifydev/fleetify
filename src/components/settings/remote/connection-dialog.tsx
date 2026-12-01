@@ -270,7 +270,9 @@ export function ConnectionDialog({ initial, alias, onClose }: {
         {tested && <TestOutcome result={tested.result} />}
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button type="button" className="s-btn s-btn-outline" disabled={testing} onClick={() => void test()}>
+          {/* As wide as "Test connection" while it reads "Testing…": no
+              reflow, which WebKitGTK repaints with artifacts. */}
+          <button type="button" className="s-btn s-btn-outline" disabled={testing} onClick={() => void test()} style={{ minWidth: 128 }}>
             {testing && <Loader2 size={13} className="spin" aria-hidden />}
             {testing ? "Testing…" : "Test connection"}
           </button>

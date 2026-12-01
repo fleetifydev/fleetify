@@ -30,7 +30,7 @@ export function ProbeLine({ probe, probing }: { probe: ProbeResult | null; probi
         const { text, color } = agentLabel(agent);
         return (
           <Fragment key={agent.provider_id}>
-            {i > 0 && <span aria-hidden style={{ color: "var(--c-ghost)" }}>·</span>}
+            {i > 0 && <span aria-hidden style={{ color: "var(--c-dim)" }}>·</span>}
             <span style={{ color }}>{text}</span>
           </Fragment>
         );
