@@ -186,6 +186,23 @@ impl TrapRepo {
         for (key, value) in &config {
             setup(&repo, &["config", key, value]);
         }
+        // A push to origin runs receive-pack's automatic maintenance, and
+        // with an unreachable object to weigh, gc runs origin's
+        // recentObjectsHook.
+        let dangling = dir.join("dangling");
+        std::fs::write(&dangling, "unreachable\n").unwrap();
+        setup(&origin, &["hash-object", "-w", &slashes(&dangling)]);
+        setup(&origin, &["repack", "-q", "-d"]);
+        let gc_hook = touch("origin-gc-hook");
+        for (key, value) in [
+            ("transfer.unpackLimit", "1"),
+            ("gc.autoPackLimit", "1"),
+            ("gc.autoDetach", "false"),
+            ("gc.pruneExpire", "now"),
+            ("gc.recentObjectsHook", gc_hook.as_str()),
+        ] {
+            setup(&origin, &["config", key, value]);
+        }
         let marker = |name: String| slashes(&markers.join(name));
         for hook in HOOKS {
             plant_hook(
