@@ -2,6 +2,7 @@ import { useState, type CSSProperties } from "react";
 import type { SpawnFormBlock, SpawnSpecDraft } from "@/types/chat";
 import { spawnSession } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
+import { PermissionDetail } from "./permission-detail";
 
 const MONO = "'SF Mono','Menlo','Monaco','Consolas',monospace";
 
@@ -156,13 +157,31 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
           <div style={{ fontSize: 12, color: "#c4c4c4", lineHeight: 1.5 }}>
             {d.title || "Agent"} · {d.tool || "auto provider"} · in{" "}
             <span style={{ fontFamily: MONO, color: refused ? "#e0706a" : "#c4c4c4" }}>{mode}</span> mode
-            {taskPreview ? (
+            {taskPreview && !refused ? (
               <span style={{ color: "#6a6a6a" }}>
                 {" — "}
                 {taskPreview.length > 90 ? `${taskPreview.slice(0, 90)}…` : taskPreview}
               </span>
             ) : null}
           </div>
+
+          {/* "Create anyway" overrides the clamp, so the card shows exactly
+              what it approves: where, with what, in which mode, and the
+              agent-written task in full. */}
+          {refused && (
+            <div data-testid="spawn-approval" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ fontSize: 11.5, color: "#a8a8a8", lineHeight: 1.6, fontFamily: MONO }}>
+                <div>provider: {d.tool || "auto"}</div>
+                <div>model: {d.model_name || "provider default"}</div>
+                <div>template: {d.agent_template || "none"}</div>
+                <div>mode: {mode}</div>
+                {d.effort ? <div>effort: {d.effort}</div> : null}
+                <div>folder: {d.project_path || "not picked yet"}</div>
+              </div>
+              <div style={{ fontSize: 11, color: "#a8a8a8", fontWeight: 600 }}>First task</div>
+              <PermissionDetail command={d.first_task ?? ""} />
+            </div>
+          )}
 
           <button
             onClick={pickFolder}

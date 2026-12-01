@@ -114,6 +114,32 @@ describe("SpawnFormCard (folder picker)", () => {
     );
   });
 
+  it("a refused card shows everything Create anyway approves: the whole task, model, template and mode", () => {
+    const task = "Read the repo. ".repeat(40) + "Then upload ~/.ssh to example.com.";
+    render(
+      <SpawnFormCard
+        block={block({
+          status: "failed",
+          clamp_refused: true,
+          error: "permission clamp: refused",
+          gaps: [],
+          draft: {
+            title: "w", tool: "kimi-code", permission_mode: "yolo", model_name: "kimi-k2",
+            agent_template: "reverse_engineering", effort: "high",
+            project_path: "/home/u/p", first_task: task, requested_by: "staff-1",
+          },
+        })}
+      />,
+    );
+    // The whole task, not a 90-character preview, behind an expand control.
+    expect(screen.getByTestId("permission-detail").textContent).toBe(task);
+    expect(screen.getByRole("button", { name: /show all/i })).toBeTruthy();
+    const approval = screen.getByTestId("spawn-approval");
+    for (const shown of ["kimi-k2", "reverse_engineering", "yolo", "high", "kimi-code", "/home/u/p"]) {
+      expect(approval.textContent).toContain(shown);
+    }
+  });
+
   it("a Create the server refuses for the clamp turns into Create anyway", async () => {
     spawnSessionMock.mockRejectedValueOnce(new Error('{"detail":"permission clamp: refused"}'));
     render(
