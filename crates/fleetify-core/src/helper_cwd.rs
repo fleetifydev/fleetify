@@ -160,11 +160,11 @@ fn effective_uid() -> u32 {
 
 /// Change `dir`'s mode to `mode` through its handle (`fchmod`), and say so in
 /// the log. When the change is refused, as a file system that keeps no POSIX
-/// modes may, that is logged as a warning and the folder used as it is,
-/// rather than failing every helper run.
+/// modes may, the folder is used as it is, with a warning in the log, unless
+/// others may still write to it: then it is refused.
 #[cfg(unix)]
 fn tighten(dir: &std::fs::File, mode: u32, path: &Path, what: &str) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     match dir.set_permissions(std::fs::Permissions::from_mode(mode)) {
         Ok(()) => {
             tracing::info!(
@@ -180,6 +180,13 @@ fn tighten(dir: &std::fs::File, mode: u32, path: &Path, what: &str) -> io::Resul
                 io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
             ) || e.raw_os_error() == Some(libc::EROFS) =>
         {
+            if dir.metadata()?.mode() & 0o022 != 0 {
+                return Err(refused(
+                    path,
+                    what,
+                    &format!("others may write to it, and its mode can't be changed ({e})"),
+                ));
+            }
             tracing::warn!(
                 "could not change the mode of {what} {}, kept as it is: {e}; its file system may keep no POSIX modes",
                 path.display()
@@ -405,6 +412,26 @@ mod tests {
         assert!(target.join(DIR_NAME).is_dir(), "{}", dir.display());
         let mode = std::fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755, "{mode:o}");
+    }
+
+    /// When the mode can't be changed and others may still write to the
+    /// folder, it isn't used. `/tmp` stands in: another user's, and anyone's
+    /// to write to (asked for the mode it has, so nothing changes as root).
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_others_may_still_write_to_is_refused() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = std::fs::File::open("/tmp").unwrap();
+        let meta = tmp.metadata().unwrap();
+        if meta.uid() == effective_uid() || meta.mode() & 0o002 == 0 {
+            return; // running as root, or a /tmp no one else may write to
+        }
+
+        let err = tighten(&tmp, meta.mode() & 0o7777, Path::new("/tmp"), "the home")
+            .expect_err("a folder others may still write to");
+
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        assert!(err.to_string().contains("/tmp"), "{err}");
     }
 
     #[test]
