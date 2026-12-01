@@ -502,8 +502,9 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
         return Ok(user);
     }
 
-    // The email the new row gets: none when it belongs to a legacy row this
-    // sign-in may not take over, since emails are unique.
+    // The email the new row gets: none when any row holds it already, since
+    // emails are unique (a legacy row this sign-in may not take over, or
+    // another signed-in user's).
     let mut new_email = principal.email.clone();
     if let Some(email) = &principal.email {
         if let Some(mut legacy) = sqlx::query_as::<_, User>(
@@ -533,23 +534,46 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
                 return Ok(legacy);
             }
         }
+        let taken: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE email = ?")
+            .bind(email)
+            .fetch_optional(pool)
+            .await?;
+        if taken.is_some() {
+            new_email = None;
+        }
     }
 
     let id = uuid::Uuid::new_v4().to_string();
     let created_at = now_rfc3339();
-    let insert = sqlx::query(
-        "INSERT INTO users (id, name, email, external_sub, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, NULL)",
-    )
-    .bind(&id)
-    .bind(&principal.name)
-    .bind(&new_email)
-    .bind(&principal.sub)
-    .bind(&created_at)
-    .execute(pool)
-    .await;
+    let insert = |email: Option<String>| {
+        sqlx::query(
+            "INSERT INTO users (id, name, email, external_sub, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, NULL)",
+        )
+        .bind(id.clone())
+        .bind(principal.name.clone())
+        .bind(email)
+        .bind(principal.sub.clone())
+        .bind(created_at.clone())
+        .execute(pool)
+    };
 
-    match insert {
+    let mut inserted = insert(new_email.clone()).await;
+    if is_unique_violation(&inserted) && new_email.is_some() {
+        // A row took the email since the check above, unless the clash is on
+        // the sub (another request created this user first): no email then,
+        // never a refused sign-in.
+        let by_sub: Option<String> =
+            sqlx::query_scalar("SELECT id FROM users WHERE external_sub = ?")
+                .bind(&principal.sub)
+                .fetch_optional(pool)
+                .await?;
+        if by_sub.is_none() {
+            inserted = insert(None).await;
+        }
+    }
+
+    match inserted {
         Ok(_) => Ok(
             sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = ?")
                 .bind(&id)
@@ -567,6 +591,11 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether `result` failed on a unique index.
+fn is_unique_violation<T>(result: &Result<T, sqlx::Error>) -> bool {
+    matches!(result, Err(sqlx::Error::Database(db)) if db.is_unique_violation())
 }
 
 /// Whether the token says its email isn't verified: an `email_verified`
@@ -844,6 +873,29 @@ mod tests {
         }
         assert_eq!(email_of(&pool, &first.id).await, None);
         assert_eq!(email_of(&pool, "legacy").await.as_deref(), Some("a@b.com"));
+    }
+
+    #[tokio::test]
+    async fn a_new_user_whose_email_a_linked_row_holds_signs_in() {
+        for verified in [Some(true), None, Some(false)] {
+            let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+            sqlx::query(
+                "INSERT INTO users (id,name,email,external_sub,created_at) \
+                 VALUES ('a','A','a@b.com','sub-A','2026-01-01T00:00:00Z')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let p = principal("sub-B", "a@b.com", verified);
+            let first = resolve_user(&p, &pool)
+                .await
+                .unwrap_or_else(|e| panic!("email_verified {verified:?}: {e}"));
+            assert_ne!(first.id, "a");
+            let again = resolve_user(&p, &pool).await.unwrap();
+            assert_eq!(again.id, first.id, "email_verified {verified:?}");
+            assert_eq!(email_of(&pool, &first.id).await, None);
+            assert_eq!(email_of(&pool, "a").await.as_deref(), Some("a@b.com"));
+        }
     }
 
     #[tokio::test]
