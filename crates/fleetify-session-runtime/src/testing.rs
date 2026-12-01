@@ -304,7 +304,7 @@ pub async fn settle(rt: &Supervisor, session_id: &str, state: SessionState) {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "{session_id} is still {} after 2 s, not {}",
+            "the session is still {} after 2 s, not {}",
             now.as_str(),
             state.as_str()
         );
