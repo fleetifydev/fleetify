@@ -3,9 +3,10 @@ import { claimEscape, escapeWasClaimed } from "@/hooks/use-escape-to-stop";
 
 /* In-app confirm modal — replaces the OS-native window.confirm so the
    dialog matches the rest of the theme (dark surface, app font, app
-   button shapes). Scrim-click and Escape both cancel; Enter confirms;
-   the primary action focuses on open, unless a field inside took focus
-   (autoFocus). `children` go under the message: a field, a detail block.
+   button shapes). Scrim-click and Escape both cancel; Enter confirms,
+   except on one of the dialog's own buttons, which Enter presses as the
+   browser does (Enter on a focused Cancel cancels); the primary action
+   focuses on open, unless a field inside took focus (autoFocus). `children` go under the message: a field, a detail block.
    `confirmOnEnter={false}` is for a choice that takes a click (trusting a
    server's host key): Enter doesn't confirm, and Cancel has the focus.
    `cancelOnScrimClick={false}` keeps a stray click outside from throwing
@@ -93,6 +94,9 @@ export function ConfirmDialog({
         claimEscape(e);
         onCancel();
       } else if (e.key === "Enter" && confirmOnEnter) {
+        // A focused button of this dialog takes the key itself.
+        const target = e.target instanceof Element ? e.target : null;
+        if (target?.closest("button") && panelRef.current?.contains(target)) return;
         e.preventDefault();
         onConfirm();
       }

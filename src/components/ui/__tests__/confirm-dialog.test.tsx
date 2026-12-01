@@ -133,6 +133,36 @@ describe("ConfirmDialog", () => {
     expect(dialog.onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves Enter on one of its focused buttons to that button: Enter on Cancel cancels", () => {
+    const dialog = handlers();
+    render(<ConfirmDialog title="Delete this session?" confirmLabel="Delete" destructive {...dialog} />);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+
+    fireEvent.keyDown(cancel, { key: "Enter" });
+    expect(dialog.onConfirm).not.toHaveBeenCalled();
+    // What the browser does with Enter on a focused button.
+    fireEvent.click(cancel);
+    expect(dialog.onCancel).toHaveBeenCalledTimes(1);
+    expect(dialog.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("still confirms on Enter from a field inside it, or with no button focused", () => {
+    const dialog = handlers();
+    render(
+      <ConfirmDialog title="Sign in to staging" confirmLabel="Connect" {...dialog}>
+        <input aria-label="Password" />
+      </ConfirmDialog>,
+    );
+    const field = screen.getByLabelText("Password");
+    field.focus();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(dialog.onConfirm).toHaveBeenCalledTimes(1);
+
+    press("Enter");
+    expect(dialog.onConfirm).toHaveBeenCalledTimes(2);
+  });
+
   it("cancels on a click outside, unless told not to", () => {
     const plain = handlers();
     const { unmount } = render(<ConfirmDialog title="Delete this session?" confirmLabel="Delete" {...plain} />);
