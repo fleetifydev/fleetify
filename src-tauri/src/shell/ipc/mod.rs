@@ -4889,54 +4889,6 @@ mod tests {
         );
     }
 
-    /// Git's global and system configuration for a test that builds
-    /// repositories and pushes: a global file of the test's own holding
-    /// `global`, and no system file, so no setting of the machine the tests
-    /// run on changes what the test sees. Put back as it was when dropped.
-    /// One such test runs at a time; others that run git meanwhile see the
-    /// same file, which sets nothing they depend on.
-    #[cfg(unix)]
-    struct IsolatedGitConfig {
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-        _dir: tempfile::TempDir,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    #[cfg(unix)]
-    impl IsolatedGitConfig {
-        fn new(global: &str) -> Self {
-            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let lock = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("gitconfig");
-            std::fs::write(&file, global).unwrap();
-            let names = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"];
-            let saved = names
-                .iter()
-                .map(|name| (*name, std::env::var_os(name)))
-                .collect();
-            std::env::set_var("GIT_CONFIG_GLOBAL", &file);
-            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
-            Self {
-                saved,
-                _dir: dir,
-                _lock: lock,
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for IsolatedGitConfig {
-        fn drop(&mut self) {
-            for (name, value) in self.saved.drain(..) {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
-            }
-        }
-    }
-
     /// Whether `git args` succeeds in `dir`.
     #[cfg(unix)]
     async fn git_ok(args: &[&str], dir: &std::path::Path) -> bool {
@@ -4988,15 +4940,13 @@ mod tests {
                 .is_some_and(|error| error.starts_with("recovery refused: "))
     }
 
-    /// A remote a recovery pushes to is a remote the repository has
-    /// configured, never a folder of the project with that name. Here two
-    /// such folders, `upstream` and `origin`, are bare repositories whose
-    /// `pre-receive` hooks leave a marker, in a repository with no remote.
+    /// A recovery pushes only to a remote the repository has configured
+    /// with a URL. The project holds folders named `upstream` and `origin`,
+    /// bare repositories whose `pre-receive` hook leaves a marker, and has no
+    /// remote; once `origin` is configured, the push goes there.
     #[cfg(unix)]
-    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn a_recovery_pushes_only_to_a_configured_remote() {
-        let _git = IsolatedGitConfig::new("");
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("hook-ran");
         let Some(repo) = repo_with_bare_folders(tmp.path(), &["upstream", "origin"], &marker).await
@@ -5038,19 +4988,17 @@ mod tests {
         assert!(!marker.exists(), "a committed repository's hook ran");
     }
 
-    /// A remote section with no URL configures no remote: with a global
-    /// `[remote "origin"]` that only sets `prune`, `origin` is still just a
-    /// folder of the project, and nothing is pushed to it.
+    /// A remote section that sets no URL, here `remote.origin.prune` alone,
+    /// configures no remote: a recovery doesn't push to `origin`.
     #[cfg(unix)]
-    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn a_remote_section_without_a_url_is_no_remote() {
-        let _git = IsolatedGitConfig::new("[remote \"origin\"]\n\tprune = true\n");
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("hook-ran");
         let Some(repo) = repo_with_bare_folders(tmp.path(), &["origin"], &marker).await else {
             return; // no usable git here
         };
+        assert!(git_ok(&["config", "remote.origin.prune", "true"], &repo).await);
         let folder = repo.to_string_lossy().into_owned();
 
         let ctx = ai_git::recovery_context(&repo, "main").await;
