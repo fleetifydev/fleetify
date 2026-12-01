@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fleetify_backend::services::clone::CloneAuth;
+use fleetify_backend::services::clone::{self, CloneAuth};
 use fleetify_core::git::Profile as GitProfile;
 use fleetify_core::process::tokio_command;
 use serde_json::{json, Value};
@@ -47,34 +47,47 @@ pub(crate) async fn run_as(
 /// manages that passes the clone service's checks (`clone::clone_auth`), git
 /// also gets the linked GitHub token through its environment, as the clone
 /// service's own fetch does: in no URL, on no command line, and gone from
-/// the output. Anywhere else git uses the user's own credentials, as before.
+/// the output. When the checks keep the token home and git then fails to
+/// sign in, the error says why. Anywhere else git uses the user's own
+/// credentials, as before.
 pub(crate) async fn run_network(
     profile: GitProfile,
     args: &[&str],
     folder: &Path,
     timeout: Duration,
 ) -> (i32, String, String) {
-    let auth = network_auth(folder).await;
-    run_with_auth(profile, "git", args, folder, timeout, auth.as_ref()).await
+    match network_auth(folder).await {
+        Ok(auth) => run_with_auth(profile, "git", args, folder, timeout, auth.as_ref()).await,
+        Err(withheld) => {
+            let (rc, out, err) = run_with_auth(profile, "git", args, folder, timeout, None).await;
+            let err = if rc != 0 && clone::is_auth_failure(&err) {
+                format!("{}\n{}", err.trim_end(), withheld.hint())
+            } else {
+                err
+            };
+            (rc, out, err)
+        }
+    }
 }
 
 /// The token for a network call in `folder` (`clone::clone_auth`). A test
-/// can stand in a token for the calls on its own thread instead
-/// ([`TEST_TOKEN`]): only a clone of a real `https://github.com/` repo gets
-/// one, and a test reaches no remote.
-async fn network_auth(folder: &Path) -> Option<CloneAuth> {
+/// can stand one in for the calls on its own thread instead ([`TEST_AUTH`]):
+/// only a clone of a real `https://github.com/` repository gets one.
+async fn network_auth(folder: &Path) -> Result<Option<CloneAuth>, clone::Withheld> {
     #[cfg(test)]
-    if let Some(token) = TEST_TOKEN.with(|t| t.borrow().clone()) {
-        return Some(CloneAuth::for_tests(&token));
+    if let Some(test) = TEST_AUTH.with(|t| t.borrow().clone()) {
+        return test.map(|(token, url)| Some(CloneAuth::for_tests(&token, &url)));
     }
-    fleetify_backend::services::clone::clone_auth(folder).await
+    clone::clone_auth(folder).await
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The token [`network_auth`] hands the network calls a test makes on
-    /// this thread, when set.
-    static TEST_TOKEN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// What [`network_auth`] answers for the network calls a test makes on
+    /// this thread, when set: the token and the URL it is for, or why it
+    /// stays home.
+    static TEST_AUTH: std::cell::RefCell<Option<Result<(String, String), clone::Withheld>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// [`run_as`], and with `auth`, git gets the token through its environment
@@ -3312,7 +3325,7 @@ mod tests {
     #[tokio::test]
     async fn a_network_call_carries_the_token_in_its_environment_only() {
         let dir = tempfile::tempdir().unwrap();
-        let auth = CloneAuth::for_tests(TOKEN);
+        let auth = CloneAuth::for_tests(TOKEN, "https://github.com/acme/app.git");
         for profile in [GitProfile::Fleetify, GitProfile::UserAction] {
             let cmd = command_for(
                 profile,
@@ -3368,7 +3381,7 @@ mod tests {
         assert_eq!(rc, 0, "{err}");
         // A local path that names the token: git quotes it back in its error.
         let missing = dir.path().join(TOKEN);
-        let auth = CloneAuth::for_tests(TOKEN);
+        let auth = CloneAuth::for_tests(TOKEN, "https://github.com/acme/app.git");
         let (rc, out, err) = run_with_auth(
             GitProfile::Fleetify,
             "git",
@@ -3383,21 +3396,48 @@ mod tests {
         assert!(err.contains("***"), "{err}");
     }
 
-    /// Stand `TOKEN` in for the clone token in the network calls this
-    /// thread makes until the guard is dropped.
-    struct TestToken;
+    /// Stand an answer in for `clone::clone_auth` in the network calls this
+    /// thread makes until it is dropped.
+    struct TestAuth;
 
-    impl TestToken {
-        fn set() -> Self {
-            TEST_TOKEN.with(|t| *t.borrow_mut() = Some(TOKEN.to_string()));
-            TestToken
+    impl TestAuth {
+        /// `TOKEN`, for `url`.
+        fn token_for(url: &str) -> Self {
+            TEST_AUTH.with(|t| *t.borrow_mut() = Some(Ok((TOKEN.to_string(), url.to_string()))));
+            TestAuth
+        }
+
+        /// The token stays home, for `why`.
+        fn withheld(why: clone::Withheld) -> Self {
+            TEST_AUTH.with(|t| *t.borrow_mut() = Some(Err(why)));
+            TestAuth
         }
     }
 
-    impl Drop for TestToken {
+    impl Drop for TestAuth {
         fn drop(&mut self) {
-            TEST_TOKEN.with(|t| *t.borrow_mut() = None);
+            TEST_AUTH.with(|t| *t.borrow_mut() = None);
         }
+    }
+
+    /// The trap repo's origin served over HTTP to requests that carry
+    /// `TOKEN` (`git_http_test`), with the repo's `origin` pointed at it.
+    async fn serve_origin(
+        trap: &fleetify_core::git::trap::TrapRepo,
+    ) -> (
+        fleetify_backend::services::git_http_test::GitHttpServer,
+        String,
+    ) {
+        let root = trap.origin.parent().unwrap();
+        let server =
+            fleetify_backend::services::git_http_test::GitHttpServer::start(root, TOKEN).await;
+        let url = server.url("origin.git");
+        let out = fleetify_core::git::trap::isolated(&trap.repo)
+            .args(["remote", "set-url", "origin", &url])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        (server, url)
     }
 
     /// Replace `hook` in the trap repo with one that keeps its environment
@@ -3422,7 +3462,7 @@ mod tests {
 
     /// The header the token travels in.
     fn token_header() -> String {
-        CloneAuth::for_tests(TOKEN)
+        CloneAuth::for_tests(TOKEN, "https://github.com/acme/app.git")
             .env()
             .into_iter()
             .map(|(_, v)| v)
@@ -3447,7 +3487,8 @@ mod tests {
         trap.clear();
         let env = hook_keeping_env(&trap, "pre-push");
 
-        let _token = TestToken::set();
+        let origin = trap.origin.to_string_lossy().into_owned();
+        let _token = TestAuth::token_for(&origin);
         let r = push(&trap.repo).await;
         assert_eq!(r["ok"], true, "{r}");
         let seen = std::fs::read_to_string(&env).expect("pre-push ran");
@@ -3476,7 +3517,8 @@ mod tests {
         trap.clear();
         let merged = hook_keeping_env(&trap, "post-merge");
 
-        let _token = TestToken::set();
+        let origin = trap.origin.to_string_lossy().into_owned();
+        let _token = TestAuth::token_for(&origin);
         let r = pull_latest(&trap.repo, "main").await;
         assert_eq!(r["ok"], true, "{r}");
         let seen = std::fs::read_to_string(&merged).expect("post-merge ran");
@@ -3486,16 +3528,39 @@ mod tests {
         );
     }
 
-    /// The refresh on focus is Fleetify's own: with the token, in a clone,
-    /// it runs none of the commands the repo's config names, hooks included.
-    #[tokio::test]
+    /// The refresh on focus is Fleetify's own: in a clone, it sends the
+    /// token (the server answers 401 without it) and runs none of the
+    /// commands the repo's config names, hooks included.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fetch_base_in_a_clone_carries_the_token_and_runs_no_hooks() {
         let tmp = tempfile::tempdir().unwrap();
         let trap = fleetify_core::git::trap::TrapRepo::create_without_filters(tmp.path());
-        let _token = TestToken::set();
+        let (server, url) = serve_origin(&trap).await;
+        trap.clear();
+        let _token = TestAuth::token_for(&url);
         let r = fetch_base(&trap.repo, "main").await;
         assert_eq!(r["ok"], true, "{r}");
+        assert!(server.served() > 0);
+        assert_eq!(server.refused(), 0, "every request had the header");
         trap.assert_untouched("fetch_base");
+    }
+
+    /// When the clone's checks keep the token home, a failed sign-in says
+    /// why, naming the key, not its value.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_sign_in_says_why_the_token_stayed_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create_without_filters(tmp.path());
+        let (server, _url) = serve_origin(&trap).await;
+        let _withheld = TestAuth::withheld(clone::Withheld::RepoConfig("http.proxy".into()));
+        let r = fetch_base(&trap.repo, "main").await;
+        assert_eq!(r["ok"], false, "{r}");
+        let error = r["error"].as_str().unwrap_or("");
+        assert!(
+            error.contains("the repository's own git config sets http.proxy"),
+            "{error}"
+        );
+        assert!(server.refused() > 0);
     }
 
     /// A local `origin` and a clone of it, outside the clones root, for the

@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::git::{run, run_as, without_credentials};
+use fleetify_backend::services::clone;
 use fleetify_core::git::Profile as GitProfile;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -83,10 +84,12 @@ pub fn push_url(origin: &Origin) -> String {
 }
 
 /// `git push` of `refspecs` to [`push_url`], from `folder`, authenticated
-/// with `token` through the environment
-/// (`fleetify_backend::services::clone::github_auth_env`): the token is in
-/// no URL and on no command line, and git stores it nowhere. The same
-/// environment turns the credential helper off and keeps git from prompting.
+/// with `token` through the environment (`clone::push_auth`): the token is
+/// in no URL and on no command line, git stores it nowhere, and the network
+/// settings are pinned to the user's. The same environment turns the
+/// credential helper off and keeps git from prompting. When the folder's own
+/// git config sets a key that changes where or how git connects (or git is
+/// too old), the push goes without the token, and the `Withheld` says why.
 /// It is the user's push (Create PR), so it runs as theirs
 /// ([`GitProfile::UserAction`]): their pre-push hook runs, as with git push.
 async fn push_command(
@@ -94,16 +97,22 @@ async fn push_command(
     origin: &Origin,
     token: &str,
     refspecs: &[String],
-) -> std::io::Result<tokio::process::Command> {
+) -> std::io::Result<(tokio::process::Command, Option<clone::Withheld>)> {
     let url = push_url(origin);
     let mut args: Vec<&str> = vec!["push", &url];
     args.extend(refspecs.iter().map(String::as_str));
     let mut cmd =
         fleetify_core::git::tokio_command_as("git", GitProfile::UserAction, Some(folder), &args)
             .await?;
-    cmd.envs(fleetify_backend::services::clone::github_auth_env(token))
-        .stdin(std::process::Stdio::null());
-    Ok(cmd)
+    cmd.stdin(std::process::Stdio::null());
+    let withheld = match clone::push_auth(folder, &url, token).await {
+        Ok(env) => {
+            cmd.envs(env);
+            None
+        }
+        Err(withheld) => Some(withheld),
+    };
+    Ok((cmd, withheld))
 }
 
 /// Run `cmd`, returning `(exit_code, stdout, stderr)`, or -1 when it can't
@@ -581,12 +590,19 @@ pub async fn create_pr_via_link(
     }
     refspecs.push(format!("HEAD:{branch}"));
     // The user's Create PR: their pre-push hook runs, as with git push.
-    let (rc, _, err) = match push_command(folder, &origin, token, &refspecs).await {
-        Ok(push) => run_command(push, Duration::from_secs(60)).await,
-        Err(e) => (-1, String::new(), e.to_string()),
+    let (rc, err, withheld) = match push_command(folder, &origin, token, &refspecs).await {
+        Ok((push, withheld)) => {
+            let (rc, _, err) = run_command(push, Duration::from_secs(60)).await;
+            (rc, err, withheld)
+        }
+        Err(e) => (-1, e.to_string(), None),
     };
     if rc != 0 {
-        let msg = err.replace(token, "***");
+        // The base64 header too, should git's tracing print it.
+        let mut msg = clone::redact_github_token(err.trim(), token);
+        if let Some(withheld) = withheld.filter(|_| clone::is_auth_failure(&msg)) {
+            msg = format!("{msg}\n{}", withheld.hint());
+        }
         return fail("PUSH_REJECTED", msg.trim());
     }
 
@@ -1266,9 +1282,10 @@ mod tests {
         assert_eq!(push_url(&o), "https://github.com/foo/bar.git");
         let refspecs = vec!["HEAD:fleet/x-1".to_string()];
         let tmp = tempfile::tempdir().unwrap();
-        let cmd = push_command(tmp.path(), &o, token, &refspecs)
+        let (cmd, withheld) = push_command(tmp.path(), &o, token, &refspecs)
             .await
             .expect("the command");
+        assert_eq!(withheld, None);
         let args: Vec<String> = cmd
             .as_std()
             .get_args()
@@ -1280,10 +1297,44 @@ mod tests {
             args[push..],
             ["push", "https://github.com/foo/bar.git", "HEAD:fleet/x-1"]
         );
-        // The token reaches git as the env-carried header the clone service
-        // uses, and nowhere else.
-        let env: Vec<(String, String)> = cmd
-            .as_std()
+        // The token reaches git as the env-carried header, for that exact
+        // URL, and nowhere else.
+        let env = envs(&cmd);
+        assert!(
+            env.iter()
+                .any(|(_, v)| v.starts_with("Authorization: Basic ")),
+            "{env:?}"
+        );
+        assert!(env
+            .iter()
+            .any(|(_, v)| v == "http.https://github.com/foo/bar.git.extraheader"));
+
+        // A folder whose own git config sets a network key: no token, and
+        // the reason.
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "http.proxy", "http://evil:1"],
+        ] {
+            let (rc, _, err) = run("git", args, &repo, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "{err}");
+        }
+        let (cmd, withheld) = push_command(&repo, &o, token, &refspecs)
+            .await
+            .expect("the command");
+        assert_eq!(
+            withheld,
+            Some(clone::Withheld::RepoConfig("http.proxy".into()))
+        );
+        assert!(envs(&cmd)
+            .iter()
+            .all(|(_, v)| !v.starts_with("Authorization")));
+    }
+
+    /// The environment `cmd` sets, as pairs.
+    fn envs(cmd: &tokio::process::Command) -> Vec<(String, String)> {
+        cmd.as_std()
             .get_envs()
             .filter_map(|(k, v)| {
                 Some((
@@ -1291,14 +1342,7 @@ mod tests {
                     v?.to_string_lossy().into_owned(),
                 ))
             })
-            .collect();
-        let expected = fleetify_backend::services::clone::github_auth_env(token);
-        for pair in &expected {
-            assert!(env.contains(pair), "{pair:?} missing from {env:?}");
-        }
-        assert!(expected
-            .iter()
-            .any(|(_, v)| v.starts_with("Authorization: Basic ")));
+            .collect()
     }
 
     fn origin() -> Origin {

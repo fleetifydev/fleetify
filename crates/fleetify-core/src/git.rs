@@ -384,15 +384,28 @@ fn is_local_url(url: &str) -> bool {
     }
 }
 
-/// What git says when a write met a filter it may not run, explained for the
-/// user; `None` for any other failure. `stderr` is git's.
+/// What git says when a write met a filter it may not run, or when a partial
+/// clone couldn't fetch a file it lacks, explained for the user; `None` for
+/// any other failure. `stderr` is git's.
 pub fn explain_failure(stderr: &str) -> Option<&'static str> {
-    (stderr.contains("filter") && stderr.contains("failed")).then_some(
-        "This repository's own git config sets that filter (git-crypt, or git-lfs \
-         at a path of its own, for example), and Fleetify doesn't run commands from \
-         a repository's config on its own. Make this change from a terminal, or with \
-         an action you start, such as Commit & push.",
-    )
+    if stderr.contains("filter") && stderr.contains("failed") {
+        return Some(
+            "This repository's own git config sets that filter (git-crypt, or git-lfs \
+             at a path of its own, for example), and Fleetify doesn't run commands from \
+             a repository's config on its own. Make this change from a terminal, or with \
+             an action you start, such as Commit & push.",
+        );
+    }
+    // A partial clone fetches a blob it lacks from its promisor remote.
+    if stderr.contains("from promisor remote") {
+        return Some(
+            "This clone was made without some of its files, which git fetches when it \
+             needs them, and git couldn't fetch this one. If Fleetify made the clone of a \
+             private repository with an earlier version, update git to 2.36 or newer and \
+             open the clone again, or remove it and add it again from its URL.",
+        );
+    }
+    None
 }
 
 /// The keys [`repo_overrides`] reads (`git config --get-regexp`): the
@@ -1782,6 +1795,10 @@ mod tests {
         assert!(explain_failure("fatal: a.txt: clean filter 'crypt' failed").is_some());
         assert!(explain_failure("error: e.secret: smudge filter crypt failed").is_some());
         assert!(explain_failure("fatal: not a git repository").is_none());
+        assert!(
+            explain_failure("fatal: could not fetch 1234abcd from promisor remote")
+                .is_some_and(|why| why.contains("2.36"))
+        );
     }
 
     #[cfg(feature = "tokio")]

@@ -534,6 +534,16 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         tracing::debug!("remote_catalog_cache: warmed at startup");
     });
 
+    // Take the GitHub token out of the origin URL of clones earlier versions
+    // made (`clone::sweep_stored_tokens`), once, in the background and a
+    // little after startup: the shell pushes the token in by then, which
+    // turning a partial clone of a private repository into a full one needs.
+    // Best-effort: a clone it can't fix gets fixed the next time it's used.
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        services::clone::sweep_stored_tokens().await;
+    });
+
     // Warm MCP server statuses at boot so Settings → Tools & MCPs and the
     // composer show real connection state on first open instead of "Unknown"
     // until the user clicks Test connection. Best-effort: a failed probe just

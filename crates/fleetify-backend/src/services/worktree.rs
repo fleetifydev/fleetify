@@ -592,6 +592,7 @@ pub async fn carve_next_round_worktree(
     // non-fatal (offline / no remote) — we fall back to the local base. In a
     // clone Fleetify manages, the fetch takes the linked GitHub token.
     let auth = crate::services::clone::clone_auth(&repo_root).await;
+    let auth = auth.ok().flatten();
     let _ = git_with(
         &["fetch", "--end-of-options", "origin", &base],
         &cwd,
