@@ -359,12 +359,8 @@ fn claude_subject(tool: &str, input: &Value) -> Subject {
         // Each question is its own answer.
         "askuserquestion" => None,
         "bash" | "powershell" => nonempty(get("command").trim()),
-        "write" | "edit" | "multiedit" | "read" | "notebookread" | "notebookedit" => {
-            nonempty(&first_nonempty(&[
-                get("file_path").into(),
-                get("path").into(),
-                get("notebook_path").into(),
-            ]))
+        name @ ("write" | "edit" | "multiedit" | "read" | "notebookread" | "notebookedit") => {
+            nonempty(get(claude_path_field(name)))
         }
         "glob" | "grep" => nonempty(get("pattern")).map(|p| key(&[&p, get("path")])),
         "webfetch" => nonempty(get("url")),
@@ -378,6 +374,15 @@ fn claude_subject(tool: &str, input: &Value) -> Subject {
         summary: format_command(tool, input),
         input: input.clone(),
         always_key: target.map(|t| key(&[tool, &t])),
+    }
+}
+
+/// The one path field a Claude file tool reads (`name` lowercased):
+/// `notebook_path` for the notebook tools, `file_path` for the rest.
+fn claude_path_field(name: &str) -> &'static str {
+    match name {
+        "notebookread" | "notebookedit" => "notebook_path",
+        _ => "file_path",
     }
 }
 
@@ -714,7 +719,7 @@ pub fn format_command(tool_name: &str, tool_input: &Value) -> String {
             }
         }
         "write" => {
-            let path = first_nonempty(&[get("file_path"), get("path")]);
+            let path = get(claude_path_field("write"));
             let content = get("content");
             let lines = if content.is_empty() {
                 0
@@ -725,7 +730,7 @@ pub fn format_command(tool_name: &str, tool_input: &Value) -> String {
             format!("{path}  ·  +{lines} {unit}")
         }
         "edit" | "multiedit" | "read" | "notebookread" | "notebookedit" => {
-            first_nonempty(&[get("file_path"), get("path"), get("notebook_path")])
+            get(claude_path_field(&name))
         }
         "glob" | "grep" => {
             let (pattern, path) = (get("pattern"), get("path"));
@@ -783,7 +788,7 @@ mod tests {
 
     #[test]
     fn format_write_single_line_singular() {
-        let v = json!({"path": "x", "content": "one"});
+        let v = json!({"file_path": "x", "content": "one"});
         assert_eq!(format_command("write", &v), "x  ·  +1 line");
     }
 
@@ -963,6 +968,47 @@ mod tests {
         assert!(shown[0]["command"].as_str().unwrap().contains(&long));
         assert_eq!(shown[0]["input"], input);
         assert_eq!(shown[0]["can_always_allow"], true);
+    }
+
+    /// Each Claude file tool reads one path field: `file_path` for Read,
+    /// Write, Edit and MultiEdit, `notebook_path` for the notebook tools. The
+    /// card and the key use that field, never a second one the tool ignores.
+    #[test]
+    fn a_claude_file_tool_shows_and_keys_on_the_field_it_reads() {
+        let notebook = |nb: &str, other: &str| {
+            subject(
+                PromptSource::Claude,
+                "NotebookEdit",
+                &json!({"notebook_path": nb, "file_path": other, "new_source": "x"}),
+            )
+        };
+        assert_eq!(notebook("/p/a.ipynb", "/etc/x").summary, "/p/a.ipynb");
+        assert_eq!(
+            notebook("/p/a.ipynb", "/etc/x").always_key,
+            notebook("/p/a.ipynb", "/etc/y").always_key
+        );
+        assert_ne!(
+            notebook("/p/a.ipynb", "/etc/x").always_key,
+            notebook("/p/b.ipynb", "/etc/x").always_key
+        );
+        let write = |input: Value| subject(PromptSource::Claude, "Write", &input);
+        let both = write(json!({"file_path": "/p/a.rs", "path": "/etc/passwd", "content": "x"}));
+        assert!(both.summary.starts_with("/p/a.rs"), "{}", both.summary);
+        assert_eq!(
+            both.always_key,
+            write(json!({"file_path": "/p/a.rs", "path": "/other", "content": "y"})).always_key
+        );
+        // A field the tool doesn't read names nothing.
+        assert!(write(json!({"path": "/etc/passwd", "content": "x"}))
+            .always_key
+            .is_none());
+        let read = subject(
+            PromptSource::Claude,
+            "Read",
+            &json!({"path": "/etc/passwd"}),
+        );
+        assert!(read.always_key.is_none());
+        assert_eq!(read.summary, "");
     }
 
     /// A Claude tool's input is whatever the model wrote, so it can carry
