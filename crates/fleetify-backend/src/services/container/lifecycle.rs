@@ -292,16 +292,30 @@ pub fn reusable_container_id(stored: Option<&str>) -> Option<&str> {
 }
 
 /// Writes stdin to `$HOME/$1/$2` inside the container, making the folders on
-/// the way, readable by the container's user alone. The path rides the
-/// positional arguments, never the script text.
+/// the way (`$HOME` too, when it doesn't exist yet), readable by the
+/// container's user alone. The path rides the positional arguments, never
+/// the script text.
 ///
 /// `$3` is the workspace mount. A `$HOME`, or a target folder reached
 /// through a link, that resolves inside it is refused: the workspace is the
-/// user's project on the host, and a sign-in has no place there. A link
-/// already at the target is removed first, not written through.
+/// user's project on the host, and a sign-in has no place there. A missing
+/// `$HOME` is judged by the nearest folder above it that exists, before
+/// anything is made. A relative `$HOME` is refused too, since it would land
+/// under the exec's working folder, which is the workspace. A link already
+/// at the target is removed first, not written through.
 pub const CREDENTIAL_COPY_SCRIPT: &str = r#"umask 077
+case "$HOME" in
+  "") echo "the container's HOME isn't set" >&2; exit 1;;
+  /*) ;;
+  *) echo "the container's HOME isn't an absolute path" >&2; exit 1;;
+esac
 ws=$(cd -- "$3" && pwd -P) || exit 1
-home=$(cd -- "$HOME" 2>/dev/null && pwd -P) || { echo "the container has no home folder" >&2; exit 1; }
+p=$HOME
+while [ ! -e "$p" ]; do p=$(dirname -- "$p"); done
+above=$(cd -- "$p" && pwd -P) || exit 1
+case "$above/" in "$ws"/*) echo "the home folder is inside the workspace" >&2; exit 1;; esac
+mkdir -p -- "$HOME" || exit 1
+home=$(cd -- "$HOME" && pwd -P) || exit 1
 case "$home/" in "$ws"/*) echo "the home folder is inside the workspace" >&2; exit 1;; esac
 mkdir -p -- "$home/$1" || exit 1
 dir=$(cd -- "$home/$1" && pwd -P) || exit 1
@@ -1496,18 +1510,113 @@ mod tests {
         target: &str,
         input: &[u8],
     ) -> bool {
+        run_copy_script_in(Some(home.as_os_str()), workspace, workspace, target, input).0
+    }
+
+    /// The copy script with `$HOME` set to `home` (unset when `None`), run
+    /// from `cwd`. Whether it succeeded, and what it said on stderr.
+    #[cfg(unix)]
+    fn run_copy_script_in(
+        home: Option<&std::ffi::OsStr>,
+        workspace: &std::path::Path,
+        cwd: &std::path::Path,
+        target: &str,
+        input: &[u8],
+    ) -> (bool, String) {
         use std::io::Write;
         let mut argv = credential_copy_argv("c1", target);
         *argv.last_mut().unwrap() = workspace.to_string_lossy().into_owned();
-        let mut child = fleetify_core::process::command("sh")
-            .args(&argv[5..])
-            .env("HOME", home)
+        let mut cmd = fleetify_core::process::command("sh");
+        cmd.args(&argv[5..])
+            .current_dir(cwd)
             .stdin(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(std::process::Stdio::piped());
+        match home {
+            Some(home) => cmd.env("HOME", home),
+            None => cmd.env_remove("HOME"),
+        };
+        let mut child = cmd.spawn().unwrap();
         let _ = child.stdin.take().unwrap().write_all(input);
-        child.wait().unwrap().success()
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// An unset `$HOME` is refused, saying so.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_says_when_home_is_unset() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (ok, err) = run_copy_script_in(
+            None,
+            workspace.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"t",
+        );
+        assert!(!ok);
+        assert!(err.contains("HOME isn't set"), "{err}");
+        let (ok, err) = run_copy_script_in(
+            Some(std::ffi::OsStr::new("")),
+            workspace.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"t",
+        );
+        assert!(!ok);
+        assert!(err.contains("HOME isn't set"), "{err}");
+    }
+
+    /// A relative `$HOME` would land under the exec's working folder, the
+    /// workspace, so it is refused and nothing is made.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_refuses_a_relative_home() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (ok, err) = run_copy_script_in(
+            Some(std::ffi::OsStr::new("rel")),
+            workspace.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"t",
+        );
+        assert!(!ok);
+        assert!(err.contains("absolute"), "{err}");
+        assert!(!workspace.path().join("rel").exists());
+    }
+
+    /// A `$HOME` that doesn't exist yet is made, as before, and the copy
+    /// lands there; but not one that would sit inside the workspace.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_makes_a_missing_home_outside_the_workspace_only() {
+        let workspace = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let home = base.path().join("users/agent");
+        assert!(run_copy_script(
+            &home,
+            workspace.path(),
+            ".codex/auth.json",
+            b"t"
+        ));
+        assert_eq!(
+            std::fs::read_to_string(home.join(".codex/auth.json")).unwrap(),
+            "t"
+        );
+
+        let inside = workspace.path().join("users/agent");
+        let (ok, err) = run_copy_script_in(
+            Some(inside.as_os_str()),
+            workspace.path(),
+            base.path(),
+            ".codex/auth.json",
+            b"t",
+        );
+        assert!(!ok);
+        assert!(err.contains("inside the workspace"), "{err}");
+        assert!(!workspace.path().join("users").exists());
     }
 
     /// The script writes its stdin to the named file, readable by the owner
