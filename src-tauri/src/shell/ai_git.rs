@@ -1259,8 +1259,8 @@ async fn config_value(folder: &Path, key: &str) -> Option<String> {
 }
 
 /// The remotes `git config --get-regexp '^remote\..*\.url$'` lists with a
-/// URL (`remote.<name>.url <url>`, one a line). `git remote` would also list
-/// a remote section that sets no URL, such as one that only sets `prune`.
+/// URL (`remote.<name>.url <url>`, one a line): only those count as
+/// configured remotes.
 fn remotes_with_a_url(config: &str) -> Vec<String> {
     let mut remotes: Vec<String> = Vec::new();
     for line in config.lines() {

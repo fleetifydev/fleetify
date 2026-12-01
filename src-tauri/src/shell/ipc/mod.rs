@@ -4941,9 +4941,8 @@ mod tests {
     }
 
     /// A recovery pushes only to a remote the repository has configured
-    /// with a URL. The project holds folders named `upstream` and `origin`,
-    /// bare repositories whose `pre-receive` hook leaves a marker, and has no
-    /// remote; once `origin` is configured, the push goes there.
+    /// with a URL: in a project with no remote, none runs, and once `origin`
+    /// is configured, the push goes there.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_recovery_pushes_only_to_a_configured_remote() {
@@ -5018,11 +5017,10 @@ mod tests {
         }
     }
 
-    /// A push given no remote goes where git sends it, which must be a
-    /// remote the repository has configured with a URL. Here the project's
-    /// own config names `origin` as the push remote, two ways, with no
-    /// `origin` configured, and the project holds a bare repository named
-    /// `origin` whose `pre-receive` hook leaves a marker.
+    /// A push given no remote runs only when the remote git picks for it is
+    /// one the repository has configured with a URL. Here the project's own
+    /// config names `origin` for it, three ways, and no `origin` is
+    /// configured.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_push_given_no_remote_goes_only_to_a_configured_one() {
