@@ -56,59 +56,138 @@ pub fn in_home(home: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// That `home`, where it leads when it is a link, is a folder, and on Unix
-/// the user's own, which no one else may write to: a home others may write
-/// to is closed to their writes. A link is followed rather than refused, so
-/// a home kept on another disk keeps working, and checked where it leads.
+/// That `home` is a folder, and on Unix the user's own, which no one else
+/// may write to: a home others may write to is closed to their writes. A
+/// home that is a link is followed rather than refused, so a home kept on
+/// another disk keeps working, but the link itself must be the user's own,
+/// and the folder it leads to is opened once and checked and changed
+/// through that handle, never looked up by its path again.
 fn check_home(home: &Path) -> io::Result<()> {
-    let meta = std::fs::metadata(home)?;
-    if !meta.is_dir() {
-        return Err(refused(home, "the home", "it is not a folder"));
-    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::fs::MetadataExt;
+        let entry = std::fs::symlink_metadata(home)?;
+        if entry.file_type().is_symlink() && entry.uid() != effective_uid() {
+            return Err(refused(
+                home,
+                "the home",
+                "another user owns the link to it",
+            ));
+        }
+        let dir = open_folder(home, false).map_err(|e| not_a_folder(e, home, "the home"))?;
+        let meta = dir.metadata()?;
         if meta.uid() != effective_uid() {
             return Err(refused(home, "the home", "another user owns it"));
         }
         if meta.mode() & 0o022 != 0 {
-            // Follows a link, as `metadata` did: the folder it leads to.
-            std::fs::set_permissions(home, std::fs::Permissions::from_mode(meta.mode() & 0o7755))?;
+            tighten(&dir, meta.mode() & 0o7755, home, "the home")?;
         }
+        Ok(())
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        if !std::fs::metadata(home)?.is_dir() {
+            return Err(refused(home, "the home", "it is not a folder"));
+        }
+        Ok(())
+    }
 }
 
 /// That `dir` is a folder, not a link, and on Unix the user's own, closed
-/// to everyone else.
+/// to everyone else. On Unix it is opened once, without following a link,
+/// and checked and changed through that handle.
 fn check_private(dir: &Path) -> io::Result<()> {
-    let meta = std::fs::symlink_metadata(dir)?;
-    if meta.file_type().is_symlink() {
+    let entry = std::fs::symlink_metadata(dir)?;
+    if entry.file_type().is_symlink() {
         return Err(refused(dir, "the helper folder", "it is a link"));
     }
-    if !meta.is_dir() {
+    if !entry.is_dir() {
         return Err(refused(dir, "the helper folder", "it is not a folder"));
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::fs::MetadataExt;
+        let handle =
+            open_folder(dir, true).map_err(|e| not_a_folder(e, dir, "the helper folder"))?;
+        let meta = handle.metadata()?;
         if meta.uid() != effective_uid() {
             return Err(refused(dir, "the helper folder", "another user owns it"));
         }
         if meta.mode() & 0o077 != 0 {
-            // Not a link (checked above), so this changes the folder itself.
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            tighten(&handle, 0o700, dir, "the helper folder")?;
         }
     }
     Ok(())
 }
 
-/// The user this process runs as.
+/// `path` opened as a folder (`O_DIRECTORY`), not following a link at its
+/// end when `no_follow` (`O_NOFOLLOW`).
+#[cfg(unix)]
+fn open_folder(path: &Path, no_follow: bool) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut flags = libc::O_DIRECTORY;
+    if no_follow {
+        flags |= libc::O_NOFOLLOW;
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+}
+
+/// The refusal for a folder [`open_folder`] couldn't open as one.
+#[cfg(unix)]
+fn not_a_folder(e: io::Error, path: &Path, what: &str) -> io::Error {
+    match e.raw_os_error() {
+        Some(libc::ENOTDIR) => refused(path, what, "it is not a folder"),
+        Some(libc::ELOOP) => refused(path, what, "it is a link"),
+        _ => e,
+    }
+}
+
+/// The user this process runs as. A test of this module may stand another
+/// in ([`tests::as_user`]).
 #[cfg(unix)]
 fn effective_uid() -> u32 {
+    #[cfg(test)]
+    if let Some(uid) = tests::STAND_IN_UID.with(std::cell::Cell::get) {
+        return uid;
+    }
     // SAFETY: `geteuid` takes no arguments, touches none of our memory and
     // always succeeds.
     unsafe { libc::geteuid() }
+}
+
+/// Change `dir`'s mode to `mode` through its handle (`fchmod`), and say so in
+/// the log. When the change is refused, as a file system that keeps no POSIX
+/// modes may, that is logged as a warning and the folder used as it is,
+/// rather than failing every helper run.
+#[cfg(unix)]
+fn tighten(dir: &std::fs::File, mode: u32, path: &Path, what: &str) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    match dir.set_permissions(std::fs::Permissions::from_mode(mode)) {
+        Ok(()) => {
+            tracing::info!(
+                "closed {what} {} to other users (mode {:o})",
+                path.display(),
+                mode & 0o7777
+            );
+            Ok(())
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+            ) || e.raw_os_error() == Some(libc::EROFS) =>
+        {
+            tracing::warn!(
+                "could not change the mode of {what} {}, kept as it is: {e}; its file system may keep no POSIX modes",
+                path.display()
+            );
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn refused(path: &Path, what: &str, why: &str) -> io::Error {
@@ -121,6 +200,113 @@ fn refused(path: &Path, what: &str, why: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    thread_local! {
+        /// The user [`effective_uid`] says this thread runs as, when set.
+        pub(super) static STAND_IN_UID: std::cell::Cell<Option<u32>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Run `f` as if this process ran as user `uid`.
+    #[cfg(unix)]
+    pub(super) fn as_user<T>(uid: u32, f: impl FnOnce() -> T) -> T {
+        STAND_IN_UID.with(|cell| cell.set(Some(uid)));
+        let out = f();
+        STAND_IN_UID.with(|cell| cell.set(None));
+        out
+    }
+
+    /// What `f` logs, as text.
+    #[cfg(unix)]
+    fn logged(f: impl FnOnce()) -> String {
+        use std::sync::{Arc, Mutex};
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&lines);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || Writer(Arc::clone(&sink)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let text = String::from_utf8_lossy(&lines.lock().unwrap()).into_owned();
+        text
+    }
+
+    #[cfg(unix)]
+    struct Writer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    #[cfg(unix)]
+    impl std::io::Write for Writer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A home reached through a link is followed only when the link is the
+    /// user's own too. Here the process stands in as another user, so
+    /// neither the link nor the folder is its own, and the link is what is
+    /// refused first.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_home_must_be_the_users_own() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        let home = tmp.path().join("home");
+        std::os::unix::fs::symlink(&target, &home).unwrap();
+        let other = std::fs::symlink_metadata(&home).unwrap().uid() + 1;
+
+        let err = as_user(other, || in_home(&home)).expect_err("another user's link");
+
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        assert!(err.to_string().contains("link"), "{err}");
+        assert!(!target.join(DIR_NAME).exists());
+    }
+
+    /// Closing a home to others' writes is logged, with the folder and the
+    /// mode it was given.
+    #[cfg(unix)]
+    #[test]
+    fn closing_the_home_is_logged() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let log = logged(|| {
+            in_home(&home).expect("the helper folder");
+        });
+
+        assert!(log.contains(&home.display().to_string()), "{log}");
+        assert!(log.contains("755"), "{log}");
+    }
+
+    /// A folder whose mode can't be changed, as on a file system that keeps
+    /// no POSIX modes, is used as it is, with a warning, rather than failing
+    /// the run. `/` stands in: another user's, so its mode can't be changed
+    /// by this one (asked for the mode it has, so nothing changes as root).
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_that_cant_be_changed_is_a_warning() {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::fs::File::open("/").unwrap();
+        let mode = root.metadata().unwrap().mode() & 0o7777;
+        let as_root = root.metadata().unwrap().uid() == effective_uid();
+
+        let mut result = None;
+        let log = logged(|| result = Some(tighten(&root, mode, Path::new("/"), "the home")));
+
+        assert!(result.unwrap().is_ok());
+        if !as_root {
+            assert!(log.contains("WARN"), "{log}");
+        }
+    }
 
     #[test]
     fn the_folder_is_made_in_the_home_given() {

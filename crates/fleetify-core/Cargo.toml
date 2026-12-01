@@ -20,7 +20,8 @@ tokio = { version = "1", default-features = false, features = ["process"], optio
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 webpki-roots = { version = "1", optional = true }
-tracing = { workspace = true, optional = true }
+# The `tls` store's notes, and `helper_cwd`'s when it changes a folder's mode.
+tracing.workspace = true
 
 # `helper_cwd` checks that the helper folder is the user's own (`geteuid`).
 [target.'cfg(unix)'.dependencies]
@@ -33,8 +34,10 @@ tokio = ["dep:tokio"]
 # FLEETIFY_HOME is unset or empty, so no test makes the helper folder in the
 # developer's own Fleetify home. Never part of a normal build.
 test-pinned-home = []
-tls = ["dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots", "dep:tracing", "reqwest/rustls-tls"]
+tls = ["dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots", "reqwest/rustls-tls"]
 
 [dev-dependencies]
 tempfile = "3"
+# Captures what `helper_cwd` logs.
+tracing-subscriber.workspace = true
 tokio.workspace = true
