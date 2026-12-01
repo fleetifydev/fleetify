@@ -398,6 +398,7 @@ async fn spawn(
             .permission_mode
             .as_deref()
             .unwrap_or("default"),
+        resolved.spec.project_path.as_deref(),
     )
     .map_err(ApiError::Forbidden)?;
 
@@ -1377,6 +1378,54 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), 403, "{case}");
         }
+    }
+
+    /// A spawn ranks the new agent where its project runs: a project that is
+    /// a container marker makes a docker-attach session, where Claude skips
+    /// its prompts. A `default` caller can't spawn one.
+    #[tokio::test]
+    async fn spawn_ranks_a_project_in_a_container() {
+        let (app, pool, _sm) = build_app("s").await;
+        // The caller knows the container's project from a session of its own.
+        update_session(
+            &pool,
+            OTHER,
+            "project_path = 'docker://c0ffee/work', exec_mode = 'docker-attach', \
+             container_id = 'c0ffee'",
+        )
+        .await;
+        let spawn = |project: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/internal/spawn")
+                .header("content-type", "application/json")
+                .header("X-Fleet-Internal", "s")
+                .body(Body::from(
+                    json!({
+                        "caller_session_id": CALLER,
+                        "project_path": project,
+                        "tool": "claude-code",
+                        "permission_mode": "default",
+                        "task": "go",
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+        let resp = app
+            .clone()
+            .oneshot(spawn("docker://c0ffee/work"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403, "into the container");
+        let made: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM sessions WHERE project_path = ? AND id <> ?")
+                .bind("docker://c0ffee/work")
+                .bind(OTHER)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(made.is_empty(), "no agent was created");
     }
 
     /// A dispatch the user approved in the Fleet Hub isn't clamped: the

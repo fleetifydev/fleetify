@@ -16,7 +16,7 @@ use crate::providers::capabilities::{
     codex_policy, codex_rank, rank_for, PermissionRank, RankSide,
 };
 use crate::services::container::providers::CODEX_CONTAINER_SANDBOX;
-use crate::services::exec_target::ExecTarget;
+use crate::services::exec_target::{parse as parse_target, ExecTarget};
 
 /// The rank of `tool` in `mode` running inside a container, as a target.
 fn container_rank(tool: &str, mode: &str, codex_sandbox: Option<&str>) -> PermissionRank {
@@ -81,15 +81,31 @@ fn target_rank(s: &Session) -> PermissionRank {
     mode.max(overrides_rank(s.tool_overrides.as_deref()))
 }
 
-/// Refuses a spawn whose new agent, `tool` in `mode` on the host, would
-/// rank above `caller`. The error reads as the refusal the caller sees.
-pub fn check_spawn(caller: &Session, tool: &str, mode: &str) -> Result<(), String> {
-    if rank_for(RankSide::Target, tool, mode, None) <= caller_rank(caller) {
+/// Refuses a spawn whose new agent, `tool` in `mode`, would rank above
+/// `caller`. The new agent is ranked where `project_path` runs: a container
+/// marker makes a docker session, where the container changes what some
+/// providers do, as for a dispatch target. The error reads as the refusal
+/// the caller sees.
+pub fn check_spawn(
+    caller: &Session,
+    tool: &str,
+    mode: &str,
+    project_path: Option<&str>,
+) -> Result<(), String> {
+    let in_container =
+        project_path.is_some_and(|p| matches!(parse_target(p), ExecTarget::Container { .. }));
+    let rank = if in_container {
+        container_rank(tool, mode, None)
+    } else {
+        rank_for(RankSide::Target, tool, mode, None)
+    };
+    if rank <= caller_rank(caller) {
         return Ok(());
     }
+    let place = if in_container { " in a container" } else { "" };
     Err(format!(
         "permission clamp: a {} agent in `{}` mode cannot spawn a {tool} agent in `{mode}` \
-         mode, which runs with more permissions",
+         mode{place}, which runs with more permissions",
         caller.tool, caller.permission_mode
     ))
 }

@@ -3323,6 +3323,7 @@ async fn handle_staff_dispatch_tokens(
                         .permission_mode
                         .as_deref()
                         .unwrap_or("default"),
+                    resolved.spec.project_path.as_deref(),
                 ),
                 None => Err("permission clamp: the staff session could not be read".to_string()),
             };
