@@ -137,8 +137,9 @@ POST /api/plugins/{id}/uninstall
 ```
 
 **What the user was shown.** `services/plugins/inventory.rs` reads a plugin's
-real inventory from its files (MCP servers with their commands, URLs and the
-names of their env vars, headers and sign-in settings; hooks, commands, skills,
+real inventory from its files (MCP servers with their commands, URLs, the
+settings that name a command an agent runs for them such as `headersHelper`, and
+the names of their env vars, headers and sign-in settings; hooks, commands, skills,
 sub-agents, templates, workflows) and digests every file but `.git`. An install
 or update whose inventory exceeds the counts the user was shown (sub-agents
 share the `templates` count; Codex prompts may be listed under `prompts`)
@@ -148,9 +149,11 @@ fingerprint in `confirm_inventory`. A clone whose version isn't
 `expected_version` answers 409 `version_mismatch`. An update without
 `attended: true` (the launch sweep, or a request that doesn't say) answers 409
 `update_needs_review` when it adds or redefines an MCP server, adds a command,
-installs for more agents, requires a new secret, or adds or changes any file
-other than inert ones (readmes, licences, changelogs, images) and markdown whose
-frontmatter is unchanged; the Installed tab shows it until the user applies it.
+adds or changes a hook, installs for more agents, requires a new secret, or adds
+or changes any file other than the plugin's root-level `README.md`, `LICENSE`,
+`LICENSE.md`, `CHANGELOG.md`, `NOTICE` and images (markdown bodies count: they
+are what the agent follows); the Installed tab shows it until the user applies
+it.
 
 **MCP servers.** A plugin's servers join the shared registry only under names
 that are free; a name already taken is skipped, and `fleet_` names and names
@@ -160,9 +163,12 @@ uninstall touch only those. A server the user adds under such a name later is
 the user's. A plugin's `oauth` block isn't installed: signing in to a plugin's
 server always runs discovery with its checks.
 
-**Files.** Each path an install writes is recorded with a digest of what it
-wrote. Disable, update and uninstall remove a path only while it still matches;
-one the user edited stays.
+**Files.** Each path an install writes is recorded with a digest of every file
+it wrote. Disable, update and uninstall delete the files that still match and
+anything that appeared in the plugin's folders since (caches, files the plugin
+wrote itself), and move a written file whose content changed to
+`~/.fleetify/plugin-backups/<plugin>/`, so nothing of the plugin stays live.
+Paths that can't be taken out stay on the record for a later retry.
 
 State (master enable, per-scope user/project/agent toggles, recorded paths and
 MCP servers) lives in `~/.fleetify/plugin_state.json`. The master toggle is

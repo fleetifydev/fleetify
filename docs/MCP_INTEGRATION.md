@@ -183,11 +183,12 @@ client, follow no redirect. A plugin's server always signs in through discovery,
 never through an `oauth` block.
 
 Server names must match `[A-Za-z0-9_-]{1,64}`: Codex's config splices them into
-dotted keys. The registry refuses other names for new entries, and a plugin's
-are refused at install. A user's entry stored under another name by an older
-build stays in the JSON configs (Claude, ACP, the SDK, agy), where the name is a
-plain key, but is left out of Codex's; the MCP list shows a warning to rename
-it. A plugin's entry with such a name is left out everywhere.
+dotted keys. The registry refuses other names for new entries (an existing
+entry can still be updated), and a plugin's are refused at install. A user's
+entry stored under another name by an older build stays in the JSON configs
+(Claude, ACP, the SDK, agy), where the name is a plain key, but is left out of
+Codex's; the MCP list shows a warning to remove it and add it again under a
+valid name. A plugin's entry with such a name is left out everywhere.
 
 ---
 
