@@ -54,6 +54,18 @@ fn in_container(s: &Session) -> bool {
     s.exec_mode.starts_with("docker") || matches!(s.exec_target(), ExecTarget::Container { .. })
 }
 
+/// Why `tool` in `mode` ranks as it does as a target, when its mode alone
+/// doesn't say: a Codex session in approval `never` runs MCP tools without
+/// asking, outside its sandbox (`capabilities::codex_known_rank`).
+fn target_note(tool: &str, mode: &str) -> &'static str {
+    match (tool, codex_policy(mode)) {
+        ("codex-cli", Some(("never", _))) => {
+            " (Codex in approval `never` runs MCP tools without asking, outside its sandbox)"
+        }
+        _ => "",
+    }
+}
+
 /// What the user granted the agent in `s`, as the agent asking.
 fn caller_rank(s: &Session) -> PermissionRank {
     rank_for(
@@ -105,8 +117,10 @@ pub fn check_spawn(
     let place = if in_container { " in a container" } else { "" };
     Err(format!(
         "permission clamp: a {} agent in `{}` mode cannot spawn a {tool} agent in `{mode}` \
-         mode{place}, which runs with more permissions",
-        caller.tool, caller.permission_mode
+         mode{place}, which runs with more permissions{}",
+        caller.tool,
+        caller.permission_mode,
+        target_note(tool, mode)
     ))
 }
 
@@ -122,8 +136,13 @@ pub fn check_dispatch(caller: &Session, target: &Session) -> Result<(), String> 
     };
     Err(format!(
         "permission clamp: a {} agent in `{}` mode cannot dispatch to {:?}, a {} agent in `{}` \
-         mode{place}, which runs with more permissions",
-        caller.tool, caller.permission_mode, target.title, target.tool, target.permission_mode
+         mode{place}, which runs with more permissions{}",
+        caller.tool,
+        caller.permission_mode,
+        target.title,
+        target.tool,
+        target.permission_mode,
+        target_note(&target.tool, &target.permission_mode)
     ))
 }
 
@@ -190,6 +209,16 @@ mod tests {
             assert_eq!(overrides_rank(Some(&raw)), Auto, "{shell}");
         }
         assert_eq!(overrides_rank(Some(r#"{"bash":"ask"}"#)), ReadOnly);
+    }
+
+    /// A refusal over a Codex target in approval `never` says why it ranks
+    /// so high whatever its sandbox.
+    #[test]
+    fn a_codex_never_refusal_says_mcp_tools_run_without_asking() {
+        assert!(target_note("codex-cli", "plan").contains("MCP tools"));
+        assert!(target_note("codex-cli", "never").contains("MCP tools"));
+        assert_eq!(target_note("codex-cli", "untrusted"), "");
+        assert_eq!(target_note("claude-code", "plan"), "");
     }
 
     #[test]

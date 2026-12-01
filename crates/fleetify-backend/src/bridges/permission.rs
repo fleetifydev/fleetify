@@ -502,28 +502,31 @@ const CODEX_DISPLAY_ONLY: &[&str] = &["reason", "commandActions", "availableDeci
 /// widens what runs (such as the experimental `additionalPermissions`, which
 /// a plain accept grants) or one Fleetify doesn't know asks again.
 fn codex_command(command: &str, params: &Value) -> (String, Option<String>) {
-    let field = |k: &str| params.get(k).filter(|v| !v.is_null());
-    let mut summary = command.to_string();
-    if let Some(cwd) = field("cwd")
-        .and_then(Value::as_str)
-        .filter(|c| !c.is_empty())
-    {
-        summary.push_str(&format!("\nin {cwd}"));
-    }
-    if let Some(network) = field("networkApprovalContext") {
-        summary.push_str(&format!("\nnetwork: {}", compact(network)));
-    }
-    if let Some(extra) = field("additionalPermissions") {
-        summary.push_str(&format!("\nadditional permissions: {}", compact(extra)));
-    }
     let mut keyed = params.clone();
     if let Value::Object(m) = &mut keyed {
         m.retain(|k, v| {
-            !v.is_null()
+            !is_empty_value(v)
                 && !CODEX_IDS.contains(&k.as_str())
                 && !CODEX_DISPLAY_ONLY.contains(&k.as_str())
                 && !k.starts_with("proposed")
         });
+    }
+    // The card lists every keyed field, so what one "Always allow" covers
+    // is what the card showed.
+    let mut summary = command.to_string();
+    if let Value::Object(m) = &keyed {
+        if let Some(cwd) = m.get("cwd").and_then(Value::as_str) {
+            summary.push_str(&format!("\nin {cwd}"));
+        }
+        for (k, v) in m {
+            let label = match k.as_str() {
+                "command" | "cwd" => continue,
+                "networkApprovalContext" => "network",
+                "additionalPermissions" => "additional permissions",
+                other => other,
+            };
+            summary.push_str(&format!("\n{label}: {}", compact(v)));
+        }
     }
     (summary, Some(compact(&keyed)))
 }
@@ -1562,6 +1565,25 @@ mod tests {
             3,
             "an unknown field asks again"
         );
+    }
+
+    /// The card lists every field the key holds, so what one "Always allow"
+    /// covers is what the card showed.
+    #[test]
+    fn a_codex_card_lists_every_keyed_field() {
+        let mut params = codex_command("npm test", "/p");
+        params["parsedCmd"] = json!([{"type": "unknown", "cmd": "npm test"}]);
+        params["somethingNew"] = json!({"x": 1});
+        params["reason"] = json!("only describes it");
+        let s = subject(
+            PromptSource::Codex,
+            "item/commandExecution/requestApproval",
+            &params,
+        );
+        for shown in ["npm test", "in /p", "parsedCmd", "somethingNew"] {
+            assert!(s.summary.contains(shown), "{shown}: {}", s.summary);
+        }
+        assert!(!s.summary.contains("only describes it"), "{}", s.summary);
     }
 
     /// A permissions approval is keyed on its folder too, and a patch on
