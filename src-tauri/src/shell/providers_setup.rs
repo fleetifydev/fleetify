@@ -46,16 +46,18 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
     // empty, bridges fall back to env-var hints from the catalog).
     let mut keys: HashMap<String, String> = HashMap::new();
     let mut cloudflare_account_id: Option<String> = None;
+    // Signed out, nothing goes: the push then clears what the backend holds.
+    let user = auth::get_user_id().await;
     if let Ok(dir) = app.path().app_data_dir() {
         let cfg = config::load_config_from(&dir);
         let providers_cfg = config::providers_from(&cfg);
         cloudflare_account_id = providers_cfg.cloudflare_account_id.clone();
-        if let Some(uid) = auth::get_user_id().await {
+        if let Some(uid) = user.as_deref() {
             for (provider_id, connected) in providers_cfg.connected.iter() {
                 if !connected {
                     continue;
                 }
-                match providers_link::read_secret(provider_id, &uid) {
+                match providers_link::read_secret(provider_id, uid) {
                     Ok(Some(k)) => {
                         keys.insert(provider_id.clone(), k);
                     }
@@ -99,7 +101,7 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
     // each labeled key from the keychain, and push them as `account_keys`
     // alongside the legacy System keys above. CLI agents need nothing here —
     // their isolation is a HOME override resolved from the DB at dispatch.
-    let account_keys = build_account_keys(&client, port, &secret).await;
+    let account_keys = build_account_keys(&client, port, &secret, user.as_deref()).await;
 
     let url = backend_ready::backend_url(port, "/api/internal/providers/reload");
     let payload = json!({
@@ -139,19 +141,26 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
     }
 }
 
-/// Ask the backend which HTTP provider accounts exist, then read each one's
-/// labeled key from the OS keychain. Returns the `account_keys` array the
-/// reload endpoint folds into its per-account cache. Best-effort: any failure
-/// (backend not ready, no accounts, keychain miss) yields an empty list so the
-/// System keys still load.
+/// Ask the backend which HTTP provider accounts the signed-in `user` (the
+/// OIDC `sub`) has, then read each one's labeled key from the OS keychain.
+/// Returns the `account_keys` array the reload endpoint folds into its
+/// per-account cache: empty, with no request, when nobody is signed in, so a
+/// sign-out clears it. Best-effort: any failure (backend not ready, no
+/// accounts, keychain miss) yields an empty list so the System keys still
+/// load.
 async fn build_account_keys(
     client: &reqwest::Client,
     port: u16,
     secret: &str,
+    user: Option<&str>,
 ) -> Vec<serde_json::Value> {
+    let Some(user) = user else {
+        return Vec::new();
+    };
     let url = backend_ready::backend_url(port, "/api/internal/accounts/http");
     let resp = match client
         .get(&url)
+        .query(&[("sub", user)])
         .header("X-Fleet-Internal", secret)
         .send()
         .await
@@ -263,5 +272,71 @@ pub async fn warm_providers_at_boot(app: &tauri::AppHandle) {
                 "warm-health: POST failed (next manual Test will refresh)"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A stand-in backend that answers every request with no accounts and
+    /// records each request line.
+    async fn backend() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                log.lock()
+                    .unwrap()
+                    .push(head.lines().next().unwrap_or_default().to_string());
+                let body = r#"{"accounts":[]}"#;
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        (port, seen)
+    }
+
+    #[tokio::test]
+    async fn signed_out_no_account_keys_are_asked_for_or_sent() {
+        let (port, seen) = backend().await;
+        let client = fleetify_core::loopback::http_client_builder()
+            .build()
+            .unwrap();
+        assert!(build_account_keys(&client, port, "s", None)
+            .await
+            .is_empty());
+        assert!(seen.lock().unwrap().is_empty(), "asked the backend anyway");
+    }
+
+    #[tokio::test]
+    async fn the_account_list_asked_for_is_the_signed_in_users() {
+        let (port, seen) = backend().await;
+        let client = fleetify_core::loopback::http_client_builder()
+            .build()
+            .unwrap();
+        assert!(build_account_keys(&client, port, "s", Some("user 1"))
+            .await
+            .is_empty());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].starts_with("GET /api/internal/accounts/http?sub=user+1 "),
+            "{}",
+            seen[0]
+        );
     }
 }

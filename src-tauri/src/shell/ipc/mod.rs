@@ -16,10 +16,13 @@ use crate::shell::{
 };
 
 #[tauri::command]
-pub async fn auth_sign_in() -> serde_json::Value {
+pub async fn auth_sign_in(app: tauri::AppHandle) -> serde_json::Value {
     match auth::sign_in().await {
         Ok(t) => {
             let user = auth::userinfo().await.ok();
+            // In the background: the keychain reads shouldn't hold up the
+            // window's answer.
+            tauri::async_runtime::spawn(async move { identity_changed(&app).await });
             serde_json::json!({ "ok": true, "user": user, "expiresAt": t.expires_at })
         }
         Err(e) => serde_json::json!({ "ok": false, "error": e.message, "kind": e.kind }),
@@ -27,9 +30,23 @@ pub async fn auth_sign_in() -> serde_json::Value {
 }
 
 #[tauri::command]
-pub async fn auth_sign_out() -> serde_json::Value {
+pub async fn auth_sign_out(app: tauri::AppHandle) -> serde_json::Value {
     auth::sign_out().await;
+    identity_changed(&app).await;
     serde_json::json!({ "ok": true })
+}
+
+/// After a sign-in or a sign-out: the backend still holds the previous
+/// user's provider keys, router keys and GitHub clone token. Clears the
+/// token, then pushes the keys and routers of whoever is signed in now, which
+/// is none after a sign-out, and the new user's clone token.
+async fn identity_changed(app: &tauri::AppHandle) {
+    fleetify_backend::services::clone::set_github_token(None);
+    crate::shell::providers_setup::reload_backend(app).await;
+    crate::shell::routing_setup::reload_backend(app).await;
+    if auth::get_user_id().await.is_some() {
+        github_link::push_clone_token().await;
+    }
 }
 
 #[tauri::command]
@@ -4884,6 +4901,39 @@ pub async fn providers_set_cloudflare_account_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The body of `fn <name>` in this file, whitespace removed: from its
+    /// signature to the next top-level item.
+    fn fn_body(name: &str) -> String {
+        let source: String = include_str!("mod.rs").split_whitespace().collect();
+        let start = source
+            .find(&format!("pubasyncfn{name}("))
+            .or_else(|| source.find(&format!("asyncfn{name}(")))
+            .unwrap_or_else(|| panic!("no fn {name}"));
+        let rest = &source[start..];
+        let end = rest[1..]
+            .find("#[tauri::command]")
+            .or_else(|| rest[1..].find("///"))
+            .map(|i| i + 1)
+            .unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    #[test]
+    fn signing_in_or_out_replaces_what_the_backend_holds_for_the_previous_user() {
+        // Built at run time, so this test never matches itself.
+        let call = format!("{}(&app).await", "identity_changed");
+        assert!(fn_body("auth_sign_out").contains(&call), "sign-out");
+        assert!(fn_body("auth_sign_in").contains(&call), "sign-in");
+        let effects = fn_body("identity_changed");
+        for step in [
+            format!("clone::{}(None)", "set_github_token"),
+            format!("providers_setup::{}(app)", "reload_backend"),
+            format!("routing_setup::{}(app)", "reload_backend"),
+        ] {
+            assert!(effects.contains(&step), "identity_changed must run {step}");
+        }
+    }
 
     #[test]
     fn only_a_zero_exit_counts_as_a_finished_login() {
