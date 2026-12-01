@@ -939,6 +939,22 @@ fn parse_catalog_pointer(body: &Value) -> Option<CatalogVersion> {
     }
 }
 
+/// The largest catalog pointer read.
+const CATALOG_POINTER_MAX_BYTES: usize = 64 * 1024;
+/// The largest per-provider catalog read. The whole embedded snapshot, every
+/// provider at once, is under 300 KB.
+const CATALOG_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// The largest OpenRouter model list read: a few MB with every model's
+/// description.
+const OPENROUTER_MODELS_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// `resp`'s body as JSON, if it is at most `limit` bytes
+/// (`fleetify_core::capped`) and parses.
+async fn read_json_capped(resp: reqwest::Response, limit: usize) -> Option<Value> {
+    let body = fleetify_core::capped::read_capped(resp, limit).await.ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
 /// GET the pointer. `None` on any network/parse failure — an unreachable
 /// pointer must NEVER invalidate a good lineup, or going offline would wipe the
 /// picker down to the disk fallback for no reason.
@@ -957,7 +973,7 @@ async fn probe_catalog_pointer() -> Option<CatalogVersion> {
         device_rollout_bucket(),
     );
     let body: Value = match client.get(&url).send().await {
-        Ok(r) if r.status().is_success() => r.json().await.ok()?,
+        Ok(r) if r.status().is_success() => read_json_capped(r, CATALOG_POINTER_MAX_BYTES).await?,
         _ => return None,
     };
     parse_catalog_pointer(&body)
@@ -1085,7 +1101,7 @@ async fn try_fetch_catalog(
     url: &str,
 ) -> Option<ProviderModelList> {
     let body: Value = match client.get(url).send().await {
-        Ok(r) if r.status().is_success() => r.json().await.ok()?,
+        Ok(r) if r.status().is_success() => read_json_capped(r, CATALOG_MAX_BYTES).await?,
         _ => return None,
     };
     let models = parse_remote_catalog(&body);
@@ -1174,10 +1190,12 @@ async fn discover_openrouter_models() -> ProviderModelList {
         req = req.bearer_auth(key);
     }
     let body: Value = match req.send().await {
-        Ok(r) if r.status().is_success() => match r.json().await {
-            Ok(v) => v,
-            Err(_) => return Vec::new(),
-        },
+        Ok(r) if r.status().is_success() => {
+            match read_json_capped(r, OPENROUTER_MODELS_MAX_BYTES).await {
+                Some(v) => v,
+                None => return Vec::new(),
+            }
+        }
         _ => return Vec::new(),
     };
     parse_openrouter_models(&body)

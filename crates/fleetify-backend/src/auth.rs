@@ -178,6 +178,8 @@ const JWKS_RETRY_AFTER: Duration = Duration::from_secs(30);
 /// used. Past that its keys may have been rotated out for a reason, so the
 /// cache stops answering until a refresh works again.
 const JWKS_STALE_GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// The largest JWKS read. A few keys take a few kilobytes.
+const JWKS_MAX_BYTES: usize = 64 * 1024;
 
 /// A key from the JWKS, with the one algorithm it verifies.
 pub(crate) struct SigningKey {
@@ -354,7 +356,10 @@ impl JwksCache {
         if !resp.status().is_success() {
             return Err(AuthError::JwksUnreachable);
         }
-        resp.json().await.map_err(|_| AuthError::JwksUnreachable)
+        let body = fleetify_core::capped::read_capped(resp, JWKS_MAX_BYTES)
+            .await
+            .map_err(|_| AuthError::JwksUnreachable)?;
+        serde_json::from_slice(&body).map_err(|_| AuthError::JwksUnreachable)
     }
 }
 
@@ -739,6 +744,18 @@ mod tests {
                 url: format!("{}/jwks", down.uri()),
                 ..cache
             };
+            assert!(matches!(
+                cache.get_signing_key("k1").await,
+                Err(AuthError::JwksUnreachable)
+            ));
+        }
+
+        #[tokio::test]
+        async fn an_oversized_jwks_is_not_read() {
+            let mut doc = jwks_with("k1");
+            doc["padding"] = serde_json::json!("x".repeat(JWKS_MAX_BYTES));
+            let big = server(200, doc).await;
+            let cache = JwksCache::new(format!("{}/jwks", big.uri()));
             assert!(matches!(
                 cache.get_signing_key("k1").await,
                 Err(AuthError::JwksUnreachable)
