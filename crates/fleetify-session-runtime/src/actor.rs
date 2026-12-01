@@ -681,6 +681,7 @@ impl Actor {
             tracing::warn!(session_id = %self.session_id, %command_id, "a turn couldn't start");
             return;
         };
+        let reconciled = self.reconcile_unowned_turn().await;
         self.turns += 1;
         let number = self.turns;
         let interrupted = Arc::new(AtomicBool::new(false));
@@ -694,10 +695,12 @@ impl Actor {
         // A send that started at once has its command record as its turn's
         // first record. One that waited in the queue starts at its
         // `preparing`, so what was logged while it waited, such as the end
-        // of the turn before it, isn't replayed as part of its turn. A held
-        // chunk goes to the log first, so `preparing` takes the seq read here.
+        // of the turn before it, isn't replayed as part of its turn; so does
+        // one whose command record a reconcile just left in the epoch
+        // before. A held chunk goes to the log first, so `preparing` takes
+        // the seq read here.
         self.release_held();
-        let start_seq = if queued {
+        let start_seq = if queued || reconciled {
             self.writer.meta().next_seq
         } else {
             command_seq
@@ -750,6 +753,7 @@ impl Actor {
         let Some(tx) = self.me.upgrade() else {
             return;
         };
+        self.reconcile_unowned_turn().await;
         if !self.state().can_transition_to(SessionState::Preparing) {
             // An archived session takes no turn.
             let _ = reply.send(ExternalTurn::ended());
@@ -1154,7 +1158,8 @@ impl Actor {
 
     /// Moves the session to `to` and records the change. Every state change
     /// the actor makes comes through here, and must be a move the transition
-    /// table allows; only the reconcile at start-up sets a state directly.
+    /// table allows; only a reconcile of a turn left by a process that has
+    /// gone sets a state directly.
     async fn set_state(
         &mut self,
         to: SessionState,

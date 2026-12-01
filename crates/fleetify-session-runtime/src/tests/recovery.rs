@@ -1022,3 +1022,80 @@ async fn a_state_row_the_log_cannot_read_does_not_stop_reconcile_marking_the_oth
     assert_eq!(rt.reconcile(&[]).await, ["s1"]);
     assert_eq!(rt.state("s1").await, SessionState::Interrupted);
 }
+
+/// The state records of the session's current epoch, each with its reason.
+async fn states(h: &Harness) -> Vec<(String, Option<String>)> {
+    h.store
+        .range("s1", 1)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.kind == RecordKind::State)
+        .map(|r| {
+            let reason = r.payload["reason"].as_str().map(str::to_owned);
+            (r.payload["state"].as_str().unwrap().to_owned(), reason)
+        })
+        .collect()
+}
+
+fn reconciled_then(started: &[&str]) -> Vec<(String, Option<String>)> {
+    let mut want = vec![(
+        "interrupted".to_owned(),
+        Some("process_restarted".to_owned()),
+    )];
+    want.extend(started.iter().map(|s| ((*s).to_owned(), None)));
+    want
+}
+
+#[tokio::test]
+async fn a_send_to_a_log_left_mid_turn_reconciles_it_and_then_starts_its_turn() {
+    let h = harness().await;
+    let make = bash("make");
+    let digest = request_digest(&make.wire_type, &make.tool_name, &make.subject);
+    let mut w = LogWriter::load(h.store.clone(), "s1").await.unwrap();
+    w.meta_mut().state = SessionState::Running;
+    w.meta_mut().turn_start_seq = Some(1);
+    w.push(RecordKind::Frame, tool("t0"), 1);
+    let given =
+        json!({"prompt_id": "p0", "digest": digest, "answer": {"approved": true}, "auto": false});
+    w.push(RecordKind::Decision, given, 2);
+    w.flush().await.unwrap();
+    drop(w);
+
+    // No reconcile first.
+    h.driver
+        .script(vec![Step::Running, Step::Ask(make), Step::Hold]);
+    assert!(matches!(
+        h.rt.command("s1", send("c1", "go on")).await,
+        CommandOutcome::Accepted { queued: false, .. }
+    ));
+    eventually("c1's turn asks", || h.driver.answers().len() == 1).await;
+    assert_eq!(h.driver.turns_started(), ["c1"]);
+    assert_eq!(
+        h.driver.answers(),
+        [Some(json!({"approved": true}))],
+        "the decision given in the turn left behind is applied again"
+    );
+    assert_eq!(states(&h).await, reconciled_then(&["preparing", "running"]));
+    assert_eq!(h.store.meta("s1").await.unwrap().unwrap().epoch, 2);
+
+    assert!(matches!(
+        h.rt.command("s1", send("c2", "more")).await,
+        CommandOutcome::Accepted { queued: true, .. }
+    ));
+    h.driver.script(vec![Step::Running, Step::Emit(done())]);
+    h.driver.release();
+    settle(&h.rt, "s1", SessionState::Idle).await;
+    assert_eq!(h.driver.turns_started(), ["c1", "c2"]);
+}
+
+#[tokio::test]
+async fn an_external_turn_on_a_log_left_mid_turn_reconciles_it_and_then_holds_the_turn() {
+    let h = harness().await;
+    left_running(&h.store).await;
+    let ext = h.rt.begin_external_turn("s1", counting().0).await;
+    assert!(!ext.is_ended(), "the turn left behind isn't this one");
+    assert_eq!(states(&h).await, reconciled_then(&["preparing", "running"]));
+    ext.finish(TurnEnd::Completed).await;
+    assert_eq!(h.rt.state("s1").await, SessionState::Idle);
+}

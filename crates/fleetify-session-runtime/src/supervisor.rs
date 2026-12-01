@@ -225,7 +225,11 @@ impl Supervisor {
     /// again when the agent asks the same, and records `interrupted` with the
     /// reason `process_restarted`. A session the log shows with no turn in
     /// flight is left alone, so a second call marks nothing, and so is one
-    /// running a turn of this process.
+    /// running a turn of this process. A session whose state row can't be
+    /// read is left out, with a warning.
+    ///
+    /// A send or an external turn that reaches a session the log shows mid-turn
+    /// before this has run reconciles that session the same way first.
     pub async fn reconcile(&self, also: &[String]) -> Vec<String> {
         let live = self
             .shared

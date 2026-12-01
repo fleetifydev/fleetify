@@ -182,6 +182,32 @@ impl Actor {
         if self.turn.is_some() || !marks {
             return false;
         }
+        self.mark_interrupted().await;
+        true
+    }
+
+    /// Before a turn starts: when the log shows a turn in flight that this
+    /// actor doesn't run (a process that has gone left it, and no reconcile
+    /// came first), reconciles it as [`Self::reconcile`] does, so the new
+    /// turn starts from `interrupted`, in a new epoch. Returns whether it did.
+    pub(super) async fn reconcile_unowned_turn(&mut self) -> bool {
+        let state = self.state();
+        let unowned = self.turn.is_none()
+            && state.has_live_turn()
+            && !state.can_transition_to(SessionState::Preparing);
+        if !unowned {
+            return false;
+        }
+        tracing::warn!(
+            session_id = %self.session_id, state = state.as_str(),
+            "the log shows a turn in flight that no process runs; it is marked interrupted first"
+        );
+        self.mark_interrupted().await;
+        true
+    }
+
+    /// What [`Self::reconcile`] records for a session it marks.
+    async fn mark_interrupted(&mut self) {
         let recorded = self.decisions_of_the_turn().await;
         let meta = self.writer.meta_mut();
         meta.remembered = remember_again(std::mem::take(&mut meta.remembered), recorded);
@@ -193,7 +219,6 @@ impl Actor {
         let payload =
             wire::state_payload(SessionState::Interrupted, None, Some("process_restarted"));
         self.append(RecordKind::State, payload).await;
-        true
     }
 
     /// The decisions recorded since the turn in flight started, oldest first,
