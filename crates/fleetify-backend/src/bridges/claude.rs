@@ -888,9 +888,14 @@ impl ClaudeBridge {
                     c.push("--permission-mode".into());
                     c.push("plan".into());
                 }
-                // Named rather than left out: without a flag, a project's
-                // `.claude/settings*.json` `defaultMode` picks the mode, and
-                // can pick a wider one than the session's.
+                // Claude's own: deny what its permission rules don't allow.
+                "dontAsk" => {
+                    c.push("--permission-mode".into());
+                    c.push("dontAsk".into());
+                }
+                // Named rather than left out: without a flag, a `defaultMode`
+                // in the user's or the project's Claude settings picks the
+                // mode, and can pick a wider one than the session's.
                 _ => {
                     c.push("--permission-mode".into());
                     c.push("default".into());
@@ -2776,10 +2781,10 @@ mod tests {
 
     #[test]
     fn build_command_default_mode_names_default_mode() {
-        // Without a flag, a project's `.claude/settings*.json` `defaultMode`
-        // picks the mode, and can raise it. Default (and any mode the bridge
-        // doesn't map) names `default` on the command line.
-        for mode in ["default", "dontAsk", "something-else"] {
+        // Without a flag, a `defaultMode` in the user's or the project's
+        // Claude settings picks the mode, and can raise it. Default (and any
+        // mode the bridge doesn't map) names `default` on the command line.
+        for mode in ["default", "something-else"] {
             let mut b = ClaudeBridge::new("s", "/tmp/x");
             b.permission_mode = mode.into();
             let c = b.build_command(None);
@@ -2788,6 +2793,19 @@ mod tests {
                 "{mode}: {c:?}"
             );
         }
+    }
+
+    #[test]
+    fn build_command_dont_ask_mode_names_dont_ask() {
+        // Claude's own `dontAsk`: deny any tool its permission rules don't
+        // allow, rather than ask.
+        let mut b = ClaudeBridge::new("s", "/tmp/x");
+        b.permission_mode = "dontAsk".into();
+        let c = b.build_command(None);
+        assert!(
+            c.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]),
+            "{c:?}"
+        );
     }
 
     #[test]

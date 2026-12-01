@@ -325,7 +325,9 @@ pub fn permission_capability(provider_id: &str) -> PermissionCapability {
 fn canonical_mode_ranks(provider_id: &str) -> &'static [(&'static str, PermissionRank)] {
     use PermissionRank::*;
     match provider_id {
-        "claude-code" => &[("dangerouslySkipPermissions", Auto)],
+        // `dontAsk` denies what Claude's permission rules don't allow,
+        // rather than ask: it ranks with asking.
+        "claude-code" => &[("dangerouslySkipPermissions", Auto), ("dontAsk", Ask)],
         "grok-build" => &[
             ("dontAsk", Auto),
             ("dangerouslySkipPermissions", Auto),
@@ -698,6 +700,18 @@ mod tests {
         }
     }
 
+    /// Claude's `dontAsk` denies any tool its permission rules don't allow,
+    /// rather than ask: it ranks with asking on both sides.
+    #[test]
+    fn claude_dont_ask_ranks_ask_on_both_sides() {
+        for side in [RankSide::Caller, RankSide::Target] {
+            assert_eq!(
+                rank_for(side, "claude-code", "dontAsk", None),
+                PermissionRank::Ask
+            );
+        }
+    }
+
     #[test]
     fn unknown_modes_rank_highest() {
         for provider in [
@@ -714,6 +728,10 @@ mod tests {
                 "Default",
                 "dangerouslySkipPermissions",
             ] {
+                // Claude knows `dontAsk` as its own mode.
+                if provider == "claude-code" && mode == "dontAsk" {
+                    continue;
+                }
                 assert_eq!(
                     permission_rank(provider, mode),
                     PermissionRank::Auto,
