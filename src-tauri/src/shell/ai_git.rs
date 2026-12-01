@@ -1127,6 +1127,11 @@ pub struct RecoveryContext {
     pub current_branch: Option<String>,
     /// Whether `git-lfs` is on PATH.
     pub lfs_installed: bool,
+    /// `push.default`, when it is set.
+    pub push_default: Option<String>,
+    /// The branch the checked-out branch tracks (`branch.<name>.merge`,
+    /// without `refs/heads/`), if any.
+    pub upstream_branch: Option<String>,
 }
 
 /// What the checks need to know of the repository in `folder`, whose base
@@ -1165,11 +1170,25 @@ pub async fn recovery_context(folder: &Path, base: &str) -> RecoveryContext {
             protected_branches.push(default.to_string());
         }
     }
+    let (ok, out) = git_out(folder, &["config", "--get", "push.default"], timeout).await;
+    let push_default = ok
+        .then(|| out.trim().to_ascii_lowercase())
+        .filter(|mode| !mode.is_empty());
+    let mut upstream_branch = None;
+    if let Some(branch) = current_branch.as_deref() {
+        let key = format!("branch.{branch}.merge");
+        let (ok, out) = git_out(folder, &["config", "--get", &key], timeout).await;
+        upstream_branch = ok
+            .then(|| branch_name(out.trim()).to_string())
+            .filter(|upstream| !upstream.is_empty());
+    }
     RecoveryContext {
         remotes,
         protected_branches,
         current_branch,
         lfs_installed: which::which("git-lfs").is_ok(),
+        push_default,
+        upstream_branch,
     }
 }
 
@@ -1261,15 +1280,47 @@ pub fn plan_recovery(
 /// can't tell.
 fn push_risk(rated: RecoveryRisk, refspec: Option<&str>, ctx: &RecoveryContext) -> RecoveryRisk {
     let target = match refspec {
-        None | Some("HEAD") => ctx.current_branch.as_deref(),
+        Some("HEAD") => ctx.current_branch.as_deref(),
         Some(spec) => Some(spec.split_once(':').map_or(spec, |(_, dst)| dst)),
+        None => default_push_target(ctx),
     }
-    .map(|branch| branch.strip_prefix("refs/heads/").unwrap_or(branch))
+    .map(branch_name)
     .filter(|branch| *branch != "HEAD");
     match target {
-        Some(branch) if !ctx.protected_branches.iter().any(|b| b == branch) => rated,
+        Some(branch)
+            if !ctx
+                .protected_branches
+                .iter()
+                .any(|b| branch_name(b) == branch) =>
+        {
+            rated
+        }
         _ => RecoveryRisk::High,
     }
+}
+
+/// The branch a push with no refspec updates, as `push.default` and the
+/// checked-out branch's upstream say: `None` when they don't show one
+/// branch. `simple` (git's default) pushes to the upstream only when it has
+/// the same name, `current` to the same name, `upstream` to the upstream;
+/// `matching` pushes every branch with a namesake there.
+fn default_push_target(ctx: &RecoveryContext) -> Option<&str> {
+    let current = ctx.current_branch.as_deref()?;
+    let upstream = ctx.upstream_branch.as_deref();
+    match ctx.push_default.as_deref().unwrap_or("simple") {
+        "current" => Some(current),
+        "simple" => (upstream == Some(current)).then_some(current),
+        "upstream" | "tracking" => upstream,
+        _ => None,
+    }
+}
+
+/// A branch as a refspec may name it, `main`, `heads/main` or
+/// `refs/heads/main`, as `main`.
+fn branch_name(spec: &str) -> &str {
+    spec.strip_prefix("refs/heads/")
+        .or_else(|| spec.strip_prefix("heads/"))
+        .unwrap_or(spec)
 }
 
 /// Check a `custom-command` against [`RECOVERY_FORMS`]: the binary, the
@@ -2020,6 +2071,8 @@ mod tests {
             protected_branches: vec!["main".into()],
             current_branch: Some("feat/x".into()),
             lfs_installed: true,
+            push_default: None,
+            upstream_branch: Some("feat/x".into()),
         }
     }
 
@@ -2135,6 +2188,12 @@ mod tests {
             ("git push --force-with-lease origin feat/x", High),
             ("git push origin main", High),
             ("git push origin HEAD:main", High),
+            // The same branch, however the refspec names it.
+            ("git push origin heads/main", High),
+            ("git push origin refs/heads/main", High),
+            ("git push origin HEAD:heads/main", High),
+            ("git push origin HEAD:refs/heads/main", High),
+            ("git push origin feat/x:refs/heads/feat/x", Medium),
             ("git rebase --abort", Medium),
             ("git merge --abort", Medium),
             ("git branch --set-upstream-to=origin/main", Low),
@@ -2168,6 +2227,46 @@ mod tests {
             for command in ["git push -u origin HEAD", "git push"] {
                 let vetted = vet_recovery_command(command, &ctx).unwrap();
                 assert_eq!(vetted.risk, High, "{command} on {current:?}");
+            }
+        }
+    }
+
+    /// A push with no refspec goes where `push.default` and the branch's
+    /// upstream send it. It is rated as a push of the checked-out branch
+    /// only when they show that is what it pushes, to a branch of the same
+    /// name; anything else is high.
+    #[test]
+    fn a_push_without_a_refspec_is_rated_by_where_it_goes() {
+        use RecoveryRisk::{High, Medium};
+        let ctx = |push_default: Option<&str>, upstream: Option<&str>| RecoveryContext {
+            push_default: push_default.map(String::from),
+            upstream_branch: upstream.map(String::from),
+            ..recovery_ctx()
+        };
+        for (push_default, upstream, risk) in [
+            // `simple`, git's default: the upstream, which must be of the
+            // same name.
+            (None, Some("feat/x"), Medium),
+            (Some("simple"), Some("feat/x"), Medium),
+            (None, None, High),
+            (None, Some("feat/y"), High),
+            // `current`: a branch of the same name.
+            (Some("current"), None, Medium),
+            // `upstream`: the upstream, whatever its name.
+            (Some("upstream"), Some("feat/y"), Medium),
+            (Some("upstream"), Some("main"), High),
+            (Some("tracking"), None, High),
+            // `matching` pushes every branch of the same name as one there.
+            (Some("matching"), Some("feat/x"), High),
+            (Some("nothing"), Some("feat/x"), High),
+        ] {
+            let ctx = ctx(push_default, upstream);
+            for command in ["git push", "git push origin", "git push -u origin"] {
+                let vetted = vet_recovery_command(command, &ctx).unwrap();
+                assert_eq!(
+                    vetted.risk, risk,
+                    "{command} with push.default {push_default:?}, upstream {upstream:?}"
+                );
             }
         }
     }
