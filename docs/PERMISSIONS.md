@@ -153,16 +153,21 @@ sent it (never guessed from the input): Codex's `command` and folder or patched 
 tool call's `rawInput` or locations.
 
 One "Always allow" covers the tool plus the exact command or path the card showed, for the rest
-of the session: a Codex command in the same folder, a Codex patch to the same paths and
-renames, an ACP call with the same `rawInput` (less descriptions and timeouts). It never covers a tool or a protocol method on its own. The backend keeps the
-key with the pending request and records that key; the reply carries no tool name. A prompt with
-nothing that narrow to scope to (a grant over a whole root; an ACP call that names only a kind or
-a title; a question) offers no "Always allow" at all. Nor does a call whose name says nothing about
-the tool (`can_always_allow`): a Codex approval, named by its protocol method, an ACP call without
-a title, or a name that is only an ACP kind. And neither does the browser's `eval`, which runs any
-script in whatever page the browser is on, however the agent reports it: by name, by an ACP
-call's title, by a raw input with a `script` beside the word `eval`, or by a Codex call's `server`
-and `tool`. The key and `can_always_allow` both have to allow it.
+of the session: a Codex command in the same folder, a Codex patch to the same paths and renames,
+an ACP call with the same `rawInput` (less descriptions and timeouts), or locations when it has no
+`rawInput`. It never covers a tool or a protocol method on its own. The backend keeps the key with
+the pending request and records that key; the reply carries no tool name.
+
+A call can be always-allowed (`can_always_allow`) only when its bridge's parser built such a
+precise key. A name that is only an ACP kind or a Codex approval method neither allows nor rules it
+out: a Codex command approval, or an ACP call without a title but with a `rawInput`, is
+always-allowed for exactly that command and folder or that `rawInput`. A prompt with no precise key
+offers no "Always allow": a request in a shape its bridge doesn't document, an ACP call with an
+empty `rawInput` and no locations or with only a title, a Codex file change (no paths), a grant over
+a whole root, or a question. The browser's `eval`, which runs any script in whatever page the
+browser is on, is never always-allowed, whatever key it would have, however the agent reports it:
+by name, by an ACP call's title, by a raw input with a `script` beside the word `eval`, or by a
+Codex call's `server` and `tool`.
 
 ---
 
