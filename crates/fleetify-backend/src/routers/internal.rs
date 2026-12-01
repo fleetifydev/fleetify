@@ -24,6 +24,7 @@
 //! sidecar's way to the caller session's memory (`recall` and `remember`),
 //! with the same secret and the caller's session id.
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -78,6 +79,15 @@ fn check_internal_secret(headers: &HeaderMap, secret: &str) -> Result<(), ApiErr
     Ok(())
 }
 
+/// A JSON body, parsed once the handler has checked the secret. The routes
+/// here take the raw body rather than axum's `Json`, which parsed it before
+/// the handler ran: a request without the secret is refused before anything
+/// it sent is parsed. A body that isn't the JSON the route takes is a 400.
+fn json_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice(body)
+        .map_err(|e| ApiError::BadRequest(format!("invalid JSON body: {e}")))
+}
+
 /// The caller's session, resolved as `spawn` resolves it: an empty id is a
 /// 400, an id no session has a 404.
 async fn caller_session(st: &AppState, caller_session_id: &str) -> Result<Session, ApiError> {
@@ -126,9 +136,10 @@ struct MemoryListQuery {
 async fn memory_create(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<MemoryCreateBody>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     check_internal_secret(&headers, &st.internal_secret)?;
+    let b: MemoryCreateBody = json_body(&body)?;
     let caller = caller_session(&st, &b.caller_session_id).await?;
     let note = add_session_memory(
         &st.auth.pool,
@@ -210,7 +221,7 @@ async fn http_accounts(
 async fn providers_reload(
     State(st): State<AppState>,
     headers: HeaderMap,
-    body: Option<Json<Value>>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let presented = headers
         .get("x-fleet-internal")
@@ -219,7 +230,13 @@ async fn providers_reload(
     if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(ApiError::Forbidden("internal-secret mismatch".into()));
     }
-    if let Some(Json(v)) = body {
+    // An empty body is a ping.
+    let body: Option<Value> = if body.is_empty() {
+        None
+    } else {
+        Some(json_body(&body)?)
+    };
+    if let Some(v) = body {
         if let Some(obj) = v.get("keys").and_then(|k| k.as_object()) {
             let map: std::collections::HashMap<String, String> = obj
                 .iter()
@@ -267,7 +284,7 @@ async fn providers_reload(
 async fn routing_reload(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(setup): Json<crate::services::routing::setup::RoutingSetup>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     // Same loopback-secret auth shape as `/dispatch` — constant-time
     // compare so a known-prefix timing attack can't probe the secret.
@@ -278,6 +295,7 @@ async fn routing_reload(
     if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(ApiError::Forbidden("internal-secret mismatch".into()));
     }
+    let setup: crate::services::routing::setup::RoutingSetup = json_body(&body)?;
 
     st.routing.reload_from_setup(setup);
     Ok(Json(json!({ "ok": true })))
@@ -324,7 +342,7 @@ struct SpawnBody {
 async fn spawn(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<SpawnBody>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let presented = headers
         .get("x-fleet-internal")
@@ -333,6 +351,7 @@ async fn spawn(
     if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(ApiError::Forbidden("internal-secret mismatch".into()));
     }
+    let b: SpawnBody = json_body(&body)?;
 
     let SpawnBody {
         caller_session_id,
@@ -414,7 +433,7 @@ async fn spawn(
 async fn dispatch(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<DispatchBody>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     // Auth: only the loopback secret. Constant-time string compare so a
     // timing attack against a known-prefix can't probe the secret.
@@ -425,6 +444,7 @@ async fn dispatch(
     if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(ApiError::Forbidden("internal-secret mismatch".into()));
     }
+    let b: DispatchBody = json_body(&body)?;
 
     // Resolve + guard + spawn now live in services::dispatch_exec so the Fleet
     // Hub delegation can reuse the exact same path. This endpoint is a thin
@@ -485,7 +505,7 @@ struct PermissionPromptBody {
 async fn permission_prompt(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<PermissionPromptBody>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let presented = headers
         .get("x-fleet-internal")
@@ -494,6 +514,7 @@ async fn permission_prompt(
     if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(ApiError::Forbidden("internal-secret mismatch".into()));
     }
+    let b: PermissionPromptBody = json_body(&body)?;
     let sid = b.caller_session_id.trim();
     let tool = b.tool_name.trim();
     if sid.is_empty() || tool.is_empty() {
@@ -1530,5 +1551,47 @@ mod tests {
             .unwrap();
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["ok"], true);
+    }
+
+    /// The routes that take a JSON body.
+    const BODY_ROUTES: [&str; 6] = [
+        "/api/internal/dispatch",
+        "/api/internal/spawn",
+        "/api/internal/memory",
+        "/api/internal/permission_prompt",
+        "/api/internal/routing/reload",
+        "/api/internal/providers/reload",
+    ];
+
+    #[tokio::test]
+    async fn a_request_without_the_secret_is_refused_before_its_body_is_parsed() {
+        let (app, _pool, _sm) = build_app("s").await;
+        for uri in BODY_ROUTES {
+            for secret in [None, Some("wrong")] {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json");
+                if let Some(secret) = secret {
+                    req = req.header("X-Fleet-Internal", secret);
+                }
+                let resp = app
+                    .clone()
+                    .oneshot(req.body(Body::from("{not json")).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), 403, "{uri}, secret {secret:?}");
+            }
+            // With the secret, the same body is the caller's mistake.
+            let req = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .header("X-Fleet-Internal", "s")
+                .body(Body::from("{not json"))
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), 400, "{uri} with the secret");
+        }
     }
 }

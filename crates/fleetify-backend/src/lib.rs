@@ -497,14 +497,14 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         refusal_log: Default::default(),
     };
     let router = app(state, ui, policy);
-    tokio::spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async {
+    tokio::spawn(http::serve_connections(
+        listener,
+        router,
+        async {
             let _ = shutdown_rx.await;
-        });
-        if let Err(e) = server.await {
-            tracing::error!("fleet-backend server error: {e}");
-        }
-    });
+        },
+        http::HEADER_READ_TIMEOUT,
+    ));
 
     // Warm the CLI agent scan cache so Settings → Agents renders
     // instantly on first open. Best-effort: any failure logs and the
