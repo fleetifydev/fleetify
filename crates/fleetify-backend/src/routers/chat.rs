@@ -3314,39 +3314,44 @@ async fn handle_staff_dispatch_tokens(
         }
         tracing::info!(gaps = resolved.gaps.len(), "spawn.directive.handled");
         let request_id = uuid::Uuid::new_v4().to_string();
+        // The staff agent asked for this spawn. A spec without gaps starts
+        // now; one with gaps goes to the user's folder picker, whose Create
+        // posts it to the spawn route, which clamps it again against this
+        // requester once the folder is known. Either way it is clamped
+        // first. A refused card is marked, so the user may knowingly
+        // "Create anyway"; its picker stays usable.
+        resolved.spec.requested_by = Some(staff_sid.to_string());
+        let clamp = match &staff_row {
+            Some(staff) => crate::services::permission_clamp::check_spawn(
+                staff,
+                resolved.spec.tool.as_deref().unwrap_or("claude-code"),
+                resolved
+                    .spec
+                    .permission_mode
+                    .as_deref()
+                    .unwrap_or("default"),
+                resolved.spec.project_path.as_deref(),
+            ),
+            None => Err("permission clamp: the staff session could not be read".to_string()),
+        };
+        if let Err(why) = clamp {
+            send_json(
+                sink,
+                json!({
+                    "type": "spawn_form",
+                    "session_id": staff_sid,
+                    "request_id": request_id,
+                    "status": "failed",
+                    "clamp_refused": true,
+                    "draft": resolved.spec,
+                    "gaps": resolved.gaps,
+                    "error": why,
+                }),
+            )
+            .await;
+            continue;
+        }
         if resolved.gaps.is_empty() {
-            // The agent starts now, at the staff agent's request. (A spec
-            // with gaps goes to the user's folder picker instead, and the
-            // user's Create spawns it.)
-            let clamp = match &staff_row {
-                Some(staff) => crate::services::permission_clamp::check_spawn(
-                    staff,
-                    resolved.spec.tool.as_deref().unwrap_or("claude-code"),
-                    resolved
-                        .spec
-                        .permission_mode
-                        .as_deref()
-                        .unwrap_or("default"),
-                    resolved.spec.project_path.as_deref(),
-                ),
-                None => Err("permission clamp: the staff session could not be read".to_string()),
-            };
-            if let Err(why) = clamp {
-                send_json(
-                    sink,
-                    json!({
-                        "type": "spawn_form",
-                        "session_id": staff_sid,
-                        "request_id": request_id,
-                        "status": "failed",
-                        "draft": resolved.spec,
-                        "gaps": [],
-                        "error": why,
-                    }),
-                )
-                .await;
-                continue;
-            }
             match crate::services::spawn::create(
                 st,
                 staff_user_id,
@@ -6301,6 +6306,37 @@ mod staff_directive_tests {
             .await
             .unwrap();
         assert!(made.is_empty(), "no agent was created");
+    }
+
+    /// A spawn whose folder is missing goes to the user's folder picker, but
+    /// only after the clamp: a refused one comes back marked so, with the
+    /// picker still usable, and an allowed one carries the staff session as
+    /// its requester, so the route clamps it again when the user creates it.
+    #[tokio::test]
+    async fn a_staff_spawn_that_needs_a_folder_is_clamped_before_the_picker() {
+        let st = state().await;
+        add_session(&st, STAFF, "Staff Agent", "default", "user-1").await;
+        let spawn = |tool: &str, perm: &str| serde_json::json!({"title": "picked", "tool": tool, "perm": perm, "task": "go"});
+        let frames = staff_frames(&st, &format!("[[SPAWN:{}]]", spawn("kimi-code", "yolo"))).await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["status"], "failed");
+        assert_eq!(frames[0]["clamp_refused"], true);
+        assert!(frames[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("permission clamp"));
+        assert_eq!(frames[0]["gaps"][0]["field"], "project_path");
+        assert_eq!(frames[0]["draft"]["requested_by"], STAFF);
+
+        let frames = staff_frames(
+            &st,
+            &format!("[[SPAWN:{}]]", spawn("claude-code", "default")),
+        )
+        .await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["status"], "pending");
+        assert_eq!(frames[0]["draft"]["requested_by"], STAFF);
+        assert!(frames[0].get("clamp_refused").is_none_or(|v| v == false));
     }
 
     /// The refusal for another user's agent reaches the staff chat: the

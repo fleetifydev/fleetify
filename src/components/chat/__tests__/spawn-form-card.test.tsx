@@ -73,6 +73,62 @@ describe("SpawnFormCard (folder picker)", () => {
     );
   });
 
+  it("shows the permission mode the agent will run in", () => {
+    render(<SpawnFormCard block={block({ draft: { title: "w", tool: "kimi-code", permission_mode: "yolo" } })} />);
+    expect(screen.getByText(/yolo/)).toBeTruthy();
+  });
+
+  it("posts the requester and no override on a plain Create", () => {
+    render(
+      <SpawnFormCard
+        block={block({
+          gaps: [],
+          draft: { title: "w", tool: "claude-code", permission_mode: "default",
+                   project_path: "/home/u/p", requested_by: "staff-1" },
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByText("Create").closest("button") as HTMLButtonElement);
+    const sent = spawnSessionMock.mock.calls[0][0];
+    expect(sent.requested_by).toBe("staff-1");
+    expect(sent.override_clamp).toBeUndefined();
+  });
+
+  it("a card the clamp refused offers Create anyway in its mode, which overrides", () => {
+    render(
+      <SpawnFormCard
+        block={block({
+          status: "failed",
+          clamp_refused: true,
+          error: "permission clamp: a claude-code agent in `default` mode cannot spawn …",
+          gaps: [],
+          draft: { title: "w", tool: "kimi-code", permission_mode: "yolo",
+                   project_path: "/home/u/p", requested_by: "staff-1" },
+        })}
+      />,
+    );
+    expect(screen.queryByText("Create")).toBeNull();
+    fireEvent.click(screen.getByText("Create anyway in yolo").closest("button") as HTMLButtonElement);
+    expect(spawnSessionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ override_clamp: true, permission_mode: "yolo" }),
+    );
+  });
+
+  it("a Create the server refuses for the clamp turns into Create anyway", async () => {
+    spawnSessionMock.mockRejectedValueOnce(new Error('{"detail":"permission clamp: refused"}'));
+    render(
+      <SpawnFormCard
+        block={block({
+          gaps: [],
+          draft: { title: "w", tool: "kimi-code", permission_mode: "yolo",
+                   project_path: "/home/u/p", requested_by: "staff-1" },
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByText("Create").closest("button") as HTMLButtonElement);
+    expect(await screen.findByText("Create anyway in yolo")).toBeTruthy();
+  });
+
   it("renders the created card when status is created", () => {
     render(
       <SpawnFormCard

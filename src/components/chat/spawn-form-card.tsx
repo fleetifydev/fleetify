@@ -41,6 +41,11 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
   const [status, setStatus] = useState(block.status);
   const [createdId, setCreatedId] = useState(block.created_session_id);
   const [error, setError] = useState<string | undefined>(block.error);
+  // The permission clamp refused the spawn: the agent would run with more
+  // permissions than the agent that asked. Create then reads "Create anyway
+  // in <mode>", and the user's click is the approval the server needs.
+  const [refused, setRefused] = useState(!!block.clamp_refused);
+  const mode = d.permission_mode || "default";
 
   const set = (patch: Partial<SpawnSpecDraft>) => setD((prev) => ({ ...prev, ...patch }));
   const projectCandidates =
@@ -62,11 +67,17 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
     setStatus("creating");
     setError(undefined);
     try {
-      const s = await spawnSession({ ...d, use_worktree: !!d.use_worktree });
+      const s = await spawnSession({
+        ...d,
+        use_worktree: !!d.use_worktree,
+        ...(refused ? { override_clamp: true } : {}),
+      });
       setCreatedId(s.id as string);
       setStatus("created");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setError(message);
+      if (message.includes("permission clamp")) setRefused(true);
       setStatus("failed");
     }
   }
@@ -143,7 +154,8 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
           {/* Context line: which agent this folder is for. Everything else
               (provider/model/perm/task) is already resolved in the draft. */}
           <div style={{ fontSize: 12, color: "#c4c4c4", lineHeight: 1.5 }}>
-            {d.title || "Agent"} · {d.tool || "auto provider"}
+            {d.title || "Agent"} · {d.tool || "auto provider"} · in{" "}
+            <span style={{ fontFamily: MONO, color: refused ? "#e0706a" : "#c4c4c4" }}>{mode}</span> mode
             {taskPreview ? (
               <span style={{ color: "#6a6a6a" }}>
                 {" — "}
@@ -220,7 +232,7 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
                 cursor: canCreate ? "pointer" : "default",
               }}
             >
-              {status === "creating" ? "Creating…" : "Create"}
+              {status === "creating" ? "Creating…" : refused ? `Create anyway in ${mode}` : "Create"}
             </button>
           </div>
         </div>

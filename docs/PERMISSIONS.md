@@ -142,7 +142,13 @@ bridge does with it:
   auto, an allowed edit or write ranks accept edits). A spawned agent ranks where its project
   runs: a project that is a `docker://` marker makes a container session, ranked as one.
 - A refused spawn or dispatch comes back to the agent as an error; nothing starts. A dispatch the
-  user approves in the Fleet Hub, or sends with an @mention, isn't clamped.
+  user approves in the Fleet Hub, or sends with an @mention, isn't clamped. An agent's dispatch that
+  waits for a slot is clamped again when it is admitted, with both sessions as they are then.
+- A Staff Agent spawn that needs a folder goes to the user's folder picker only after the clamp.
+  The card shows the permission mode and names the staff session as its requester, so the spawn
+  route clamps it again (the container check included) when the user creates it. A refused card
+  offers "Create anyway in <mode>": the user's click is the approval, and only a request carrying
+  that override skips the clamp.
 
 ---
 

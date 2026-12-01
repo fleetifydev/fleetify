@@ -91,6 +91,11 @@ export interface SpawnSpecDraft {
   first_task?: string | null;
   /** Git worktree isolation — default off (work directly in the folder). */
   use_worktree?: boolean | null;
+  /** The session whose agent asked for this spawn (the Staff Agent). The
+   *  spawn route clamps the spawn against it when Create posts the card. */
+  requested_by?: string | null;
+  /** The user chose "Create anyway" on a card the clamp refused. */
+  override_clamp?: boolean;
 }
 
 export interface SpawnGap {
@@ -109,6 +114,9 @@ export interface SpawnFormBlock {
   status: "pending" | "creating" | "created" | "cancelled" | "failed";
   created_session_id?: string;
   error?: string;
+  /** The permission clamp refused the spawn: the agent would run with more
+   *  permissions than the one that asked. The card offers "Create anyway". */
+  clamp_refused?: boolean;
 }
 
 /** Server push that delivers a spawn form/result into the staff transcript. */
@@ -122,6 +130,7 @@ export interface WSSpawnForm {
   created_session_id?: string;
   title?: string;
   error?: string;
+  clamp_refused?: boolean;
 }
 
 /** Named output produced by an agent — file, report, code, data, or image. */

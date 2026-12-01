@@ -1212,6 +1212,7 @@ class WSManager {
             status: data.status,
             created_session_id: data.created_session_id,
             error: data.error,
+            clamp_refused: data.clamp_refused,
           }],
           timestamp: new Date().toISOString(),
         });

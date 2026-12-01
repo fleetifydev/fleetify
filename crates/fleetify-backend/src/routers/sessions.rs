@@ -82,6 +82,10 @@ async fn spawn_session(
     AuthUser(user): AuthUser,
     Json(spec): Json<crate::services::spawn::SpawnSpec>,
 ) -> Result<Json<Session>, ApiError> {
+    // A card the Staff Agent's spawn left for the folder picker names the
+    // staff session; the user's override is their "Create anyway".
+    let requested_by = spec.requested_by.clone();
+    let override_clamp = spec.override_clamp;
     // Re-resolve through the canonicaliser so the form can pass human-ish
     // edits (e.g. "opus 4.8" / "claude code"); the folder picker supplies an
     // absolute project_path, which resolves to itself.
@@ -117,6 +121,31 @@ async fn spawn_session(
         let validated =
             crate::services::exec_target::validate_project_path(p).map_err(ApiError::BadRequest)?;
         resolved.spec.project_path = Some(validated);
+    }
+    // The Staff Agent asked for this spawn, and the user's Create finishes
+    // it: clamp it as the staff directive would, now that the folder (and so
+    // whether it runs in a container) is known. "Create anyway" skips it: the
+    // user's click is the approval.
+    if let Some(staff_id) = requested_by.as_deref().filter(|_| !override_clamp) {
+        if resolved.spec.tool.is_none() {
+            resolved.spec.tool = Some(crate::services::spawn::auto_pick_tool(&st).await);
+        }
+        let staff = owned(&st, staff_id, &user.id).await.map_err(|_| {
+            ApiError::Forbidden(
+                "permission clamp: the session that asked for this agent could not be read".into(),
+            )
+        })?;
+        crate::services::permission_clamp::check_spawn(
+            &staff,
+            resolved.spec.tool.as_deref().unwrap_or("claude-code"),
+            resolved
+                .spec
+                .permission_mode
+                .as_deref()
+                .unwrap_or("default"),
+            resolved.spec.project_path.as_deref(),
+        )
+        .map_err(ApiError::Forbidden)?;
     }
     let s = crate::services::spawn::create(
         &st,

@@ -65,6 +65,15 @@ pub struct SpawnSpec {
     /// folder directly (the default); `Some(true)` → eager worktree carve.
     #[serde(default)]
     pub use_worktree: Option<bool>,
+    /// The session whose agent asked for this spawn: the Staff Agent, on a
+    /// card the user finishes with the folder picker. The spawn route clamps
+    /// the spawn against it when the user's Create posts the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
+    /// The user chose "Create anyway" on a card the clamp refused. Their
+    /// click is the approval, so the spawn route doesn't clamp it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub override_clamp: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -411,6 +420,8 @@ pub fn resolve(raw: &RawSpawn, known_project_paths: &[String]) -> ResolvedSpawn 
             effort,
             first_task,
             use_worktree: raw.worktree,
+            requested_by: None,
+            override_clamp: false,
         },
         gaps,
     }

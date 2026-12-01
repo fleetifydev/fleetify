@@ -211,5 +211,77 @@ async fn spawn_endpoints() {
         "Copilot's plan asks, so it ranks above Claude's plan"
     );
 
+    // 8. The folder picker's Create for a Staff Agent spawn carries the
+    //    staff session as its requester: the route clamps it again, the
+    //    container check included, unless the user chose "Create anyway".
+    let picked = |extra: serde_json::Value| {
+        let mut body = serde_json::json!({
+            "title": "picked", "project_path": tmp, "tool": "kimi-code",
+            "permission_mode": "yolo", "first_task": "go",
+            "requested_by": caller_id,
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        body
+    };
+    let res = client
+        .post(format!("{base}/api/sessions/spawn"))
+        .json(&picked(serde_json::json!({})))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 403, "Create clamps again");
+    let res = client
+        .post(format!("{base}/api/sessions/spawn"))
+        .json(&picked(serde_json::json!({"override_clamp": true})))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status().as_u16(),
+        200,
+        "Create anyway is the user's call"
+    );
+    let res = client
+        .post(format!("{base}/api/sessions/spawn"))
+        .json(&picked(
+            serde_json::json!({"tool": "claude-code", "permission_mode": "default"}),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200, "within the clamp");
+    // Into a container: a docker-attach session skips Claude's prompts.
+    let docker = "docker://c0ffee/work";
+    // The user's own session in the container makes its project known.
+    let res = client
+        .post(format!("{base}/api/sessions"))
+        .json(&serde_json::json!({
+            "title": "in-container", "project_path": docker, "tool": "claude-code",
+            "use_worktree": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status().as_u16(),
+        200,
+        "the user's own session in a container"
+    );
+    let res = client
+        .post(format!("{base}/api/sessions/spawn"))
+        .json(&picked(serde_json::json!({
+            "project_path": docker, "tool": "claude-code", "permission_mode": "default"
+        })))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status().as_u16(),
+        403,
+        "Create clamps the container too"
+    );
+
     handle.shutdown();
 }
