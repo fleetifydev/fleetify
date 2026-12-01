@@ -55,6 +55,12 @@ Two overlays sit on top of the family:
 | Antigravity CLI (`antigravity-cli`) | Modes + sandbox | `request-review` → Request review · `proceed-in-sandbox` → Proceed in sandbox · `always-proceed` → Always proceed (YOLO) | `off` / `on` |
 | Antigravity SDK (`antigravity-sdk`) | Modes + sandbox | same as `antigravity-cli` | `off` / `on` |
 
+> **Claude Code** gets its mode on the command line in every mode: `default` (and any mode the
+> bridge doesn't map) passes `--permission-mode default`, and `dontAsk` passes
+> `--permission-mode dontAsk` (Claude's own: deny what its permission rules don't allow). So a
+> `defaultMode` in the user's or the project's Claude settings no longer changes a `default`
+> session's mode, as it did while no flag was passed. Claude's allow rules still apply.
+
 ### Cloud HTTP APIs
 
 | Provider(s) (`id`) | Family | Modes |
@@ -141,9 +147,11 @@ bridge does with it:
   does a per-tool override that allows a tool (an allowed shell, MCP or unrecognised tool ranks
   auto, an allowed edit or write ranks accept edits). A spawned agent ranks where its project
   runs: a project that is a `docker://` marker makes a container session, ranked as one.
-- A refused spawn or dispatch comes back to the agent as an error; nothing starts. A dispatch the
-  user approves in the Fleet Hub isn't clamped. An agent's dispatch that waits for a slot is
-  clamped again when it is admitted, with both sessions as they are then.
+- A refused spawn or dispatch comes back to the agent as an error; nothing starts. A dispatch from
+  the Fleet Hub isn't clamped: in co-pilot mode the user approves the planner's plan, and in auto
+  mode the plan is fired as soon as it is made, without the user approving each dispatch. An
+  agent's dispatch that waits for a slot is clamped again when it is admitted, with both sessions
+  as they are then.
 - A user's message is never read for directives: it carries agent-chosen text, such as the session
   titles in Fleet's status block. Text an agent controls goes into the Staff Agent's prompts with
   its double brackets turned into lookalikes (`⟦ ⟧`), so no directive rides in it for the Staff
@@ -153,8 +161,13 @@ bridge does with it:
 - A Staff Agent spawn that needs a folder goes to the user's folder picker only after the clamp.
   The card shows the permission mode and names the staff session as its requester, so the spawn
   route clamps it again (the container check included) when the user creates it. A refused card
-  offers "Create anyway in <mode>": the user's click is the approval, and only a request carrying
-  that override skips the clamp.
+  offers "Create anyway in <mode>" and shows everything that approves: provider, model, template,
+  mode, folder and the whole first task. The user's click is the approval, and only a request
+  carrying that override skips the clamp. The spawn's first turn is then the staff agent's,
+  clamped again when admitted, unless the user overrode the clamp.
+- The spawn route's re-check covers the flow an agent asked for (a card that names its
+  requester). A request without `requested_by` isn't clamped either: the route serves the user's
+  own client, and the clamp isn't a boundary against it.
 
 ---
 
