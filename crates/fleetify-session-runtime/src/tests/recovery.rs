@@ -1192,6 +1192,66 @@ async fn a_stop_reaches_the_turn_before_it_writes_anything() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_command_reaches_the_turn_before_its_record_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fleet-runtime.db");
+    let h = on_disk(&path, RuntimeConfig::default()).await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.rt.command("s1", send("c2", "two")).await; // queued: the Stop records it as cancelled
+
+    // Another writer holds the file; the log isn't degraded, so the Stop's
+    // first write waits out the busy timeout (5 s).
+    let lock = hold_write_lock(&path).await;
+    let rt = Arc::clone(&h.rt);
+    let asked = std::time::Instant::now();
+    let stopping = tokio::spawn(async move { rt.command("s1", op("x1", Op::Stop)).await });
+    let ctx = h.driver.last_context().unwrap();
+    while !(ctx.is_interrupted() && h.driver.stops() == 1) {
+        let took = asked.elapsed();
+        assert!(
+            took < Duration::from_secs(4),
+            "the turn hadn't heard of the Stop after {took:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    release_write_lock(lock).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(10), stopping)
+        .await
+        .expect("the Stop is carried out once the file is free")
+        .unwrap();
+    let CommandOutcome::Accepted { pos, queued: false } = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+
+    // The command's record comes first, then what the Stop did.
+    assert_eq!(h.store.command_pos("s1", "x1").await.unwrap(), Some(pos));
+    let kept = h.store.range("s1", pos.seq).await.unwrap();
+    let what: Vec<String> = kept
+        .iter()
+        .map(|r| match r.kind {
+            RecordKind::Command => format!("command {}", r.payload["command_id"]),
+            RecordKind::Frame => {
+                let kind = r.payload["type"].as_str().unwrap_or_default();
+                format!("{kind} {}", r.payload["command_id"])
+            }
+            RecordKind::State => format!("state {}", r.payload["state"]),
+            kind => kind.as_str().to_owned(),
+        })
+        .collect();
+    assert_eq!(
+        what,
+        [
+            r#"command "x1""#,
+            r#"send_cancelled "c2""#,
+            r#"state "stopped""#
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_busy_log_file_never_holds_up_a_stop_and_the_log_recovers_once_it_is_free() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fleet-runtime.db");

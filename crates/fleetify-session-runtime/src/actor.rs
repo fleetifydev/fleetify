@@ -223,6 +223,7 @@ pub(crate) fn spawn(
             unkept_logged: false,
             clear_pending: false,
             forgetting: None,
+            defer_flush: false,
             exit: false,
         };
         actor.run(rx).await;
@@ -361,6 +362,9 @@ struct Actor {
     /// While the session is being forgotten: what hears that its log is gone.
     /// Nothing is written while it is set.
     forgetting: Option<oneshot::Sender<()>>,
+    /// Set while a halt is applied: records are published and buffered, and
+    /// the halt flushes them once it has reached the turn ([`Actor::halt`]).
+    defer_flush: bool,
     /// Set once the actor is to end after the event in hand.
     exit: bool,
 }
@@ -575,7 +579,7 @@ impl Actor {
             }
             Op::Interrupt | Op::Stop => {
                 let payload = wire::command_payload(&id, kind, false, None);
-                let pos = self.record_halt(&id, expires_at_ms, payload).await;
+                let pos = self.record_halt(&id, expires_at_ms, payload);
                 let outcome = CommandOutcome::Accepted { pos, queued: false };
                 let done: Done = Box::new(move || {
                     let _ = reply.send(outcome);
@@ -681,21 +685,17 @@ impl Actor {
     }
 
     /// Records an Interrupt or a Stop, which apply whether or not the log can
-    /// be written: a person must always be able to end a turn, so this never
-    /// waits on a recovery of the log. While the log is degraded the record
-    /// goes out live and waits in the buffer, which the recovery drops (a
-    /// retried Interrupt or Stop is idempotent, and its effect is in the
-    /// session's state).
-    async fn record_halt(
-        &mut self,
-        command_id: &str,
-        expires_at_ms: i64,
-        payload: Value,
-    ) -> LogPos {
+    /// be written: a person must always be able to end a turn. The record is
+    /// published and buffered, not flushed: the halt that follows reaches the
+    /// turn first, and its flush then writes this record ahead of the halt's
+    /// own ([`Self::halt`]). Nor does this try to recover a degraded log; the
+    /// record then waits in the buffer, which the recovery drops (a retried
+    /// Interrupt or Stop is idempotent, and its effect is in the session's
+    /// state).
+    fn record_halt(&mut self, command_id: &str, expires_at_ms: i64, payload: Value) -> LogPos {
         self.release_held();
         let command = Some((command_id, expires_at_ms));
         let record = self.log_record(RecordKind::Command, payload, command);
-        let _ = self.flush().await;
         self.publish(&record);
         record.pos
     }
@@ -879,17 +879,33 @@ impl Actor {
     /// the queue ([`Self::cancel_queued`]), also when it follows an Interrupt,
     /// and lets go of the control being applied.
     ///
+    /// Nothing is flushed until the halt has reached the turn: its records,
+    /// and a command's record pushed before it ([`Self::record_halt`]), are
+    /// published as they come and written by one flush at the end, so a log
+    /// that waits or fails never holds a halt back.
+    ///
     /// With a turn in flight it first sets the turn's interrupted flag and
-    /// cancels its prompts, before anything is written, so the turn hears of
-    /// it however long the log takes. Then, with a send's turn, it asks the
-    /// driver to end it, and calls `done` once the turn has ended or been cut
-    /// off after the grace. With an external turn it calls the turn's
-    /// interrupt instead (a Stop also asks the driver to stop), and calls
-    /// `done` once the interrupt has returned, or the grace is over, without
-    /// waiting for the turn to finish. With none, an Interrupt does nothing,
-    /// and a Stop asks the driver to stop and moves the session to `stopped`;
-    /// `done` is called at once.
+    /// cancels its prompts. Then, with a send's turn, it asks the driver to
+    /// end it, and calls `done` once the turn has ended or been cut off after
+    /// the grace. With an external turn it calls the turn's interrupt instead
+    /// (a Stop also asks the driver to stop), and calls `done` once the
+    /// interrupt has returned, or the grace is over, without waiting for the
+    /// turn to finish. With none, an Interrupt does nothing, and a Stop asks
+    /// the driver to stop and moves the session to `stopped`; `done` is
+    /// called once that is flushed.
     async fn halt(&mut self, stop: bool, done: Done) {
+        self.defer_flush = true;
+        let done_now = self.apply_halt(stop, done).await;
+        self.defer_flush = false;
+        let _ = self.flush().await;
+        if let Some(done) = done_now {
+            done();
+        }
+    }
+
+    /// What [`Self::halt`] does before its flush. Returns `done` when it is
+    /// to be called once that flush is over.
+    async fn apply_halt(&mut self, stop: bool, done: Done) -> Option<Done> {
         if let Some(turn) = &self.turn {
             turn.interrupted.store(true, Ordering::SeqCst);
             self.prompts.cancel_all();
@@ -909,7 +925,7 @@ impl Actor {
                     self.set_state(SessionState::Stopped, None, None).await;
                 }
             }
-            return done();
+            return Some(done);
         };
         let external = turn.external.clone();
         let call = match &mut turn.halt {
@@ -934,7 +950,8 @@ impl Actor {
             }
             // Called on every Interrupt and Stop: it is the runner's only way
             // to hear of them.
-            return self.call_interrupt(interrupt, done);
+            self.call_interrupt(interrupt, done);
+            return None;
         }
         if let Some(halt) = self.turn.as_mut().and_then(|turn| turn.halt.as_mut()) {
             halt.done.push(done);
@@ -942,6 +959,7 @@ impl Actor {
         if call {
             self.call_driver(stop);
         }
+        None
     }
 
     /// Cancels everything waiting in the queue, as a Stop does when it is
@@ -1258,11 +1276,14 @@ impl Actor {
 
     /// Logs a record other than a chunk, flushing it at once, and publishes
     /// it. The held chunk goes first. A record that can't be written is
-    /// published all the same.
+    /// published all the same. While a halt is applied, the flush waits for
+    /// the halt's own at its end ([`Self::halt`]).
     async fn append(&mut self, kind: RecordKind, payload: Value) {
         self.release_held();
         let record = self.log_record(kind, payload, None);
-        let _ = self.flush().await;
+        if !self.defer_flush {
+            let _ = self.flush().await;
+        }
         self.publish(&record);
     }
 
