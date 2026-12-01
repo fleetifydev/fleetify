@@ -4024,7 +4024,7 @@ pub async fn agent_add_provider_key(
         Ok(Err(HermesKeyError::BadKey)) => serde_json::json!({
             "ok": false,
             "code": "BAD_KEY",
-            "error": "That key has a character it can't contain (a space, a quote, #, $, ` or a backslash). Paste just the key.",
+            "error": "That key has a character a provider key doesn't contain: only letters, digits and . _ ~ + / = : - go through. Paste just the key.",
         }),
         Ok(Err(HermesKeyError::Io(e))) => {
             serde_json::json!({ "ok": false, "code": "WRITE", "error": format!("couldn't save the key for Hermes: {e}") })

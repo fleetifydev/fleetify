@@ -978,8 +978,8 @@ pub fn hermes_key_var(provider: &str) -> Option<&'static str> {
 pub enum HermesKeyError {
     /// Not a provider Fleetify offers, or no key.
     BadProvider,
-    /// The key has a character a `.env` line can't hold as typed: a space,
-    /// a quote, `#`, `$`, `` ` ``, `\` or a control character.
+    /// The key has a character outside ASCII letters, digits and
+    /// `. _ ~ + / = : -`.
     BadKey,
     /// Hermes' `.env` couldn't be read or written.
     Io(String),
@@ -990,7 +990,8 @@ pub enum HermesKeyError {
 /// `$HERMES_HOME`, else Hermes' home dir in `ctx`'s home): the file the
 /// sign-in check reads. The variable's line is replaced, or added; every
 /// other line stays. The file is this user's only (0600) and replaced in
-/// one step. Returns the file.
+/// one step. Only keys made of ASCII letters, digits and `. _ ~ + / = : -`
+/// are written. Returns the file.
 ///
 /// Hermes' own non-interactive form, `hermes auth add <provider> --api-key
 /// <key>`, takes the key on its command line, which every local user can
@@ -1007,10 +1008,7 @@ pub fn save_hermes_key(
     if key.is_empty() {
         return Err(HermesKeyError::BadProvider);
     }
-    if !key
-        .chars()
-        .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '#' | '$' | '`' | '\\'))
-    {
+    if !key.chars().all(is_key_char) {
         return Err(HermesKeyError::BadKey);
     }
     let path = hermes_env_file(ctx)
@@ -1028,6 +1026,13 @@ pub fn save_hermes_key(
     )
     .map_err(io)?;
     Ok(path)
+}
+
+/// What a provider key is made of: ASCII letters and digits and
+/// `. _ ~ + / = : -`. Nothing a `.env` line would read differently (quotes,
+/// `#`, `$`, spaces, backslashes) or that a key never holds.
+fn is_key_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '+' | '/' | '=' | ':' | '-')
 }
 
 /// Hermes' `.env` for `ctx`: the file its provider-key indicator reads.
@@ -1688,7 +1693,8 @@ mod tests {
             Err(HermesKeyError::BadProvider)
         );
         for bad in [
-            "sk or", "sk\"1", "sk'1", "sk#1", "sk$1", "sk`1", "sk\\1", "sk\n1",
+            "sk or", "sk\"1", "sk'1", "sk#1", "sk$1", "sk`1", "sk\\1", "sk\n1", "sk!1", "sk@1",
+            "sk%1", "sk,1", "sk;1", "sk&1", "sk(1)", "skı1",
         ] {
             assert_eq!(
                 save_hermes_key(&c, "openrouter", bad),
@@ -1697,6 +1703,13 @@ mod tests {
             );
         }
         assert!(!hermes_env(t.path()).exists(), "nothing written");
+        // What provider keys are made of goes through.
+        let good = "sk-or-v1_AZaz09.~+/=:";
+        save_hermes_key(&c, "openrouter", good).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(hermes_env(t.path())).unwrap(),
+            format!("OPENROUTER_API_KEY={good}\n")
+        );
         // Every provider offered has a variable.
         for (id, _) in HERMES_KEY_PROVIDERS {
             assert!(hermes_key_var(id).is_some(), "{id}");
