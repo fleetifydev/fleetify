@@ -257,7 +257,7 @@ fn shell_allowed(program: &str, allowed: &[String]) -> bool {
 /// caller's own environment so it can't be undone: on Windows the shell and
 /// what it starts look a bare program name up on PATH only, not in the
 /// working directory first.
-fn apply_child_env_defaults(cmd: &mut CommandBuilder) {
+pub(crate) fn apply_child_env_defaults(cmd: &mut CommandBuilder) {
     for (k, v) in fleetify_core::process::child_env_defaults() {
         cmd.env(k, v);
     }
@@ -576,6 +576,33 @@ mod tests {
             "",
         ] {
             assert!(!shell_allowed(other, &listed), "{other}");
+        }
+    }
+
+    #[test]
+    fn every_pty_the_shell_starts_gets_the_default_child_environment() {
+        // Each `CommandBuilder::new` in the shell's PTY code, up to its
+        // `spawn_command`, applies the defaults. Test modules left out.
+        for (file, source) in [
+            ("pty.rs", include_str!("pty.rs")),
+            ("ipc/mod.rs", include_str!("ipc/mod.rs")),
+        ] {
+            let code = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+            let mut rest = code;
+            let mut found = 0;
+            while let Some(at) = rest.find("CommandBuilder::new(") {
+                let tail = &rest[at..];
+                let spawn = tail
+                    .find("spawn_command(")
+                    .unwrap_or_else(|| panic!("{file}: a builder that is never spawned"));
+                assert!(
+                    tail[..spawn].contains(&format!("{}(&mut cmd)", "apply_child_env_defaults")),
+                    "{file}: a PTY child without the default environment"
+                );
+                found += 1;
+                rest = &tail[spawn..];
+            }
+            assert!(found > 0, "{file}: no PTY builder found");
         }
     }
 

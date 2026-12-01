@@ -2523,6 +2523,8 @@ pub async fn gh_auth_login_capture(app: tauri::AppHandle) -> serde_json::Value {
         // host shell's environment (and so ConPTY-spawned children on
         // Windows don't fall back to a TERM-less "dumb" mode).
         cmd.env("TERM", "xterm-256color");
+        // What every child the app starts gets (`fleetify_core::process`).
+        crate::shell::pty::apply_child_env_defaults(&mut cmd);
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| {
             format!("Couldn't launch gh: {e}. Is the GitHub CLI installed and on PATH?")
