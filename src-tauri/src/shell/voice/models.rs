@@ -25,8 +25,6 @@ const REPO: &str = "https://huggingface.co/ggerganov/whisper.cpp";
 /// One exact model file: the repo commit it is downloaded from, and the
 /// SHA-256 and byte size it must have. All three come from the repo's LFS
 /// metadata for that commit.
-// Only the table constructs one, and its pins are still to be filled in.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pin {
     /// The full 40-character commit id.
@@ -47,14 +45,16 @@ struct ModelDef {
     pin: Option<Pin>,
 }
 
+/// The repo commit the models are pinned to.
+const REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
+
 // ───────────────────────────────────────────────────────────────────────
-// PINNED MODEL FILES. To fill in before a release: every `pin` is `None`
-// until the commit id, SHA-256 and byte size of that file are copied here
-// from the repo's LFS metadata (for example
-// `huggingface.co/api/models/ggerganov/whisper.cpp/revision/<commit>?blobs=true`,
-// fields `sha`, `siblings[].lfs.sha256` and `siblings[].lfs.size`). Until
-// then the model can't be downloaded or loaded. `release_check_every_model_
-// is_pinned` (ignored for now) fails while any pin is missing.
+// PINNED MODEL FILES. Each pin is the commit id, SHA-256 and byte size of
+// that file, copied from the repo's LFS metadata. To refresh them, read
+// `huggingface.co/api/models/ggerganov/whisper.cpp/revision/<commit>?blobs=true`
+// and take `sha` for the revision, and `siblings[].lfs.sha256` and
+// `siblings[].lfs.size` for each file. A model without a pin is neither
+// downloaded nor loaded; `release_check_every_model_is_pinned` fails then.
 // ───────────────────────────────────────────────────────────────────────
 const MODELS: &[ModelDef] = &[
     ModelDef {
@@ -62,21 +62,33 @@ const MODELS: &[ModelDef] = &[
         name: "Large v3 Turbo — best multilingual",
         file: "ggml-large-v3-turbo.bin",
         size_mb: 1624,
-        pin: None,
+        pin: Some(Pin {
+            revision: REVISION,
+            sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+            size: 1_624_555_275,
+        }),
     },
     ModelDef {
         id: "small",
         name: "Small — faster, good multilingual",
         file: "ggml-small.bin",
         size_mb: 488,
-        pin: None,
+        pin: Some(Pin {
+            revision: REVISION,
+            sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+            size: 487_601_967,
+        }),
     },
     ModelDef {
         id: "base",
         name: "Base — fastest, lowest accuracy",
         file: "ggml-base.bin",
         size_mb: 148,
-        pin: None,
+        pin: Some(Pin {
+            revision: REVISION,
+            sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+            size: 147_951_465,
+        }),
     },
 ];
 
@@ -90,8 +102,8 @@ fn models_dir() -> PathBuf {
     let _ = std::fs::create_dir_all(&d);
     d
 }
-fn def(id: &str) -> Option<&'static ModelDef> {
-    MODELS.iter().find(|m| m.id == id)
+fn def_in(table: &'static [ModelDef], id: &str) -> Option<&'static ModelDef> {
+    table.iter().find(|m| m.id == id)
 }
 
 /// Where `file` is downloaded from at `pin`'s commit.
@@ -229,10 +241,10 @@ fn verified(path: &Path, pin: Pin) -> bool {
 /// downloaded and checks out, else any other one that does (best-first),
 /// else None. Hashes a file the first time it's asked for in this process,
 /// so call it off the async runtime.
-fn resolve_model_path_in(dir: &Path, id: &str) -> Option<PathBuf> {
-    let candidates = def(id)
+fn resolve_model_path_in(dir: &Path, table: &'static [ModelDef], id: &str) -> Option<PathBuf> {
+    let candidates = def_in(table, id)
         .into_iter()
-        .chain(MODELS.iter().filter(|m| m.id != id));
+        .chain(table.iter().filter(|m| m.id != id));
     for m in candidates {
         let Some(pin) = m.pin else { continue };
         let p = dir.join(m.file);
@@ -245,7 +257,7 @@ fn resolve_model_path_in(dir: &Path, id: &str) -> Option<PathBuf> {
 
 /// [`resolve_model_path_in`] the models folder.
 pub fn resolve_model_path(id: &str) -> Option<PathBuf> {
-    resolve_model_path_in(&models_dir(), id)
+    resolve_model_path_in(&models_dir(), MODELS, id)
 }
 
 pub fn list() -> Value {
@@ -264,10 +276,10 @@ pub fn list() -> Value {
     json!({ "ok": true, "supported": true, "models": models })
 }
 
-/// What a download of `id` fetches: the model and its pin. An error reply
-/// for an unknown model, or one this build has no pin for.
-fn download_plan(id: &str) -> Result<(&'static ModelDef, Pin), Value> {
-    let Some(m) = def(id) else {
+/// What a download of `id` from `table` fetches: the model and its pin. An
+/// error reply for an unknown model, or one this build has no pin for.
+fn download_plan(table: &'static [ModelDef], id: &str) -> Result<(&'static ModelDef, Pin), Value> {
+    let Some(m) = def_in(table, id) else {
         return Err(json!({ "ok": false, "code": "BAD_MODEL", "error": "unknown model" }));
     };
     let Some(pin) = m.pin else {
@@ -277,7 +289,7 @@ fn download_plan(id: &str) -> Result<(&'static ModelDef, Pin), Value> {
 }
 
 pub async fn download(app: AppHandle, id: String, cancel: Arc<AtomicBool>) -> Value {
-    let (m, pin) = match download_plan(&id) {
+    let (m, pin) = match download_plan(MODELS, &id) {
         Ok(plan) => plan,
         Err(reply) => return reply,
     };
@@ -478,18 +490,73 @@ mod tests {
         assert!(!url.contains("/resolve/main/"));
     }
 
+    /// A table with a pinned model whose file is `bytes`, and an unpinned one.
+    fn test_table(bytes: &[u8]) -> &'static [ModelDef] {
+        Box::leak(Box::new([
+            ModelDef {
+                id: "pinned",
+                name: "Pinned",
+                file: "ggml-pinned.bin",
+                size_mb: 0,
+                pin: Some(pin_for(bytes)),
+            },
+            ModelDef {
+                id: "unpinned",
+                name: "Unpinned",
+                file: "ggml-unpinned.bin",
+                size_mb: 0,
+                pin: None,
+            },
+        ]))
+    }
+
     /// A model the table has no pin for is refused before any download, and
     /// a file of it on disk is never handed to whisper.cpp.
     #[test]
     fn an_unpinned_model_is_neither_downloaded_nor_loaded() {
+        let table = test_table(b"the real model");
         let dir = tempfile::tempdir().unwrap();
-        for m in MODELS.iter().filter(|m| m.pin.is_none()) {
-            let reply = download_plan(m.id).expect_err(m.id);
-            assert_eq!(reply["code"], "MODEL_UNPINNED", "{}", m.id);
-            std::fs::write(dir.path().join(m.file), b"not a checked model").unwrap();
-            assert_eq!(resolve_model_path_in(dir.path(), m.id), None, "{}", m.id);
+        let reply = download_plan(table, "unpinned").expect_err("unpinned");
+        assert_eq!(reply["code"], "MODEL_UNPINNED");
+        std::fs::write(dir.path().join("ggml-unpinned.bin"), b"not a checked model").unwrap();
+        assert_eq!(resolve_model_path_in(dir.path(), table, "unpinned"), None);
+        assert_eq!(
+            download_plan(table, "nope").unwrap_err()["code"],
+            "BAD_MODEL"
+        );
+        assert_eq!(
+            download_plan(table, "pinned").unwrap().1,
+            pin_for(b"the real model")
+        );
+    }
+
+    /// A pinned model on disk is loaded only when its file checks out.
+    #[test]
+    fn a_pinned_model_is_loaded_only_when_it_checks_out() {
+        let table = test_table(b"the real model");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ggml-pinned.bin");
+        std::fs::write(&path, b"THE REAL MODEL").unwrap();
+        assert_eq!(resolve_model_path_in(dir.path(), table, "pinned"), None);
+        std::fs::write(&path, b"the real model").unwrap();
+        assert_eq!(
+            resolve_model_path_in(dir.path(), table, "pinned"),
+            Some(path.clone())
+        );
+        // Asked for the unpinned one, the pinned one that checks out is used.
+        assert_eq!(
+            resolve_model_path_in(dir.path(), table, "unpinned"),
+            Some(path)
+        );
+    }
+
+    /// Every model in the app's table is pinned to the same commit.
+    #[test]
+    fn every_model_in_the_table_is_pinned_to_the_revision() {
+        for m in MODELS {
+            let pin = m.pin.unwrap_or_else(|| panic!("{} has no pin", m.id));
+            assert_eq!(pin.revision, REVISION, "{}", m.id);
         }
-        assert_eq!(download_plan("nope").unwrap_err()["code"], "BAD_MODEL");
     }
 
     /// Every pin in the table is well formed: a full commit id, a SHA-256,
@@ -521,9 +588,8 @@ mod tests {
         }
     }
 
-    /// Fails until every model has its pin filled in (see the table).
+    /// Fails while any model lacks its pin (see the table).
     #[test]
-    #[ignore = "fill in the model pins first"]
     fn release_check_every_model_is_pinned() {
         let missing: Vec<&str> = MODELS
             .iter()
