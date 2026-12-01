@@ -156,7 +156,10 @@ sent it (never guessed from the input): Codex's `command` and folder or patched 
 tool call's `rawInput` or locations.
 
 One "Always allow" covers the tool plus the exact command or path the card showed, for the rest
-of the session: a Codex command in the same folder, a Codex patch to the same paths and renames,
+of the session: a Codex command with the same params (the command, its folder, any network access
+or extra permissions: everything but ids and fields that only describe it, so an unknown field asks
+again), a Codex permissions grant in the same folder, a Codex patch with the same paths, change
+types and renames,
 an ACP call with the same `rawInput` (less descriptions and timeouts), or locations when it has no
 `rawInput`. It never covers a tool or a protocol method on its own. The backend keeps the key with
 the pending request and records that key; the reply carries no tool name.

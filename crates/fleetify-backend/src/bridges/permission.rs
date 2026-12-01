@@ -403,15 +403,20 @@ fn codex_subject(method: &str, params: &Value) -> Option<Subject> {
             }
         }
         "applyPatchApproval" => {
-            // Each path, and where the patch moves it to.
-            let mut changes: Vec<(&str, &str)> = params
+            // Each path, what the patch does to it (add, update or delete),
+            // and where it moves it to.
+            let mut changes: Vec<(&str, &str, &str)> = params
                 .get("fileChanges")
                 .and_then(Value::as_object)
                 .map(|m| {
                     m.iter()
                         .map(|(path, change)| {
-                            let moved = change.get("move_path").and_then(Value::as_str);
-                            (path.as_str(), moved.unwrap_or(""))
+                            let field = |k: &str| change.get(k).and_then(Value::as_str);
+                            (
+                                path.as_str(),
+                                field("type").unwrap_or(""),
+                                field("move_path").unwrap_or(""),
+                            )
                         })
                         .collect()
                 })
@@ -419,9 +424,16 @@ fn codex_subject(method: &str, params: &Value) -> Option<Subject> {
             changes.sort_unstable();
             let listed = changes
                 .iter()
-                .map(|(path, moved)| match *moved {
-                    "" => path.to_string(),
-                    moved => format!("{path} → {moved}"),
+                .map(|(path, kind, moved)| {
+                    let kind = if kind.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({kind})")
+                    };
+                    match *moved {
+                        "" => format!("{path}{kind}"),
+                        moved => format!("{path} → {moved}{kind}"),
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -440,7 +452,15 @@ fn codex_subject(method: &str, params: &Value) -> Option<Subject> {
             }
         }
         "item/permissions/requestApproval" => match params.get("permissions") {
-            Some(p) if !p.is_null() => (pretty(p), Some(compact(p))),
+            Some(p) if !p.is_null() => {
+                let cwd = params.get("cwd").and_then(Value::as_str).unwrap_or("");
+                let summary = if cwd.is_empty() {
+                    pretty(p)
+                } else {
+                    format!("{}\nin {cwd}", pretty(p))
+                };
+                (summary, Some(key(&[&compact(p), cwd])))
+            }
             _ => (codex_details(params), None),
         },
         // The V2 file-change approval names no paths.
@@ -455,23 +475,40 @@ fn codex_subject(method: &str, params: &Value) -> Option<Subject> {
     })
 }
 
-/// A Codex command approval: the command, the folder it runs in, and any
-/// network access it asks for, on the card and in the key alike.
+/// Codex approval params that only describe a request for the card, plus
+/// every `proposed*` amendment, which a plain accept doesn't apply.
+const CODEX_DISPLAY_ONLY: &[&str] = &["reason", "commandActions", "availableDecisions"];
+
+/// A Codex command approval. The card shows the command, the folder it runs
+/// in, and any network access or extra permissions it asks for. The key is
+/// every param but the ids and the display-only fields, so a field that
+/// widens what runs (such as the experimental `additionalPermissions`, which
+/// a plain accept grants) or one Fleetify doesn't know asks again.
 fn codex_command(command: &str, params: &Value) -> (String, Option<String>) {
-    let cwd = params.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let network = params
-        .get("networkApprovalContext")
-        .filter(|v| !v.is_null())
-        .map(compact)
-        .unwrap_or_default();
+    let field = |k: &str| params.get(k).filter(|v| !v.is_null());
     let mut summary = command.to_string();
-    if !cwd.is_empty() {
+    if let Some(cwd) = field("cwd")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+    {
         summary.push_str(&format!("\nin {cwd}"));
     }
-    if !network.is_empty() {
-        summary.push_str(&format!("\nnetwork: {network}"));
+    if let Some(network) = field("networkApprovalContext") {
+        summary.push_str(&format!("\nnetwork: {}", compact(network)));
     }
-    (summary, Some(key(&[command, cwd, &network])))
+    if let Some(extra) = field("additionalPermissions") {
+        summary.push_str(&format!("\nadditional permissions: {}", compact(extra)));
+    }
+    let mut keyed = params.clone();
+    if let Value::Object(m) = &mut keyed {
+        m.retain(|k, v| {
+            !v.is_null()
+                && !CODEX_IDS.contains(&k.as_str())
+                && !CODEX_DISPLAY_ONLY.contains(&k.as_str())
+                && !k.starts_with("proposed")
+        });
+    }
+    (summary, Some(compact(&keyed)))
 }
 
 /// A Codex approval's params without its bookkeeping ids, for the card.
@@ -1411,6 +1448,81 @@ mod tests {
         let renamed = patch(json!({"/p/a.rs": {"move_path": "/p/b.rs"}}));
         assert!(h("applyPatchApproval".into(), renamed).await);
         assert_eq!(shown.lock().unwrap().len(), 5);
+    }
+
+    /// A Codex command approval is keyed on every param but its ids and the
+    /// fields that only describe it, so a widening field such as
+    /// `additionalPermissions`, or one Fleetify doesn't know, asks again.
+    #[tokio::test]
+    async fn a_codex_command_keys_on_every_param_that_changes_what_runs() {
+        let (_s, h, shown) = answering_session(PromptSource::Codex, true, true);
+        let method = "item/commandExecution/requestApproval";
+        let with = |field: &str, value: Value| {
+            let mut params = codex_command("npm test", "/p");
+            params[field] = value;
+            params
+        };
+        assert!(h(method.into(), codex_command("npm test", "/p")).await);
+        // Fields that only describe the request don't ask again.
+        for (field, value) in [
+            ("reason", json!("to run the tests")),
+            (
+                "commandActions",
+                json!([{"type": "unknown", "command": "npm test"}]),
+            ),
+            ("availableDecisions", json!(["accept", "decline"])),
+            ("proposedExecpolicyAmendment", json!(["npm", "test"])),
+            ("approvalId", json!("a-2")),
+        ] {
+            assert!(h(method.into(), with(field, value)).await);
+            assert_eq!(shown.lock().unwrap().len(), 1, "{field}");
+        }
+        let widened = with(
+            "additionalPermissions",
+            json!({"network": {"enabled": true}}),
+        );
+        assert!(h(method.into(), widened).await);
+        assert_eq!(shown.lock().unwrap().len(), 2, "more permissions ask again");
+        let card = shown.lock().unwrap()[1].clone();
+        assert!(
+            card["command"].as_str().unwrap().contains("network"),
+            "the card shows what it adds: {card}"
+        );
+        assert!(h(method.into(), with("somethingNew", json!(1))).await);
+        assert_eq!(
+            shown.lock().unwrap().len(),
+            3,
+            "an unknown field asks again"
+        );
+    }
+
+    /// A permissions approval is keyed on its folder too, and a patch on
+    /// each change's type.
+    #[tokio::test]
+    async fn codex_permission_and_patch_keys_carry_folder_and_change_type() {
+        let (_s, h, shown) = answering_session(PromptSource::Codex, true, true);
+        let grant = |cwd: &str| {
+            json!({"itemId": "i", "threadId": "t", "turnId": "u", "startedAtMs": 1, "cwd": cwd,
+                   "permissions": {"network": {"enabled": true}}})
+        };
+        let method = "item/permissions/requestApproval";
+        assert!(h(method.into(), grant("/p")).await);
+        assert!(h(method.into(), grant("/p")).await);
+        assert_eq!(shown.lock().unwrap().len(), 1);
+        assert!(h(method.into(), grant("/")).await);
+        assert_eq!(shown.lock().unwrap().len(), 2, "another folder asks");
+        let patch = |change: Value| json!({"callId": "c", "conversationId": "v", "fileChanges": {"/p/a.rs": change}});
+        let add = patch(json!({"type": "add", "content": "x"}));
+        assert!(h("applyPatchApproval".into(), add.clone()).await);
+        assert!(h("applyPatchApproval".into(), add).await);
+        assert_eq!(shown.lock().unwrap().len(), 3);
+        let delete = patch(json!({"type": "delete", "content": "x"}));
+        assert!(h("applyPatchApproval".into(), delete).await);
+        assert_eq!(
+            shown.lock().unwrap().len(),
+            4,
+            "deleting the file asks again"
+        );
     }
 
     /// The browser's eval wins over any key: a Codex call that names the
