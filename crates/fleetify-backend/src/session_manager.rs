@@ -460,6 +460,11 @@ impl SessionManager {
         data: &SessionCreate,
         user_id: Option<&str>,
     ) -> anyhow::Result<Session> {
+        // Every directive is framed in double brackets, and titles go into
+        // the Staff Agent's prompts: an agent-chosen title may not hold them.
+        if crate::services::dispatch::has_directive_brackets(&data.title) {
+            anyhow::bail!("a session title can't contain [[ or ]]");
+        }
         let command = match cfg.agents.get(&data.tool) {
             Some(a) => {
                 let mut c = a.command.clone();

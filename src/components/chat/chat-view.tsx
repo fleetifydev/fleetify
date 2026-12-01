@@ -18,6 +18,7 @@ import { parseStoredMessage } from "@/lib/session-messages";
 import { attachToolResults } from "@/lib/tool-results";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
+import { neutralizeDirectives } from "@/lib/directives";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
@@ -1344,12 +1345,15 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // that is open in a terminal right now, and nothing of one that was only
     // surfaced from a terminal, which the user has not brought into Fleetify.
     // Fleet picks the agents it gives work to from this block, by id.
+    // Titles and folder names are agent-chosen text (a spawned agent names
+    // itself), so they go in with their double brackets neutralised: no
+    // directive can ride in the block for Fleet to repeat.
     const rosterSessions = currentAgentSessions.filter(isRosterEligible);
     const statusLines = rosterSessions.map(s => {
       const folder = s.project_path
         ? (folderName(s.project_path) || s.project_path)
         : "none";
-      return `- ${s.title} (id: ${s.id}, project: ${folder}, status: ${s.status ?? "idle"})`;
+      return `- ${neutralizeDirectives(s.title)} (id: ${s.id}, project: ${neutralizeDirectives(folder)}, status: ${s.status ?? "idle"})`;
     }).join("\n");
     const statusSnapshot = rosterSessions.length > 0
       ? `\n\n---\n[FLEET STATUS]\n${statusLines}\n[END STATUS]`

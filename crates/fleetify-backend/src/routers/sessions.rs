@@ -226,6 +226,11 @@ async fn create_session(
     Json(mut data): Json<SessionCreate>,
 ) -> Result<Json<Session>, ApiError> {
     let raw = data.project_path.trim().to_string();
+    if crate::services::dispatch::has_directive_brackets(&data.title) {
+        return Err(ApiError::BadRequest(
+            "a session title can't contain [[ or ]]".into(),
+        ));
+    }
     let is_staff = data.title.trim() == "Staff Agent";
     let is_studio = crate::studio::registry::find_studio_tool(&data.tool).is_some();
 
@@ -344,6 +349,14 @@ async fn update_session(
     Json(mut p): Json<SessionUpdate>,
 ) -> Result<Json<Session>, ApiError> {
     let s = owned(&st, &id, &user.id).await?;
+    if p.title
+        .as_deref()
+        .is_some_and(crate::services::dispatch::has_directive_brackets)
+    {
+        return Err(ApiError::BadRequest(
+            "a session title can't contain [[ or ]]".into(),
+        ));
+    }
     // PATCH was the only way to reach the DB with an unvalidated path, and
     // for a container session it was the only way in at all — so the one
     // endpoint that most needed a guard had none. Now that create accepts
