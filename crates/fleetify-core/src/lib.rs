@@ -5,6 +5,9 @@
 //! for their responses ([`capped`]), and the constructors every child
 //! process starts from ([`process`]).
 
+// Every `unsafe` block says why it is sound.
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use std::path::{Path, PathBuf};
 
 pub mod capped;

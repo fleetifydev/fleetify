@@ -3,6 +3,9 @@
 //! then binds an axum server on a background tokio task; the Tauri shell
 //! calls it from its setup hook.
 
+// Every `unsafe` block says why it is sound.
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod http;
 mod log_budget;
 
