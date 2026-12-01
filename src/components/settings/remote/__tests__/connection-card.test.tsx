@@ -114,7 +114,7 @@ describe("ConnectionCard", () => {
     await clickAndSettle("Disconnect");
     expect(disconnectServer).toHaveBeenCalledWith("c1");
 
-    rerender(<ConnectionCard view={view({ state: { kind: "error", error: "unreachable", message: "Can't reach the server.", detail: "" } })} />);
+    rerender(<ConnectionCard view={view({ state: { kind: "error", error: "unreachable", message: "Can't reach the server.", detail: "", retrying: false } })} />);
     await clickAndSettle("Retry");
     expect(connectServer).toHaveBeenCalledTimes(2);
   });
@@ -127,9 +127,19 @@ describe("ConnectionCard", () => {
     expect(focusPrompt).toHaveBeenCalledWith("p1");
   });
 
+  it("says when Fleetify will try a dropped connection again", () => {
+    const failed = { kind: "error", error: "unreachable", message: "Can't reach staging.", detail: "" } as const;
+    const { rerender } = render(<ConnectionCard view={view({ state: { ...failed, retrying: true } })} />);
+    expect(screen.getByText("Can't reach staging.")).toBeInTheDocument();
+    expect(screen.getByText("Fleetify will try again shortly.")).toBeInTheDocument();
+
+    rerender(<ConnectionCard view={view({ state: { ...failed, retrying: false } })} />);
+    expect(screen.queryByText("Fleetify will try again shortly.")).not.toBeInTheDocument();
+  });
+
   it("shows ssh's output under Details when connecting failed", () => {
     const detail = "debug1: Connecting to 10.0.0.5 port 22.\nubuntu@10.0.0.5: Permission denied (publickey).";
-    render(<ConnectionCard view={view({ state: { kind: "error", error: "auth_failed", message: "Authentication failed.", detail } })} />);
+    render(<ConnectionCard view={view({ state: { kind: "error", error: "auth_failed", message: "Authentication failed.", detail, retrying: false } })} />);
 
     expect(screen.getByText("Authentication failed.")).toBeInTheDocument();
     const toggle = screen.getByRole("button", { name: "Details" });

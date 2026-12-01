@@ -16,7 +16,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, KeyRound, Loader2, Settings } from "lucide-react";
-import { pillFor } from "@/components/remote/status";
+import { pillFor, retryNote } from "@/components/remote/status";
 import { destination } from "@/components/settings/remote/labels";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import { connectServer, listServerDir, type ConnState, type RemoteDirListing } from "@/lib/remote-api";
@@ -112,6 +112,7 @@ export function RemoteSshPanel({ onPick }: {
           {connections.map((v) => {
             const state = states[v.id] ?? v.state;
             const pill = pillFor(state);
+            const retry = retryNote(state);
             return (
               <button
                 key={v.id}
@@ -128,6 +129,7 @@ export function RemoteSshPanel({ onPick }: {
                     </span>
                   </span>
                   <ConnectionStatusPill status={pill.status} label={pill.label} wrap={state.kind === "error"} />
+                  {retry && <span style={{ fontSize: 10.5, color: "var(--c-dim)" }}>{retry}</span>}
                 </span>
                 <ChevronRight size={11} aria-hidden style={{ color: "var(--c-ghost)", flexShrink: 0 }} />
               </button>
@@ -147,6 +149,7 @@ export function RemoteSshPanel({ onPick }: {
   const { listing, status } = browsing;
   const state = states[server.id] ?? server.state;
   const pill = pillFor(state);
+  const retry = retryNote(state);
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", borderBottom: "1px solid var(--c-brd)" }}>
@@ -166,6 +169,7 @@ export function RemoteSshPanel({ onPick }: {
         {/* An error's message is said below, in full. */}
         <ConnectionStatusPill status={pill.status} label={state.kind === "error" ? "Couldn't connect" : pill.label} />
       </div>
+      {retry && !status && <Note>{retry}</Note>}
 
       {status?.kind === "busy" && (
         state.kind === "needs_you"

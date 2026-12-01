@@ -9,7 +9,7 @@
 import { useState } from "react";
 import { Server } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { pillFor } from "@/components/remote/status";
+import { pillFor, retryNote } from "@/components/remote/status";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import {
   connectServer,
@@ -73,6 +73,7 @@ export function ConnectionCard({ view }: { view: RemoteConnectionView }) {
   };
 
   const pill = pillFor(state);
+  const retry = retryNote(state);
   const meta = [destination(view), systemLabel(probe)].filter(Boolean).join(" · ");
 
   return (
@@ -100,6 +101,7 @@ export function ConnectionCard({ view }: { view: RemoteConnectionView }) {
         <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
           <div style={{ flex: 1, minWidth: 0, paddingTop: 4 }}>
             <ConnectionStatusPill status={pill.status} label={pill.label} wrap={state.kind === "error"} />
+            {retry && <div style={{ marginTop: 4, fontSize: 12, lineHeight: 1.5, color: "var(--c-dim)" }}>{retry}</div>}
             {state.kind === "error" && <ErrorDetails detail={state.detail} />}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>

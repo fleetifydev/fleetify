@@ -75,13 +75,14 @@ export interface RemoteError {
   detail: string;
 }
 
-/** Where a server's connection stands. `latency_ms` is null until measured. */
+/** Where a server's connection stands. `latency_ms` is null until measured;
+ *  `retrying`: Fleetify tries a dropped connection again shortly by itself. */
 export type ConnState =
   | { kind: "disconnected" }
   | { kind: "connecting" }
   | { kind: "needs_you"; prompt_id: string }
   | { kind: "connected"; latency_ms: number | null; since: string }
-  | { kind: "error"; error: RemoteErrorKind; message: string; detail: string };
+  | { kind: "error"; error: RemoteErrorKind; message: string; detail: string; retrying: boolean };
 
 /** One CLI agent on the server. `path` is null when it isn't installed;
  *  `signed_in` is null when the agent can't say. */

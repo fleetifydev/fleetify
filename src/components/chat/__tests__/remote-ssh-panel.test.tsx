@@ -78,6 +78,15 @@ describe("RemoteSshPanel", () => {
     window.removeEventListener("fleet:open-settings", opened);
   });
 
+  it("says when Fleetify will try a server again", () => {
+    const failed = { kind: "error", error: "unreachable", message: "Can't reach staging.", detail: "" } as const;
+    showServers(view({ id: "c1", name: "staging", state: { ...failed, retrying: true } }), view({ id: "c2", name: "prod", state: { ...failed, retrying: false } }));
+    render(<RemoteSshPanel onPick={() => {}} />);
+
+    expect(server("staging")).toHaveTextContent("Fleetify will try again shortly.");
+    expect(server("prod")).not.toHaveTextContent("Fleetify will try again shortly.");
+  });
+
   it("offers Manage servers when there are no saved servers", () => {
     const opened = vi.fn();
     window.addEventListener("fleet:open-settings", opened);
@@ -216,7 +225,7 @@ describe("RemoteSshPanel", () => {
   it("shows why connecting failed, with a retry that connects again", async () => {
     showServers(view({ id: "c1", name: "staging" }));
     vi.mocked(connectServer).mockResolvedValueOnce({
-      kind: "error", error: "unreachable", message: "Can't reach staging.", detail: "",
+      kind: "error", error: "unreachable", message: "Can't reach staging.", detail: "", retrying: false,
     });
     render(<RemoteSshPanel onPick={() => {}} />);
 

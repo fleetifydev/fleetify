@@ -22,3 +22,9 @@ export function pillFor(state: ConnState): { status: ConnectionStatus; label: st
       return { status: "needs_setup", label: "Not connected" };
   }
 }
+
+/** What to say under an error Fleetify is about to try again by itself, so
+ *  it doesn't read as given up; null otherwise. The pill stays the error's. */
+export function retryNote(state: ConnState): string | null {
+  return state.kind === "error" && state.retrying ? "Fleetify will try again shortly." : null;
+}
