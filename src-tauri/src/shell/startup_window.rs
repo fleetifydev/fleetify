@@ -300,10 +300,60 @@ pub fn allow_main_navigation(url: &Url, app_loaded: bool) -> bool {
     !(app_loaded && is_placeholder_url(url)) && url.scheme() != "file"
 }
 
-/// The main window's navigation handler: [`allow_main_navigation`], with
-/// whether the app has loaded in the window yet (`APP_LOADED`).
-pub fn guard_main_navigation(url: &Url) -> bool {
-    allow_main_navigation(url, APP_LOADED.load(Ordering::SeqCst))
+/// What the main window's navigation handler does with a navigation.
+#[derive(Debug, PartialEq)]
+pub enum MainNavigation {
+    Allow,
+    Deny,
+    /// Deny it, and open the link in the system browser.
+    OpenInBrowser(Url),
+}
+
+/// What the main window does with a navigation to `url`, the app being at
+/// `app_url` and loaded or not (`app_loaded`). `top_level_only` says the
+/// engine asks about the window's own page only, as WebView2 does (wry hooks
+/// NavigationStarting there). Then, once the app has loaded, the page stays
+/// on the app's origin (and `about:` pages): a web link goes to the system
+/// browser instead, anything else nowhere. Where the engine asks about the
+/// Preview pane's frames too (WebKitGTK, WKWebView), only
+/// [`allow_main_navigation`] applies, and [`page_left_the_app`] keeps the
+/// window's own page on the app.
+pub fn main_navigation(
+    url: &Url,
+    app_url: &Url,
+    app_loaded: bool,
+    top_level_only: bool,
+) -> MainNavigation {
+    if !allow_main_navigation(url, app_loaded) {
+        return MainNavigation::Deny;
+    }
+    if !top_level_only || !app_loaded || is_app_page(url, app_url) || url.scheme() == "about" {
+        return MainNavigation::Allow;
+    }
+    match url.scheme() {
+        "http" | "https" | "mailto" => MainNavigation::OpenInBrowser(url.clone()),
+        _ => MainNavigation::Deny,
+    }
+}
+
+/// The main window's navigation handler for the app at `app_url`:
+/// [`main_navigation`], with whether the app has loaded in the window yet
+/// (`APP_LOADED`), and the engine's handler seeing only the window's own page
+/// on Windows.
+pub fn guard_main_navigation(app_url: Url) -> impl Fn(&Url) -> bool + Send + 'static {
+    move |url| {
+        let loaded = APP_LOADED.load(Ordering::SeqCst);
+        match main_navigation(url, &app_url, loaded, cfg!(windows)) {
+            MainNavigation::Allow => true,
+            MainNavigation::Deny => false,
+            MainNavigation::OpenInBrowser(link) => {
+                if let Err(e) = fleetify_backend::open_external::open_url(link.as_str()) {
+                    tracing::warn!("couldn't open the link the window was sent to: {e}");
+                }
+                false
+            }
+        }
+    }
 }
 
 /// The backend's start as the startup task sees it: `reported` is the last
@@ -1379,6 +1429,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn where_the_handler_sees_only_the_windows_page_a_foreign_page_never_loads() {
+        // Windows: wry hooks NavigationStarting, which fires for the
+        // window's own page only.
+        let app = url("http://127.0.0.1:8765/");
+        let nav = |page: &str, loaded| main_navigation(&url(page), &app, loaded, true);
+        for own in [
+            "http://127.0.0.1:8765/settings",
+            "blob:http://127.0.0.1:8765/0b8e1c2a-1111-2222-3333-444455556666",
+            "about:blank",
+        ] {
+            assert_eq!(nav(own, true), MainNavigation::Allow, "{own}");
+        }
+        for link in [
+            "https://phish.example/login",
+            "http://localhost:5173/",
+            "mailto:a@b.com",
+        ] {
+            assert_eq!(
+                nav(link, true),
+                MainNavigation::OpenInBrowser(url(link)),
+                "{link}"
+            );
+        }
+        assert_eq!(nav("data:text/html,hi", true), MainNavigation::Deny);
+        assert_eq!(nav("file:///etc/passwd", true), MainNavigation::Deny);
+        // Before the app has loaded: the placeholder, then the app.
+        assert_eq!(nav(PLACEHOLDER_URL, false), MainNavigation::Allow);
+        assert_eq!(nav("http://127.0.0.1:8765/", false), MainNavigation::Allow);
+        assert_eq!(nav(PLACEHOLDER_URL, true), MainNavigation::Deny);
+    }
+
+    #[test]
+    fn where_the_handler_sees_frames_too_only_the_placeholder_and_files_are_refused() {
+        // WebKitGTK and WKWebView ask about the Preview pane's frames too.
+        let app = url("http://127.0.0.1:8765/");
+        let nav = |page: &str, loaded| main_navigation(&url(page), &app, loaded, false);
+        for frame in [
+            "http://localhost:5173/",
+            "https://www.youtube.com/embed/x",
+            "about:srcdoc",
+        ] {
+            assert_eq!(nav(frame, true), MainNavigation::Allow, "{frame}");
+        }
+        assert_eq!(nav(PLACEHOLDER_URL, true), MainNavigation::Deny);
+        assert_eq!(nav("file:///etc/passwd", true), MainNavigation::Deny);
     }
 
     #[test]

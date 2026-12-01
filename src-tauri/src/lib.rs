@@ -487,7 +487,7 @@ pub fn run() {
                 app_url.clone(),
                 app_page_loaded.clone(),
             ))
-            .on_navigation(shell::startup_window::guard_main_navigation)
+            .on_navigation(shell::startup_window::guard_main_navigation(app_url.clone()))
             .title("Fleetify")
             // Open at the size of the screen the app will show: the last
             // size the window had (window_set_size keeps it), so a launch
@@ -978,7 +978,7 @@ mod tests {
                 .expect("the main window is built");
         assert!(
             source[builder..built].contains(&format!(
-                ".on_navigation(shell::startup_window::{})",
+                ".on_navigation(shell::startup_window::{}(app_url.clone()))",
                 "guard_main_navigation"
             )),
             "the main window's builder must install guard_main_navigation"
