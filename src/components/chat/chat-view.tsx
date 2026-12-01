@@ -19,6 +19,7 @@ import { attachToolResults } from "@/lib/tool-results";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { neutralizeDirectives } from "@/lib/directives";
+import { introNameFrom, renameSession } from "@/lib/session-titles";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
@@ -1113,6 +1114,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             // and wait for "Dispatch all".
             if (auto && p.dispatches.length > 0) {
               setDelegatePhase("tracking");
+              // Fired unseen, so unapproved: the backend clamps it against
+              // the Staff Agent's mode.
               delegateFleet(p.dispatches)
                 .then(r => setActiveBatch(r.batch_id))
                 .catch(() => setDelegatePhase("preview"));
@@ -1631,7 +1634,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // session appears in the sidebar immediately. The auto-intro-
     // response watcher below replaces it with the agent's parsed
     // name once the response lands.
-    const folderTitle = folderName(activeSession.project_path) || "Session";
+    // A title Fleetify makes goes in neutralised: the backend refuses one
+    // with double brackets, and titles go into Fleet's prompts.
+    const folderTitle = neutralizeDirectives(folderName(activeSession.project_path) || "Session");
     updateSession(activeSessionId, { title: folderTitle });
     apiUpdateSession(activeSessionId, { title: folderTitle }).catch(() => {});
 
@@ -2000,13 +2005,10 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
         ? [(b as { text: string }).text]
         : [])
       .join("\n");
-    const match = text.match(/\*\*([^*\n]{1,60})\*\*/);
-    if (match && match[1]) {
-      const name = match[1].trim();
-      if (name && name !== activeSession?.title) {
-        updateSession(activeSessionId, { title: name });
-        apiUpdateSession(activeSessionId, { title: name }).catch(() => {});
-      }
+    const name = introNameFrom(text);
+    if (name && name !== activeSession?.title) {
+      updateSession(activeSessionId, { title: name });
+      apiUpdateSession(activeSessionId, { title: name }).catch(() => {});
     }
     autoIntroTitleParsedRef.current.add(activeSessionId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2253,8 +2255,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                       return;
                     }
                     if (activeSessionId) {
-                      updateSession(activeSessionId, { title: next });
-                      apiUpdateSession(activeSessionId, { title: next }).catch(() => {});
+                      // A rename the backend refuses (a title with [[ or ]])
+                      // is undone, and the chat says why.
+                      void renameSession(activeSessionId, activeSession.title, next);
                     }
                   }}
                 />
@@ -2801,7 +2804,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                         titleFor={(id) => agentSessions.find(s => s.id === id)?.title ?? id}
                         onConfirm={(dispatches) => {
                           setDelegatePhase("tracking");
-                          delegateFleet(dispatches)
+                          // The user's own "Dispatch all": an approved plan.
+                          delegateFleet(dispatches, { approved: true })
                             .then(r => setActiveBatch(r.batch_id))
                             .catch(() => setDelegatePhase("preview"));
                         }}

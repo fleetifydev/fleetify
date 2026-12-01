@@ -633,7 +633,8 @@ export async function updateSession(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  if (!res.ok) throw new Error("Failed to update session");
+  // The backend's reason, such as a title it refuses, reaches the caller.
+  if (!res.ok) throw new Error(await errorDetail(res, "Failed to update session"));
   return res.json();
 }
 
@@ -752,48 +753,6 @@ export async function restartSession(id: string) {
 export async function resetSession(id: string): Promise<{ ok: boolean; status: string; claude_session_id: string | null }> {
   const res = await apiFetch(`${API_BASE}/sessions/${id}/reset`, { method: "POST" });
   if (!res.ok) throw new Error("Failed to reset session");
-  return res.json();
-}
-
-/** Auto-mode planner — given a user prompt and the current fleet snapshot,
- *  returns a structured dispatch plan { dispatches: [{target_id, task}],
- *  summary }. The frontend converts each dispatch into a [[DIRECT_DISPATCH:]]
- *  token and sends them all through the staff WS so they hit the same
- *  deterministic dispatch path as @mention. Backed by Haiku — fast/cheap. */
-export interface AutoPlanFleetAgent {
-  id: string;
-  name: string;
-  project?: string | null;
-  status?: string | null;
-  description?: string | null;
-}
-export interface AutoPlanDispatch {
-  target_id: string;
-  task: string;
-}
-export interface AutoPlanResult {
-  dispatches: AutoPlanDispatch[];
-  summary: string;
-}
-export async function autoPlan(
-  prompt: string,
-  fleet: AutoPlanFleetAgent[],
-  alreadyRouted?: AutoPlanDispatch[],
-  parentSessionId?: string,
-): Promise<AutoPlanResult> {
-  const res = await apiFetch(`${API_BASE}/auto/plan`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      prompt, fleet,
-      already_routed: alreadyRouted ?? [],
-      parent_session_id: parentSessionId ?? null,
-    }),
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`Auto plan failed: ${detail || res.statusText}`);
-  }
   return res.json();
 }
 
@@ -1341,12 +1300,19 @@ export async function planFleet(goal: string): Promise<{ dispatches: PlanDispatc
   return res.json();
 }
 
-/** Fire an approved set of dispatches as one batch; returns its initial state. */
-export async function delegateFleet(dispatches: PlanDispatch[]): Promise<{ batch_id: string; dispatches: BatchDispatch[] }> {
+/** Fire a planned set of dispatches as one batch; returns its initial state.
+ *  `approved` marks the user's own "Dispatch all" click. Without it (the
+ *  hub's auto mode, which fires the plan unseen) the backend runs the batch
+ *  as the Staff Agent's and clamps it against the Staff Agent's mode: the
+ *  plan is built from titles and folders agents chose. */
+export async function delegateFleet(
+  dispatches: PlanDispatch[],
+  opts: { approved?: boolean } = {},
+): Promise<{ batch_id: string; dispatches: BatchDispatch[] }> {
   const res = await apiFetch(`${API_BASE}/fleet/delegate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dispatches }),
+    body: JSON.stringify({ dispatches, approved: !!opts.approved }),
   });
   if (!res.ok) throw new Error(`Fleet delegate failed: ${res.status}`);
   return res.json();
