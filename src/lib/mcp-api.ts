@@ -38,6 +38,9 @@ export interface MCPProbe {
 export interface MCPServerRow {
   name: string;
   config: MCPConfig;
+  /** Why some sessions leave this server out because of its name (one an
+   *  older build accepted), so the user knows to rename it. */
+  warning?: string | null;
   status: MCPProbe;
 }
 

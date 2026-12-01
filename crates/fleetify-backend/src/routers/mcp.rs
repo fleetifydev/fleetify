@@ -47,22 +47,27 @@ fn unknown_status(name: &str) -> Value {
     })
 }
 
-/// One `{ name, config, status }` row. `status` comes from the boot-warmed
-/// status cache so the renderer paints real state without firing its own
-/// probe; absent entries fall back to "unknown".
+/// One `{ name, config, status, warning }` row. `status` comes from the
+/// boot-warmed status cache so the renderer paints real state without
+/// firing its own probe; absent entries fall back to "unknown". `warning`
+/// says when a session type leaves the server out because of its name.
 fn row(name: &str, config: &Value) -> Value {
     let status = mcp_status::cached(name)
         .map(|r| serde_json::to_value(r).unwrap_or_else(|_| unknown_status(name)))
         .unwrap_or_else(|| unknown_status(name));
-    json!({ "name": name, "config": config, "status": status })
+    let warning = crate::services::mcp_dispatch::name_warning(name);
+    json!({ "name": name, "config": config, "status": status, "warning": warning })
+}
+
+fn list_rows() -> Vec<Value> {
+    mcp_registry::list_all()
+        .iter()
+        .map(|(n, c)| row(n, c))
+        .collect()
 }
 
 async fn list_servers(State(_): State<AppState>) -> Json<Value> {
-    let rows: Vec<Value> = mcp_registry::list_all()
-        .iter()
-        .map(|(n, c)| row(n, c))
-        .collect();
-    Json(Value::Array(rows))
+    Json(Value::Array(list_rows()))
 }
 
 #[derive(Deserialize)]
@@ -250,5 +255,31 @@ mod tests {
             Some(vec!["other".to_string()])
         );
         assert!(!state::disabled_mcp_names().contains("svc"));
+    }
+
+    /// A server whose name Codex's config can't carry shows a warning in
+    /// the MCP list, so the user knows to rename it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_name_codex_cant_carry_shows_a_warning() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = temp_home();
+        let _ = std::fs::create_dir_all(mcp_registry::fleetify_dir());
+        std::fs::write(
+            mcp_registry::registry_path(),
+            r#"{"mcpServers": {"my.server": {"type": "stdio", "command": "x"},
+                               "fine": {"type": "stdio", "command": "y"}}}"#,
+        )
+        .unwrap();
+        let rows = list_rows();
+        let warning = |name: &str| {
+            rows.iter()
+                .find(|r| r["name"] == name)
+                .and_then(|r| r["warning"].as_str().map(str::to_string))
+        };
+        assert!(warning("my.server").unwrap().contains("Rename it"));
+        assert!(warning("fine").is_none());
     }
 }
