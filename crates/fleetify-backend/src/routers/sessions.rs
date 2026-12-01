@@ -624,13 +624,24 @@ async fn stop_before_removal(
 /// Take away what Fleetify set up for session `s` to run in: its git
 /// worktree, and a container it provisioned.
 ///
+/// The worktree goes only when it holds no uncommitted work
+/// ([`worktree::remove_clean_worktree`]): the sidebar stashes that work
+/// before it asks for the delete, so work still there means the stash wasn't
+/// made. A terminal-linked session's worktree always stays.
+///
 /// This comes BEFORE the row is removed: once the database forgets
 /// `worktree_path`, there is no telling where to look. The worktree's branch
 /// is kept on purpose, so the user can resume the work on another machine,
 /// or carve a new session off the same name.
 async fn tear_down_workspace(s: &Session) {
     if let Some(wt) = s.worktree_path.as_deref() {
-        let _ = crate::services::worktree::remove_worktree(&s.project_path, wt).await;
+        if cli_sessions::is_terminal_linked(s) {
+            // Its folder is one a session in a terminal uses (R45): a
+            // terminal may be at work in it, so it stays.
+            tracing::info!(target: "sessions", session = %s.id, worktree = wt, "kept the worktree of a terminal-linked session");
+        } else {
+            let _ = crate::services::worktree::remove_clean_worktree(&s.project_path, wt).await;
+        }
     }
     // Deliberately scoped to `docker-run`: an ATTACHED container is the
     // user's own, and deleting a Fleetify session must never stop something
@@ -2245,6 +2256,133 @@ mod tests {
         assert_eq!(archived_by.as_deref(), Some("user"));
     }
 
+    /// A repo at `<tmp>/proj` with one commit and a linked worktree for the
+    /// session `id`, as `use_worktree` sessions get, and that session's row,
+    /// with `set` applied as `UPDATE sessions SET <set>` when not empty.
+    async fn session_in_worktree(
+        pool: &sqlx::SqlitePool,
+        tmp: &std::path::Path,
+        id: &str,
+        set: &str,
+    ) -> (Session, std::path::PathBuf) {
+        let repo = tmp.join("proj");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str], cwd: &std::path::Path| {
+            let out = fleetify_core::process::command("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@x"])
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"], &repo);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"], &repo);
+        let wt = repo.join(".fleetify-worktrees").join(id);
+        git(
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &format!("fleet/{id}"),
+                &wt.to_string_lossy(),
+            ],
+            &repo,
+        );
+        sqlx::query(
+            "INSERT INTO sessions (id,title,project_path,worktree_path,worktree_branch,tool,command,created_at) \
+             VALUES (?,?,?,?,?,'claude-code','claude-code','2026-01-01T00:00:00Z')",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(repo.to_string_lossy().into_owned())
+        .bind(wt.to_string_lossy().into_owned())
+        .bind(format!("fleet/{id}"))
+        .execute(pool)
+        .await
+        .unwrap();
+        if !set.is_empty() {
+            sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
+                .bind(id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        let s = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        (s, wt)
+    }
+
+    fn git_available() -> bool {
+        fleetify_core::process::command("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    /// A clean worktree Fleetify made for the session goes with it.
+    #[tokio::test]
+    async fn deleting_a_session_removes_its_clean_worktree() {
+        if !git_available() {
+            return;
+        }
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let (s, wt) = session_in_worktree(&pool, tmp.path(), "wt-clean", "").await;
+
+        tear_down_workspace(&s).await;
+
+        assert!(!wt.exists(), "the clean worktree is still there");
+    }
+
+    /// A worktree that still holds uncommitted work is kept: the stash the
+    /// sidebar makes first empties it, so work left there means the stash
+    /// wasn't made, and removing the worktree would lose it.
+    #[tokio::test]
+    async fn deleting_a_session_keeps_a_worktree_with_uncommitted_work() {
+        if !git_available() {
+            return;
+        }
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let (s, wt) = session_in_worktree(&pool, tmp.path(), "wt-dirty", "").await;
+        std::fs::write(wt.join("half-done.rs"), "fn main() {}\n").unwrap();
+
+        tear_down_workspace(&s).await;
+
+        assert!(wt.join("half-done.rs").is_file(), "the work was removed");
+    }
+
+    /// A session that was ever open in a terminal keeps its worktree: a
+    /// terminal may be at work in it, and Fleetify changes nothing in such
+    /// a folder on its own.
+    #[tokio::test]
+    async fn deleting_a_terminal_linked_session_keeps_its_worktree() {
+        if !git_available() {
+            return;
+        }
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, set) in [
+            ("wt-seen", "external_seen_at = '2026-11-27T10:00:00Z'"),
+            ("wt-cli", "origin = 'cli'"),
+        ] {
+            let (s, wt) = session_in_worktree(&pool, tmp.path(), id, set).await;
+
+            tear_down_workspace(&s).await;
+
+            assert!(wt.is_dir(), "{id}: the worktree was removed");
+        }
+    }
+
     /// A row that mirrors a transcript and holds something in every table
     /// that hangs off `sessions`: a message the mirror imported, one
     /// Fleetify wrote, a cost, an activity and a memory. `set` is applied
@@ -2353,8 +2491,9 @@ mod tests {
     /// R54: a row whose session is open in a terminal right now is
     /// dismissed, not deleted, and the session goes on where it runs: in the
     /// row's worktree, with whatever it hasn't committed. Delete leaves that
-    /// worktree alone. Once the session has closed, Delete takes the
-    /// worktree with the row, as before.
+    /// worktree alone. Once the session has closed, the row is deleted, and
+    /// its worktree still stays: a terminal-linked row's folder is never
+    /// Fleetify's to remove, and this one holds an uncommitted edit.
     #[tokio::test]
     async fn deleting_a_row_open_in_a_terminal_leaves_its_worktree_alone() {
         let st = app_state().await;
@@ -2393,8 +2532,8 @@ mod tests {
             "the terminal's worktree stays as it was"
         );
         assert!(
-            !dir.path().join("closed").exists(),
-            "a closed row's worktree goes with it"
+            dir.path().join("closed").join("edit.rs").is_file(),
+            "a closed terminal row's worktree stays too"
         );
         let left: Vec<(String, Option<String>)> =
             sqlx::query_as("SELECT id, archived_by FROM sessions")

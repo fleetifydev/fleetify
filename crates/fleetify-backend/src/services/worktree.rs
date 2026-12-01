@@ -506,6 +506,34 @@ pub async fn remove_worktree(source_path: &str, worktree_path: &str) -> bool {
     true
 }
 
+/// [`remove_worktree`], only when the worktree holds no uncommitted work: no
+/// change to a tracked file and no untracked file git doesn't ignore (a
+/// nested repository counts). Deleting a session stashes that work first,
+/// which leaves the worktree clean, so work still there means the stash
+/// wasn't made, and the worktree is kept rather than lost. One that can't
+/// be read is kept too. A worktree folder already gone is cleaned out of
+/// git's bookkeeping as before. Returns whether it was removed.
+pub async fn remove_clean_worktree(source_path: &str, worktree_path: &str) -> bool {
+    if worktree_path.is_empty() || !Path::new(worktree_path).exists() {
+        return remove_worktree(source_path, worktree_path).await;
+    }
+    let (rc, status, err) = git(
+        &["status", "--porcelain", "--untracked-files=all"],
+        worktree_path,
+    )
+    .await;
+    if rc != 0 || !status.trim().is_empty() {
+        tracing::warn!(
+            target: "worktree",
+            worktree = worktree_path,
+            err = %err.trim(),
+            "kept a worktree that still holds uncommitted work"
+        );
+        return false;
+    }
+    remove_worktree(source_path, worktree_path).await
+}
+
 /// Delete a local branch (`git branch -D`). Idempotent at the call site:
 /// returns true on success; a missing branch returns false but is harmless
 /// to the caller (best-effort teardown).
