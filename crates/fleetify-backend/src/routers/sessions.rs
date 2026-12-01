@@ -147,16 +147,33 @@ async fn spawn_session(
         )
         .map_err(ApiError::Forbidden)?;
     }
+    let (kick_result_sid, requester) = spawn_kick(requested_by.as_deref(), override_clamp);
     let s = crate::services::spawn::create(
         &st,
         Some(&user.id),
         &resolved.spec,
-        None,
-        crate::services::dispatch_exec::Requester::User,
+        kick_result_sid,
+        requester,
     )
     .await
     .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(Json(s))
+}
+
+/// Who the first turn of a spawn made through the spawn route answers to,
+/// as `(kick_result_sid, requester)` for `spawn::create`. A Staff Agent
+/// spawn the user finishes in the folder picker (without "Create anyway")
+/// is the staff agent's: its result reaches the staff chat, and the turn is
+/// clamped again when admitted. Anything else is the user's own.
+fn spawn_kick(
+    requested_by: Option<&str>,
+    override_clamp: bool,
+) -> (Option<&str>, crate::services::dispatch_exec::Requester) {
+    use crate::services::dispatch_exec::Requester;
+    match requested_by {
+        Some(staff) if !override_clamp => (Some(staff), Requester::Agent),
+        _ => (None, Requester::User),
+    }
 }
 
 /// The session `id`, if `user_id` may act on it: it is theirs, or it has no
@@ -2078,6 +2095,21 @@ fn trunc(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first turn of a Staff Agent spawn the user finishes in the folder
+    /// picker is the staff agent's: its result reaches the staff chat, and
+    /// it is clamped again when admitted. "Create anyway" and the user's own
+    /// spawns are the user's.
+    #[test]
+    fn a_picker_spawn_kicks_off_as_the_staff_agents() {
+        use crate::services::dispatch_exec::Requester;
+        assert_eq!(
+            spawn_kick(Some("staff-1"), false),
+            (Some("staff-1"), Requester::Agent)
+        );
+        assert_eq!(spawn_kick(Some("staff-1"), true), (None, Requester::User));
+        assert_eq!(spawn_kick(None, false), (None, Requester::User));
+    }
     use crate::test_support::{app_state, me, ME};
 
     /// Regression: deleting a session that has a transcript must actually
