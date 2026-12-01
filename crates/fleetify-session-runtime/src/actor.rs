@@ -373,6 +373,18 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
+/// Stands in for a wait too long to count from now, such as a setting of
+/// [`Duration::MAX`]: about 30 years.
+const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
+
+/// The instant `wait` from now, or [`FAR_FUTURE`] from now when that is too
+/// far away to represent. Every timer the actor sets is counted so, since
+/// adding a duration to an instant panics when the sum overflows.
+fn deadline_after(wait: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(wait).unwrap_or_else(|| now + FAR_FUTURE)
+}
+
 impl Actor {
     async fn run(mut self, mut rx: mpsc::Receiver<Msg>) {
         loop {
@@ -886,7 +898,7 @@ impl Actor {
             self.cancel_queued().await;
             self.release_control();
         }
-        let deadline = Instant::now() + self.shared.cfg.turn_grace;
+        let deadline = deadline_after(self.shared.cfg.turn_grace);
         let Some(turn) = self.turn.as_mut() else {
             if stop {
                 self.call_driver(true);
@@ -982,7 +994,7 @@ impl Actor {
         let number = self.calls;
         self.halt_calls.push(HaltCall {
             call: number,
-            deadline: Instant::now() + self.shared.cfg.turn_grace,
+            deadline: deadline_after(self.shared.cfg.turn_grace),
             done,
         });
         self.outstanding += 1;
@@ -1224,7 +1236,7 @@ impl Actor {
             self.tick_at = None;
         } else if released_any || self.tick_at.is_none() {
             // A chunk newly held: released at the tick unless one releases it first.
-            self.tick_at = Some(Instant::now() + self.shared.cfg.coalesce_tick);
+            self.tick_at = Some(deadline_after(self.shared.cfg.coalesce_tick));
         }
     }
 
@@ -1290,7 +1302,7 @@ impl Actor {
             } else {
                 self.shared.cfg.chunk_flush
             };
-            self.flush_at = Some(Instant::now() + wait);
+            self.flush_at = Some(deadline_after(wait));
         }
     }
 

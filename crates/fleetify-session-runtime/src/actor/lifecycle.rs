@@ -7,9 +7,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::Instant;
 
-use super::{Actor, Halt, Msg, Outcome};
+use super::{deadline_after, Actor, Halt, Msg, Outcome};
 use crate::command::{CommandOutcome, RejectReason};
 use crate::log::{Record, RecordKind, Remembered, StoreError};
 use crate::state::SessionState;
@@ -36,7 +35,7 @@ impl Actor {
             );
             self.degraded = true;
         }
-        self.flush_at = Some(Instant::now() + self.retry_in);
+        self.flush_at = Some(deadline_after(self.retry_in));
     }
 
     /// Makes what is buffered durable: a flush, or, while the log is
@@ -68,7 +67,7 @@ impl Actor {
             self.retry_in = (self.retry_in.saturating_mul(2))
                 .min(RECOVERY_BACKOFF_MAX)
                 .max(cfg.chunk_flush);
-            self.flush_at = Some(Instant::now() + self.retry_in);
+            self.flush_at = Some(deadline_after(self.retry_in));
             return false;
         }
         self.epoch_started();
@@ -318,7 +317,7 @@ impl Actor {
         self.tick_at = None;
         self.flush_at = None;
         self.evict_at = None;
-        let deadline = Instant::now() + self.shared.cfg.turn_grace;
+        let deadline = deadline_after(self.shared.cfg.turn_grace);
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -441,7 +440,7 @@ impl Actor {
         if self.busy() {
             self.evict_at = None;
         } else if after_a_message || self.evict_at.is_none() {
-            self.evict_at = Some(Instant::now() + self.shared.cfg.idle_evict);
+            self.evict_at = Some(deadline_after(self.shared.cfg.idle_evict));
         }
     }
 

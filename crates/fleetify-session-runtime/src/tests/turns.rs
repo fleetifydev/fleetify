@@ -1190,3 +1190,49 @@ async fn interrupt_and_stop_apply_when_the_log_cannot_be_read() {
     h.store.fail_reads(false);
     assert_eq!(h.driver.turns_started(), ["c1", "c2"]);
 }
+
+#[tokio::test]
+async fn waits_too_long_to_count_from_now_never_end_the_actor() {
+    let h = harness_with(RuntimeConfig {
+        idle_evict: Duration::MAX,
+        coalesce_tick: Duration::MAX,
+        chunk_flush: Duration::MAX,
+        turn_grace: Duration::MAX,
+        ..Default::default()
+    })
+    .await;
+    // On this single-threaded runtime, once `state` answers, the actor has
+    // also scheduled what comes next; an actor that panicked doing so has
+    // closed its mailbox.
+    h.rt.publish("s1", tool("t1")).await;
+    h.rt.state("s1").await;
+    assert_eq!(h.rt.live_actors(), 1, "an idle actor lives on");
+
+    let thinking = json!({"type":"thinking","text":"b"});
+    h.driver.script(vec![
+        Step::Running,
+        Step::Emit(delta("a")),
+        Step::Emit(thinking),
+        Step::SeeInterrupted,
+        Step::Hold,
+    ]);
+    h.rt.command("s1", send("c1", "one")).await;
+    eventually("the turn has emitted", || {
+        !h.driver.seen_interrupted().is_empty()
+    })
+    .await;
+    h.rt.state("s1").await; // a chunk held, another waiting for the chunk flush
+    assert_eq!(h.rt.live_actors(), 1, "a turn's chunks are scheduled");
+    assert!(matches!(
+        h.rt.command("s1", op("x1", Op::Stop)).await,
+        CommandOutcome::Accepted { .. }
+    ));
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+    assert_eq!(h.rt.live_actors(), 1, "a Stop's grace is scheduled");
+
+    h.store.fail_writes(true);
+    h.rt.publish("s1", tool("t2")).await;
+    h.rt.state("s1").await;
+    assert_eq!(h.rt.live_actors(), 1, "a recovery is scheduled");
+    h.store.fail_writes(false);
+}
