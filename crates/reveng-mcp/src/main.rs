@@ -186,7 +186,7 @@ async fn fetch_url(args: Value) -> Result<Value, String> {
         .to_string();
     let headers = args.get("headers").and_then(|v| v.as_object()).cloned();
 
-    let client = reqwest::Client::builder()
+    let client = fleetify_core::tls::http_client_builder()
         .timeout(FETCH_TIMEOUT)
         .user_agent("Mozilla/5.0 (compatible; FleetifyReverseEngineerBot/0.1)")
         .build()

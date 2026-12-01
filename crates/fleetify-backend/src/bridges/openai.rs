@@ -130,7 +130,7 @@ impl OpenAIBridge {
                 "stream": true,
                 "stream_options": {"include_usage": true},
             });
-            let mut req = reqwest::Client::new()
+            let mut req = fleetify_core::tls::http_client()
                 .post(&url)
                 .bearer_auth(&api_key)
                 .json(&body);

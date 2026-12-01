@@ -64,7 +64,7 @@ impl TestServer {
         token.set_sensitive(true);
         let mut default_headers = reqwest::header::HeaderMap::new();
         default_headers.insert(API_TOKEN_HEADER, token);
-        reqwest::Client::builder()
+        fleetify_core::tls::http_client_builder()
             .default_headers(default_headers)
             .no_proxy()
             .build()
@@ -75,7 +75,7 @@ impl TestServer {
     /// one (or with a wrong one, set per request) is refused. reqwest can't
     /// drop a default header from one request, so this is a second client.
     pub fn client_without_token(&self) -> reqwest::Client {
-        reqwest::Client::builder()
+        fleetify_core::tls::http_client_builder()
             .no_proxy()
             .build()
             .expect("build the test client")

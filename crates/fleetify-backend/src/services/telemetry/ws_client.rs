@@ -193,7 +193,7 @@ async fn one_connection_attempt(bearer_source: &BearerSource, connected: &mut bo
             .map_err(|e| anyhow!("subprotocol header invalid: {e}"))?,
     );
     let (ws_stream, handshake_resp) =
-        match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req)).await {
+        match tokio::time::timeout(CONNECT_TIMEOUT, crate::websocket::connect(req)).await {
             Ok(Ok(pair)) => pair,
             Ok(Err(e)) => {
                 log_ws_error(&e);
@@ -417,7 +417,7 @@ async fn fetch_ticket(bearer: &str, device_id: &str) -> Result<String> {
 async fn fetch_ticket_at(url: &str, bearer: &str, device_id: &str) -> Result<String> {
     let payload = json!({ "deviceId": device_id });
     tracing::info!(target: "fleetify.telemetry.ws", "→ ticket POST url={url}");
-    let r = reqwest::Client::new()
+    let r = fleetify_core::tls::http_client()
         .post(url)
         .header("Authorization", format!("Bearer {bearer}"))
         .json(&payload)

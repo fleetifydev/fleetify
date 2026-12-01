@@ -3,6 +3,7 @@ name = "fleetify-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [lib]
 name = "fleetify_app_lib"
@@ -16,7 +17,7 @@ crate-type = ["cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-fleetify-core = { workspace = true, features = ["tokio"] }
+fleetify-core = { workspace = true, features = ["tokio", "tls"] }
 fleetify-backend.workspace = true
 tauri = { version = "2", features = ["macos-private-api", "image-png", "unstable"] }
 tauri-plugin-dialog = "2"
