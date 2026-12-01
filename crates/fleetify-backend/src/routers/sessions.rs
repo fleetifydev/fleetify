@@ -947,7 +947,12 @@ async fn fork_session(
          VALUES (?,?,?,?,?,?,'idle',?,?,?,?,1,'default','new',?,0,0,0.0)",
     )
     .bind(&new_id)
-    .bind(format!("{} (fork)", s.title))
+    // A title Fleetify makes goes in neutralised: titles go into Fleet's
+    // prompts, and an older row's title may still hold double brackets.
+    .bind(crate::services::dispatch::neutralize_directives(&format!(
+        "{} (fork)",
+        s.title
+    )))
     .bind(&s.project_path)
     .bind(&s.group_path)
     .bind(&s.tool)

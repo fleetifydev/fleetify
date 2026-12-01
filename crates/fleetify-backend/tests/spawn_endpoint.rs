@@ -256,6 +256,35 @@ async fn spawn_endpoints() {
         .unwrap();
     assert_eq!(res.status().as_u16(), 400, "spawn_agent refuses brackets");
 
+    // 7c. "Staff Agent" is reserved on the spawn paths: the staff session's
+    //     output is read for directives, so a spawn can't make another.
+    for title in ["Staff Agent", " staff agent "] {
+        let res = client
+            .post(format!("{base}/api/sessions/spawn"))
+            .json(&serde_json::json!({
+                "title": title, "project_path": tmp, "tool": "claude-code", "first_task": "go"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status().as_u16(),
+            400,
+            "the spawn form reserves {title:?}"
+        );
+        let res = client
+            .post(format!("{base}/api/internal/spawn"))
+            .header("X-Fleet-Internal", &secret)
+            .json(&serde_json::json!({
+                "caller_session_id": caller_id, "title": title, "project_path": tmp,
+                "tool": "claude-code", "permission_mode": "default", "task": "go"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 400, "spawn_agent reserves {title:?}");
+    }
+
     // 8. The folder picker's Create for a Staff Agent spawn carries the
     //    staff session as its requester: the route clamps it again, the
     //    container check included, unless the user chose "Create anyway".

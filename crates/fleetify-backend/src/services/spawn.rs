@@ -505,6 +505,18 @@ pub async fn create(
     kick_result_sid: Option<&str>,
     requester: crate::services::dispatch_exec::Requester,
 ) -> anyhow::Result<Session> {
+    // An agent names the sessions it spawns, and titles go into the Staff
+    // Agent's prompts: every directive is framed in double brackets, and the
+    // staff session's own output is read for directives, so a spawned title
+    // can hold neither those brackets nor the staff session's name.
+    if let Some(title) = spec.title.as_deref() {
+        if crate::services::dispatch::has_directive_brackets(title) {
+            anyhow::bail!("a session title can't contain [[ or ]]");
+        }
+        if title.trim().eq_ignore_ascii_case("Staff Agent") {
+            anyhow::bail!("\"Staff Agent\" is reserved for the Fleet hub's own session");
+        }
+    }
     // No provider named → the best active one (scan-cache preference order),
     // not a blind "claude-code" (which may not even be installed on this machine).
     let tool = match spec.tool.clone() {

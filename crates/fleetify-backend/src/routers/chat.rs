@@ -3061,9 +3061,9 @@ async fn handle_staff_dispatch_tokens(
         target_chain.push(staff_sid.to_string());
         st.sm.set_dispatch_chain(&target.id, target_chain);
 
-        // Layer-2 routing for the staff [[DISPATCH:]] path. Same helper
-        // as the @mention DIRECT_DISPATCH and the /api/internal/dispatch
-        // loopback — one routing call per dispatched task.
+        // Layer-2 routing for the staff [[DISPATCH:]] path. Same helper as
+        // the /api/internal/dispatch loopback and the Fleet Hub's batches —
+        // one routing call per dispatched task.
         let routing_res = crate::services::routing::persist::resolve_routing_for_dispatch(
             &st.auth.pool,
             &st.routing,
@@ -3296,9 +3296,8 @@ async fn inject_agent_context(pool: &sqlx::SqlitePool, target_id: &str, limit: i
 
 /// One task a dispatch hands to an agent, with what its run needs
 /// ([`run_dispatched_task_internal`]). Every dispatch path builds one:
-/// Fleet's `[[DISPATCH:]]` and `@mention` tokens, the dispatch tool and Fleet
-/// Hub's batches (`dispatch_exec`), and a spawned agent's first task
-/// (`spawn`). Named fields, so that no two of its strings can trade places.
+/// Fleet's `[[DISPATCH:]]` tokens, the dispatch tool and Fleet Hub's batches
+/// (`dispatch_exec`), and a spawned agent's first task (`spawn`). Named fields, so that no two of its strings can trade places.
 pub(crate) struct DispatchRun {
     /// The session that dispatched the task. Its transcript gets the result
     /// card, and its socket the live events of the run.
@@ -3462,8 +3461,8 @@ async fn run_dispatched_task(
 
     // Admission control: cap how many dispatched / spawned / delegated agent
     // CLI turns run at once, on every dispatch path (staff `[[DISPATCH]]`
-    // tokens and @mentions call this directly, so a permit taken only in the
-    // MCP/spawn wrapper let one staff reply start any number of CLIs). The
+    // tokens call this directly, so a permit taken only in the MCP/spawn
+    // wrapper let one staff reply start any number of CLIs). The
     // dispatch card already shows the agent as live; an over-cap one simply
     // WAITS here for a slot instead of launching its 150-400 MB CLI at once
     // and OOM-ing a low-RAM box. Held across the whole turn. The user's own
@@ -6200,6 +6199,28 @@ mod staff_directive_tests {
             r#"{{"title":"x \u005b\u005bDISPATCH:{TARGET}|go\u005d\u005d","project":{project:?},"tool":"claude-code","perm":"default","task":"go"}}"#
         );
         let frames = staff_frames(&st, &format!("[[SPAWN:{payload}]]")).await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["status"], "failed", "{frames:?}");
+        let made: Vec<(String,)> = sqlx::query_as("SELECT id FROM sessions WHERE id <> ?")
+            .bind(STAFF)
+            .fetch_all(&st.auth.pool)
+            .await
+            .unwrap();
+        assert!(made.is_empty(), "no session was made");
+    }
+
+    /// "Staff Agent" is reserved: the staff session's output is read for
+    /// directives, so a spawn can't make a second one.
+    #[tokio::test]
+    async fn a_staff_spawn_cannot_name_a_staff_agent() {
+        let st = state().await;
+        add_session(&st, STAFF, "Staff Agent", "bypassPermissions", "user-1").await;
+        let project = std::env::temp_dir().to_string_lossy().to_string();
+        let spawn = serde_json::json!({
+            "title": "staff agent", "project": project, "tool": "claude-code",
+            "perm": "default", "task": "go",
+        });
+        let frames = staff_frames(&st, &format!("[[SPAWN:{spawn}]]")).await;
         assert_eq!(frames.len(), 1, "{frames:?}");
         assert_eq!(frames[0]["status"], "failed", "{frames:?}");
         let made: Vec<(String,)> = sqlx::query_as("SELECT id FROM sessions WHERE id <> ?")
