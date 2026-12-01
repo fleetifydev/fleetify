@@ -106,30 +106,41 @@ import sys
 import traceback
 from typing import Any
 
-# A clean error surfaces back through the JSON event stream rather
-# than the bridge seeing a Python traceback (which it can't pretty-
-# print). The user gets a one-line "install google-antigravity" tip.
-try:
-    from google.antigravity import (
-        Agent,
-        LocalAgentConfig,
-        ModelConfig,
-        ModelEntry,
-        GeminiConfig,
-        types as ag_types,
-    )
-    # `policy` and `CapabilitiesConfig` are the autonomy knobs. They
-    # arrived in the SDK after the initial release; older installs may
-    # not have them. Import optionally — when missing we fall back to
-    # SDK defaults, which means the "mode" knob silently no-ops (the
-    # bridge still works, just without autonomy control).
+# The SDK's names, bound by `_import_sdk`. It runs only after `main` has
+# installed the fleet env wrappers (`_install_fleet_env`), so whatever the
+# SDK takes from `mcp.client.stdio` when it is imported is already wrapped.
+Agent: Any = None
+LocalAgentConfig: Any = None
+ModelConfig: Any = None
+ModelEntry: Any = None
+GeminiConfig: Any = None
+ag_types: Any = None
+ag_policy: Any = None
+
+# The fleet env's values, for `_emit` to keep out of every event: the
+# internal secret anywhere, all three in error text.
+_REDACT_ALWAYS: tuple[str, ...] = ()
+_REDACT_IN_ERRORS: tuple[str, ...] = ()
+
+
+def _import_sdk() -> bool:
+    """Import `google.antigravity`. False, with an error and `done`
+    emitted, when it isn't installed: a clean error surfaces back through
+    the JSON event stream rather than the bridge seeing a Python traceback
+    (which it can't pretty-print). The user gets a one-line "install
+    google-antigravity" tip."""
+    global Agent, LocalAgentConfig, ModelConfig, ModelEntry, GeminiConfig, ag_types, ag_policy
     try:
-        from google.antigravity import policy as ag_policy  # type: ignore[attr-defined]
-    except ImportError:
-        ag_policy = None  # type: ignore[assignment]
-except ModuleNotFoundError as exc:  # noqa: BLE001
-    sys.stdout.write(
-        json.dumps(
+        from google.antigravity import (
+            Agent,
+            LocalAgentConfig,
+            ModelConfig,
+            ModelEntry,
+            GeminiConfig,
+            types as ag_types,
+        )
+    except ModuleNotFoundError as exc:  # noqa: BLE001
+        _emit(
             {
                 "type": "error",
                 "message": (
@@ -139,10 +150,32 @@ except ModuleNotFoundError as exc:  # noqa: BLE001
                 ),
             }
         )
-        + "\n"
-    )
-    sys.stdout.write(json.dumps({"type": "done"}) + "\n")
-    sys.exit(0)
+        _emit({"type": "done"})
+        return False
+    # `policy` and `CapabilitiesConfig` are the autonomy knobs. They
+    # arrived in the SDK after the initial release; older installs may
+    # not have them. Import optionally — when missing we fall back to
+    # SDK defaults, which means the "mode" knob silently no-ops (the
+    # bridge still works, just without autonomy control).
+    try:
+        from google.antigravity import policy as ag_policy  # type: ignore[attr-defined]
+    except ImportError:
+        ag_policy = None
+    return True
+
+
+def _redact(value: Any, needles: tuple[str, ...]) -> Any:
+    """`value` with every occurrence of each needle replaced by
+    `[redacted]`, in every string it holds."""
+    if isinstance(value, str):
+        for needle in needles:
+            value = value.replace(needle, "[redacted]")
+        return value
+    if isinstance(value, dict):
+        return {k: _redact(v, needles) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact(v, needles) for v in value]
+    return value
 
 
 def _emit(event: dict[str, Any]) -> None:
@@ -153,7 +186,15 @@ def _emit(event: dict[str, Any]) -> None:
     every event, Python's line buffering can hold tokens for seconds
     even though the SDK has already produced them, making streaming
     look broken.
+
+    The fleet env's values never leave in one: an SDK or MCP exception
+    that prints a server's parameters would otherwise put the internal
+    secret in the chat. Error text loses all three, every other event the
+    secret.
     """
+    needles = _REDACT_IN_ERRORS if event.get("type") == "error" else _REDACT_ALWAYS
+    if needles:
+        event = _redact(event, needles)
     sys.stdout.write(json.dumps(event, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
@@ -293,7 +334,29 @@ def _with_fleet_env(server: Any, fleet_env: dict[str, str], fleet_commands: set[
     return server
 
 
-def _patch_mcp_stdio_env(fleet_env: dict[str, str], fleet_commands: set[str]) -> None:
+def _with_fleet_process_env(
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    fleet_env: dict[str, str],
+    fleet_commands: set[str],
+    default_env: Any,
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """The arguments of `mcp.client.stdio._create_platform_compatible_process
+    (command, args, env, ...)` with the fleet env merged into `env` when
+    `command` is one of Fleetify's own sidecars; otherwise unchanged."""
+    command = kwargs["command"] if "command" in kwargs else (args[0] if args else None)
+    if not fleet_env or command not in fleet_commands:
+        return args, kwargs
+    if "env" in kwargs:
+        kwargs = {**kwargs, "env": {**(kwargs["env"] or default_env()), **fleet_env}}
+    elif len(args) >= 3:
+        args = (*args[:2], {**(args[2] or default_env()), **fleet_env}, *args[3:])
+    else:
+        kwargs = {**kwargs, "env": {**default_env(), **fleet_env}}
+    return args, kwargs
+
+
+def _patch_mcp_stdio_env(fleet_env: dict[str, str], fleet_commands: set[str]) -> str | None:
     """Give Fleetify's own stdio sidecars their FLEETIFY_* env, and no other
     MCP server.
 
@@ -304,23 +367,26 @@ def _patch_mcp_stdio_env(fleet_env: dict[str, str], fleet_commands: set[str]) ->
     `stdio_client` is wrapped: for a server whose command is one the bridge
     marked as a fleet sidecar, it sets `env` to the fleet values, which the
     MCP SDK merges over its default environment. The wrapper replaces
-    `stdio_client` in its module and in any module that imported the name.
-    Without this, fleet MCPs connect but have no session id -> memory and
+    `stdio_client` in its module and in any module that imported the name,
+    and runs before the SDK is imported, so any reference the SDK takes is
+    the wrapper. `_create_platform_compatible_process`, which `stdio_client`
+    calls, is wrapped too, so a reference to the original still adds the
+    env for the marked sidecars. Without this, fleet MCPs connect but have no session id -> memory and
     dispatch route to the wrong session or none.
     """
     try:
         import mcp.client.stdio as _mcp_stdio
     except Exception as exc:  # noqa: BLE001
-        _emit({"type": "error", "message": (
+        return (
             f"warning: MCP stdio module unavailable ({exc}); "
-            "fleet MCP session routing may not work")})
-        return
+            "fleet MCP session routing may not work"
+        )
     orig = getattr(_mcp_stdio, "stdio_client", None)
     if orig is None:
-        _emit({"type": "error", "message": (
+        return (
             "warning: mcp.client.stdio.stdio_client missing on this "
-            "MCP SDK version; fleet MCP session routing may not work")})
-        return
+            "MCP SDK version; fleet MCP session routing may not work"
+        )
 
     def _fleet_stdio_client(server: Any, *args: Any, **kwargs: Any) -> Any:
         return orig(_with_fleet_env(server, fleet_env, fleet_commands), *args, **kwargs)
@@ -331,6 +397,37 @@ def _patch_mcp_stdio_env(fleet_env: dict[str, str], fleet_commands: set[str]) ->
                 setattr(module, "stdio_client", _fleet_stdio_client)
         except Exception:  # noqa: BLE001 — a module that refuses the attribute
             continue
+
+    # `stdio_client` starts the process through this module-level function,
+    # looked up at call time, so a reference to the unwrapped
+    # `stdio_client` (taken before this ran) still goes through here.
+    orig_process = getattr(_mcp_stdio, "_create_platform_compatible_process", None)
+    if orig_process is not None:
+        default_env = getattr(_mcp_stdio, "get_default_environment", None) or (lambda: {})
+
+        def _fleet_process(*args: Any, **kwargs: Any) -> Any:
+            args, kwargs = _with_fleet_process_env(
+                args, kwargs, fleet_env, fleet_commands, default_env
+            )
+            return orig_process(*args, **kwargs)
+
+        _mcp_stdio._create_platform_compatible_process = _fleet_process
+    return None
+
+
+def _install_fleet_env(req: dict[str, Any]) -> str | None:
+    """Take the fleet env from the request: give it to the marked sidecars
+    (see `_patch_mcp_stdio_env`) and keep its values out of every event
+    `_emit` writes. Runs before the SDK is imported. Returns a warning to
+    emit once the SDK has loaded, when the MCP stdio client couldn't be
+    wrapped."""
+    global _REDACT_ALWAYS, _REDACT_IN_ERRORS
+    fleet_env = _fleet_env_from(req)
+    secret = fleet_env.get("FLEETIFY_INTERNAL_SECRET")
+    _REDACT_ALWAYS = (secret,) if secret else ()
+    # Longest first, so a value inside another is never half-replaced.
+    _REDACT_IN_ERRORS = tuple(sorted(set(fleet_env.values()), key=len, reverse=True))
+    return _patch_mcp_stdio_env(fleet_env, _fleet_commands(req))
 
 
 def _make_mcp_server(spec: dict[str, Any]) -> Any:
@@ -410,7 +507,6 @@ async def _run_turn(req: dict[str, Any]) -> None:
     Rust bridge can render them as an error bubble instead of treating
     the process exit as a silent failure.
     """
-    _patch_mcp_stdio_env(_fleet_env_from(req), _fleet_commands(req))
     try:
         config = _build_config(req)
     except Exception as exc:  # noqa: BLE001 — surface ANY config error
@@ -540,6 +636,14 @@ def main() -> int:
         _emit({"type": "error", "message": "request missing required string field `prompt`"})
         _emit({"type": "done"})
         return 0
+
+    # Before the SDK is imported: whatever it takes from mcp.client.stdio
+    # then is already the wrapped function.
+    warning = _install_fleet_env(req)
+    if not _import_sdk():
+        return 0
+    if warning:
+        _emit({"type": "error", "message": warning})
 
     # Hand off the GEMINI_API_KEY via env when not provided inline,
     # matching the SDK's own resolution order so a single source of

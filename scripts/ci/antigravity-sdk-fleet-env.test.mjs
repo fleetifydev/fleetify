@@ -1,19 +1,27 @@
 /**
  * The Antigravity SDK sidecar (`scripts/sidecars/fleet-antigravity-sdk.py`)
  * hands the backend's FLEETIFY_* values, the internal secret among them, to
- * Fleetify's own stdio sidecars and to no other MCP server.
+ * Fleetify's own stdio sidecars and to no other MCP server, and never puts
+ * them in an event it emits.
  *
  *   node --test scripts/ci/antigravity-sdk-fleet-env.test.mjs
  *
- * The script is loaded by `python3 -I -B` (no bytecode written) with stand-ins for the
- * `google.antigravity` SDK and for `mcp.client.stdio`, whose `stdio_client`
- * records the environment each server would start with, the way the MCP
- * SDK builds it. Nothing is installed and no server is started. Where
- * `python3` is missing the test skips and says why; CI has it.
+ * The script runs as the bridge runs it, its request on stdin, with
+ * stand-in packages on `sys.path` for the `google.antigravity` SDK and
+ * for `mcp.client.stdio`. The stand-in SDK takes `stdio_client` under an
+ * alias when it is imported, as a real one may, and also starts each
+ * server through a reference taken before the script ran. The stand-in
+ * `mcp.client.stdio` builds each server's environment the way the MCP SDK
+ * does and records it instead of starting anything. Python runs with
+ * `-I -B`: nothing from the environment, no bytecode written. Where
+ * `python3` is missing the tests skip and say why; CI has it.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT = fileURLToPath(
@@ -23,117 +31,186 @@ const SCRIPT = fileURLToPath(
 const PYTHON_SKIP =
   spawnSync("python3", ["-c", "pass"], { stdio: "ignore" }).status === 0
     ? false
-    : "python3 is needed to load the sidecar script, and it isn't on PATH here";
+    : "python3 is needed to run the sidecar script, and it isn't on PATH here";
 
 const SECRET = "4f".repeat(32);
 
-const HARNESS = String.raw`
-import importlib.util, json, sys, types
+/** `mcp.client.stdio`, as far as the MCP SDK's stdio client goes. */
+const MCP_STDIO = String.raw`
+import json, os
 
-started = []
+STARTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "started.jsonl")
 
-class Params:
-    """The MCP SDK's StdioServerParameters, as far as stdio_client uses it."""
-    def __init__(self, command, args, env=None):
-        self.command, self.args, self.env = command, args, env
+class StdioServerParameters:
+    def __init__(self, command, args=None, env=None, cwd=None):
+        self.command, self.args, self.env, self.cwd = command, list(args or []), env, cwd
     def model_copy(self, update):
-        merged = {**vars(self), **update}
-        return Params(merged["command"], merged["args"], merged["env"])
+        fields = {**vars(self), **update}
+        return StdioServerParameters(**fields)
+    def __repr__(self):
+        return f"StdioServerParameters(command={self.command!r}, env={self.env!r})"
 
 def get_default_environment():
     return {"PATH": "/usr/bin"}
 
+def _create_platform_compatible_process(command, args, env=None, errlog=None, cwd=None):
+    with open(STARTED, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"command": command, "via": cwd, "env": env}) + "\n")
+
 def stdio_client(server, errlog=None):
-    # What mcp.client.stdio does with the server's env.
     env = ({**get_default_environment(), **server.env}
            if server.env is not None else get_default_environment())
-    started.append({"command": server.command, "env": env})
-    return "context manager"
+    _create_platform_compatible_process(
+        command=server.command, args=server.args, env=env, errlog=errlog, cwd=server.cwd)
+    return None
+`;
 
-def module(name, **attrs):
-    m = types.ModuleType(name)
-    for k, v in attrs.items():
-        setattr(m, k, v)
-    sys.modules[name] = m
-    return m
+/** `google.antigravity`, as far as the script uses it. */
+const SDK = String.raw`
+import types as _types
+# Taken when the SDK is imported, under another name.
+from mcp.client.stdio import StdioServerParameters, stdio_client as _start_server
+import early_capture
 
-ag = module("google.antigravity", Agent=object, LocalAgentConfig=object,
-            ModelConfig=object, ModelEntry=object, GeminiConfig=object,
-            types=types.SimpleNamespace())
-module("google", antigravity=ag)
-stdio = module("mcp.client.stdio", stdio_client=stdio_client,
-               get_default_environment=get_default_environment)
-module("mcp.client", stdio=stdio)
-module("mcp")
-# A module that imported the name before the patch, as the SDK may have.
-runner = module("stand_in_sdk_runner", stdio_client=stdio_client)
+class _Fields:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
 
-spec = importlib.util.spec_from_file_location("fleet_sdk", sys.argv[1])
-script = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(script)
+class LocalAgentConfig(_Fields): pass
+class ModelConfig(_Fields): pass
+class ModelEntry(_Fields): pass
+class GeminiConfig(_Fields): pass
+class McpStdioServer(_Fields): pass
+class McpSseServer(_Fields): pass
+class McpStreamableHttpServer(_Fields): pass
 
-req = json.loads(sys.argv[2])
-script._patch_mcp_stdio_env(script._fleet_env_from(req), script._fleet_commands(req))
+types = _types.SimpleNamespace(
+    McpStdioServer=McpStdioServer,
+    McpSseServer=McpSseServer,
+    McpStreamableHttpServer=McpStreamableHttpServer,
+)
 
-stdio.stdio_client(Params("/app/fleet-memory-mcp", []))
-runner.stdio_client(Params("node", ["server.js"], {"API_KEY": "k"}))
-stdio.stdio_client(Params("/home/u/fleet-memory-mcp", []))
-print(json.dumps(started))
+class _Response:
+    def __aiter__(self):
+        return self._chunks()
+    async def _chunks(self):
+        yield "ok"
+    async def text(self):
+        return "ok"
+
+class Agent:
+    def __init__(self, config):
+        self.config = config
+    async def __aenter__(self):
+        for server in getattr(self.config, "mcp_servers", []):
+            if isinstance(server, McpStdioServer):
+                _start_server(StdioServerParameters(server.command, server.args, cwd="alias"))
+                early_capture.start(StdioServerParameters(server.command, server.args, cwd="early"))
+        return self
+    async def __aexit__(self, *exc):
+        return False
+    async def chat(self, prompt):
+        if prompt.startswith("fail:"):
+            raise RuntimeError("could not start an MCP server: " + prompt[len("fail:"):])
+        return _Response()
+`;
+
+/** Runs the script with the stand-ins ahead of everything on sys.path. */
+const DRIVER = String.raw`
+import runpy, sys, types
+sys.path.insert(0, sys.argv[1])
+# A reference to the original stdio_client taken before the script ran.
+import mcp.client.stdio as stdio
+early = types.ModuleType("early_capture")
+early.start = stdio.stdio_client
+sys.modules["early_capture"] = early
+sys.argv = [sys.argv[2]]
+runpy.run_path(sys.argv[0], run_name="__main__")
 `;
 
 function run(request) {
-  const out = spawnSync("python3", ["-I", "-B", "-c", HARNESS, SCRIPT, JSON.stringify(request)], {
-    encoding: "utf8",
-  });
-  assert.equal(out.status, 0, out.stderr);
-  return JSON.parse(out.stdout.trim().split("\n").pop());
+  const dir = mkdtempSync(join(tmpdir(), "fleet-sdk-test-"));
+  try {
+    for (const pkg of ["google", "google/antigravity", "mcp", "mcp/client"]) {
+      mkdirSync(join(dir, pkg), { recursive: true });
+      writeFileSync(join(dir, pkg, "__init__.py"), "");
+    }
+    writeFileSync(join(dir, "google/antigravity/__init__.py"), SDK);
+    writeFileSync(join(dir, "mcp/client/stdio.py"), MCP_STDIO);
+    const out = spawnSync("python3", ["-I", "-B", "-c", DRIVER, dir, SCRIPT], {
+      input: JSON.stringify(request) + "\n",
+      encoding: "utf8",
+    });
+    assert.equal(out.status, 0, out.stderr);
+    const events = out.stdout
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line));
+    const startedFile = join(dir, "started.jsonl");
+    const started = existsSync(startedFile)
+      ? readFileSync(startedFile, "utf8")
+          .split("\n")
+          .filter((line) => line.trim())
+          .map((line) => JSON.parse(line))
+      : [];
+    return { events, started, stdout: out.stdout };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
-test("only the marked fleet sidecar gets the FLEETIFY_* env", { skip: PYTHON_SKIP }, () => {
-  const started = run({
-    prompt: "x",
-    fleet_env: {
-      FLEETIFY_SESSION_ID: "sess-1",
-      FLEETIFY_BACKEND_URL: "http://127.0.0.1:8862",
-      FLEETIFY_INTERNAL_SECRET: SECRET,
-      PATH: "/not/a/fleet/value",
-    },
-    mcp_servers: [
-      { name: "fleet_memory", transport: "stdio", command: "/app/fleet-memory-mcp", args: [], fleet: true },
-      { name: "local", transport: "stdio", command: "node", args: ["server.js"] },
-      // A user's server under a fleet-looking name, not marked by the bridge.
-      { name: "fleet_custom", transport: "stdio", command: "/home/u/fleet-memory-mcp", args: [] },
-    ],
-  });
+const FLEET_ENV = {
+  FLEETIFY_SESSION_ID: "sess-1",
+  FLEETIFY_BACKEND_URL: "http://127.0.0.1:8862",
+  FLEETIFY_INTERNAL_SECRET: SECRET,
+};
 
-  assert.deepEqual(started[0], {
-    command: "/app/fleet-memory-mcp",
-    env: {
-      PATH: "/usr/bin",
-      FLEETIFY_SESSION_ID: "sess-1",
-      FLEETIFY_BACKEND_URL: "http://127.0.0.1:8862",
-      FLEETIFY_INTERNAL_SECRET: SECRET,
-    },
-  });
-  assert.deepEqual(started[1], {
-    command: "node",
-    env: { PATH: "/usr/bin", API_KEY: "k" },
-  });
-  assert.deepEqual(started[2], {
-    command: "/home/u/fleet-memory-mcp",
-    env: { PATH: "/usr/bin" },
-  });
-  for (const server of started.slice(1)) {
-    assert.ok(!JSON.stringify(server).includes(SECRET), `${server.command} got the secret`);
+const SERVERS = [
+  { name: "fleet_memory", transport: "stdio", command: "/app/fleet-memory-mcp", args: [], fleet: true },
+  { name: "local", transport: "stdio", command: "node", args: ["server.js"] },
+  // A user's server under a fleet-looking name, not marked by the bridge.
+  { name: "fleet_custom", transport: "stdio", command: "/home/u/fleet-memory-mcp", args: [] },
+];
+
+function request(fields) {
+  return { prompt: "hi", model: "gemini-3.5-flash", mcp_servers: SERVERS, ...fields };
+}
+
+test("the marked fleet sidecar gets the fleet env however the SDK holds stdio_client", { skip: PYTHON_SKIP }, () => {
+  const { started, events } = run(request({ fleet_env: { ...FLEET_ENV, PATH: "/not/a/fleet/value" } }));
+
+  const fleet = started.filter((s) => s.command === "/app/fleet-memory-mcp");
+  assert.deepEqual(
+    fleet.map((s) => s.via).sort(),
+    ["alias", "early"],
+    "started through the alias taken at SDK import and through the early reference",
+  );
+  for (const server of fleet) {
+    assert.deepEqual(server.env, { PATH: "/usr/bin", ...FLEET_ENV }, `via ${server.via}`);
   }
+  const others = started.filter((s) => s.command !== "/app/fleet-memory-mcp");
+  assert.equal(others.length, 4);
+  for (const server of others) {
+    assert.deepEqual(server.env, { PATH: "/usr/bin" }, `${server.command} via ${server.via}`);
+  }
+  assert.ok(events.some((e) => e.type === "delta" && e.text === "ok"), JSON.stringify(events));
+});
+
+test("an error that carries a fleet value is emitted redacted", { skip: PYTHON_SKIP }, () => {
+  const { events, stdout } = run(
+    request({ prompt: `fail:env={'FLEETIFY_INTERNAL_SECRET': '${SECRET}'}`, fleet_env: FLEET_ENV }),
+  );
+  const error = events.find((e) => e.type === "error");
+  assert.ok(error, JSON.stringify(events));
+  assert.match(error.message, /could not start an MCP server/);
+  assert.match(error.message, /\[redacted\]/);
+  assert.ok(!stdout.includes(SECRET), "the secret reached an emitted event");
 });
 
 test("without fleet_env no server gets anything", { skip: PYTHON_SKIP }, () => {
-  const started = run({
-    prompt: "x",
-    mcp_servers: [
-      { name: "fleet_memory", transport: "stdio", command: "/app/fleet-memory-mcp", args: [], fleet: true },
-    ],
-  });
-  assert.deepEqual(started[0].env, { PATH: "/usr/bin" });
+  const { started } = run(request({}));
+  assert.equal(started.length, 6);
+  for (const server of started) {
+    assert.deepEqual(server.env, { PATH: "/usr/bin" }, `${server.command} via ${server.via}`);
+  }
 });
