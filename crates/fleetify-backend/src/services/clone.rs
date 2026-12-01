@@ -96,11 +96,10 @@ pub async fn git_cmd(
     cwd: Option<&Path>,
     timeout_secs: u64,
 ) -> (i32, String, String) {
-    let mut cmd = fleetify_core::process::tokio_command("git");
-    cmd.args(args);
-    if let Some(c) = cwd {
-        cmd.current_dir(c);
-    }
+    let mut cmd = match fleetify_core::git::tokio_command(cwd, args).await {
+        Ok(cmd) => cmd,
+        Err(e) => return (-1, String::new(), e.to_string()),
+    };
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let output =
@@ -425,9 +424,10 @@ pub async fn clone_or_pull(
 /// exactly like `git clone` does.
 pub async fn check_accessible(url: &str) -> Result<(), CloneError> {
     let url = remote_url(url)?;
-    let mut cmd = fleetify_core::process::tokio_command("git");
+    let mut cmd = fleetify_core::git::tokio_command(None, &["ls-remote", "--", url])
+        .await
+        .map_err(|e| CloneError::Failed(e.to_string()))?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd.args(["ls-remote", "--", url]);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await;
@@ -500,18 +500,22 @@ fn parse_ls_remote(out: &str) -> RemoteBranches {
 pub async fn list_remote_branches(url: &str) -> Result<RemoteBranches, CloneError> {
     let url = remote_url(url)?;
     let auth_url = inject_github_token(url);
-    let mut cmd = fleetify_core::process::tokio_command("git");
+    let mut cmd = fleetify_core::git::tokio_command(
+        None,
+        &[
+            "-c",
+            "credential.helper=",
+            "ls-remote",
+            "--symref",
+            "--",
+            &auth_url,
+            "HEAD",
+            "refs/heads/*",
+        ],
+    )
+    .await
+    .map_err(|e| CloneError::Failed(e.to_string()))?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd.args([
-        "-c",
-        "credential.helper=",
-        "ls-remote",
-        "--symref",
-        "--",
-        &auth_url,
-        "HEAD",
-        "refs/heads/*",
-    ]);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await;
@@ -536,6 +540,22 @@ pub async fn list_remote_branches(url: &str) -> Result<RemoteBranches, CloneErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A managed clone is a folder agents work in: fetching and pulling it
+    /// runs none of the commands its git config names.
+    #[tokio::test]
+    async fn fetch_and_pull_run_no_command_the_clones_git_config_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        for args in [
+            &["fetch", "origin"][..],
+            &["pull", "--ff-only", "origin", "main"],
+        ] {
+            let (rc, _, err) = git_cmd(args, Some(&trap.repo), 30).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+            trap.assert_untouched(&format!("git {args:?}"));
+        }
+    }
 
     #[test]
     fn parse_ls_remote_extracts_default_and_heads() {

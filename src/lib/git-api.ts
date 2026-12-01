@@ -110,7 +110,7 @@ interface GitAPI {
   applyRecovery(folder: string, action: RecoveryAction, baseBranch?: string, command?: string): Promise<ApplyRecoveryResult>;
   preflightCheck(folder: string): Promise<PreflightResult>;
   applyPreflightFix(folder: string, action: PreflightAction, data?: PreflightIssue["data"]): Promise<ApplyPreflightFixResult>;
-  createPR(folder: string, opts: { title: string; body?: string; base?: string; draft?: boolean; featureBranch?: string; tool?: string; method?: "gh" | "cli" | "oauth" | "link" }): Promise<CreatePRResult>;
+  createPR(folder: string, opts: { title: string; body?: string; base?: string; draft?: boolean; featureBranch?: string; tool?: string; method?: "gh" | "cli" | "oauth" | "link"; userInitiated?: boolean }): Promise<CreatePRResult>;
   getPRStatus(folder: string, prNumber?: number | null, authMethod?: string, authStored?: string): Promise<PRStatusResult>;
   /** Bulk PR snapshot for the branch picker — one `gh pr list` call
    *  drives the per-branch PR badges instead of N `gh pr view`s. */
@@ -237,7 +237,7 @@ export const git = {
   /** Apply a single whitelisted preflight fix. */
   applyPreflightFix: (folder: string, action: PreflightAction, data?: PreflightIssue["data"]) =>
                        api().applyPreflightFix(folder, action, data),
-  createPR:       (folder: string, opts: { title: string; body?: string; base?: string; draft?: boolean; featureBranch?: string; tool?: string; method?: "gh" | "cli" | "oauth" | "link" }) => api().createPR(folder, opts),
+  createPR:       (folder: string, opts: { title: string; body?: string; base?: string; draft?: boolean; featureBranch?: string; tool?: string; method?: "gh" | "cli" | "oauth" | "link"; userInitiated?: boolean }) => api().createPR(folder, opts),
   prStatus:       (folder: string, prNumber?: number | null) => api().getPRStatus(folder, prNumber, undefined, storedAuthMethod()),
   prList:         (folder: string, limit?: number) =>
                     api().listPRs?.(folder, limit, undefined, storedAuthMethod()) ?? Promise.resolve({ ok: false, error: "electron unavailable" }),

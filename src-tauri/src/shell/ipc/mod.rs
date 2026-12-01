@@ -1799,6 +1799,7 @@ pub async fn git_create_pr(
     #[allow(non_snake_case)] featureBranch: Option<String>,
     tool: Option<String>,
     method: Option<String>,
+    user_initiated: Option<bool>,
 ) -> serde_json::Value {
     // Settings → General → Attribution, read fresh for every PR so a change
     // applies without a restart. No data dir → the default (on).
@@ -1817,6 +1818,10 @@ pub async fn git_create_pr(
         tool.as_deref(),
         method.as_deref(),
         attribution,
+        // Set by the Create PR button and the PR dialog only; the PR the
+        // strip opens on its own, and a caller that doesn't say, run as
+        // Fleetify's own.
+        user_initiated == Some(true),
     )
     .await
 }
@@ -2013,12 +2018,18 @@ pub async fn git_apply_recovery(
         return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") });
     }
 
+    if action == "pull-rebase" {
+        if let Some(bad) = git::bad_branch_name(&base) {
+            return bad;
+        }
+    }
     let (bin, argv): (String, Vec<String>) = match action.as_str() {
         "pull-rebase" => (
             "git".into(),
             vec![
                 "pull".into(),
                 "--rebase".into(),
+                "--end-of-options".into(),
                 "origin".into(),
                 base.clone(),
             ],
@@ -2065,7 +2076,15 @@ pub async fn git_apply_recovery(
     };
 
     let args_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let (rc, out, err) = git::run(
+    // The pull and pushes the user picks run as theirs (hooks, their ssh
+    // command and credentials); a command text from elsewhere doesn't.
+    let profile = if action == "custom-command" {
+        fleetify_core::git::Profile::Fleetify
+    } else {
+        fleetify_core::git::Profile::UserAction
+    };
+    let (rc, out, err) = git::run_as(
+        profile,
         &bin,
         &args_ref,
         &folder_pb,
@@ -2141,7 +2160,10 @@ pub async fn git_apply_preflight_fix(
     }
 
     if action == "abort-rebase" {
-        let (rc, out, err) = git::run(
+        // The user's fix from the preflight dialog: a checkout, with the
+        // repo's hooks and filters.
+        let (rc, out, err) = git::run_as(
+            fleetify_core::git::Profile::UserAction,
             "git",
             &["rebase", "--abort"],
             &folder_pb,
@@ -2168,26 +2190,42 @@ pub async fn git_diff_summary_simple(
 ) -> serde_json::Value {
     use serde_json::json;
     let base = base_branch.unwrap_or_else(|| "main".to_string());
+    if let Some(bad) = git::bad_branch_name(&base) {
+        return bad;
+    }
     let folder_pb = PathBuf::from(&folder);
     let range_dot3 = format!("{base}...HEAD");
     let range_dot2 = format!("{base}..HEAD");
     let (rc_f, files, _) = git::run(
         "git",
-        &["diff", "--name-status", &range_dot3],
+        &[
+            "diff",
+            "--name-status",
+            "--end-of-options",
+            &range_dot3,
+            "--",
+        ],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
     .await;
     let (rc_l, log, _) = git::run(
         "git",
-        &["log", "--oneline", "--no-decorate", &range_dot2],
+        &[
+            "log",
+            "--oneline",
+            "--no-decorate",
+            "--end-of-options",
+            &range_dot2,
+            "--",
+        ],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
     .await;
     let (rc_s, stat, _) = git::run(
         "git",
-        &["diff", "--shortstat", &range_dot3],
+        &["diff", "--shortstat", "--end-of-options", &range_dot3, "--"],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )

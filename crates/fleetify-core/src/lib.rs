@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod endpoints;
+pub mod git;
 pub mod loopback;
 pub mod net;
 pub mod private_fs;

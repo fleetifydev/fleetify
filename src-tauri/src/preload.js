@@ -578,6 +578,10 @@ document.addEventListener("mousedown", function (e) {
           // "gh" | "cli" → GitHub CLI only, "oauth" | "link" → Fleetify
           // OAuth only, omitted → backend picks (gh-first / link fallback).
           method: o.method || null,
+          // True only for a PR the user starts (the Create PR button, the PR
+          // dialog): its commits and push then run with the repo's hooks and
+          // the user's git settings. Anything else runs as Fleetify's own.
+          userInitiated: o.userInitiated === true,
         });
       },
       getPRStatus: function (folder, prNumber, authMethod, authStored) {
