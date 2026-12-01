@@ -301,7 +301,7 @@ export function SessionToolbar({
     };
   }, [projectPath, tool, historyScope]);
   // Source tab — Local (browse), Git (repo list + clone-by-URL),
-  // Remote (SSH host management), Container (running Docker containers).
+  // Remote (saved servers), Container (running Docker containers).
   // The Git tab's repo-list state lives inside <GitSourceTab/>.
   const [sourceTab,   setSourceTab]   = useState<"local" | "git" | "remote" | "container">("local");
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -650,20 +650,14 @@ export function SessionToolbar({
               <GitSourceTab onPick={(url) => void pickRepo(url)} />
             )}
 
-            {/* ── Remote tab — SSH host management.
-                MVP: register hosts, test the connection, browse the
-                remote filesystem, commit a workspace path. The
-                project_path lands as `ssh://user@host:port/abs/path`
-                so the rest of the app can recognise it as remote and
-                gate behaviour later (agent execution over SSH is
-                still on the roadmap — "sonrasında genişleteceğiz"). */}
+            {/* ── Remote tab — the saved servers (Settings → Remote).
+                Pick a server, connect it if need be, and browse its
+                folders. A picked folder only closes the picker for now:
+                the session's project_path is left alone until sessions
+                can run on a server (the next phase turns the pick into
+                one). */}
             {sourceTab === "remote" && (
-              <RemoteSshPanel
-                onPick={(remoteUrl) => {
-                  void patch({ project_path: remoteUrl });
-                  setOpenMenu(null);
-                }}
-              />
+              <RemoteSshPanel onPick={() => setOpenMenu(null)} />
             )}
 
             {/* ── Container tab — where the agent RUNS.

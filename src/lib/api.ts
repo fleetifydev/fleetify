@@ -132,41 +132,6 @@ export async function backendFetch(input: string, init?: RequestInit): Promise<R
   return fetch(input, await withApiToken(init));
 }
 
-// ── SSH (Remote tab) ────────────────────────────────────────────
-export interface SshTarget {
-  host: string;
-  user: string;
-  port?: number;
-  identity_file?: string | null;
-}
-
-export async function sshTest(t: SshTarget): Promise<{ ok: boolean; error?: string }> {
-  const res = await apiFetch(`${API_BASE}/ssh/test`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(t),
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({} as { detail?: string }));
-    throw new Error(data.detail ?? `ssh test failed (${res.status})`);
-  }
-  return res.json();
-}
-
-export interface SshDirEntry { name: string; type: "file" | "folder"; size: number | null }
-export async function sshListDir(t: SshTarget & { path?: string }): Promise<{ path: string; entries: SshDirEntry[] }> {
-  const res = await apiFetch(`${API_BASE}/ssh/list-dir`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(t),
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({} as { detail?: string }));
-    throw new Error(data.detail ?? `ssh list-dir failed (${res.status})`);
-  }
-  return res.json();
-}
-
 // ── Model catalog ──────────────────────────────────────────────
 export interface CatalogModel { id: string; label: string; ctx?: string; note?: string }
 export interface CatalogProvider { id: string; label: string; models: CatalogModel[] }
@@ -305,24 +270,6 @@ export async function fetchProviderModels(
   }
 }
 
-/** Hosts auto-discovered from the user's ~/.ssh/config. The label is
- *  the Host alias (so the UI can show "my-prod" instead of an IP). */
-export interface SshKnownHost {
-  label: string;
-  host: string;
-  user: string;
-  port: number;
-  identity_file: string | null;
-}
-export async function sshKnownHosts(): Promise<{ hosts: SshKnownHost[] }> {
-  const res = await apiFetch(`${API_BASE}/ssh/known-hosts`);
-  if (!res.ok) {
-    // Non-fatal — return empty so the panel still lets the user add manually.
-    return { hosts: [] };
-  }
-  return res.json();
-}
-
 /** Read a backend error body.
  *
  *  `ApiError::BadRequest` renders a **plain-text** body, not a
@@ -345,6 +292,9 @@ async function errorDetail(res: Response, fallback: string): Promise<string> {
 }
 
 // ── Docker (Container tab) ──────────────────────────────────────
+/** One entry of a folder listing. */
+export interface DirEntry { name: string; type: "file" | "folder"; size: number | null }
+
 export interface DockerStatus { installed: boolean; running: boolean; error: string | null }
 export async function dockerStatus(): Promise<DockerStatus> {
   const res = await apiFetch(`${API_BASE}/docker/status`);
@@ -367,7 +317,7 @@ export async function dockerContainers(): Promise<{ containers: DockerContainer[
   return res.json();
 }
 
-export async function dockerListDir(containerId: string, path: string): Promise<{ path: string; entries: SshDirEntry[] }> {
+export async function dockerListDir(containerId: string, path: string): Promise<{ path: string; entries: DirEntry[] }> {
   const res = await apiFetch(`${API_BASE}/docker/list-dir`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

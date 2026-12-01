@@ -6,7 +6,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize};
 
 // Field-validation regexes: they keep out characters ssh could read as an
-// option flag, or a shell as a metacharacter. Also used by `routers/ssh.rs`.
+// option flag, or a shell as a metacharacter.
 pub(crate) fn host_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$").expect("host_re"))
