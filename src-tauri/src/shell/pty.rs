@@ -203,9 +203,73 @@ pub fn spawn_piped(
     Ok(id)
 }
 
+/// The shells the in-app terminal may start: on Windows `%ComSpec%`, cmd,
+/// Windows PowerShell and pwsh; elsewhere `$SHELL` and the shells
+/// `/etc/shells` lists.
+fn allowed_shells() -> Vec<String> {
+    if cfg!(windows) {
+        let mut shells: Vec<String> = [
+            "cmd",
+            "cmd.exe",
+            "powershell",
+            "powershell.exe",
+            "pwsh",
+            "pwsh.exe",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        shells.extend(std::env::var("ComSpec").ok());
+        shells
+    } else {
+        let mut shells: Vec<String> = std::fs::read_to_string("/etc/shells")
+            .map(|list| shells_listed(&list))
+            .unwrap_or_default();
+        shells.extend(std::env::var("SHELL").ok());
+        shells.push("/bin/sh".into());
+        shells
+    }
+}
+
+/// The shells in an `/etc/shells` file: one absolute path a line, `#`
+/// starting a comment.
+fn shells_listed(list: &str) -> Vec<String> {
+    list.lines()
+        .map(|line| line.split('#').next().unwrap_or("").trim())
+        .filter(|line| line.starts_with('/'))
+        .map(String::from)
+        .collect()
+}
+
+/// Whether the terminal may start `program`: one of `allowed`, compared
+/// case-insensitively on Windows.
+fn shell_allowed(program: &str, allowed: &[String]) -> bool {
+    allowed.iter().any(|shell| {
+        if cfg!(windows) {
+            shell.eq_ignore_ascii_case(program)
+        } else {
+            shell == program
+        }
+    })
+}
+
+/// The window's extra environment for the terminal, without the variables
+/// that make the dynamic loader load a library into every program the shell
+/// starts (`LD_*`, `DYLD_*`).
+fn terminal_env(env: HashMap<String, String>) -> HashMap<String, String> {
+    env.into_iter()
+        .filter(|(k, _)| {
+            let k = k.to_ascii_uppercase();
+            !k.starts_with("LD_") && !k.starts_with("DYLD_")
+        })
+        .collect()
+}
+
 /// Spawn a PTY running `shell` (or $SHELL / cmd.exe). Returns a uuid the
 /// renderer uses to address subsequent write/resize/kill calls and to
-/// subscribe to `pty:data:<id>` + `pty:exit:<id>` events.
+/// subscribe to `pty:data:<id>` + `pty:exit:<id>` events. A `shell` that
+/// isn't a shell ([`allowed_shells`]) is refused, and `env` loses the
+/// loader variables ([`terminal_env`]).
 pub fn spawn(
     app: AppHandle,
     shell: Option<String>,
@@ -214,6 +278,11 @@ pub fn spawn(
     cols: Option<u16>,
     rows: Option<u16>,
 ) -> Result<String, String> {
+    if let Some(shell) = shell.as_deref() {
+        if !shell_allowed(shell, &allowed_shells()) {
+            return Err(format!("{shell} isn't a shell the terminal can start"));
+        }
+    }
     let program = shell.unwrap_or_else(|| {
         if cfg!(windows) {
             std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into())
@@ -221,7 +290,15 @@ pub fn spawn(
             std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
         }
     });
-    spawn_argv(app, program, Vec::new(), cwd, env, cols, rows)
+    spawn_argv(
+        app,
+        program,
+        Vec::new(),
+        cwd,
+        env.map(terminal_env),
+        cols,
+        rows,
+    )
 }
 
 /// Like [`spawn`] but runs `program` with explicit `args` — used by the
@@ -471,6 +548,43 @@ pub fn kill(id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_terminal_starts_only_a_shell() {
+        let listed =
+            shells_listed("# /etc/shells\n/bin/sh\n/bin/bash\n/usr/bin/zsh # mine\n\nnot-a-path\n");
+        assert_eq!(listed, ["/bin/sh", "/bin/bash", "/usr/bin/zsh"]);
+        for shell in ["/bin/bash", "/usr/bin/zsh"] {
+            assert!(shell_allowed(shell, &listed), "{shell}");
+        }
+        for other in [
+            "/usr/bin/python3",
+            "bash",
+            "/tmp/bash",
+            "/bin/bash -c id",
+            "",
+        ] {
+            assert!(!shell_allowed(other, &listed), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_terminal_env_loses_the_loader_variables() {
+        let env: HashMap<String, String> = [
+            ("LD_PRELOAD", "/tmp/x.so"),
+            ("LD_LIBRARY_PATH", "/tmp"),
+            ("ld_audit", "/tmp/a.so"),
+            ("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib"),
+            ("FOO", "bar"),
+            ("OLD_VALUE", "kept"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let mut kept: Vec<String> = terminal_env(env).into_keys().collect();
+        kept.sort();
+        assert_eq!(kept, ["FOO", "OLD_VALUE"]);
+    }
 
     #[test]
     fn a_child_that_exited_keeps_its_last_output_and_exit_code() {
