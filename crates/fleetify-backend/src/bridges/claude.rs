@@ -888,7 +888,13 @@ impl ClaudeBridge {
                     c.push("--permission-mode".into());
                     c.push("plan".into());
                 }
-                _ => {}
+                // Named rather than left out: without a flag, a project's
+                // `.claude/settings*.json` `defaultMode` picks the mode, and
+                // can pick a wider one than the session's.
+                _ => {
+                    c.push("--permission-mode".into());
+                    c.push("default".into());
+                }
             }
         }
         // Point the CLI at the fleet_permission MCP tool in EVERY mode
@@ -2766,6 +2772,22 @@ mod tests {
         b.model_name = Some("claude-opus-4-8".into());
         let c = b.build_command(None);
         assert!(!c.iter().any(|a| a == "--effort"));
+    }
+
+    #[test]
+    fn build_command_default_mode_names_default_mode() {
+        // Without a flag, a project's `.claude/settings*.json` `defaultMode`
+        // picks the mode, and can raise it. Default (and any mode the bridge
+        // doesn't map) names `default` on the command line.
+        for mode in ["default", "dontAsk", "something-else"] {
+            let mut b = ClaudeBridge::new("s", "/tmp/x");
+            b.permission_mode = mode.into();
+            let c = b.build_command(None);
+            assert!(
+                c.windows(2).any(|w| w == ["--permission-mode", "default"]),
+                "{mode}: {c:?}"
+            );
+        }
     }
 
     #[test]
