@@ -108,10 +108,17 @@ async fn plan(
 struct DelegateBody {
     #[serde(default)]
     dispatches: Vec<auto_planner::PlanDispatch>,
+    /// The user's own "Dispatch all" click. Without it (the hub's auto mode,
+    /// which fires the plan unseen) the batch is the Staff Agent's, clamped
+    /// against it: the plan is built from titles and folders agents chose.
+    #[serde(default)]
+    approved: bool,
 }
 
-/// `POST /api/fleet/delegate` — fire an approved set of dispatches under one
-/// batch, anchored on the user's Staff Agent. Returns the batch immediately.
+/// `POST /api/fleet/delegate` — fire a planned set of dispatches under one
+/// batch, anchored on the user's Staff Agent. An unapproved batch is clamped
+/// against the Staff Agent, item by item; a refused item fails in the batch.
+/// Returns the batch immediately.
 async fn delegate(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,
@@ -125,8 +132,18 @@ async fn delegate(
             "no Staff Agent session — open the Fleet cockpit first".into(),
         ));
     };
-    let batch_id =
-        fleet_delegate::start_batch(st.clone(), Some(user.id.as_str()), &staff, b.dispatches);
+    let requester = if b.approved {
+        crate::services::dispatch_exec::Requester::User
+    } else {
+        crate::services::dispatch_exec::Requester::Agent
+    };
+    let batch_id = fleet_delegate::start_batch(
+        st.clone(),
+        Some(user.id.as_str()),
+        &staff,
+        b.dispatches,
+        requester,
+    );
     let batch = fleet_delegate::get_batch(&batch_id)
         .ok_or_else(|| ApiError::Internal("batch vanished after creation".into()))?;
     Ok(Json(serde_json::to_value(batch).unwrap_or(Value::Null)))
