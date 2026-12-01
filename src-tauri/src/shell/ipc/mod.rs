@@ -2045,7 +2045,19 @@ pub async fn git_apply_recovery(
             if fetched.0 != 0 {
                 (label, fetched)
             } else {
-                let rebase = ["rebase", "FETCH_HEAD"];
+                // What `pull --rebase` replays: the branch's commits since it
+                // forked from origin/<base> (by that ref's reflog), so that a
+                // commit the remote dropped in a force-push doesn't come
+                // back. With no fork point, everything not in FETCH_HEAD.
+                let tracking = format!("refs/remotes/origin/{base}");
+                let fork_point = ["merge-base", "--fork-point", &tracking, "HEAD"];
+                let (rc, fork, _) = git::run("git", &fork_point, &folder_pb, timeout).await;
+                let fork = fork.trim();
+                let rebase: Vec<&str> = if rc == 0 && !fork.is_empty() {
+                    vec!["rebase", "--onto", "FETCH_HEAD", fork]
+                } else {
+                    vec!["rebase", "FETCH_HEAD"]
+                };
                 let rebased = git::run_as(user, "git", &rebase, &folder_pb, timeout).await;
                 (label, rebased)
             }
@@ -4925,6 +4937,64 @@ pub async fn providers_set_cloudflare_account_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After a force-push upstream, the pull-rebase recovery replays only
+    /// the branch's own commits, as `pull --rebase` does: the commit the
+    /// remote rewrote doesn't come back (and conflict).
+    #[tokio::test]
+    async fn the_pull_rebase_recovery_replays_only_the_branch_s_own_commits() {
+        use std::time::Duration;
+        async fn ok(dir: &std::path::Path, args: &[&str]) -> String {
+            let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            full.extend_from_slice(args);
+            let (rc, out, err) = git::run("git", &full, dir, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+            out.trim().to_string()
+        }
+        async fn commit_file(dir: &std::path::Path, file: &str, text: &str, amend: bool) {
+            std::fs::write(dir.join(file), text).unwrap();
+            ok(dir, &["add", file]).await;
+            if amend {
+                ok(dir, &["commit", "--amend", "-m", text]).await;
+            } else {
+                ok(dir, &["commit", "-m", text]).await;
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = (root.path().join("origin"), root.path().join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        ok(&origin, &["init", "-b", "main"]).await;
+        commit_file(&origin, "a.txt", "one", false).await;
+        commit_file(&origin, "b.txt", "two", false).await;
+        ok(
+            root.path(),
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+        )
+        .await;
+        ok(&local, &["config", "user.name", "t"]).await;
+        ok(&local, &["config", "user.email", "t@example.com"]).await;
+        commit_file(&local, "c.txt", "mine", false).await;
+        // origin rewrites "two": the branch's base is gone from it.
+        commit_file(&origin, "b.txt", "two, rewritten", true).await;
+
+        let answer = git_apply_recovery(
+            local.to_string_lossy().into_owned(),
+            "pull-rebase".into(),
+            Some("main".into()),
+            None,
+        )
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(
+            ok(&local, &["log", "--format=%s"]).await,
+            "mine\ntwo, rewritten\none"
+        );
+    }
 
     /// The pull-rebase recovery, now a fetch and a local rebase, still puts
     /// the branch's own commit on top of the remote base.
