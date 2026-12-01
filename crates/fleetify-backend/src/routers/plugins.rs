@@ -19,6 +19,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/plugins", get(list_installed).post(install_unsupported))
         .route("/plugins/install", post(install))
+        .route("/plugins/backups", get(list_backups))
         .route("/plugins/{install_id}/uninstall", post(uninstall))
         .route("/plugins/{install_id}/update", post(update))
         .route("/plugins/{install_id}", patch(patch_install))
@@ -241,6 +242,12 @@ async fn list_installed() -> Json<Value> {
     }
     Json(Value::Array(out))
 }
+/// Every plugin backup folder (where removals moved the user's changes),
+/// newest first.
+async fn list_backups() -> Json<Value> {
+    Json(json!(crate::services::plugins::installer::list_backups()))
+}
+
 async fn install_unsupported() -> Json<Value> {
     Json(deferred("install"))
 }
