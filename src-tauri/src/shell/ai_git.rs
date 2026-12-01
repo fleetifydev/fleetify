@@ -994,7 +994,21 @@ struct RecoveryForm {
     needs_option: bool,
     needs_lfs: bool,
     pushes: bool,
+    default_remote: DefaultRemote,
     risk: RecoveryRisk,
+}
+
+/// The remote a form uses when it is given none: git picks it from the
+/// repository's config ([`RecoveryContext::push_remote`],
+/// [`RecoveryContext::fetch_remote`]), and it must be a configured remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefaultRemote {
+    /// The form takes no remote.
+    None,
+    /// A push's.
+    Push,
+    /// A fetch's or a pull's; `git fetch --all` fetches every listed one.
+    Fetch,
 }
 
 impl RecoveryForm {
@@ -1009,6 +1023,7 @@ impl RecoveryForm {
             needs_option: false,
             needs_lfs: false,
             pushes: false,
+            default_remote: DefaultRemote::None,
             risk,
         }
     }
@@ -1024,17 +1039,20 @@ const RECOVERY_FORMS: &[RecoveryForm] = &[
     RecoveryForm {
         flags: &["--prune", "--all", "--tags"],
         positional: &[Arg::Remote, Arg::Ref],
+        default_remote: DefaultRemote::Fetch,
         ..RecoveryForm::new("git", &["fetch"], RecoveryRisk::Low)
     },
     RecoveryForm {
         flags: &["--rebase", "--ff-only", "--no-rebase"],
         positional: &[Arg::Remote, Arg::Ref],
+        default_remote: DefaultRemote::Fetch,
         ..RecoveryForm::new("git", &["pull"], RecoveryRisk::Medium)
     },
     RecoveryForm {
         flags: &["-u", "--set-upstream", "--force-with-lease"],
         positional: &[Arg::Remote, Arg::PushRef],
         pushes: true,
+        default_remote: DefaultRemote::Push,
         ..RecoveryForm::new("git", &["push"], RecoveryRisk::Medium)
     },
     RecoveryForm {
@@ -1132,6 +1150,15 @@ pub struct RecoveryContext {
     /// The branch the checked-out branch tracks (`branch.<name>.merge`,
     /// without `refs/heads/`), if any.
     pub upstream_branch: Option<String>,
+    /// The remote a push without a remote argument goes to, resolved as git
+    /// does; `None` when it can't be told.
+    pub push_remote: Option<String>,
+    /// The remote a fetch or pull without a remote argument uses, resolved
+    /// as git does; `None` when it can't be told.
+    pub fetch_remote: Option<String>,
+    /// Every name `git remote` lists, with a URL or not: what
+    /// `git fetch --all` fetches.
+    pub listed_remotes: Vec<String>,
 }
 
 /// What the checks need to know of the repository in `folder`, whose base
@@ -1175,13 +1202,36 @@ pub async fn recovery_context(folder: &Path, base: &str) -> RecoveryContext {
         .then(|| out.trim().to_ascii_lowercase())
         .filter(|mode| !mode.is_empty());
     let mut upstream_branch = None;
+    let mut branch_remote = None;
+    let mut branch_push_remote = None;
     if let Some(branch) = current_branch.as_deref() {
-        let key = format!("branch.{branch}.merge");
-        let (ok, out) = git_out(folder, &["config", "--get", &key], timeout).await;
-        upstream_branch = ok
-            .then(|| branch_name(out.trim()).to_string())
-            .filter(|upstream| !upstream.is_empty());
+        upstream_branch = config_value(folder, &format!("branch.{branch}.merge"))
+            .await
+            .map(|merge| branch_name(&merge).to_string());
+        branch_remote = config_value(folder, &format!("branch.{branch}.remote")).await;
+        branch_push_remote = config_value(folder, &format!("branch.{branch}.pushRemote")).await;
     }
+    // The remote git picks for a push given none: the branch's
+    // `pushRemote`, `remote.pushDefault`, the branch's `remote`, else
+    // `origin`; for a fetch or pull, the branch's `remote`, else `origin`.
+    let push_remote = match branch_push_remote {
+        Some(remote) => Some(remote),
+        None => config_value(folder, "remote.pushDefault")
+            .await
+            .or_else(|| branch_remote.clone()),
+    }
+    .or_else(|| Some("origin".to_string()));
+    let fetch_remote = branch_remote.or_else(|| Some("origin".to_string()));
+    let (ok, out) = git_out(folder, &["remote"], timeout).await;
+    let listed_remotes = if ok {
+        out.lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(String::from)
+            .collect()
+    } else {
+        Vec::new()
+    };
     RecoveryContext {
         remotes,
         protected_branches,
@@ -1189,7 +1239,18 @@ pub async fn recovery_context(folder: &Path, base: &str) -> RecoveryContext {
         lfs_installed: which::which("git-lfs").is_ok(),
         push_default,
         upstream_branch,
+        push_remote,
+        fetch_remote,
+        listed_remotes,
     }
+}
+
+/// The value of git config `key` in the repository in `folder`, when it is
+/// set and not empty.
+async fn config_value(folder: &Path, key: &str) -> Option<String> {
+    let (ok, out) = git_out(folder, &["config", "--get", key], Duration::from_secs(5)).await;
+    ok.then(|| out.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// The remotes `git config --get-regexp '^remote\..*\.url$'` lists with a
@@ -1420,6 +1481,9 @@ pub fn vet_recovery_command(
     if positionals.len() < form.min_positional {
         return Err(format!("`{command}` is missing an argument"));
     }
+    if positionals.is_empty() {
+        check_default_remote(form.default_remote, flags_seen.contains(&"--all"), ctx)?;
+    }
     if form.pushes {
         risk = push_risk(risk, positionals.get(1).copied(), ctx);
     }
@@ -1433,6 +1497,37 @@ pub fn vet_recovery_command(
         args: rest.to_vec(),
         risk,
     })
+}
+
+/// That the remote a form given no remote uses is a configured one
+/// ([`DefaultRemote`]); with `all` (`git fetch --all`), that every remote
+/// `git remote` lists is.
+fn check_default_remote(
+    default: DefaultRemote,
+    all: bool,
+    ctx: &RecoveryContext,
+) -> Result<(), String> {
+    let configured = |name: &str| ctx.remotes.iter().any(|remote| remote == name);
+    let resolved = match default {
+        DefaultRemote::None => return Ok(()),
+        DefaultRemote::Fetch if all => {
+            return match ctx.listed_remotes.iter().find(|name| !configured(name)) {
+                Some(name) => Err(format!(
+                    "--all would fetch {name}, which is not a remote of this repository with a URL"
+                )),
+                None => Ok(()),
+            };
+        }
+        DefaultRemote::Push => ctx.push_remote.as_deref(),
+        DefaultRemote::Fetch => ctx.fetch_remote.as_deref(),
+    };
+    match resolved {
+        Some(name) if configured(name) => Ok(()),
+        Some(name) => Err(format!(
+            "it would use {name}, which is not a remote of this repository with a URL"
+        )),
+        None => Err("the remote it would use can't be told".into()),
+    }
 }
 
 /// `arg` as one of `form`'s options: its name, what its value may be, and the
@@ -2073,7 +2168,60 @@ mod tests {
             lfs_installed: true,
             push_default: None,
             upstream_branch: Some("feat/x".into()),
+            push_remote: Some("origin".into()),
+            fetch_remote: Some("origin".into()),
+            listed_remotes: vec!["origin".into()],
         }
+    }
+
+    /// A push, fetch or pull given no remote goes to the one git picks for
+    /// it, which must be a remote the repository has configured; one that
+    /// can't be told is refused.
+    #[test]
+    fn a_recovery_given_no_remote_uses_a_configured_one() {
+        let refused =
+            |ctx: &RecoveryContext, command: &str| vet_recovery_command(command, ctx).is_err();
+        let ctx = RecoveryContext {
+            remotes: vec!["origin".into(), "fork".into()],
+            push_remote: Some("fork".into()),
+            fetch_remote: Some("origin".into()),
+            ..recovery_ctx()
+        };
+        for command in ["git push", "git push -u", "git fetch", "git pull --rebase"] {
+            assert!(!refused(&ctx, command), "{command}");
+        }
+
+        let elsewhere = RecoveryContext {
+            push_remote: Some("upstream".into()),
+            fetch_remote: Some("upstream".into()),
+            ..ctx.clone()
+        };
+        let untold = RecoveryContext {
+            push_remote: None,
+            fetch_remote: None,
+            ..ctx.clone()
+        };
+        for ctx in [&elsewhere, &untold] {
+            for command in ["git push", "git push -u", "git fetch", "git pull --rebase"] {
+                assert!(refused(ctx, command), "{command} with {ctx:?}");
+            }
+            // A remote given is checked on its own.
+            assert!(!refused(ctx, "git push origin HEAD"));
+        }
+    }
+
+    /// `git fetch --all` fetches every remote `git remote` lists, so it runs
+    /// only when each of them has a URL.
+    #[test]
+    fn fetching_all_remotes_needs_each_to_have_a_url() {
+        let ctx = recovery_ctx();
+        assert!(vet_recovery_command("git fetch --all", &ctx).is_ok());
+        let listed_without_a_url = RecoveryContext {
+            listed_remotes: vec!["origin".into(), "vendor".into()],
+            ..recovery_ctx()
+        };
+        assert!(vet_recovery_command("git fetch --all", &listed_without_a_url).is_err());
+        assert!(vet_recovery_command("git fetch --prune --all", &listed_without_a_url).is_err());
     }
 
     /// A `custom-command` the diagnosis suggests runs only in a form the app

@@ -5018,6 +5018,42 @@ mod tests {
         }
     }
 
+    /// A push given no remote goes where git sends it, which must be a
+    /// remote the repository has configured with a URL. Here the project's
+    /// own config names `origin` as the push remote, two ways, with no
+    /// `origin` configured, and the project holds a bare repository named
+    /// `origin` whose `pre-receive` hook leaves a marker.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_push_given_no_remote_goes_only_to_a_configured_one() {
+        for (key, value) in [
+            ("remote.pushDefault", "origin"),
+            ("branch.main.pushRemote", "origin"),
+            ("branch.main.remote", "origin"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let marker = tmp.path().join("hook-ran");
+            let Some(repo) = repo_with_bare_folders(tmp.path(), &["origin"], &marker).await else {
+                return; // no usable git here
+            };
+            assert!(git_ok(&["config", "push.default", "current"], &repo).await);
+            assert!(git_ok(&["config", key, value], &repo).await);
+
+            let ctx = ai_git::recovery_context(&repo, "main").await;
+            let result = git_apply_recovery(
+                repo.to_string_lossy().into_owned(),
+                "custom-command".into(),
+                None,
+                Some("git push".into()),
+            )
+            .await;
+
+            assert!(!marker.exists(), "{key}: a committed repository's hook ran");
+            assert!(refused(&result), "{key}: {result}");
+            assert_eq!(ctx.push_remote.as_deref(), Some("origin"), "{key}");
+        }
+    }
+
     #[test]
     fn only_a_zero_exit_counts_as_a_finished_login() {
         assert!(login_exit_was_clean(r#"{"id":"p1","exitCode":0}"#));
