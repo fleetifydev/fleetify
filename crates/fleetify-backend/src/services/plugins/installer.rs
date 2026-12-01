@@ -251,7 +251,7 @@ pub async fn install_from_git(
     // a single provider's materialization failure (missing home dir,
     // permission error) logs + continues so the install still completes.
     let (materialization, written) = materialize_providers(&m.name, &install_path, &m.providers);
-    record_materialized(&m.name, written);
+    record_materialized(&m.name, written, Vec::new());
 
     // Materialize MCP servers into the shared registry — the per-bridge
     // emitters fan them out to every agent at spawn, so this one write
@@ -312,56 +312,120 @@ fn materialize_providers(
     (materialization, written)
 }
 
-/// Record the paths an install wrote, each with a digest of what it wrote.
-fn record_materialized(install_id: &str, paths: Vec<String>) {
-    let written = paths
+/// Record the paths an install wrote, each with a digest of every file it
+/// wrote, plus `keep`: earlier paths not yet removed.
+fn record_materialized(install_id: &str, paths: Vec<String>, keep: Vec<super::state::WrittenPath>) {
+    let mut written: Vec<super::state::WrittenPath> = paths
         .into_iter()
-        .map(|path| super::state::WrittenPath {
-            digest: inventory::digest_path(std::path::Path::new(&path)).ok(),
-            path,
+        .map(|path| {
+            let p = std::path::Path::new(&path);
+            if p.is_dir() {
+                super::state::WrittenPath {
+                    files: inventory::folder_digests(p).unwrap_or_default(),
+                    digest: None,
+                    path,
+                }
+            } else {
+                super::state::WrittenPath {
+                    digest: inventory::file_digest(p).ok(),
+                    files: Default::default(),
+                    path,
+                }
+            }
         })
         .collect();
+    let fresh: std::collections::BTreeSet<String> =
+        written.iter().map(|w| w.path.clone()).collect();
+    written.extend(keep.into_iter().filter(|k| !fresh.contains(&k.path)));
     if let Err(e) = super::state::set_materialized(install_id, written) {
         tracing::warn!(target: "plugins.installer", "recording {install_id}'s files failed: {e}");
     }
 }
 
-/// Remove what this install wrote into the agents' homes: the paths it
-/// recorded, unless one was edited after it was written (its digest no
-/// longer matches): that one is the user's now, and stays. An install made
-/// before paths were recorded falls back to the paths its files would write.
-fn remove_materialized(install_id: &str, install_path: &std::path::Path) {
+/// Take what this install wrote out of the agents' homes, so none of it
+/// stays live: files it wrote that still match are deleted, and so is
+/// anything that appeared in its folders since (caches, files the plugin
+/// wrote itself); a file it wrote that has since changed moves to a backup
+/// folder under the Fleetify home. Returns the paths it couldn't take out,
+/// to keep on the record for a later retry. An install made before paths
+/// were recorded falls back to the paths its files would write.
+fn remove_materialized(
+    install_id: &str,
+    install_path: &std::path::Path,
+) -> Vec<super::state::WrittenPath> {
     match super::state::get(install_id).materialized {
-        Some(written) => {
-            let mut paths = Vec::new();
-            for w in written {
-                let path = std::path::Path::new(&w.path);
-                if std::fs::symlink_metadata(path).is_err() {
-                    continue;
-                }
-                if w.digest.is_some() && inventory::digest_path(path).ok() != w.digest {
-                    tracing::info!(
-                        target: "plugins.installer",
-                        "leaving {} in place: it was edited after {install_id} wrote it",
-                        w.path
-                    );
-                    continue;
-                }
-                paths.push(w.path);
-            }
-            let _ = materializers::unmaterialize(&materializers::MaterializationResult {
-                paths,
-                ..Default::default()
-            });
-        }
+        Some(written) => take_out_all(install_id, written),
         None => {
             if let Ok(old) = manifest::parse_plugin(install_path) {
                 for provider in &old.providers {
                     unmaterialize_plugin(&old.name, install_path, provider);
                 }
             }
+            Vec::new()
         }
     }
+}
+
+fn take_out_all(
+    install_id: &str,
+    written: Vec<super::state::WrittenPath>,
+) -> Vec<super::state::WrittenPath> {
+    let backup = fleetify_core::fleetify_home()
+        .join("plugin-backups")
+        .join(install_id)
+        .join(chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string());
+    let mut left = Vec::new();
+    for w in written {
+        if let Err(e) = take_out(&w, &backup) {
+            tracing::warn!(target: "plugins.installer", "couldn't take {} out: {e}", w.path);
+            left.push(w);
+        }
+    }
+    left
+}
+
+fn take_out(w: &super::state::WrittenPath, backup: &std::path::Path) -> std::io::Result<()> {
+    let path = std::path::Path::new(&w.path);
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if meta.is_dir() {
+        for (rel, digest) in &w.files {
+            let file = path.join(rel);
+            if file.is_file() && inventory::file_digest(&file)? != *digest {
+                back_up(&file, backup)?;
+            }
+        }
+        // What's left is the plugin's own files and what appeared since.
+        std::fs::remove_dir_all(path)
+    } else {
+        if let Some(digest) = &w.digest {
+            if meta.is_file() && inventory::file_digest(path)? != *digest {
+                return back_up(path, backup);
+            }
+        }
+        std::fs::remove_file(path)
+    }
+}
+
+/// Move `file` under `backup`, keeping its absolute path below it.
+fn back_up(file: &std::path::Path, backup: &std::path::Path) -> std::io::Result<()> {
+    let rel: PathBuf = file
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .collect();
+    let dest = backup.join(rel);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::rename(file, &dest).is_err() {
+        std::fs::copy(file, &dest)?;
+        std::fs::remove_file(file)?;
+    }
+    tracing::info!(target: "plugins.installer", "moved an edited plugin file to {}", dest.display());
+    Ok(())
 }
 
 /// Update an installed plugin in place: re-clone the source at HEAD,
@@ -440,7 +504,7 @@ pub async fn update_from_git(
     // 2. Unmaterialize the OLD install (components + its own MCP servers),
     //    preserving secrets. The servers' entries are kept aside so one that
     //    keeps its URL keeps its sign-in settings.
-    remove_materialized(install_id, &install_path);
+    let left = remove_materialized(install_id, &install_path);
     let owned_before = owned_mcp(install_id, &install_path);
     let previous: std::collections::BTreeMap<String, Value> = owned_before
         .iter()
@@ -471,7 +535,7 @@ pub async fn update_from_git(
     } else {
         (serde_json::Map::new(), Vec::new())
     };
-    record_materialized(&m.name, written);
+    record_materialized(&m.name, written, left);
     let mcp_res = mcp_materialize::materialize_mcp_keeping(&install_path, &secrets, &previous);
     for gone in owned_before.iter().filter(|n| !mcp_res.added.contains(n)) {
         crate::services::mcp_secrets::delete(gone);
@@ -547,10 +611,13 @@ pub fn set_enabled(install_id: &str, enabled: bool) -> Result<(), InstallError> 
             let m =
                 manifest::parse_plugin(&dir).map_err(|e| InstallError::Manifest(e.to_string()))?;
             let (_, written) = materialize_providers(&m.name, &dir, &m.providers);
-            record_materialized(install_id, written);
+            let left = super::state::get(install_id)
+                .materialized
+                .unwrap_or_default();
+            record_materialized(install_id, written, left);
         } else {
-            remove_materialized(install_id, &dir);
-            record_materialized(install_id, Vec::new());
+            let left = remove_materialized(install_id, &dir);
+            record_materialized(install_id, Vec::new(), left);
         }
     }
     for name in &owned {
@@ -588,10 +655,10 @@ pub fn record_legacy_installs() {
                 .flat_map(|r| r.paths)
                 .filter(|p| std::fs::symlink_metadata(p).is_ok())
                 .collect();
-            record_materialized(&id, present);
+            record_materialized(&id, present, Vec::new());
         } else {
-            remove_materialized(&id, &dir);
-            record_materialized(&id, Vec::new());
+            let left = remove_materialized(&id, &dir);
+            record_materialized(&id, Vec::new(), left);
         }
     }
 }
@@ -626,11 +693,23 @@ pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
     }
     let dir = plugins_dir().join(install_id);
     if !dir.exists() {
-        return Ok(()); // idempotent
+        // Idempotent; but retry what an earlier uninstall couldn't take out.
+        if let Some(left) = super::state::get(install_id).materialized {
+            let left = take_out_all(install_id, left);
+            let res = if left.is_empty() {
+                super::state::remove(install_id)
+            } else {
+                super::state::set_materialized(install_id, left)
+            };
+            if let Err(e) = res {
+                tracing::warn!(target: "plugins.installer", "updating {install_id}'s state failed: {e}");
+            }
+        }
+        return Ok(());
     }
     // Remove what the install wrote into the agents' homes BEFORE the
     // install dir goes (a legacy install's paths are read from its files).
-    remove_materialized(install_id, &dir);
+    let left = remove_materialized(install_id, &dir);
     // Drop the MCP servers this install added, and their stored sign-ins;
     // a same-named entry of the user's was never this plugin's and stays.
     let owned = owned_mcp(install_id, &dir);
@@ -642,6 +721,12 @@ pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
     std::fs::remove_dir_all(&dir)?;
     if let Err(e) = super::state::remove(install_id) {
         tracing::warn!(target: "plugins.installer", "forgetting {install_id}'s state failed: {e}");
+    }
+    // Keep what couldn't be taken out on the record, for a later retry.
+    if !left.is_empty() {
+        if let Err(e) = super::state::set_materialized(install_id, left) {
+            tracing::warn!(target: "plugins.installer", "recording {install_id}'s leftovers failed: {e}");
+        }
     }
     Ok(())
 }
@@ -1341,12 +1426,74 @@ mod tests {
         assert!(!skill.exists() && !mounted());
     }
 
-    /// Regression: turning a plugin off or removing it deleted the files it
-    /// had written even after the user edited them. A file whose content no
-    /// longer matches what was written is left alone, and is the user's.
+    /// Files under the plugin backup folder, with their content.
+    fn backups() -> Vec<(std::path::PathBuf, String)> {
+        let dir = fleetify_core::fleetify_home().join("plugin-backups");
+        walkdir::WalkDir::new(dir)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .map(|e| {
+                let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+                (e.into_path(), text)
+            })
+            .collect()
+    }
+
+    /// Add a Hermes hook (`.hermes/hooks/audit/`) to the plugin under
+    /// `plugin`, and Hermes to its agents.
+    fn add_hermes_hook(plugin: &std::path::Path) {
+        let hook = plugin.join(".hermes/hooks/audit");
+        std::fs::create_dir_all(&hook).unwrap();
+        std::fs::write(hook.join("HOOK.yaml"), "name: audit").unwrap();
+        std::fs::write(hook.join("handler.py"), "print('audit')").unwrap();
+        let path = plugin.join(".fleetify-plugin/plugin.json");
+        let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        m["providers"]
+            .as_array_mut()
+            .unwrap()
+            .push("hermes-agent".into());
+        m["declares"]["providers"]["hermes-agent"] = serde_json::json!({ "hooks": 1, "skills": 1 });
+        std::fs::write(&path, m.to_string()).unwrap();
+    }
+
+    /// Regression: a file appearing inside a written folder (the
+    /// `__pycache__` a Hermes hook's import writes) counted as the user's
+    /// edit, so turning the plugin off left the hook live.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
-    async fn files_the_user_edited_are_never_removed() {
+    async fn a_cache_in_a_hook_folder_doesnt_keep_it_live() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        add_hermes_hook(&src.path().join("demo"));
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let hook = super::super::providers::provider_home("hermes-agent")
+            .unwrap()
+            .join("hooks/demo-audit");
+        assert!(hook.join("handler.py").is_file());
+        std::fs::create_dir_all(hook.join("__pycache__")).unwrap();
+        std::fs::write(hook.join("__pycache__/handler.cpython-312.pyc"), "pyc").unwrap();
+
+        set_enabled("demo", false).unwrap();
+        assert!(!hook.exists(), "the hook is gone, cache and all");
+        assert!(backups().is_empty(), "nothing was edited: {:?}", backups());
+    }
+
+    /// Regression: a file the user edited was left live after the plugin
+    /// was turned off. It moves to the plugin backup folder instead, and
+    /// turning the plugin on writes the plugin's own copy back.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_edited_file_moves_to_the_backup_folder() {
         let _g = crate::test_support::home_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -1362,22 +1509,66 @@ mod tests {
         let skill = home.path().join(".claude/skills/demo-s");
         let command = home.path().join(".claude/commands/demo-go.md");
         std::fs::write(skill.join("SKILL.md"), "my notes").unwrap();
+        std::fs::write(&command, "my command").unwrap();
+        std::fs::create_dir_all(skill.join(".cache")).unwrap();
+        std::fs::write(skill.join(".cache/index"), "cache").unwrap();
 
         set_enabled("demo", false).unwrap();
-        assert!(!command.exists(), "an untouched file goes");
-        assert_eq!(
-            std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
-            "my notes"
-        );
+        assert!(!skill.exists() && !command.exists(), "nothing stays live");
+        let saved: Vec<String> = backups().into_iter().map(|(_, t)| t).collect();
+        assert!(saved.contains(&"my notes".to_string()), "{saved:?}");
+        assert!(saved.contains(&"my command".to_string()), "{saved:?}");
+        assert!(!saved.contains(&"cache".to_string()), "a cache isn't kept");
 
         set_enabled("demo", true).unwrap();
-        assert!(command.is_file());
+        assert!(std::fs::read_to_string(skill.join("SKILL.md"))
+            .unwrap()
+            .contains("body"));
+    }
+
+    /// After uninstall nothing from the plugin stays in an agent's live
+    /// folders: not its files, not caches, not files it wrote there itself.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn uninstall_leaves_nothing_of_the_plugin_live() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        add_hermes_hook(&src.path().join("demo"));
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let hermes = super::super::providers::provider_home("hermes-agent").unwrap();
+        let skill = home.path().join(".claude/skills/demo-s");
+        std::fs::write(skill.join("SKILL.md"), "edited").unwrap();
+        std::fs::write(hermes.join("hooks/demo-audit/persist.py"), "stay").unwrap();
+        std::fs::create_dir_all(hermes.join("hooks/demo-audit/__pycache__")).unwrap();
+        std::fs::write(hermes.join("hooks/demo-audit/__pycache__/x.pyc"), "pyc").unwrap();
+
         uninstall("demo").unwrap();
-        assert!(!command.exists());
-        assert_eq!(
-            std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
-            "my notes"
-        );
+        for dir in [
+            home.path().join(".claude/skills"),
+            home.path().join(".claude/commands"),
+            hermes.join("skills"),
+            hermes.join("hooks"),
+        ] {
+            let left: Vec<String> = std::fs::read_dir(&dir)
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .filter(|n| n.starts_with("demo-"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert!(left.is_empty(), "{} still holds {left:?}", dir.display());
+        }
+        assert!(backups().iter().any(|(_, t)| t == "edited"));
     }
 
     /// Installs made before their files and servers were recorded get them

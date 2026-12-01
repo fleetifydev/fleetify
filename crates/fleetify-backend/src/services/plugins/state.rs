@@ -79,13 +79,19 @@ pub struct PluginState {
     pub mcp_servers: Option<Vec<String>>,
 }
 
-/// A path an install wrote into an agent's home, with a digest of what it
-/// wrote: a file the user has edited since is theirs, and stays put.
+/// A path an install wrote into an agent's home, with a digest of each file
+/// it wrote there, so removing it can tell its files from ones changed or
+/// added since.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WrittenPath {
     pub path: String,
+    /// For a file: the digest of what was written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// For a folder: each file written in it, by relative path, with its
+    /// digest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
 }
 
 // Manual Default so master_enabled mirrors the serde `default_true` —

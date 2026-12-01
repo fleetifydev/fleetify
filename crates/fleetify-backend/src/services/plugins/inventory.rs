@@ -347,10 +347,28 @@ pub(crate) fn file_digest(path: &Path) -> std::io::Result<String> {
     Ok(hex(&Sha256::digest(std::fs::read(path)?)))
 }
 
+/// Each file under `dir`, by relative path with `/` separators, with its
+/// digest: what the installer records for a folder it writes.
+pub(crate) fn folder_digests(dir: &Path) -> std::io::Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for ent in walkdir::WalkDir::new(dir).follow_links(false) {
+        let ent = ent.map_err(std::io::Error::other)?;
+        if ent.file_type().is_file() {
+            let rel = ent.path().strip_prefix(dir).unwrap_or(ent.path());
+            let rel = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.insert(rel, file_digest(ent.path())?);
+        }
+    }
+    Ok(out)
+}
+
 /// A digest of a file, or of every file under a folder with its relative
-/// path: a hook's digest, and what the installer records for each path it
-/// writes.
-pub(crate) fn digest_path(path: &Path) -> std::io::Result<String> {
+/// path: a hook's digest.
+fn digest_path(path: &Path) -> std::io::Result<String> {
     let mut h = Sha256::new();
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     for ent in walkdir::WalkDir::new(path).follow_links(false) {
