@@ -32,6 +32,15 @@ export function catalogEntryFor(
   return catalog.find(c => c.source_id === install.source_id && c.path === path);
 }
 
+/** The install of a catalog entry, if any: one from the same source and
+ *  path (`catalogEntryFor`). A plugin of the same name from another source
+ *  is a different plugin. */
+export function installFor(
+  installs: PluginInstall[], plugin: CatalogPlugin,
+): PluginInstall | undefined {
+  return installs.find(i => catalogEntryFor(i, [plugin]) === plugin);
+}
+
 /** What the user was shown for an install's update: its catalog entry's
  *  version and component counts. Empty when the catalog doesn't list it. */
 function shownFor(

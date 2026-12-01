@@ -15,8 +15,11 @@ const store = vi.hoisted(() => ({
 vi.mock("@/stores/plugin-store", () => ({
   usePluginStore: (select: (state: typeof store) => unknown) => select(store),
 }));
+const appState = vi.hoisted(() => ({
+  sessions: [] as { project_path: string; archived_at: string | null }[],
+}));
 vi.mock("@/stores/app-store", () => ({
-  useAppStore: (select: (state: { sessions: [] }) => unknown) => select({ sessions: [] }),
+  useAppStore: (select: (state: typeof appState) => unknown) => select(appState),
 }));
 
 import { InstallDialog } from "../InstallDialog";
@@ -117,5 +120,25 @@ describe("InstallDialog inventory", () => {
     renderDialog();
     expect(screen.getByText("All my projects")).toBeInTheDocument();
     expect(screen.queryByText("Specific projects")).not.toBeInTheDocument();
+  });
+
+  it("never opens the project picker while scopes aren't enforced", () => {
+    appState.sessions = [{ project_path: "/home/me/proj", archived_at: null }];
+    render(
+      <InstallDialog
+        source_id="s" source_name="Src" source_is_official={false} plugin_path="alpha"
+        manifest={manifest}
+        existingInstall={{
+          id: "alpha", plugin_name: "alpha", version: "1.0.0", source_id: "s", plugin_path: "alpha",
+          commit_sha: "", install_path: "/tmp", auto_update: true, master_enabled: true,
+          installed_at: null, last_updated_at: null, manifest,
+          enablements: [{ scope_type: "user", scope_id: null, enabled: true }],
+        }}
+        onClose={() => {}} onSuccess={() => {}}
+      />,
+    );
+    expect(screen.queryByText(/Select projects/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/session folder/)).not.toBeInTheDocument();
+    appState.sessions = [];
   });
 });

@@ -14,8 +14,8 @@
  */
 import { Package } from "lucide-react";
 import type { CatalogPlugin } from "@/types/plugin";
-import { pluginLabel } from "@/types/plugin";
-import { usePluginStore } from "@/stores/plugin-store";
+import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
+import { installFor, usePluginStore } from "@/stores/plugin-store";
 
 export function HeroCard({
   plugin, onOpen, onInstall,
@@ -24,9 +24,10 @@ export function HeroCard({
   onOpen: () => void;
   onInstall?: () => void;
 }) {
-  const installed = usePluginStore(s =>
-    s.installs.some(i => i.plugin_name === plugin.manifest.name),
-  );
+  // Installed from this very source and path; and while per-project scopes
+  // aren't enforced there's no scope to add, so the button opens the detail.
+  const installed = usePluginStore(s => !!installFor(s.installs, plugin));
+  const opensDetail = installed && !PER_PROJECT_SCOPES_ENFORCED;
   const primaryTag = plugin.manifest.tags?.[0];
 
   return (
@@ -103,9 +104,9 @@ export function HeroCard({
             onClick={e => {
               e.stopPropagation();
               // Same dialog handles fresh install AND add-scope —
-              // MarketplacePage looks up existingInstall by name and
-              // hands it to InstallDialog as a prop.
-              if (!onInstall) { onOpen(); return; }
+              // MarketplacePage looks up existingInstall by source and
+              // path and hands it to InstallDialog as a prop.
+              if (opensDetail || !onInstall) { onOpen(); return; }
               onInstall();
             }}
             style={{
@@ -121,7 +122,7 @@ export function HeroCard({
             onMouseEnter={e => (e.currentTarget as HTMLElement).style.opacity = "0.88"}
             onMouseLeave={e => (e.currentTarget as HTMLElement).style.opacity = "1"}
           >
-            {installed ? "Add scope" : "Install"}
+            {installed ? (PER_PROJECT_SCOPES_ENFORCED ? "Add scope" : "Installed") : "Install"}
           </button>
           <button
             onClick={e => { e.stopPropagation(); onOpen(); }}

@@ -119,8 +119,9 @@ export function InstallDialog({
   }, [sessions, isAddScopeMode, enabledScopeKeys]);
 
   const userScopeAvailable = !isAddScopeMode || !enabledScopeKeys.has("user");
+  // Per-project scopes aren't enforced yet: never start on the picker.
   const [scopeChoice, setScopeChoice] = useState<ScopeChoice>(
-    userScopeAvailable ? "user" : "specific",
+    userScopeAvailable || !PER_PROJECT_SCOPES_ENFORCED ? "user" : "specific",
   );
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -419,7 +420,7 @@ export function InstallDialog({
               disabled={projectPaths.length === 0}
             />}
           </div>
-          {scopeChoice === "specific" && projectPaths.length > 0 && (
+          {PER_PROJECT_SCOPES_ENFORCED && scopeChoice === "specific" && projectPaths.length > 0 && (
             <div style={{ marginTop: 8 }}>
               <ProjectMultiSelect
                 paths={projectPaths}
