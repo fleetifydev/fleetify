@@ -120,6 +120,11 @@ pub fn user_message(kind: ErrorKind, dest_label: &str) -> String {
     }
 }
 
+/// What a connect whose sign-in question waited too long for the user says.
+/// Its kind stays [`ErrorKind::Cancelled`] (what the UI acts on); only the
+/// words differ from a question the user turned down.
+pub const PROMPT_TIMED_OUT: &str = "The sign-in prompt timed out.";
+
 /// The end of ssh's stderr for a "Details" view: the last 20 non-empty
 /// lines, LF-separated whatever the platform wrote, cut from the front to at
 /// most 4 KiB without splitting a character.

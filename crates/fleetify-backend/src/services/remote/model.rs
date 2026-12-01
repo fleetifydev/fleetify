@@ -11,8 +11,10 @@ pub(crate) fn host_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$").expect("host_re"))
 }
-/// `Host` names from `~/.ssh/config`, which commonly use `_` (`my_server`).
-/// Still no leading `-`, whitespace or shell metacharacters.
+/// `Host` names from `~/.ssh/config`. Beside what [`host_re`] takes
+/// (`my_server` included), an alias may start with `_` and hold `+`; unlike
+/// a host, it can't hold `:`. Still no leading `-`, whitespace or shell
+/// metacharacters.
 pub(crate) fn alias_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*$").expect("alias_re"))
@@ -373,6 +375,21 @@ mod tests {
         let mut i = input("x");
         i.host = Some("_internal".into());
         assert!(i.validate().is_err(), "a manual host keeps the host rule");
+    }
+
+    #[test]
+    fn the_alias_rule_differs_from_the_host_rule_as_its_doc_says() {
+        // Both take an underscore inside.
+        assert!(host_re().is_match("my_server") && alias_re().is_match("my_server"));
+        // Only an alias may start with `_` or hold `+`.
+        for name in ["_internal", "box+1"] {
+            assert!(
+                alias_re().is_match(name) && !host_re().is_match(name),
+                "{name}"
+            );
+        }
+        // Only a host may hold `:`.
+        assert!(host_re().is_match("fe80::1") && !alias_re().is_match("fe80::1"));
     }
 
     #[test]

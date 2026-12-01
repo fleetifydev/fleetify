@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout, Instant};
 
-use super::errors::{user_message, ErrorKind, RemoteError};
+use super::errors::{user_message, ErrorKind, RemoteError, PROMPT_TIMED_OUT};
 use super::manager::{CmdOutput, RemoteManagerConfig};
 use super::prompts::{PromptBroker, TokenGuard};
 use super::ssh_cmd::{
@@ -192,7 +192,7 @@ impl Ssh {
         let token = self.token(id, true);
         let finished = self.start(id, &token, dest, remote_cmd, stdin)?;
         tokio::pin!(finished);
-        let cancelled = || ssh_error(ErrorKind::Cancelled, &label, String::new());
+        let cancelled = || cancelled(&token, &label);
         let mut deadline = Instant::now() + limit;
         loop {
             // ssh asks a turned-down password again: stop it at once
@@ -332,6 +332,21 @@ pub(super) fn ssh_error(kind: ErrorKind, label: &str, detail: String) -> RemoteE
         kind,
         message: user_message(kind, label),
         detail,
+    }
+}
+
+/// The Cancelled error of an ssh run whose question under `token` went
+/// unanswered: turned down, or left until it timed out, which it says.
+pub(super) fn cancelled(token: &TokenGuard, label: &str) -> RemoteError {
+    let message = if token.timed_out() {
+        PROMPT_TIMED_OUT.to_owned()
+    } else {
+        user_message(ErrorKind::Cancelled, label)
+    };
+    RemoteError::Ssh {
+        kind: ErrorKind::Cancelled,
+        message,
+        detail: String::new(),
     }
 }
 

@@ -10,6 +10,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use tokio::process::Child;
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout, Instant};
@@ -20,7 +21,8 @@ use super::masters::{TrackedMaster, MASTERS};
 use super::prompts::TokenGuard;
 use super::ssh_cmd::{common_options, control_options, SshDest};
 use super::ssh_proc::{
-    ensure_private_dir, spawn_error, ssh_error, Collector, Ssh, CHECK_TIMEOUT, SSH_FAILED,
+    cancelled, ensure_private_dir, spawn_error, ssh_error, Collector, Ssh, CHECK_TIMEOUT,
+    SSH_FAILED,
 };
 use super::state::ConnState;
 
@@ -97,9 +99,12 @@ impl Link {
         previous: Option<Done>,
     ) {
         // The last link closes its master before this one opens another on
-        // the same socket.
+        // the same socket. One stopped meanwhile never dials.
         if let Some(previous) = previous {
-            previous.await;
+            tokio::select! {
+                () = previous => {}
+                _ = &mut self.stop => return,
+            }
         }
         let (mut first, mut reconnecting, mut backoff) = (Some(first), false, BACKOFF_START);
         let mut probe = ProbeTask::default();
@@ -200,17 +205,30 @@ impl Link {
         wanted.await.unwrap_or(false).then_some(outcome)
     }
 
+    /// Whether the link was told to stop. Once it says so, `stop` has
+    /// resolved and must not be waited on again: the caller returns.
+    fn stopped(&mut self) -> bool {
+        !matches!(self.stop.try_recv(), Err(TryRecvError::Empty))
+    }
+
     /// Starts ssh and waits until it is connected: the master's socket
-    /// answers, or (without masters) the check command ran.
+    /// answers, or (without masters) the check command ran. A link stopped
+    /// before it starts ssh never does.
     async fn establish(&mut self, interactive: bool) -> Attempt {
         let ssh = Arc::clone(&self.ssh);
         let sock = self.sock.clone();
         let sock = sock.as_deref();
+        if self.stopped() {
+            return Attempt::Stopped;
+        }
         if let (Some(dir), Some(sock)) = (ssh.cfg.control_dir.as_deref(), sock) {
             if let Err(err) = ensure_private_dir(dir) {
                 return Attempt::Failed(err);
             }
             ssh.clear_stale_socket(&self.id, sock, &self.dest).await;
+            if self.stopped() {
+                return Attempt::Stopped;
+            }
         }
         let token = ssh.token(&self.id, interactive);
         let mut cmd = ssh.command(&token);
@@ -234,14 +252,14 @@ impl Link {
         // Quitting stops it from the moment it runs.
         let tracked = sock.and(child.id()).map(|pid| MASTERS.track(pid));
         let mut stderr = Collector::start(child.stderr.take());
-        let cancelled = || ssh_error(ErrorKind::Cancelled, &self.label, String::new());
+        let cancelled = |token: &_| cancelled(token, &self.label);
         let mut deadline = Instant::now() + ssh.cfg.connect_wait;
         let mut asking: Option<String> = None;
         loop {
             // ssh asks a turned-down password again: stop it at once.
             if token.cancelled() {
                 let _ = child.kill().await;
-                return Attempt::Failed(cancelled());
+                return Attempt::Failed(cancelled(&token));
             }
             let pending = ssh.broker.pending_for(&token.token).map(|p| p.id);
             if pending != asking {
@@ -260,7 +278,7 @@ impl Link {
             }
             match child.try_wait() {
                 Ok(None) => {}
-                Ok(Some(_)) if token.cancelled() => return Attempt::Failed(cancelled()),
+                Ok(Some(_)) if token.cancelled() => return Attempt::Failed(cancelled(&token)),
                 // Without a master: any status but ssh's own failure is the
                 // check command's, so ssh got in.
                 Ok(Some(status))

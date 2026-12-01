@@ -66,6 +66,10 @@ pub struct RemoteManagerConfig {
     /// How long a probe may take; for the dialog's test, not counting time a
     /// question waits for the user.
     pub probe_wait: Duration,
+    /// How long one of ssh's questions waits for the user before it counts
+    /// as cancelled. At most [`PROMPT_TIMEOUT`](super::prompts::PROMPT_TIMEOUT):
+    /// the askpass program gives up a little after that.
+    pub prompt_timeout: Duration,
 }
 
 impl RemoteManagerConfig {
@@ -91,6 +95,7 @@ impl RemoteManagerConfig {
             idle_after: Duration::from_secs(10 * 60),
             connect_wait: Duration::from_secs(20),
             probe_wait: Duration::from_secs(30),
+            prompt_timeout: super::prompts::PROMPT_TIMEOUT,
         }
     }
 
@@ -109,6 +114,7 @@ impl RemoteManagerConfig {
             idle_after: Duration::from_secs(60),
             connect_wait: Duration::from_secs(10),
             probe_wait: Duration::from_secs(10),
+            prompt_timeout: super::prompts::PROMPT_TIMEOUT,
         }
     }
 }
@@ -339,7 +345,10 @@ impl RemoteManager {
             super::masters::sweep(&cfg.ssh_program, dir);
         }
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let broker = Arc::new(PromptBroker::new(events.clone()));
+        let broker = Arc::new(PromptBroker::with_timeout(
+            events.clone(),
+            cfg.prompt_timeout,
+        ));
         Arc::new(Self {
             ssh: Arc::new(Ssh::new(cfg, broker)),
             events,
@@ -1480,6 +1489,69 @@ esac
     }
 
     #[tokio::test]
+    async fn a_link_stopped_while_it_waits_for_the_last_one_never_dials() {
+        let mut r = rig(|_| {});
+        // `slowexit`: the old master takes a second to go.
+        let c = conn("slowexit.test");
+        r.mgr.connect(&c, true).await.unwrap();
+        let (mgr, id) = (Arc::clone(&r.mgr), c.id.clone());
+        let forget = tokio::spawn(async move { mgr.forget(&id).await });
+        state_where(&mut r.events, |s| *s == ConnState::Disconnected).await;
+        let (mgr, again) = (Arc::clone(&r.mgr), c.clone());
+        let connect = tokio::spawn(async move { mgr.connect(&again, true).await });
+        // The new link waits for the old one to close its master.
+        state_where(&mut r.events, |s| kind(s) == "connecting").await;
+        let calls_before = r.fake.calls().len();
+
+        r.mgr.disconnect(&c.id).await;
+        let err = timeout(WAIT, connect).await.unwrap().unwrap().unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Cancelled);
+        timeout(WAIT, forget).await.unwrap().unwrap();
+        // Time for a link that dialled anyway to show it.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let calls = r.fake.calls();
+        assert_eq!(masters_started(&r.fake), 1, "{calls:?}");
+        let after: Vec<_> = calls[calls_before..]
+            .iter()
+            .filter(|l| !l.contains(" -O exit "))
+            .collect();
+        assert!(after.is_empty(), "the stopped link ran ssh: {after:?}");
+    }
+
+    #[tokio::test]
+    async fn a_background_question_nobody_answers_says_it_timed_out() {
+        let mut r = rig(|cfg| {
+            cfg.prompt_timeout = Duration::from_millis(1500);
+            // No round trip through the master as it dies: that one would
+            // sign in by itself, and ask too.
+            cfg.latency_every = Duration::from_secs(3600);
+        });
+        let (prompt, connect) = connect_until_asked(&mut r, "needpass.test").await;
+        assert!(r.mgr.broker().answer(&prompt.id, Some("hunter2".into())));
+        timeout(WAIT, connect).await.unwrap().unwrap().unwrap();
+        // The probe after the connect rode the master (it would ask too).
+        next_probe(&mut r.events).await;
+
+        // It drops; the reconnect asks in the background, and nobody answers.
+        kill_master(&r.ctl);
+        let asked = next_prompt(&mut r.events).await;
+        assert!(!asked.interactive, "{asked:?}");
+        let state = state_where(&mut r.events, |s| kind(s) == "error").await;
+        let ConnState::Error {
+            error,
+            message,
+            retrying,
+            ..
+        } = state
+        else {
+            unreachable!()
+        };
+        // Still a cancel to the UI's logic, which doesn't try again.
+        assert_eq!((error, retrying), (ErrorKind::Cancelled, false));
+        assert_eq!(message, "The sign-in prompt timed out.");
+    }
+
+    #[tokio::test]
     async fn connecting_probes_once_and_announces_it() {
         let mut r = rig(|_| {});
         let claude = r.fake.install_cli("claude", FAKE_CLAUDE);
@@ -1613,6 +1685,15 @@ esac
         assert_eq!(err.kind(), ErrorKind::Cancelled, "{err:?}");
         let label = SshDest::from_connection(&conn("needpass.test")).label();
         assert_eq!(err.to_string(), user_message(ErrorKind::Cancelled, &label));
+    }
+
+    #[tokio::test]
+    async fn a_tests_question_left_unanswered_says_it_timed_out() {
+        let mut r = rig(|cfg| cfg.prompt_timeout = Duration::from_millis(300));
+        let (_, test) = test_until_asked(&mut r, "needpass.test").await;
+        let err = timeout(WAIT, test).await.unwrap().unwrap().unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Cancelled, "{err:?}");
+        assert_eq!(err.to_string(), "The sign-in prompt timed out.");
     }
 
     #[tokio::test]

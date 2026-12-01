@@ -87,6 +87,8 @@ pub struct PromptBroker {
 
 struct Shared {
     events: broadcast::Sender<RemoteEvent>,
+    /// How long a prompt waits for the user.
+    timeout: Duration,
     state: Mutex<State>,
 }
 
@@ -101,7 +103,17 @@ struct TokenInfo {
     connection_id: String,
     interactive: bool,
     direct: bool,
-    cancelled: bool,
+    /// Why a question under it went unanswered, once one did.
+    unanswered: Option<Unanswered>,
+}
+
+/// Why a question went unanswered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unanswered {
+    /// The user turned it down.
+    Cancelled,
+    /// It waited too long for the user.
+    TimedOut,
 }
 
 struct Waiting {
@@ -112,11 +124,18 @@ struct Waiting {
 
 impl PromptBroker {
     /// Prompts go out as [`RemoteEvent::Prompt`] and
-    /// [`RemoteEvent::PromptClosed`] on `events`.
+    /// [`RemoteEvent::PromptClosed`] on `events`, and wait
+    /// [`PROMPT_TIMEOUT`] for the user.
     pub fn new(events: broadcast::Sender<RemoteEvent>) -> Self {
+        Self::with_timeout(events, PROMPT_TIMEOUT)
+    }
+
+    /// [`new`](Self::new), with prompts that wait `timeout` for the user.
+    pub fn with_timeout(events: broadcast::Sender<RemoteEvent>, timeout: Duration) -> Self {
         Self {
             shared: Arc::new(Shared {
                 events,
+                timeout,
                 state: Mutex::new(State::default()),
             }),
         }
@@ -145,7 +164,7 @@ impl PromptBroker {
                 connection_id: connection_id.to_owned(),
                 interactive,
                 direct,
-                cancelled: false,
+                unanswered: None,
             },
         );
         TokenGuard {
@@ -165,7 +184,7 @@ impl PromptBroker {
         let id = {
             let mut state = self.shared.state.lock();
             let info = state.tokens.get(token).ok_or(AskError::UnknownToken)?;
-            if info.cancelled {
+            if info.unanswered.is_some() {
                 return Ok(None);
             }
             let request = PromptRequest {
@@ -192,10 +211,10 @@ impl PromptBroker {
             shared: &self.shared,
             id: &id,
         };
-        match tokio::time::timeout(PROMPT_TIMEOUT, &mut answered).await {
+        match tokio::time::timeout(self.shared.timeout, &mut answered).await {
             Ok(received) => Ok(received.ok().flatten()),
             Err(_elapsed) => {
-                if self.shared.resolve(&id, None, true) {
+                if self.shared.resolve(&id, None, Some(Unanswered::TimedOut)) {
                     Ok(None)
                 } else {
                     // Resolved just as the timeout fired: its answer is
@@ -209,7 +228,8 @@ impl PromptBroker {
     /// Answers prompt `prompt_id`; `None` cancels it. Whether it was
     /// waiting.
     pub fn answer(&self, prompt_id: &str, answer: Option<String>) -> bool {
-        self.shared.resolve(prompt_id, answer, true)
+        self.shared
+            .resolve(prompt_id, answer, Some(Unanswered::Cancelled))
     }
 
     /// The prompts waiting for the user, oldest first.
@@ -231,17 +251,17 @@ impl PromptBroker {
 
 impl Shared {
     /// Takes prompt `id` off the waiting list, gives its asker `answer` and
-    /// announces it closed. With `cancels`, a `None` answer marks its token
-    /// cancelled. Whether it was waiting.
-    fn resolve(&self, id: &str, answer: Option<String>, cancels: bool) -> bool {
+    /// announces it closed. With `why`, a `None` answer marks its token
+    /// unanswered, for that reason. Whether it was waiting.
+    fn resolve(&self, id: &str, answer: Option<String>, why: Option<Unanswered>) -> bool {
         let mut state = self.state.lock();
         let Some(i) = state.waiting.iter().position(|w| w.request.id == id) else {
             return false;
         };
         let waiting = state.waiting.remove(i);
-        if answer.is_none() && cancels {
+        if let (None, Some(why)) = (&answer, why) {
             if let Some(info) = state.tokens.get_mut(&waiting.token) {
-                info.cancelled = true;
+                info.unanswered.get_or_insert(why);
             }
         }
         // Sent under the lock: an asker that finds its prompt gone after a
@@ -264,7 +284,7 @@ struct CloseIfAbandoned<'a> {
 
 impl Drop for CloseIfAbandoned<'_> {
     fn drop(&mut self) {
-        self.shared.resolve(self.id, None, false);
+        self.shared.resolve(self.id, None, None);
     }
 }
 
@@ -279,10 +299,20 @@ pub struct TokenGuard {
 
 impl TokenGuard {
     /// Whether a question under this token went unanswered: the user
-    /// cancelled it or it waited [`PROMPT_TIMEOUT`].
+    /// cancelled it or it waited too long ([`PROMPT_TIMEOUT`]).
     pub fn cancelled(&self) -> bool {
+        self.unanswered().is_some()
+    }
+
+    /// Whether the question that went unanswered waited too long, rather
+    /// than being turned down.
+    pub fn timed_out(&self) -> bool {
+        self.unanswered() == Some(Unanswered::TimedOut)
+    }
+
+    fn unanswered(&self) -> Option<Unanswered> {
         let state = self.shared.state.lock();
-        state.tokens.get(&self.token).is_some_and(|t| t.cancelled)
+        state.tokens.get(&self.token).and_then(|t| t.unanswered)
     }
 }
 
@@ -489,6 +519,7 @@ mod tests {
         assert_eq!(ask.await.unwrap(), Ok(None));
         assert_eq!(next_closed(&mut rx).await, prompt.id);
         assert!(guard.cancelled());
+        assert!(!guard.timed_out(), "turned down, not timed out");
     }
 
     #[tokio::test]
@@ -527,6 +558,19 @@ mod tests {
         assert_eq!(next_closed(&mut rx).await, prompt.id);
         assert!(broker.pending().is_empty());
         assert!(guard.cancelled());
+        assert!(guard.timed_out(), "the token doesn't say why");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broker_can_wait_less_long() {
+        let (tx, mut rx) = broadcast::channel(16);
+        let broker = Arc::new(PromptBroker::with_timeout(tx, Duration::from_secs(2)));
+        let guard = broker.issue_token("c1", false);
+        let ask = spawn_ask(&broker, &guard.token, "pw: ");
+        next_prompt(&mut rx).await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert_eq!(ask.await.unwrap(), Ok(None));
+        assert!(guard.timed_out());
     }
 
     #[tokio::test]
