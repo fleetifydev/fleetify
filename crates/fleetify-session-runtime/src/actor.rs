@@ -266,6 +266,16 @@ struct Turn {
     external: Option<InterruptFn>,
 }
 
+impl Drop for Turn {
+    /// A send's turn task never outlives its turn: the actor drops the turn
+    /// once it has ended, and an actor that panics drops it too.
+    fn drop(&mut self) {
+        if let Some(abort) = &self.abort {
+            abort.abort();
+        }
+    }
+}
+
 /// An Interrupt or a Stop waiting for its turn to end.
 struct Halt {
     stop: bool,
@@ -1007,12 +1017,12 @@ impl Actor {
     /// start, and the next queued send starts. While the session is being
     /// forgotten, nothing of that is recorded.
     async fn end_turn(&mut self, outcome: Outcome) {
-        let Some(turn) = self.turn.take() else {
+        let Some(mut turn) = self.turn.take() else {
             return;
         };
         self.prompts.cancel_all();
         if self.forgetting.is_some() {
-            if let Some(halt) = turn.halt {
+            if let Some(halt) = turn.halt.take() {
                 halt.done.into_iter().for_each(|done| done());
             }
             return;
@@ -1046,7 +1056,7 @@ impl Actor {
         if !self.degraded {
             self.upkeep(turn.start_seq).await;
         }
-        if let Some(halt) = turn.halt {
+        if let Some(halt) = turn.halt.take() {
             halt.done.into_iter().for_each(|done| done());
         }
         self.start_next().await;
@@ -1304,5 +1314,32 @@ impl Actor {
         self.prompts.cancel_all();
         self.release_held();
         self.write_back().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn dropping_a_turn_aborts_its_task() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        let turn = Turn {
+            number: 1,
+            command_id: Some("c1".into()),
+            start_seq: 1,
+            abort: Some(task.abort_handle()),
+            interrupted: Arc::new(AtomicBool::new(false)),
+            meta: Value::Null,
+            halt: None,
+            external: None,
+        };
+        drop(turn); // as when the actor that owns it panics
+        let ended = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the turn's task ends with its turn");
+        assert!(ended.is_err_and(|error| error.is_cancelled()));
     }
 }
