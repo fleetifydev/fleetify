@@ -1444,17 +1444,17 @@ mod tests {
     fn no_mcp_secret_reaches_the_codex_command_line() {
         let secret = crate::services::internal_auth::internal_secret();
         let launch = codex_launch("high", &mcp_map_with_secrets(), false, &[]);
-        for needle in [
-            secret,
-            "sess-7f3a",
-            "oauth-tok-123",
-            "arg-secret-456",
-            "env-secret-789",
+        // The failure message names which value leaked, never the value.
+        for (name, needle) in [
+            ("the internal secret", secret),
+            ("the session id", "sess-7f3a"),
+            ("the OAuth bearer", "oauth-tok-123"),
+            ("a stdio arg", "arg-secret-456"),
+            ("a stdio env value", "env-secret-789"),
         ] {
             assert!(
                 !launch.args.iter().any(|a| a.contains(needle)),
-                "{needle} is on the command line: {:?}",
-                launch.args
+                "{name} is on the command line"
             );
         }
         // The servers still reach codex, whole, through thread/start.
