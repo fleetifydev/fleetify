@@ -147,7 +147,8 @@ async fn owned(
 
 /// Whether a session of `user_id` may run on `account_id`: the System
 /// account (`None`, empty or [`SYSTEM_ACCOUNT_ID`]), a config dir in the
-/// home folder (`dir:<name>`, one folder name), or a managed account
+/// home folder (`dir:<name>`, one folder name, with no `:` that Windows could
+/// read as a drive), or a managed account
 /// [`owned`] by the user. Anything else is [`AccountError::NotFound`].
 pub async fn usable_by(
     pool: &SqlitePool,
@@ -159,7 +160,7 @@ pub async fn usable_by(
     };
     if let Some(name) = id.strip_prefix(DISCOVERED_PREFIX) {
         let one_folder =
-            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']);
+            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']);
         return if one_folder {
             Ok(())
         } else {
@@ -1000,6 +1001,8 @@ mod tests {
             "dir:../.claude",
             "dir:a/b",
             "dir:a\\b",
+            "dir:C:x",
+            "dir:a:b",
         ] {
             assert!(
                 matches!(
