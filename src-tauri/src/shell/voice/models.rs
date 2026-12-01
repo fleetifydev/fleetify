@@ -165,29 +165,47 @@ impl Verifier {
     }
 }
 
+/// Why a model file failed [`verify_file`].
+#[derive(Debug, PartialEq, Eq)]
+enum Refused {
+    /// It isn't the pinned file: another size, or another checksum.
+    Mismatch(String),
+    /// It couldn't be read.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Mismatch(why) | Refused::Unreadable(why) => f.write_str(why),
+        }
+    }
+}
+
 /// Check the file at `path` against `pin`: its size first, then its
 /// SHA-256, read in chunks.
-fn verify_file(path: &Path, pin: Pin) -> Result<(), String> {
+fn verify_file(path: &Path, pin: Pin) -> Result<(), Refused> {
     use std::io::Read;
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let unreadable = |e: std::io::Error| Refused::Unreadable(e.to_string());
+    let meta = std::fs::metadata(path).map_err(unreadable)?;
     if !meta.is_file() || meta.len() != pin.size {
-        return Err(format!(
+        return Err(Refused::Mismatch(format!(
             "the model is {} bytes, expected {}",
             meta.len(),
             pin.size
-        ));
+        )));
     }
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::open(path).map_err(unreadable)?;
     let mut verifier = Verifier::new(pin);
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = file.read(&mut buf).map_err(unreadable)?;
         if n == 0 {
             break;
         }
-        verifier.update(&buf[..n])?;
+        verifier.update(&buf[..n]).map_err(Refused::Mismatch)?;
     }
-    verifier.finish()
+    verifier.finish().map_err(Refused::Mismatch)
 }
 
 /// The files that passed [`verify_file`] in this process, with the size and
@@ -211,7 +229,9 @@ fn remember_verified(path: &Path) {
 }
 
 /// [`verify_file`], skipped for a file that passed it in this process and
-/// hasn't changed since.
+/// hasn't changed since. A file that isn't the pinned one is removed, so the
+/// picker offers to download it again; one that only couldn't be read is
+/// left.
 fn verified(path: &Path, pin: Pin) -> bool {
     let Some((len, mtime)) = stamp(path) else {
         return false;
@@ -232,6 +252,9 @@ fn verified(path: &Path, pin: Pin) -> bool {
         }
         Err(e) => {
             tracing::warn!(target: "voice", model = %path.display(), "model file refused: {e}");
+            if matches!(e, Refused::Mismatch(_)) {
+                let _ = std::fs::remove_file(path);
+            }
             false
         }
     }
@@ -260,16 +283,26 @@ pub fn resolve_model_path(id: &str) -> Option<PathBuf> {
     resolve_model_path_in(&models_dir(), MODELS, id)
 }
 
+/// [`list_in`] the models folder.
 pub fn list() -> Value {
-    let dir = models_dir();
-    let models: Vec<Value> = MODELS
+    list_in(&models_dir(), MODELS)
+}
+
+/// The models in `table`, each `downloaded` only when its file in `dir`
+/// checks out ([`verified`]). Hashes a file the first time it's seen in this
+/// process, so call it off the main thread.
+fn list_in(dir: &Path, table: &'static [ModelDef]) -> Value {
+    let models: Vec<Value> = table
         .iter()
         .map(|m| {
             json!({
                 "id": m.id,
                 "name": m.name,
                 "size_mb": m.size_mb,
-                "downloaded": dir.join(m.file).exists(),
+                "downloaded": m.pin.is_some_and(|pin| {
+                    let path = dir.join(m.file);
+                    path.exists() && verified(&path, pin)
+                }),
             })
         })
         .collect();
@@ -538,6 +571,7 @@ mod tests {
         let path = dir.path().join("ggml-pinned.bin");
         std::fs::write(&path, b"THE REAL MODEL").unwrap();
         assert_eq!(resolve_model_path_in(dir.path(), table, "pinned"), None);
+        assert!(!path.exists(), "a file that fails its pin is removed");
         std::fs::write(&path, b"the real model").unwrap();
         assert_eq!(
             resolve_model_path_in(dir.path(), table, "pinned"),
@@ -548,6 +582,37 @@ mod tests {
             resolve_model_path_in(dir.path(), table, "unpinned"),
             Some(path)
         );
+    }
+
+    fn downloaded(list: &Value, id: &str) -> bool {
+        list["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("{id} isn't listed"))["downloaded"]
+            == true
+    }
+
+    /// A model shows as downloaded only when its file checks out. One that
+    /// fails its pin is removed, so the picker offers to download it again.
+    #[test]
+    fn a_model_is_listed_as_downloaded_only_when_it_checks_out() {
+        let table = test_table(b"the real model");
+        let dir = tempfile::tempdir().unwrap();
+        let pinned = dir.path().join("ggml-pinned.bin");
+        assert!(!downloaded(&list_in(dir.path(), table), "pinned"));
+
+        std::fs::write(&pinned, b"THE REAL MODEL").unwrap();
+        assert!(!downloaded(&list_in(dir.path(), table), "pinned"));
+        assert!(!pinned.exists(), "a file that fails its pin is removed");
+
+        std::fs::write(&pinned, b"the real model").unwrap();
+        assert!(downloaded(&list_in(dir.path(), table), "pinned"));
+
+        // A file of a model without a pin can't be checked: not downloaded.
+        std::fs::write(dir.path().join("ggml-unpinned.bin"), b"x").unwrap();
+        assert!(!downloaded(&list_in(dir.path(), table), "unpinned"));
     }
 
     /// Every model in the app's table is pinned to the same commit.

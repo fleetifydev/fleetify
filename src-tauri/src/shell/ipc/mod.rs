@@ -2334,9 +2334,13 @@ pub fn voice_has_byok_key(provider: String) -> serde_json::Value {
     voice::has_byok_key(&provider)
 }
 
+/// Async, and off to a blocking thread: listing checks each downloaded
+/// model's file, which hashes it the first time.
 #[tauri::command]
-pub fn voice_list_models() -> serde_json::Value {
-    voice::list_models()
+pub async fn voice_list_models() -> serde_json::Value {
+    tokio::task::spawn_blocking(voice::list_models)
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
 }
 
 #[tauri::command]
