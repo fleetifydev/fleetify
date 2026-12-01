@@ -25,7 +25,7 @@
  *     the existing per-session worktree creation on PATCH).
  */
 import { useState, useEffect, useRef, useCallback } from "react";
-import { claimEscape } from "@/hooks/use-escape-to-stop";
+import { claimEscape, modalOpen } from "@/hooks/use-escape-to-stop";
 import {
   FolderOpen, Monitor, History, Plus, Check, ChevronDown,
   GitBranch, Search as SearchIcon,
@@ -51,16 +51,6 @@ import {
 } from "@/lib/exec-target";
 
 type MenuId = "source" | "git" | "history" | null;
-
-const MODAL = '[aria-modal="true"]';
-
-/** A click or key in a modal dialog shown over the toolbar (ssh's sign-in
- *  prompt while the Remote tab connects, a confirm), or on the scrim that
- *  holds one. It is that dialog's: an open menu under it stays open. */
-function inModalDialog(target: EventTarget | null): boolean {
-  return target instanceof Element
-    && (target.closest(MODAL) !== null || target.querySelector(`:scope > ${MODAL}`) !== null);
-}
 
 export function SessionToolbar({
   sessionId,
@@ -318,13 +308,17 @@ export function SessionToolbar({
 
   useEffect(() => {
     if (!openMenu) return;
+    // While a modal is open above the toolbar (ssh's sign-in prompt while
+    // the Remote tab connects, a confirm), every click and key is the
+    // modal's, wherever focus is: the open menu under it stays open.
     const onDoc = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node) && !inModalDialog(e.target)) {
+      if (modalOpen()) return;
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || inModalDialog(e.target)) return;
+      if (e.key !== "Escape" || modalOpen()) return;
       // Claim the key so closing this does nothing else: no stop, no back
       // to Fleet, no permission deny. This document listener runs before
       // those window ones.

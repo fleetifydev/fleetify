@@ -165,11 +165,13 @@ describe("RemoteSshPanel", () => {
     render(<RemoteSshPanel onPick={() => {}} />);
     fireEvent.click(server("staging"));
 
-    const path = await screen.findByRole("navigation", { name: "Folder path" });
-    expect(within(path).getAllByRole("button").map((b) => b.textContent)).toEqual(["/", "srv", "app"]);
+    const crumbs = () =>
+      within(screen.getByRole("navigation", { name: "Folder path" })).getAllByRole("button").map((b) => b.textContent);
+    await waitFor(() => expect(crumbs()).toEqual(["/", "srv", "app"]));
     fireEvent.click(screen.getByRole("button", { name: "srv" }));
 
-    expect(await screen.findByRole("button", { name: "app" })).toBeInTheDocument();
+    await waitFor(() => expect(crumbs()).toEqual(["/", "srv"]));
+    expect(screen.getByRole("button", { name: "app" })).toBeInTheDocument();
     expect(listServerDir).toHaveBeenLastCalledWith("c1", "/srv");
   });
 
@@ -180,11 +182,35 @@ describe("RemoteSshPanel", () => {
 
     fireEvent.click(server("staging"));
 
-    expect(await screen.findByText("Can't reach staging.")).toBeInTheDocument();
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent("Can't reach staging.");
+    // Nothing was listed yet: the error stands alone, with a way back.
+    expect(within(error).getByRole("button", { name: "Back to servers" })).toBeInTheDocument();
     serverFolders({ "(default)": APP });
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "src" })).toBeInTheDocument();
     expect(listServerDir).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the last folder listed when the next one fails to open", async () => {
+    showServers(view({ id: "c1", name: "staging", state: CONNECTED }));
+    const SRV: RemoteDirListing = {
+      path: "/srv",
+      entries: [{ name: "app", type: "folder", size: null }, { name: "secret", type: "folder", size: null }],
+    };
+    serverFolders({ "(default)": SRV });
+    render(<RemoteSshPanel onPick={() => {}} />);
+    fireEvent.click(server("staging"));
+
+    fireEvent.click(await screen.findByRole("button", { name: "secret" }));
+
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent("No such folder: /srv/secret");
+    expect(screen.getByRole("button", { name: "app" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: ".." })).toBeInTheDocument();
+    expect(within(error).queryByRole("button", { name: "Back to servers" })).not.toBeInTheDocument();
+    fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
+    expect(listServerDir).toHaveBeenLastCalledWith("c1", "/srv/secret");
   });
 
   it("shows why connecting failed, with a retry that connects again", async () => {

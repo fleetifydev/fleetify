@@ -1,8 +1,9 @@
 /**
  * The source picker under a modal dialog shown above it: ssh's sign-in
  * prompt while the Remote tab connects a server, or any confirm. A click in
- * that dialog, or on the scrim around it, and its Escape are the dialog's,
- * so the picker stays open. A click on the page still closes the picker.
+ * that dialog, or on the scrim around it, and every Escape while it is open
+ * are the dialog's, so the picker stays open. With no dialog open, a click
+ * on the page or Escape still closes the picker.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -106,11 +107,31 @@ describe("SessionToolbar — the source picker under a modal dialog", () => {
     expect(pickerOpen()).toBe(true);
   });
 
-  it("still closes for a click on the page once the dialog is gone", async () => {
+  it("leaves Escape to the dialog wherever focus is", async () => {
+    await pickerUnderPrompt();
+    // A mousedown on the dialog's text or its scrim leaves focus on the page.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(pickerOpen()).toBe(true);
+  });
+
+  it("closes for a click on the page once the dialog is gone", async () => {
     const view = await pickerUnderPrompt();
     view.rerender(<Harness prompt={false} />);
 
     fireEvent.mouseDown(document.body);
+
+    expect(pickerOpen()).toBe(false);
+  });
+
+  it("closes on Escape once the dialog is gone", async () => {
+    const view = await pickerUnderPrompt();
+    view.rerender(<Harness prompt={false} />);
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
 
     expect(pickerOpen()).toBe(false);
   });

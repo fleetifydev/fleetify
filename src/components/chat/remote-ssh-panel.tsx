@@ -6,9 +6,10 @@
  * It lists the servers with their state, and "Manage servers…" opens
  * Settings → Remote. Picking a server connects it unless it is connected
  * (ssh's questions come up in the app's prompt dialog), then lists its
- * default folder, else its home, to browse from. Only the latest request's
- * answer is shown: a slow listing for a folder or server the user has left
- * is dropped.
+ * default folder, else its home, to browse from. A folder that fails to
+ * open leaves the last one listed in view, under the error. Only the latest
+ * request's answer is shown: a slow listing for a folder or server the user
+ * has left is dropped.
  *
  * Running a session on a server comes in the next phase. Until then "Use
  * this folder" is shown disabled.
@@ -25,11 +26,14 @@ import { RemoteFolderListing, rowHandlers, rowStyle } from "./remote-folder-list
 /** A folder to list on a server; `null` is its default folder. */
 interface Step { id: string; path: string | null }
 
-type Shown =
-  | { kind: "servers" }
-  | { kind: "busy"; step: Step; connecting: boolean }
-  | { kind: "listed"; id: string; listing: RemoteDirListing }
+/** What is under way on the server browsed, or what failed. */
+type Status =
+  | { kind: "busy"; connecting: boolean }
   | { kind: "failed"; step: Step; message: string };
+
+/** The server browsed: the last folder listed on it (null until one is),
+ *  and what is under way or failed (null when nothing is). */
+interface Browsing { id: string; listing: RemoteDirListing | null; status: Status | null }
 
 const NEXT_UPDATE = "Running sessions on servers comes in the next update.";
 
@@ -53,7 +57,7 @@ export function RemoteSshPanel({ onPick }: {
   const loaded = useRemoteStore((s) => s.loaded);
   const refresh = useRemoteStore((s) => s.refresh);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [shown, setShown] = useState<Shown>({ kind: "servers" });
+  const [browsing, setBrowsing] = useState<Browsing | null>(null);
   /** Bumped by each request and by going back: an older request's answer is dropped. */
   const latest = useRef(0);
 
@@ -67,37 +71,39 @@ export function RemoteSshPanel({ onPick }: {
   const browse = useCallback(async (step: Step) => {
     const request = ++latest.current;
     const current = () => request === latest.current;
+    // The server's last listing stays in view; another server starts empty.
+    const show = (status: Status | null, listing?: RemoteDirListing) =>
+      setBrowsing((b) => ({ id: step.id, listing: listing ?? (b?.id === step.id ? b.listing : null), status }));
     try {
       if (liveState(step.id)?.kind !== "connected") {
-        setShown({ kind: "busy", step, connecting: true });
+        show({ kind: "busy", connecting: true });
         const state = await connectServer(step.id);
         if (!current()) return;
         if (state.kind === "error") {
-          setShown({ kind: "failed", step, message: state.message });
+          show({ kind: "failed", step, message: state.message });
           return;
         }
       }
-      setShown({ kind: "busy", step, connecting: false });
+      show({ kind: "busy", connecting: false });
       const listing = await listServerDir(step.id, step.path);
-      if (current()) setShown({ kind: "listed", id: step.id, listing });
+      if (current()) show(null, listing);
     } catch (e) {
-      if (current()) setShown({ kind: "failed", step, message: errorText(e) });
+      if (current()) show({ kind: "failed", step, message: errorText(e) });
     }
   }, []);
 
   const backToServers = () => {
     latest.current += 1;
-    setShown({ kind: "servers" });
+    setBrowsing(null);
   };
 
-  const id = shown.kind === "servers" ? null : shown.kind === "listed" ? shown.id : shown.step.id;
-  const server = id === null ? undefined : connections.find((c) => c.id === id);
+  const server = browsing && connections.find((c) => c.id === browsing.id);
 
-  if (!server) {
+  if (!browsing || !server) {
     if (connections.length === 0) {
       if (loaded) return <NoServers />;
       return loadError
-        ? <Note error>{`Couldn't load your servers: ${loadError}`}<RetryButton onClick={load} /></Note>
+        ? <Note error>{`Couldn't load your servers: ${loadError}`}<NoteButton onClick={load}>Retry</NoteButton></Note>
         : <Note>Loading servers…</Note>;
     }
     return (
@@ -138,6 +144,7 @@ export function RemoteSshPanel({ onPick }: {
     );
   }
 
+  const { listing, status } = browsing;
   const state = states[server.id] ?? server.state;
   const pill = pillFor(state);
   return (
@@ -160,19 +167,21 @@ export function RemoteSshPanel({ onPick }: {
         <ConnectionStatusPill status={pill.status} label={state.kind === "error" ? "Couldn't connect" : pill.label} />
       </div>
 
-      {shown.kind === "listed" && (
-        <RemoteFolderListing listing={shown.listing} onOpen={(path) => void browse({ id: server.id, path })} />
-      )}
-      {shown.kind === "busy" && (
+      {status?.kind === "busy" && (
         state.kind === "needs_you"
           ? <Note icon={<KeyRound size={11} aria-hidden />}>Waiting for you to sign in…</Note>
-          : <Note icon={<Loader2 size={11} aria-hidden className="spin" />}>{shown.connecting ? "Connecting…" : "Loading…"}</Note>
+          : <Note icon={<Loader2 size={11} aria-hidden className="spin" />}>{status.connecting ? "Connecting…" : "Loading…"}</Note>
       )}
-      {shown.kind === "failed" && (
+      {status?.kind === "failed" && (
         <Note error>
-          {shown.message}
-          <RetryButton onClick={() => void browse(shown.step)} />
+          {status.message}
+          <NoteButton onClick={() => void browse(status.step)}>Retry</NoteButton>
+          {/* Nothing listed to stay on: the way out is back. */}
+          {!listing && <NoteButton onClick={backToServers}>Back to servers</NoteButton>}
         </Note>
+      )}
+      {listing && (
+        <RemoteFolderListing listing={listing} onOpen={(path) => void browse({ id: server.id, path })} />
       )}
 
       <div style={{ display: "flex", justifyContent: "flex-end", padding: "7px 10px", borderTop: "1px solid var(--c-brd)" }}>
@@ -183,7 +192,7 @@ export function RemoteSshPanel({ onPick }: {
             type="button"
             disabled
             title={NEXT_UPDATE}
-            onClick={() => shown.kind === "listed" && onPick({ connectionId: server.id, path: shown.listing.path })}
+            onClick={() => listing && !status && onPick({ connectionId: server.id, path: listing.path })}
             style={{
               padding: "4px 12px", fontSize: 11.5, fontWeight: 600, fontFamily: "var(--font-sans)",
               color: "var(--card, #0a0a0a)", background: "var(--c-fg)", border: "none", borderRadius: 4,
@@ -198,7 +207,8 @@ export function RemoteSshPanel({ onPick }: {
   );
 }
 
-/** A line of status in place of the list: what's happening, or what failed. */
+/** A line of status, above the folder listed if there is one: what is under
+ *  way, or what failed. */
 function Note({ icon, error = false, children }: { icon?: ReactNode; error?: boolean; children: ReactNode }) {
   return (
     <div
@@ -215,7 +225,7 @@ function Note({ icon, error = false, children }: { icon?: ReactNode; error?: boo
   );
 }
 
-function RetryButton({ onClick }: { onClick: () => void }) {
+function NoteButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
     <button
       type="button"
@@ -227,7 +237,7 @@ function RetryButton({ onClick }: { onClick: () => void }) {
         cursor: "pointer", outline: "none",
       }}
     >
-      Retry
+      {children}
     </button>
   );
 }
