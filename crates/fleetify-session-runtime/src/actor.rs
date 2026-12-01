@@ -652,8 +652,8 @@ impl Actor {
     }
 
     /// Records an Interrupt or a Stop, which apply whether or not the log can
-    /// be written: a person must always be able to end a turn. While the log
-    /// is degraded it first tries to recover it; when it can't, the record
+    /// be written: a person must always be able to end a turn, so this never
+    /// waits on a recovery of the log. While the log is degraded the record
     /// goes out live and waits in the buffer, which the recovery drops (a
     /// retried Interrupt or Stop is idempotent, and its effect is in the
     /// session's state).
@@ -663,9 +663,6 @@ impl Actor {
         expires_at_ms: i64,
         payload: Value,
     ) -> LogPos {
-        if self.degraded {
-            self.recover().await;
-        }
         self.release_held();
         let command = Some((command_id, expires_at_ms));
         let record = self.log_record(RecordKind::Command, payload, command);
@@ -853,15 +850,21 @@ impl Actor {
     /// the queue ([`Self::cancel_queued`]), also when it follows an Interrupt,
     /// and lets go of the control being applied.
     ///
-    /// With a send's turn in flight it sets the turn's interrupted flag,
-    /// cancels its prompts, asks the driver to end it, and calls `done` once
-    /// the turn has ended or been cut off after the grace. With an external
-    /// turn it calls the turn's interrupt instead (a Stop also asks the
-    /// driver to stop), and calls `done` once the interrupt has returned, or
-    /// the grace is over, without waiting for the turn to finish. With none,
-    /// an Interrupt does nothing, and a Stop asks the driver to stop and moves
-    /// the session to `stopped`; `done` is called at once.
+    /// With a turn in flight it first sets the turn's interrupted flag and
+    /// cancels its prompts, before anything is written, so the turn hears of
+    /// it however long the log takes. Then, with a send's turn, it asks the
+    /// driver to end it, and calls `done` once the turn has ended or been cut
+    /// off after the grace. With an external turn it calls the turn's
+    /// interrupt instead (a Stop also asks the driver to stop), and calls
+    /// `done` once the interrupt has returned, or the grace is over, without
+    /// waiting for the turn to finish. With none, an Interrupt does nothing,
+    /// and a Stop asks the driver to stop and moves the session to `stopped`;
+    /// `done` is called at once.
     async fn halt(&mut self, stop: bool, done: Done) {
+        if let Some(turn) = &self.turn {
+            turn.interrupted.store(true, Ordering::SeqCst);
+            self.prompts.cancel_all();
+        }
         if stop {
             self.cancel_queued().await;
             self.release_control();
@@ -879,7 +882,6 @@ impl Actor {
             }
             return done();
         };
-        turn.interrupted.store(true, Ordering::SeqCst);
         let external = turn.external.clone();
         let call = match &mut turn.halt {
             None => {
@@ -896,7 +898,6 @@ impl Actor {
                 escalate
             }
         };
-        self.prompts.cancel_all();
         if let Some(interrupt) = external {
             // A Stop also stops the session's container, as for a send's turn.
             if call && stop {

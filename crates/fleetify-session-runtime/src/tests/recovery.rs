@@ -1099,3 +1099,94 @@ async fn an_external_turn_on_a_log_left_mid_turn_reconciles_it_and_then_holds_th
     ext.finish(TurnEnd::Completed).await;
     assert_eq!(h.rt.state("s1").await, SessionState::Idle);
 }
+
+// ---- A log file another connection holds ----
+
+/// A harness whose log is the file at `path`.
+async fn on_disk(path: &std::path::Path, cfg: RuntimeConfig) -> Harness {
+    let store = LogStore::open(path).await.unwrap();
+    let clock = ManualClock::at(1_000_000);
+    let rt = Supervisor::new(store.clone(), cfg, clock.clone());
+    let driver = ScriptedDriver::new();
+    rt.install_driver(driver.clone());
+    Harness {
+        rt,
+        driver,
+        clock,
+        store,
+    }
+}
+
+/// Another connection to the log file, holding its write lock, as another
+/// writer would: every write of the runtime's finds the file busy.
+async fn hold_write_lock(path: &std::path::Path) -> sqlx::SqliteConnection {
+    use sqlx::{Connection, Executor};
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+    let mut conn = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    conn.execute("BEGIN IMMEDIATE").await.unwrap();
+    conn
+}
+
+async fn release_write_lock(mut conn: sqlx::SqliteConnection) {
+    use sqlx::{Connection, Executor};
+    conn.execute("ROLLBACK").await.unwrap();
+    conn.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_while_the_log_cannot_be_written_never_tries_to_recover_it_first() {
+    // No chunk flush, so no recovery is tried on a timer.
+    let h = harness_with(RuntimeConfig {
+        chunk_flush: HOUR,
+        ..Default::default()
+    })
+    .await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_writes(true);
+    h.rt.publish("s1", tool("t1")).await; // the log is degraded now
+    h.rt.state("s1").await;
+
+    let before = h.store.write_attempts();
+    assert!(matches!(
+        h.rt.command("s1", op("x1", Op::Stop)).await,
+        CommandOutcome::Accepted { queued: false, .. }
+    ));
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+    assert_eq!(
+        h.store.write_attempts(),
+        before,
+        "the Stop was carried out without a try at the log"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_reaches_the_turn_before_it_writes_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fleet-runtime.db");
+    let h = on_disk(&path, RuntimeConfig::default()).await;
+    h.driver.script(vec![Step::Hold, Step::SeeInterrupted]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Preparing).await;
+    h.rt.command("s1", send("c2", "two")).await; // queued: the Stop records it as cancelled
+
+    let lock = hold_write_lock(&path).await;
+    let before = h.store.write_attempts();
+    let rt = Arc::clone(&h.rt);
+    let stopping = tokio::spawn(async move { rt.stop("s1").await });
+    // The Stop's first write waits for the lock...
+    eventually("the Stop writes", || h.store.write_attempts() > before).await;
+    // ...and the turn, let go now, has already heard of it.
+    h.driver.release();
+    eventually("the turn looks", || !h.driver.seen_interrupted().is_empty()).await;
+    release_write_lock(lock).await;
+    tokio::time::timeout(Duration::from_secs(10), stopping)
+        .await
+        .expect("the Stop is carried out once the file is free")
+        .unwrap();
+    assert_eq!(h.driver.seen_interrupted(), [true]);
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+}
