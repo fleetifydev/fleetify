@@ -52,6 +52,7 @@ import { ThemeModeCards } from "@/components/theme/theme-mode-cards";
 import { capture, optIn, optOut } from "@/lib/posthog";
 import { sendPrivacyChoice, type PrivacyChoiceOutcome } from "@/lib/privacy-choice";
 import { ConsentWidget, type ConsentChoice } from "@/components/onboarding/consent-widget";
+import { openExternalUrl } from "@/lib/links";
 import {
   DASHBOARD_SYNC_QUESTION,
   dashboardSyncQuestion,
@@ -1989,7 +1990,7 @@ function ScanWidget({
             action = {
               label: "Get Python",
               onClick: () => {
-                window.electronAPI?.openExternal?.("https://www.python.org/downloads/").catch(() => {});
+                openExternalUrl("https://www.python.org/downloads/");
               },
             };
           } else {
@@ -2370,7 +2371,7 @@ function apiKeyUrl(id: string): string | null {
 }
 
 function openKeyPage(url: string) {
-  window.electronAPI?.openExternal?.(url)?.catch(() => {});
+  openExternalUrl(url);
 }
 
 /* ── KeyEntryRow ──────────────────────────────────────────────────
@@ -3300,7 +3301,7 @@ function GithubWidget({
         setVerifyUrl(ev.url);
         // Open the browser ourselves the moment we know the URL so the
         // user doesn't have to wait for gh's own browser hand-off.
-        try { window.electronAPI?.openExternal?.(ev.url); } catch { /* best effort */ }
+        openExternalUrl(ev.url);
       } else if (ev.phase === "done") {
         if (ev.ok && ev.login) {
           setCliState({ kind: "ready", login: ev.login });
@@ -3684,7 +3685,7 @@ function GithubWidget({
               {verifyUrl && (
                 <button
                   onClick={() => {
-                    try { window.electronAPI?.openExternal?.(verifyUrl); } catch { /* best effort */ }
+                    openExternalUrl(verifyUrl);
                   }}
                   style={{
                     height: 24,

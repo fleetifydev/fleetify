@@ -3,6 +3,8 @@
  * window: the guard opens it in the system browser instead, once, whether or
  * not the link's own handler already did.
  */
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { installLinkGuard } from "@/lib/link-guard";
@@ -74,5 +76,20 @@ describe("installLinkGuard", () => {
     }
     await settle();
     expect(openExternal).not.toHaveBeenCalled();
+  });
+});
+
+describe("opening links", () => {
+  it("goes through openExternalUrl everywhere, so the guard sees it", { timeout: 30_000 }, () => {
+    // A handler that called the bridge itself opened a link the guard opened
+    // too. Tests and the bridge's own type are left out.
+    const src = resolve(__dirname, "../..");
+    const offenders = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .map((file) => file.split(sep).join("/"))
+      .filter((file) => /\.tsx?$/.test(file) && !file.endsWith(".d.ts"))
+      .filter((file) => !file.split("/").includes("__tests__") && !/\.test\.tsx?$/.test(file))
+      .filter((file) => file !== "lib/links.ts")
+      .filter((file) => /\bopenExternal\s*(\?\.)?\s*\(/.test(readFileSync(join(src, file), "utf8")));
+    expect(offenders).toEqual([]);
   });
 });

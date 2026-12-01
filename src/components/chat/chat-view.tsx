@@ -39,6 +39,7 @@ import type { ContentBlock, ChatMessage } from "@/types/chat";
 import type { Session } from "@/types/session";
 import type { WorkspaceView } from "@/stores/app-store";
 import { isViewSelectable } from "@/components/workspace/view-gate";
+import { openExternalUrl } from "@/lib/links";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
  *  was an inline IIFE inside ChatView, which re-renders on every
@@ -3056,7 +3057,7 @@ export function ChatContextMenu({ x, y, text, sessionId, onClose }: {
       <Sep />
       <Row icon={Globe} label="Search online" onClick={() => {
         const url = `https://www.google.com/search?q=${encodeURIComponent(text)}`;
-        (window as unknown as { electronAPI?: { openExternal?: (u: string) => void } }).electronAPI?.openExternal?.(url);
+        openExternalUrl(url);
         onClose();
       }} />
     </div>

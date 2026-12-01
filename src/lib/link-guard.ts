@@ -12,6 +12,11 @@
  *
  * The app's own links and fragments are left to the page. The shell keeps the
  * window on the app as well, for anything that gets past this.
+ *
+ * A link's own click handler that opens the link must do it through
+ * `openExternalUrl` (or `followLink`, `openLink`), and synchronously, during
+ * the click: that is how the guard tells it already went. One that called
+ * the bridge itself, or opened the link later, got it opened twice.
  */
 import { externalOpenCount, linkTarget, openExternalUrl } from "@/lib/links";
 
