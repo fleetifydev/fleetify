@@ -165,10 +165,15 @@ server always runs discovery with its checks.
 
 **Files.** Each path an install writes is recorded with a digest of every file
 it wrote. Disable, update and uninstall delete the files that still match and
-anything that appeared in the plugin's folders since (caches, files the plugin
-wrote itself), and move a written file whose content changed to
-`~/.fleetify/plugin-backups/<plugin>/`, so nothing of the plugin stays live.
-Paths that can't be taken out stay on the record for a later retry.
+Python caches (`__pycache__/`, `*.pyc`). Everything else, a written file whose
+content changed, a file added to one of its folders, a link (moved, never
+followed), or anything recorded without a digest, moves to
+`~/.fleetify/plugin-backups/<plugin>/<time>-<id>/` (private to the user, never
+overwritten), so nothing of the plugin stays live and nothing of the user's is
+lost. The update, uninstall and disable responses name that folder, and the
+marketplace shows where the changes went. Paths that can't be taken out stay
+on the record; a later disable or uninstall, a reinstall, and the startup sweep
+retry them. The startup sweep also prunes backups older than 30 days.
 
 State (master enable, per-scope user/project/agent toggles, recorded paths and
 MCP servers) lives in `~/.fleetify/plugin_state.json`. The master toggle is

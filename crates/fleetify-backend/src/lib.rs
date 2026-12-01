@@ -509,6 +509,8 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         // Plugins installed before their files and MCP servers were
         // recorded get them recorded, once.
         services::plugins::installer::record_legacy_installs();
+        // Retry what earlier removals couldn't take out; prune old backups.
+        services::plugins::installer::startup_sweep();
         // Sign-ins stored before secrets were bound get bound, once, to the
         // server their name points at now, except under a name a plugin
         // owns: those sign in again.

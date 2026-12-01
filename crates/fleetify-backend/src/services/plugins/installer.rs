@@ -142,6 +142,10 @@ pub struct InstallResult {
     pub install_id: String,
     pub install_path: String,
     pub manifest: Value,
+    /// The backup folder the user's changes to the plugin's files moved to,
+    /// if any did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
 }
 
 fn plugins_dir() -> PathBuf {
@@ -241,7 +245,12 @@ pub async fn install_from_git(
     }
 
     // Nothing of this name is installed, so any state under it is left over
-    // (older builds kept it at uninstall): start afresh, turned on.
+    // (older builds kept it at uninstall): take out what an earlier
+    // uninstall couldn't, so the new copy is written, then start afresh.
+    let stale = take_out_all(
+        &m.name,
+        super::state::get(&m.name).materialized.unwrap_or_default(),
+    );
     if let Err(e) = super::state::remove(&m.name) {
         tracing::warn!(target: "plugins.installer", "clearing {}'s old state failed: {e}", m.name);
     }
@@ -251,7 +260,7 @@ pub async fn install_from_git(
     // a single provider's materialization failure (missing home dir,
     // permission error) logs + continues so the install still completes.
     let (materialization, written) = materialize_providers(&m.name, &install_path, &m.providers);
-    record_materialized(&m.name, written, Vec::new());
+    record_materialized(&m.name, written, stale.left);
 
     // Materialize MCP servers into the shared registry — the per-bridge
     // emitters fan them out to every agent at spawn, so this one write
@@ -282,6 +291,7 @@ pub async fn install_from_git(
         install_id: m.name.clone(),
         install_path: install_path.to_string_lossy().into_owned(),
         manifest: manifest_value,
+        backup: stale.backup.map(|p| p.to_string_lossy().into_owned()),
     })
 }
 
@@ -342,17 +352,22 @@ fn record_materialized(install_id: &str, paths: Vec<String>, keep: Vec<super::st
     }
 }
 
+/// What taking an install's files out left behind: the paths it couldn't
+/// take out (kept on the record for a retry), and the backup folder it
+/// moved the user's files to, if it moved any.
+struct TakenOut {
+    left: Vec<super::state::WrittenPath>,
+    backup: Option<PathBuf>,
+}
+
 /// Take what this install wrote out of the agents' homes, so none of it
-/// stays live: files it wrote that still match are deleted, and so is
-/// anything that appeared in its folders since (caches, files the plugin
-/// wrote itself); a file it wrote that has since changed moves to a backup
-/// folder under the Fleetify home. Returns the paths it couldn't take out,
-/// to keep on the record for a later retry. An install made before paths
-/// were recorded falls back to the paths its files would write.
-fn remove_materialized(
-    install_id: &str,
-    install_path: &std::path::Path,
-) -> Vec<super::state::WrittenPath> {
+/// stays live: files it wrote that still match their digest are deleted, as
+/// are Python caches; everything else (a file it wrote that has since
+/// changed, a file added to its folders, anything recorded without a
+/// digest) moves to a backup folder under the Fleetify home. An install
+/// made before paths were recorded falls back to the paths its files would
+/// write.
+fn remove_materialized(install_id: &str, install_path: &std::path::Path) -> TakenOut {
     match super::state::get(install_id).materialized {
         Some(written) => take_out_all(install_id, written),
         None => {
@@ -361,30 +376,35 @@ fn remove_materialized(
                     unmaterialize_plugin(&old.name, install_path, provider);
                 }
             }
-            Vec::new()
+            TakenOut {
+                left: Vec::new(),
+                backup: None,
+            }
         }
     }
 }
 
-fn take_out_all(
-    install_id: &str,
-    written: Vec<super::state::WrittenPath>,
-) -> Vec<super::state::WrittenPath> {
-    let backup = fleetify_core::fleetify_home()
-        .join("plugin-backups")
-        .join(install_id)
-        .join(chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string());
+fn take_out_all(install_id: &str, written: Vec<super::state::WrittenPath>) -> TakenOut {
+    let mut backup = Backup::new(install_id);
     let mut left = Vec::new();
     for w in written {
-        if let Err(e) = take_out(&w, &backup) {
+        if let Err(e) = take_out(&w, &mut backup) {
             tracing::warn!(target: "plugins.installer", "couldn't take {} out: {e}", w.path);
             left.push(w);
         }
     }
-    left
+    TakenOut {
+        left,
+        backup: backup.used(),
+    }
 }
 
-fn take_out(w: &super::state::WrittenPath, backup: &std::path::Path) -> std::io::Result<()> {
+/// A cache an agent writes next to code it runs: deleted, not kept.
+fn is_cache(rel: &str) -> bool {
+    rel.split('/').any(|c| c == "__pycache__") || rel.ends_with(".pyc")
+}
+
+fn take_out(w: &super::state::WrittenPath, backup: &mut Backup) -> std::io::Result<()> {
     let path = std::path::Path::new(&w.path);
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -392,40 +412,190 @@ fn take_out(w: &super::state::WrittenPath, backup: &std::path::Path) -> std::io:
         Err(e) => return Err(e),
     };
     if meta.is_dir() {
-        for (rel, digest) in &w.files {
-            let file = path.join(rel);
-            if file.is_file() && inventory::file_digest(&file)? != *digest {
-                back_up(&file, backup)?;
+        // Walked without following links: a link below it is moved as a link.
+        let mut keep = Vec::new();
+        for ent in walkdir::WalkDir::new(path).min_depth(1).follow_links(false) {
+            let ent = ent.map_err(std::io::Error::other)?;
+            if ent.file_type().is_dir() {
+                continue;
+            }
+            let rel = ent
+                .path()
+                .strip_prefix(path)
+                .unwrap_or(ent.path())
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            if is_cache(&rel) {
+                continue;
+            }
+            let unchanged = ent.file_type().is_file()
+                && w.files
+                    .get(&rel)
+                    .is_some_and(|d| inventory::file_digest(ent.path()).ok().as_ref() == Some(d));
+            if !unchanged {
+                keep.push(ent.into_path());
             }
         }
-        // What's left is the plugin's own files and what appeared since.
+        for item in keep {
+            backup.put(&item)?;
+        }
         std::fs::remove_dir_all(path)
-    } else {
-        if let Some(digest) = &w.digest {
-            if meta.is_file() && inventory::file_digest(path)? != *digest {
-                return back_up(path, backup);
-            }
-        }
+    } else if meta.is_file()
+        && w.digest
+            .as_ref()
+            .is_some_and(|d| inventory::file_digest(path).ok().as_ref() == Some(d))
+    {
         std::fs::remove_file(path)
+    } else {
+        // Changed, recorded without a digest, or replaced by a link.
+        backup.put(path)
     }
 }
 
-/// Move `file` under `backup`, keeping its absolute path below it.
-fn back_up(file: &std::path::Path, backup: &std::path::Path) -> std::io::Result<()> {
-    let rel: PathBuf = file
-        .components()
-        .filter(|c| matches!(c, std::path::Component::Normal(_)))
-        .collect();
-    let dest = backup.join(rel);
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
+/// One backup folder, `plugin-backups/<plugin>/<time>-<id>` under the
+/// Fleetify home, private to the user and created on first use. Nothing in
+/// it is ever overwritten.
+struct Backup {
+    dir: PathBuf,
+    created: bool,
+}
+
+impl Backup {
+    fn new(install_id: &str) -> Self {
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        Self {
+            dir: backups_root()
+                .join(install_id)
+                .join(format!("{stamp}-{}", &id[..8])),
+            created: false,
+        }
     }
-    if std::fs::rename(file, &dest).is_err() {
-        std::fs::copy(file, &dest)?;
-        std::fs::remove_file(file)?;
+
+    fn used(&self) -> Option<PathBuf> {
+        self.created.then(|| self.dir.clone())
     }
-    tracing::info!(target: "plugins.installer", "moved an edited plugin file to {}", dest.display());
-    Ok(())
+
+    /// Move `item` (a file or a link, never followed) into the backup,
+    /// keeping its absolute path below it.
+    fn put(&mut self, item: &std::path::Path) -> std::io::Result<()> {
+        if !self.created {
+            private_dir_all(&self.dir)?;
+            self.created = true;
+        }
+        let rel: PathBuf = item
+            .components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .collect();
+        let mut dest = self.dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            private_dir_all(parent)?;
+        }
+        let mut n = 1;
+        while std::fs::symlink_metadata(&dest).is_ok() {
+            let name = item.file_name().unwrap_or_default().to_string_lossy();
+            dest.set_file_name(format!("{name}.{n}"));
+            n += 1;
+        }
+        if std::fs::rename(item, &dest).is_err() {
+            let meta = std::fs::symlink_metadata(item)?;
+            if meta.file_type().is_symlink() {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(std::fs::read_link(item)?, &dest)?;
+            } else {
+                std::fs::copy(item, &dest)?;
+            }
+            std::fs::remove_file(item)?;
+        }
+        tracing::info!(target: "plugins.installer", "moved a changed plugin file to {}", dest.display());
+        Ok(())
+    }
+}
+
+fn backups_root() -> PathBuf {
+    fleetify_core::fleetify_home().join("plugin-backups")
+}
+
+/// Create `dir` and any missing parents for this user only, and keep the
+/// backup root private even if an earlier run made it otherwise.
+fn private_dir_all(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        b.mode(0o700);
+        b.create(dir)?;
+        let root = backups_root();
+        let mut p = dir.to_path_buf();
+        while p.starts_with(&root) {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700))?;
+            if !p.pop() {
+                break;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        b.create(dir)
+    }
+}
+
+/// Take out what an earlier removal of `install_id` left, and keep on the
+/// record only what still couldn't be taken out.
+fn retry_leftovers(install_id: &str, left: Vec<super::state::WrittenPath>) -> Option<PathBuf> {
+    let out = take_out_all(install_id, left);
+    let res = if out.left.is_empty() {
+        super::state::remove(install_id)
+    } else {
+        super::state::set_materialized(install_id, out.left)
+    };
+    if let Err(e) = res {
+        tracing::warn!(target: "plugins.installer", "updating {install_id}'s state failed: {e}");
+    }
+    out.backup
+}
+
+/// At startup: retry what earlier removals couldn't take out (a record
+/// listing paths for a plugin whose install folder is gone), and prune
+/// plugin backups older than 30 days.
+pub fn startup_sweep() {
+    for (id, st) in super::state::load().plugins {
+        let Some(left) = st.materialized.filter(|l| !l.is_empty()) else {
+            continue;
+        };
+        if !plugins_dir().join(&id).exists() {
+            retry_leftovers(&id, left);
+        }
+    }
+    prune_backups(Duration::from_secs(30 * 24 * 3600));
+}
+
+fn prune_backups(max_age: Duration) {
+    let Ok(plugins) = std::fs::read_dir(backups_root()) else {
+        return;
+    };
+    for plugin in plugins.flatten() {
+        let Ok(stamps) = std::fs::read_dir(plugin.path()) else {
+            continue;
+        };
+        for stamp in stamps.flatten() {
+            let old = stamp
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > max_age);
+            if old {
+                let _ = std::fs::remove_dir_all(stamp.path());
+            }
+        }
+        // Gone once empty.
+        let _ = std::fs::remove_dir(plugin.path());
+    }
 }
 
 /// Update an installed plugin in place: re-clone the source at HEAD,
@@ -504,7 +674,7 @@ pub async fn update_from_git(
     // 2. Unmaterialize the OLD install (components + its own MCP servers),
     //    preserving secrets. The servers' entries are kept aside so one that
     //    keeps its URL keeps its sign-in settings.
-    let left = remove_materialized(install_id, &install_path);
+    let taken = remove_materialized(install_id, &install_path);
     let owned_before = owned_mcp(install_id, &install_path);
     let previous: std::collections::BTreeMap<String, Value> = owned_before
         .iter()
@@ -535,7 +705,7 @@ pub async fn update_from_git(
     } else {
         (serde_json::Map::new(), Vec::new())
     };
-    record_materialized(&m.name, written, left);
+    record_materialized(&m.name, written, taken.left);
     let mcp_res = mcp_materialize::materialize_mcp_keeping(&install_path, &secrets, &previous);
     for gone in owned_before.iter().filter(|n| !mcp_res.added.contains(n)) {
         crate::services::mcp_secrets::delete(gone);
@@ -554,6 +724,7 @@ pub async fn update_from_git(
         install_id: m.name.clone(),
         install_path: install_path.to_string_lossy().into_owned(),
         manifest: manifest_value,
+        backup: taken.backup.map(|p| p.to_string_lossy().into_owned()),
     })
 }
 
@@ -599,12 +770,15 @@ pub fn set_secrets(
 /// homes (skills, commands, sub-agents, hooks); its MCP servers stay in the
 /// registry but no session mounts them and no probe starts them; and its
 /// templates, workflows and Fleetify commands are hidden. On writes the
-/// files back. Setting the state it already has changes nothing.
-pub fn set_enabled(install_id: &str, enabled: bool) -> Result<(), InstallError> {
+/// files back. Setting the state it already has changes nothing. Returns
+/// the backup folder the user's changes moved to, if turning it off moved
+/// any.
+pub fn set_enabled(install_id: &str, enabled: bool) -> Result<Option<PathBuf>, InstallError> {
     let dir = existing_install(install_id)?;
     // Its servers must be on record before the spawn-time filter reads them.
     let owned = owned_mcp(install_id, &dir);
     let was = super::state::get(install_id).master_enabled;
+    let mut backup = None;
     super::state::set_master_enabled(install_id, enabled)?;
     if was != enabled {
         if enabled {
@@ -616,14 +790,15 @@ pub fn set_enabled(install_id: &str, enabled: bool) -> Result<(), InstallError> 
                 .unwrap_or_default();
             record_materialized(install_id, written, left);
         } else {
-            let left = remove_materialized(install_id, &dir);
-            record_materialized(install_id, Vec::new(), left);
+            let out = remove_materialized(install_id, &dir);
+            record_materialized(install_id, Vec::new(), out.left);
+            backup = out.backup;
         }
     }
     for name in &owned {
         crate::services::mcp_status::forget(name);
     }
-    Ok(())
+    Ok(backup)
 }
 
 /// Once per install made before its files and MCP servers were recorded:
@@ -657,8 +832,8 @@ pub fn record_legacy_installs() {
                 .collect();
             record_materialized(&id, present, Vec::new());
         } else {
-            let left = remove_materialized(&id, &dir);
-            record_materialized(&id, Vec::new(), left);
+            let out = remove_materialized(&id, &dir);
+            record_materialized(&id, Vec::new(), out.left);
         }
     }
 }
@@ -680,7 +855,7 @@ fn existing_install(install_id: &str) -> Result<PathBuf, InstallError> {
     Ok(dir)
 }
 
-pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
+pub fn uninstall(install_id: &str) -> Result<Option<PathBuf>, InstallError> {
     // Refuse anything with a slash or `..` — `install_id` is the
     // plugin name which is kebab-validated, but the caller might send
     // garbage. Defense in depth.
@@ -694,22 +869,17 @@ pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
     let dir = plugins_dir().join(install_id);
     if !dir.exists() {
         // Idempotent; but retry what an earlier uninstall couldn't take out.
-        if let Some(left) = super::state::get(install_id).materialized {
-            let left = take_out_all(install_id, left);
-            let res = if left.is_empty() {
-                super::state::remove(install_id)
-            } else {
-                super::state::set_materialized(install_id, left)
-            };
-            if let Err(e) = res {
-                tracing::warn!(target: "plugins.installer", "updating {install_id}'s state failed: {e}");
-            }
+        let left = super::state::get(install_id)
+            .materialized
+            .unwrap_or_default();
+        if left.is_empty() {
+            return Ok(None);
         }
-        return Ok(());
+        return Ok(retry_leftovers(install_id, left));
     }
     // Remove what the install wrote into the agents' homes BEFORE the
     // install dir goes (a legacy install's paths are read from its files).
-    let left = remove_materialized(install_id, &dir);
+    let taken = remove_materialized(install_id, &dir);
     // Drop the MCP servers this install added, and their stored sign-ins;
     // a same-named entry of the user's was never this plugin's and stays.
     let owned = owned_mcp(install_id, &dir);
@@ -723,12 +893,12 @@ pub fn uninstall(install_id: &str) -> Result<(), InstallError> {
         tracing::warn!(target: "plugins.installer", "forgetting {install_id}'s state failed: {e}");
     }
     // Keep what couldn't be taken out on the record, for a later retry.
-    if !left.is_empty() {
-        if let Err(e) = super::state::set_materialized(install_id, left) {
+    if !taken.left.is_empty() {
+        if let Err(e) = super::state::set_materialized(install_id, taken.left) {
             tracing::warn!(target: "plugins.installer", "recording {install_id}'s leftovers failed: {e}");
         }
     }
-    Ok(())
+    Ok(taken.backup)
 }
 
 /// Remove what a legacy install materialized for `provider`: the paths
@@ -1511,14 +1681,37 @@ mod tests {
         std::fs::write(skill.join("SKILL.md"), "my notes").unwrap();
         std::fs::write(&command, "my command").unwrap();
         std::fs::create_dir_all(skill.join(".cache")).unwrap();
-        std::fs::write(skill.join(".cache/index"), "cache").unwrap();
+        std::fs::write(skill.join(".cache/index"), "my index").unwrap();
+        std::fs::create_dir_all(skill.join("__pycache__")).unwrap();
+        std::fs::write(skill.join("__pycache__/x.cpython-312.pyc"), "pyc").unwrap();
 
-        set_enabled("demo", false).unwrap();
+        let backup = set_enabled("demo", false)
+            .unwrap()
+            .expect("a backup was made");
         assert!(!skill.exists() && !command.exists(), "nothing stays live");
+        assert!(backup.starts_with(fleetify_core::fleetify_home().join("plugin-backups")));
         let saved: Vec<String> = backups().into_iter().map(|(_, t)| t).collect();
         assert!(saved.contains(&"my notes".to_string()), "{saved:?}");
         assert!(saved.contains(&"my command".to_string()), "{saved:?}");
-        assert!(!saved.contains(&"cache".to_string()), "a cache isn't kept");
+        assert!(
+            saved.contains(&"my index".to_string()),
+            "a file the user added is kept"
+        );
+        assert!(
+            !saved.contains(&"pyc".to_string()),
+            "a Python cache isn't kept"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for dir in [
+                fleetify_core::fleetify_home().join("plugin-backups"),
+                backup.clone(),
+            ] {
+                let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
+            }
+        }
 
         set_enabled("demo", true).unwrap();
         assert!(std::fs::read_to_string(skill.join("SKILL.md"))
@@ -1551,7 +1744,10 @@ mod tests {
         std::fs::create_dir_all(hermes.join("hooks/demo-audit/__pycache__")).unwrap();
         std::fs::write(hermes.join("hooks/demo-audit/__pycache__/x.pyc"), "pyc").unwrap();
 
-        uninstall("demo").unwrap();
+        assert!(
+            uninstall("demo").unwrap().is_some(),
+            "uninstall reports its backup"
+        );
         for dir in [
             home.path().join(".claude/skills"),
             home.path().join(".claude/commands"),
@@ -1568,7 +1764,251 @@ mod tests {
                 .unwrap_or_default();
             assert!(left.is_empty(), "{} still holds {left:?}", dir.display());
         }
-        assert!(backups().iter().any(|(_, t)| t == "edited"));
+        let saved: Vec<String> = backups().into_iter().map(|(_, t)| t).collect();
+        assert!(saved.contains(&"edited".to_string()));
+        assert!(
+            saved.contains(&"stay".to_string()),
+            "a file added to its folder is kept"
+        );
+        assert!(!saved.contains(&"pyc".to_string()));
+    }
+
+    /// A symlink below a written folder is moved as a link, never followed.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_symlink_in_a_plugin_folder_is_moved_not_followed() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "keep me").unwrap();
+        std::fs::create_dir(outside.path().join("dir")).unwrap();
+        std::fs::write(outside.path().join("dir/inner.txt"), "keep me too").unwrap();
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let skill = home.path().join(".claude/skills/demo-s");
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), skill.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("dir"), skill.join("linked-dir")).unwrap();
+
+        set_enabled("demo", false).unwrap();
+        assert!(!skill.exists());
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(),
+            "keep me"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("dir/inner.txt")).unwrap(),
+            "keep me too"
+        );
+        let moved_links: Vec<_> =
+            walkdir::WalkDir::new(fleetify_core::fleetify_home().join("plugin-backups"))
+                .into_iter()
+                .flatten()
+                .filter(|e| e.path_is_symlink())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+        assert!(moved_links.contains(&"link".to_string()), "{moved_links:?}");
+        assert!(
+            moved_links.contains(&"linked-dir".to_string()),
+            "{moved_links:?}"
+        );
+    }
+
+    /// A folder recorded without file digests is backed up whole: nothing in
+    /// it can be told apart from a user's change.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_folder_recorded_without_digests_is_backed_up_whole() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let mut recorded = super::super::state::get("demo").materialized.unwrap();
+        for w in &mut recorded {
+            w.files.clear();
+            w.digest = None;
+        }
+        super::super::state::set_materialized("demo", recorded).unwrap();
+
+        set_enabled("demo", false).unwrap();
+        assert!(!home.path().join(".claude/skills/demo-s").exists());
+        let saved: Vec<String> = backups().into_iter().map(|(_, t)| t).collect();
+        assert!(
+            saved.iter().any(|t| t.contains("name: demo-s")),
+            "{saved:?}"
+        );
+        assert!(saved.contains(&"go".to_string()), "{saved:?}");
+    }
+
+    /// Two backups of the same file never overwrite each other.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn backups_never_overwrite_each_other() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let command = home.path().join(".claude/commands/demo-go.md");
+        std::fs::write(&command, "one").unwrap();
+        let first = set_enabled("demo", false).unwrap().unwrap();
+        set_enabled("demo", true).unwrap();
+        std::fs::write(&command, "two").unwrap();
+        let second = set_enabled("demo", false).unwrap().unwrap();
+        assert_ne!(first, second);
+        let saved: Vec<String> = backups().into_iter().map(|(_, t)| t).collect();
+        assert!(
+            saved.contains(&"one".to_string()) && saved.contains(&"two".to_string()),
+            "{saved:?}"
+        );
+    }
+
+    /// An update that moved the user's changes says where they went.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_update_reports_where_it_moved_the_users_changes() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        let first = install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        assert!(first.backup.is_none());
+        std::fs::write(home.path().join(".claude/commands/demo-go.md"), "mine").unwrap();
+        write_full_plugin(src.path(), "0.2.0");
+        commit_all(src.path(), "v0.2.0");
+        let attended = Approval {
+            attended: true,
+            ..Default::default()
+        };
+        let res = update_from_git("demo", &repo_url, "demo", &attended)
+            .await
+            .unwrap();
+        let backup = std::path::PathBuf::from(res.backup.expect("the update reports its backup"));
+        let saved: Vec<String> = walkdir::WalkDir::new(&backup)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert_eq!(saved, ["mine"]);
+        assert_eq!(
+            std::fs::read_to_string(home.path().join(".claude/commands/demo-go.md")).unwrap(),
+            "go",
+            "the plugin's own copy is back"
+        );
+    }
+
+    /// The startup sweep retries what an earlier uninstall couldn't take out,
+    /// and prunes backups older than 30 days.
+    #[test]
+    fn the_startup_sweep_retries_leftovers_and_prunes_old_backups() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let left = home.path().join(".claude/commands/gone-x.md");
+        std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+        std::fs::write(&left, "x").unwrap();
+        super::super::state::set_materialized(
+            "gone",
+            vec![super::super::state::WrittenPath {
+                path: left.to_string_lossy().into_owned(),
+                digest: Some(inventory::file_digest(&left).unwrap()),
+                files: Default::default(),
+            }],
+        )
+        .unwrap();
+        let backups_dir = fleetify_core::fleetify_home().join("plugin-backups/gone");
+        let (old, recent) = (backups_dir.join("old"), backups_dir.join("recent"));
+        for d in [&old, &recent] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("f"), "f").unwrap();
+        }
+        let long_ago =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 3600);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+
+        startup_sweep();
+        assert!(!left.exists(), "the leftover was taken out");
+        assert!(!super::super::state::load().plugins.contains_key("gone"));
+        assert!(!old.exists(), "an old backup is pruned");
+        assert!(recent.join("f").is_file(), "a recent one stays");
+    }
+
+    /// A reinstall first takes out what an earlier uninstall left, so the
+    /// new copy is written rather than skipped next to the old one.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_reinstall_takes_out_what_an_earlier_uninstall_left() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let old_skill = home.path().join(".claude/skills/demo-s");
+        std::fs::create_dir_all(&old_skill).unwrap();
+        std::fs::write(old_skill.join("SKILL.md"), "old copy").unwrap();
+        super::super::state::set_materialized(
+            "demo",
+            vec![super::super::state::WrittenPath {
+                path: old_skill.to_string_lossy().into_owned(),
+                digest: None,
+                files: inventory::folder_digests(&old_skill).unwrap(),
+            }],
+        )
+        .unwrap();
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let md = std::fs::read_to_string(old_skill.join("SKILL.md")).unwrap();
+        assert!(md.contains("body"), "the new copy is written: {md}");
+        let recorded: Vec<String> = super::super::state::get("demo")
+            .materialized
+            .unwrap()
+            .into_iter()
+            .map(|w| w.path)
+            .collect();
+        assert!(recorded.contains(&old_skill.to_string_lossy().into_owned()));
     }
 
     /// With a state file that can't be read, an update counts the plugin

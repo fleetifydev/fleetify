@@ -307,11 +307,12 @@ async fn install(
         "plugin_name": result.install_id,
         "version": version,
         "install_path": result.install_path,
+        "backup": result.backup,
     })))
 }
 async fn uninstall(Path(id): Path<String>) -> Json<Value> {
     match crate::services::plugins::installer::uninstall(&id) {
-        Ok(_) => Json(json!({ "ok": true })),
+        Ok(backup) => Json(json!({ "ok": true, "backup": backup })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
 }
@@ -368,6 +369,7 @@ async fn update(
         "ok": true,
         "plugin_name": result.install_id,
         "version": version,
+        "backup": result.backup,
     })))
 }
 #[derive(Deserialize)]
@@ -390,7 +392,7 @@ struct EnabledBody {
 
 async fn set_enabled(Path(install_id): Path<String>, Json(b): Json<EnabledBody>) -> Json<Value> {
     match crate::services::plugins::installer::set_enabled(&install_id, b.enabled) {
-        Ok(_) => Json(json!({ "ok": true, "enabled": b.enabled })),
+        Ok(backup) => Json(json!({ "ok": true, "enabled": b.enabled, "backup": backup })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
 }
