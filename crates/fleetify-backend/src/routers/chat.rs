@@ -3041,6 +3041,8 @@ async fn process_direct_dispatches(
             task_for_card: d.task.clone(),
             task_message_id,
             routing: routing_res,
+            // The user sent it with an @mention.
+            requester: crate::services::dispatch_exec::Requester::User,
         };
         tokio::spawn(async move {
             run_dispatched_task(pool, sm, run).await;
@@ -3285,6 +3287,8 @@ async fn handle_staff_dispatch_tokens(
             task_for_card: d.task.clone(),
             task_message_id,
             routing: routing_res,
+            // The staff agent asked for it.
+            requester: crate::services::dispatch_exec::Requester::Agent,
         };
         tokio::spawn(async move {
             run_dispatched_task(pool, sm, run).await;
@@ -3343,8 +3347,14 @@ async fn handle_staff_dispatch_tokens(
                 .await;
                 continue;
             }
-            match crate::services::spawn::create(st, staff_user_id, &resolved.spec, Some(staff_sid))
-                .await
+            match crate::services::spawn::create(
+                st,
+                staff_user_id,
+                &resolved.spec,
+                Some(staff_sid),
+                crate::services::dispatch_exec::Requester::Agent,
+            )
+            .await
             {
                 Ok(session) => {
                     send_json(
@@ -3499,6 +3509,9 @@ pub(crate) struct DispatchRun {
     pub(crate) task_message_id: String,
     /// The model and the route layer-2 routing picked for the run.
     pub(crate) routing: crate::services::routing::persist::RoutingResolution,
+    /// Who asked for the run. An agent's run is clamped again when it is
+    /// admitted after its wait for a slot; the user's isn't.
+    pub(crate) requester: crate::services::dispatch_exec::Requester,
 }
 
 impl DispatchRun {
@@ -3509,6 +3522,7 @@ impl DispatchRun {
             target: &self.target,
             task_for_card: &self.task_for_card,
             task_message_id: &self.task_message_id,
+            requester: self.requester,
         }
     }
 }
@@ -3526,6 +3540,8 @@ struct DispatchedTask<'a> {
     task_for_card: &'a str,
     /// The message that holds the task on the target.
     task_message_id: &'a str,
+    /// Who asked for the run: an agent's run is clamped again at admission.
+    requester: crate::services::dispatch_exec::Requester,
 }
 
 /// Background task: run the target's bridge with `task` and emit a
@@ -3593,6 +3609,7 @@ async fn run_dispatched_task(
         task_for_card,
         task_message_id,
         routing: routing_res,
+        requester,
     } = run;
     let target_id = target.id.clone();
 
@@ -3653,6 +3670,7 @@ async fn run_dispatched_task(
         target: &target,
         task_for_card: &task_for_card,
         task_message_id: &task_message_id,
+        requester,
     };
     let Some(target) =
         admit_after_the_wait(&pool, sm, dispatched, guard::shared_listing(&pool)).await
@@ -4566,8 +4584,10 @@ async fn admit_dispatch(
 /// second writer of it. So the row is read again and the guard asked again,
 /// over `listings`, as after a compaction ([`compact_if_full`]). A run that
 /// didn't wait gets the answer it was just given, the listing being shared
-/// (`guard::shared_listing`). A refusal is reported as [`admit_dispatch`]
-/// reports one: the task leaves the target.
+/// (`guard::shared_listing`). A run an agent asked for is clamped again
+/// (`permission_clamp::check_dispatch`), with the target and the caller as
+/// they are now. A refusal is reported as [`admit_dispatch`] reports one: the
+/// task leaves the target.
 async fn admit_after_the_wait<L>(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
@@ -4593,6 +4613,34 @@ where
             dispatched.target.clone()
         }
     };
+    // An agent's run is clamped again: the target, or the agent that asked,
+    // may have changed during the wait.
+    if dispatched.requester == crate::services::dispatch_exec::Requester::Agent {
+        let caller = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(dispatched.caller_sid)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+        let clamp = match &caller {
+            Some(caller) => crate::services::permission_clamp::check_dispatch(caller, &target),
+            None => Err("permission clamp: the session that asked could not be read".to_string()),
+        };
+        if let Err(why) = clamp {
+            tracing::warn!(
+                target: "dispatch",
+                session_id = %target.id,
+                caller = %dispatched.caller_sid,
+                "dispatch refused after its wait: {why}"
+            );
+            let dispatched = DispatchedTask {
+                target: &target,
+                ..dispatched
+            };
+            report_dispatch_without_a_turn(pool, sm, dispatched, &why).await;
+            return None;
+        }
+    }
     if let GuardOutcome::Refuse(info) = guard::begin_turn_over(pool, sm, &target, listings).await {
         let dispatched = DispatchedTask {
             target: &target,
@@ -4649,6 +4697,7 @@ async fn report_dispatch_without_a_turn(
         target,
         task_for_card,
         task_message_id,
+        ..
     } = dispatched;
     if let Err(e) = sqlx::query("DELETE FROM messages WHERE id = ? AND session_id = ?")
         .bind(task_message_id)
@@ -4943,7 +4992,70 @@ mod tests {
             target,
             task_for_card: for_card,
             task_message_id: "task-msg",
+            requester: crate::services::dispatch_exec::Requester::User,
         }
+    }
+
+    /// An agent's dispatch is clamped again after its wait for a slot: a
+    /// target raised meanwhile gets no turn, and the caller is told why. One
+    /// the user sent isn't clamped.
+    #[tokio::test]
+    async fn an_agent_dispatch_is_clamped_again_after_the_wait() {
+        use crate::services::dispatch_exec::Requester;
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        insert_minimal_session(&pool, "worker", "Worker").await;
+        sqlx::query(
+            "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+             VALUES ('task-msg','worker','user',?,0.0,'2026-11-27T11:00:00+00:00')",
+        )
+        .bind(json!([{"type":"text","text":"ship it"}]).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Admitted before the wait as it was then: asking, like the caller.
+        let before = session(&pool, "worker").await;
+        // Meanwhile the user raises the target to bypass.
+        sqlx::query(
+            "UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = 'worker'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let nothing_open = || {
+            vec![cli_sessions::AccountListing {
+                account_id: Some("system".to_string()),
+                sessions: Ok(Vec::new()),
+            }]
+        };
+
+        let by_agent = DispatchedTask {
+            requester: Requester::Agent,
+            ..task(&before, "ship it")
+        };
+        let refused = admit_after_the_wait(&pool, &sm, by_agent, async { nothing_open() }).await;
+        assert!(refused.is_none(), "the raised target got a turn");
+        let outcome =
+            crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "worker")
+                .await
+                .expect("a result on the caller's transcript");
+        assert!(!outcome.success);
+        assert!(
+            outcome.summary.contains("permission clamp"),
+            "{}",
+            outcome.summary
+        );
+        let stored: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM messages WHERE session_id = 'worker'")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(stored.is_empty(), "the task left the target: {stored:?}");
+
+        let by_user = task(&before, "ship it");
+        let admitted = admit_after_the_wait(&pool, &sm, by_user, async { nothing_open() }).await;
+        assert!(admitted.is_some(), "the user's dispatch is not clamped");
     }
 
     /// What the guard says of a target that is open elsewhere, or that it
@@ -5714,6 +5826,7 @@ mod tests {
             task: "reply PONG".to_string(),
             task_for_card: "reply PONG".to_string(),
             task_message_id: "task-msg".to_string(),
+            requester: crate::services::dispatch_exec::Requester::User,
             routing: crate::services::routing::persist::RoutingResolution {
                 agent: crate::services::routing::traits::AgentKind::Claude,
                 model: String::new(),

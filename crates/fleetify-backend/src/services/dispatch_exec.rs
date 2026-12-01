@@ -152,6 +152,7 @@ pub async fn dispatch_one(
         task_for_card: task.to_string(),
         task_message_id,
         routing: routing_res,
+        requester,
     };
     sm.set_dispatch_chain(&target.id, target_chain);
     let join = tokio::spawn(async move {

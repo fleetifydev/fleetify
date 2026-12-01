@@ -485,12 +485,14 @@ pub async fn known_project_paths(pool: &SqlitePool, user_id: Option<&str>) -> Ve
 /// background (reusing the dispatch run machinery). `kick_result_sid` is the
 /// session that receives the completion card — the staff session for the
 /// staff path, the caller for the MCP path; falls back to the new session
-/// itself.
+/// itself. `requester` says who asked for the spawn: the first turn of an
+/// agent's spawn is clamped again when it is admitted.
 pub async fn create(
     st: &AppState,
     user_id: Option<&str>,
     spec: &SpawnSpec,
     kick_result_sid: Option<&str>,
+    requester: crate::services::dispatch_exec::Requester,
 ) -> anyhow::Result<Session> {
     // No provider named → the best active one (scan-cache preference order),
     // not a blind "claude-code" (which may not even be installed on this machine).
@@ -601,6 +603,7 @@ pub async fn create(
             task_for_card: task.to_string(),
             task_message_id,
             routing: routing_res,
+            requester,
         };
         tokio::spawn(async move {
             crate::routers::chat::run_dispatched_task_internal(pool, sm, run).await;

@@ -118,9 +118,15 @@ async fn spawn_session(
             crate::services::exec_target::validate_project_path(p).map_err(ApiError::BadRequest)?;
         resolved.spec.project_path = Some(validated);
     }
-    let s = crate::services::spawn::create(&st, Some(&user.id), &resolved.spec, None)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let s = crate::services::spawn::create(
+        &st,
+        Some(&user.id),
+        &resolved.spec,
+        None,
+        crate::services::dispatch_exec::Requester::User,
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(Json(s))
 }
 

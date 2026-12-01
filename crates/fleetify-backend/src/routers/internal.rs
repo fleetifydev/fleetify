@@ -407,6 +407,7 @@ async fn spawn(
         caller_row.user_id.as_deref(),
         &resolved.spec,
         Some(caller),
+        crate::services::dispatch_exec::Requester::Agent,
     )
     .await
     .map_err(|e| ApiError::BadRequest(e.to_string()))?;
