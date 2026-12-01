@@ -583,30 +583,42 @@ pub async fn sign_out() {
     emit_event(serde_json::json!({"kind":"signed-out","reason":"user"}));
 }
 
-pub async fn get_state() -> serde_json::Value {
+/// The sign-in state the window asks for (`state`), and whether finding it
+/// signed the user out (`signed_out`): the sign-in server refused the saved
+/// sign-in, so it was deleted.
+pub struct StateCheck {
+    pub state: serde_json::Value,
+    pub signed_out: bool,
+}
+
+pub async fn get_state() -> StateCheck {
+    let keep = |state| StateCheck {
+        state,
+        signed_out: false,
+    };
     if is_no_auth() {
-        return serde_json::json!({
+        return keep(serde_json::json!({
             "signedIn": true,
             "user": noauth_user_value(),
             "noAuth": true,
-        });
+        }));
     }
     let has_cached = cached().lock().unwrap().is_some();
     if has_cached {
         if let Ok(u) = userinfo().await {
-            return serde_json::json!({"signedIn": true, "user": u});
+            return keep(serde_json::json!({"signedIn": true, "user": u}));
         }
         *cached().lock().unwrap() = None;
     }
     if keyring_get().is_none() {
-        return serde_json::json!({"signedIn": false});
+        return keep(serde_json::json!({"signedIn": false}));
     }
     let user = match refresh_if_needed(false).await {
         Ok(_) => userinfo().await,
         Err(e) => Err(e),
     };
     match user {
-        Ok(u) => serde_json::json!({"signedIn": true, "user": u}),
+        Ok(u) => keep(serde_json::json!({"signedIn": true, "user": u})),
         // Offline, or the sign-in server is down: the saved sign-in is not
         // in question. Deleting it here signed the user out of every launch
         // that happened without a network.
@@ -615,14 +627,17 @@ pub async fn get_state() -> serde_json::Value {
                 error = %e,
                 "auth: the sign-in server is unreachable; keeping the saved sign-in"
             );
-            serde_json::json!({"signedIn": false, "transient": true})
+            keep(serde_json::json!({"signedIn": false, "transient": true}))
         }
         Err(_) => {
             keyring_del();
             *cached().lock().unwrap() = None;
             *cached_uid().lock().unwrap() = None;
             emit_event(serde_json::json!({"kind":"signed-out","reason":"refresh-failed"}));
-            serde_json::json!({"signedIn": false})
+            StateCheck {
+                state: serde_json::json!({"signedIn": false}),
+                signed_out: true,
+            }
         }
     }
 }
@@ -749,7 +764,7 @@ mod tests {
             .trim_end_matches("/callback")
             .parse()
             .unwrap();
-        get(port, "/callback?code=stolen&state=wrong");
+        get(port, "/callback?code=stray&state=wrong");
         get(port, "/callback?error=access_denied");
         assert!(
             cb.rx.recv_timeout(Duration::from_millis(200)).is_err(),

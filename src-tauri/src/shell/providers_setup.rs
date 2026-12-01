@@ -141,6 +141,64 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
     }
 }
 
+/// Makes the app's backend resolve the signed-in user, which creates the
+/// user's row on a first sign-in on this install. The account list the key
+/// push asks for (`/api/internal/accounts/http?sub=`) is looked up by that
+/// row, so a push before it existed sent no account keys. Does nothing when
+/// nobody is signed in or the backend hasn't reported its bind; a failure is
+/// logged, and the push goes on without the user's accounts.
+pub async fn ensure_backend_user(app: &tauri::AppHandle) {
+    if auth::get_user_id().await.is_none() {
+        return;
+    }
+    let Some(port) = backend_ready::bound_port() else {
+        return;
+    };
+    let Some(access_token) = auth::get_access_token(false)
+        .await
+        .and_then(|t| t.get("token")?.as_str().map(String::from))
+    else {
+        return;
+    };
+    let Some(api_token) = app.try_state::<fleetify_backend::access::ApiToken>() else {
+        return;
+    };
+    let client = match fleetify_core::loopback::http_client_builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => {
+            tracing::warn!(target: "fleet-shell", error = %e, "couldn't build the HTTP client");
+            return;
+        }
+    };
+    if !touch_backend_user(&client, port, api_token.as_str(), &access_token).await {
+        tracing::warn!(
+            target: "fleet-shell",
+            "the backend didn't resolve the signed-in user; their account keys load on the next reload"
+        );
+    }
+}
+
+/// `GET /api/auth/me` with the run's API token and the user's access token:
+/// the backend resolves the user, creating the row on first sight. True when
+/// it answered 2xx.
+async fn touch_backend_user(
+    client: &reqwest::Client,
+    port: u16,
+    api_token: &str,
+    access_token: &str,
+) -> bool {
+    client
+        .get(backend_ready::backend_url(port, "/api/auth/me"))
+        .header(fleetify_backend::access::API_TOKEN_HEADER, api_token)
+        .bearer_auth(access_token)
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
+}
+
 /// Ask the backend which HTTP provider accounts the signed-in `user` (the
 /// OIDC `sub`) has, then read each one's labeled key from the OS keychain.
 /// Returns the `account_keys` array the reload endpoint folds into its
@@ -292,9 +350,7 @@ mod tests {
                 let mut buf = [0u8; 4096];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-                log.lock()
-                    .unwrap()
-                    .push(head.lines().next().unwrap_or_default().to_string());
+                log.lock().unwrap().push(head);
                 let body = r#"{"accounts":[]}"#;
                 let _ = socket
                     .write_all(
@@ -308,6 +364,24 @@ mod tests {
             }
         });
         (port, seen)
+    }
+
+    #[tokio::test]
+    async fn the_backend_is_asked_for_the_signed_in_user_with_both_tokens() {
+        let (port, seen) = backend().await;
+        let client = fleetify_core::loopback::http_client_builder()
+            .build()
+            .unwrap();
+        assert!(touch_backend_user(&client, port, "api-token", "access-token").await);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let head = seen[0].to_ascii_lowercase();
+        assert!(head.starts_with("get /api/auth/me "), "{head}");
+        assert!(
+            head.contains("authorization: bearer access-token"),
+            "{head}"
+        );
+        assert!(head.contains("x-fleetify-token: api-token"), "{head}");
     }
 
     #[tokio::test]
@@ -338,5 +412,6 @@ mod tests {
             "{}",
             seen[0]
         );
+        assert!(!seen[0].to_ascii_lowercase().contains("authorization:"));
     }
 }

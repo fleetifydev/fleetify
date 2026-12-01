@@ -42,6 +42,9 @@ pub async fn auth_sign_out(app: tauri::AppHandle) -> serde_json::Value {
 /// is none after a sign-out, and the new user's clone token.
 async fn identity_changed(app: &tauri::AppHandle) {
     fleetify_backend::services::clone::set_github_token(None);
+    // On a first sign-in the backend has no row for the user until it sees
+    // their token; the account keys pushed next are looked up by that row.
+    crate::shell::providers_setup::ensure_backend_user(app).await;
     crate::shell::providers_setup::reload_backend(app).await;
     crate::shell::routing_setup::reload_backend(app).await;
     if auth::get_user_id().await.is_some() {
@@ -63,8 +66,14 @@ pub async fn auth_get_access_token(force: Option<bool>) -> serde_json::Value {
 }
 
 #[tauri::command]
-pub async fn auth_get_state() -> serde_json::Value {
-    auth::get_state().await
+pub async fn auth_get_state(app: tauri::AppHandle) -> serde_json::Value {
+    let check = auth::get_state().await;
+    if check.signed_out {
+        // The sign-in server refused the saved sign-in: as for a sign-out,
+        // the backend lets go of that user's keys and clone token.
+        identity_changed(&app).await;
+    }
+    check.state
 }
 
 // ── window.fleetify.getApiToken ───────────────────────────────────
@@ -4961,6 +4970,30 @@ mod tests {
             assert_eq!(target.base, other);
         }
         assert!(!t(Some("http://10.0.0.9:11434"), None, None).send_key);
+    }
+
+    #[test]
+    fn a_sign_out_after_a_failed_refresh_also_replaces_what_the_backend_holds() {
+        let call = format!("{}(&app).await", "identity_changed");
+        assert!(
+            fn_body("auth_get_state").contains(&call),
+            "auth_get_state must run identity_changed when it signs out"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_makes_the_backend_know_the_user_before_the_key_push() {
+        let effects = fn_body("identity_changed");
+        let ensure = effects
+            .find(&format!("providers_setup::{}(app)", "ensure_backend_user"))
+            .expect("identity_changed makes the backend resolve the user");
+        let push = effects
+            .find(&format!("providers_setup::{}(app)", "reload_backend"))
+            .unwrap();
+        assert!(
+            ensure < push,
+            "the user must exist before the account keys are asked for"
+        );
     }
 
     #[test]
