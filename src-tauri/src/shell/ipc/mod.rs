@@ -4347,6 +4347,60 @@ fn ollama_bearer(key: Option<String>) -> Option<String> {
     key.map(|k| format!("Bearer {k}"))
 }
 
+/// Where an Ollama command sends its request, and whether the saved key
+/// goes along.
+#[derive(Debug, PartialEq)]
+struct OllamaTarget {
+    base: String,
+    send_key: bool,
+}
+
+/// The Ollama server for a command: the window's `requested` base, else the
+/// `configured` one, else `$OLLAMA_HOST` (`env_host`), else the loopback
+/// default (`fleetify_core::resolve_ollama_base_url`). The saved key is for
+/// the server the user set up, so it goes only there: a base the window
+/// names for one call, on another origin, gets no key.
+fn ollama_target(
+    requested: Option<&str>,
+    configured: Option<&str>,
+    env_host: Option<&str>,
+) -> OllamaTarget {
+    let set_up = fleetify_core::resolve_ollama_base_url(configured, env_host);
+    let base = match requested.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => fleetify_core::resolve_ollama_base_url(Some(r), None),
+        None => set_up.clone(),
+    };
+    let send_key = fleetify_core::loopback::same_origin(&base, &set_up);
+    OllamaTarget { base, send_key }
+}
+
+/// [`ollama_target`] for the window's `requested` base, with the saved base
+/// and `$OLLAMA_HOST`.
+fn resolve_ollama_target(app: &tauri::AppHandle, requested: Option<&str>) -> OllamaTarget {
+    let configured = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|d| config::providers_from(&config::load_config_from(&d)))
+        .and_then(|p| p.ollama_base_url);
+    ollama_target(
+        requested,
+        configured.as_deref(),
+        std::env::var("OLLAMA_HOST").ok().as_deref(),
+    )
+}
+
+/// The signed-in user's saved Ollama key, when `target` may have it.
+async fn ollama_key(target: &OllamaTarget) -> Option<String> {
+    if !target.send_key {
+        return None;
+    }
+    let uid = auth::get_user_id().await?;
+    crate::shell::providers_link::read_secret("ollama", &uid)
+        .ok()
+        .flatten()
+}
+
 /// Probe an Ollama server for the model catalog. `base_url` falls back to the
 /// user's configured value, then `$OLLAMA_HOST`, then the IPv4 loopback
 /// default (see `fleetify_core::resolve_ollama_base_url` for why not
@@ -4357,19 +4411,11 @@ pub async fn providers_ollama_probe(
     app: tauri::AppHandle,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let configured = base_url.or_else(|| {
-        app.path()
-            .app_data_dir()
-            .ok()
-            .map(|d| config::providers_from(&config::load_config_from(&d)))
-            .and_then(|p| p.ollama_base_url)
-    });
-    let resolved = fleetify_core::resolve_ollama_base_url(
-        configured.as_deref(),
-        std::env::var("OLLAMA_HOST").ok().as_deref(),
-    );
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let client = match fleetify_core::tls::client_builder_for(&resolved)
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4381,12 +4427,7 @@ pub async fn providers_ollama_probe(
     let url = format!("{}/api/tags", resolved.trim_end_matches('/'));
     // Optional saved key — a secured/reverse-proxied daemon needs it; keyless
     // localhost works unchanged (no user or no saved key ⇒ no header).
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
     let mut req = client.get(&url);
     if let Some(h) = ollama_bearer(key) {
         req = req.header("Authorization", h);
@@ -4497,17 +4538,11 @@ pub async fn providers_ollama_ps(
     app: tauri::AppHandle,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let resolved = base_url
-        .or_else(|| {
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|d| config::providers_from(&config::load_config_from(&d)))
-                .and_then(|p| p.ollama_base_url)
-        })
-        .unwrap_or_else(|| "http://localhost:11434".into());
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let client = match fleetify_core::tls::client_builder_for(&resolved)
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4519,12 +4554,7 @@ pub async fn providers_ollama_ps(
     let url = format!("{}/api/ps", resolved.trim_end_matches('/'));
     // Optional saved key — a secured/reverse-proxied daemon needs it; keyless
     // localhost works unchanged (no user or no saved key ⇒ no header).
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
     let mut req = client.get(&url);
     if let Some(h) = ollama_bearer(key) {
         req = req.header("Authorization", h);
@@ -4600,15 +4630,8 @@ pub async fn providers_ollama_pull(
     model: String,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let resolved = base_url
-        .or_else(|| {
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|d| config::providers_from(&config::load_config_from(&d)))
-                .and_then(|p| p.ollama_base_url)
-        })
-        .unwrap_or_else(|| "http://localhost:11434".into());
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
     // Register a fresh cancel flag so `providers_ollama_pull_cancel` can abort
     // this stream the instant the user clicks cancel.
@@ -4620,15 +4643,11 @@ pub async fn providers_ollama_pull(
 
     // Optional saved key — a secured/reverse-proxied daemon needs it; keyless
     // localhost works unchanged (no user or no saved key ⇒ no header).
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
 
     // No overall timeout — pulls take minutes — but cap the initial connect.
-    let built = fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let built = fleetify_core::tls::client_builder_for(&resolved)
         .connect_timeout(std::time::Duration::from_secs(4))
         .build();
     let url = format!("{}/api/pull", resolved.trim_end_matches('/'));
@@ -4751,17 +4770,11 @@ pub async fn providers_ollama_delete(
     model: String,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let resolved = base_url
-        .or_else(|| {
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|d| config::providers_from(&config::load_config_from(&d)))
-                .and_then(|p| p.ollama_base_url)
-        })
-        .unwrap_or_else(|| "http://localhost:11434".into());
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let client = match fleetify_core::tls::client_builder_for(&resolved)
         .timeout(std::time::Duration::from_secs(4))
         .build()
     {
@@ -4771,12 +4784,7 @@ pub async fn providers_ollama_delete(
         }
     };
     let url = format!("{}/api/delete", resolved.trim_end_matches('/'));
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
     let mut req = client
         .delete(&url)
         .json(&serde_json::json!({ "model": model }));
@@ -4917,6 +4925,42 @@ mod tests {
             .map(|i| i + 1)
             .unwrap_or(rest.len());
         rest[..end].to_string()
+    }
+
+    #[test]
+    fn the_saved_ollama_key_goes_only_to_the_server_set_up() {
+        let t = |requested, configured, env| ollama_target(requested, configured, env);
+        // Nothing named: the default, which is what was set up.
+        assert_eq!(
+            t(None, None, None),
+            OllamaTarget {
+                base: "http://127.0.0.1:11434".into(),
+                send_key: true
+            }
+        );
+        // The saved base, named again by the window or not.
+        let lan = Some("http://192.168.1.50:11434");
+        assert_eq!(
+            t(None, lan, None),
+            OllamaTarget {
+                base: "http://192.168.1.50:11434".into(),
+                send_key: true
+            }
+        );
+        assert!(t(Some("192.168.1.50:11434/"), lan, None).send_key);
+        // $OLLAMA_HOST stands in when nothing is saved.
+        assert!(t(Some("http://10.0.0.2:11434"), None, Some("10.0.0.2")).send_key);
+        // Another server the window names gets no key.
+        for other in [
+            "http://other.example:11434",
+            "http://192.168.1.50:8080",
+            "https://192.168.1.50:11434",
+        ] {
+            let target = t(Some(other), lan, None);
+            assert!(!target.send_key, "{other}");
+            assert_eq!(target.base, other);
+        }
+        assert!(!t(Some("http://10.0.0.9:11434"), None, None).send_key);
     }
 
     #[test]

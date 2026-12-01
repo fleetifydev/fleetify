@@ -30,6 +30,37 @@ pub fn http_client_builder() -> reqwest::ClientBuilder {
     builder.no_proxy()
 }
 
+/// Whether `url` is an http(s) URL whose host is this machine: `localhost`,
+/// a `127.0.0.0/8` address or `::1`. A local service at such a URL (Ollama on
+/// its default address) is reached with [`http_client_builder`], never
+/// through a proxy.
+pub fn is_loopback_url(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    // An IPv6 host comes bracketed.
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether `a` and `b` are URLs of the same origin: scheme, host and port.
+/// Either one not a URL is no match.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
 /// The hosts the app's own services are reached at, as no-proxy entries.
 pub const LOOPBACK_NO_PROXY: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 
@@ -174,6 +205,46 @@ mod tests {
             let response = client.get(&url).send().await.expect("the request failed");
             assert_eq!(response.text().await.unwrap(), "loopback");
         });
+    }
+
+    #[test]
+    fn loopback_urls_are_this_machines_hosts() {
+        for local in [
+            "http://127.0.0.1:11434",
+            "http://localhost:11434/v1",
+            "http://LOCALHOST:11434",
+            "http://127.1.2.3:8080/",
+            "http://[::1]:11434",
+            "https://127.0.0.1",
+        ] {
+            assert!(is_loopback_url(local), "{local}");
+        }
+        for remote in [
+            "http://192.168.1.50:11434",
+            "https://ollama.com",
+            "http://localhost.example.com:11434",
+            "http://127.0.0.1.example.com",
+            "file:///tmp/x",
+            "not a url",
+        ] {
+            assert!(!is_loopback_url(remote), "{remote}");
+        }
+    }
+
+    #[test]
+    fn same_origin_compares_scheme_host_and_port() {
+        assert!(same_origin(
+            "http://127.0.0.1:11434",
+            "http://127.0.0.1:11434/api/tags"
+        ));
+        assert!(same_origin("https://h.example", "https://h.example:443/x"));
+        assert!(!same_origin(
+            "http://127.0.0.1:11434",
+            "http://127.0.0.1:11435"
+        ));
+        assert!(!same_origin("http://h.example", "https://h.example"));
+        assert!(!same_origin("http://a.example", "http://b.example"));
+        assert!(!same_origin("not a url", "not a url"));
     }
 
     #[test]

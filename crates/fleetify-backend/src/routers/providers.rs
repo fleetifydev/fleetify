@@ -1737,7 +1737,8 @@ async fn check_ollama(base_url: Option<&str>) -> Value {
     let cli_present = ollama_cli_present();
     let down = |base: &str| json!({ "running": false, "installed": ollama_installed(false, cli_present), "models": [], "base_url": base });
     let url = format!("{}/api/tags", base.trim_end_matches('/'));
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy, so the key never crosses one.
+    let client = match fleetify_core::tls::client_builder_for(base)
         .timeout(Duration::from_secs(2))
         .build()
     {

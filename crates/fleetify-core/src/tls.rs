@@ -138,6 +138,18 @@ pub fn credential_client() -> reqwest::Client {
         .expect("a client with prebuilt TLS settings builds")
 }
 
+/// A client builder for a service the user points the app at, such as an
+/// Ollama server: [`crate::loopback::http_client_builder`] when `base` is on
+/// this machine ([`crate::loopback::is_loopback_url`]), so what goes to it
+/// never crosses a proxy, and [`credential_client_builder`] otherwise.
+pub fn client_builder_for(base: &str) -> reqwest::ClientBuilder {
+    if crate::loopback::is_loopback_url(base) {
+        crate::loopback::http_client_builder()
+    } else {
+        credential_client_builder()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
