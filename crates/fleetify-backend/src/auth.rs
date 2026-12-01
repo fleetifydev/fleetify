@@ -463,27 +463,41 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
         .fetch_optional(pool)
         .await?
     {
-        let mut changed = false;
-        if let Some(e) = &principal.email {
-            if user.email.as_deref() != Some(e.as_str()) {
-                user.email = Some(e.clone());
-                changed = true;
-            }
-        }
         if let Some(n) = &principal.name {
             if user.name.as_deref() != Some(n.as_str()) {
+                sqlx::query("UPDATE users SET name = ?, updated_at = ? WHERE id = ?")
+                    .bind(n)
+                    .bind(now_rfc3339())
+                    .bind(&user.id)
+                    .execute(pool)
+                    .await?;
                 user.name = Some(n.clone());
-                changed = true;
             }
         }
-        if changed {
-            sqlx::query("UPDATE users SET email = ?, name = ?, updated_at = ? WHERE id = ?")
-                .bind(&user.email)
-                .bind(&user.name)
+        // A new email is saved only when the token doesn't call it
+        // unverified, and only when no other row holds it: emails are unique,
+        // and a sign-in must never fail on one. Either way the user keeps the
+        // email they have.
+        if let Some(e) = &principal.email {
+            if user.email.as_deref() != Some(e.as_str()) && !email_marked_unverified(principal) {
+                let saved = sqlx::query(
+                    "UPDATE users SET email = ?, updated_at = ? WHERE id = ? \
+                     AND NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND id != ?)",
+                )
+                .bind(e)
                 .bind(now_rfc3339())
                 .bind(&user.id)
+                .bind(e)
+                .bind(&user.id)
                 .execute(pool)
-                .await?;
+                .await;
+                match saved {
+                    Ok(done) if done.rows_affected() == 1 => user.email = Some(e.clone()),
+                    Ok(_) => {}
+                    Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
         }
         return Ok(user);
     }
@@ -502,11 +516,7 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
             // A token that says its email isn't verified doesn't get the
             // account that email names: an unverified address may be
             // someone else's. Tokens without the claim link as before.
-            if principal
-                .raw_claims
-                .get("email_verified")
-                .is_some_and(|v| v != &serde_json::Value::Bool(true))
-            {
+            if email_marked_unverified(principal) {
                 new_email = None;
             } else {
                 legacy.external_sub = Some(principal.sub.clone());
@@ -557,6 +567,15 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether the token says its email isn't verified: an `email_verified`
+/// claim that isn't `true`. A token without the claim says nothing.
+fn email_marked_unverified(principal: &Principal) -> bool {
+    principal
+        .raw_claims
+        .get("email_verified")
+        .is_some_and(|v| v != &serde_json::Value::Bool(true))
 }
 
 pub async fn resolve_user_from_token(
@@ -782,6 +801,85 @@ mod tests {
             assert!(cache.get_signing_key("k1").await.unwrap().is_some());
             assert_eq!(ok.received_requests().await.unwrap().len(), 1);
         }
+    }
+
+    fn principal(sub: &str, email: &str, verified: Option<bool>) -> Principal {
+        let mut claims = serde_json::json!({ "sub": sub, "email": email });
+        if let Some(v) = verified {
+            claims["email_verified"] = serde_json::json!(v);
+        }
+        Principal {
+            sub: sub.into(),
+            email: Some(email.into()),
+            name: None,
+            raw_claims: claims,
+        }
+    }
+
+    async fn email_of(pool: &SqlitePool, id: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT email FROM users WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_user_not_linked_to_the_legacy_row_with_their_email_signs_in_again() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id,name,email,external_sub,created_at) \
+             VALUES ('legacy','Old','a@b.com',NULL,'2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let p = principal("new-sub", "a@b.com", Some(false));
+        let first = resolve_user(&p, &pool).await.unwrap();
+        // Every later request resolves the same user, without taking the
+        // email the legacy row holds.
+        for _ in 0..2 {
+            let again = resolve_user(&p, &pool).await.unwrap();
+            assert_eq!(again.id, first.id);
+        }
+        assert_eq!(email_of(&pool, &first.id).await, None);
+        assert_eq!(email_of(&pool, "legacy").await.as_deref(), Some("a@b.com"));
+    }
+
+    #[tokio::test]
+    async fn a_known_user_keeps_their_email_when_the_new_one_is_unverified_or_taken() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        for (id, email, sub) in [("u1", "one@b.com", "s1"), ("u2", "two@b.com", "s2")] {
+            sqlx::query(
+                "INSERT INTO users (id,name,email,external_sub,created_at) \
+                 VALUES (?,NULL,?,?,'2026-01-01T00:00:00Z')",
+            )
+            .bind(id)
+            .bind(email)
+            .bind(sub)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // Unverified: not saved.
+        let u = resolve_user(&principal("s1", "new@b.com", Some(false)), &pool)
+            .await
+            .unwrap();
+        assert_eq!(u.id, "u1");
+        assert_eq!(email_of(&pool, "u1").await.as_deref(), Some("one@b.com"));
+        // Another row's email: the old one stays, and the request goes on.
+        for verified in [Some(true), None] {
+            let u = resolve_user(&principal("s1", "two@b.com", verified), &pool)
+                .await
+                .unwrap();
+            assert_eq!(u.id, "u1");
+            assert_eq!(email_of(&pool, "u1").await.as_deref(), Some("one@b.com"));
+        }
+        // A verified new address is saved.
+        resolve_user(&principal("s1", "new@b.com", Some(true)), &pool)
+            .await
+            .unwrap();
+        assert_eq!(email_of(&pool, "u1").await.as_deref(), Some("new@b.com"));
     }
 
     #[tokio::test]
