@@ -483,6 +483,9 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
         return Ok(user);
     }
 
+    // The email the new row gets: none when it belongs to a legacy row this
+    // sign-in may not take over, since emails are unique.
+    let mut new_email = principal.email.clone();
     if let Some(email) = &principal.email {
         if let Some(mut legacy) = sqlx::query_as::<_, User>(
             "SELECT * FROM users WHERE email = ? AND external_sub IS NULL",
@@ -491,16 +494,29 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
         .fetch_optional(pool)
         .await?
         {
-            legacy.external_sub = Some(principal.sub.clone());
-            legacy.name = principal.name.clone().or(legacy.name);
-            sqlx::query("UPDATE users SET external_sub = ?, name = ?, updated_at = ? WHERE id = ?")
+            // A token that says its email isn't verified doesn't get the
+            // account that email names: an unverified address may be
+            // someone else's. Tokens without the claim link as before.
+            if principal
+                .raw_claims
+                .get("email_verified")
+                .is_some_and(|v| v != &serde_json::Value::Bool(true))
+            {
+                new_email = None;
+            } else {
+                legacy.external_sub = Some(principal.sub.clone());
+                legacy.name = principal.name.clone().or(legacy.name);
+                sqlx::query(
+                    "UPDATE users SET external_sub = ?, name = ?, updated_at = ? WHERE id = ?",
+                )
                 .bind(&legacy.external_sub)
                 .bind(&legacy.name)
                 .bind(now_rfc3339())
                 .bind(&legacy.id)
                 .execute(pool)
                 .await?;
-            return Ok(legacy);
+                return Ok(legacy);
+            }
         }
     }
 
@@ -512,7 +528,7 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
     )
     .bind(&id)
     .bind(&principal.name)
-    .bind(&principal.email)
+    .bind(&new_email)
     .bind(&principal.sub)
     .bind(&created_at)
     .execute(pool)
@@ -748,6 +764,53 @@ mod tests {
             }
             assert!(cache.get_signing_key("k1").await.unwrap().is_some());
             assert_eq!(ok.received_requests().await.unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_legacy_user_is_linked_only_by_an_email_not_marked_unverified() {
+        for (verified, links) in [
+            (Some(serde_json::json!(false)), false),
+            (Some(serde_json::json!("true")), false),
+            (Some(serde_json::json!(true)), true),
+            // Tokens without the claim link as they did.
+            (None, true),
+        ] {
+            let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+            sqlx::query(
+                "INSERT INTO users (id,name,email,external_sub,created_at) \
+                 VALUES ('legacy','Old','a@b.com',NULL,'2026-01-01T00:00:00Z')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let mut claims = serde_json::json!({ "sub": "new-sub", "email": "a@b.com" });
+            if let Some(v) = &verified {
+                claims["email_verified"] = v.clone();
+            }
+            let principal = Principal {
+                sub: "new-sub".into(),
+                email: Some("a@b.com".into()),
+                name: None,
+                raw_claims: claims,
+            };
+            let user = resolve_user(&principal, &pool).await;
+            if links {
+                assert_eq!(user.unwrap().id, "legacy", "email_verified {verified:?}");
+            } else {
+                // Not linked: a user of its own, who can still sign in.
+                assert_ne!(
+                    user.unwrap().id,
+                    "legacy",
+                    "email_verified {verified:?} linked the legacy user"
+                );
+                let sub: Option<String> =
+                    sqlx::query_scalar("SELECT external_sub FROM users WHERE id = 'legacy'")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(sub, None, "email_verified {verified:?}");
+            }
         }
     }
 

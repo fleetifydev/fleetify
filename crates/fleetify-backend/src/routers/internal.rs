@@ -168,15 +168,26 @@ async fn memory_list(
     Ok(Json(Value::Array(notes)))
 }
 
-/// Loopback-only: list every HTTP provider account (the ones whose API key
-/// lives in the OS keychain). The Tauri shell calls this during
+/// Query for `GET /api/internal/accounts/http`: the signed-in user's OIDC
+/// `sub`, which the shell knows.
+#[derive(Deserialize)]
+struct HttpAccountsQuery {
+    #[serde(default)]
+    sub: String,
+}
+
+/// Loopback-only: list the signed-in user's HTTP provider accounts (the ones
+/// whose API key lives in the OS keychain), and the unclaimed ones every user
+/// sees (`accounts::list`). The Tauri shell calls this during
 /// `reload_backend` to learn which `(provider_id, account_id)` keychain
 /// entries to read and push back as labeled keys. Returns metadata only — no
-/// secrets (the shell already holds the keychain). Spans all users; the
-/// keychain lookup naturally scopes to what actually exists.
+/// secrets (the shell already holds the keychain). No `sub`, or one no user
+/// here has, lists nothing: another user's accounts never go into the key
+/// cache.
 async fn http_accounts(
     State(st): State<AppState>,
     headers: HeaderMap,
+    Query(q): Query<HttpAccountsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let presented = headers
         .get("x-fleet-internal")
@@ -185,9 +196,22 @@ async fn http_accounts(
     if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(ApiError::Forbidden("internal-secret mismatch".into()));
     }
+    let sub = q.sub.trim();
+    let user_id: Option<String> = if sub.is_empty() {
+        None
+    } else {
+        sqlx::query_scalar("SELECT id FROM users WHERE external_sub = ?")
+            .bind(sub)
+            .fetch_optional(&st.auth.pool)
+            .await?
+    };
+    let Some(user_id) = user_id else {
+        return Ok(Json(json!({ "accounts": [] })));
+    };
     let rows = sqlx::query_as::<_, crate::models::account::Account>(
-        "SELECT * FROM accounts WHERE kind = 'http'",
+        "SELECT * FROM accounts WHERE kind = 'http' AND (user_id = ? OR user_id IS NULL)",
     )
+    .bind(&user_id)
     .fetch_all(&st.auth.pool)
     .await?;
     // The default ("main") account lives in the per-provider override table, not
@@ -196,9 +220,11 @@ async fn http_accounts(
     let mut accounts: Vec<Value> = Vec::with_capacity(rows.len());
     for a in rows {
         let default_id: Option<String> = sqlx::query_scalar(
-            "SELECT account_id FROM provider_default_account WHERE provider_id = ? LIMIT 1",
+            "SELECT account_id FROM provider_default_account \
+             WHERE provider_id = ? AND user_id = ? LIMIT 1",
         )
         .bind(&a.provider_id)
+        .bind(&user_id)
         .fetch_optional(&st.auth.pool)
         .await
         .ok()
@@ -1592,6 +1618,117 @@ mod tests {
                 .unwrap();
             let resp = app.clone().oneshot(req).await.unwrap();
             assert_eq!(resp.status(), 400, "{uri} with the secret");
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_from_another_users_session_on_the_project_is_not_recalled() {
+        let (app, pool, _sm) = build_app("s").await;
+        // Another user's session on the caller's project, with a note.
+        let theirs = "dddddddd-0000-0000-0000-000000000004";
+        sqlx::query(
+            "INSERT INTO sessions \
+             (id,title,project_path,group_path,tool,command,status,\
+              use_worktree,permission_mode,session_mode,pinned,order_idx,\
+              budget_used,created_at,user_id) \
+             VALUES (?,'Theirs',?,'','claude-code','','idle',1,'default','new',0,0,0.0,?,'user-2')",
+        )
+        .bind(theirs)
+        .bind(format!("/tmp/{CALLER}"))
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let resp = app
+            .clone()
+            .oneshot(memory_post(
+                Some("s"),
+                json!({ "caller_session_id": theirs, "title": "theirs", "content": "c" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+
+        let resp = app
+            .oneshot(memory_get(Some("s"), &[("caller_session_id", CALLER)]))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(json_body(resp).await, json!([]));
+    }
+
+    async fn http_accounts_for(app: &axum::Router, query: &str) -> Value {
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/api/internal/accounts/http{query}"))
+            .header("X-Fleet-Internal", "s")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        json_body(resp).await
+    }
+
+    #[tokio::test]
+    async fn the_http_account_list_is_the_signed_in_users() {
+        let (app, pool, _sm) = build_app("s").await;
+        for (id, sub) in [("user-1", "sub-1"), ("user-2", "sub-2")] {
+            sqlx::query(
+                "INSERT INTO users (id,name,email,external_sub,created_at) VALUES (?,NULL,NULL,?,?)",
+            )
+            .bind(id)
+            .bind(sub)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (id, user) in [
+            ("acc-mine", Some("user-1")),
+            ("acc-theirs", Some("user-2")),
+            ("acc-legacy", None),
+        ] {
+            sqlx::query(
+                "INSERT INTO accounts (id,user_id,provider_id,label,kind,home_dir,is_default,created_at) \
+                 VALUES (?,?,'openai','L','http',NULL,0,'2026-01-01T00:00:00Z')",
+            )
+            .bind(id)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // The other user's main account for the provider isn't the caller's.
+        sqlx::query(
+            "INSERT INTO provider_default_account (user_id,provider_id,account_id) \
+             VALUES ('user-2','openai','acc-legacy')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let listed = http_accounts_for(&app, "?sub=sub-1").await;
+        let mut ids: Vec<(&str, bool)> = listed["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                (
+                    a["account_id"].as_str().unwrap(),
+                    a["is_default"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        ids.sort();
+        assert_eq!(ids, [("acc-legacy", false), ("acc-mine", false)]);
+
+        // Nobody named, or nobody this backend knows: nothing.
+        for query in ["", "?sub=", "?sub=sub-unknown"] {
+            assert_eq!(
+                http_accounts_for(&app, query).await,
+                json!({ "accounts": [] }),
+                "{query}"
+            );
         }
     }
 }
