@@ -334,7 +334,7 @@ async fn a_socket_upgrade_takes_the_token_in_its_query() {
     let socket_url = format!("ws://{}/ws/browser-url", server.addr());
 
     let with_token = format!("{socket_url}?{API_TOKEN_QUERY}={}", server.token.as_str());
-    let (socket, response) = tokio_tungstenite::connect_async(with_token)
+    let (socket, response) = fleetify_backend::websocket::connect(with_token)
         .await
         .unwrap_or_else(|e| {
             panic!(
@@ -345,7 +345,7 @@ async fn a_socket_upgrade_takes_the_token_in_its_query() {
     assert_eq!(response.status(), 101);
     drop(socket);
 
-    match tokio_tungstenite::connect_async(socket_url).await {
+    match fleetify_backend::websocket::connect(socket_url).await {
         Err(WsError::Http(resp)) => assert_eq!(resp.status(), 403),
         Err(e) => panic!(
             "the upgrade without a token failed another way: {}",

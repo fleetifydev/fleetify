@@ -273,7 +273,7 @@ pub enum Outcome {
 /// addresses. There is no proxy, because a proxy would resolve the name
 /// itself and dial whatever it found.
 fn icon_client() -> Option<reqwest::Client> {
-    reqwest::Client::builder()
+    fleetify_core::tls::http_client_builder()
         .timeout(FETCH_TIMEOUT)
         .user_agent("Fleet-Marketplace/0.1")
         // A redirect could land anywhere, so an icon behind one is not inlined.
@@ -964,7 +964,7 @@ mod tests {
         let (addr, dials) = hang_up_listener().await;
         let host = "failing-icons.example";
         // No proxy: an HTTPS_PROXY in the environment would bypass `resolve`.
-        let client = reqwest::Client::builder()
+        let client = fleetify_core::tls::http_client_builder()
             .no_proxy()
             .resolve(host, addr)
             .build()
@@ -1404,7 +1404,10 @@ mod tests {
     /// A client that ignores any proxy set in the environment, so a test
     /// talks to its local server and nothing else.
     fn direct_client() -> reqwest::Client {
-        reqwest::Client::builder().no_proxy().build().unwrap()
+        fleetify_core::tls::http_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap()
     }
 
     #[tokio::test]

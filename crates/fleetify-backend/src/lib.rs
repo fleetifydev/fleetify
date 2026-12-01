@@ -22,6 +22,7 @@ pub mod studio;
 #[cfg(test)]
 pub mod test_support;
 pub mod ui;
+pub mod websocket;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -291,6 +292,10 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     if should_load_dotenv(!cfg!(debug_assertions)) {
         let _ = dotenvy::dotenv();
     }
+    // Read the system's certificate store now, off this task, so the first
+    // outbound request doesn't wait for it (slow on macOS). After the
+    // `.env` load, which may set `SSL_CERT_FILE` in a debug build.
+    fleetify_core::tls::preload_in_background();
 
     // Lifespan parity: one-shot ~/.fleet → ~/.fleetify migration.
     services::migration::migrate_fleet_to_fleetify();

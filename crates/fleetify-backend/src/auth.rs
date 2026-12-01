@@ -297,7 +297,7 @@ impl JwksCache {
     }
 
     async fn fetch(&self) -> Result<JwksDoc, AuthError> {
-        let resp = reqwest::Client::new()
+        let resp = fleetify_core::tls::http_client()
             .get(&self.url)
             .timeout(Duration::from_secs(10))
             .send()

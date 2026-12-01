@@ -218,7 +218,7 @@ async fn transcribe_broker(wav: Vec<u8>, language: &str, model: &str, prompt: &s
         audio_bytes,
         "broker request →"
     );
-    match reqwest::Client::new()
+    match fleetify_core::tls::http_client()
         .post(&url)
         .bearer_auth(&bearer)
         .multipart(form)
@@ -337,7 +337,7 @@ async fn transcribe_byok(wav: Vec<u8>, language: &str, model: &str, prompt: &str
         form = form.text("prompt", prompt.to_string());
     }
 
-    match reqwest::Client::new()
+    match fleetify_core::tls::http_client()
         .post(endpoint)
         .bearer_auth(&key)
         .multipart(form)
