@@ -1017,8 +1017,8 @@ pub async fn ensure_ready(
     let _ = run_docker(&["rm", "-f", &name], 20).await;
 
     let workdir_path = std::path::Path::new(host_workdir);
-    super::git_paths::prepare_worktree_folder(workdir_path);
     let facts = super::git_paths::read_config_facts(workdir_path).await;
+    super::git_paths::prepare(workdir_path, &facts);
     let readonly = super::git_paths::readonly_paths(workdir_path, &facts);
     for note in &readonly.notes {
         report(tx, "start", note.clone(), None);

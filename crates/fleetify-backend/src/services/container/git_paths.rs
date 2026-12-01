@@ -29,6 +29,11 @@ pub struct GitConfigFacts {
     /// Every config file that contributed a value (`.git/config`, the
     /// global one, and whatever `include.path` pulled in).
     pub config_files: Vec<PathBuf>,
+    /// Every file an `include.path` or `includeIf.<condition>.path` names,
+    /// whether or not it exists or its condition holds today.
+    pub include_files: Vec<PathBuf>,
+    /// Each submodule's `.git` file, from `.gitmodules` as git reads it.
+    pub submodule_git_files: Vec<PathBuf>,
 }
 
 /// What to mount read-only, and what to tell the user about.
@@ -57,6 +62,9 @@ pub fn readonly_paths(workdir: &Path, facts: &GitConfigFacts) -> ReadonlyPlan {
     };
     let dot_git = workdir.join(".git");
     let mut found: Vec<PathBuf> = vec![dot_git.clone()];
+    // Paths `prepare` makes when they are missing, so one still missing is
+    // worth a note.
+    let mut expected: Vec<PathBuf> = Vec::new();
 
     // The repository folder: `.git` itself, or the folder a `.git` file
     // points at.
@@ -93,17 +101,17 @@ pub fn readonly_paths(workdir: &Path, facts: &GitConfigFacts) -> ReadonlyPlan {
     }
 
     // Submodules, one level deep: each one's `.git` file.
-    if let Ok(text) = std::fs::read_to_string(workdir.join(".gitmodules")) {
-        for path in gitmodules_paths(&text) {
-            found.push(join_rel(workdir, &path).join(".git"));
-        }
-    }
-
-    found.extend(facts.hooks_path.iter().cloned());
+    found.extend(facts.submodule_git_files.iter().cloned());
     found.extend(facts.config_files.iter().cloned());
+    expected.extend(facts.hooks_path.iter().cloned());
+    expected.extend(facts.include_files.iter().cloned());
 
     let mut rels: Vec<String> = Vec::new();
-    for path in &found {
+    let listed = found
+        .iter()
+        .map(|p| (p, false))
+        .chain(expected.iter().map(|p| (p, true)));
+    for (path, is_expected) in listed {
         match place(workdir, &root, path) {
             Place::Inside(rel) if rel.contains(':') => note(
                 &mut plan.notes,
@@ -118,6 +126,13 @@ pub fn readonly_paths(workdir: &Path, facts: &GitConfigFacts) -> ReadonlyPlan {
                 format!(
                     "`{rel}` leads outside the project through a link, so it isn't mounted \
                      into the container."
+                ),
+            ),
+            Place::Missing(rel) if is_expected => note(
+                &mut plan.notes,
+                format!(
+                    "`{rel}` isn't there and couldn't be made, so it isn't read-only in the \
+                     container."
                 ),
             ),
             Place::Outside | Place::Missing(_) => {}
@@ -251,25 +266,6 @@ fn gitdir_target(dot_git_file: &Path) -> Option<PathBuf> {
     Some(resolve_config_path(value, dot_git_file.parent()?))
 }
 
-/// The `path = …` values of a `.gitmodules` file. A quoted value runs to
-/// its closing quote; an unquoted one stops at a `#` or `;` comment.
-fn gitmodules_paths(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            if key.trim() != "path" {
-                return None;
-            }
-            let value = value.trim();
-            let value = match value.strip_prefix('"') {
-                Some(rest) => rest.split('"').next().unwrap_or(""),
-                None => value.split(['#', ';']).next().unwrap_or("").trim(),
-            };
-            (!value.is_empty()).then(|| value.to_string())
-        })
-        .collect()
-}
-
 /// A path from git config or a git pointer file: absolute as it stands,
 /// relative to `base` otherwise.
 pub fn resolve_config_path(value: &str, base: &Path) -> PathBuf {
@@ -283,8 +279,9 @@ pub fn resolve_config_path(value: &str, base: &Path) -> PathBuf {
 
 /// The config files named by `git config --list --show-origin --name-only
 /// -z`, whose output alternates `file:<path>` and a key, NUL-separated. A
-/// relative path is relative to `cwd`, the folder git ran in. Origins that
-/// aren't files (`command line:`, `blob:`) are skipped.
+/// relative path is relative to `cwd`, the top of the checkout, where git
+/// works from. Origins that aren't files (`command line:`, `blob:`) are
+/// skipped.
 pub fn config_origin_files(output: &str, cwd: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut fields = output.split('\0');
@@ -300,58 +297,277 @@ pub fn config_origin_files(output: &str, cwd: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// On a repository's main checkout, make sure Fleetify's worktree folder
-/// exists before the container starts, so [`readonly_paths`] lists it and
-/// the worktrees later sessions add there are covered. An empty folder is
-/// invisible to git. A worktree's own worktrees live in the main checkout,
-/// so nothing is made there.
-pub fn prepare_worktree_folder(workdir: &Path) {
+/// Make, on the host, what [`readonly_paths`] should find but is missing,
+/// so it goes in read-only instead of being left for the container to
+/// create:
+///
+/// - on a repository's main checkout, Fleetify's worktree folder, so the
+///   worktrees later sessions add there are covered (a worktree's own
+///   worktrees live in the main checkout);
+/// - the `core.hooksPath` folder;
+/// - an empty file for each include directive's target, kept out of `git
+///   status` and `git add -A` through `.git/info/exclude`.
+///
+/// Only inside the project, and only through real folders: nothing is made
+/// through a link, so nothing is made outside it. An empty folder is
+/// invisible to git, and an empty config file sets nothing.
+pub fn prepare(workdir: &Path, facts: &GitConfigFacts) {
+    let Ok(root) = std::fs::canonicalize(workdir) else {
+        return;
+    };
     if workdir.join(".git").is_dir() {
-        let _ = std::fs::create_dir_all(workdir.join(WORKTREES_DIRNAME));
+        make_inside(&root, WORKTREES_DIRNAME, Kind::Folder);
     }
+    let inside = |path: &Path| lexical_rel(workdir, &root, path).filter(|r| !r.is_empty());
+    if let Some(rel) = facts.hooks_path.as_deref().and_then(inside) {
+        make_inside(&root, &rel, Kind::Folder);
+    }
+    for rel in facts.include_files.iter().filter_map(|f| inside(f)) {
+        if make_inside(&root, &rel, Kind::File) == Made::Created {
+            exclude_from_status(&root, &rel);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Folder,
+    File,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Made {
+    Existed,
+    Created,
+    Refused,
+}
+
+/// Make `rel` under `root` (a folder, or an empty file), with any folders
+/// on the way, unless something is there already. Refused when a step on
+/// the way is a link or a file.
+fn make_inside(root: &Path, rel: &str, kind: Kind) -> Made {
+    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+    let Some((last, dirs)) = parts.split_last() else {
+        return Made::Refused;
+    };
+    let mut path = root.to_path_buf();
+    for part in dirs {
+        if matches!(*part, "." | "..") {
+            return Made::Refused;
+        }
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Made::Refused,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::create_dir(&path).is_err() {
+                    return Made::Refused;
+                }
+            }
+            Err(_) => return Made::Refused,
+        }
+    }
+    path.push(last);
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return Made::Existed;
+    }
+    let made = match kind {
+        Kind::Folder => std::fs::create_dir(&path).is_ok(),
+        Kind::File => std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .is_ok(),
+    };
+    if made {
+        Made::Created
+    } else {
+        Made::Refused
+    }
+}
+
+/// Keep a placeholder Fleetify made out of `git status` and `git add -A`
+/// through `.git/info/exclude`, which is local and never committed, as
+/// `worktree::ensure_worktrees_ignored` does for the worktree folder. Only
+/// in a real `.git` folder, never through a link, and only for a name that
+/// needs no escaping as a pattern; any other placeholder stays visible.
+fn exclude_from_status(root: &Path, rel: &str) {
+    let plain = !rel.starts_with(' ')
+        && !rel.ends_with(' ')
+        && !rel
+            .chars()
+            .any(|c| matches!(c, '*' | '?' | '[' | ']' | '\\' | '!' | '#') || c.is_control());
+    if !plain {
+        return;
+    }
+    let real_dir = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+    };
+    let git = root.join(".git");
+    let info = git.join("info");
+    if !real_dir(&git) {
+        return;
+    }
+    if !real_dir(&info) && std::fs::create_dir(&info).is_err() {
+        return;
+    }
+    let exclude = info.join("exclude");
+    if std::fs::symlink_metadata(&exclude).is_ok_and(|m| !m.is_file()) {
+        return;
+    }
+    let line = format!("/{rel}");
+    let mut body = std::fs::read_to_string(&exclude).unwrap_or_default();
+    if body.lines().any(|l| l.trim_end() == line) {
+        return;
+    }
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    body.push_str(&line);
+    body.push('\n');
+    let _ = std::fs::write(&exclude, body);
+}
+
+/// The files the include directives name, from `git config -z
+/// --show-origin --type=path --get-regexp '^include(if\..*)?\.path$'`,
+/// whose output is `file:<origin>` then `<key>\n<value>`, NUL-separated. A
+/// relative value is relative to the config file that holds it, and a
+/// relative origin to `base`, the top of the checkout. Directives that
+/// don't come from a file are skipped.
+pub fn include_files(output: &str, base: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut fields = output.split('\0');
+    while let Some(origin) = fields.next() {
+        let Some(entry) = fields.next() else {
+            break;
+        };
+        let Some(origin) = origin.strip_prefix("file:").filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        let Some((_key, value)) = entry.split_once('\n').filter(|(_, v)| !v.is_empty()) else {
+            continue;
+        };
+        let origin = resolve_config_path(origin, base);
+        let Some(dir) = origin.parent() else {
+            continue;
+        };
+        let path = resolve_config_path(value, dir);
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// Each submodule's `.git` file, from `git config -z -f .gitmodules
+/// --get-regexp '^submodule\..*\.path$'`, whose output is `<key>\n<path>`,
+/// NUL-separated, with paths relative to `top`, the top of the checkout.
+pub fn submodule_git_files(output: &str, top: &Path) -> Vec<PathBuf> {
+    output
+        .split('\0')
+        .filter_map(|entry| {
+            let (_key, path) = entry.split_once('\n')?;
+            (!path.is_empty()).then(|| top.join(path).join(".git"))
+        })
+        .collect()
+}
+
+/// The inherited variables that would make the host-side reads look at
+/// another repository or other config: `GIT_DIR`, `GIT_WORK_TREE`,
+/// `GIT_COMMON_DIR`, and every `GIT_CONFIG*` (`GIT_CONFIG`, `_GLOBAL`,
+/// `_SYSTEM`, `_COUNT` with its `_KEY_n` / `_VALUE_n`, `_PARAMETERS`).
+pub fn git_env_to_drop<I: IntoIterator<Item = std::ffi::OsString>>(
+    names: I,
+) -> Vec<std::ffi::OsString> {
+    names
+        .into_iter()
+        .filter(|name| {
+            let name = name.to_string_lossy().to_ascii_uppercase();
+            name.starts_with("GIT_CONFIG")
+                || matches!(
+                    name.as_str(),
+                    "GIT_DIR" | "GIT_WORK_TREE" | "GIT_COMMON_DIR"
+                )
+        })
+        .collect()
 }
 
 /// Read [`GitConfigFacts`] for `workdir` from the host's git: the
 /// effective `core.hooksPath` (global included) and the config files that
 /// contributed. Config reads only. Anything git can't answer is left out.
 pub async fn read_config_facts(workdir: &Path) -> GitConfigFacts {
-    let hooks = git_read(
+    // Git works from the top of the checkout: relative hooks paths and
+    // relative origins are relative to it, not to the session's folder.
+    let top = git_read(workdir, &["rev-parse", "--show-toplevel"])
+        .await
+        .map(|t| PathBuf::from(t.trim()))
+        .filter(|t| !t.as_os_str().is_empty())
+        .unwrap_or_else(|| workdir.to_path_buf());
+    let hooks_path = git_read(
         workdir,
         &["config", "--type=path", "--get", "core.hooksPath"],
     )
     .await
     .map(|v| v.trim().to_string())
-    .filter(|v| !v.is_empty());
-    let hooks_path = match hooks {
-        Some(value) if Path::new(&value).is_absolute() => Some(PathBuf::from(value)),
-        Some(value) => {
-            // Git runs hooks from the top of the working tree, so a relative
-            // hooks path is relative to it.
-            let top = git_read(workdir, &["rev-parse", "--show-toplevel"])
-                .await
-                .map(|t| PathBuf::from(t.trim()))
-                .filter(|t| !t.as_os_str().is_empty())
-                .unwrap_or_else(|| workdir.to_path_buf());
-            Some(resolve_config_path(&value, &top))
-        }
-        None => None,
-    };
+    .filter(|v| !v.is_empty())
+    .map(|v| resolve_config_path(&v, &top));
     let config_files = git_read(
         workdir,
         &["config", "--list", "--show-origin", "--name-only", "-z"],
     )
     .await
-    .map(|out| config_origin_files(&out, workdir))
+    .map(|out| config_origin_files(&out, &top))
     .unwrap_or_default();
+    let include_files = git_read(
+        workdir,
+        &[
+            "config",
+            "-z",
+            "--show-origin",
+            "--type=path",
+            "--get-regexp",
+            r"^include(if\..*)?\.path$",
+        ],
+    )
+    .await
+    .map(|out| include_files(&out, &top))
+    .unwrap_or_default();
+    let gitmodules = top.join(".gitmodules");
+    let submodule_git_files = if gitmodules.is_file() {
+        git_read(
+            workdir,
+            &[
+                "config",
+                "-z",
+                "-f",
+                &gitmodules.to_string_lossy(),
+                "--get-regexp",
+                r"^submodule\..*\.path$",
+            ],
+        )
+        .await
+        .map(|out| submodule_git_files(&out, &top))
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     GitConfigFacts {
         hooks_path,
         config_files,
+        include_files,
+        submodule_git_files,
     }
 }
 
 /// One read-only git query in `workdir`: its stdout when it succeeds.
 async fn git_read(workdir: &Path, args: &[&str]) -> Option<String> {
-    let child = fleetify_core::process::tokio_command("git")
+    let mut cmd = fleetify_core::process::tokio_command("git");
+    for name in git_env_to_drop(std::env::vars_os().map(|(name, _)| name)) {
+        cmd.env_remove(name);
+    }
+    let child = cmd
         .arg("-C")
         .arg(workdir)
         .args(args)
@@ -420,17 +636,16 @@ mod tests {
     }
 
     /// The default `.git/hooks` is already covered by `.git`; a folder
-    /// outside the workspace, a missing one, or the workspace itself is not
-    /// listed. Mounting the workspace read-only would stop the agent.
+    /// outside the workspace, or the workspace itself, is not listed.
+    /// Mounting the workspace read-only would stop the agent.
     #[test]
-    fn hooks_folders_outside_missing_covered_or_the_root_are_not_listed() {
+    fn hooks_folders_outside_covered_or_the_root_are_not_listed() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
         let outside = tempfile::tempdir().unwrap();
         for hooks in [
             dir.path().join(".git/hooks"),
             outside.path().to_path_buf(),
-            dir.path().join("no-such-folder"),
             dir.path().to_path_buf(),
         ] {
             let facts = GitConfigFacts {
@@ -534,15 +749,15 @@ mod tests {
             "gitdir: ../../.git/modules/b\n",
         );
         fs::create_dir_all(root.join("libs/nogit")).unwrap();
-        write(
-            &root.join(".gitmodules"),
-            "[submodule \"a\"]\n\tpath = libs/a\n\turl = x\n\
-             [submodule \"b\"]\n\tpath = \"vendor/b c\"\n\
-             [submodule \"c\"]\n\tpath = libs/nogit\n\
-             [submodule \"d\"]\n\tpath = ../escape\n",
-        );
+        let facts = GitConfigFacts {
+            submodule_git_files: ["libs/a", "vendor/b c", "libs/nogit", "../escape"]
+                .iter()
+                .map(|p| join_rel(root, p).join(".git"))
+                .collect(),
+            ..none()
+        };
         assert_eq!(
-            paths(root, &none()),
+            paths(root, &facts),
             [".git", "libs/a/.git", "vendor/b c/.git"]
         );
     }
@@ -613,17 +828,17 @@ mod tests {
     fn the_worktree_folder_is_made_only_on_a_main_checkout() {
         let repo = tempfile::tempdir().unwrap();
         fs::create_dir(repo.path().join(".git")).unwrap();
-        prepare_worktree_folder(repo.path());
+        prepare(repo.path(), &none());
         assert!(repo.path().join(".fleetify-worktrees").is_dir());
         assert_eq!(paths(repo.path(), &none()), [".fleetify-worktrees", ".git"]);
 
         let plain = tempfile::tempdir().unwrap();
-        prepare_worktree_folder(plain.path());
+        prepare(plain.path(), &none());
         assert!(!plain.path().join(".fleetify-worktrees").exists());
 
         let wt = tempfile::tempdir().unwrap();
         write(&wt.path().join(".git"), "gitdir: /elsewhere\n");
-        prepare_worktree_folder(wt.path());
+        prepare(wt.path(), &none());
         assert!(!wt.path().join(".fleetify-worktrees").exists());
     }
 
@@ -702,6 +917,249 @@ mod tests {
         assert_eq!(plan.paths, [".git"]);
         assert_eq!(plan.notes.len(), 1, "{:?}", plan.notes);
         assert!(plan.notes[0].contains("we:ird/_"), "{:?}", plan.notes);
+    }
+
+    /// A hooks folder that doesn't exist yet is made on the host first, so it
+    /// goes in read-only and the container can't create it with hooks of its
+    /// own. Never through a link: nothing is made outside the project.
+    #[test]
+    fn a_missing_hooks_folder_is_made_and_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        let facts = GitConfigFacts {
+            hooks_path: Some(dir.path().join(".husky/_")),
+            ..none()
+        };
+        prepare(dir.path(), &facts);
+        assert!(dir.path().join(".husky/_").is_dir());
+        let plan = readonly_paths(dir.path(), &facts);
+        assert!(
+            plan.paths.iter().any(|p| p == ".husky/_"),
+            "{:?}",
+            plan.paths
+        );
+        assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_made_through_a_link_that_leads_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".husky")).unwrap();
+        let facts = GitConfigFacts {
+            hooks_path: Some(dir.path().join(".husky/_")),
+            include_files: vec![dir.path().join(".husky/extra.inc")],
+            ..none()
+        };
+        prepare(dir.path(), &facts);
+        assert!(!outside.path().join("_").exists());
+        assert!(!outside.path().join("extra.inc").exists());
+        let plan = readonly_paths(dir.path(), &facts);
+        assert_eq!(plan.paths, [".fleetify-worktrees", ".git"]);
+        assert_eq!(plan.notes.len(), 2, "{:?}", plan.notes);
+    }
+
+    /// A hooks folder or include file that should be read-only and isn't
+    /// there (it couldn't be made) gets a note.
+    #[test]
+    fn a_missing_hooks_folder_or_include_file_gets_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        let facts = GitConfigFacts {
+            hooks_path: Some(dir.path().join("hooks")),
+            include_files: vec![dir.path().join("local.inc")],
+            ..none()
+        };
+        let plan = readonly_paths(dir.path(), &facts);
+        assert_eq!(plan.paths, [".git"]);
+        assert_eq!(plan.notes.len(), 2, "{:?}", plan.notes);
+        assert!(
+            plan.notes.iter().any(|n| n.contains("`hooks`")),
+            "{:?}",
+            plan.notes
+        );
+        assert!(
+            plan.notes.iter().any(|n| n.contains("`local.inc`")),
+            "{:?}",
+            plan.notes
+        );
+    }
+
+    /// Every file an include directive names goes in, active or not, there
+    /// or not: a missing one gets an empty placeholder, kept out of `git
+    /// status` and `git add -A` through `.git/info/exclude`.
+    #[test]
+    fn include_files_are_listed_even_when_missing_or_inactive() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join(".git")).unwrap();
+        write(&root.join("cfg/inactive.inc"), "[core]\n");
+        let facts = GitConfigFacts {
+            include_files: vec![root.join(".gitconfig.local"), root.join("cfg/inactive.inc")],
+            ..none()
+        };
+        prepare(root, &facts);
+        assert_eq!(
+            fs::read_to_string(root.join(".gitconfig.local")).unwrap(),
+            ""
+        );
+        let exclude = fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+        assert!(
+            exclude.lines().any(|l| l == "/.gitconfig.local"),
+            "{exclude}"
+        );
+        // An existing file is left as it is, and not excluded.
+        assert_eq!(
+            fs::read_to_string(root.join("cfg/inactive.inc")).unwrap(),
+            "[core]\n"
+        );
+        assert!(!exclude.contains("inactive.inc"), "{exclude}");
+        // Running again adds nothing twice.
+        prepare(root, &facts);
+        let again = fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+        assert_eq!(again.matches("/.gitconfig.local").count(), 1, "{again}");
+
+        let plan = readonly_paths(root, &facts);
+        assert_eq!(
+            plan.paths,
+            [
+                ".fleetify-worktrees",
+                ".git",
+                ".gitconfig.local",
+                "cfg/inactive.inc"
+            ]
+        );
+    }
+
+    /// `git config -z --show-origin --get-regexp` gives `file:<origin>`, then
+    /// `<key>\n<value>`. A relative value is relative to the file that holds
+    /// it; a relative origin, to the top of the checkout.
+    #[test]
+    fn include_directives_resolve_against_the_file_that_holds_them() {
+        let base = Path::new("/r");
+        let out = "file:.git/config\0include.path\n../.gitconfig\0\
+                   file:/home/me/.gitconfig\0includeif.gitdir:/x/.path\ninc/a\0\
+                   file:/home/me/.gitconfig\0include.path\n/abs/b\0\
+                   command line:\0include.path\nz\0";
+        assert_eq!(
+            include_files(out, base),
+            [
+                PathBuf::from("/r/.git/../.gitconfig"),
+                PathBuf::from("/home/me/inc/a"),
+                PathBuf::from("/abs/b"),
+            ]
+        );
+    }
+
+    /// `git config -z -f .gitmodules --get-regexp` gives `<key>\n<path>`.
+    #[test]
+    fn submodule_paths_come_from_gits_own_reading() {
+        let top = Path::new("/r");
+        let out = "submodule.a.b.path\nlibs/a\0submodule.c.path\nv/c d\0";
+        assert_eq!(
+            submodule_git_files(out, top),
+            [
+                PathBuf::from("/r/libs/a/.git"),
+                PathBuf::from("/r/v/c d/.git")
+            ]
+        );
+    }
+
+    /// The host-side reads drop what would point git elsewhere.
+    #[test]
+    fn inherited_git_variables_that_redirect_config_are_dropped() {
+        let names = [
+            "PATH",
+            "HOME",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_CONFIG",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_AUTHOR_NAME",
+        ];
+        let dropped: Vec<String> = git_env_to_drop(names.iter().map(std::ffi::OsString::from))
+            .into_iter()
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect();
+        for name in &names[2..12] {
+            assert!(
+                dropped.iter().any(|d| d == name),
+                "{name} kept: {dropped:?}"
+            );
+        }
+        for kept in ["PATH", "HOME", "GIT_AUTHOR_NAME"] {
+            assert!(!dropped.iter().any(|d| d == kept), "{kept} dropped");
+        }
+    }
+
+    /// Against the real git, from a subfolder of the checkout: origins are
+    /// relative to the top, every include directive is listed (an inactive
+    /// one too), and `.gitmodules` is read the way git reads it, keys in any
+    /// case.
+    #[tokio::test]
+    async fn facts_come_from_git_relative_to_the_top_of_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let ok = fleetify_core::process::command("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "include.path", "../.gitconfig"]);
+        git(&[
+            "config",
+            "includeIf.gitdir:/nowhere/.path",
+            "../.inactive.inc",
+        ]);
+        write(
+            &root.join(".gitmodules"),
+            "[submodule \"a\"]\n\tPATH = libs/a\n",
+        );
+        let sub = root.join("sub");
+        fs::create_dir(&sub).unwrap();
+
+        let facts = read_config_facts(&sub).await;
+        let top = canon(root);
+        assert!(
+            facts
+                .config_files
+                .iter()
+                .any(|f| fs::canonicalize(f).ok() == Some(top.join(".git/config"))),
+            "{:?}",
+            facts.config_files
+        );
+        for name in [".gitconfig", ".inactive.inc"] {
+            assert!(
+                facts
+                    .include_files
+                    .iter()
+                    .any(|f| lexical(f) == top.join(name)),
+                "{name}: {:?}",
+                facts.include_files
+            );
+        }
+        assert_eq!(
+            facts
+                .submodule_git_files
+                .iter()
+                .map(|f| lexical(f))
+                .collect::<Vec<_>>(),
+            [top.join("libs/a/.git")]
+        );
     }
 
     #[test]
