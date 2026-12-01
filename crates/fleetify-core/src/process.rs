@@ -61,13 +61,25 @@ fn hide_console_window(command: &mut std::process::Command) {
 #[cfg(not(windows))]
 fn hide_console_window(_: &mut std::process::Command) {}
 
-#[cfg(windows)]
-fn look_programs_up_on_path_only(command: &mut std::process::Command) {
-    command.env(NO_CWD_EXE_LOOKUP.0, NO_CWD_EXE_LOOKUP.1);
+/// The variables every child process gets on top of what it inherits: on
+/// Windows [`NO_CWD_EXE_LOOKUP`], none elsewhere. [`command`] sets them; code
+/// that starts a child another way, such as in a PTY, sets them itself.
+pub fn child_env_defaults() -> &'static [(&'static str, &'static str)] {
+    #[cfg(windows)]
+    {
+        &[NO_CWD_EXE_LOOKUP]
+    }
+    #[cfg(not(windows))]
+    {
+        &[]
+    }
 }
 
-#[cfg(not(windows))]
-fn look_programs_up_on_path_only(_: &mut std::process::Command) {}
+fn look_programs_up_on_path_only(command: &mut std::process::Command) {
+    for (name, value) in child_env_defaults() {
+        command.env(name, value);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -84,6 +96,25 @@ mod tests {
         let command = command("git");
         assert_eq!(command.get_program(), "git");
         assert_eq!(command.get_args().len(), 0);
+    }
+
+    #[test]
+    fn every_child_gets_the_default_environment() {
+        let command = command("cmd");
+        for (name, value) in child_env_defaults() {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(k, v)| k == *name && v == Some(OsStr::new(value))),
+                "{name} isn't set"
+            );
+        }
+        // A child started in a PTY gets them from the caller.
+        if cfg!(windows) {
+            assert!(child_env_defaults()
+                .iter()
+                .any(|(k, v)| *k == "NoDefaultCurrentDirectoryInExePath" && *v == "1"));
+        }
     }
 
     #[cfg(windows)]

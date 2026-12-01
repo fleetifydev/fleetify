@@ -253,6 +253,16 @@ fn shell_allowed(program: &str, allowed: &[String]) -> bool {
     })
 }
 
+/// What `fleetify_core::process::command` gives every child, after the
+/// caller's own environment so it can't be undone: on Windows the shell and
+/// what it starts look a bare program name up on PATH only, not in the
+/// working directory first.
+fn apply_child_env_defaults(cmd: &mut CommandBuilder) {
+    for (k, v) in fleetify_core::process::child_env_defaults() {
+        cmd.env(k, v);
+    }
+}
+
 /// The window's extra environment for the terminal, without the variables
 /// that make the dynamic loader load a library into every program the shell
 /// starts (`LD_*`, `DYLD_*`).
@@ -356,6 +366,7 @@ pub fn spawn_argv(
             cmd.env(k, v);
         }
     }
+    apply_child_env_defaults(&mut cmd);
 
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     // Drop the slave so the child's stdout EOFs when the child exits.
@@ -565,6 +576,16 @@ mod tests {
             "",
         ] {
             assert!(!shell_allowed(other, &listed), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_pty_child_gets_the_default_child_environment() {
+        let mut cmd = CommandBuilder::new("cmd");
+        cmd.env("NoDefaultCurrentDirectoryInExePath", "0");
+        apply_child_env_defaults(&mut cmd);
+        for (k, v) in fleetify_core::process::child_env_defaults() {
+            assert_eq!(cmd.get_env(k), Some(std::ffi::OsStr::new(v)), "{k}");
         }
     }
 

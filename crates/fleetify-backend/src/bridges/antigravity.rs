@@ -875,6 +875,10 @@ impl AntigravityBridge {
                     cmd.arg(a);
                 }
                 cmd.cwd(&spawn_cwd);
+                // What `fleetify_core::process::command` gives every child.
+                for (k, v) in fleetify_core::process::child_env_defaults() {
+                    cmd.env(k, v);
+                }
                 // Multi-account isolation: point agy's HOME (+XDG/Windows) at the
                 // selected account dir so it reads that account's OAuth creds.
                 for (k, v) in &spawn_env {
