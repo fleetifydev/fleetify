@@ -544,7 +544,10 @@ pub async fn create(
             // folder of all accounts.
             fleetify_core::private_fs::ensure_private_dir(&dir)?;
             if let Some(accounts) = dir.parent().and_then(Path::parent) {
-                let _ = fleetify_core::private_fs::restrict_dir(accounts);
+                let _ = fleetify_core::private_fs::restrict_dir(
+                    accounts,
+                    fleetify_core::private_fs::Links::Skip,
+                );
             }
             Some(dir.to_string_lossy().into_owned())
         }

@@ -158,7 +158,11 @@ logs included.
 On macOS and Linux the data folder, its `clones/` and `accounts/` folders and
 the log folder are private to your user (mode 0700), and the databases and
 their `-wal`/`-shm` files are 0600. Startup tightens a folder or database an
-older version created with wider permissions.
+older version created with wider permissions. The data folder and the sessions
+database are tightened where they are when you keep them elsewhere behind a
+symlink; any other symlink inside the data folder is left as it is. A
+filesystem that refuses the change keeps its modes, and a folder owned by
+another user isn't used for logs.
 
 ## Troubleshooting
 

@@ -46,7 +46,10 @@ pub async fn init_at(path: PathBuf) -> Result<()> {
         return Ok(());
     }
     // Created private before SQLite opens it, like the sessions DB.
-    if let Err(e) = fleetify_core::private_fs::prepare_private_file(&path) {
+    if let Err(e) = fleetify_core::private_fs::prepare_private_file(
+        &path,
+        fleetify_core::private_fs::Links::Skip,
+    ) {
         tracing::warn!(target: "posthog", path = %path.display(), "can't make the outbox private: {e}");
     }
     let url = format!("sqlite://{}", path.to_string_lossy().replace('\\', "/"));

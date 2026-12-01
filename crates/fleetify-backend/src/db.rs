@@ -42,7 +42,11 @@ pub async fn init_pool_at(path: &Path) -> anyhow::Result<SqlitePool> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if let Err(e) = fleetify_core::private_fs::prepare_private_file(path) {
+    if let Err(e) = fleetify_core::private_fs::prepare_private_file(
+        path,
+        // The configured DB: the user may keep it elsewhere through a link.
+        fleetify_core::private_fs::Links::Follow,
+    ) {
         tracing::warn!(target: "db", path = %path.display(), "can't make the database private: {e}");
     }
     let opts = SqliteConnectOptions::new()

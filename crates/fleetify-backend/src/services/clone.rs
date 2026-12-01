@@ -219,7 +219,9 @@ fn prepare_clone_path(root: &Path, key: &str) -> Result<PathBuf, CloneError> {
     std::fs::create_dir_all(root)
         .map_err(|e| CloneError::Failed(format!("Can't create {}: {e}", root.to_string_lossy())))?;
     // The clones hold their remotes' URLs and whatever the repos carry.
-    if let Err(e) = fleetify_core::private_fs::restrict_dir(root) {
+    if let Err(e) =
+        fleetify_core::private_fs::restrict_dir(root, fleetify_core::private_fs::Links::Skip)
+    {
         tracing::warn!(target: "clone", root = %root.to_string_lossy(), "can't make the clones folder private: {e}");
     }
     let mut path = root.to_path_buf();

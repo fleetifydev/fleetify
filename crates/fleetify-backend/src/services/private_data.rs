@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use fleetify_core::private_fs;
+use fleetify_core::private_fs::{self, Links};
 
 /// The SQLite databases under the Fleetify home, by file name. Each has
 /// `-wal`, `-shm` and `-journal` companions that hold its rows too.
@@ -22,38 +22,48 @@ const DATABASES: &[&str] = &[
 /// CLI accounts' sign-ins.
 const FOLDERS: &[&str] = &["clones", "accounts"];
 
-/// Make the Fleetify home private: the home itself (through a symlink the
-/// user made to keep it elsewhere), the clones root, the accounts folder and
-/// each account's home, the session DB at `db_path` and every database the
-/// home holds, with their companion files. Creates the home when it's
-/// missing. Best-effort: what can't be tightened is logged and left.
+/// Make the Fleetify home private: the home itself, the clones root, the
+/// accounts folder and each account's home, the session DB at `db_path` and
+/// every database the home holds, with their companion files. Creates the
+/// home when it's missing. Best-effort: what can't be tightened is logged and
+/// left.
+///
+/// The home and the session DB are tightened through a symlink: the user may
+/// keep them elsewhere on purpose. Any other link (a `clones` or `accounts`
+/// folder, a `-wal`, `-shm` or `-journal` file, another database) is left as
+/// it is, with a warning, rather than having its target's mode changed.
 pub fn secure_data_home(home: &Path, db_path: &Path) {
     if let Err(e) = std::fs::create_dir_all(home) {
         tracing::warn!(target: "private_data", home = %home.display(), "can't create the Fleetify home: {e}");
         return;
     }
-    report(home, private_fs::restrict_dir(home));
+    report(home, private_fs::restrict_dir(home, Links::Follow));
     for name in FOLDERS {
         let dir = home.join(name);
-        report(&dir, private_fs::restrict_dir(&dir));
+        report(&dir, private_fs::restrict_dir(&dir, Links::Skip));
     }
     // accounts/<provider>/<account>: each account's home.
     for provider in real_subfolders(&home.join("accounts")) {
-        report(&provider, private_fs::restrict_dir(&provider));
+        report(&provider, private_fs::restrict_dir(&provider, Links::Skip));
         for account in real_subfolders(&provider) {
-            report(&account, private_fs::restrict_dir(&account));
+            report(&account, private_fs::restrict_dir(&account, Links::Skip));
         }
     }
     let databases = DATABASES
         .iter()
-        .map(|name| home.join(name))
-        .chain(std::iter::once(db_path.to_path_buf()));
-    for db in databases {
+        .map(|name| (home.join(name), Links::Skip))
+        .chain(std::iter::once((db_path.to_path_buf(), Links::Follow)));
+    for (db, main_links) in databases {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut name = db.clone().into_os_string();
             name.push(suffix);
             let file = std::path::PathBuf::from(name);
-            report(&file, private_fs::restrict_file(&file));
+            let links = if suffix.is_empty() {
+                main_links
+            } else {
+                Links::Skip
+            };
+            report(&file, private_fs::restrict_file(&file, links));
         }
     }
 }
@@ -154,6 +164,41 @@ mod tests {
         secure_data_home(&home, &home.join("fleet.db"));
         assert_eq!(mode(&home), 0o700);
         assert!(!home.join("fleet.db").exists());
+    }
+
+    /// A link inside the home (the clones or accounts folder, a WAL file, a
+    /// database other than the session DB) is left alone: its target keeps
+    /// its mode. The session DB is followed: the user may keep it elsewhere.
+    #[test]
+    fn links_inside_the_home_are_left_alone_except_the_session_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join(".fleetify");
+        open_dir(&home);
+        let elsewhere = tmp.path().join("elsewhere");
+        let clones = elsewhere.join("clones");
+        let accounts = elsewhere.join("accounts");
+        open_dir(&clones);
+        open_dir(&accounts);
+        std::os::unix::fs::symlink(&clones, home.join("clones")).unwrap();
+        std::os::unix::fs::symlink(&accounts, home.join("accounts")).unwrap();
+        let wal = elsewhere.join("wal");
+        let outbox = elsewhere.join("outbox");
+        let db = elsewhere.join("fleet.db");
+        for file in [&wal, &outbox, &db] {
+            open_file(file);
+        }
+        std::os::unix::fs::symlink(&wal, home.join("fleet.db-wal")).unwrap();
+        std::os::unix::fs::symlink(&outbox, home.join("telemetry-outbox.sqlite")).unwrap();
+        std::os::unix::fs::symlink(&db, home.join("fleet.db")).unwrap();
+
+        secure_data_home(&home, &home.join("fleet.db"));
+
+        assert_eq!(mode(&home), 0o700);
+        assert_eq!(mode(&clones), 0o755, "the clones link was followed");
+        assert_eq!(mode(&accounts), 0o755, "the accounts link was followed");
+        assert_eq!(mode(&wal), 0o644, "the WAL link was followed");
+        assert_eq!(mode(&outbox), 0o644, "the outbox link was followed");
+        assert_eq!(mode(&db), 0o600, "the session DB is tightened where it is");
     }
 
     /// A home the user keeps elsewhere through a symlink is tightened where
