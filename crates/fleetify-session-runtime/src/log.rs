@@ -212,6 +212,8 @@ pub struct LogStore {
     writes_fail: Arc<AtomicBool>,
     #[cfg(any(test, feature = "test-util"))]
     write_attempts: Arc<AtomicU64>,
+    #[cfg(any(test, feature = "test-util"))]
+    reads_fail: Arc<AtomicBool>,
 }
 
 impl LogStore {
@@ -262,11 +264,14 @@ impl LogStore {
             writes_fail: Arc::new(AtomicBool::new(false)),
             #[cfg(any(test, feature = "test-util"))]
             write_attempts: Arc::new(AtomicU64::new(0)),
+            #[cfg(any(test, feature = "test-util"))]
+            reads_fail: Arc::new(AtomicBool::new(false)),
         })
     }
 
     /// The session's meta row, or `None` for a session the log has never seen.
     pub async fn meta(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError> {
+        self.begin_read()?;
         let mut conn = self.pool.acquire().await?;
         read_meta(&mut conn, session_id).await
     }
@@ -277,6 +282,7 @@ impl LogStore {
     /// (`after.seq + 1 < floor_seq`), or the log never reached it
     /// (`after.seq >= next_seq`).
     pub async fn tail(&self, session_id: &str, after: LogPos) -> Result<Tail, StoreError> {
+        self.begin_read()?;
         // One transaction, so the checks and the records see the same log.
         let mut tx = self.pool.begin().await?;
         let Some(meta) = read_meta(&mut tx, session_id).await? else {
@@ -306,6 +312,7 @@ impl LogStore {
 
     /// The current epoch's records from `from_seq` on, oldest first.
     pub async fn range(&self, session_id: &str, from_seq: u64) -> Result<Vec<Record>, StoreError> {
+        self.begin_read()?;
         let rows = sqlx::query(
             "SELECT r.epoch, r.seq, r.kind, r.payload, r.at_ms, r.hash FROM records r \
              JOIN session_meta m ON m.session_id = r.session_id AND m.epoch = r.epoch \
@@ -365,6 +372,7 @@ impl LogStore {
     /// the chain ends at the stored head. A session the log has never seen is
     /// intact, with no records.
     pub async fn verify_chain(&self, session_id: &str) -> Result<ChainStatus, StoreError> {
+        self.begin_read()?;
         let mut tx = self.pool.begin().await?;
         let Some(meta) = read_meta(&mut tx, session_id).await? else {
             return Ok(ChainStatus::Intact { records: 0 });
@@ -405,6 +413,7 @@ impl LogStore {
     /// as one with a state this version doesn't know, is left out with a
     /// warning, so it never hides the others.
     pub async fn live_sessions(&self) -> Result<Vec<String>, StoreError> {
+        self.begin_read()?;
         let rows = sqlx::query("SELECT session_id, state FROM session_meta ORDER BY session_id")
             .fetch_all(&self.pool)
             .await?;
@@ -435,6 +444,7 @@ impl LogStore {
         session_id: &str,
         command_id: &str,
     ) -> Result<Option<LogPos>, StoreError> {
+        self.begin_read()?;
         let Some(row) =
             sqlx::query("SELECT epoch, seq FROM commands WHERE session_id = ? AND command_id = ?")
                 .bind(session_id)
@@ -497,6 +507,17 @@ impl LogStore {
         Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
     }
 
+    /// While reads are set to fail, fails a read before it touches the
+    /// database, as an unreadable disk would.
+    fn begin_read(&self) -> Result<(), StoreError> {
+        #[cfg(any(test, feature = "test-util"))]
+        if self.reads_fail.load(Ordering::Relaxed) {
+            let error = std::io::Error::other("the session log can't be read");
+            return Err(StoreError::Db(sqlx::Error::Io(error)));
+        }
+        Ok(())
+    }
+
     /// Counts a write begun and, while writes are set to fail, refuses it
     /// before it touches the database.
     fn begin_write(&self) -> Result<(), StoreError> {
@@ -527,6 +548,15 @@ impl LogStore {
     /// How many writes this store (and its clones) has begun or refused.
     pub fn write_attempts(&self) -> u64 {
         self.write_attempts.load(Ordering::Relaxed)
+    }
+
+    /// While `on`, every read ([`meta`](Self::meta), [`tail`](Self::tail),
+    /// [`range`](Self::range), [`verify_chain`](Self::verify_chain),
+    /// [`live_sessions`](Self::live_sessions),
+    /// [`command_pos`](Self::command_pos)) fails, as on a disk that can't be
+    /// read. Writes go on.
+    pub fn fail_reads(&self, on: bool) {
+        self.reads_fail.store(on, Ordering::Relaxed);
     }
 }
 

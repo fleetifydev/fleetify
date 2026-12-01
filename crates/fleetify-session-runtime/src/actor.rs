@@ -517,6 +517,15 @@ impl Actor {
                 return;
             }
             Ok(Admission::Rejected(reason)) => return refuse(reply, reason),
+            // A person must always be able to end a turn, and an Interrupt or
+            // a Stop carried out twice does no harm, so one whose ID can't be
+            // looked up is taken as new.
+            Err(error) if matches!(cmd.op, Op::Interrupt | Op::Stop) => {
+                tracing::warn!(
+                    session_id = %self.session_id, command_id = %cmd.id, kind, %error,
+                    "a command couldn't be checked against the log; it is carried out as new"
+                );
+            }
             Err(error) => {
                 tracing::warn!(
                     session_id = %self.session_id, command_id = %cmd.id, kind, %error,

@@ -129,7 +129,10 @@ impl Supervisor {
     }
 
     /// Carries out `cmd` on the session, once however often it is sent. An
-    /// Interrupt or a Stop is answered once it has been carried out.
+    /// Interrupt or a Stop is answered once it has been carried out. When the
+    /// log can't be read to tell a retry from a new command, an Interrupt or a
+    /// Stop is carried out all the same, and any other command is refused as
+    /// not ready.
     pub async fn command(&self, session_id: &str, cmd: Command) -> CommandOutcome {
         let (reply, answer) = oneshot::channel();
         self.deliver(session_id, Msg::Command { cmd, reply }).await;

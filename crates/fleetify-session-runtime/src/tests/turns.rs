@@ -1159,3 +1159,34 @@ async fn a_control_that_panics_still_lets_the_next_send_run() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn interrupt_and_stop_apply_when_the_log_cannot_be_read() {
+    let h = harness().await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_reads(true);
+    assert!(matches!(
+        h.rt.command("s1", op("i1", Op::Interrupt)).await,
+        CommandOutcome::Accepted { queued: false, .. }
+    ));
+    assert_eq!(h.rt.state("s1").await, SessionState::Idle);
+    assert_eq!(
+        h.rt.command("s1", send("c2", "two")).await,
+        CommandOutcome::Rejected(RejectReason::NotReady),
+        "a send that can't be told from a retry still waits for the log"
+    );
+
+    h.store.fail_reads(false);
+    h.rt.command("s1", send("c2", "two")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_reads(true);
+    assert!(matches!(
+        h.rt.command("s1", op("x1", Op::Stop)).await,
+        CommandOutcome::Accepted { queued: false, .. }
+    ));
+    assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+    h.store.fail_reads(false);
+    assert_eq!(h.driver.turns_started(), ["c1", "c2"]);
+}
