@@ -142,6 +142,61 @@ async fn foreign_worktree(folder: &Path, or_above: bool) -> Option<Value> {
     })
 }
 
+/// The filter of the repo's own (by driver name) a checkout from `HEAD` to
+/// `from` in `folder` would need halfway through: one that applies to a file
+/// the checkout rewrites. (A changed file in the working tree stops the
+/// checkout before it writes anything, and comparing one without its filter
+/// would count every file the filter applies to.) `None` when there's none,
+/// or the repo has no filter of its own.
+async fn own_filter_in_the_way(folder: &Path, from: &str) -> Option<String> {
+    use tokio::io::AsyncWriteExt;
+    let drivers = fleetify_core::git::own_filters(Some(folder)).await.ok()?;
+    if drivers.is_empty() {
+        return None;
+    }
+    let committed = [
+        "diff",
+        "--name-only",
+        "-z",
+        "HEAD",
+        "--end-of-options",
+        from,
+        "--",
+    ];
+    let (_, rewritten, _) = git(&committed, folder).await;
+    let mut paths = String::new();
+    for path in rewritten.split('\0').filter(|p| !p.is_empty()) {
+        paths.push_str(path);
+        paths.push('\0');
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    let attrs = ["check-attr", "-z", "--stdin", "filter"];
+    let mut command = fleetify_core::git::tokio_command(Some(folder), &attrs)
+        .await
+        .ok()?;
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    // Written while git reads it; git answers once stdin closes.
+    let write = async move {
+        let _ = stdin.write_all(paths.as_bytes()).await;
+    };
+    let (_, out) = tokio::join!(write, child.wait_with_output());
+    let out = String::from_utf8_lossy(&out.ok()?.stdout).into_owned();
+    // `<path>\0filter\0<value>\0` for each path.
+    let fields: Vec<&str> = out.split('\0').collect();
+    fields
+        .chunks(3)
+        .filter(|t| t.len() == 3)
+        .find(|t| drivers.iter().any(|d| d == t[2]))
+        .map(|t| t[2].to_string())
+}
+
 /// Whether gh, for `args`, may run git in the folder: everything but its
 /// version, its sign-in and its raw API calls, which then skip reading the
 /// folder's config for [`child_env`](fleetify_core::git::child_env).
@@ -3035,7 +3090,7 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
         return json!({ "ok": false, "error": format!("checkout {base}: {}", errc.trim()) });
     }
     let upstream = format!("origin/{base}");
-    let (rcp, _o, errp) = git(
+    let (rcp, _o, errp) = user_git(
         &["merge", "--ff-only", "--end-of-options", &upstream],
         folder,
     )
@@ -3100,6 +3155,19 @@ pub async fn carve_next_round(folder: &Path, branch: &str, base: &str) -> Value 
         base.to_string()
     };
 
+    // This runs on its own, so a filter of the repo's own doesn't run, and a
+    // checkout that rewrites a file it applies to would stop halfway.
+    if let Some(driver) = own_filter_in_the_way(folder, &from).await {
+        return json!({
+            "ok": false,
+            "error": format!(
+                "The filter \"{driver}\" comes from this repository's own git config, and \
+                 Fleetify runs no command from a repository's config on its own. Starting the \
+                 next round would check out files it applies to, so Fleetify stopped before \
+                 changing anything. Switch to the new branch from a terminal."
+            ),
+        });
+    }
     let (rc, _o, err) = git(
         &[
             "checkout",
@@ -3666,6 +3734,144 @@ mod tests {
                 "user_initiated: {user_initiated}"
             );
         }
+    }
+
+    /// A repo on branch `feature` whose own config sets an "encrypting"
+    /// filter (rot13 on `*.secret`), and origin's `main` one commit ahead,
+    /// changing `changed`.
+    fn repo_with_its_own_filter_behind_origin(tmp: &Path, changed: &str) -> PathBuf {
+        let ok = |dir: &Path, args: &[&str]| {
+            let out = fleetify_core::git::trap::isolated(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let own_filter = |dir: &Path| {
+            ok(dir, &["config", "user.name", "t"]);
+            ok(dir, &["config", "user.email", "t@example.com"]);
+            ok(dir, &["config", "filter.crypt.clean", "tr a-z n-za-m"]);
+            ok(dir, &["config", "filter.crypt.smudge", "tr a-z n-za-m"]);
+            ok(dir, &["config", "filter.crypt.required", "true"]);
+        };
+        let repo = tmp.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        ok(&repo, &["init", "-q", "-b", "main"]);
+        own_filter(&repo);
+        std::fs::write(repo.join(".gitattributes"), "*.secret filter=crypt\n").unwrap();
+        std::fs::write(repo.join("e.secret"), "one\n").unwrap();
+        std::fs::write(repo.join("n.txt"), "one\n").unwrap();
+        ok(&repo, &["add", "-A"]);
+        ok(&repo, &["commit", "-q", "-m", "init"]);
+        let origin = tmp.join("origin.git");
+        ok(
+            tmp,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                &repo.to_string_lossy(),
+                &origin.to_string_lossy(),
+            ],
+        );
+        ok(
+            &repo,
+            &["remote", "add", "origin", &origin.to_string_lossy()],
+        );
+        ok(&repo, &["fetch", "-q", "origin"]);
+        ok(&repo, &["checkout", "-q", "-b", "feature"]);
+        let other = tmp.join("other");
+        // The filter is set before the checkout: set after it, a file git
+        // finds racily clean is filtered anew and changes as well.
+        ok(
+            tmp,
+            &[
+                "clone",
+                "-q",
+                "--no-checkout",
+                "-b",
+                "main",
+                &origin.to_string_lossy(),
+                &other.to_string_lossy(),
+            ],
+        );
+        own_filter(&other);
+        ok(&other, &["checkout", "-q", "main"]);
+        std::fs::write(other.join(changed), "two\n").unwrap();
+        ok(&other, &["commit", "-q", "-am", "two"]);
+        ok(&other, &["push", "-q", "origin", "HEAD:main"]);
+        repo
+    }
+
+    fn porcelain(repo: &Path) -> String {
+        let out = fleetify_core::git::trap::isolated(repo)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn rev(repo: &Path, rev: &str) -> String {
+        let out = fleetify_core::git::trap::isolated(repo)
+            .args(["rev-parse", "--verify", "--quiet", rev])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Sync is the user's: its fast-forward runs the repo's own filter, so it
+    /// finishes, rather than stop halfway with files changed that the
+    /// restoring checkout would carry onto the feature branch.
+    #[tokio::test]
+    async fn sync_runs_the_repos_own_filter_and_finishes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo_with_its_own_filter_behind_origin(tmp.path(), "e.secret");
+        let r = sync_main(&repo, "main").await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(porcelain(&repo), "", "files left changed");
+        assert_eq!(rev(&repo, "main"), rev(&repo, "origin/main"));
+        assert_eq!(current_branch_str(&repo).await.as_deref(), Some("feature"));
+    }
+
+    /// Carving the next round runs on its own, so it can't run the repo's own
+    /// filter: when its checkout would rewrite a file the filter applies to,
+    /// it refuses before starting and leaves the folder as it was. One that
+    /// only rewrites other files goes ahead.
+    #[tokio::test]
+    async fn carving_refuses_before_a_checkout_that_needs_the_repos_own_filter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo_with_its_own_filter_behind_origin(tmp.path(), "e.secret");
+        let r = carve_next_round(&repo, "next", "main").await;
+        assert_eq!(r["ok"], false, "{r}");
+        let error = r["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("crypt") && error.contains("next round"),
+            "{error}"
+        );
+        assert_eq!(porcelain(&repo), "", "the folder changed");
+        assert_eq!(rev(&repo, "refs/heads/next"), "", "the branch was made");
+        assert_eq!(current_branch_str(&repo).await.as_deref(), Some("feature"));
+
+        // A checkout that rewrites no file the filter applies to isn't held
+        // back. (Git itself may still stop it at once, before writing, on a
+        // file it finds racily clean, as freshly written test files are.)
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo_with_its_own_filter_behind_origin(tmp.path(), "n.txt");
+        let (rc, _, _) = git(&["fetch", "-q", "origin"], &repo).await;
+        assert_eq!(rc, 0);
+        assert_eq!(own_filter_in_the_way(&repo, "origin/main").await, None);
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo_with_its_own_filter_behind_origin(tmp.path(), "e.secret");
+        let (rc, _, _) = git(&["fetch", "-q", "origin"], &repo).await;
+        assert_eq!(rc, 0);
+        assert_eq!(
+            own_filter_in_the_way(&repo, "origin/main").await.as_deref(),
+            Some("crypt")
+        );
     }
 
     /// Pull and Sync, which the user clicks, are the user's: they run the
