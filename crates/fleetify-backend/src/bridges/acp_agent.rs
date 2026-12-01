@@ -872,8 +872,7 @@ impl AcpAgentBridge {
                 pipe_stdin: true,
             },
         )?;
-        cmd.kill_on_drop(true);
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "{} couldn't start ({e}). Install it from Settings → Providers.",
                 profile.name
@@ -1066,9 +1065,10 @@ impl AcpAgentBridge {
                 let root = read_root.clone();
                 Box::pin(async move {
                     let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                    check_in_project(&root, path)?;
-                    let body =
-                        std::fs::read_to_string(path).map_err(|e| anyhow!("read {path}: {e}"))?;
+                    let target = super::acp::resolve_in_project(&root, path)?;
+                    let body = tokio::fs::read_to_string(&target)
+                        .await
+                        .map_err(|e| anyhow!("read {path}: {e}"))?;
                     Ok(json!({ "content": body }))
                 })
             }))
@@ -1080,11 +1080,13 @@ impl AcpAgentBridge {
                 Box::pin(async move {
                     let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
                     let content = params.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                    check_in_project(&root, path)?;
-                    if let Some(parent) = std::path::Path::new(path).parent() {
-                        let _ = std::fs::create_dir_all(parent);
+                    let target = super::acp::resolve_in_project(&root, path)?;
+                    if let Some(parent) = target.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
                     }
-                    std::fs::write(path, content).map_err(|e| anyhow!("write {path}: {e}"))?;
+                    tokio::fs::write(&target, content)
+                        .await
+                        .map_err(|e| anyhow!("write {path}: {e}"))?;
                     Ok(json!({}))
                 })
             }))
@@ -1299,17 +1301,6 @@ async fn new_session(client: &AcpClient, cwd: &str, mcp_servers: Value) -> Resul
     Ok((sid, resp))
 }
 
-/// Refuse a file-system callback outside the session's project.
-fn check_in_project(project: &str, path: &str) -> Result<()> {
-    if path.is_empty() {
-        return Err(anyhow!("path is required"));
-    }
-    if !project.is_empty() && !std::path::Path::new(path).starts_with(project) {
-        return Err(anyhow!("path outside project: {path}"));
-    }
-    Ok(())
-}
-
 /// The models an agent offers, from a throwaway session (no MCP servers):
 /// the model picker's list before the first turn. Fails when the agent
 /// refuses the session — signed out, not set up.
@@ -1320,8 +1311,7 @@ pub async fn list_models(profile: &'static AcpProfile, cwd: &str) -> Result<Vec<
     cmd.args(profile.args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
+        .stderr(std::process::Stdio::null());
     for (k, v) in profile.env {
         cmd.env(k, v);
     }
@@ -1335,7 +1325,7 @@ pub async fn list_models(profile: &'static AcpProfile, cwd: &str) -> Result<Vec<
     };
     cmd.current_dir(&dir);
     super::apply_clean_path(&mut cmd);
-    let mut child = cmd.spawn()?;
+    let mut child = super::acp::spawn_agent(&mut cmd)?;
     let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     let client = AcpClient::new();
@@ -1777,15 +1767,6 @@ mod tests {
             failure_event(goose, "Failed to resolve provider and model", "x".into()),
             BridgeEvent::LoginRequired { ref provider, .. } if provider == "goose"
         ));
-    }
-
-    #[test]
-    fn file_callbacks_stay_inside_the_project() {
-        assert!(check_in_project("/p", "/p/src/a.rs").is_ok());
-        assert!(check_in_project("/p", "/etc/passwd").is_err());
-        // A sibling that merely shares the prefix is outside.
-        assert!(check_in_project("/p", "/p2/x").is_err());
-        assert!(check_in_project("/p", "").is_err());
     }
 
     #[tokio::test]
