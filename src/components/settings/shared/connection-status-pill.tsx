@@ -26,11 +26,15 @@ export function ConnectionStatusPill({
   status,
   label,
   busy = false,
+  wrap = false,
 }: {
   status: ConnectionStatus;
   label?: string;
   /** A spinner instead of the dot: work the user is waiting on (a sign-in). */
   busy?: boolean;
+  /** The label may run onto more lines (a server's error message), with
+   *  the dot beside its first line. */
+  wrap?: boolean;
 }) {
   // Refined status — a single small status dot carries the colour; the text
   // stays neutral (no green-on-green "monitoring dashboard" look). `pulse` adds
@@ -47,16 +51,17 @@ export function ConnectionStatusPill({
     <span
       style={{
         display: "inline-flex",
-        alignItems: "center",
+        alignItems: wrap ? "flex-start" : "center",
         gap: 7,
         fontSize: 12,
         fontWeight: 500,
+        lineHeight: wrap ? "17px" : undefined,
         color: "var(--c-med)",
-        whiteSpace: "nowrap",
+        whiteSpace: wrap ? "normal" : "nowrap",
       }}
     >
       {busy ? (
-        <Loader2 size={12} className="spin" aria-hidden style={{ flexShrink: 0 }} />
+        <Loader2 size={12} className="spin" aria-hidden style={{ flexShrink: 0, marginTop: wrap ? 2.5 : 0 }} />
       ) : (
         <span
           style={{
@@ -65,6 +70,7 @@ export function ConnectionStatusPill({
             borderRadius: "50%",
             background: c.dot,
             flexShrink: 0,
+            marginTop: wrap ? 5 : 0,
             animation: c.pulse ? "thinking-wave 1.4s ease-in-out infinite" : undefined,
           }}
         />
