@@ -1019,10 +1019,14 @@ pub async fn ensure_ready(
     let workdir_path = std::path::Path::new(host_workdir);
     super::git_paths::prepare_worktree_folder(workdir_path);
     let facts = super::git_paths::read_config_facts(workdir_path).await;
+    let readonly = super::git_paths::readonly_paths(workdir_path, &facts);
+    for note in &readonly.notes {
+        report(tx, "start", note.clone(), None);
+    }
     let spec = RunSpec {
         image: image.clone(),
         host_workdir: host_workdir.to_string(),
-        readonly_paths: super::git_paths::readonly_paths(workdir_path, &facts),
+        readonly_paths: readonly.paths,
         // Docker Desktop resolves host.docker.internal on its own; Linux
         // needs the explicit mapping, and adding it where it already works is
         // harmless.

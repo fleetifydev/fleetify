@@ -31,23 +31,31 @@ pub struct GitConfigFacts {
     pub config_files: Vec<PathBuf>,
 }
 
-/// Workspace-relative paths (`/`-separated) to mount read-only on top of
-/// the workspace. Only paths that exist and resolve inside `workdir` are
-/// listed, never the workspace itself, and nothing that already sits under
-/// another listed path.
-pub fn readonly_paths(workdir: &Path, facts: &GitConfigFacts) -> Vec<String> {
+/// What to mount read-only, and what to tell the user about.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadonlyPlan {
+    /// Workspace-relative paths (`/`-separated) to mount read-only.
+    pub paths: Vec<String>,
+    /// Paths that should have been mounted and weren't, said in a way that
+    /// never names where a link leads.
+    pub notes: Vec<String>,
+}
+
+/// What to mount read-only for `workdir`: every listed path that resolves
+/// inside the workspace, as the path it resolves to, never the workspace
+/// itself, and nothing that already sits under another listed path.
+///
+/// A path that sits in the workspace but leads outside it through a link
+/// is skipped, with a note: Docker follows links, so mounting it would put
+/// that host folder inside the container. Mounting the resolved place
+/// keeps that place read-only, but a link inside the workspace can still be
+/// changed by the container.
+pub fn readonly_paths(workdir: &Path, facts: &GitConfigFacts) -> ReadonlyPlan {
+    let mut plan = ReadonlyPlan::default();
     let Ok(root) = std::fs::canonicalize(workdir) else {
-        return Vec::new();
+        return plan;
     };
     let dot_git = workdir.join(".git");
-    let mut rels: Vec<String> = Vec::new();
-    // `.git` by its own name, even when it is a link: the mount then covers
-    // what it points at, and the link itself can't be swapped. Its resolved
-    // place is added below as well, in case that is elsewhere in the
-    // workspace.
-    if dot_git.exists() {
-        rels.push(".git".to_string());
-    }
     let mut found: Vec<PathBuf> = vec![dot_git.clone()];
 
     // The repository folder: `.git` itself, or the folder a `.git` file
@@ -81,10 +89,7 @@ pub fn readonly_paths(workdir: &Path, facts: &GitConfigFacts) -> Vec<String> {
     // The folders other sessions' worktrees go in, whole, so a worktree
     // added after the container started is covered too.
     for folder in WORKTREE_FOLDERS {
-        let path = join_rel(workdir, folder);
-        if path.is_dir() {
-            found.push(path);
-        }
+        found.push(join_rel(workdir, folder));
     }
 
     // Submodules, one level deep: each one's `.git` file.
@@ -97,24 +102,123 @@ pub fn readonly_paths(workdir: &Path, facts: &GitConfigFacts) -> Vec<String> {
     found.extend(facts.hooks_path.iter().cloned());
     found.extend(facts.config_files.iter().cloned());
 
-    rels.extend(found.iter().filter_map(|p| rel_inside(&root, p)));
+    let mut rels: Vec<String> = Vec::new();
+    for path in &found {
+        match place(workdir, &root, path) {
+            Place::Inside(rel) if rel.contains(':') => note(
+                &mut plan.notes,
+                format!(
+                    "`{rel}` has a `:` in its name, which a container mount can't carry, so \
+                     it isn't read-only in the container."
+                ),
+            ),
+            Place::Inside(rel) => rels.push(rel),
+            Place::Escapes(rel) => note(
+                &mut plan.notes,
+                format!(
+                    "`{rel}` leads outside the project through a link, so it isn't mounted \
+                     into the container."
+                ),
+            ),
+            Place::Outside | Place::Missing(_) => {}
+        }
+    }
     rels.sort();
     rels.dedup();
     // Sorted, a folder comes before anything inside it.
-    let mut out: Vec<String> = Vec::new();
     for rel in rels {
-        if !out.iter().any(|o| rel.starts_with(&format!("{o}/"))) {
-            out.push(rel);
+        if !plan.paths.iter().any(|o| rel.starts_with(&format!("{o}/"))) {
+            plan.paths.push(rel);
+        }
+    }
+    plan
+}
+
+fn note(notes: &mut Vec<String>, text: String) {
+    if !notes.contains(&text) {
+        notes.push(text);
+    }
+}
+
+/// Where a listed path sits, judged by its place in the workspace and by
+/// where it really resolves.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    /// Not in the workspace at all, or the workspace itself.
+    Outside,
+    /// In the workspace, resolving inside it: the resolved relative path.
+    Inside(String),
+    /// In the workspace, but resolving outside it through a link (or a link
+    /// that leads nowhere): the path as it sits in the workspace.
+    Escapes(String),
+    /// In the workspace, not there.
+    Missing(String),
+}
+
+fn place(workdir: &Path, root: &Path, path: &Path) -> Place {
+    let Some(lexical) = lexical_rel(workdir, root, path).filter(|r| !r.is_empty()) else {
+        return Place::Outside;
+    };
+    let full = join_rel(root, &lexical);
+    if let Ok(real) = std::fs::canonicalize(&full) {
+        return match rel_of(root, &real) {
+            Some(rel) if !rel.is_empty() => Place::Inside(rel),
+            Some(_) => Place::Outside,
+            None => Place::Escapes(lexical),
+        };
+    }
+    // Not there. The nearest thing on the way that is decides: a link that
+    // leads outside or nowhere means the path escapes.
+    let mut probe = full.as_path();
+    loop {
+        if std::fs::symlink_metadata(probe).is_ok() {
+            return match std::fs::canonicalize(probe)
+                .ok()
+                .and_then(|real| rel_of(root, &real))
+            {
+                Some(_) => Place::Missing(lexical),
+                None => Place::Escapes(lexical),
+            };
+        }
+        match probe.parent() {
+            Some(parent) => probe = parent,
+            None => return Place::Missing(lexical),
+        }
+    }
+}
+
+/// `path`, with `.` and `..` worked out on the text alone, relative to the
+/// workspace as named (`workdir`) or as resolved (`root`). `Some("")` for
+/// the workspace itself.
+fn lexical_rel(workdir: &Path, root: &Path, path: &Path) -> Option<String> {
+    let path = lexical(path);
+    let rel = path
+        .strip_prefix(lexical(workdir))
+        .or_else(|_| path.strip_prefix(root))
+        .ok()?;
+    slash_path(rel)
+}
+
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
         }
     }
     out
 }
 
-/// `path`, made real, as a `/`-separated path relative to `root`; `None`
-/// when it doesn't exist, lies outside `root`, or is `root` itself.
-fn rel_inside(root: &Path, path: &Path) -> Option<String> {
-    let real = std::fs::canonicalize(path).ok()?;
-    let rel = real.strip_prefix(root).ok()?;
+/// `real` relative to `root`, `/`-separated; `None` outside it.
+fn rel_of(root: &Path, real: &Path) -> Option<String> {
+    slash_path(real.strip_prefix(root).ok()?)
+}
+
+fn slash_path(rel: &Path) -> Option<String> {
     let parts = rel
         .components()
         .map(|c| match c {
@@ -122,7 +226,7 @@ fn rel_inside(root: &Path, path: &Path) -> Option<String> {
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
-    (!parts.is_empty()).then(|| parts.join("/"))
+    Some(parts.join("/"))
 }
 
 /// `workdir` joined with a `/`-separated relative path, part by part, so
@@ -275,6 +379,10 @@ mod tests {
         GitConfigFacts::default()
     }
 
+    fn paths(workdir: &Path, facts: &GitConfigFacts) -> Vec<String> {
+        readonly_paths(workdir, facts).paths
+    }
+
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
@@ -287,14 +395,14 @@ mod tests {
     #[test]
     fn a_plain_folder_needs_nothing_read_only() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(readonly_paths(dir.path(), &none()).is_empty());
+        assert!(paths(dir.path(), &none()).is_empty());
     }
 
     #[test]
     fn a_repository_gets_its_git_folder() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join(".git")).unwrap();
-        assert_eq!(readonly_paths(dir.path(), &none()), [".git"]);
+        assert_eq!(paths(dir.path(), &none()), [".git"]);
     }
 
     /// Husky points `core.hooksPath` at `.husky/_`, which is gitignored, and
@@ -308,7 +416,7 @@ mod tests {
             hooks_path: Some(dir.path().join(".husky/_")),
             ..none()
         };
-        assert_eq!(readonly_paths(dir.path(), &facts), [".git", ".husky/_"]);
+        assert_eq!(paths(dir.path(), &facts), [".git", ".husky/_"]);
     }
 
     /// The default `.git/hooks` is already covered by `.git`; a folder
@@ -329,12 +437,7 @@ mod tests {
                 hooks_path: Some(hooks.clone()),
                 ..none()
             };
-            assert_eq!(
-                readonly_paths(dir.path(), &facts),
-                [".git"],
-                "{}",
-                hooks.display()
-            );
+            assert_eq!(paths(dir.path(), &facts), [".git"], "{}", hooks.display());
         }
     }
 
@@ -345,11 +448,11 @@ mod tests {
     fn worktree_folders_are_listed_when_present() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join(".git")).unwrap();
-        assert_eq!(readonly_paths(dir.path(), &none()), [".git"]);
+        assert_eq!(paths(dir.path(), &none()), [".git"]);
         fs::create_dir_all(dir.path().join(".fleetify-worktrees/abc")).unwrap();
         fs::create_dir_all(dir.path().join(".claude/worktrees/x")).unwrap();
         assert_eq!(
-            readonly_paths(dir.path(), &none()),
+            paths(dir.path(), &none()),
             [".claude/worktrees", ".fleetify-worktrees", ".git"]
         );
     }
@@ -384,7 +487,7 @@ mod tests {
             "../../../rel/wt/.git\n",
         );
         assert_eq!(
-            readonly_paths(root, &none()),
+            paths(root, &none()),
             [
                 ".fleetify-worktrees",
                 ".git",
@@ -402,7 +505,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join(".realgit")).unwrap();
         write(&dir.path().join(".git"), "gitdir: .realgit\n");
-        assert_eq!(readonly_paths(dir.path(), &none()), [".git", ".realgit"]);
+        assert_eq!(paths(dir.path(), &none()), [".git", ".realgit"]);
 
         let wt = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
@@ -414,7 +517,7 @@ mod tests {
                 repo.path().join(".git/worktrees/w").display()
             ),
         );
-        assert_eq!(readonly_paths(wt.path(), &none()), [".git"]);
+        assert_eq!(paths(wt.path(), &none()), [".git"]);
     }
 
     /// Each submodule's `.git` file says where its repository is.
@@ -439,7 +542,7 @@ mod tests {
              [submodule \"d\"]\n\tpath = ../escape\n",
         );
         assert_eq!(
-            readonly_paths(root, &none()),
+            paths(root, &none()),
             [".git", "libs/a/.git", "vendor/b c/.git"]
         );
     }
@@ -463,7 +566,7 @@ mod tests {
             ],
             ..none()
         };
-        assert_eq!(readonly_paths(root, &facts), [".git", ".gitconfig"]);
+        assert_eq!(paths(root, &facts), [".git", ".gitconfig"]);
     }
 
     /// Against the real git: the hooks path comes back resolved against the
@@ -499,10 +602,7 @@ mod tests {
             "{:?}",
             facts.config_files
         );
-        assert_eq!(
-            readonly_paths(root, &facts),
-            [".git", ".gitconfig", ".husky/_"]
-        );
+        assert_eq!(paths(root, &facts), [".git", ".gitconfig", ".husky/_"]);
     }
 
     /// On a repository's main checkout, Fleetify's worktree folder is made
@@ -515,10 +615,7 @@ mod tests {
         fs::create_dir(repo.path().join(".git")).unwrap();
         prepare_worktree_folder(repo.path());
         assert!(repo.path().join(".fleetify-worktrees").is_dir());
-        assert_eq!(
-            readonly_paths(repo.path(), &none()),
-            [".fleetify-worktrees", ".git"]
-        );
+        assert_eq!(paths(repo.path(), &none()), [".fleetify-worktrees", ".git"]);
 
         let plain = tempfile::tempdir().unwrap();
         prepare_worktree_folder(plain.path());
@@ -528,6 +625,83 @@ mod tests {
         write(&wt.path().join(".git"), "gitdir: /elsewhere\n");
         prepare_worktree_folder(wt.path());
         assert!(!wt.path().join(".fleetify-worktrees").exists());
+    }
+
+    /// A `.git` that is a link leading outside the workspace isn't mounted:
+    /// Docker would follow it and mount that host folder inside the
+    /// container. A note says so without naming where it leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_link_leading_outside_is_not_mounted() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(outside.path().join("secrets")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secrets"), dir.path().join(".git"))
+            .unwrap();
+        let plan = readonly_paths(dir.path(), &none());
+        assert!(plan.paths.is_empty(), "{:?}", plan.paths);
+        assert_eq!(plan.notes.len(), 1, "{:?}", plan.notes);
+        assert!(plan.notes[0].contains("`.git`"), "{:?}", plan.notes);
+        assert!(
+            !plan.notes[0].contains("secrets"),
+            "names the target: {:?}",
+            plan.notes
+        );
+        let outside_str = outside.path().to_string_lossy().into_owned();
+        assert!(!plan.notes[0].contains(&outside_str), "{:?}", plan.notes);
+    }
+
+    /// A `.git` link that resolves inside the workspace mounts what it
+    /// resolves to, not the link's own name.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_link_inside_mounts_its_resolved_target() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".realgit")).unwrap();
+        std::os::unix::fs::symlink(".realgit", dir.path().join(".git")).unwrap();
+        let plan = readonly_paths(dir.path(), &none());
+        assert_eq!(plan.paths, [".realgit"]);
+        assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    }
+
+    /// Any listed path reached through a link that leads outside (Husky's
+    /// folder linked elsewhere, say) is skipped the same way, with a note.
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_path_through_an_outside_link_is_skipped_with_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(outside.path().join("_")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".husky")).unwrap();
+        let facts = GitConfigFacts {
+            hooks_path: Some(dir.path().join(".husky/_")),
+            ..none()
+        };
+        let plan = readonly_paths(dir.path(), &facts);
+        assert_eq!(plan.paths, [".git"]);
+        assert_eq!(plan.notes.len(), 1, "{:?}", plan.notes);
+        assert!(plan.notes[0].contains("`.husky/_`"), "{:?}", plan.notes);
+    }
+
+    /// A `-v` mount can't carry a `:` in a path, so such a path is skipped
+    /// with a note and the container still starts.
+    #[test]
+    fn a_listed_path_with_a_colon_is_skipped_with_a_note() {
+        if cfg!(windows) {
+            return; // not a legal file name there
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        fs::create_dir_all(dir.path().join("we:ird/_")).unwrap();
+        let facts = GitConfigFacts {
+            hooks_path: Some(dir.path().join("we:ird/_")),
+            ..none()
+        };
+        let plan = readonly_paths(dir.path(), &facts);
+        assert_eq!(plan.paths, [".git"]);
+        assert_eq!(plan.notes.len(), 1, "{:?}", plan.notes);
+        assert!(plan.notes[0].contains("we:ird/_"), "{:?}", plan.notes);
     }
 
     #[test]
@@ -574,6 +748,6 @@ mod tests {
             hooks_path: Some(canon(dir.path()).join(".husky/_")),
             ..none()
         };
-        assert_eq!(readonly_paths(dir.path(), &facts), [".git", ".husky/_"]);
+        assert_eq!(paths(dir.path(), &facts), [".git", ".husky/_"]);
     }
 }
