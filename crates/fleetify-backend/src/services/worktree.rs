@@ -323,11 +323,10 @@ pub fn ensure_worktrees_ignored(folder: &Path) {
 
     // Preferred home: the repo's own `.gitignore`, when it HAS one — the entry
     // is visible and travels with the repo. One that resolves outside the
-    // repo is left alone, and so is the repo.
-    if std::fs::symlink_metadata(folder.join(".gitignore")).is_ok() {
-        let Some(gi) = repo_file(folder, ".gitignore") else {
-            return;
-        };
+    // repo is left alone, and the entry goes to `.git/info/exclude` below.
+    if let Some(gi) = repo_file(folder, ".gitignore")
+        .filter(|_| std::fs::symlink_metadata(folder.join(".gitignore")).is_ok())
+    {
         if let Ok(existing) = std::fs::read_to_string(&gi) {
             if listed(&existing) {
                 return;
@@ -933,6 +932,14 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(outside.join("profile")).unwrap(),
             "keep\n"
+        );
+        // The entry goes into the repo's own `.git/info/exclude` instead.
+        let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+        assert!(
+            exclude
+                .lines()
+                .any(|l| l.trim().trim_end_matches('/') == WORKTREES_DIRNAME.trim_end_matches('/')),
+            "{exclude}"
         );
 
         // A `.git` that points outside the repo, with no `.gitignore`.
