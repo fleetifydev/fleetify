@@ -16,7 +16,7 @@ import {
 } from "@/lib/remote-api";
 import { useRemoteStore } from "@/stores/remote-store";
 import { ConnectionDialog } from "../connection-dialog";
-import { probe, view } from "./fixtures";
+import { agent, probe, view } from "./fixtures";
 
 vi.mock("@/lib/remote-api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/remote-api")>()),
@@ -199,6 +199,34 @@ describe("ConnectionDialog", () => {
     expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({ name: "staging", host: "10.0.0.5" }));
     expect(screen.getByText("Connected — Ubuntu 24.04 x86_64")).toBeInTheDocument();
     expect(createConnection).not.toHaveBeenCalled();
+  });
+
+  /** Tests the manual server `10.0.0.5`, finding `found`, then saves it
+   *  as the backend returns `saved`. */
+  async function testThenSave(found: ReturnType<typeof probe>, saved: RemoteConnectionView) {
+    // The store's own upsert, so the saved server lands in it.
+    useRemoteStore.setState({ ...initial }, true);
+    vi.mocked(testConnection).mockResolvedValue({ ok: true, probe: found });
+    vi.mocked(createConnection).mockResolvedValue(saved);
+    await open();
+    type("Name", "staging");
+    fireEvent.click(screen.getByRole("radio", { name: "Enter details" }));
+    type("Host", "10.0.0.5");
+    await clickAndSettle("Test connection");
+    await clickAndSettle("Save");
+    return useRemoteStore.getState().connections.find((c) => c.id === saved.id);
+  }
+
+  it("shows what Test found on the server it saves, until the server is probed", async () => {
+    const found = probe({ os: "Debian 12", agents: [agent("claude-code", { signed_in: true })] });
+    // Saved, not connected: the backend has no probe of it yet.
+    const saved = await testThenSave(found, view({ id: "c9", host: "10.0.0.5", user: null, probe: null }));
+    expect(saved?.probe).toEqual(found);
+  });
+
+  it("keeps what Test found off a server saved with another destination", async () => {
+    const saved = await testThenSave(probe(), view({ id: "c9", host: "10.0.0.6", user: null, probe: null }));
+    expect(saved?.probe).toBeNull();
   });
 
   it("shows why a test failed, with ssh's output under Details", async () => {

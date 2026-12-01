@@ -4,8 +4,9 @@
  * freely agents may run commands, and whether it gets the user's API keys.
  * "Test connection" tries the form as it stands, before anything is saved;
  * ssh's questions on the way (a host key, a password) come up in the
- * app-level prompt over this dialog. The backend's own messages show under
- * the form.
+ * app-level prompt over this dialog. Saved after a test that got in, the
+ * server shows what the test found until it is probed itself. The
+ * backend's own messages show under the form.
  *
  * Escape closes it, unless the prompt above took the key: this listens on
  * window, after the prompt's document listener has had its turn. Only
@@ -22,12 +23,13 @@ import {
   testConnection,
   updateConnection,
   type ConfigHost,
+  type ConnectionInput,
   type RemoteConnectionView,
   type TestResult,
 } from "@/lib/remote-api";
 import { useRemoteStore } from "@/stores/remote-store";
 import "@/components/settings/settings-ui.css";
-import { formFor, inputFrom, patchFrom, type ConnectionForm, type Source } from "./connection-form";
+import { formFor, inputFrom, patchFrom, sameDestination, type ConnectionForm, type Source } from "./connection-form";
 import { Choice, SelectField, TextField } from "./dialog-fields";
 import { MODES, POLICIES } from "./labels";
 import { TestOutcome } from "./test-outcome";
@@ -54,6 +56,7 @@ export function ConnectionDialog({ initial, alias, onClose }: {
 }) {
   const titleId = useId();
   const upsert = useRemoteStore((s) => s.upsert);
+  const seedProbe = useRemoteStore((s) => s.seedProbe);
   const [form, setForm] = useState<ConnectionForm>(() => formFor(initial, alias));
   /** The name follows the picked host until the user types one. */
   const [nameTyped, setNameTyped] = useState(Boolean(initial));
@@ -61,7 +64,8 @@ export function ConnectionDialog({ initial, alias, onClose }: {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [tested, setTested] = useState<TestResult | null>(null);
+  /** The last test's answer, and the form it tried. */
+  const [tested, setTested] = useState<{ input: ConnectionInput; result: TestResult } | null>(null);
   // Counts form edits, so a test's answer shows only for the form it tried.
   const edits = useRef(0);
   // Gone (Settings closed, or the user signed out): a late answer changes nothing.
@@ -123,6 +127,8 @@ export function ConnectionDialog({ initial, alias, onClose }: {
       const saved = await request;
       if (!mounted.current) return;
       upsert(saved);
+      // Saving doesn't connect: until it does, show what the test found.
+      if (tested?.result.ok && sameDestination(tested.input, saved)) seedProbe(saved.id, tested.result.probe);
       onClose();
     } catch (e) {
       if (mounted.current) setError(errorText(e));
@@ -145,7 +151,7 @@ export function ConnectionDialog({ initial, alias, onClose }: {
     try {
       // The backend checks the whole form, name included; ssh doesn't use it.
       const result = await testConnection({ ...built.input, name: built.input.name || "test" });
-      if (mounted.current && at === edits.current) setTested(result);
+      if (mounted.current && at === edits.current) setTested({ input: built.input, result });
     } catch (e) {
       if (mounted.current) setError(errorText(e));
     } finally {
@@ -261,7 +267,7 @@ export function ConnectionDialog({ initial, alias, onClose }: {
             {error}
           </div>
         )}
-        {tested && <TestOutcome result={tested} />}
+        {tested && <TestOutcome result={tested.result} />}
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button type="button" className="s-btn s-btn-outline" disabled={testing} onClick={() => void test()}>

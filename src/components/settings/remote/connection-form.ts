@@ -102,3 +102,14 @@ export function patchFrom(input: ConnectionInput, saved: RemoteConnection): Conn
   }
   return patch as ConnectionPatch;
 }
+
+/** Whether `input` reaches the same server as `saved`, as ssh is told: the
+ *  alias alone when there is one, else host, user, port and key. */
+export function sameDestination(input: ConnectionInput, saved: RemoteConnection): boolean {
+  const alias = input.ssh_alias ?? null;
+  if (alias !== null || saved.ssh_alias !== null) return alias === saved.ssh_alias;
+  return (input.host ?? null) === saved.host
+    && (input.user ?? null) === saved.user
+    && (input.port ?? null) === saved.port
+    && (input.identity_file ?? null) === saved.identity_file;
+}

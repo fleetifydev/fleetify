@@ -14,6 +14,9 @@
  *
  * The views in `connections` carry the live state and probe: consumers read
  * them alone. `states` and `probes` hold what the socket last said, by id.
+ * A server saved right after a successful "Test connection" shows what the
+ * test found (`seedProbe`) until it has a probe of its own: saving doesn't
+ * connect, so it has none yet.
  */
 import { create } from "zustand";
 import {
@@ -37,6 +40,9 @@ export interface RemoteStore {
   connections: RemoteConnectionView[];
   states: Record<string, ConnState>;
   probes: Record<string, ProbeResult>;
+  /** What the dialog's Test found, by server id: shown while the server
+   *  has no probe of its own. */
+  seeds: Record<string, ProbeResult>;
   /** ssh's questions waiting for the user, oldest first. */
   prompts: PromptRequest[];
   /** The prompt the user asked to see (a background one, from "Open"). */
@@ -52,8 +58,12 @@ export interface RemoteStore {
   /** Answers prompt `id` (null cancels) and drops it. */
   answerPrompt(id: string, answer: string | null): void;
   focusPrompt(id: string | null): void;
-  /** A server as the API just returned it, saved or changed. */
+  /** A server as the API just returned it, saved or changed. A probe
+   *  seeded for it before goes. */
   upsert(view: RemoteConnectionView): void;
+  /** Shows `probe`, from a Test of server `id`'s destination, until the
+   *  server has a probe of its own. */
+  seedProbe(id: string, probe: ProbeResult): void;
   /** A server that was removed. */
   remove(id: string): void;
   /** Closes the socket and forgets everything, so that `init` starts over
@@ -61,12 +71,13 @@ export interface RemoteStore {
   stop(): void;
 }
 
-type Data = Pick<RemoteStore, "connections" | "states" | "probes" | "prompts" | "focusedPromptId" | "loaded">;
+type Data = Pick<RemoteStore, "connections" | "states" | "probes" | "seeds" | "prompts" | "focusedPromptId" | "loaded">;
 
 const EMPTY: Data = {
   connections: [],
   states: {},
   probes: {},
+  seeds: {},
   prompts: [],
   focusedPromptId: null,
   loaded: false,
@@ -85,15 +96,18 @@ let importing = false;
 let epoch = 0;
 
 /** `view` with what the socket said about it. A server the socket hasn't
- *  reported keeps its own state and probe. */
+ *  reported keeps its own state and probe. One with no probe shows its
+ *  seeded one, if any. */
 function withLive(
   view: RemoteConnectionView,
   states: Record<string, ConnState>,
   probes: Record<string, ProbeResult>,
+  seeds: Record<string, ProbeResult>,
 ): RemoteConnectionView {
   const reported = Object.hasOwn(states, view.id);
   const state = reported ? states[view.id]! : view.state;
-  const probe = Object.hasOwn(probes, view.id) ? probes[view.id]! : reported ? null : view.probe;
+  const own = Object.hasOwn(probes, view.id) ? probes[view.id]! : reported ? null : view.probe;
+  const probe = own ?? seeds[view.id] ?? null;
   return state === view.state && probe === view.probe ? view : { ...view, state, probe };
 }
 
@@ -128,7 +142,7 @@ export const useRemoteStore = create<RemoteStore>((set, get) => {
           probes,
           prompts,
           focusedPromptId: prompts.some((p) => p.id === s.focusedPromptId) ? s.focusedPromptId : null,
-          connections: s.connections.map((v) => withLive(v, states, probes)),
+          connections: s.connections.map((v) => withLive(v, states, probes, s.seeds)),
         }));
         // A server the list doesn't have, or no list yet: read it again.
         const { loaded, connections } = get();
@@ -145,7 +159,7 @@ export const useRemoteStore = create<RemoteStore>((set, get) => {
           return {
             states,
             probes,
-            connections: s.connections.map((v) => (v.id === frame.id ? withLive(v, states, probes) : v)),
+            connections: s.connections.map((v) => (v.id === frame.id ? withLive(v, states, probes, s.seeds) : v)),
           };
         });
         return;
@@ -256,7 +270,7 @@ export const useRemoteStore = create<RemoteStore>((set, get) => {
           // While the socket is up, what it said is newer than the list.
           if (!(live && Object.hasOwn(states, view.id))) record(view, states, probes);
         }
-        return { states, probes, loaded: true, connections: list.map((v) => withLive(v, states, probes)) };
+        return { states, probes, loaded: true, connections: list.map((v) => withLive(v, states, probes, s.seeds)) };
       });
     },
 
@@ -282,8 +296,20 @@ export const useRemoteStore = create<RemoteStore>((set, get) => {
         // the destination drops the old server's probe, with no event.
         const states = { ...s.states };
         const probes = { ...s.probes };
+        const seeds = { ...s.seeds };
         record(view, states, probes);
-        return { states, probes, connections: byName([...s.connections.filter((c) => c.id !== view.id), view]) };
+        delete seeds[view.id];
+        return { states, probes, seeds, connections: byName([...s.connections.filter((c) => c.id !== view.id), view]) };
+      });
+    },
+
+    seedProbe(id, probe) {
+      set((s) => {
+        const seeds = { ...s.seeds, [id]: probe };
+        return {
+          seeds,
+          connections: s.connections.map((v) => (v.id === id ? withLive(v, s.states, s.probes, seeds) : v)),
+        };
       });
     },
 
@@ -291,9 +317,11 @@ export const useRemoteStore = create<RemoteStore>((set, get) => {
       set((s) => {
         const states = { ...s.states };
         const probes = { ...s.probes };
+        const seeds = { ...s.seeds };
         delete states[id];
         delete probes[id];
-        return { states, probes, connections: s.connections.filter((c) => c.id !== id) };
+        delete seeds[id];
+        return { states, probes, seeds, connections: s.connections.filter((c) => c.id !== id) };
       });
     },
 

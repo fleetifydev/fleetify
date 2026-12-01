@@ -386,4 +386,33 @@ describe("useRemoteStore", () => {
     expect(state().connections.map((c) => c.id)).toEqual(["c1"]);
     expect(state().states.c2).toBeUndefined();
   });
+
+  it("shows a probe from the dialog's Test on a saved server until it has one of its own", async () => {
+    serve({ "GET /api/remote/connections": () => json([view("c1", "staging")]) });
+    const socket = await started();
+    await vi.waitFor(() => expect(state().loaded).toBe(true));
+    const probeOf = () => state().connections.find((c) => c.id === "c1")?.probe;
+
+    state().upsert(view("c1", "staging"));
+    state().seedProbe("c1", PROBE);
+    expect(probeOf()).toEqual(PROBE);
+    // Neither a read of the list nor a snapshot without a probe of its own drops it.
+    await state().refresh();
+    socket.emit(snapshot({ states: [{ id: "c1", state: CONNECTED }] }));
+    expect(probeOf()).toEqual(PROBE);
+
+    // Its own probe replaces it.
+    const own = { ...PROBE, os: "Linux Ubuntu 26.04 LTS" };
+    socket.emit({ type: "probe", id: "c1", probe: own });
+    expect(probeOf()).toEqual(own);
+
+    // Saved again (a new destination, say), it starts with no probe.
+    state().seedProbe("c1", PROBE);
+    state().upsert(view("c1", "staging", { kind: "disconnected" }, null));
+    expect(probeOf()).toBeNull();
+    state().seedProbe("c1", PROBE);
+    state().remove("c1");
+    state().upsert(view("c1", "staging"));
+    expect(probeOf()).toBeNull();
+  });
 });
