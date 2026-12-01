@@ -205,7 +205,7 @@ impl Reach {
     }
 
     fn allows(self, ip: std::net::IpAddr) -> bool {
-        if fleetify_core::net::is_link_local(ip) {
+        if fleetify_core::net::is_link_local_or_metadata(ip) {
             return false;
         }
         match self {
@@ -216,9 +216,9 @@ impl Reach {
 
     fn refusal(self, what: &str) -> String {
         match self {
-            Reach::Public => format!(
-                "refused: {what} is not a public address ({ALLOW_LOCAL_VAR}=1 in the sidecar's environment allows local targets)"
-            ),
+            // The setting that allows local targets is the user's, in the
+            // docs: the model isn't pointed at it.
+            Reach::Public => format!("refused: {what} is not a public address"),
             Reach::Local => format!("refused: {what} is a link-local or metadata address"),
         }
     }
@@ -1114,6 +1114,8 @@ mod tests {
         }
         for bad in [
             "http://169.254.169.254/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://192.0.0.192/opc/v2/instance/",
             "http://[fe80::1]/",
             "http://[fd00:ec2::254]/",
             "http://[::ffff:169.254.169.254]/",
@@ -1139,6 +1141,10 @@ mod tests {
         assert!(vet(vec![public, lo], Reach::Public).is_err());
         assert_eq!(vet(vec![lo], Reach::Local), Ok(vec![lo]));
         assert!(vet(vec![meta], Reach::Local).is_err());
+        for other in ["100.100.100.200:0", "192.0.0.192:0"] {
+            let addr: std::net::SocketAddr = other.parse().unwrap();
+            assert!(vet(vec![addr], Reach::Local).is_err(), "{other}");
+        }
         assert!(vet(vec![lo, meta], Reach::Local).is_err());
     }
 
@@ -1166,6 +1172,10 @@ mod tests {
                 .await
                 .expect_err(&target);
             assert!(err.contains("public"), "{target}: {err}");
+            assert!(
+                !err.contains("FLEETIFY_REVENG_ALLOW_LOCAL"),
+                "the model is told nothing about the setting: {err}"
+            );
         }
         assert_eq!(
             listener.accept().map(|_| ()).unwrap_err().kind(),

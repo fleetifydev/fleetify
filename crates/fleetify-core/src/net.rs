@@ -2,7 +2,8 @@
 //! backend's plugin icon fetcher and the reverse-engineering sidecar's
 //! `fetch_url` both take URLs from third parties (a manifest, a page the
 //! agent reads), so both hold the same line: [`is_public_ip`] by default,
-//! and never [`is_link_local`], where cloud metadata services answer.
+//! and never [`is_link_local_or_metadata`], where cloud metadata services
+//! answer.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -64,19 +65,28 @@ pub fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     }
 }
 
-/// True for link-local addresses (169.254.0.0/16, fe80::/10, and an IPv6
-/// address carrying a link-local IPv4 one) and for AWS's IPv6 metadata
-/// address `fd00:ec2::254`. Cloud metadata services answer there, so a fetch
-/// steered by outside input never goes there, not even where local
+/// Alibaba Cloud's and Oracle Cloud's metadata services, which answer
+/// outside the link-local range.
+const METADATA_V4: [Ipv4Addr; 2] = [
+    Ipv4Addr::new(100, 100, 100, 200),
+    Ipv4Addr::new(192, 0, 0, 192),
+];
+
+/// True for link-local addresses (169.254.0.0/16, fe80::/10), for the cloud
+/// metadata addresses outside that range (AWS's `fd00:ec2::254`, Alibaba's
+/// `100.100.100.200`, Oracle's `192.0.0.192`), and for an IPv6 address that
+/// carries one of those IPv4 ones. Metadata services answer there, so a
+/// fetch steered by outside input never goes there, not even where local
 /// addresses are otherwise allowed.
-pub fn is_link_local(ip: IpAddr) -> bool {
+pub fn is_link_local_or_metadata(ip: IpAddr) -> bool {
+    let v4_never = |v4: Ipv4Addr| v4.is_link_local() || METADATA_V4.contains(&v4);
     match ip {
-        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V4(v4) => v4_never(v4),
         IpAddr::V6(v6) => {
             let aws_metadata = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
             (v6.segments()[0] & 0xffc0) == 0xfe80
                 || v6 == aws_metadata
-                || embedded_ipv4(v6).is_some_and(|v4| v4.is_link_local())
+                || embedded_ipv4(v6).is_some_and(v4_never)
         }
     }
 }
@@ -187,8 +197,41 @@ mod tests {
         }
     }
 
+    /// Every cloud metadata address: link-local, AWS's IPv6 one, Alibaba's
+    /// `100.100.100.200` and Oracle's `192.0.0.192`, in IPv6 forms too.
     #[test]
-    fn is_link_local_covers_the_metadata_addresses() {
+    fn metadata_addresses_are_never_fetched() {
+        for ip in [
+            "169.254.169.254",
+            "fe80::1",
+            "fd00:ec2::254",
+            "100.100.100.200",
+            "192.0.0.192",
+            "::ffff:100.100.100.200",
+            "::ffff:192.0.0.192",
+            "64:ff9b::6464:64c8",
+        ] {
+            assert!(
+                is_link_local_or_metadata(ip.parse().unwrap()),
+                "{ip} must never be fetched"
+            );
+        }
+        for ip in [
+            "100.100.100.201",
+            "192.0.0.191",
+            "127.0.0.1",
+            "10.0.0.1",
+            "8.8.8.8",
+        ] {
+            assert!(
+                !is_link_local_or_metadata(ip.parse().unwrap()),
+                "{ip} isn't"
+            );
+        }
+    }
+
+    #[test]
+    fn link_local_addresses_are_never_fetched() {
         for ip in [
             "169.254.169.254",
             "169.254.0.1",
@@ -198,7 +241,10 @@ mod tests {
             "::ffff:169.254.169.254",
             "2002:a9fe:a9fe::1",
         ] {
-            assert!(is_link_local(ip.parse().unwrap()), "{ip} is link-local");
+            assert!(
+                is_link_local_or_metadata(ip.parse().unwrap()),
+                "{ip} is link-local"
+            );
         }
         for ip in [
             "127.0.0.1",
@@ -210,7 +256,10 @@ mod tests {
             "fec0::1",
             "fd00:ec2::253",
         ] {
-            assert!(!is_link_local(ip.parse().unwrap()), "{ip} isn't");
+            assert!(
+                !is_link_local_or_metadata(ip.parse().unwrap()),
+                "{ip} isn't"
+            );
         }
     }
 }

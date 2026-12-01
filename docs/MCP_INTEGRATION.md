@@ -59,8 +59,11 @@ addresses alone; the check runs in the sidecar's own DNS resolver, for the
 addresses it then dials, and again on every redirect. No proxy is used.
 `FLEETIFY_REVENG_ALLOW_LOCAL=1` in the sidecar's environment also allows
 loopback and private addresses, for a site on your machine or network.
-Link-local addresses (`169.254.0.0/16`, `fe80::/10`), where cloud metadata
-services answer, are refused either way. The address rules live in
+Link-local addresses (`169.254.0.0/16`, `fe80::/10`) and the cloud metadata
+addresses outside that range (`fd00:ec2::254`, `100.100.100.200`,
+`192.0.0.192`) are refused either way. A refused fetch tells the model only that
+the address isn't public; the setting is for you to choose, not for the model
+to ask about. The address rules live in
 `fleetify_core::net`, shared with the plugin icon fetcher.
 
 **Known issues:**
