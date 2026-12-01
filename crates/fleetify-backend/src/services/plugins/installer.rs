@@ -1563,13 +1563,9 @@ mod tests {
             ..Default::default()
         };
 
-        // A reworded skill runs no code: it applies on its own.
+        // A changed root README runs nothing: it applies on its own.
         write_full_plugin(src.path(), "0.2.0");
-        std::fs::write(
-            src.path().join("demo/.claude/skills/s/SKILL.md"),
-            "---\nname: s\n---\nreworded",
-        )
-        .unwrap();
+        std::fs::write(src.path().join("demo/README.md"), "what changed").unwrap();
         commit_all(src.path(), "v0.2.0");
         update_from_git("demo", &repo_url, "demo", &unattended("0.2.0"))
             .await
@@ -1611,7 +1607,10 @@ mod tests {
         };
         assert_eq!(
             reasons,
-            ["changes the MCP server demo_srv", "adds the command more"]
+            [
+                "changes what the MCP server demo_srv runs (command)",
+                "adds the command more"
+            ]
         );
         let installed = manifest::parse_plugin(&plugins_dir().join("demo")).unwrap();
         assert_eq!(installed.version, "0.2.0", "the update didn't apply");
