@@ -84,6 +84,7 @@ function settingNames(s: Review["inventory"]["mcp_servers"][number]): string[] {
   if (s.env?.length) out.push(`env: ${s.env.join(", ")}`);
   if (s.headers?.length) out.push(`headers: ${s.headers.join(", ")}`);
   if (s.oauth?.length) out.push(`oauth: ${s.oauth.join(", ")} (not used: sign-in runs through discovery)`);
+  for (const run of s.runs ?? []) out.push(`runs ${run}`);
   return out;
 }
 
@@ -116,11 +117,35 @@ function ReviewDialog({ pending }: { pending: { id: string; review: Review } }) 
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  // Take focus when the review opens, and close it on Escape.
+  // Take focus when the review opens, give it back when it closes.
   useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus();
+    return () => before?.focus?.();
+  }, []);
+
+  // Close on Escape, and keep Tab inside the dialog.
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) dismiss();
+      if (e.key === "Escape" && !busy) {
+        dismiss();
+        return;
+      }
+      if (e.key !== "Tab" || !dialogRef.current) return;
+      const focusable = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])"),
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || active === dialogRef.current)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || active === dialogRef.current)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);

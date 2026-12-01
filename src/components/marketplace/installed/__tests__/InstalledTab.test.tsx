@@ -138,7 +138,9 @@ describe("InstalledTab update banner", () => {
       .mockResolvedValue({ ok: true, version: "0.2.0" });
 
     render(<InstalledTab onOpenDetail={() => {}} />);
-    fireEvent.click(screen.getByText("Update"));
+    const updateButton = screen.getByText("Update");
+    updateButton.focus();
+    fireEvent.click(updateButton);
     expect(await screen.findByText("hidden")).toBeInTheDocument();
     expect(screen.getByText("npx extra-mcp")).toBeInTheDocument();
     expect(screen.getByText("env: API_TOKEN")).toBeInTheDocument();
@@ -147,6 +149,14 @@ describe("InstalledTab update banner", () => {
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(document.activeElement).toBe(dialog);
     expect(screen.getByRole("alert")).toHaveTextContent("It ships more than its listing shows");
+    // Focus stays inside the dialog: Tab wraps from the last button to the first.
+    const cancel = screen.getByText("Cancel");
+    const confirm = screen.getByText("Update anyway");
+    confirm.focus();
+    fireEvent.keyDown(confirm, { key: "Tab" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(confirm);
 
     fireEvent.click(screen.getByText("Update anyway"));
     await waitFor(() => expect(applyUpdateMock).toHaveBeenCalledTimes(2));
@@ -216,5 +226,28 @@ describe("InstalledTab update banner", () => {
     render(<InstalledTab onOpenDetail={() => {}} />);
     expect(screen.queryByLabelText("Remove scope")).not.toBeInTheDocument();
     expect(screen.queryByTitle("Add scope")).not.toBeInTheDocument();
+  });
+
+  it("returns focus to where it was when the review closes", async () => {
+    usePluginStore.setState({
+      installs: [install("alpha", "0.1.0")],
+      catalog: [catalog("alpha", "0.2.0")],
+    });
+    applyUpdateMock.mockReset().mockRejectedValue(Object.assign(new Error("more"), {
+      status: 409,
+      body: {
+        code: "inventory_exceeds_declared", detail: "more", fingerprint: "f",
+        excess: [{ kind: "hooks", declared: 0, found: 1 }],
+        inventory: { mcp_servers: [], hooks: ["h"], commands: [], skills: [], subagents: [], templates: [], workflows: [] },
+      },
+    }));
+    render(<InstalledTab onOpenDetail={() => {}} />);
+    const updateButton = screen.getByText("Update");
+    updateButton.focus();
+    fireEvent.click(updateButton);
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(updateButton);
   });
 });

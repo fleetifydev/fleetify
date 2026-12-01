@@ -73,6 +73,8 @@ export interface PluginInventory {
     env?: string[];
     headers?: string[];
     oauth?: string[];
+    /** Settings that name a command an agent runs for it (`path: command`). */
+    runs?: string[];
   }[];
   hooks: string[];
   commands: string[];
