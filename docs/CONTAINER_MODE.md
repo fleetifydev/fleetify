@@ -34,8 +34,12 @@ mounted **read-only** on top of it, wherever it sits inside the folder:
 
 - `.git`: the folder, or a worktree's `.git` file, plus the folder that file
   points at when that is inside the project;
-- the hooks folder `core.hooksPath` names, such as Husky's `.husky/_`;
-- config files that `include.path` pulls in from the project;
+- the folder `core.hooksPath` names, made empty first when it doesn't exist
+  yet. That keeps the hooks folder itself fixed, but it doesn't keep hooks
+  from running code from the project: see the hook managers below;
+- every file an `include.path` or `includeIf` setting names inside the
+  project, whether or not its condition holds today. One that doesn't exist
+  yet gets an empty placeholder, hidden from `git status`;
 - the folders other sessions' worktrees live in, `.fleetify-worktrees/` and
   `.claude/worktrees/`, and any other worktree of the repository inside the
   project. On a repository's main checkout Fleetify creates
@@ -43,9 +47,16 @@ mounted **read-only** on top of it, wherever it sits inside the folder:
   sessions add there are covered too;
 - each submodule's `.git` file.
 
-Git on your machine runs the commands these name, so the container gets no
-way to change them. Commits, checkouts and other git writes fail inside the
-container: make them on your machine.
+Git on your machine reads these, so the container gets no way to change
+them. Commits, checkouts and other git writes fail inside the container:
+make them on your machine.
+
+A path that is a link is judged by where it leads. If it leads somewhere
+inside the project, that place is mounted read-only, though the link itself
+can still be changed. If it leads outside the project, or nowhere, it isn't
+mounted, and a setup step says so without naming where the link points. A
+path with a `:` in its name can't be mounted either, and gets the same kind
+of note.
 
 Reading history inside the container (`git status`, `git log`, `git diff`)
 works only where git itself works there. It doesn't in a worktree session,
@@ -54,13 +65,25 @@ see. In a container that runs as root, git refuses a repository your user
 owns ("dubious ownership") unless the container marks it safe
 (`git config --global --add safe.directory /workspace`).
 
-**What stays writable.** Everything else in the project, by design,
-including things a tool on your machine may act on later:
+**What stays writable.** Everything else in the project, by design. Code
+the container writes into the project can run on your machine later:
+through git hooks, package scripts, build files, or anything else a tool on
+your machine runs from the project. Review what the agent changed before you
+commit, build or run it there. In particular:
 
+- what hook managers run at commit time, which lives in the project, not in
+  the hooks folder: Husky's `.husky/` scripts (its `.husky/_` hooks call
+  them), Husky v4's `husky` section in `package.json`, `lefthook.yml`,
+  `.pre-commit-config.yaml`, and the tools in `node_modules/.bin` they call;
 - a script a git setting names other than a hook, such as a `filter`,
   `textconv` or `fsmonitor` command that points at a file in the project;
 - a `.git` the container creates in a subfolder, a submodule's own
   submodules, and a nested repository not listed in `.gitmodules`;
+- in a plain-folder session, with no repository yet, a `.git` the container
+  creates at the project root, which git on your machine then takes as the
+  repository. What keeps your machine safe from it is the hardening of
+  Fleetify's own git calls, which don't run commands a repository's config
+  names; git you run yourself in that folder has no such guard;
 - a worktree added after the container started anywhere other than
   `.fleetify-worktrees/`, including `.claude/worktrees/` when that folder
   didn't exist yet;
