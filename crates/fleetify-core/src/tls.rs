@@ -94,9 +94,124 @@ pub fn http_client() -> reqwest::Client {
         .expect("a client with prebuilt TLS settings builds")
 }
 
+/// The redirect policy for clients that carry credentials: a redirect is
+/// followed only to the origin (scheme, host and port) the request was sent
+/// to, at most 10 times, and otherwise handed back as the response.
+///
+/// reqwest drops `Authorization`, `Cookie`, `Proxy-Authorization` and
+/// `WWW-Authenticate` on a redirect to another host, but no other header: a
+/// provider's `x-api-key`, a router's key header or a header the user set on
+/// an MCP server would follow the redirect wherever it pointed, and so would
+/// a body resent on a 307 or 308.
+pub fn same_origin_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > 10 {
+            return attempt.error("too many redirects");
+        }
+        let same_origin = attempt
+            .previous()
+            .first()
+            .is_some_and(|first| first.origin() == attempt.url().origin());
+        if same_origin {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+/// [`http_client_builder`] for a client that carries credentials: it follows
+/// redirects only within the origin it was sent to ([`same_origin_redirects`]).
+pub fn credential_client_builder() -> reqwest::ClientBuilder {
+    http_client_builder().redirect(same_origin_redirects())
+}
+
+/// [`http_client`] for requests that carry credentials
+/// ([`credential_client_builder`]).
+///
+/// # Panics
+///
+/// Like `reqwest::Client::new()`, only if the client can't be built at all.
+pub fn credential_client() -> reqwest::Client {
+    credential_client_builder()
+        .build()
+        .expect("a client with prebuilt TLS settings builds")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A plain-HTTP server that answers every request with `answer(path)`,
+    /// a full response head and body, and counts the requests it got.
+    async fn server(
+        answer: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                count.fetch_add(1, Ordering::SeqCst);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let _ = socket.write_all(answer(&path).as_bytes()).await;
+            }
+        });
+        (origin, hits)
+    }
+
+    fn redirect_to(location: &str) -> String {
+        format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
+    #[tokio::test]
+    async fn a_credential_client_follows_no_redirect_to_another_origin() {
+        let (elsewhere, elsewhere_hits) =
+            server(|_| "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into())
+                .await;
+        let target = format!("{elsewhere}/steal");
+        let (origin, _) = server(move |path| match path {
+            "/same" => redirect_to("/landed"),
+            "/landed" => {
+                "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nlanded".into()
+            }
+            _ => redirect_to(&target),
+        })
+        .await;
+
+        let client = credential_client();
+        let resp = client
+            .get(format!("{origin}/cross"))
+            .header("x-api-key", "secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            307,
+            "the redirect comes back as the response"
+        );
+        assert_eq!(
+            elsewhere_hits.load(Ordering::SeqCst),
+            0,
+            "the key went to another origin"
+        );
+
+        let resp = client
+            .get(format!("{origin}/same"))
+            .header("x-api-key", "secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.text().await.unwrap(), "landed");
+    }
 
     #[test]
     fn the_system_store_is_read_once_per_process() {
