@@ -145,6 +145,14 @@ async fn owned(
     }
 }
 
+/// Whether `name` is one folder name an account dir may have: not empty, not
+/// `.` or `..`, and with no path separator or `:` (which Windows could read
+/// as a drive). Joined to the home folder or the accounts folder, it stays
+/// inside it.
+fn is_one_folder(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
 /// Whether a session of `user_id` may run on `account_id`: the System
 /// account (`None`, empty or [`SYSTEM_ACCOUNT_ID`]), a config dir in the
 /// home folder (`dir:<name>`, one folder name, with no `:` that Windows could
@@ -159,9 +167,7 @@ pub async fn usable_by(
         return Ok(());
     };
     if let Some(name) = id.strip_prefix(DISCOVERED_PREFIX) {
-        let one_folder =
-            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']);
-        return if one_folder {
+        return if is_one_folder(name) {
             Ok(())
         } else {
             Err(AccountError::NotFound)
@@ -227,6 +233,9 @@ pub async fn resolve_env(
     let id = effective.as_str();
     // Discovered on-disk config dir: `dir:.claude-2` → CLAUDE_CONFIG_DIR.
     if let Some(name) = id.strip_prefix(DISCOVERED_PREFIX) {
+        if !is_one_folder(name) {
+            return Vec::new();
+        }
         if let Some((env_var, _)) = config_dir_spec(provider_id) {
             let dir = fleetify_core::user_home().join(name);
             return vec![(env_var.to_string(), dir.to_string_lossy().into_owned())];
@@ -280,9 +289,14 @@ pub fn login_target(
     account_id: Option<&str>,
 ) -> Option<(PathBuf, Vec<(String, String)>)> {
     let id = account_id.filter(|a| !is_system(Some(a)))?;
+    // Each name joined to a folder is one folder name, so the result stays
+    // in it: the shell creates this folder for a login.
     let home = match id.strip_prefix(DISCOVERED_PREFIX) {
-        Some(name) => fleetify_core::user_home().join(name),
-        None => account_home_dir(provider_id, id),
+        Some(name) if is_one_folder(name) => fleetify_core::user_home().join(name),
+        None if is_one_folder(id) && is_one_folder(provider_id) => {
+            account_home_dir(provider_id, id)
+        }
+        _ => return None,
     };
     let env = account_dir_env(provider_id, &home);
     Some((home, env))
@@ -977,6 +991,34 @@ mod tests {
         set_default(&pool, "openai", "acc-old", "u1").await.unwrap();
         delete(&pool, "acc-u2", "u2", false).await.unwrap();
         delete(&pool, "acc-old", "u1", false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_account_dir_is_one_folder_wherever_it_is_used() {
+        let pool = pool_with_accounts().await;
+        let bad = [
+            "dir:", "dir:.", "dir:..", "dir:../x", "dir:a/b", "dir:a\\b", "dir:C:x",
+        ];
+        for id in bad {
+            assert!(login_target("claude-code", Some(id)).is_none(), "{id}");
+            assert!(
+                resolve_env(&pool, "claude-code", Some(id), "u1")
+                    .await
+                    .is_empty(),
+                "{id}"
+            );
+        }
+        // A managed account's id is a folder name too.
+        for id in ["..", "../x", "a/b", "C:x"] {
+            assert!(login_target("opencode", Some(id)).is_none(), "{id}");
+        }
+        assert!(login_target("claude-code", Some("dir:.claude-2")).is_some());
+        assert!(
+            !resolve_env(&pool, "claude-code", Some("dir:.claude-2"), "u1")
+                .await
+                .is_empty()
+        );
+        assert!(login_target("opencode", Some("2f1c0c2e-acc0-4d1e-9a51-0e6f3c0b2a11")).is_some());
     }
 
     #[tokio::test]
