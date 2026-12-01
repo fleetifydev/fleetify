@@ -416,7 +416,8 @@ async fn call_pr(
 }
 
 /// Main entrypoint for the link path. Faithful port of
-/// `electron/github-rest.cjs::createPRViaLink`.
+/// `electron/github-rest.cjs::createPRViaLink`. `profile` is whose action
+/// its push runs as (`git::create_pr`'s `user_initiated`).
 pub async fn create_pr_via_link(
     folder: &Path,
     token: &str,
@@ -424,6 +425,7 @@ pub async fn create_pr_via_link(
     body: &str,
     base: Option<&str>,
     draft: bool,
+    profile: GitProfile,
 ) -> Value {
     // 1. Origin: parse existing or create the GitHub repo + add remote.
     let (rc, remote_out, _) = run(
@@ -549,9 +551,9 @@ pub async fn create_pr_via_link(
     let mut full_args: Vec<String> = vec!["-c".into(), "credential.helper=".into()];
     full_args.extend(push_args);
     let argv: Vec<&str> = full_args.iter().map(String::as_str).collect();
-    // The user's Create PR: their pre-push hook runs, as with git push.
-    let user = GitProfile::UserAction;
-    let (rc, _, err) = run_as(user, "git", &argv, folder, Duration::from_secs(60)).await;
+    // Create PR's push, as the user's when they started it: their pre-push
+    // hook runs, as with git push.
+    let (rc, _, err) = run_as(profile, "git", &argv, folder, Duration::from_secs(60)).await;
     if rc != 0 {
         let msg = err.replace(&push_url, "https://x-access-token:***@…");
         return fail("PUSH_REJECTED", msg.trim());

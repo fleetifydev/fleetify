@@ -1798,6 +1798,7 @@ pub async fn git_create_pr(
     #[allow(non_snake_case)] featureBranch: Option<String>,
     tool: Option<String>,
     method: Option<String>,
+    user_initiated: Option<bool>,
 ) -> serde_json::Value {
     // Settings → General → Attribution, read fresh for every PR so a change
     // applies without a restart. No data dir → the default (on).
@@ -1816,6 +1817,10 @@ pub async fn git_create_pr(
         tool.as_deref(),
         method.as_deref(),
         attribution,
+        // Set by the Create PR button and the PR dialog only; the PR the
+        // strip opens on its own, and a caller that doesn't say, run as
+        // Fleetify's own.
+        user_initiated == Some(true),
     )
     .await
 }
