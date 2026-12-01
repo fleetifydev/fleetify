@@ -18,6 +18,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
 
 use crate::actor::{self, Ending, Msg, Shared};
 use crate::clock::Clock;
@@ -316,8 +317,8 @@ impl Supervisor {
         let _ = done.await;
     }
 
-    /// Writes what every actor holds and ends them, and lets go of the
-    /// driver. A turn in flight is cut off where it is: the log still shows
+    /// Writes what every actor holds and ends them, all at once, and lets go
+    /// of the driver. A turn in flight is cut off where it is: the log still shows
     /// it in flight, for the next process to reconcile. What waits for a turn
     /// is cancelled as a Stop cancels it: a queued send is recorded as
     /// cancelled, and an external turn's runner gets a turn that has already
@@ -329,12 +330,17 @@ impl Supervisor {
             registry.closed = true;
             registry.actors.drain().map(|(_, tx)| tx).collect()
         };
+        // Side by side, so one actor slow to write holds up none of the others.
+        let mut ending = JoinSet::new();
         for tx in actors {
-            let (reply, done) = oneshot::channel();
-            if tx.send(Msg::Shutdown { reply }).await.is_ok() {
-                let _ = done.await;
-            }
+            ending.spawn(async move {
+                let (reply, done) = oneshot::channel();
+                if tx.send(Msg::Shutdown { reply }).await.is_ok() {
+                    let _ = done.await;
+                }
+            });
         }
+        while ending.join_next().await.is_some() {}
         self.shared.release_driver();
     }
 

@@ -1279,3 +1279,42 @@ async fn recovery_tries_back_off_doubling_up_to_30_s_and_a_recovery_starts_them_
         "the first try comes a chunk flush later again"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_ends_every_actor_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fleet-runtime.db");
+    // No tick and no chunk flush: each session holds a chunk until shutdown.
+    let h = on_disk(
+        &path,
+        RuntimeConfig {
+            coalesce_tick: HOUR,
+            chunk_flush: HOUR,
+            ..Default::default()
+        },
+    )
+    .await;
+    for id in ["s1", "s2"] {
+        h.rt.publish(id, delta("held")).await;
+        h.rt.state(id).await;
+    }
+    let lock = hold_write_lock(&path).await;
+    let before = h.store.write_attempts();
+    let rt = Arc::clone(&h.rt);
+    let shutting = tokio::spawn(async move { rt.shutdown().await });
+    // Each actor's last write waits for the busy file, side by side.
+    eventually("both actors write", || {
+        h.store.write_attempts() - before == 2
+    })
+    .await;
+    release_write_lock(lock).await;
+    tokio::time::timeout(Duration::from_secs(10), shutting)
+        .await
+        .expect("shutdown returns once the file is free")
+        .unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM records WHERE kind = 'chunk'")
+        .fetch_one(h.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(kept, 2);
+}
