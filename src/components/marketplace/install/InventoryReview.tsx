@@ -77,8 +77,9 @@ export function InventoryList({ review }: { review: Review }) {
   );
 }
 
-/** The names (never the values) of what a server is given: env vars,
- *  headers and sign-in settings. */
+/** What a server is given: the names only of its env vars, headers and
+ *  sign-in settings; and, as the plugin's author wrote them, the commands
+ *  its settings tell an agent to run. */
 function settingNames(s: Review["inventory"]["mcp_servers"][number]): string[] {
   const out: string[] = [];
   if (s.env?.length) out.push(`env: ${s.env.join(", ")}`);
@@ -135,7 +136,12 @@ function ReviewDialog({ pending }: { pending: { id: string; review: Review } }) 
       const focusable = Array.from(
         dialogRef.current.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])"),
       );
-      if (focusable.length === 0) return;
+      if (focusable.length === 0) {
+        // Busy: its buttons are disabled. Keep focus on the dialog itself.
+        e.preventDefault();
+        dialogRef.current.focus();
+        return;
+      }
       const first = focusable[0]!;
       const last = focusable[focusable.length - 1]!;
       const active = document.activeElement;
@@ -221,6 +227,40 @@ function ReviewDialog({ pending }: { pending: { id: string; review: Review } }) 
           >{busy ? "Updating…" : "Update anyway"}</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Where an update, an uninstall or turning a plugin off moved the user's
+ *  changes to a plugin's files. */
+export function BackupNotices() {
+  const notices = usePluginStore(s => s.backupNotices);
+  const dismiss = usePluginStore(s => s.dismissBackupNotice);
+  if (notices.length === 0) return null;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
+      {notices.map(n => (
+        <div
+          key={n.id}
+          role="status"
+          style={{
+            display: "flex", alignItems: "center", gap: 8,
+            padding: "8px 12px", borderRadius: 7,
+            background: "rgba(250,204,21,0.08)", border: "1px solid rgba(250,204,21,0.35)",
+            fontSize: 12, color: "var(--c-high)",
+          }}
+        >
+          <span style={{ flex: 1, wordBreak: "break-all" }}>
+            {`Your changes to ${n.id} were moved to ${n.path}`}
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => dismiss(n.id)}
+            style={{ background: "none", border: "none", cursor: "pointer", color: "var(--c-dim)" }}
+          >×</button>
+        </div>
+      ))}
     </div>
   );
 }

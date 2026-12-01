@@ -20,6 +20,15 @@ import type {
 // module-scoped flag rather than store state.
 let sweepInFlight = false;
 
+/** Remember a backup folder the backend moved the user's changes to. */
+function noteBackup(
+  set: (f: (s: { backupNotices: { id: string; path: string }[] }) => object) => void,
+  id: string, path: string | null | undefined,
+) {
+  if (!path) return;
+  set(s => ({ backupNotices: [...s.backupNotices.filter(n => n.id !== id), { id, path }] }));
+}
+
 /** The catalog entry an install updates from: the same source and path it
  *  was installed from. Another source listing a plugin of the same name is
  *  a different plugin. An install with no recorded source (made before
@@ -65,6 +74,9 @@ interface State {
   /** Updates that ship more than their listing shows, each waiting for
    *  the user to confirm its real inventory; the dialog shows the first. */
   updateReviews: { id: string; review: InventoryReview }[];
+  /** Where an update, an uninstall or turning a plugin off moved the
+   *  user's changes to the plugin's files, until the user dismisses it. */
+  backupNotices: { id: string; path: string }[];
 
   refreshAll: () => Promise<void>;
   refreshInstalls: () => Promise<void>;
@@ -77,6 +89,7 @@ interface State {
   setAutoUpdate: (id: string, value: boolean) => Promise<void>;
   applyUpdate: (id: string, opts?: { confirm_inventory?: string }) => Promise<void>;
   dismissUpdateReview: () => void;
+  dismissBackupNotice: (id: string) => void;
   autoUpdateSweep: () => Promise<void>;
   setMasterEnabled: (id: string, enabled: boolean) => Promise<void>;
   setScope: (id: string, scope_type: ScopeType, scope_id: string | null, enabled: boolean) => Promise<void>;
@@ -96,6 +109,7 @@ export const usePluginStore = create<State>((set, get) => ({
   error: null,
   heldUpdates: {},
   updateReviews: [],
+  backupNotices: [],
 
   refreshAll: async () => {
     await Promise.all([get().refreshInstalls(), get().refreshSources()]);
@@ -144,7 +158,8 @@ export const usePluginStore = create<State>((set, get) => ({
   },
 
   uninstall: async (id) => {
-    await api.uninstallPlugin(id);
+    const res = await api.uninstallPlugin(id);
+    noteBackup(set, id, res?.backup);
     await get().refreshInstalls();
   },
 
@@ -160,8 +175,10 @@ export const usePluginStore = create<State>((set, get) => ({
 
   applyUpdate: async (id, opts) => {
     const { installs, catalog } = get();
+    let backup: string | null | undefined;
     try {
-      await api.applyUpdate(id, { ...shownFor(installs, catalog, id), attended: true, ...opts });
+      const res = await api.applyUpdate(id, { ...shownFor(installs, catalog, id), attended: true, ...opts });
+      backup = res?.backup;
     } catch (e) {
       const conflict = approvalConflict(e);
       if (conflict?.code === "inventory_exceeds_declared") {
@@ -179,6 +196,7 @@ export const usePluginStore = create<State>((set, get) => ({
       delete heldUpdates[id];
       return { heldUpdates, updateReviews: s.updateReviews.filter(r => r.id !== id) };
     });
+    noteBackup(set, id, backup);
     await get().refreshInstalls();
     // An update re-materializes the plugin's components, including any MCP
     // servers — same as a fresh install. Refresh + probe the MCP list so
@@ -189,6 +207,8 @@ export const usePluginStore = create<State>((set, get) => ({
   },
 
   dismissUpdateReview: () => set(s => ({ updateReviews: s.updateReviews.slice(1) })),
+
+  dismissBackupNotice: (id) => set(s => ({ backupNotices: s.backupNotices.filter(n => n.id !== id) })),
 
   autoUpdateSweep: async () => {
     if (sweepInFlight) return; // a sweep is already running — skip this one
@@ -208,7 +228,8 @@ export const usePluginStore = create<State>((set, get) => ({
       for (const i of safe) {
         try {
           // Not `attended`: the backend holds what needs the user.
-          await api.applyUpdate(i.id, shownFor(installs, catalog, i.id));
+          const res = await api.applyUpdate(i.id, shownFor(installs, catalog, i.id));
+          noteBackup(set, i.id, res?.backup);
         } catch (e) {
           const conflict = approvalConflict(e);
           if (conflict?.code === "update_needs_review") held[i.id] = conflict.reasons;
@@ -233,7 +254,8 @@ export const usePluginStore = create<State>((set, get) => ({
   },
 
   setMasterEnabled: async (id, enabled) => {
-    await api.setMasterEnabled(id, enabled);
+    const res = await api.setMasterEnabled(id, enabled);
+    noteBackup(set, id, res?.backup);
     await get().refreshInstalls();
   },
 

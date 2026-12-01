@@ -18,7 +18,7 @@ import type { PluginInstall } from "@/types/plugin";
 import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel, totalDeclaredComponents } from "@/types/plugin";
 import { InstallDialog } from "../install/InstallDialog";
 import { UninstallDialog } from "../install/UninstallDialog";
-import { UpdateReviewDialog } from "../install/InventoryReview";
+import { BackupNotices, UpdateReviewDialog } from "../install/InventoryReview";
 
 interface Props {
   onOpenDetail: (source_id: string, plugin_path: string) => void;
@@ -56,17 +56,22 @@ export function InstalledTab({ onOpenDetail }: Props) {
   }
 
   if (installs.length === 0) {
+    // The notice still shows after the last plugin is uninstalled.
     return (
-      <CenteredHint
-        icon={<Package size={14} style={{ color: "var(--c-ghost)" }} />}
-        text="Nothing installed yet"
-        detail="Switch to the Browse tab and pick something useful — an MCP, a skill, a workflow."
-      />
+      <>
+        <BackupNotices />
+        <CenteredHint
+          icon={<Package size={14} style={{ color: "var(--c-ghost)" }} />}
+          text="Nothing installed yet"
+          detail="Switch to the Browse tab and pick something useful — an MCP, a skill, a workflow."
+        />
+      </>
     );
   }
 
   return (
     <>
+    <BackupNotices />
     <div style={{
       borderRadius: 10,
       border: "1px solid var(--sidebar-border)",

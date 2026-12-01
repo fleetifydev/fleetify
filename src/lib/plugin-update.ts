@@ -68,12 +68,12 @@ export interface PluginInventory {
     command?: string;
     args?: string[];
     url?: string;
-    /** The names (never the values) of its env vars, headers and sign-in
-     *  settings. */
+    /** The names only of its env vars, headers and sign-in settings. */
     env?: string[];
     headers?: string[];
     oauth?: string[];
-    /** Settings that name a command an agent runs for it (`path: command`). */
+    /** Settings that name a command an agent runs for it, with the command
+     *  as the plugin's author wrote it (`path: command`). */
     runs?: string[];
   }[];
   hooks: string[];

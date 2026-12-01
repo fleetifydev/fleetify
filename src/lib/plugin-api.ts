@@ -117,7 +117,8 @@ export const installPlugin = (
   http("/api/plugins/install", { method: "POST", body: JSON.stringify(body) });
 
 /** Full uninstall (every scope is torn down, install dir + DB rows go away). */
-export const uninstallPlugin = (id: string): Promise<void> =>
+/** `backup`: the folder the user's changes to the plugin's files moved to. */
+export const uninstallPlugin = (id: string): Promise<{ ok: boolean; backup?: string | null }> =>
   http(`/api/plugins/${encodeURIComponent(id)}/uninstall`, { method: "POST" });
 
 /** Partial uninstall — peel off one scope. Keeps the install on disk
@@ -135,7 +136,7 @@ export const uninstallScope = (
 
 export const applyUpdate = (
   id: string, body: UpdateRequest = {},
-): Promise<{ ok: boolean; version: string }> =>
+): Promise<{ ok: boolean; version: string; backup?: string | null }> =>
   http(`/api/plugins/${encodeURIComponent(id)}/update`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -164,7 +165,9 @@ export const setPluginSecrets = (
  *  sub-agents, hooks), stops mounting its MCP servers and hides its
  *  templates, workflows and commands, without dropping the install.
  *  ``enabled=true`` puts it all back. */
-export const setMasterEnabled = (id: string, enabled: boolean): Promise<void> =>
+export const setMasterEnabled = (
+  id: string, enabled: boolean,
+): Promise<{ ok: boolean; enabled: boolean; backup?: string | null }> =>
   http(`/api/plugins/${encodeURIComponent(id)}/enabled`, {
     method: "POST",
     body: JSON.stringify({ enabled }),

@@ -73,7 +73,7 @@ describe("PluginDetailPage Update", () => {
     usePluginStore.setState({
       installs: [installed],
       catalog: [{ source_id: "s", source_name: "Src", source_is_official: false, path: "alpha", featured: false, manifest: manifest("0.2.0") }],
-      heldUpdates: {}, updateReviews: [],
+      heldUpdates: {}, updateReviews: [], backupNotices: [],
     });
   });
 
@@ -119,5 +119,13 @@ describe("PluginDetailPage Update", () => {
     renderPage();
     await screen.findByText("Update to v0.2.0");
     expect(screen.queryByText("Add scope")).not.toBeInTheDocument();
+  });
+
+  it("doesn't treat another source's plugin of the same name as installed", async () => {
+    api.getPluginDetail.mockResolvedValue({ ...detail, source_id: "other" });
+    render(<PluginDetailPage source_id="other" plugin_path="alpha" onBack={() => {}} />);
+    await screen.findByText("v0.2.0");
+    expect(screen.queryByText("Update to v0.2.0")).not.toBeInTheDocument();
+    expect(screen.queryByText("Uninstall")).not.toBeInTheDocument();
   });
 });

@@ -14,9 +14,9 @@ import remarkGfm from "remark-gfm";
 import { markdownComponents, markdownUrlTransform } from "./markdown-image";
 import { getPluginDetail } from "@/lib/plugin-api";
 import { useAppStore } from "@/stores/app-store";
-import { usePluginStore } from "@/stores/plugin-store";
+import { installFor, usePluginStore } from "@/stores/plugin-store";
 import { InstallDialog } from "../install/InstallDialog";
-import { UpdateReviewDialog } from "../install/InventoryReview";
+import { BackupNotices, UpdateReviewDialog } from "../install/InventoryReview";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { SecretsEditor } from "./SecretsEditor";
 import { ChangelogBody } from "./ChangelogBody";
@@ -124,7 +124,6 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   }
 
   const m = detail.manifest;
-  const installed = installs.find(i => i.plugin_name === m.name);
   const safeHomepage = m.homepage ? (safeExternalUrl(m.homepage) ?? null) : null;
   const safeRepo = safeExternalUrl(detail.repo_url) ?? null;
 
@@ -141,6 +140,9 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
     featured: false,
     manifest: m,
   };
+  // The install of this very source and path: another source's plugin of
+  // the same name is a different plugin.
+  const installed = installFor(installs, catalogFromDetail);
   const update = installed ? computeUpdateInfo(installed, catalogFromDetail) : null;
 
   // Uninstall now opens a scope picker — choose to remove everything,
@@ -327,6 +329,7 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
       </div>
 
       <UpdateReviewDialog />
+      <BackupNotices />
       {installOpen && (
         <InstallDialog
           source_id={detail.source_id}

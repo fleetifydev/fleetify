@@ -80,7 +80,7 @@ beforeEach(() => {
   applyUpdateMock.mockReset().mockResolvedValue(undefined);
   fetchInstallsMock.mockReset().mockResolvedValue([]);
   usePluginStore.setState({
-    installs: [], catalog: [], loadingInstalls: false, heldUpdates: {}, updateReviews: [],
+    installs: [], catalog: [], loadingInstalls: false, heldUpdates: {}, updateReviews: [], backupNotices: [],
   });
 });
 
@@ -249,5 +249,46 @@ describe("InstalledTab update banner", () => {
     fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(document.activeElement).toBe(updateButton);
+  });
+
+  it("says where an update moved the user's changes", async () => {
+    usePluginStore.setState({
+      installs: [install("alpha", "0.1.0")],
+      catalog: [catalog("alpha", "0.2.0")],
+    });
+    applyUpdateMock.mockReset().mockResolvedValue({
+      ok: true, version: "0.2.0", backup: "/home/me/.fleetify/plugin-backups/alpha/x",
+    });
+    render(<InstalledTab onOpenDetail={() => {}} />);
+    fireEvent.click(screen.getByText("Update"));
+    expect(await screen.findByText(
+      "Your changes to alpha were moved to /home/me/.fleetify/plugin-backups/alpha/x",
+    )).toBeInTheDocument();
+  });
+
+  it("keeps Tab inside the review dialog while it is busy", async () => {
+    usePluginStore.setState({
+      installs: [install("alpha", "0.1.0")],
+      catalog: [catalog("alpha", "0.2.0")],
+    });
+    applyUpdateMock.mockReset()
+      .mockRejectedValueOnce(Object.assign(new Error("more"), {
+        status: 409,
+        body: {
+          code: "inventory_exceeds_declared", detail: "more", fingerprint: "f",
+          excess: [{ kind: "hooks", declared: 0, found: 1 }],
+          inventory: { mcp_servers: [], hooks: ["h"], commands: [], skills: [], subagents: [], templates: [], workflows: [] },
+        },
+      }))
+      .mockImplementation(() => new Promise(() => {}));
+    render(<InstalledTab onOpenDetail={() => {}} />);
+    fireEvent.click(screen.getByText("Update"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(screen.getByText("Update anyway"));
+    await screen.findByText("Updating…");
+    // Its buttons are disabled now; Tab from anywhere comes back to it.
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(dialog);
   });
 });

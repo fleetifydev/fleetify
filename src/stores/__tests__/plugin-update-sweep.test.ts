@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { applyUpdateMock, fetchInstallsMock, listCatalogMock } = vi.hoisted(() => ({
+const { applyUpdateMock, fetchInstallsMock, listCatalogMock, uninstallMock, setMasterEnabledMock } = vi.hoisted(() => ({
   applyUpdateMock: vi.fn(),
   fetchInstallsMock: vi.fn(),
   listCatalogMock: vi.fn(),
+  uninstallMock: vi.fn(),
+  setMasterEnabledMock: vi.fn(),
 }));
 
 // The plugin-store does `import * as api from "@/lib/plugin-api"`, so the mock
@@ -16,9 +18,9 @@ vi.mock("@/lib/plugin-api", () => ({
   fetchSources: vi.fn().mockResolvedValue([]),
   setAutoUpdate: vi.fn(),
   installPlugin: vi.fn(),
-  uninstallPlugin: vi.fn(),
+  uninstallPlugin: uninstallMock,
   uninstallScope: vi.fn(),
-  setMasterEnabled: vi.fn(),
+  setMasterEnabled: setMasterEnabledMock,
   setScope: vi.fn(),
   addSource: vi.fn(),
   deleteSource: vi.fn(),
@@ -48,7 +50,9 @@ beforeEach(() => {
   applyUpdateMock.mockReset().mockResolvedValue({ ok: true, version: "x" });
   fetchInstallsMock.mockReset().mockResolvedValue([]);
   listCatalogMock.mockReset().mockResolvedValue([]);
-  usePluginStore.setState({ installs: [], catalog: [], heldUpdates: {}, updateReviews: [] });
+  uninstallMock.mockReset().mockResolvedValue({ ok: true });
+  setMasterEnabledMock.mockReset().mockResolvedValue({ ok: true });
+  usePluginStore.setState({ installs: [], catalog: [], heldUpdates: {}, updateReviews: [], backupNotices: [] });
 });
 
 describe("autoUpdateSweep", () => {
@@ -149,5 +153,25 @@ describe("autoUpdateSweep", () => {
     release();                                                   // let the first finish
     await first;
     expect(applyUpdateMock).toHaveBeenCalledTimes(1);            // still exactly one apply for "safe"
+  });
+
+  it("records where an update, an uninstall or turning a plugin off moved the user's changes", async () => {
+    usePluginStore.setState({
+      installs: [install({ plugin_name: "safe", version: "0.1.0" })],
+      catalog: [cat({ plugin_name: "safe", version: "0.2.0" })],
+    });
+    applyUpdateMock.mockReset().mockResolvedValue({ ok: true, version: "0.2.0", backup: "/b/1" });
+    await usePluginStore.getState().autoUpdateSweep();
+    uninstallMock.mockResolvedValue({ ok: true, backup: "/b/2" });
+    await usePluginStore.getState().uninstall("gone");
+    setMasterEnabledMock.mockResolvedValue({ ok: true, enabled: false, backup: "/b/3" });
+    await usePluginStore.getState().setMasterEnabled("off", false);
+    expect(usePluginStore.getState().backupNotices).toEqual([
+      { id: "safe", path: "/b/1" },
+      { id: "gone", path: "/b/2" },
+      { id: "off", path: "/b/3" },
+    ]);
+    usePluginStore.getState().dismissBackupNotice("gone");
+    expect(usePluginStore.getState().backupNotices.map(n => n.id)).toEqual(["safe", "off"]);
   });
 });
