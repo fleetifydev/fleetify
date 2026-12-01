@@ -141,10 +141,11 @@ pub fn credential_client() -> reqwest::Client {
 /// A client builder for a service the user points the app at, such as an
 /// Ollama server: [`crate::loopback::http_client_builder`] when `base` is on
 /// this machine ([`crate::loopback::is_loopback_url`]), so what goes to it
-/// never crosses a proxy, and [`credential_client_builder`] otherwise.
+/// never crosses a proxy, and [`credential_client_builder`] otherwise. Either
+/// follows redirects only within the origin a request went to.
 pub fn client_builder_for(base: &str) -> reqwest::ClientBuilder {
     if crate::loopback::is_loopback_url(base) {
-        crate::loopback::http_client_builder()
+        crate::loopback::http_client_builder().redirect(same_origin_redirects())
     } else {
         credential_client_builder()
     }
@@ -183,11 +184,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_for_a_local_service_follows_no_redirect_to_another_origin() {
+        let (elsewhere, elsewhere_hits) =
+            server(|_| "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into())
+                .await;
+        let target = format!("{elsewhere}/landed-elsewhere");
+        let (origin, _) = server(move |_| redirect_to(&target)).await;
+        assert!(crate::loopback::is_loopback_url(&origin));
+        let resp = client_builder_for(&origin)
+            .build()
+            .unwrap()
+            .get(format!("{origin}/api/tags"))
+            .header("authorization", "Bearer k")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 307);
+        assert_eq!(elsewhere_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn a_credential_client_follows_no_redirect_to_another_origin() {
         let (elsewhere, elsewhere_hits) =
             server(|_| "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into())
                 .await;
-        let target = format!("{elsewhere}/steal");
+        let target = format!("{elsewhere}/landed-elsewhere");
         let (origin, _) = server(move |path| match path {
             "/same" => redirect_to("/landed"),
             "/landed" => {

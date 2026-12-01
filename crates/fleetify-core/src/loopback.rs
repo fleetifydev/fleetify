@@ -20,14 +20,18 @@
 //! the first webview starts. The processes the app starts inherit the list.
 
 /// A reqwest client builder for calls to a service the app runs on this
-/// machine. It never uses a proxy, whatever the environment says.
+/// machine. It never uses a proxy, whatever the environment says, and keeps an
+/// idle connection for 5 s only: a local service that restarts on the same
+/// port, or another program that takes the port, gets a fresh connection.
 pub fn http_client_builder() -> reqwest::ClientBuilder {
     #[expect(
         clippy::disallowed_methods,
         reason = "plain HTTP to this machine: the system's certificate store has nothing to do here, and reading it would cost the sidecars a keychain read on macOS"
     )]
     let builder = reqwest::Client::builder();
-    builder.no_proxy()
+    builder
+        .no_proxy()
+        .pool_idle_timeout(std::time::Duration::from_secs(5))
 }
 
 /// Whether `url` is an http(s) URL whose host is this machine: `localhost`,
