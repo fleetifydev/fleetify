@@ -562,6 +562,12 @@ pub async fn read_config_facts(workdir: &Path) -> GitConfigFacts {
 }
 
 /// One read-only git query in `workdir`: its stdout when it succeeds.
+///
+/// The queries here are `rev-parse --show-toplevel` and `git config` reads,
+/// which run no hook, filter, fsmonitor or pager, so they don't go through
+/// `fleetify_core::git`'s builder and its config pre-read. The inherited
+/// variables that would point them at another repository or other config
+/// are dropped instead.
 async fn git_read(workdir: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = fleetify_core::process::tokio_command("git");
     for name in git_env_to_drop(std::env::vars_os().map(|(name, _)| name)) {
