@@ -35,7 +35,9 @@ pub struct RuntimeConfig {
     pub coalesce_tick: Duration,
     /// A held chunk whose text reaches this many bytes is released at once.
     pub coalesce_max_bytes: usize,
-    /// How often logged stream chunks are made durable.
+    /// How often logged stream chunks are made durable. While a session's log
+    /// can't be written, its recovery is first tried this long after the
+    /// failure, then at waits that double, up to 30 s.
     pub chunk_flush: Duration,
     /// How many frames a subscriber's buffer holds.
     pub subscriber_buffer: usize,

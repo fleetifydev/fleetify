@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -196,6 +197,7 @@ pub(crate) fn spawn(
             }
         };
         let coalescer = Coalescer::new(shared.cfg.coalesce_max_bytes);
+        let retry_in = shared.cfg.chunk_flush;
         let actor = Actor {
             shared,
             registry,
@@ -217,6 +219,7 @@ pub(crate) fn spawn(
             flush_at: None,
             evict_at: None,
             degraded: false,
+            retry_in,
             unkept_logged: false,
             clear_pending: false,
             forgetting: None,
@@ -344,6 +347,11 @@ struct Actor {
     /// written. The session carries on live until a new epoch recovers the
     /// log ([`Actor::recover`]).
     degraded: bool,
+    /// How long after a failed write, or a failed try at recovering the
+    /// log, the next try comes: one chunk flush at first, doubling with each
+    /// failed try up to 30 s, and one chunk flush again once the log
+    /// recovers.
+    retry_in: Duration,
     /// Whether a record went out unkept during this degraded spell, so that
     /// is logged once.
     unkept_logged: bool,
@@ -1268,7 +1276,12 @@ impl Actor {
         if !due || self.forgetting.is_some() {
             self.flush_at = None;
         } else if self.flush_at.is_none() {
-            self.flush_at = Some(Instant::now() + self.shared.cfg.chunk_flush);
+            let wait = if self.degraded {
+                self.retry_in
+            } else {
+                self.shared.cfg.chunk_flush
+            };
+            self.flush_at = Some(Instant::now() + wait);
         }
     }
 

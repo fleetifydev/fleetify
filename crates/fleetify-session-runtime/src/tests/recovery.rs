@@ -1190,3 +1190,92 @@ async fn a_stop_reaches_the_turn_before_it_writes_anything() {
     assert_eq!(h.driver.seen_interrupted(), [true]);
     assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_log_file_never_holds_up_a_stop_and_the_log_recovers_once_it_is_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fleet-runtime.db");
+    let h = on_disk(&path, RuntimeConfig::default()).await;
+    h.driver.script(vec![Step::Running, Step::Hold]);
+    h.rt.command("s1", send("c1", "one")).await;
+    settle(&h.rt, "s1", SessionState::Running).await;
+    h.store.fail_writes(true);
+    h.rt.publish("s1", tool("t1")).await; // the log is degraded now
+    h.rt.state("s1").await;
+    let lock = hold_write_lock(&path).await;
+    h.store.fail_writes(false);
+
+    // A try at recovering the log has begun against the busy file...
+    let before = h.store.write_attempts();
+    eventually("a recovery is tried", || h.store.write_attempts() > before).await;
+    // ...and a Stop doesn't wait for the busy timeout (5 s) to run out.
+    let asked = std::time::Instant::now();
+    assert!(matches!(
+        h.rt.command("s1", op("x1", Op::Stop)).await,
+        CommandOutcome::Accepted { queued: false, .. }
+    ));
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(4), "the Stop took {took:?}");
+    assert_eq!(h.driver.stops(), 1);
+    for _ in 0..5 {
+        let asked = std::time::Instant::now();
+        assert_eq!(h.rt.state("s1").await, SessionState::Stopped);
+        let took = asked.elapsed();
+        assert!(took < Duration::from_secs(2), "state() took {took:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    release_write_lock(lock).await;
+    // The tries back off to at most 2 s by now.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let meta = h.store.meta("s1").await.unwrap().unwrap();
+        if (meta.epoch, meta.state) == (2, SessionState::Stopped) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the log never recovered: {meta:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// How many writes the store tries within `ms` of the runtime's time.
+async fn tries_within(h: &Harness, ms: u64) -> u64 {
+    let before = h.store.write_attempts();
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+    h.store.write_attempts() - before
+}
+
+#[tokio::test]
+async fn recovery_tries_back_off_doubling_up_to_30_s_and_a_recovery_starts_them_over() {
+    let h = harness().await; // a chunk flush of 250 ms
+    h.store.fail_writes(true);
+    h.rt.publish("s1", tool("t1")).await;
+    h.rt.state("s1").await; // degraded: the first try comes a chunk flush later
+                            // A refused write does no I/O, so the runtime's time can run on its own.
+    tokio::time::pause();
+    // 250 ms after, then 0.5, 1, 2 and 4 s apart.
+    assert_eq!(tries_within(&h, 10_000).await, 5);
+    // At 15.75 s and 31.75 s, then 30 s apart: up to 181.75 s.
+    assert_eq!(tries_within(&h, 195_000).await, 7);
+
+    // A send recovers the log at once, and the tries start over.
+    tokio::time::resume();
+    h.store.fail_writes(false);
+    assert!(matches!(
+        h.rt.command("s1", send("c1", "one")).await,
+        CommandOutcome::Accepted { .. }
+    ));
+    settle(&h.rt, "s1", SessionState::Idle).await;
+    h.store.fail_writes(true);
+    h.rt.publish("s1", tool("t2")).await;
+    h.rt.state("s1").await;
+    tokio::time::pause();
+    assert_eq!(
+        tries_within(&h, 300).await,
+        1,
+        "the first try comes a chunk flush later again"
+    );
+}

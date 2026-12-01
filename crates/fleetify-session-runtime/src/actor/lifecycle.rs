@@ -3,6 +3,7 @@
 //! clearing and forgetting the log, keeping it small, shutdown, and eviction.
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -15,12 +16,17 @@ use crate::state::SessionState;
 use crate::supervisor;
 use crate::wire;
 
+/// The longest wait between two tries at recovering a log that can't be
+/// written, unless the chunk flush is longer.
+const RECOVERY_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
 impl Actor {
     // ---- a log that can't be written ----
 
     /// A write failed, so the records published since aren't all written.
     /// The session carries on live, keeping its positions; nothing is flushed
-    /// until a new epoch recovers the log, tried once per chunk flush. Logged
+    /// until a new epoch recovers the log, tried first one chunk flush later
+    /// and then at waits that double up to 30 s ([`Self::recover`]). Logged
     /// once per spell.
     pub(super) fn mark_degraded(&mut self, error: &StoreError) {
         if !self.degraded {
@@ -30,7 +36,7 @@ impl Actor {
             );
             self.degraded = true;
         }
-        self.flush_at = Some(Instant::now() + self.shared.cfg.chunk_flush);
+        self.flush_at = Some(Instant::now() + self.retry_in);
     }
 
     /// Makes what is buffered durable: a flush, or, while the log is
@@ -46,16 +52,26 @@ impl Actor {
     /// Recovers a degraded log with a new epoch, which drops what the buffer
     /// holds: what those records did lives on in the meta row the new epoch
     /// writes. A turn in flight starts again in the new epoch
-    /// ([`Self::anchor_turn`]). Returns whether the log can be written again;
-    /// when it can't, the next try comes one chunk flush later.
+    /// ([`Self::anchor_turn`]). Returns whether the log can be written again.
+    ///
+    /// A try fails at once on a log file another connection holds, instead of
+    /// waiting out the busy timeout, so the session never stalls on it. After
+    /// a failed try the next comes twice as long after as the one before, up
+    /// to 30 s; once the log recovers, the waits start again from one chunk
+    /// flush.
     pub(super) async fn recover(&mut self) -> bool {
         if self.forgetting.is_some() {
             return false;
         }
-        if self.new_epoch().await.is_err() {
-            self.flush_at = Some(Instant::now() + self.shared.cfg.chunk_flush);
+        if self.writer.bump_epoch_unless_busy().await.is_err() {
+            let cfg = &self.shared.cfg;
+            self.retry_in = (self.retry_in.saturating_mul(2))
+                .min(RECOVERY_BACKOFF_MAX)
+                .max(cfg.chunk_flush);
+            self.flush_at = Some(Instant::now() + self.retry_in);
             return false;
         }
+        self.epoch_started();
         tracing::info!(
             session_id = %self.session_id, epoch = self.writer.meta().epoch,
             "the session's log can be written again; it goes on in a new epoch"
@@ -79,11 +95,18 @@ impl Actor {
     /// record, so what a subscriber saw after it can't be continued from.
     async fn new_epoch(&mut self) -> Result<(), StoreError> {
         self.writer.bump_epoch().await?;
+        self.epoch_started();
+        Ok(())
+    }
+
+    /// What a new epoch, once written, changes in the actor
+    /// ([`Self::new_epoch`]).
+    fn epoch_started(&mut self) {
         self.degraded = false;
         self.unkept_logged = false;
         self.flush_at = None;
+        self.retry_in = self.shared.cfg.chunk_flush;
         self.subs.detach_all();
-        Ok(())
     }
 
     /// After a new epoch, a turn in flight starts again at a `runtime_state`

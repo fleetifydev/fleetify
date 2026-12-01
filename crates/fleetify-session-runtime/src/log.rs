@@ -203,6 +203,11 @@ fn hash_parts(prev: &str, pos: LogPos, kind: &str, payload_text: &str) -> String
 #[derive(Debug, Clone)]
 pub struct LogStore {
     pool: SqlitePool,
+    /// One connection to the same file whose busy timeout is zero, opened on
+    /// first use, for a write that fails at once on a file another connection
+    /// holds instead of waiting ([`LogWriter::bump_epoch_unless_busy`]).
+    /// `None` for a log in memory, which no other connection can hold.
+    no_wait: Option<SqlitePool>,
     #[cfg(any(test, feature = "test-util"))]
     writes_fail: Arc<AtomicBool>,
     #[cfg(any(test, feature = "test-util"))]
@@ -222,9 +227,13 @@ impl LogStore {
         let pool = SqlitePoolOptions::new()
             .max_connections(10)
             .acquire_timeout(Duration::from_secs(10))
-            .connect_with(durable(options))
+            .connect_with(durable(options.clone()))
             .await?;
-        Self::migrated(pool).await
+        let no_wait = SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_lazy_with(durable(options).busy_timeout(Duration::ZERO));
+        Self::migrated(pool, Some(no_wait)).await
     }
 
     /// A log that lives in memory, for as long as the store does.
@@ -241,13 +250,14 @@ impl LogStore {
             .acquire_timeout(Duration::from_secs(10))
             .connect_with(durable(options))
             .await?;
-        Self::migrated(pool).await
+        Self::migrated(pool, None).await
     }
 
-    async fn migrated(pool: SqlitePool) -> Result<Self, StoreError> {
+    async fn migrated(pool: SqlitePool, no_wait: Option<SqlitePool>) -> Result<Self, StoreError> {
         sqlx::migrate!("./migrations").run(&pool).await?;
         Ok(Self {
             pool,
+            no_wait,
             #[cfg(any(test, feature = "test-util"))]
             writes_fail: Arc::new(AtomicBool::new(false)),
             #[cfg(any(test, feature = "test-util"))]
@@ -474,6 +484,22 @@ impl LogStore {
     /// a transaction that reads before it writes would otherwise fail, busy
     /// timeout or not, when another write commits in between.
     async fn write_tx(&self) -> Result<Transaction<'static, Sqlite>, StoreError> {
+        self.begin_write()?;
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
+    /// Begins a write as [`write_tx`](Self::write_tx) does, except that when
+    /// another connection holds the file's write lock it fails at once
+    /// instead of waiting out the busy timeout.
+    async fn write_tx_unless_busy(&self) -> Result<Transaction<'static, Sqlite>, StoreError> {
+        self.begin_write()?;
+        let pool = self.no_wait.as_ref().unwrap_or(&self.pool);
+        Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
+    /// Counts a write begun and, while writes are set to fail, refuses it
+    /// before it touches the database.
+    fn begin_write(&self) -> Result<(), StoreError> {
         #[cfg(any(test, feature = "test-util"))]
         {
             self.write_attempts.fetch_add(1, Ordering::Relaxed);
@@ -481,7 +507,7 @@ impl LogStore {
                 return Err(StoreError::Unavailable);
             }
         }
-        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+        Ok(())
     }
 }
 
@@ -838,11 +864,27 @@ impl LogWriter {
     /// seqs are used again in the new epoch. The meta row is written at once;
     /// on error nothing changes.
     pub async fn bump_epoch(&mut self) -> Result<(), StoreError> {
+        let tx = self.store.write_tx().await?;
+        self.bump_epoch_in(tx).await
+    }
+
+    /// Starts a new epoch as [`bump_epoch`](Self::bump_epoch) does, except
+    /// that when another connection holds the log file's write lock it fails
+    /// at once instead of waiting out the busy timeout: for a recovery, which
+    /// is tried again later anyway.
+    pub(crate) async fn bump_epoch_unless_busy(&mut self) -> Result<(), StoreError> {
+        let tx = self.store.write_tx_unless_busy().await?;
+        self.bump_epoch_in(tx).await
+    }
+
+    async fn bump_epoch_in(
+        &mut self,
+        mut tx: Transaction<'static, Sqlite>,
+    ) -> Result<(), StoreError> {
         let mut next = self.meta.clone();
         next.epoch += 1;
         next.next_seq = self.durable_next_seq;
         next.head_hash = self.durable_head.clone();
-        let mut tx = self.store.write_tx().await?;
         (next.floor_seq, next.floor_hash) = write_meta(&mut tx, &self.session_id, &next).await?;
         tx.commit().await?;
         self.meta = next;
