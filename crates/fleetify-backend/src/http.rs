@@ -166,6 +166,9 @@ pub(crate) async fn serve_connections(
             drop(closed_rx);
         });
     }
+    // No new connections from here: the socket closes now, not once the
+    // open connections have finished.
+    drop(listener);
     drop(signal_rx);
     drop(closed_rx);
     closed_tx.closed().await;
@@ -205,6 +208,24 @@ mod tests {
         String::from_utf8_lossy(&out).into_owned()
     }
 
+    /// Whether a listening socket is still open at `addr` with nobody
+    /// accepting on it: a connection goes through, and a request on it gets
+    /// no answer at all. Tests run in parallel, so once the server's socket
+    /// is closed another test may bind the same port; that server answers
+    /// (or closes), which this tells apart.
+    async fn left_listening(addr: std::net::SocketAddr) -> bool {
+        let Ok(mut s) = tokio::net::TcpStream::connect(addr).await else {
+            return false;
+        };
+        let _ = s
+            .write_all(b"GET /probe HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await;
+        let mut buf = [0u8; 1];
+        tokio::time::timeout(Duration::from_secs(1), s.read(&mut buf))
+            .await
+            .is_err()
+    }
+
     #[tokio::test]
     async fn a_request_is_answered() {
         let (addr, _stop) = server(Duration::from_secs(5)).await;
@@ -241,6 +262,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shutting_down_refuses_new_connections_while_open_ones_finish() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                "slow"
+            }),
+        );
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve_connections(
+            listener,
+            router,
+            async {
+                let _ = stopped.await;
+            },
+            Duration::from_secs(30),
+        ));
+        // A request still being answered keeps the server draining.
+        let mut open = tokio::net::TcpStream::connect(addr).await.unwrap();
+        open.write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !left_listening(addr).await,
+            "the server kept its socket open while it shut down"
+        );
+        let answer = until_closed(&mut open).await;
+        assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+        assert!(answer.ends_with("slow"), "{answer}");
+    }
+
+    #[tokio::test]
     async fn shutting_down_stops_accepting_and_returns() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -255,6 +313,6 @@ mod tests {
             .await
             .expect("serve_connections didn't return after the shutdown")
             .unwrap();
-        assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+        assert!(!left_listening(addr).await);
     }
 }
