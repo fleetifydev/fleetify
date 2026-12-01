@@ -147,17 +147,23 @@ bridge does with it:
   does a per-tool override that allows a tool (an allowed shell, MCP or unrecognised tool ranks
   auto, an allowed edit or write ranks accept edits). A spawned agent ranks where its project
   runs: a project that is a `docker://` marker makes a container session, ranked as one.
-- A refused spawn or dispatch comes back to the agent as an error; nothing starts. A dispatch from
-  the Fleet Hub isn't clamped: in co-pilot mode the user approves the planner's plan, and in auto
-  mode the plan is fired as soon as it is made, without the user approving each dispatch. An
-  agent's dispatch that waits for a slot is clamped again when it is admitted, with both sessions
-  as they are then.
+- A refused spawn or dispatch comes back to the agent as an error; nothing starts. A Fleet Hub
+  batch the user approves with "Dispatch all" isn't clamped. In auto mode the hub fires the
+  planner's plan unseen, and the plan is built from titles and folders agents chose, so that batch
+  runs as the Staff Agent's and is clamped against it; a refused item fails in the hub. An agent's
+  dispatch that waits for a slot is clamped again when it is admitted, with both sessions as they
+  are then.
 - A user's message is never read for directives: it carries agent-chosen text, such as the session
   titles in Fleet's status block. Text an agent controls goes into the Staff Agent's prompts with
   its double brackets turned into lookalikes (`⟦ ⟧`), so no directive rides in it for the Staff
   Agent to repeat: titles and folders in the status block and in the staff roster, recent
-  activity, and another agent's messages read with `READ_AGENT`. A session title can't contain
-  `[[` or `]]` at all: creation, rename and every spawn path refuse one.
+  activity, and another agent's messages read with `READ_AGENT`. A title a user or an agent sets
+  can't contain `[[` or `]]`: creation, rename and every spawn path refuse one, and the spawn paths
+  reserve "Staff Agent", whose session's output is read for directives. Titles Fleetify makes
+  itself (a terminal session's, a fork's, an agent's intro name, a folder name) are neutralised
+  instead. Neutralising is best effort: an agent can still talk the Staff Agent into writing a
+  directive of its own. The boundary is the clamp, which holds every spawn and dispatch the Staff
+  Agent asks for to the Staff Agent's own rank.
 - A Staff Agent spawn that needs a folder goes to the user's folder picker only after the clamp.
   The card shows the permission mode and names the staff session as its requester, so the spawn
   route clamps it again (the container check included) when the user creates it. A refused card
