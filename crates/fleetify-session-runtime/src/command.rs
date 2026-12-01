@@ -43,8 +43,9 @@ pub enum Op {
     /// Answers the open prompt `prompt_id`. `digest` is the digest of the
     /// request the person was shown, and the answer applies only while it is
     /// the prompt's ([`RejectReason::DigestMismatch`] otherwise). An approval
-    /// that names `always_tool` also approves that tool's later prompts
-    /// without asking.
+    /// whose `always_tool` names the prompt's own tool (its
+    /// [`auto_key`](crate::PromptSpec::auto_key)) also approves that tool's
+    /// later prompts without asking; any other name is ignored.
     Answer {
         prompt_id: String,
         digest: String,

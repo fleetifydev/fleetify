@@ -145,6 +145,9 @@ struct OpenPrompt {
     digest: String,
     /// The frame that shows it, to show it again ([`Prompts::open_frames`]).
     frame: Value,
+    /// Its spec's `auto_key`: the only name an "always allow" answer to it
+    /// can keep.
+    auto_key: Option<String>,
     resolve: Resolver,
 }
 
@@ -182,7 +185,10 @@ impl Prompts {
             resolve(Some(answer.clone()));
             return Opened::Auto { digest, answer };
         }
-        if auto_key.is_some_and(|key| self.always.contains(&key)) {
+        if auto_key
+            .as_ref()
+            .is_some_and(|key| self.always.contains(key))
+        {
             let answer = json!({"approved": true, "auto": true});
             resolve(Some(answer.clone()));
             return Opened::Auto { digest, answer };
@@ -196,6 +202,7 @@ impl Prompts {
             id: id.clone(),
             digest: digest.clone(),
             frame: frame.clone(),
+            auto_key,
             resolve,
         });
         Opened::Asked { id, digest, frame }
@@ -204,9 +211,11 @@ impl Prompts {
     /// Answers the open prompt `id` with `answer`, if `digest` is its request's.
     ///
     /// The prompt closes and its resolver hears `answer`. When `answer`
-    /// approves (its `approved` is `true`) and names an `always_tool`, later
-    /// prompts whose `auto_key` is that name are approved without asking. An
-    /// empty name is ignored.
+    /// approves (its `approved` is `true`) and names an `always_tool` that is
+    /// the prompt's own `auto_key`, later prompts with that `auto_key` are
+    /// approved without asking. A name other than the prompt's, or an empty
+    /// one, is ignored: "always allow" covers only the tool the person was
+    /// shown.
     ///
     /// # Errors
     ///
@@ -225,7 +234,10 @@ impl Prompts {
         let i = self.check(id, digest)?;
         let prompt = self.open.remove(i);
         let approved = answer.get("approved") == Some(&Value::Bool(true));
-        if let Some(tool) = always_tool.filter(|tool| approved && !tool.is_empty()) {
+        let shown = prompt.auto_key.as_deref();
+        if let Some(tool) =
+            always_tool.filter(|tool| approved && !tool.is_empty() && Some(*tool) == shown)
+        {
             self.always.insert(tool.to_owned());
         }
         (prompt.resolve)(Some(answer));
@@ -447,6 +459,30 @@ mod tests {
             *got.lock().unwrap(),
             [Some(json!({"approved":true,"auto":true}))]
         );
+    }
+
+    #[test]
+    fn always_allow_naming_another_tool_than_the_prompts_records_nothing() {
+        let edit = |path: &str| PromptSpec {
+            tool_name: "Edit".into(),
+            subject: json!({"path": path}),
+            auto_key: Some("Edit".into()),
+            ..bash(path)
+        };
+        let mut p = Prompts::default();
+        let (resolve, _) = catch();
+        let Opened::Asked { id, digest, .. } = p.open(bash("ls"), resolve) else {
+            panic!("auto")
+        };
+        p.answer(&id, &digest, json!({"approved":true}), Some("Edit"))
+            .unwrap();
+        let (resolve, _) = catch();
+        assert!(
+            matches!(p.open(edit("main.rs"), resolve), Opened::Asked { .. }),
+            "the person was shown a Bash prompt, not an Edit one"
+        );
+        let (resolve, _) = catch();
+        assert!(matches!(p.open(bash("pwd"), resolve), Opened::Asked { .. }));
     }
 
     #[test]
