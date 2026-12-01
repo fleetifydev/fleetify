@@ -177,7 +177,8 @@ for 30 days, judged by the time in their folder's name; `GET
 The install, update, uninstall and disable responses name the folder they used.
 Paths that can't be taken out stay on the record; a later disable or uninstall,
 a reinstall, and a check at startup (for removed or turned-off plugins) retry
-them. Recorded paths are checked first: only absolute paths under an agent's
+them. The startup check also backs up (all but caches) any folder a removal had
+moved aside, as `.<name>.fleetify-removing-<id>`, when the process stopped. Recorded paths are checked first: only absolute paths under an agent's
 component folders, without `..`, are taken out. Uninstall refuses while the
 plugin state file can't be read.
 

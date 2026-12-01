@@ -668,8 +668,10 @@ fn retry_leftovers(install_id: &str, left: Vec<super::state::WrittenPath>) -> Op
 
 /// At startup, before the server takes requests: retry what earlier
 /// removals couldn't take out, for plugins that are removed (their install
-/// folder is gone) or turned off, none of whose files should be live.
+/// folder is gone) or turned off, none of whose files should be live; and
+/// take out folders a removal had moved aside when the process stopped.
 pub fn retry_leftovers_at_startup() {
+    take_out_staging_leftovers();
     for (id, st) in super::state::load().plugins {
         if !super::types::is_valid_name(&id) {
             continue;
@@ -679,6 +681,63 @@ pub fn retry_leftovers_at_startup() {
         };
         if !plugins_dir().join(&id).exists() || !st.master_enabled {
             retry_leftovers(&id, left);
+        }
+    }
+}
+
+/// The original name of a folder a removal moved aside
+/// (`.<name>.fleetify-removing-<8 hex digits>`), if `staged` is one.
+fn staged_original_name(staged: &str) -> Option<&str> {
+    let (rest, id) = staged
+        .strip_prefix('.')?
+        .rsplit_once(".fleetify-removing-")?;
+    (!rest.is_empty() && id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(rest)
+}
+
+/// Folders a removal moved aside (`staging_name`) and didn't finish
+/// removing, because the process stopped. Found in each agent's component
+/// folders; only real folders, never a link. None of their files can be
+/// told from a user's any more, so all but caches are backed up.
+fn take_out_staging_leftovers() {
+    use super::providers::{provider_home, COMPONENT_PROVIDERS};
+    const KIND_FOLDERS: &[&str] = &[
+        "skills", "commands", "prompts", "agents", "hooks", "plugins",
+    ];
+    let mut backup = Backup::new("leftovers");
+    let no_digests = super::state::WrittenPath {
+        path: String::new(),
+        digest: None,
+        files: Default::default(),
+    };
+    for home in COMPONENT_PROVIDERS.iter().filter_map(|p| provider_home(p)) {
+        for kind in KIND_FOLDERS {
+            let dir = home.join(kind);
+            if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for ent in rd.flatten() {
+                if !ent.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let name = ent.file_name().to_string_lossy().into_owned();
+                let Some(original) = staged_original_name(&name) else {
+                    continue;
+                };
+                let staged = ent.path();
+                match back_up_folder(&no_digests, &staged, &dir.join(original), &mut backup) {
+                    Ok(()) => {
+                        if let Err(e) = std::fs::remove_dir_all(&staged) {
+                            tracing::warn!(target: "plugins.installer", "couldn't remove {}: {e}", staged.display());
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(target: "plugins.installer", "couldn't back up {}: {e}", staged.display())
+                    }
+                }
+            }
         }
     }
 }
@@ -2384,6 +2443,70 @@ mod tests {
         assert_eq!(list[0].plugin, "demo");
         assert_eq!(list[0].time, "2026-12-01T10:15:00.123+00:00");
         assert!(list[0].path.ends_with("20261201T101500.123Z-0123abcd"));
+    }
+
+    /// A folder a removal had moved aside when the process died is a
+    /// leftover too: at startup it is backed up (all but caches), and
+    /// nothing else in the kind folder is touched.
+    #[test]
+    fn a_staging_folder_left_by_a_removal_is_backed_up_at_startup() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+        let skills = home.path().join(".claude/skills");
+        let staged = skills.join(".demo-s.fleetify-removing-0123abcd");
+        std::fs::create_dir_all(staged.join("__pycache__")).unwrap();
+        std::fs::write(staged.join("SKILL.md"), "plugin text").unwrap();
+        std::fs::write(staged.join("__pycache__/x.pyc"), "pyc").unwrap();
+        std::fs::create_dir_all(skills.join("my-own")).unwrap();
+        std::fs::write(skills.join("my-own/SKILL.md"), "mine").unwrap();
+        std::fs::create_dir_all(skills.join(".hidden-other")).unwrap();
+        std::fs::write(skills.join(".hidden-other/f"), "other").unwrap();
+        std::fs::create_dir_all(skills.join(".demo-t.fleetify-removing-nothex12")).unwrap();
+        #[cfg(unix)]
+        let outside = {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("f"), "outside").unwrap();
+            std::os::unix::fs::symlink(
+                outside.path(),
+                skills.join(".demo-u.fleetify-removing-89abcdef"),
+            )
+            .unwrap();
+            outside
+        };
+
+        retry_leftovers_at_startup();
+        assert!(!staged.exists(), "the staging folder is gone");
+        let saved: Vec<String> = backups().into_iter().map(|(_, t)| t).collect();
+        assert!(saved.contains(&"plugin text".to_string()), "{saved:?}");
+        assert!(!saved.contains(&"pyc".to_string()));
+        assert_eq!(
+            std::fs::read_to_string(skills.join("my-own/SKILL.md")).unwrap(),
+            "mine"
+        );
+        assert_eq!(
+            std::fs::read_to_string(skills.join(".hidden-other/f")).unwrap(),
+            "other"
+        );
+        assert!(
+            skills.join(".demo-t.fleetify-removing-nothex12").is_dir(),
+            "not the exact pattern"
+        );
+        #[cfg(unix)]
+        {
+            assert!(
+                skills
+                    .join(".demo-u.fleetify-removing-89abcdef")
+                    .is_symlink(),
+                "a link is left alone"
+            );
+            assert_eq!(
+                std::fs::read_to_string(outside.path().join("f")).unwrap(),
+                "outside"
+            );
+        }
     }
 
     /// A reinstall first takes out what an earlier uninstall left, so the
