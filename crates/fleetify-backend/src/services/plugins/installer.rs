@@ -396,6 +396,11 @@ fn legacy_paths(install_path: &std::path::Path) -> Vec<super::state::WrittenPath
         .collect()
 }
 
+/// The folders of an agent's home that plugin components are written into.
+const KIND_FOLDERS: &[&str] = &[
+    "skills", "commands", "prompts", "agents", "hooks", "plugins",
+];
+
 /// Whether a recorded path may be taken out. The record is read from a file
 /// on disk, so it is checked: an absolute path, without `..`, exactly where
 /// a plugin's component goes (`<agent home>/<kind folder>/<name>`).
@@ -409,8 +414,13 @@ fn removable(path: &std::path::Path) -> bool {
             .iter()
             .filter_map(|p| provider_home(p))
             .any(|home| {
-                path.strip_prefix(&home)
-                    .is_ok_and(|rel| rel.components().count() == 2)
+                path.strip_prefix(&home).is_ok_and(|rel| {
+                    let mut parts = rel.components();
+                    let kind = parts.next().and_then(|c| c.as_os_str().to_str());
+                    kind.is_some_and(|k| KIND_FOLDERS.contains(&k))
+                        && parts.next().is_some()
+                        && parts.next().is_none()
+                })
             })
 }
 
@@ -498,6 +508,7 @@ fn back_up_folder(
     for ent in walkdir::WalkDir::new(staged)
         .min_depth(1)
         .follow_links(false)
+        .follow_root_links(false)
     {
         let ent = ent.map_err(std::io::Error::other)?;
         if ent.file_type().is_dir() {
@@ -529,8 +540,9 @@ fn back_up_folder(
 }
 
 /// One backup folder, `plugin-backups/<plugin>/<time>-<id>` under the
-/// Fleetify home, private to the user and created on first use. Nothing in
-/// it is ever overwritten, and nothing is created through a link.
+/// Fleetify home, private to the user, and kept only once something was
+/// moved into it. Nothing in it is ever overwritten, and nothing is created
+/// through a link.
 struct Backup {
     dir: PathBuf,
     created: bool,
@@ -557,7 +569,8 @@ impl Backup {
     /// Move `item` (a file or a link, never followed) into the backup, kept
     /// under the absolute path `as_path`.
     fn put(&mut self, item: &std::path::Path, as_path: &std::path::Path) -> std::io::Result<()> {
-        if !self.created {
+        let fresh = !self.created;
+        if fresh {
             std::fs::create_dir_all(fleetify_core::fleetify_home())?;
             let root = backups_root();
             private_dir(&root)?;
@@ -565,7 +578,6 @@ impl Backup {
                 private_dir(plugin)?;
             }
             private_dir(&self.dir)?;
-            self.created = true;
         }
         let rel: PathBuf = as_path
             .components()
@@ -586,7 +598,14 @@ impl Backup {
             dest.set_file_name(format!("{name}.{n}"));
             n += 1;
         }
-        move_item(item, &dest)?;
+        if let Err(e) = move_item(item, &dest) {
+            // Nothing moved into a folder made for this move: don't leave it.
+            if fresh {
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+            return Err(e);
+        }
+        self.created = true;
         tracing::info!(target: "plugins.installer", "moved a changed plugin file to {}", dest.display());
         Ok(())
     }
@@ -641,10 +660,13 @@ fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
             )))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut b = std::fs::DirBuilder::new();
             #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-            b.create(dir)?;
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+            }
+            #[cfg(not(unix))]
+            std::fs::create_dir(dir)?;
         }
         Err(e) => return Err(e),
     }
@@ -700,10 +722,8 @@ fn staged_original_name(staged: &str) -> Option<&str> {
 /// told from a user's any more, so all but caches are backed up.
 fn take_out_staging_leftovers() {
     use super::providers::{provider_home, COMPONENT_PROVIDERS};
-    const KIND_FOLDERS: &[&str] = &[
-        "skills", "commands", "prompts", "agents", "hooks", "plugins",
-    ];
-    let mut backup = Backup::new("leftovers");
+    // Never a valid plugin name, so no plugin's backups share it.
+    let mut backup = Backup::new("_leftovers");
     let no_digests = super::state::WrittenPath {
         path: String::new(),
         digest: None,
@@ -712,7 +732,9 @@ fn take_out_staging_leftovers() {
     for home in COMPONENT_PROVIDERS.iter().filter_map(|p| provider_home(p)) {
         for kind in KIND_FOLDERS {
             let dir = home.join(kind);
-            if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            // The kind folder itself may be a link (followed); its entries
+            // are checked without following links.
+            if !std::fs::metadata(&dir).is_ok_and(|m| m.is_dir()) {
                 continue;
             }
             let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -2293,10 +2315,14 @@ mod tests {
         std::fs::write(&elsewhere, "keep").unwrap();
         let claude = home.path().join(".claude/commands");
         std::fs::create_dir_all(&claude).unwrap();
-        let sneaky = claude
-            .join("../../../")
-            .join(outside.path().strip_prefix("/").unwrap())
-            .join("important.txt");
+        let mut sneaky = claude.join("..").join("..").join("..");
+        sneaky.extend(
+            outside
+                .path()
+                .components()
+                .filter(|c| matches!(c, std::path::Component::Normal(_))),
+        );
+        let sneaky = sneaky.join("important.txt");
         let entries = |paths: &[String]| -> Vec<super::super::state::WrittenPath> {
             paths
                 .iter()
@@ -2307,12 +2333,16 @@ mod tests {
                 })
                 .collect()
         };
+        let not_a_component = home.path().join(".claude/projects/demo-x");
+        std::fs::create_dir_all(not_a_component.parent().unwrap()).unwrap();
+        std::fs::write(&not_a_component, "history").unwrap();
         super::super::state::set_materialized(
             "gone",
             entries(&[
                 elsewhere.to_string_lossy().into_owned(),
                 sneaky.to_string_lossy().into_owned(),
                 "relative/important.txt".to_string(),
+                not_a_component.to_string_lossy().into_owned(),
             ]),
         )
         .unwrap();
@@ -2325,6 +2355,11 @@ mod tests {
 
         retry_leftovers_at_startup();
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "keep");
+        assert_eq!(
+            std::fs::read_to_string(&not_a_component).unwrap(),
+            "history",
+            "only a component folder's entries are taken out"
+        );
         assert!(
             claude.join("x.md").is_file(),
             "an entry with a bad name is skipped"
@@ -2481,6 +2516,13 @@ mod tests {
         assert!(!staged.exists(), "the staging folder is gone");
         let saved: Vec<String> = backups().into_iter().map(|(_, t)| t).collect();
         assert!(saved.contains(&"plugin text".to_string()), "{saved:?}");
+        assert!(
+            backups().iter().all(|(p, _)| p
+                .starts_with(fleetify_core::fleetify_home().join("plugin-backups/_leftovers"))),
+            "{:?}",
+            backups()
+        );
+        assert!(!super::super::types::is_valid_name("_leftovers"));
         assert!(!saved.contains(&"pyc".to_string()));
         assert_eq!(
             std::fs::read_to_string(skills.join("my-own/SKILL.md")).unwrap(),
@@ -2507,6 +2549,43 @@ mod tests {
                 "outside"
             );
         }
+    }
+
+    /// A linked kind folder is followed when looking for staging folders;
+    /// its entries are still checked without following links.
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_folder_in_a_linked_kind_folder_is_found() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+        let real = tempfile::tempdir().unwrap();
+        let staged = real.path().join(".demo-go.md.fleetify-removing-0123abcd");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("f"), "in a linked folder").unwrap();
+        std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+        std::os::unix::fs::symlink(real.path(), home.path().join(".claude/commands")).unwrap();
+
+        retry_leftovers_at_startup();
+        assert!(!staged.exists());
+        assert!(backups().iter().any(|(_, t)| t == "in a linked folder"));
+    }
+
+    /// A backup folder exists only once something was moved into it.
+    #[test]
+    fn a_failed_move_leaves_no_backup_folder() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+        let mut backup = Backup::new("demo");
+        let missing = home.path().join(".claude/commands/demo-gone.md");
+        assert!(backup.put(&missing, &missing).is_err());
+        assert!(backup.used().is_none());
+        assert!(!backup.dir.exists(), "no empty backup folder is left");
     }
 
     /// A reinstall first takes out what an earlier uninstall left, so the
