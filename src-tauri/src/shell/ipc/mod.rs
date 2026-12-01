@@ -1749,6 +1749,13 @@ pub async fn git_checkout(
 pub async fn git_commit(folder: String, message: String) -> serde_json::Value {
     git::commit(&PathBuf::from(folder), &message).await
 }
+/// The commit the sidebar makes before it deletes a session
+/// (`git::snapshot`): none in the folder of a session that runs in a
+/// terminal. A commit the user asks for goes through `git_commit`.
+#[tauri::command]
+pub async fn git_snapshot(folder: String, message: String) -> serde_json::Value {
+    git::snapshot(&PathBuf::from(folder), &message).await
+}
 #[tauri::command]
 pub async fn git_push(folder: String) -> serde_json::Value {
     git::push(&PathBuf::from(folder)).await
@@ -4285,7 +4292,7 @@ pub async fn providers_test_connection(
         key
     };
 
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(std::time::Duration::from_secs(4))
         .build()
     {
@@ -4410,7 +4417,7 @@ pub async fn providers_ollama_probe(
         std::env::var("OLLAMA_HOST").ok().as_deref(),
     );
 
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4548,7 +4555,7 @@ pub async fn providers_ollama_ps(
         })
         .unwrap_or_else(|| "http://localhost:11434".into());
 
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4669,7 +4676,7 @@ pub async fn providers_ollama_pull(
     };
 
     // No overall timeout — pulls take minutes — but cap the initial connect.
-    let built = reqwest::Client::builder()
+    let built = fleetify_core::tls::http_client_builder()
         .connect_timeout(std::time::Duration::from_secs(4))
         .build();
     let url = format!("{}/api/pull", resolved.trim_end_matches('/'));
@@ -4802,7 +4809,7 @@ pub async fn providers_ollama_delete(
         })
         .unwrap_or_else(|| "http://localhost:11434".into());
 
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(std::time::Duration::from_secs(4))
         .build()
     {

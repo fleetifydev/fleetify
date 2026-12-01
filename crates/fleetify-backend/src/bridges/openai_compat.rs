@@ -25,23 +25,28 @@ use tokio::sync::Mutex;
 
 use super::BridgeEvent;
 
-/// Fleetify's OpenRouter app-attribution values. OpenRouter surfaces the
-/// calling app on its public rankings (`https://openrouter.ai/apps`) when
-/// requests carry `HTTP-Referer` (the app's site) + `X-Title` (its name) —
-/// see <https://openrouter.ai/docs/app-attribution>. Shared with the model
-/// discovery fetch in `routers/providers.rs`.
+/// Fleetify's OpenRouter app-attribution values. OpenRouter credits a request
+/// to an app, and gives the app a public page and a place in its rankings
+/// (`https://openrouter.ai/apps`), only when the request carries
+/// `HTTP-Referer` (the app's site, which is its id there) and
+/// `X-OpenRouter-Title` (its name). `X-OpenRouter-Categories` lists it in the
+/// per-category rankings. See <https://openrouter.ai/docs/app-attribution>.
 pub const OPENROUTER_REFERER: &str = "https://fleetify.dev";
 pub const OPENROUTER_TITLE: &str = "Fleetify";
+pub const OPENROUTER_CATEGORIES: &str = "programming-app";
 
 /// Static app-attribution headers a provider wants on every API call. Only
 /// OpenRouter needs them today; every other OpenAI-compatible provider adds
-/// none. A free fn so it stays unit-testable — the request build is inline in
-/// an async task that would otherwise need a live server to exercise.
-fn attribution_headers(provider_id: &str) -> &'static [(&'static str, &'static str)] {
+/// none, so no other provider learns which app is calling. Every request
+/// Fleetify sends to OpenRouter applies these: the chat bridge here, the
+/// agentic tool loop (`openai_compat_tools`) and the model listing
+/// (`routers/providers.rs`).
+pub(crate) fn attribution_headers(provider_id: &str) -> &'static [(&'static str, &'static str)] {
     match provider_id {
         "openrouter" => &[
             ("HTTP-Referer", OPENROUTER_REFERER),
-            ("X-Title", OPENROUTER_TITLE),
+            ("X-OpenRouter-Title", OPENROUTER_TITLE),
+            ("X-OpenRouter-Categories", OPENROUTER_CATEGORIES),
         ],
         _ => &[],
     }
@@ -193,7 +198,7 @@ impl OpenAICompatBridge {
                 "stream": true,
                 "stream_options": {"include_usage": true},
             });
-            let mut req = reqwest::Client::new().post(&url).json(&body);
+            let mut req = fleetify_core::tls::http_client().post(&url).json(&body);
             if let Some(k) = &api_key {
                 req = req.bearer_auth(k);
             }
@@ -248,14 +253,29 @@ impl OpenAICompatBridge {
                 "cache_read_tokens":0,"cache_write_tokens":0
             });
 
+            let mut finished = false;
             'outer: while let Some(chunk) = stream.next().await {
                 if aborted.load(std::sync::atomic::Ordering::SeqCst) {
+                    finished = true;
                     break;
                 }
-                let Ok(bytes) = chunk else { break };
+                let bytes = match chunk {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        // A dropped connection used to end the turn as if
+                        // the reply were complete.
+                        let _ = tx
+                            .send(BridgeEvent::Error {
+                                error: format!("the response stream broke off: {e}"),
+                            })
+                            .await;
+                        finished = true;
+                        break;
+                    }
+                };
                 buffer.extend_from_slice(&bytes);
-                while let Some(pos) = find_double_newline(&buffer) {
-                    let raw: Vec<u8> = buffer.drain(..pos + 2).collect();
+                while let Some((pos, sep)) = super::sse::next_event_end(&buffer) {
+                    let raw: Vec<u8> = buffer.drain(..pos + sep).collect();
                     let event_str = String::from_utf8_lossy(&raw);
                     for ev in parse_sse_event(&event_str, &mut assistant_text, &mut usage) {
                         let stop = matches!(ev, SseStep::Done);
@@ -265,8 +285,18 @@ impl OpenAICompatBridge {
                             }
                         }
                         if stop {
+                            finished = true;
                             break 'outer;
                         }
+                    }
+                }
+            }
+            // A last event with no blank line after it is still an event.
+            if !finished && !buffer.iter().all(u8::is_ascii_whitespace) {
+                let event_str = String::from_utf8_lossy(&buffer).into_owned();
+                for ev in parse_sse_event(&event_str, &mut assistant_text, &mut usage) {
+                    if let SseStep::Event(e) = ev {
+                        let _ = tx.send(e).await;
                     }
                 }
             }
@@ -314,10 +344,6 @@ enum SseStep {
     Done,
 }
 
-fn find_double_newline(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|w| w == b"\n\n")
-}
-
 /// Parse one SSE block. Pure — testable without HTTP. Identical to the
 /// legacy `openai.rs` parser; kept here so `openai.rs` can stay
 /// unchanged until Phase 7 retires it.
@@ -342,6 +368,11 @@ fn parse_sse_event(block: &str, assistant_text: &mut String, usage: &mut Value) 
     let Ok(v) = serde_json::from_str::<Value>(&data) else {
         return out;
     };
+    if let Some(error) = super::sse::inband_error(&v) {
+        out.push(SseStep::Event(BridgeEvent::Error { error }));
+        out.push(SseStep::Done);
+        return out;
+    }
     if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
         if let Some(text) = choices
             .first()
@@ -392,8 +423,11 @@ mod tests {
     #[test]
     fn openrouter_carries_app_attribution_headers() {
         let h = attribution_headers("openrouter");
-        assert!(h.iter().any(|(k, _)| *k == "HTTP-Referer"));
-        assert!(h.iter().any(|(k, v)| *k == "X-Title" && *v == "Fleetify"));
+        assert!(h.contains(&("HTTP-Referer", "https://fleetify.dev")));
+        // `X-OpenRouter-Title` is the current name; `X-Title` is its legacy alias.
+        assert!(h.contains(&("X-OpenRouter-Title", "Fleetify")));
+        // Lists Fleetify in OpenRouter's per-category rankings.
+        assert!(h.contains(&("X-OpenRouter-Categories", "programming-app")));
         // Other OpenAI-compat providers add nothing.
         assert!(attribution_headers("openai").is_empty());
         assert!(attribution_headers("deepseek").is_empty());
@@ -456,5 +490,21 @@ mod tests {
             build_url("http://localhost:11434"),
             "http://localhost:11434/v1/chat/completions"
         );
+    }
+
+    #[test]
+    fn an_error_inside_a_200_stream_is_reported_and_ends_the_turn() {
+        let mut text = String::new();
+        let mut usage = json!({});
+        let steps = parse_sse_event(
+            "data: {\"error\":{\"message\":\"model 'x' not found\"}}\n\n",
+            &mut text,
+            &mut usage,
+        );
+        assert!(matches!(
+            steps.first(),
+            Some(SseStep::Event(BridgeEvent::Error { error })) if error == "model 'x' not found"
+        ));
+        assert!(matches!(steps.last(), Some(SseStep::Done)));
     }
 }

@@ -43,9 +43,10 @@ pub struct Session {
     /// Free-text session rules, materialized as a marked block into the
     /// session's working-directory rule file for its provider. NULL ⇒ none.
     pub session_rules: Option<String>,
-    /// Provenance. NULL ⇒ a normal Fleetify-created session. 'claude-bg' ⇒
-    /// auto-created by the background-agent poller (services::claude_agents)
-    /// to mirror a backgrounded Claude Code CLI session.
+    /// Provenance. NULL ⇒ a normal Fleetify-created session. 'cli' and
+    /// 'claude-bg' ⇒ created by the poller (services::cli_sessions) for a
+    /// Claude Code session it found open in a terminal, or under Claude's
+    /// background supervisor.
     pub origin: Option<String>,
     /// Where this session's agent process runs: `host`, `docker-attach` or
     /// `docker-run`. A discriminator rather than a boolean so `ssh`/`podman`/
@@ -79,6 +80,51 @@ pub struct Session {
     pub container_file: Option<String>,
     /// Compose service whose container the agent runs in.
     pub container_service: Option<String>,
+    /// Who holds this session while it is open outside Fleetify: `terminal`
+    /// or `background`. NULL ⇒ not open elsewhere. The poller writes the
+    /// `external_*` columns (services::cli_sessions).
+    #[serde(default)]
+    pub external_where: Option<String>,
+    /// What it is doing there: `working`, `idle` or `needs_you`.
+    #[serde(default)]
+    pub external_state: Option<String>,
+    /// Process id of the CLI that holds it.
+    #[serde(default)]
+    pub external_pid: Option<i64>,
+    /// The provider's short id for it, where it has one (a Claude background
+    /// session's `id`).
+    #[serde(default)]
+    pub external_short_id: Option<String>,
+    /// Last time the poller saw it open elsewhere. Never cleared, so it also
+    /// records that the row was once open in a terminal.
+    #[serde(default)]
+    pub external_seen_at: Option<String>,
+    /// When it stopped being open elsewhere.
+    #[serde(default)]
+    pub external_closed_at: Option<String>,
+    /// Set when the user sends to the row from Fleetify (a continue, a
+    /// take-over or a copy). From then on it counts as brought into Fleetify.
+    #[serde(default)]
+    pub adopted_at: Option<String>,
+    /// Set when the user opens the row in Fleetify.
+    #[serde(default)]
+    pub viewed_at: Option<String>,
+    /// Who archived the row: `auto` (the poller's clean-up, not a dismissal)
+    /// or `user`. NULL on a row archived before this column existed.
+    #[serde(default)]
+    pub archived_by: Option<String>,
+    /// The provider's transcript file this row's messages are mirrored from.
+    #[serde(default)]
+    pub transcript_path: Option<String>,
+    /// Mirror cursor: how many bytes of the transcript have been read. NULL on
+    /// a row that was never imported.
+    #[serde(default)]
+    pub transcript_offset: Option<i64>,
+    /// Mirror cursor: upstream `uuid` of the last conversation entry before
+    /// `transcript_offset`, whether or not it became a message of this row.
+    /// A later prompt that hangs off any other entry is a rewind.
+    #[serde(default)]
+    pub transcript_leaf: Option<String>,
 }
 
 impl Session {
@@ -155,7 +201,7 @@ pub struct SessionCreate {
     #[serde(default)]
     pub account_id: Option<String>,
     /// Provenance marker (see `Session::origin`). The UI never sets this; only
-    /// the background-agent poller passes 'claude-bg'. NULL for UI creates.
+    /// the poller passes 'cli' or 'claude-bg'. NULL for UI creates.
     #[serde(default)]
     pub origin: Option<String>,
     /// Reasoning effort the session starts at (low … max … ultra_code).

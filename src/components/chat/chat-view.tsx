@@ -13,13 +13,17 @@ import { paneOwnsInput } from "./pane-session-context";
 import { CursorQuestionCard } from "./cursor-question-card";
 import { CursorPlanCard } from "./cursor-plan-card";
 import { SessionToolbar } from "./session-toolbar";
+import { ExternalStatusLine } from "./external-status-line";
 import { fetchMessages, fetchClaudeHistory, createSession, clearSessionMessages, updateSession as apiUpdateSession, stopSession, restartSession, analyzeFleetResponse, fetchAgentModels, planFleet, delegateFleet, type PlanDispatch } from "@/lib/api";
 import { parseStoredMessage } from "@/lib/session-messages";
+import { attachToolResults } from "@/lib/tool-results";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
+import { useMarkViewed } from "@/hooks/use-mark-viewed";
+import { isTerminalLinked, isRosterEligible } from "@/lib/cli-sessions";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
 import { providers } from "@/lib/providers-api";
 import { lineupUnverified, useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -120,11 +124,15 @@ const MessageList = memo(function MessageList({
   // was created before the backend skip-persistence fix landed (those
   // rows still live in the DB). Belt-and-suspenders so the
   // [fleet:auto-intro] payload never shows in chat.
-  const visible = useMemo(() => messages.filter(m => {
+  //
+  // Then each tool call gets the result that came in a later message, which
+  // is how a conversation mirrored from the CLI is stored: without it, a
+  // call the terminal user rejected reads like one that went through.
+  const visible = useMemo(() => attachToolResults(messages.filter(m => {
     if (m.role !== "user") return true;
     const firstText = m.content.find(b => (b as { type: string }).type === "text") as { text?: string } | undefined;
     return !firstText?.text?.startsWith("[fleet:auto-intro]");
-  }), [messages]);
+  })), [messages]);
 
   const hiddenCount = Math.max(0, visible.length - windowCount);
   const shown = hiddenCount > 0 ? visible.slice(-windowCount) : visible;
@@ -354,6 +362,14 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     composer.claudeSessionId,
   ]);
   const activeSession = realActiveSession ?? composerVirtualSession;
+  // Only while this view shows that row: the compose surface takes the view
+  // over (`effectiveSessionId` is null then), and nothing was opened.
+  useMarkViewed(realActiveSession?.id === effectiveSessionId ? realActiveSession : undefined);
+  // The row this view shows mirrors a CLI conversation. Its messages can't
+  // be cleared: the backend refuses, and the mirror would bring them back.
+  const terminalLinked = !!realActiveSession
+    && realActiveSession.id === effectiveSessionId
+    && isTerminalLinked(realActiveSession);
   // Staff Agent row lookup — needed by the Fleet hub's ChatInput so
   // the model picker reflects the user's current Staff tool/model
   // pair instead of the hardcoded "claude-code" / undefined that ignored
@@ -854,6 +870,14 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
           // the empty-array path would wipe the welcome the user just
           // saw flash on screen.
           const localMsgs = useChatStore.getState().sessions[effectiveSessionId]?.messages ?? [];
+          // A terminal-linked row too. The backend mirrors its CLI
+          // conversation into the stored messages, and this branch runs
+          // only while there are none: a background row of an earlier
+          // version that the mirror never reaches, or a row opened before
+          // its first import. Without this it would open empty. Once the
+          // mirror stores the conversation, under ids of its own, the page
+          // it announces takes the place of what is read here
+          // (ws-manager's `refreshMirror`), so nothing is on screen twice.
           if (session?.claude_session_id) {
             const history = await fetchClaudeHistory(effectiveSessionId).catch(() => []);
             if (cancelled) return;
@@ -1320,13 +1344,20 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // So: we send the user's RAW text plus a status snapshot and let the
     // staff Claude do its job. No more frontend regex, no more autoPlan
     // round-trip, no more hallucinated dispatch confirmations.
-    const statusLines = currentAgentSessions.map(s => {
+    //
+    // The snapshot lists the roster the backend gives Fleet
+    // (`isRosterEligible`), not every agent session: nothing of a session
+    // that is open in a terminal right now, and nothing of one that was only
+    // surfaced from a terminal, which the user has not brought into Fleetify.
+    // Fleet picks the agents it gives work to from this block, by id.
+    const rosterSessions = currentAgentSessions.filter(isRosterEligible);
+    const statusLines = rosterSessions.map(s => {
       const folder = s.project_path
         ? (folderName(s.project_path) || s.project_path)
         : "none";
       return `- ${s.title} (id: ${s.id}, project: ${folder}, status: ${s.status ?? "idle"})`;
     }).join("\n");
-    const statusSnapshot = currentAgentSessions.length > 0
+    const statusSnapshot = rosterSessions.length > 0
       ? `\n\n---\n[FLEET STATUS]\n${statusLines}\n[END STATUS]`
       : "";
     const finalText = isCompactionPayload
@@ -1334,13 +1365,16 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
       : ((fleetAutoMode && text.trim() ? `[AUTO MODE] ${text}` : text) + statusSnapshot);
 
     // ── Broadcast shortcut (kept — pure UI feature, not dispatch logic) ──
+    // "All agents" are the ones Fleet may use, as above: a broadcast from
+    // Fleet's chat never writes into a terminal conversation the user has
+    // not brought into Fleetify.
     const broadcastPhrases = /\ball agents\b|tüm agentlar|hepsi\b|everyone\b|herkese\b/i;
     const isBroadcast = broadcastPhrases.test(text) || text.trim().startsWith("/broadcast");
-    if (isBroadcast && currentAgentSessions.length > 0) {
+    if (isBroadcast && rosterSessions.length > 0) {
       const broadcastText = text.trim().startsWith("/broadcast")
         ? text.trim().replace(/^\/broadcast\s*/, "").trim()
         : text;
-      currentAgentSessions.forEach(agent => {
+      rosterSessions.forEach(agent => {
         wsManager.sendInternal(agent.id, broadcastText).catch(err =>
           console.error(`Broadcast to ${agent.title} failed:`, err)
         );
@@ -1550,6 +1584,12 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
   useEffect(() => {
     if (!activeSessionId || !activeSession) return;
     if (!activeSession.project_path) return;
+    // Never on a terminal-linked row. It is a conversation the user has in
+    // a terminal, not a session being set up here, and it can be empty in
+    // Fleetify only because nothing was mirrored yet. The hidden prompt
+    // would become a turn in that conversation, or be refused while the
+    // terminal has it open.
+    if (isTerminalLinked(activeSession)) return;
     // Wait for the session's initial message load to settle before
     // deciding "no user messages yet". Opening a freshly-SPAWNED session
     // (kickoff task seeded server-side) used to race the fetch: the store
@@ -2252,7 +2292,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             {/* Nothing on screen to clear while the surface is centered — the
                 compose welcome line is hidden there, and showing a Clear chat
                 button for it was the other half of the inconsistent open. */}
-            {!landing && messages.length > 0 && (
+            {!landing && messages.length > 0 && !terminalLinked && (
               <IBtn onClick={handleClearChat} title="Clear chat" style={{ width: 22, height: 22, borderRadius: 5 }}>
                 <Trash2 size={14} />
               </IBtn>
@@ -2486,6 +2526,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             paddingInline: landing ? 24 : 0,
             transition: "max-width 0.3s ease, padding 0.3s ease",
           }}>
+            {activeSession && <ExternalStatusLine session={activeSession} />}
             <ChatInput
               // ── Per-session input state ──
               // ChatInput holds its own `value` state. Without `key`, React

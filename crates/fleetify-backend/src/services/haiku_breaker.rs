@@ -80,15 +80,17 @@ pub fn record_haiku_failure() {
     }
 }
 
+// The breaker is process-wide global state. Test threads must
+// serialise their access or one test's "record 3 failures" trips
+// a concurrent test's "available?" check. A dedicated test-only
+// Mutex (vs. #[serial]) keeps the fix dependency-free. A test of
+// another module that runs a call through the breaker holds it too.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // The breaker is process-wide global state. Test threads must
-    // serialise their access or one test's "record 3 failures" trips
-    // a concurrent test's "available?" check. A dedicated test-only
-    // Mutex (vs. #[serial]) keeps the fix dependency-free.
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn reset() {
         let mut g = breaker().lock().unwrap_or_else(|e| e.into_inner());

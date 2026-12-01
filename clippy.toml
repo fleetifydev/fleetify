@@ -18,4 +18,16 @@ disallowed-methods = [
   # CREATE_NO_WINDOW, which the constructors in fleetify_core::process pass.
   { path = "std::process::Command::new", reason = "use fleetify_core::process::command, which opens no console window on Windows" },
   { path = "tokio::process::Command::new", reason = "use fleetify_core::process::tokio_command, which opens no console window on Windows" },
+  # A client built straight from reqwest or tokio-tungstenite trusts only the
+  # public roots compiled into the binary. Companies install their own CA on
+  # the machines they manage, for internal servers and for gateways that
+  # inspect TLS, so such a client fails on their networks. The clients in
+  # fleetify_core::tls also trust the system's store, read once per process.
+  # Clients for the app's own services come from fleetify_core::loopback.
+  { path = "reqwest::Client::new", reason = "use fleetify_core::tls::http_client, which also trusts the system's certificates" },
+  { path = "reqwest::Client::builder", reason = "use fleetify_core::tls::http_client_builder, or fleetify_core::loopback::http_client_builder for the app's own services" },
+  { path = "reqwest::ClientBuilder::new", reason = "use fleetify_core::tls::http_client_builder, or fleetify_core::loopback::http_client_builder for the app's own services" },
+  { path = "reqwest::get", reason = "use fleetify_core::tls::http_client, which also trusts the system's certificates" },
+  { path = "tokio_tungstenite::connect_async", reason = "use fleetify_backend::websocket::connect, which also trusts the system's certificates" },
+  { path = "tokio_tungstenite::connect_async_with_config", reason = "use fleetify_backend::websocket::connect, which also trusts the system's certificates" },
 ]

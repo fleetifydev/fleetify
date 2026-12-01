@@ -73,7 +73,8 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    let mut proc = cmd.spawn().map_err(|e| anyhow!("hermes not found ({e})"))?;
+    let mut proc =
+        super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("hermes not found ({e})"))?;
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -793,7 +794,7 @@ impl HermesBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!("Hermes CLI not found ({e}). Install: pip install \"hermes-agent[acp]\" (or see hermes-agent.nousresearch.com)")
         })?;
 
@@ -877,11 +878,10 @@ impl HermesBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
-                    }
-                    let body =
-                        std::fs::read_to_string(path).map_err(|e| anyhow!("read {path}: {e}"))?;
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    let body = tokio::fs::read_to_string(&target)
+                        .await
+                        .map_err(|e| anyhow!("read {path}: {e}"))?;
                     Ok(json!({ "content": body }))
                 })
             }))
@@ -896,13 +896,13 @@ impl HermesBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    if let Some(parent) = target.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
                     }
-                    if let Some(parent) = std::path::Path::new(path).parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    std::fs::write(path, content).map_err(|e| anyhow!("write {path}: {e}"))?;
+                    tokio::fs::write(&target, content)
+                        .await
+                        .map_err(|e| anyhow!("write {path}: {e}"))?;
                     Ok(json!({}))
                 })
             }))

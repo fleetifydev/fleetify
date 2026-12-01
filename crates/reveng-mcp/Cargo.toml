@@ -19,3 +19,6 @@ anyhow.workspace = true
 # its 2 MB cap, which doesn't need the streaming body API.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.22"
+# fetch_url's client: trusts the system's certificate store as well as the
+# bundled roots, so it works behind a company's TLS-inspecting gateway.
+fleetify-core = { workspace = true, features = ["tls"] }

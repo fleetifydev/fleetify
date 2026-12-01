@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-fleetify-core = { workspace = true, features = ["tokio"] }
+fleetify-core = { workspace = true, features = ["tokio", "tls"] }
 tokio.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 axum.workspace = true
@@ -89,6 +89,13 @@ dbus-secret-service = "4"
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 
+[features]
+# Helpers for the tests of a crate that depends on this one, which turns this
+# on from its `[dev-dependencies]` (src-tauri does): `cli_sessions::detach_pool`.
+# Never part of a normal build, where nothing may take the backend's database
+# away from the folder check.
+test-util = []
+
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 tempfile = "3"
@@ -103,3 +110,6 @@ tower = { version = "0.5", features = ["util"] }
 # Captures log lines in tests that pin what is never logged.
 tracing-subscriber.workspace = true
 wiremock = "0.6"
+# A throwaway CA and local TLS servers for tests/os_trust_store.rs.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

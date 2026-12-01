@@ -970,7 +970,7 @@ fn parse_catalog_pointer(body: &Value) -> Option<CatalogVersion> {
 /// pointer must NEVER invalidate a good lineup, or going offline would wipe the
 /// picker down to the disk fallback for no reason.
 async fn probe_catalog_pointer() -> Option<CatalogVersion> {
-    let client = reqwest::Client::builder()
+    let client = fleetify_core::tls::http_client_builder()
         .timeout(CATALOG_PROBE_TIMEOUT)
         .build()
         .ok()?;
@@ -1065,7 +1065,7 @@ async fn fetch_remote_catalog(id: &str) -> ProviderModelList {
 }
 
 async fn fetch_remote_catalog_uncached(id: &str) -> ProviderModelList {
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(3))
         .build()
     {
@@ -1184,23 +1184,19 @@ fn parse_remote_catalog(body: &Value) -> ProviderModelList {
 /// availability is reflected. Network / parse failures degrade to an empty
 /// list, so the picker falls back to the curated catalog entries.
 async fn discover_openrouter_models() -> ProviderModelList {
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
-    let mut req = client
-        .get("https://openrouter.ai/api/v1/models")
-        // Same app-attribution headers we send on chat calls (OpenRouter
-        // rankings) — applied here too so every Fleetify→OpenRouter request
-        // is attributed consistently.
-        .header(
-            "HTTP-Referer",
-            crate::bridges::openai_compat::OPENROUTER_REFERER,
-        )
-        .header("X-Title", crate::bridges::openai_compat::OPENROUTER_TITLE);
+    let mut req = client.get("https://openrouter.ai/api/v1/models");
+    // Same app-attribution headers we send on chat calls (OpenRouter
+    // rankings), so every Fleetify→OpenRouter request is attributed the same.
+    for (k, v) in crate::bridges::openai_compat::attribution_headers("openrouter") {
+        req = req.header(*k, *v);
+    }
     if let Some(key) = crate::providers::keys::get_key("openrouter") {
         req = req.bearer_auth(key);
     }
@@ -1252,7 +1248,7 @@ async fn discover_grok_models() -> ProviderModelList {
     let base = crate::providers::find_provider("grok")
         .map(|s| s.default_base_url)
         .unwrap_or("https://api.x.ai/v1");
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
@@ -1303,7 +1299,7 @@ async fn discover_ollama_cloud_models() -> ProviderModelList {
     // override this still yields `https://ollama.com` (the catalog default), so
     // it's a no-op for users who never set one.
     let base = crate::routers::chat::ollama_cloud_base_url_from_cfg();
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
@@ -1358,7 +1354,7 @@ async fn discover_cloudflare_models() -> ProviderModelList {
     let Some(token) = crate::providers::keys::get_key("cloudflare-workers-ai") else {
         return Vec::new();
     };
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
@@ -1578,7 +1574,7 @@ pub(crate) async fn cf_verify_workers_ai(base: &str, token: &str, account_id: &s
             error: Some("Account ID is required.".into()),
         };
     }
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
@@ -1752,7 +1748,7 @@ async fn check_ollama(base_url: Option<&str>) -> Value {
     let cli_present = ollama_cli_present();
     let down = |base: &str| json!({ "running": false, "installed": ollama_installed(false, cli_present), "models": [], "base_url": base });
     let url = format!("{}/api/tags", base.trim_end_matches('/'));
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(2))
         .build()
     {

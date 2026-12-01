@@ -42,6 +42,7 @@ import { PromptsPicker } from "./prompts-picker";
 import { HelpDialog } from "./help-dialog";
 import { listPrompts, resolvePromptArg } from "@/lib/prompts-api";
 import { buildElementContextBlock, elementRefLabel, elementRefTitle, mergePromptIntoDraft, type ElementRef } from "@/lib/element-ref";
+import { isTerminalLinked, PROVIDER_LOCKED, ENHANCE_UNAVAILABLE } from "@/lib/cli-sessions";
 
 /* ─────────────────── source kinds (Fleet hub) ─────────────────── */
 
@@ -579,11 +580,14 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
  *  Enhance still has its full lifecycle inside the menu row: dim/disabled
  *  when there's no prompt to enhance, vibrant + "Enhancing…" while in flight. */
 function MoreActionsMenu({
-  onEnhance, enhancing, canEnhance,
+  onEnhance, enhancing, canEnhance, enhanceLock,
 }: {
   onEnhance: () => void;
   enhancing: boolean;
   canEnhance: boolean;
+  /** Why the session has no Enhance at all, when it has none: the row is
+   *  off and says so. */
+  enhanceLock?: string;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -618,6 +622,34 @@ function MoreActionsMenu({
     { id: "summary",  label: "Summary" },
   ] as const;
 
+  // Enhance prompt — keeps its disabled state + ⌘I shortcut.
+  const enhanceRow = (
+    <button
+      onClick={() => { onEnhance(); setOpen(false); }}
+      onMouseDown={e => e.preventDefault()}
+      disabled={enhanceLock !== undefined || (!canEnhance && !enhancing)}
+      style={{
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        gap: 8, width: "100%", padding: "4px 8px",
+        background: "transparent", border: "none", outline: "none",
+        cursor: canEnhance ? "pointer" : "default",
+        color: enhancing ? "rgba(96,165,250,0.95)" : canEnhance ? "var(--c-med)" : "var(--c-dim)",
+        borderRadius: 4,
+        textAlign: "left", fontFamily: "inherit",
+        // Locked: hand hit-testing to the wrapper below so the tooltip works.
+        pointerEvents: enhanceLock !== undefined ? "none" : undefined,
+      }}
+      onMouseEnter={e => { if (canEnhance) (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.04)"; }}
+      onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
+    >
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 500 }}>
+        <Wand2 size={12} strokeWidth={1.75} />
+        {enhancing ? "Enhancing…" : "Enhance prompt"}
+      </span>
+      <span style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--c-dim)" }}>{formatShortcut(["Mod", "I"])}</span>
+    </button>
+  );
+
   return (
     <div ref={wrapRef} style={{ position: "relative", flexShrink: 0 }}>
       <ToolBtn title="More actions" onClick={() => setOpen(o => !o)}>
@@ -636,29 +668,12 @@ function MoreActionsMenu({
           fontFamily: "var(--font-sans)",
           animation: "fleet-popover-up 0.14s ease-out both",
         }}>
-          {/* Enhance prompt — keeps its disabled state + ⌘I shortcut. */}
-          <button
-            onClick={() => { onEnhance(); setOpen(false); }}
-            onMouseDown={e => e.preventDefault()}
-            disabled={!canEnhance && !enhancing}
-            style={{
-              display: "flex", alignItems: "center", justifyContent: "space-between",
-              gap: 8, width: "100%", padding: "4px 8px",
-              background: "transparent", border: "none", outline: "none",
-              cursor: canEnhance ? "pointer" : "default",
-              color: enhancing ? "rgba(96,165,250,0.95)" : canEnhance ? "var(--c-med)" : "var(--c-dim)",
-              borderRadius: 4,
-              textAlign: "left", fontFamily: "inherit",
-            }}
-            onMouseEnter={e => { if (canEnhance) (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.04)"; }}
-            onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
-          >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 500 }}>
-              <Wand2 size={12} strokeWidth={1.75} />
-              {enhancing ? "Enhancing…" : "Enhance prompt"}
-            </span>
-            <span style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--c-dim)" }}>{formatShortcut(["Mod", "I"])}</span>
-          </button>
+          {/* A disabled <button> takes no mouse events, so its own `title`
+              tooltip never shows (as in ToolBtn): the reason a session has
+              no Enhance sits on a wrapper that still hit-tests. */}
+          {enhanceLock !== undefined ? (
+            <span title={enhanceLock} style={{ display: "block", cursor: "not-allowed" }}>{enhanceRow}</span>
+          ) : enhanceRow}
 
           {/* Tiny separator before the view modes — same hairline as the
               other popovers in the chrome. */}
@@ -1339,6 +1354,23 @@ export function ChatInput({
   // so its closure would otherwise go stale).
   const valueRef = useRef("");
   useEffect(() => { valueRef.current = value; }, [value]);
+  // A send the backend refused comes back here (`external_open` in
+  // ws-manager): its text returns to the input, above whatever was typed
+  // since, and its files to the attachment row. Taking the draft empties its
+  // slot, so it lands once, in the composer of the session it was sent to:
+  // at once when that composer is on screen, else when it next mounts.
+  useEffect(() => {
+    if (!sessionId) return;
+    const take = () => {
+      const draft = useChatStore.getState().takeRestoreDraft(sessionId);
+      if (!draft) return;
+      setValue((typed) => [draft.text, typed].filter(Boolean).join("\n"));
+      const files = draft.attachments;
+      if (files?.length) setAttachments((added) => [...files, ...added].slice(0, 10));
+    };
+    take();
+    return useChatStore.subscribe(take);
+  }, [sessionId]);
   // Returns null when the turn dispatched, else a human-readable reason the
   // send had to fall back to staging.
   const autoSendRef = useRef<(text: string) => string | null>(() => "composer not ready");
@@ -1384,6 +1416,15 @@ export function ChatInput({
   const [pickedMentions, setPickedMentions] = useState<Set<string>>(() => new Set());
 
   const [openDrop, setOpenDrop] = useState<"model" | null>(null);
+  // A terminal-linked session stays on its CLI conversation: the backend
+  // refuses to move it to another provider, so the picker doesn't offer one.
+  // And its folder is the user's own, where Fleetify carves no branch: the
+  // strip above the input plans none (`plannedBranch`) and shows only what
+  // the folder is.
+  const terminalLinked = useAppStore((s) => {
+    const row = sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined;
+    return !!row && isTerminalLinked(row);
+  });
 
   // Refresh the discovered catalogs when the model picker opens — adds the
   // live-probe agents (opencode/cursor/github-copilot/hermes, a local CLI/ACP
@@ -2387,10 +2428,16 @@ export function ChatInput({
    *     with the final text
    *
    *  Fail-soft: any error path keeps the user's draft intact and
-   *  surfaces a "try again" toast. */
+   *  surfaces a "try again" toast.
+   *
+   *  None on a terminal-linked session: the rewrite would be an exchange in
+   *  the user's own CLI conversation, which the terminal shows from then on.
+   *  The menu row is off there and says why (`ENHANCE_UNAVAILABLE`), the
+   *  shortcut does nothing, and the backend refuses one that comes all the
+   *  same, in those words. */
   const handleEnhance = useCallback(async () => {
     const t = value.trim();
-    if (!t || enhancing || disabled || streaming || locked) return;
+    if (!t || enhancing || disabled || streaming || locked || terminalLinked) return;
     if (!sessionId) {
       setEnhanceToast("No active session");
       return;
@@ -2418,13 +2465,18 @@ export function ChatInput({
     } catch (err) {
       // Surface the actual failure rather than the misleading
       // "Looks good as is" — the user wants to know when the
-      // CLI couldn't be reached or the request timed out.
+      // CLI couldn't be reached or the request timed out. A refusal for a
+      // terminal-linked session, whose row this composer still showed as
+      // Fleetify's own, says why in the menu row's words: trying again
+      // won't help.
       const msg = err instanceof Error ? err.message : "Enhance failed";
-      setEnhanceToast(msg.includes("timed out") ? "Enhance timed out" : "Enhance unavailable, try again");
+      setEnhanceToast(msg === ENHANCE_UNAVAILABLE
+        ? ENHANCE_UNAVAILABLE
+        : msg.includes("timed out") ? "Enhance timed out" : "Enhance unavailable, try again");
     } finally {
       setEnhancing(false);
     }
-  }, [value, enhancing, disabled, streaming, locked, sessionId]);
+  }, [value, enhancing, disabled, streaming, locked, terminalLinked, sessionId]);
 
   /** Undo restores the pre-enhance draft. The chip auto-hides after
    *  6 s; the keyboard shortcut (⌘Z while focused on input) hits
@@ -2699,6 +2751,7 @@ export function ChatInput({
             model={model ?? null}
             effort={effort as UMEffort}
             groups={pickerGroups}
+            providerLock={terminalLinked ? PROVIDER_LOCKED : undefined}
             onPickModel={(groupId, modelId) => {
               if (groupId === "auto") {
                 // Auto is Fleet-owned: the backend routes via Fleet's own Not
@@ -2966,7 +3019,8 @@ export function ChatInput({
               controlCenter={controlCenter}
               sessionId={sessionId}
               sessionTitle={sessionTitle}
-              plannedBranch={sessionId ? computeBranchName(sessionTitle, sessionId, projectPath) : null}
+              plannedBranch={sessionId && !terminalLinked ? computeBranchName(sessionTitle, sessionId, projectPath) : null}
+              terminalLinked={terminalLinked}
               isWorktree={!!worktreePath}
               onResolveConflicts={(p) => onSend(p)}
               permissionMode={permissionMode}
@@ -3719,7 +3773,8 @@ export function ChatInput({
             <MoreActionsMenu
               onEnhance={() => void handleEnhance()}
               enhancing={enhancing}
-              canEnhance={!enhancing && !disabled && !locked && hasText}
+              canEnhance={!enhancing && !disabled && !locked && hasText && !terminalLinked}
+              enhanceLock={terminalLinked ? ENHANCE_UNAVAILABLE : undefined}
             />
             <MicButton onTranscript={insertVoiceText} />
           </div>

@@ -26,6 +26,8 @@ use crate::bridges::codex::CodexBridge;
 use crate::bridges::{AnyBridge, BridgeEvent};
 use crate::models::session::Session;
 use crate::routers::AppState;
+use crate::services::cli_sessions::guard::{self, GuardOutcome};
+use crate::services::cli_sessions::{self, should_auto_compact};
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/ws/sessions", get(ws_entry))
@@ -263,10 +265,22 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
 
             "abort" => {
                 if let Some(sid) = v.get("session_id").and_then(|x| x.as_str()) {
-                    if let Some(b) = bridges.lock().await.get(sid).cloned() {
-                        b.abort().await;
+                    let bridge = bridges.lock().await.get(sid).cloned();
+                    match bridge {
+                        // A turn this socket runs is cut short, and the
+                        // status goes back here, before `run_send_flow` is
+                        // through. So this is an end of the turn as well.
+                        Some(b) => {
+                            b.abort().await;
+                            guard::end_turn(&st.auth.pool, st.sm, sid, "idle").await;
+                        }
+                        // No turn of this socket's: what the session's
+                        // transcript gained meanwhile isn't Fleetify's, so
+                        // the mirror keeps its place.
+                        None => {
+                            let _ = st.sm.update_status(&st.auth.pool, sid, "idle").await;
+                        }
                     }
-                    let _ = st.sm.update_status(&st.auth.pool, sid, "idle").await;
                 }
             }
 
@@ -962,16 +976,28 @@ fn build_cursor_plan_handler(
 /// manual /compact path and the auto-compaction gate (trigger = "manual" or
 /// "auto"). Does NOT touch session status or return — the caller decides what
 /// happens next (manual short-circuits the turn; auto continues it).
+///
+/// A terminal-linked session is not compacted: the compactor drops the
+/// upstream id, and such a session stays on its CLI conversation. It gets
+/// the failure envelope with the reason, and nothing of it is touched.
 async fn run_compaction(
     st: &AppState,
     sink: &Sink,
-    sid: &str,
-    provider: &str,
+    session: &Session,
     command: &str,
-    model: Option<&str>,
     trigger: &str,
 ) {
     use crate::services::compactor;
+    let (sid, provider) = (session.id.as_str(), session.tool.as_str());
+    let model = session.model_name.as_deref();
+    if let Some(reason) = cli_sessions::compaction_refusal(session) {
+        send_json(
+            sink,
+            compactor::compaction_failed_event(sid, provider, reason),
+        )
+        .await;
+        return;
+    }
     send_json(
         sink,
         compactor::compaction_status_event(sid, provider, command),
@@ -1011,8 +1037,321 @@ async fn run_compaction(
     }
 }
 
+/// The hidden marker the renderer's prompt rewrite (Enhance) starts its
+/// send with: the rest asks the session's agent to rewrite the user's draft.
+const ENHANCE_MARKER: &str = "[fleet:enhance-prompt]";
+
+/// The hidden marker the renderer's auto-intro starts its send with: the
+/// rest asks the agent of a new session what the project is.
+const AUTO_INTRO_MARKER: &str = "[fleet:auto-intro]";
+
+/// The hidden marker the renderer starts a `/compact` the user typed with:
+/// Fleetify's compactor runs instead of a turn ([`run_compaction`]).
+const COMPACTION_MARKER: &str = "[fleet:compaction]";
+
 /// Prefix on a re-sent prompt after a sign-in (see `run_send_flow`).
 const RESUME_MARKER: &str = "[fleet:resume]";
+
+/// Whether a send gets a turn ([`admit_send`]).
+#[derive(Debug, PartialEq)]
+enum Admission {
+    /// The turn starts.
+    Turn,
+    /// It gets none, and the event tells the sender why.
+    Refused(Value),
+    /// It gets none, and nothing is said.
+    Dropped,
+}
+
+/// Whether a send of `text` to `session` gets a turn, asked before anything
+/// of the turn happens. A send that gets none changes nothing: no message
+/// is stored, and the status stays as it is.
+///
+/// - Enhance's rewrite and the auto-intro get none on a terminal-linked row
+///   (R52). They are prompts of Fleetify's own, and the row's conversation
+///   is the user's: the CLI would write them into it, and the terminal would
+///   show them from then on, in the context of every later turn too.
+///   Enhance is told why ([`enhance_refusal`]). The auto-intro is dropped
+///   without a word: the renderer sends none for such a row, and nobody
+///   asked for it. This comes before the guard, which treats a turn that may
+///   start as the user's send: it adopts the row and brings its mirror up
+///   to date.
+/// - A `/compact` gets none on a terminal-linked row either (R66), before
+///   the guard too. Fleetify's compaction takes a row off its CLI
+///   conversation, and Claude Code compacts that conversation itself. The
+///   composer gets the failed compaction it ends its wait on, with the
+///   reason (`cli_sessions::COMPACTION_REFUSAL`).
+/// - A session that is open elsewhere, or that can't be checked, gets none
+///   (`guard::begin_turn`). The composer takes the message back.
+///
+/// A prompt whose turn stopped at a sign-in card comes again behind
+/// [`RESUME_MARKER`] once the sign-in is done, and is judged as the prompt
+/// it was.
+async fn admit_send(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    session: &Session,
+    text: &str,
+) -> Admission {
+    if cli_sessions::is_terminal_linked(session) {
+        let text = text
+            .strip_prefix(RESUME_MARKER)
+            .map_or(text, |prompt| prompt.trim_start_matches('\n'));
+        if text.starts_with(ENHANCE_MARKER) {
+            tracing::info!(
+                target: "fleet-backend",
+                session_id = %session.id,
+                "Enhance refused: the session mirrors a CLI conversation of the user's"
+            );
+            return Admission::Refused(enhance_refusal(session));
+        }
+        if text.starts_with(AUTO_INTRO_MARKER) {
+            tracing::info!(
+                target: "fleet-backend",
+                session_id = %session.id,
+                "auto-intro dropped: the session mirrors a CLI conversation of the user's"
+            );
+            return Admission::Dropped;
+        }
+        if text.starts_with(COMPACTION_MARKER) {
+            tracing::info!(
+                target: "fleet-backend",
+                session_id = %session.id,
+                "compaction refused: the session mirrors a CLI conversation of the user's"
+            );
+            return Admission::Refused(crate::services::compactor::compaction_failed_event(
+                &session.id,
+                &session.tool,
+                cli_sessions::COMPACTION_REFUSAL,
+            ));
+        }
+    }
+    if let GuardOutcome::Refuse(info) = guard::begin_turn(pool, sm, session).await {
+        tracing::info!(
+            target: "fleet-backend",
+            session_id = %session.id,
+            open = ?info.open,
+            "send refused: the session is open outside Fleetify, or that could not be checked"
+        );
+        return Admission::Refused(guard::refusal_event(&session.id, &info));
+    }
+    Admission::Turn
+}
+
+/// What Enhance gets on a terminal-linked row ([`admit_send`]): the refusal
+/// of a send, which ends the composer's wait for the rewrite, with a reason
+/// the renderer shows instead of its own words. Whether the session is open
+/// elsewhere isn't asked, so what the refusal carries of that is what the
+/// row last showed, as for a refusal that couldn't check.
+fn enhance_refusal(session: &Session) -> Value {
+    let mut event = guard::refusal_event(
+        &session.id,
+        &guard::ExternalInfo {
+            open: None,
+            where_: session.external_where.clone(),
+            state: session.external_state.clone(),
+            release: "none".to_string(),
+            can_copy: false,
+        },
+    );
+    if let Some(fields) = event.as_object_mut() {
+        fields.insert(
+            "reason".to_string(),
+            Value::from(cli_sessions::ENHANCE_REFUSAL),
+        );
+    }
+    event
+}
+
+/// The auto-compaction gate of a send to `session` that got its turn
+/// ([`admit_send`]), and whether it still gets it.
+///
+/// When the model's context is near full from earlier turns, the row is
+/// compacted before this turn, as Claude Code does, and the turn goes on in
+/// the room that frees. `compact` runs the compaction on a copy of the row.
+/// The compactor sets `compact_reseed_pending` and clears the upstream id,
+/// so `session` is read again: the turn starts a new provider session,
+/// seeded with the summary.
+///
+/// `should_auto_compact` is the rule. What it is given is asked from cheap
+/// to dear, each part only while the answer can still be yes. First what
+/// the row says: a terminal-linked session stays on its CLI conversation,
+/// and a reseed that is already pending waits for its turn. Then how full
+/// the context is, one query. Last whether the conversation is long enough
+/// to compact, which reads every message. Without that last part a
+/// near-full but very short conversation (one huge pasted blob, say) would
+/// trigger a compaction that fails `MIN_MESSAGE_COUNT` at once, with a "too
+/// short to compact" error the user never asked for.
+///
+/// The guard's answer is from before the compaction, a model call of up to
+/// two minutes. The user can open the conversation in a terminal meanwhile,
+/// and the poller then links the row: the compactor leaves such a row on
+/// its conversation (`compactor::compact_session_streaming`), and a turn
+/// would make a second writer of it. So once a compaction ran, whatever
+/// came of it, the turn is asked about again (`guard::begin_turn_over`), on
+/// the row as it is then, over `listings`. A turn it refuses gets none, as
+/// in [`admit_send`]. Without a compaction the listings are never asked for.
+async fn compact_if_full<C, CF, L>(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    session: &mut Session,
+    compact: C,
+    listings: L,
+) -> Admission
+where
+    C: FnOnce(Session) -> CF,
+    CF: std::future::Future<Output = ()>,
+    L: std::future::Future<Output = Vec<cli_sessions::AccountListing>>,
+{
+    use crate::services::compactor;
+    let terminal_linked = cli_sessions::is_terminal_linked(session);
+    let reseed_pending = session.compact_reseed_pending;
+    if terminal_linked || reseed_pending {
+        return Admission::Turn;
+    }
+    let fill = compactor::context_fill(pool, &session.id, session.model_name.as_deref())
+        .await
+        .map(f64::from);
+    let compactable =
+        cli_sessions::context_is_full(fill) && compactor::is_compactable(pool, &session.id).await;
+    if !should_auto_compact(fill, compactable, reseed_pending, terminal_linked) {
+        return Admission::Turn;
+    }
+    compact(session.clone()).await;
+    if let Ok(reloaded) = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+    {
+        *session = reloaded;
+    }
+    if let GuardOutcome::Refuse(info) = guard::begin_turn_over(pool, sm, session, listings).await {
+        tracing::info!(
+            target: "fleet-backend",
+            session_id = %session.id,
+            open = ?info.open,
+            "send refused after its compaction: the session is open outside Fleetify, \
+             or that could not be checked"
+        );
+        return Admission::Refused(guard::refusal_event(&session.id, &info));
+    }
+    Admission::Turn
+}
+
+/// The text of the turn after a compaction, whoever sends it: the composer
+/// ([`run_send_flow`]) or a dispatch ([`run_dispatched_task`]).
+///
+/// The compactor cleared the row's upstream id, so that CLI providers start
+/// a fresh provider session and the model's context is really freed, and
+/// set `compact_reseed_pending`. That turn starts a conversation of its own,
+/// also on a row made to continue or resume one ([`turn_mode`]), and the
+/// summary goes in front of `text`, so the agent keeps what came before.
+/// Provider-agnostic: the summary rides on the text every bridge sends. The
+/// guard judges such a row the same way (`cli_sessions::guard`).
+///
+/// Nothing is written here. The one-shot flag is consumed once the turn's
+/// bridge has taken it ([`consume_reseed`]). A turn that gets no bridge, or
+/// whose bridge refuses it (`send_message` returns an error), leaves the row
+/// as it was, and the next turn reseeds. Any other row's text is left as it
+/// is.
+fn reseed_after_compaction(session: &Session, text: String) -> String {
+    if !session.compact_reseed_pending {
+        return text;
+    }
+    match session
+        .compact_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(sum) => format!(
+            "[Continuing after a /compact. The earlier conversation was replaced by this summary — use it as the context for everything that came before:]\n\n{sum}\n\n---\n\n{text}"
+        ),
+        None => text,
+    }
+}
+
+/// The mode the Claude bridge starts a turn on `session` in: `new` while a
+/// reseed waits ([`reseed_after_compaction`]), whatever mode the row was made
+/// in, else the row's own. Read from the flag the guard reads, so the two
+/// agree, whatever the order of the steps before the bridge is built.
+fn turn_mode(session: &Session) -> String {
+    if session.compact_reseed_pending {
+        "new".to_string()
+    } else {
+        session.session_mode.clone()
+    }
+}
+
+/// The Claude bridge for a turn on `row`, run in `cwd`, as both senders
+/// build it: the composer ([`run_send_flow`]) and a dispatch
+/// ([`run_dispatched_task`]). Each sets what is its own afterwards: staff or
+/// not, the system prompt, the handlers.
+///
+/// This is where the turn's conversation is decided: the row's upstream id,
+/// `keep_upstream` for a terminal-linked row, and the mode of
+/// [`turn_mode`]. The guard judges the same row by the same rules
+/// (`cli_sessions::guard`), so a turn it clears as a new conversation runs
+/// as one.
+fn claude_bridge_for(row: &Session, cwd: String) -> ClaudeBridge {
+    let mut b = ClaudeBridge::new(row.id.clone(), cwd);
+    b.claude_session_id = row.claude_session_id.clone();
+    b.keep_upstream = cli_sessions::is_terminal_linked(row);
+    b.session_mode = turn_mode(row);
+    b.permission_mode = row.permission_mode.clone();
+    b.model_name = row.model_name.clone();
+    b.session_title = Some(row.title.clone());
+    b.agent_template = row.agent_template.clone();
+    b
+}
+
+/// Consume the reseed of a turn on `session` that its bridge has taken:
+/// `send_message` returned `Ok` ([`reseed_after_compaction`]).
+///
+/// That isn't always a CLI that runs. The Claude bridge starts its CLI before
+/// it answers, except for a terminal-linked row whose conversation it can't
+/// find, which fails without one. Codex, Kimi, OpenCode and the HTTP bridges
+/// answer first and start in a task of their own, so a start that fails
+/// comes as an error event, after the flag is gone.
+///
+/// A turn that ends before the provider has established a session leaves
+/// the row with neither the flag nor an upstream id. The next turn then runs
+/// the row's own mode: `--continue` on a row made to continue or resume a
+/// conversation, which the guard judges as such, and a new conversation
+/// without the summary on any other row.
+async fn consume_reseed(pool: &sqlx::SqlitePool, session: &Session) {
+    if !session.compact_reseed_pending {
+        return;
+    }
+    if let Err(e) = sqlx::query("UPDATE sessions SET compact_reseed_pending = 0 WHERE id = ?")
+        .bind(&session.id)
+        .execute(pool)
+        .await
+    {
+        tracing::warn!(
+            session = %session.id,
+            error = %e,
+            "could not consume the reseed of a turn after a compaction: the next turn reseeds too"
+        );
+    }
+}
+
+/// Store the upstream id a turn on `session_id` reported
+/// (`cli_sessions::store_turn_upstream`), for the turn's end in the chat and
+/// in a dispatch alike.
+///
+/// A write that fails leaves the row with the id it had: its next turn
+/// resumes that conversation, or continues the newest one in its folder
+/// when that one is gone. So the failure is logged.
+async fn store_reported_upstream(pool: &sqlx::SqlitePool, session_id: &str, reported: &str) {
+    if let Err(e) = cli_sessions::store_turn_upstream(pool, session_id, reported).await {
+        tracing::warn!(
+            session = %session_id,
+            error = %e,
+            "could not store the upstream id a turn reported, so the row keeps the one it had"
+        );
+    }
+}
 
 async fn run_send_flow(
     st: AppState,
@@ -1026,17 +1365,24 @@ async fn run_send_flow(
     let sid = session.id.clone();
     let mut session = session;
 
+    // A send that gets no turn stores nothing, and the status stays as it
+    // is (`admit_send`).
+    match admit_send(&st.auth.pool, st.sm, &session, &user_text).await {
+        Admission::Turn => {}
+        Admission::Refused(event) => {
+            send_json(&sink, event).await;
+            return;
+        }
+        Admission::Dropped => return,
+    }
+
     // Hidden side-channel markers (parity): auto-intro / enhance are not
     // persisted; compaction app-owned path is Phase 3 (we still strip it).
     // `[fleet:resume]` re-sends a prompt whose turn stopped at a sign-in card
     // (`LoginRequired`): its user row is already saved, so it isn't again.
     let mut text = user_text;
     let mut persist_user = true;
-    for marker in [
-        "[fleet:auto-intro]",
-        "[fleet:enhance-prompt]",
-        RESUME_MARKER,
-    ] {
+    for marker in [AUTO_INTRO_MARKER, ENHANCE_MARKER, RESUME_MARKER] {
         if text.starts_with(marker) {
             text = text
                 .trim_start_matches(marker)
@@ -1045,67 +1391,36 @@ async fn run_send_flow(
             persist_user = false;
         }
     }
-    if text.starts_with("[fleet:compaction]") {
+    if text.starts_with(COMPACTION_MARKER) {
         // App-owned compactor — manual /compact. Streams status → progress* →
         // done onto the sink, then short-circuits BEFORE forwarding to the
         // bridge.
-        let provider = session.tool.clone();
         let command = crate::services::compactor::parse_compaction_command(&text);
-        run_compaction(
-            &st,
-            &sink,
-            &sid,
-            &provider,
-            &command,
-            session.model_name.as_deref(),
-            "manual",
-        )
-        .await;
+        run_compaction(&st, &sink, &session, &command, "manual").await;
         let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
         return;
     }
 
-    // ── Auto-compaction gate ──
-    // If the model's context is near full from prior turns, compact BEFORE
-    // running this turn (Claude-Code-style), then continue on the freed
-    // context. The compactor sets compact_reseed_pending + nulls
-    // claude_session_id, so after a reload the reseed block below seeds this
-    // turn with the summary on a fresh provider session. Skipped when a reseed
-    // is already pending.
-    if !session.compact_reseed_pending {
-        let fill = crate::services::compactor::context_fill(
-            &st.auth.pool,
-            &sid,
-            session.model_name.as_deref(),
-        )
-        .await;
-        // Only auto-fire when the context is near full AND the conversation is
-        // actually compactable. Without the second guard a near-full but very
-        // short conversation (e.g. one huge pasted blob) would trigger a
-        // compaction that immediately fails MIN_MESSAGE_COUNT and surfaces a
-        // "too short to compact" error the user never asked for.
-        if fill.is_some_and(|f| f >= crate::services::compactor::AUTO_COMPACT_THRESHOLD)
-            && crate::services::compactor::is_compactable(&st.auth.pool, &sid).await
-        {
-            let provider = session.tool.clone();
-            run_compaction(
-                &st,
-                &sink,
-                &sid,
-                &provider,
-                "/compact",
-                session.model_name.as_deref(),
-                "auto",
-            )
-            .await;
-            if let Ok(s) = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
-                .bind(&sid)
-                .fetch_one(&st.auth.pool)
-                .await
-            {
-                session = s;
-            }
+    // ── Auto-compaction gate ── (`compact_if_full`)
+    let (st_ref, sink_ref) = (&st, &sink);
+    let compact = move |copy: Session| async move {
+        run_compaction(st_ref, sink_ref, &copy, "/compact", "auto").await;
+    };
+    match compact_if_full(
+        &st.auth.pool,
+        st.sm,
+        &mut session,
+        compact,
+        guard::shared_listing(&st.auth.pool),
+    )
+    .await
+    {
+        Admission::Turn => {}
+        Admission::Refused(event) => {
+            send_json(&sink, event).await;
+            return;
         }
+        Admission::Dropped => return,
     }
 
     // ── DIRECT_DISPATCH pre-processing (parity with chat.py:_handle_direct_dispatches) ──
@@ -1262,32 +1577,8 @@ async fn run_send_flow(
         };
     }
 
-    // ── Reseed after /compact ──
-    // The compactor nulled claude_session_id (so CLI providers spawn a FRESH
-    // provider session, genuinely freeing the model's context) and set
-    // compact_reseed_pending. Seed that fresh turn with the summary so the
-    // agent keeps continuity, force a fresh start even for continue/resume
-    // sessions, and consume the one-shot flag. Provider-agnostic: the summary
-    // rides on the message text every bridge sends. (Edge case: if this turn
-    // fails before the provider establishes a session, the retry won't carry
-    // the preamble — acceptable for now.)
-    if session.compact_reseed_pending {
-        if let Some(sum) = session
-            .compact_summary
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            text = format!(
-                "[Continuing after a /compact. The earlier conversation was replaced by this summary — use it as the context for everything that came before:]\n\n{sum}\n\n---\n\n{text}"
-            );
-        }
-        session.session_mode = "new".to_string();
-        let _ = sqlx::query("UPDATE sessions SET compact_reseed_pending = 0 WHERE id = ?")
-            .bind(&sid)
-            .execute(&st.auth.pool)
-            .await;
-    }
+    // ── Reseed after /compact ── (`reseed_after_compaction`)
+    let text = reseed_after_compaction(&session, text);
 
     let agent_cwd = session
         .worktree_path
@@ -1371,7 +1662,7 @@ async fn run_send_flow(
                 json!({ "type": "error", "session_id": sid, "error": e.to_string() }),
             )
             .await;
-            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
             return;
         }
     };
@@ -1383,20 +1674,14 @@ async fn run_send_flow(
     );
     let any_bridge: AnyBridge = match session.tool.as_str() {
         "claude-code" => {
-            let mut b = ClaudeBridge::new(sid.clone(), agent_cwd.clone());
-            b.claude_session_id = session.claude_session_id.clone();
-            b.permission_mode = session.permission_mode.clone();
+            let mut b = claude_bridge_for(&session, agent_cwd.clone());
             b.effort = session.effort.clone().unwrap_or_default();
-            b.model_name = session.model_name.clone();
-            b.session_title = Some(session.title.clone());
-            b.session_mode = session.session_mode.clone();
             // Staff vs non-staff (parity with chat.py: title gates the
             // orchestrator role). Staff gets the dispatch-protocol
             // system prompt; non-staff inherits its template's prompt
             // (e.g. reverse_engineering) when one is set.
             let is_staff = session.title == "Staff Agent";
             b.is_staff = is_staff;
-            b.agent_template = session.agent_template.clone();
             if is_staff {
                 b.system_prompt = Some(
                     crate::services::staff_prompt::build(
@@ -1471,7 +1756,7 @@ async fn run_send_flow(
                            "error":format!("unknown provider {pid}")}),
                 )
                 .await;
-                let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                 return;
             };
             // Safety-net: validate/heal the session's model id against the
@@ -1493,7 +1778,7 @@ async fn run_send_flow(
                                "error":format!("model is no longer available for {pid}")}),
                     )
                     .await;
-                    let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                    guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                     return;
                 }
             };
@@ -1537,7 +1822,7 @@ async fn run_send_flow(
                             }),
                         )
                         .await;
-                        let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                        guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                         return;
                     }
                 };
@@ -1557,7 +1842,7 @@ async fn run_send_flow(
                                 }),
                             )
                             .await;
-                            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                             return;
                         }
                     }
@@ -1580,7 +1865,7 @@ async fn run_send_flow(
                                 }),
                             )
                             .await;
-                            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                             return;
                         }
                     };
@@ -1656,7 +1941,7 @@ async fn run_send_flow(
                                 }),
                             )
                             .await;
-                            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+                            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                             return;
                         }
                     }
@@ -2087,7 +2372,7 @@ async fn run_send_flow(
                        "error":format!("tool {other:?} not yet supported (Phase 2)")}),
             )
             .await;
-            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
             return;
         }
     };
@@ -2247,10 +2532,11 @@ async fn run_send_flow(
                 json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}),
             )
             .await;
-            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+            guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
             return;
         }
     };
+    consume_reseed(&st.auth.pool, &session).await;
 
     let mut content: Vec<Value> = Vec::new();
     let mut usage = Value::Null;
@@ -2610,25 +2896,12 @@ async fn run_send_flow(
 
     if let Some(cs) = new_claude_sid {
         if session.claude_session_id.as_deref() != Some(cs.as_str()) {
-            // Losing this silently makes the next turn start a fresh
-            // conversation: say so in the log.
-            if let Err(e) = sqlx::query("UPDATE sessions SET claude_session_id = ? WHERE id = ?")
-                .bind(&cs)
-                .bind(&sid)
-                .execute(&st.auth.pool)
-                .await
-            {
-                tracing::error!(
-                    target: "persist",
-                    session_id = %sid,
-                    error = %e,
-                    "couldn't save the agent's conversation id; the next turn won't resume it"
-                );
-            }
+            // A terminal-linked session keeps the id it has.
+            store_reported_upstream(&st.auth.pool, &sid, &cs).await;
         }
     }
 
-    let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+    guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
 
     // Schedule end-of-turn distillation. The summariser's cooldown +
     // qualification gate inside maybe_distill_session keeps it from
@@ -2785,11 +3058,14 @@ async fn process_direct_dispatches(
         };
 
         // Persist the dispatched task as a user message on the target.
+        // Its id goes along with the run: a target that turns out to be
+        // open elsewhere gets no turn, and this message is taken back.
+        let task_message_id = uuid::Uuid::new_v4().to_string();
         let _ = sqlx::query(
             "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
              VALUES (?,?,?,?,0.0,?)",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&task_message_id)
         .bind(&target.id)
         .bind("user")
         .bind(json!([{"type":"text","text":full_task}]).to_string())
@@ -2823,20 +3099,16 @@ async fn process_direct_dispatches(
         // handler's subscribe path).
         let pool = st.auth.pool.clone();
         let sm = st.sm;
-        let staff_sid_owned = staff_sid.to_string();
-        let target_owned = target.clone();
-        let task_for_card = d.task.clone();
+        let run = DispatchRun {
+            caller_sid: staff_sid.to_string(),
+            target: target.clone(),
+            task: full_task,
+            task_for_card: d.task.clone(),
+            task_message_id,
+            routing: routing_res,
+        };
         tokio::spawn(async move {
-            run_dispatched_task(
-                pool,
-                sm,
-                staff_sid_owned,
-                target_owned,
-                full_task,
-                task_for_card,
-                routing_res,
-            )
-            .await;
+            run_dispatched_task(pool, sm, run).await;
         });
     }
 
@@ -2965,12 +3237,14 @@ async fn handle_staff_dispatch_tokens(
 
         // Persist the dispatched task as a normal user msg on the
         // target session — the agent's own chat reads like the user
-        // typed the task directly.
+        // typed the task directly. Its id goes along with the run, which
+        // takes the message back if the target gets no turn.
+        let task_message_id = uuid::Uuid::new_v4().to_string();
         let _ = sqlx::query(
             "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
              VALUES (?,?,?,?,0.0,?)",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&task_message_id)
         .bind(&target.id)
         .bind("user")
         .bind(json!([{"type":"text","text":full_task}]).to_string())
@@ -3035,20 +3309,16 @@ async fn handle_staff_dispatch_tokens(
 
         let pool = st.auth.pool.clone();
         let sm = st.sm;
-        let staff_sid_owned = staff_sid.to_string();
-        let target_owned = target.clone();
-        let task_for_card = d.task.clone();
+        let run = DispatchRun {
+            caller_sid: staff_sid.to_string(),
+            target: target.clone(),
+            task: full_task,
+            task_for_card: d.task.clone(),
+            task_message_id,
+            routing: routing_res,
+        };
         tokio::spawn(async move {
-            run_dispatched_task(
-                pool,
-                sm,
-                staff_sid_owned,
-                target_owned,
-                full_task,
-                task_for_card,
-                routing_res,
-            )
-            .await;
+            run_dispatched_task(pool, sm, run).await;
         });
     }
 
@@ -3207,6 +3477,56 @@ async fn inject_agent_context(pool: &sqlx::SqlitePool, target_id: &str, limit: i
     out.join("\n")
 }
 
+/// One task a dispatch hands to an agent, with what its run needs
+/// ([`run_dispatched_task_internal`]). Every dispatch path builds one:
+/// Fleet's `[[DISPATCH:]]` and `@mention` tokens, the dispatch tool and Fleet
+/// Hub's batches (`dispatch_exec`), and a spawned agent's first task
+/// (`spawn`). Named fields, so that no two of its strings can trade places.
+pub(crate) struct DispatchRun {
+    /// The session that dispatched the task. Its transcript gets the result
+    /// card, and its socket the live events of the run.
+    pub(crate) caller_sid: String,
+    /// The session that runs the task.
+    pub(crate) target: Session,
+    /// What the target's agent is given: the task, with whatever context the
+    /// dispatch path puts around it.
+    pub(crate) task: String,
+    /// The task as the result card shows it.
+    pub(crate) task_for_card: String,
+    /// The message that holds the task on the target, which every dispatch
+    /// path stores before the run. A run that gets no turn deletes it.
+    pub(crate) task_message_id: String,
+    /// The model and the route layer-2 routing picked for the run.
+    pub(crate) routing: crate::services::routing::persist::RoutingResolution,
+}
+
+impl DispatchRun {
+    /// What [`admit_dispatch`] needs of the run.
+    fn dispatched(&self) -> DispatchedTask<'_> {
+        DispatchedTask {
+            caller_sid: &self.caller_sid,
+            target: &self.target,
+            task_for_card: &self.task_for_card,
+            task_message_id: &self.task_message_id,
+        }
+    }
+}
+
+/// The fields of a [`DispatchRun`] that its admission needs, and the report
+/// a run that gets no turn ends with ([`admit_dispatch`]). Named, as in the
+/// run, so that no two of its strings can trade places.
+#[derive(Clone, Copy)]
+struct DispatchedTask<'a> {
+    /// The session that dispatched the task.
+    caller_sid: &'a str,
+    /// The session that runs it.
+    target: &'a Session,
+    /// The task as the result card shows it.
+    task_for_card: &'a str,
+    /// The message that holds the task on the target.
+    task_message_id: &'a str,
+}
+
 /// Background task: run the target's bridge with `task` and emit a
 /// `dispatch_result` on the staff session's broadcast channel when
 /// done (success or failure). Faithful with `_run_agent_task` minus
@@ -3219,11 +3539,7 @@ async fn inject_agent_context(pool: &sqlx::SqlitePool, target_id: &str, limit: i
 pub(crate) async fn run_dispatched_task_internal(
     pool: sqlx::SqlitePool,
     sm: &'static crate::session_manager::SessionManager,
-    caller_sid: String,
-    target: Session,
-    task: String,
-    task_for_card: String,
-    routing_res: crate::services::routing::persist::RoutingResolution,
+    run: DispatchRun,
 ) {
     // The MCP `dispatch_to_agent` path (a non-staff agent dispatching a
     // sub-agent) has no `[[DISPATCH:]]` token to ack, so unlike the staff
@@ -3235,27 +3551,18 @@ pub(crate) async fn run_dispatched_task_internal(
     // creates the sub-agent task WITHOUT a duplicate "Dispatching…" chat
     // bubble.
     sm.send_to_session_ws(
-        &caller_sid,
+        &run.caller_sid,
         json!({
             "type": "dispatch_ack",
-            "session_id": caller_sid,
-            "target_id": target.id,
-            "task": task,
+            "session_id": run.caller_sid,
+            "target_id": run.target.id,
+            "task": run.task,
             "success": true,
             "tool_card": true,
             "message": "Dispatched",
         }),
     );
-    run_dispatched_task(
-        pool,
-        sm,
-        caller_sid,
-        target,
-        task,
-        task_for_card,
-        routing_res,
-    )
-    .await
+    run_dispatched_task(pool, sm, run).await
 }
 
 /// Hard wall-clock cap on a single dispatched run. Matches the Python
@@ -3270,12 +3577,22 @@ const DISPATCH_TIMEOUT_SECS: u64 = 12 * 60;
 async fn run_dispatched_task(
     pool: sqlx::SqlitePool,
     sm: &'static crate::session_manager::SessionManager,
-    staff_sid: String,
-    target: Session,
-    task: String,
-    task_for_card: String,
-    routing_res: crate::services::routing::persist::RoutingResolution,
+    run: DispatchRun,
 ) {
+    if !admit_dispatch(&pool, sm, run.dispatched()).await {
+        return;
+    }
+    // The task's message stays on the target from here on, unless the run
+    // is refused once it has its slot (`admit_after_the_wait`): it is the
+    // prompt the run answers.
+    let DispatchRun {
+        caller_sid: staff_sid,
+        target,
+        task,
+        task_for_card,
+        task_message_id,
+        routing: routing_res,
+    } = run;
     let target_id = target.id.clone();
 
     // Emit dispatch_progress(phase="received") to staff so the pending
@@ -3328,8 +3645,25 @@ async fn run_dispatched_task(
     // and OOM-ing a low-RAM box. Held across the whole turn. The user's own
     // foreground turn (run_send_flow) is intentionally NOT gated.
     let _permit = crate::services::admission::acquire_agent_permit().await;
+    // The guard admitted the run before that wait, which can be a long one:
+    // it is asked again, and the turn goes on with the row as it is now.
+    let dispatched = DispatchedTask {
+        caller_sid: &staff_sid,
+        target: &target,
+        task_for_card: &task_for_card,
+        task_message_id: &task_message_id,
+    };
+    let Some(target) =
+        admit_after_the_wait(&pool, sm, dispatched, guard::shared_listing(&pool)).await
+    else {
+        return;
+    };
 
     let _ = sm.update_status(&pool, &target_id, "running").await;
+
+    // A turn after a compaction starts a conversation of its own, with the
+    // summary in front, as the composer's does: the guard cleared it as one.
+    let task = reseed_after_compaction(&target, task);
 
     // Same worktree-aware cwd resolution as the primary chat path.
     // Dispatched tasks run inside the target's isolated worktree so a
@@ -3366,14 +3700,8 @@ async fn run_dispatched_task(
     };
     let any_bridge: AnyBridge = match target.tool.as_str() {
         "claude-code" => {
-            let mut b = ClaudeBridge::new(target_id.clone(), target_cwd.clone());
-            b.claude_session_id = target.claude_session_id.clone();
-            b.permission_mode = target.permission_mode.clone();
-            b.model_name = target.model_name.clone();
-            b.session_title = Some(target.title.clone());
-            b.session_mode = target.session_mode.clone();
+            let mut b = claude_bridge_for(&target, target_cwd.clone());
             b.is_staff = false; // dispatched tasks always land on non-staff agents
-            b.agent_template = target.agent_template.clone();
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
@@ -3618,7 +3946,7 @@ async fn run_dispatched_task(
             AnyBridge::Pi(std::sync::Arc::new(b))
         }
         other => {
-            let _ = sm.update_status(&pool, &target_id, "idle").await;
+            guard::end_turn(&pool, sm, &target_id, "idle").await;
             let summary = format!("Cannot dispatch: agent uses unsupported tool `{other}`.");
             persist_dispatch_result(
                 &pool,
@@ -3702,9 +4030,12 @@ async fn run_dispatched_task(
         "routing decision applied to dispatched bridge context"
     );
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
-        Ok(rx) => rx,
+        Ok(rx) => {
+            consume_reseed(&pool, &target).await;
+            rx
+        }
         Err(e) => {
-            let _ = sm.update_status(&pool, &target_id, "error").await;
+            guard::end_turn(&pool, sm, &target_id, "error").await;
             let summary = format!("Bridge failed to start: {e}");
             persist_dispatch_result(
                 &pool,
@@ -4105,21 +4436,8 @@ async fn run_dispatched_task(
     }
     if let Some(cs) = new_claude_sid {
         if target.claude_session_id.as_deref() != Some(cs.as_str()) {
-            // Losing this silently makes the next turn start a fresh
-            // conversation: say so in the log.
-            if let Err(e) = sqlx::query("UPDATE sessions SET claude_session_id = ? WHERE id = ?")
-                .bind(&cs)
-                .bind(&target_id)
-                .execute(&pool)
-                .await
-            {
-                tracing::error!(
-                    target: "persist",
-                    session_id = %target_id,
-                    error = %e,
-                    "couldn't save the agent's conversation id; the next turn won't resume it"
-                );
-            }
+            // A terminal-linked session keeps the id it has.
+            store_reported_upstream(&pool, &target_id, &cs).await;
         }
     }
     if cost_usd > 0.0 {
@@ -4176,7 +4494,7 @@ async fn run_dispatched_task(
     } else {
         "idle"
     };
-    let _ = sm.update_status(&pool, &target_id, final_status).await;
+    guard::end_turn(&pool, sm, &target_id, final_status).await;
 
     // Result card on staff side: trim the summary so it fits the
     // inline card. Long agent runs get a "…" cutoff. Timeout and
@@ -4240,6 +4558,184 @@ async fn run_dispatched_task(
     );
 }
 
+/// Whether a dispatched turn may start on `target`, whichever sender this
+/// is. When it may not, the caller has been told why, as for any run that
+/// failed, and nothing of the dispatch is left on the target.
+///
+/// - A session that was only surfaced from a terminal gets none
+///   (`cli_sessions::is_unadopted`): it is not part of Fleetify until the
+///   user sends to it themselves. This comes first, because the guard's
+///   check counts a turn that may start as that send.
+/// - A target that is open elsewhere, or that can't be checked, gets none
+///   (`guard::begin_turn`).
+///
+/// The user's own send, from the composer or the palette, does not come
+/// through here (`run_send_flow`): that is what brings such a row in.
+async fn admit_dispatch(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    dispatched: DispatchedTask<'_>,
+) -> bool {
+    let target = dispatched.target;
+    if cli_sessions::is_unadopted(target) {
+        tracing::warn!(
+            target: "dispatch",
+            session_id = %target.id,
+            staff = %dispatched.caller_sid,
+            "dispatch refused: the target was surfaced from a terminal and the user has not sent to it",
+        );
+        let reason = cli_sessions::unadopted_reason(&target.title);
+        report_dispatch_without_a_turn(pool, sm, dispatched, &reason).await;
+        return false;
+    }
+    if let GuardOutcome::Refuse(info) = guard::begin_turn(pool, sm, target).await {
+        report_dispatch_refused(pool, sm, dispatched, &info).await;
+        return false;
+    }
+    true
+}
+
+/// Whether a dispatched turn that [`admit_dispatch`] admitted still gets it
+/// once it has a slot (`admission::acquire_agent_permit`), and its target as
+/// it is then when it does.
+///
+/// The wait for a slot takes minutes while other agents hold every one, and
+/// the guard's answer is from before it. The user can open the target's
+/// conversation in a terminal meanwhile, and the turn would then make a
+/// second writer of it. So the row is read again and the guard asked again,
+/// over `listings`, as after a compaction ([`compact_if_full`]). A run that
+/// didn't wait gets the answer it was just given, the listing being shared
+/// (`guard::shared_listing`). A refusal is reported as [`admit_dispatch`]
+/// reports one: the task leaves the target.
+async fn admit_after_the_wait<L>(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    dispatched: DispatchedTask<'_>,
+    listings: L,
+) -> Option<Session>
+where
+    L: std::future::Future<Output = Vec<cli_sessions::AccountListing>>,
+{
+    let target = match sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&dispatched.target.id)
+        .fetch_one(pool)
+        .await
+    {
+        Ok(row) => row,
+        Err(e) => {
+            tracing::warn!(
+                target: "dispatch",
+                session_id = %dispatched.target.id,
+                "could not read the target again after its wait for a slot, \
+                 so it is judged as it was before: {e}"
+            );
+            dispatched.target.clone()
+        }
+    };
+    if let GuardOutcome::Refuse(info) = guard::begin_turn_over(pool, sm, &target, listings).await {
+        let dispatched = DispatchedTask {
+            target: &target,
+            ..dispatched
+        };
+        report_dispatch_refused(pool, sm, dispatched, &info).await;
+        return None;
+    }
+    Some(target)
+}
+
+/// Tell a dispatch's caller that the target got no turn: its session is
+/// open outside Fleetify, or that couldn't be checked. `info` is the guard's
+/// refusal, and the reason given says which it is
+/// (`guard::refusal_reason`).
+async fn report_dispatch_refused(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    dispatched: DispatchedTask<'_>,
+    info: &guard::ExternalInfo,
+) {
+    let summary = guard::refusal_reason(&dispatched.target.title, info);
+    tracing::warn!(
+        target: "dispatch",
+        session_id = %dispatched.target.id,
+        staff = %dispatched.caller_sid,
+        open = ?info.open,
+        held_by = ?info.where_,
+        "dispatch refused: the target is open outside Fleetify, or that could not be checked",
+    );
+    report_dispatch_without_a_turn(pool, sm, dispatched, &summary).await;
+}
+
+/// Tell a dispatch's caller that the target got no turn, and why
+/// (`summary`). It is the report a run that timed out or failed ends with:
+/// the result card on the caller's transcript, which the dispatch tool and
+/// the batches read the outcome from, and the live `dispatch_result`.
+///
+/// Nothing of the dispatch stays on the target. Every dispatch path stores
+/// the task as a message of the target before the run, and
+/// `task_message_id` names it: it is deleted, so the target's chat doesn't
+/// show a prompt nobody answered. A row surfaced from a terminal would
+/// otherwise also count as one the user sent to, at the next start.
+/// Whoever has the target's chat open is told the task failed, which ends
+/// their wait for a reply.
+async fn report_dispatch_without_a_turn(
+    pool: &sqlx::SqlitePool,
+    sm: &crate::session_manager::SessionManager,
+    dispatched: DispatchedTask<'_>,
+    summary: &str,
+) {
+    let DispatchedTask {
+        caller_sid: staff_sid,
+        target,
+        task_for_card,
+        task_message_id,
+    } = dispatched;
+    if let Err(e) = sqlx::query("DELETE FROM messages WHERE id = ? AND session_id = ?")
+        .bind(task_message_id)
+        .bind(&target.id)
+        .execute(pool)
+        .await
+    {
+        tracing::warn!(
+            target: "dispatch",
+            session_id = %target.id,
+            "could not take back the task of a refused dispatch: {e}"
+        );
+    }
+    sm.send_to_session_ws(
+        &target.id,
+        json!({
+            "type": "error",
+            "session_id": target.id,
+            "error": summary,
+        }),
+    );
+    persist_dispatch_result_with_path(
+        pool,
+        staff_sid,
+        &target.id,
+        Some(&target.title),
+        task_for_card,
+        false,
+        summary,
+        Some(&target.project_path),
+    )
+    .await;
+    sm.clear_dispatch_chain(&target.id);
+    sm.send_to_session_ws(
+        staff_sid,
+        json!({
+            "type": "dispatch_result",
+            "session_id": staff_sid,
+            "target_id": target.id,
+            "target_name": target.title,
+            "task": task_for_card,
+            "success": false,
+            "summary": summary,
+            "project_path": target.project_path,
+        }),
+    );
+}
+
 /// Persist a `system`-role `dispatch_result` message on the staff
 /// session's transcript. Used in early-exit paths where the target's
 /// project_path isn't readily available — see
@@ -4255,6 +4751,10 @@ fn mounts_credentials(session: &Session) -> bool {
 
 /// End a dispatch that can't run: the target goes back to idle, and the
 /// caller's pending card resolves with `summary` instead of spinning on.
+///
+/// Every caller comes after the guard admitted the run ([`admit_dispatch`]),
+/// so the target goes back to idle the way any turn's end puts it there
+/// (`guard::end_turn`).
 async fn fail_dispatch(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
@@ -4263,7 +4763,7 @@ async fn fail_dispatch(
     task_for_card: &str,
     summary: &str,
 ) {
-    let _ = sm.update_status(pool, &target.id, "idle").await;
+    guard::end_turn(pool, sm, &target.id, "idle").await;
     persist_dispatch_result(
         pool,
         staff_sid,
@@ -4472,6 +4972,1019 @@ mod tests {
         assert_eq!(block["task"], "do the thing");
         assert_eq!(block["success"], true);
         assert_eq!(block["summary"], "summary preview");
+    }
+
+    /// The task `for_card` that `staff-1` dispatched to `target`, held there
+    /// by message `task-msg`.
+    fn task<'a>(target: &'a Session, for_card: &'a str) -> DispatchedTask<'a> {
+        DispatchedTask {
+            caller_sid: "staff-1",
+            target,
+            task_for_card: for_card,
+            task_message_id: "task-msg",
+        }
+    }
+
+    /// What the guard says of a target that is open elsewhere, or that it
+    /// couldn't check.
+    fn refusal(open: Option<bool>, where_: Option<&str>) -> guard::ExternalInfo {
+        guard::ExternalInfo {
+            open,
+            where_: where_.map(str::to_string),
+            state: where_.map(|_| "working".to_string()),
+            release: "none".to_string(),
+            can_copy: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_dispatch_is_reported_to_its_caller_and_leaves_nothing_on_its_target() {
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        insert_minimal_session(&pool, "target-2", "Fix login").await;
+        let target = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = 'target-2'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        // The same task ran on the target once before. This time its
+        // message is stored, as every dispatch path does before the run.
+        for (id, timestamp) in [
+            ("earlier", "2026-11-27T10:00:00+00:00"),
+            ("task-msg", "2026-11-27T11:00:00+00:00"),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+                 VALUES (?,'target-2','user',?,0.0,?)",
+            )
+            .bind(id)
+            .bind(json!([{"type":"text","text":"do the thing"}]).to_string())
+            .bind(timestamp)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sm.set_dispatch_chain("target-2", vec!["staff-1".to_string()]);
+        let mut live = sm.subscribe_session("staff-1");
+        let mut target_live = sm.subscribe_session("target-2");
+        let mut statuses = sm.subscribe_status();
+
+        report_dispatch_refused(
+            &pool,
+            &sm,
+            task(&target, "do the thing"),
+            &refusal(Some(true), Some("terminal")),
+        )
+        .await;
+
+        // What the dispatch tool and the batches read the outcome from.
+        let outcome =
+            crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
+                .await
+                .expect("a result on the caller's transcript");
+        assert!(!outcome.success);
+        assert_eq!(outcome.summary, "Fix login is open in a terminal");
+        // What resolves the caller's pending card.
+        assert_eq!(
+            live.try_recv().expect("the live result"),
+            json!({
+                "type": "dispatch_result",
+                "session_id": "staff-1",
+                "target_id": "target-2",
+                "target_name": "Fix login",
+                "task": "do the thing",
+                "success": false,
+                "summary": "Fix login is open in a terminal",
+                "project_path": "/tmp/target-2",
+            })
+        );
+        // The target got no turn, and nothing of this dispatch stays on it:
+        // the task's message is gone, and only that one.
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM messages WHERE session_id = 'target-2' ORDER BY timestamp",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, ["earlier"]);
+        // Whoever has the target's chat open saw the task arrive and waits
+        // for its reply: they are told it failed, which ends the wait.
+        assert_eq!(
+            target_live
+                .try_recv()
+                .expect("the target's viewers are told"),
+            json!({
+                "type": "error",
+                "session_id": "target-2",
+                "error": "Fix login is open in a terminal",
+            })
+        );
+        // Its status is untouched, and no ancestry is left for its next run.
+        assert!(matches!(
+            statuses.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(sm.get_dispatch_chain("target-2").is_empty());
+    }
+
+    /// R40: the caller is told what is true of the target. A session in
+    /// the background is not "open in a terminal", and one that could not
+    /// be checked is not known to be open at all.
+    #[tokio::test]
+    async fn a_refused_dispatch_says_who_holds_the_target_or_that_it_could_not_be_checked() {
+        for (info, reason) in [
+            (
+                refusal(Some(true), Some("terminal")),
+                "Fix login is open in a terminal",
+            ),
+            (
+                refusal(Some(true), Some("background")),
+                "Fix login is running in the background",
+            ),
+            (
+                refusal(None, None),
+                "Couldn't check whether Fix login is open in a terminal",
+            ),
+            (
+                refusal(None, Some("background")),
+                "Couldn't check whether Fix login is open in a terminal",
+            ),
+        ] {
+            let pool = fresh_pool().await;
+            let sm = crate::session_manager::SessionManager::for_tests();
+            insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+            insert_minimal_session(&pool, "target-2", "Fix login").await;
+            let target =
+                sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = 'target-2'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let mut live = sm.subscribe_session("staff-1");
+            let mut target_live = sm.subscribe_session("target-2");
+
+            report_dispatch_refused(&pool, &sm, task(&target, "do the thing"), &info).await;
+
+            let outcome =
+                crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
+                    .await
+                    .expect("a result on the caller's transcript");
+            assert!(!outcome.success, "{reason}");
+            assert_eq!(outcome.summary, reason);
+            assert_eq!(live.try_recv().expect("the live result")["summary"], reason);
+            assert_eq!(
+                target_live
+                    .try_recv()
+                    .expect("the target's viewers are told")["error"],
+                reason
+            );
+        }
+    }
+
+    /// A row the poller surfaced from a terminal, as `sessions` holds it:
+    /// `adopted` says the user has sent to it from Fleetify.
+    ///
+    /// It names no upstream conversation, which a surfaced row always
+    /// does. That keeps these tests off the CLI: with an id, the guard
+    /// would ask Claude Code what is open before a turn. Whether the row
+    /// was brought into Fleetify doesn't depend on the id.
+    async fn insert_surfaced_session(
+        pool: &sqlx::SqlitePool,
+        id: &str,
+        title: &str,
+        adopted: bool,
+    ) {
+        insert_minimal_session(pool, id, title).await;
+        sqlx::query(
+            "UPDATE sessions SET origin = 'cli', use_worktree = 0, adopted_at = ? WHERE id = ?",
+        )
+        .bind(adopted.then_some("2026-11-27T09:00:00+00:00"))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn session(pool: &sqlx::SqlitePool, id: &str) -> Session {
+        sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// R44: a session that was only surfaced from a terminal is not
+    /// Fleet's to use. Fleet is not told about it, and a dispatch that
+    /// names it all the same (by an id from an earlier turn, an @mention,
+    /// the dispatch tool) gets no turn: the conversation is the user's
+    /// until they send to it themselves.
+    #[tokio::test]
+    async fn a_dispatch_to_a_surfaced_session_nobody_sent_to_gets_no_turn() {
+        const REASON: &str = "Say hi isn't part of Fleetify yet. Open it and send a message first.";
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        insert_surfaced_session(&pool, "target-2", "Say hi", false).await;
+        let target = session(&pool, "target-2").await;
+        // The task's message is stored, as every dispatch path does before
+        // the run.
+        sqlx::query(
+            "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+             VALUES ('task-msg','target-2','user',?,0.0,'2026-11-27T11:00:00+00:00')",
+        )
+        .bind(json!([{"type":"text","text":"reply PONG"}]).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sm.set_dispatch_chain("target-2", vec!["staff-1".to_string()]);
+        let mut live = sm.subscribe_session("staff-1");
+        let mut target_live = sm.subscribe_session("target-2");
+        let mut statuses = sm.subscribe_status();
+
+        let admitted = admit_dispatch(&pool, &sm, task(&target, "reply PONG")).await;
+
+        assert!(!admitted, "the dispatch got a turn");
+        // The row is as it was: a dispatch is not the user sending to it.
+        assert_eq!(session(&pool, "target-2").await.adopted_at, None);
+        // The caller is told, the way it is told of any run that failed.
+        let outcome =
+            crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
+                .await
+                .expect("a result on the caller's transcript");
+        assert!(!outcome.success);
+        assert_eq!(outcome.summary, REASON);
+        assert_eq!(
+            live.try_recv().expect("the live result"),
+            json!({
+                "type": "dispatch_result",
+                "session_id": "staff-1",
+                "target_id": "target-2",
+                "target_name": "Say hi",
+                "task": "reply PONG",
+                "success": false,
+                "summary": REASON,
+                "project_path": "/tmp/target-2",
+            })
+        );
+        // Nothing of the dispatch stays on the target.
+        let stored: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM messages WHERE session_id = 'target-2'")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(stored.is_empty(), "{stored:?}");
+        assert_eq!(
+            target_live
+                .try_recv()
+                .expect("the target's viewers are told"),
+            json!({"type": "error", "session_id": "target-2", "error": REASON})
+        );
+        assert!(matches!(
+            statuses.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(sm.get_dispatch_chain("target-2").is_empty());
+    }
+
+    /// Once the user has sent to a surfaced session, it is part of
+    /// Fleetify like any other, and so is every session Fleetify made.
+    #[tokio::test]
+    async fn a_dispatch_to_a_session_that_is_part_of_fleetify_is_admitted() {
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        insert_surfaced_session(&pool, "adopted", "Say hi", true).await;
+        insert_minimal_session(&pool, "native", "Fix login").await;
+
+        for id in ["adopted", "native"] {
+            let target = session(&pool, id).await;
+            let mut live = sm.subscribe_session("staff-1");
+
+            let admitted = admit_dispatch(&pool, &sm, task(&target, "reply PONG")).await;
+
+            assert!(admitted, "{id}");
+            assert!(live.try_recv().is_err(), "{id}: nothing is reported");
+        }
+    }
+
+    /// The guard's answer to a dispatch ([`admit_dispatch`]) is from before
+    /// its wait for a slot, which takes minutes while other agents hold
+    /// every one. Once the run has its slot it is asked about again, on the
+    /// row as it is then ([`admit_after_the_wait`]). A target whose
+    /// conversation the user opened in a terminal meanwhile gets no turn:
+    /// the caller is told, as of any refusal, and the task leaves the
+    /// target. One that is still closed goes on, with the row as read after
+    /// the wait.
+    #[tokio::test]
+    async fn a_dispatch_is_asked_about_again_after_its_wait_for_a_slot() {
+        let _log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        for id in ["opened", "closed"] {
+            insert_minimal_session(&pool, id, "Fix login").await;
+            sqlx::query("UPDATE sessions SET claude_session_id = 'conv-1' WHERE id = ?")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        // The task's message on the target that gets opened, as every
+        // dispatch path stores it before the run.
+        sqlx::query(
+            "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+             VALUES ('task-msg','opened','user',?,0.0,'2026-11-27T11:00:00+00:00')",
+        )
+        .bind(json!([{"type":"text","text":"reply PONG"}]).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Both were admitted before the wait, as they were then.
+        let opened = session(&pool, "opened").await;
+        let closed = session(&pool, "closed").await;
+        // Meanwhile the poller finds the one open in a terminal, and the
+        // other is renamed.
+        link_to_a_terminal(&pool, "opened").await;
+        sqlx::query("UPDATE sessions SET title = 'Fix the login page' WHERE id = 'closed'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let nothing_open = vec![cli_sessions::AccountListing {
+            account_id: Some("system".to_string()),
+            sessions: Ok(Vec::new()),
+        }];
+
+        let refused = admit_after_the_wait(&pool, &sm, task(&opened, "reply PONG"), async {
+            its_conversation_open_in_a_terminal()
+        })
+        .await;
+        let admitted = admit_after_the_wait(&pool, &sm, task(&closed, "reply PONG"), async {
+            nothing_open
+        })
+        .await;
+
+        assert!(
+            refused.is_none(),
+            "the dispatch got a turn in an open conversation"
+        );
+        let outcome =
+            crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "opened")
+                .await
+                .expect("a result on the caller's transcript");
+        assert!(!outcome.success);
+        assert_eq!(outcome.summary, "Fix login is open in a terminal");
+        let stored: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM messages WHERE session_id = 'opened'")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(
+            stored.is_empty(),
+            "the task stayed on the target: {stored:?}"
+        );
+
+        let admitted = admitted.expect("the closed target gets its turn");
+        assert_eq!(admitted.title, "Fix the login page");
+        assert!(
+            crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "closed")
+                .await
+                .is_none(),
+            "a run that goes on has no result yet"
+        );
+    }
+
+    /// The prompt the renderer's Enhance sends, around the draft `draft`.
+    fn enhance_prompt(draft: &str) -> String {
+        format!("[fleet:enhance-prompt]\n═══ PROMPT-REWRITE MODE ═══\nDraft prompt to rewrite:\n{draft}")
+    }
+
+    /// The prompt the renderer's auto-intro sends.
+    const AUTO_INTRO: &str = "[fleet:auto-intro]\nQuickly identify this project.";
+
+    /// What the renderer sends for a `/compact` the user typed.
+    const COMPACT: &str = "[fleet:compaction]/compact";
+
+    /// Two terminal-linked rows, as `sessions` holds them:
+    ///
+    /// - `surfaced`, surfaced from a terminal and never sent to, whose
+    ///   transcript holds a prompt and a reply the mirror hasn't imported
+    ///   yet, which a turn would bring in first;
+    /// - `seen`, a session of Fleetify's own that was once open in a
+    ///   terminal, and was seen there last.
+    ///
+    /// The transcript lives as long as the folder this returns.
+    async fn terminal_linked_rows(
+        pool: &sqlx::SqlitePool,
+    ) -> (tempfile::TempDir, Session, Session) {
+        insert_surfaced_session(pool, "surfaced", "Say hi", false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("conversation.jsonl");
+        let lines = [
+            json!({"type": "user", "uuid": "u0", "parentUuid": null, "isSidechain": false,
+                   "timestamp": "2026-11-27T10:00:00.000Z",
+                   "message": {"role": "user", "content": "hi from the terminal"}}),
+            json!({"type": "assistant", "uuid": "u1", "parentUuid": "u0", "isSidechain": false,
+                   "timestamp": "2026-11-27T10:00:05.000Z",
+                   "message": {"role": "assistant", "model": "claude-test-1",
+                               "content": [{"type": "text", "text": "hello"}]}}),
+        ];
+        std::fs::write(&transcript, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+        sqlx::query("UPDATE sessions SET transcript_path = ? WHERE id = 'surfaced'")
+            .bind(transcript.to_str().unwrap())
+            .execute(pool)
+            .await
+            .unwrap();
+        insert_minimal_session(pool, "seen", "Fix login").await;
+        sqlx::query(
+            "UPDATE sessions SET external_seen_at = '2026-11-27T09:00:00+00:00', \
+             external_where = 'terminal', external_state = 'idle' WHERE id = 'seen'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        (
+            dir,
+            session(pool, "surfaced").await,
+            session(pool, "seen").await,
+        )
+    }
+
+    /// Whether anything of a send that got no turn stayed: the surfaced row
+    /// adopted, a message stored, a session start reported.
+    async fn assert_nothing_of_the_send_stayed(
+        pool: &sqlx::SqlitePool,
+        sm: &crate::session_manager::SessionManager,
+    ) {
+        assert_eq!(
+            session(pool, "surfaced").await.adopted_at,
+            None,
+            "the row was adopted"
+        );
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0, "messages were stored");
+        assert_eq!(sm.reported_session_starts(), Vec::<Value>::new());
+    }
+
+    /// R52: Enhance's rewrite and the auto-intro are prompts of Fleetify's
+    /// own. On a terminal-linked row they would run in the user's own CLI
+    /// conversation, and show there in the terminal from then on. Neither
+    /// gets a turn there. Enhance is told why; nobody waits for the
+    /// auto-intro. Neither counts as the user's send either: the row isn't
+    /// adopted, nothing of its transcript is imported, and nothing is
+    /// reported.
+    #[tokio::test]
+    async fn enhance_and_the_auto_intro_get_no_turn_on_a_terminal_linked_row() {
+        let _log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let (_transcript, surfaced, seen) = terminal_linked_rows(&pool).await;
+
+        let enhance = admit_send(&pool, &sm, &surfaced, &enhance_prompt("fix the test")).await;
+        let intro = admit_send(&pool, &sm, &surfaced, AUTO_INTRO).await;
+        let enhance_seen = admit_send(&pool, &sm, &seen, &enhance_prompt("fix the test")).await;
+
+        // The refusal of a send, which ends the composer's wait for the
+        // rewrite at once, with words the composer shows as they are. Where
+        // the session is open isn't asked: what it carries of that is what
+        // the row last showed.
+        let refusal = |id: &str, where_: Option<&str>, state: Option<&str>| {
+            Admission::Refused(json!({
+                "type": "external_open",
+                "session_id": id,
+                "open": null,
+                "where": where_,
+                "state": state,
+                "release": "none",
+                "can_copy": false,
+                "reason": "Enhance isn't available for a session from a terminal.",
+            }))
+        };
+        assert_eq!(enhance, refusal("surfaced", None, None));
+        assert_eq!(
+            enhance_seen,
+            refusal("seen", Some("terminal"), Some("idle"))
+        );
+        assert_eq!(intro, Admission::Dropped);
+        assert_nothing_of_the_send_stayed(&pool, &sm).await;
+    }
+
+    /// R66: Fleetify doesn't compact a terminal-linked row: Claude Code
+    /// compacts the conversation itself. A `/compact` the user asks for
+    /// there gets no turn, and is refused before the guard, as Enhance is:
+    /// it doesn't count as the user's send. The row isn't adopted, which
+    /// would put it in Fleet's roster and report it from then on; nothing
+    /// of its transcript is imported, and nothing is reported, no session
+    /// start and no status change. The composer gets the failed compaction
+    /// it ends its wait on, with the reason.
+    #[tokio::test]
+    async fn a_compaction_the_user_asks_for_gets_no_turn_on_a_terminal_linked_row() {
+        let _log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let (_transcript, surfaced, seen) = terminal_linked_rows(&pool).await;
+        let mut statuses = sm.subscribe_status();
+
+        let compact = admit_send(&pool, &sm, &surfaced, COMPACT).await;
+        let compact_seen = admit_send(&pool, &sm, &seen, COMPACT).await;
+
+        let refusal = |id: &str| {
+            Admission::Refused(json!({
+                "type": "compaction_done",
+                "session_id": id,
+                "provider": "claude-code",
+                "pre_chars": null,
+                "post_chars": null,
+                "pre_message_count": null,
+                "compact_at": null,
+                "model": null,
+                "trigger": "manual",
+                "summary": null,
+                "summary_message_id": null,
+                "error": "Claude Code compacts this session itself.",
+            }))
+        };
+        assert_eq!(compact, refusal("surfaced"));
+        assert_eq!(compact_seen, refusal("seen"));
+        assert_nothing_of_the_send_stayed(&pool, &sm).await;
+        assert!(matches!(
+            statuses.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    /// A prompt whose turn stopped at a sign-in card is sent again once the
+    /// sign-in is done, behind `RESUME_MARKER`. It is still the prompt it
+    /// was: an auto-intro, a `/compact` or Enhance sent again to a
+    /// terminal-linked row gets no turn there either, and nothing of it
+    /// stays, as when it was first sent.
+    #[tokio::test]
+    async fn a_hidden_prompt_sent_again_after_a_sign_in_gets_no_turn_on_a_terminal_linked_row() {
+        let _log = crate::test_support::LogCapture::start();
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::PinnedHome::new(home.path());
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let (_transcript, surfaced, seen) = terminal_linked_rows(&pool).await;
+        let again = |prompt: &str| format!("{RESUME_MARKER}\n{prompt}");
+
+        for row in [&surfaced, &seen] {
+            let intro = admit_send(&pool, &sm, row, &again(AUTO_INTRO)).await;
+            let compact = admit_send(&pool, &sm, row, &again(COMPACT)).await;
+            let enhance =
+                admit_send(&pool, &sm, row, &again(&enhance_prompt("fix the test"))).await;
+
+            assert_eq!(intro, Admission::Dropped, "{}", row.id);
+            assert!(
+                matches!(&compact, Admission::Refused(event)
+                    if event["error"] == cli_sessions::COMPACTION_REFUSAL),
+                "{}: {compact:?}",
+                row.id
+            );
+            assert!(
+                matches!(&enhance, Admission::Refused(event)
+                    if event["reason"] == cli_sessions::ENHANCE_REFUSAL),
+                "{}: {enhance:?}",
+                row.id
+            );
+        }
+        assert_nothing_of_the_send_stayed(&pool, &sm).await;
+    }
+
+    /// Anywhere else Enhance, the auto-intro and a `/compact` run like any
+    /// send.
+    #[tokio::test]
+    async fn enhance_the_auto_intro_and_a_compaction_get_their_turn_on_a_session_only_fleetify_has()
+    {
+        let _log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        insert_minimal_session(&pool, "native", "Fix login").await;
+        let native = session(&pool, "native").await;
+
+        for text in [enhance_prompt("fix the test").as_str(), AUTO_INTRO, COMPACT] {
+            assert_eq!(
+                admit_send(&pool, &sm, &native, text).await,
+                Admission::Turn,
+                "{text}"
+            );
+        }
+    }
+
+    /// A row of Fleetify's own on conversation `conv-1` whose model's
+    /// context is full, with a conversation long enough to compact: the
+    /// auto-compaction gate compacts it before its next turn. Returns its
+    /// messages' ids, oldest first.
+    async fn full_row(pool: &sqlx::SqlitePool, id: &str) -> Vec<String> {
+        insert_minimal_session(pool, id, "Fix login").await;
+        sqlx::query(
+            "UPDATE sessions SET claude_session_id = 'conv-1', \
+             model_name = 'claude-sonnet-4-6' WHERE id = ?",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        // 950k of the model's 1M tokens.
+        sqlx::query(
+            "INSERT INTO cost_events (id,session_id,model,input_tokens,timestamp) \
+             VALUES (?,?,'claude-sonnet-4-6',950000,'2026-11-27T10:00:00+00:00')",
+        )
+        .bind(format!("{id}-cost"))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut ids = Vec::new();
+        for n in 0..crate::services::compactor::MIN_MESSAGE_COUNT {
+            let message = format!("{id}-m{n}");
+            let role = if n % 2 == 0 { "user" } else { "assistant" };
+            let text = format!("message {n} of the conversation, ").repeat(30);
+            sqlx::query(
+                "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+                 VALUES (?,?,?,?,0.0,?)",
+            )
+            .bind(&message)
+            .bind(id)
+            .bind(role)
+            .bind(json!([{"type": "text", "text": text}]).to_string())
+            .bind(format!("2026-11-27T09:00:{n:02}+00:00"))
+            .execute(pool)
+            .await
+            .unwrap();
+            ids.push(message);
+        }
+        ids
+    }
+
+    /// What is open once the compaction of `full_row`'s row is over: its
+    /// conversation, in the terminal that opened it.
+    fn its_conversation_open_in_a_terminal() -> Vec<cli_sessions::AccountListing> {
+        vec![cli_sessions::AccountListing {
+            account_id: Some("system".to_string()),
+            sessions: Ok(vec![cli_sessions::LiveSession {
+                tool: "claude-code",
+                upstream_id: "conv-1".to_string(),
+                cwd: "/tmp/full".to_string(),
+                where_: cli_sessions::ExternalWhere::Terminal,
+                state: cli_sessions::ExternalState::Idle,
+                pid: Some(4242),
+                short_id: None,
+                name: None,
+                account_id: Some("system".to_string()),
+                transcript: None,
+                known_kind: true,
+                surfaceable: true,
+            }]),
+        }]
+    }
+
+    /// The poller's mark on row `id`: it found the row's conversation open
+    /// in a terminal.
+    async fn link_to_a_terminal(pool: &sqlx::SqlitePool, id: &str) {
+        sqlx::query(
+            "UPDATE sessions SET external_seen_at = '2026-11-27T10:00:00+00:00', \
+             external_where = 'terminal', external_state = 'idle' WHERE id = ?",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// I-A, on every platform: once the auto-compaction gate ran a
+    /// compaction, whatever came of it, the send is asked about again, on
+    /// the row as it is then. Here the compaction stands in for one whose
+    /// write the compactor refused: the poller links the row while it runs,
+    /// and nothing else changes. The send gets no turn.
+    #[tokio::test]
+    async fn a_send_is_asked_about_again_after_its_compaction_whatever_came_of_it() {
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let messages = full_row(&pool, "full").await;
+        let mut sent_to = session(&pool, "full").await;
+        let db = &pool;
+        let compact = move |copy: Session| async move { link_to_a_terminal(db, &copy.id).await };
+
+        let admission = compact_if_full(&pool, &sm, &mut sent_to, compact, async {
+            its_conversation_open_in_a_terminal()
+        })
+        .await;
+
+        assert_eq!(
+            admission,
+            Admission::Refused(json!({
+                "type": "external_open",
+                "session_id": "full",
+                "open": true,
+                "where": "terminal",
+                "state": "idle",
+                "release": if cfg!(unix) { "auto" } else { "guided" },
+                "can_copy": true,
+            }))
+        );
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM messages WHERE session_id = 'full' ORDER BY timestamp, rowid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, messages);
+    }
+
+    /// N-1: a compaction that succeeds takes the row off its conversation
+    /// and leaves a reseed for its next turn ([`reseed_after_compaction`]),
+    /// which starts a conversation of its own. The recheck after it doesn't
+    /// read a row made to resume one as continuing the newest conversation
+    /// in its folder: another session open there is no reason to refuse it.
+    /// The compaction here writes to the row what the compactor writes on
+    /// success.
+    #[tokio::test]
+    async fn a_resume_row_gets_its_turn_after_its_compaction_whatever_is_open_in_its_folder() {
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        full_row(&pool, "full").await;
+        sqlx::query("UPDATE sessions SET session_mode = 'resume' WHERE id = 'full'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut sent_to = session(&pool, "full").await;
+        let db = &pool;
+        let compact = move |copy: Session| async move {
+            sqlx::query(
+                "UPDATE sessions SET compact_summary = 'What was done.', \
+                 compact_at = '2026-11-27T10:00:00+00:00', claude_session_id = NULL, \
+                 compact_reseed_pending = 1 WHERE id = ?",
+            )
+            .bind(&copy.id)
+            .execute(db)
+            .await
+            .unwrap();
+        };
+        // Another conversation is open in a terminal, in the row's folder.
+        let listings = vec![cli_sessions::AccountListing {
+            account_id: Some("system".to_string()),
+            sessions: Ok(vec![cli_sessions::LiveSession {
+                upstream_id: "another-conversation".to_string(),
+                state: cli_sessions::ExternalState::Working,
+                ..its_conversation_open_in_a_terminal()[0]
+                    .sessions
+                    .clone()
+                    .unwrap()[0]
+                    .clone()
+            }]),
+        }];
+
+        let admission =
+            compact_if_full(&pool, &sm, &mut sent_to, compact, async { listings }).await;
+
+        assert_eq!(admission, Admission::Turn);
+        assert!(sent_to.compact_reseed_pending, "the turn is the reseed");
+        assert_eq!(sent_to.claude_session_id, None);
+    }
+
+    /// The dispatch `staff-1` makes of the task `reply PONG` to `target`,
+    /// held there by message `task-msg`, on the model the target names.
+    fn dispatch_to(target: Session) -> DispatchRun {
+        DispatchRun {
+            caller_sid: "staff-1".to_string(),
+            target,
+            task: "reply PONG".to_string(),
+            task_for_card: "reply PONG".to_string(),
+            task_message_id: "task-msg".to_string(),
+            routing: crate::services::routing::persist::RoutingResolution {
+                agent: crate::services::routing::traits::AgentKind::Claude,
+                model: String::new(),
+                decision_id: None,
+                freshly_routed: false,
+                base_url_override: None,
+                extra_headers: http::HeaderMap::new(),
+                tool_override: None,
+            },
+        }
+    }
+
+    /// N1m1: a dispatch that can't start a turn on a row whose compaction
+    /// waits to reseed it leaves the row as it was, and the next turn carries
+    /// the summary. Here one target's folder is one Fleetify can't run in
+    /// (`ssh://`, which the bridge refuses before anything is spawned), and
+    /// the other is set to Auto, which a dispatch has no bridge for.
+    #[tokio::test]
+    async fn a_dispatch_that_cannot_start_a_turn_leaves_the_reseed_waiting() {
+        let pool = fresh_pool().await;
+        let sm: &'static crate::session_manager::SessionManager =
+            Box::leak(Box::new(crate::session_manager::SessionManager::for_tests()));
+        insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
+        for (id, tool, folder) in [
+            ("remote", "claude-code", "ssh://host/work"),
+            ("auto", "auto", "/tmp/auto"),
+        ] {
+            insert_minimal_session(&pool, id, "Fix login").await;
+            sqlx::query(
+                "UPDATE sessions SET tool = ?, project_path = ?, session_mode = 'resume', \
+                 claude_session_id = NULL, compact_summary = 'What was done.', \
+                 compact_reseed_pending = 1 WHERE id = ?",
+            )
+            .bind(tool)
+            .bind(folder)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            run_dispatched_task(pool.clone(), sm, dispatch_to(session(&pool, id).await)).await;
+
+            let outcome =
+                crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", id)
+                    .await
+                    .expect("a result on the caller's transcript");
+            assert!(!outcome.success, "{id}: the dispatch ran");
+            let after = session(&pool, id).await;
+            assert!(after.compact_reseed_pending, "{id}: the reseed was taken");
+            assert_eq!(after.claude_session_id, None, "{id}");
+        }
+    }
+
+    /// N1m2: both senders build the Claude bridge from the row in one place
+    /// ([`claude_bridge_for`]). A row whose reseed waits, and that has no
+    /// id, runs a conversation of its own: no `--resume` and no
+    /// `--continue`, also when it was made to resume one. That is what the
+    /// guard cleared it as, without asking what is open in its folder. A
+    /// row that stored an id since resumes that id, and one with no reseed
+    /// waiting continues the newest conversation in its folder: the guard
+    /// judges both the same way.
+    #[tokio::test]
+    async fn the_bridge_of_a_row_whose_reseed_waits_starts_a_new_conversation() {
+        let pool = fresh_pool().await;
+        insert_minimal_session(&pool, "compacted", "Fix login").await;
+        let argv = |row: Session| claude_bridge_for(&row, "/tmp/compacted".to_string());
+        let set = |assignment: &'static str| {
+            let pool = &pool;
+            async move {
+                sqlx::query(&format!(
+                    "UPDATE sessions SET {assignment} WHERE id = 'compacted'"
+                ))
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        };
+        let continues = |c: &[String]| c.iter().any(|a| a == "--resume" || a == "--continue");
+
+        set("session_mode = 'resume', claude_session_id = NULL, compact_reseed_pending = 1").await;
+        let reseeded = argv(session(&pool, "compacted").await).build_command(None);
+        assert!(!continues(&reseeded), "{reseeded:?}");
+
+        set("claude_session_id = 'conv-2'").await;
+        let resumed = argv(session(&pool, "compacted").await).build_command(None);
+        assert!(
+            resumed.windows(2).any(|w| w == ["--resume", "conv-2"]),
+            "{resumed:?}"
+        );
+
+        set("claude_session_id = NULL, compact_reseed_pending = 0").await;
+        let continued = argv(session(&pool, "compacted").await).build_command(None);
+        assert!(continued.iter().any(|a| a == "--continue"), "{continued:?}");
+    }
+
+    /// The turn after a compaction, from the composer or a dispatch alike,
+    /// starts a conversation of its own, also on a row made to resume one,
+    /// with the summary in front of what it sends. Building the text
+    /// consumes nothing; `consume_reseed` does, once. A row with no reseed
+    /// waiting runs its own mode and sends its text as it is.
+    #[tokio::test]
+    async fn the_turn_after_a_compaction_starts_a_new_conversation_with_the_summary() {
+        let pool = fresh_pool().await;
+        insert_minimal_session(&pool, "compacted", "Fix login").await;
+        sqlx::query(
+            "UPDATE sessions SET session_mode = 'resume', compact_summary = 'What was done.', \
+             compact_reseed_pending = 1 WHERE id = 'compacted'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let compacted = session(&pool, "compacted").await;
+
+        let sent = reseed_after_compaction(&compacted, "go on".to_string());
+
+        assert!(sent.contains("What was done."), "{sent}");
+        assert!(sent.ends_with("go on"), "{sent}");
+        assert_eq!(turn_mode(&compacted), "new");
+        assert!(
+            session(&pool, "compacted").await.compact_reseed_pending,
+            "consumed before the turn started"
+        );
+        consume_reseed(&pool, &compacted).await;
+        let after = session(&pool, "compacted").await;
+        assert!(!after.compact_reseed_pending);
+        assert_eq!(
+            reseed_after_compaction(&after, "and then".to_string()),
+            "and then"
+        );
+        assert_eq!(turn_mode(&after), "resume");
+    }
+
+    /// I-A: the guard's answer before a turn ([`admit_send`]) comes before
+    /// the auto-compaction gate, and a compaction is a model call of up to
+    /// two minutes. The user can open the conversation in a terminal
+    /// meanwhile, and the poller then links the row: the compactor leaves
+    /// such a row as it is, on its conversation. The send is asked about
+    /// again after the compaction and gets no turn, which would make a
+    /// second writer of the conversation. Nothing of it is stored, and the
+    /// composer takes it back. Against a stand-in summarizer on PATH.
+    #[cfg(unix)]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the locks keep PATH and the breaker to this test while the summarizer runs"
+    )]
+    #[tokio::test]
+    async fn a_send_whose_conversation_a_terminal_opened_during_its_compaction_gets_no_turn() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _breaker = crate::services::haiku_breaker::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        crate::services::haiku_breaker::record_haiku_success();
+        let pool = fresh_pool().await;
+        let sm = crate::session_manager::SessionManager::for_tests();
+        let messages = full_row(&pool, "full").await;
+        let mut sent_to = session(&pool, "full").await;
+        let delta = json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "delta": {"type": "text_delta", "text": "What was done."},
+            },
+        });
+        let summarizer = crate::test_support::StandInClaude::new(&format!("{delta}\n"));
+        let path = summarizer.on_path();
+        let db = &pool;
+        let compact = move |copy: Session| async move {
+            let _ = crate::services::compactor::compact_session(db, &copy.id).await;
+        };
+
+        let gate = compact_if_full(&pool, &sm, &mut sent_to, compact, async {
+            its_conversation_open_in_a_terminal()
+        });
+        let terminal = async {
+            // While the summary is written, the poller finds the
+            // conversation open in a terminal.
+            summarizer.pid().await;
+            link_to_a_terminal(&pool, "full").await;
+            summarizer.release();
+        };
+        let (admission, ()) = tokio::join!(gate, terminal);
+        drop(path);
+
+        assert_eq!(
+            admission,
+            Admission::Refused(json!({
+                "type": "external_open",
+                "session_id": "full",
+                "open": true,
+                "where": "terminal",
+                "state": "idle",
+                "release": "auto",
+                "can_copy": true,
+            }))
+        );
+        let after = session(&pool, "full").await;
+        assert_eq!(after.claude_session_id.as_deref(), Some("conv-1"));
+        assert!(!after.compact_reseed_pending, "a reseed waits");
+        assert_eq!(after.compact_summary, None);
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM messages WHERE session_id = 'full' ORDER BY timestamp, rowid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, messages);
+        assert_eq!(sm.reported_session_starts(), Vec::<Value>::new());
+    }
+
+    /// I-6: when the upstream id a turn reported can't be stored, the row
+    /// keeps the one it had, and its next turn resumes that conversation.
+    /// That is said at warn, with the session it happened to, and the error
+    /// as a field of its own (Dm7).
+    #[tokio::test]
+    async fn an_upstream_id_that_cannot_be_stored_is_logged_with_its_session() {
+        let log = crate::test_support::LogCapture::start();
+        let pool = fresh_pool().await;
+        insert_minimal_session(&pool, "turn-1", "Fix login").await;
+        pool.close().await;
+
+        store_reported_upstream(&pool, "turn-1", "conv-2").await;
+
+        let text = log.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("could not store the upstream id"))
+            .expect("the failure is logged");
+        assert!(line.contains(" WARN "), "the failure is logged below warn");
+        assert!(line.contains("session=turn-1"), "the line names no session");
+        assert!(line.contains(" error="), "the error is no field: {line}");
     }
 
     #[tokio::test]

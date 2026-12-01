@@ -2,7 +2,8 @@
  * General section composer — renders the Settings → General cards in
  * their canonical order under quiet uppercase section headers:
  *
- *   Startup → Window → Notifications → Updates → Privacy → Attribution
+ *   Startup → Terminal sessions → Window → Notifications → Updates →
+ *   Privacy → Attribution
  *
  * Window is there on Windows and macOS only: on Linux closing the window
  * always quits, so it has nothing to switch.
@@ -11,6 +12,7 @@
  * arrangement. Adding another card is a one-import addition.
  */
 import { StartupCard } from "./startup-card";
+import { TerminalSessionsCard } from "./terminal-sessions-card";
 import { WindowCard, keepRunningDescription } from "./window-card";
 import { NotificationsCard } from "./notifications-card";
 import { UpdatesCard } from "./updates-card";
@@ -31,6 +33,9 @@ export function GeneralSection() {
     <>
       <div style={sectionHeader}>Startup</div>
       <StartupCard />
+
+      <div style={sectionHeader}>Terminal sessions</div>
+      <TerminalSessionsCard />
 
       {keepRunningDescription(getPlatform()) !== null && (
         <>

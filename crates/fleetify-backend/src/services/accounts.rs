@@ -276,6 +276,12 @@ pub fn default_kind(provider_id: &str) -> AccountKind {
     }
 }
 
+/// The variable that points Claude Code at a config dir.
+pub const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+
+/// The name of Claude Code's System config dir in the home folder.
+const CLAUDE_CONFIG_BASENAME: &str = ".claude";
+
 /// Agents that support a native *config-directory* env var (so multiple
 /// accounts live in separate config dirs instead of separate fake HOMEs).
 /// Returns `(env_var, primary_basename)`. Claude reads `CLAUDE_CONFIG_DIR`
@@ -284,15 +290,59 @@ pub fn default_kind(provider_id: &str) -> AccountKind {
 pub fn config_dir_spec(provider_id: &str) -> Option<(&'static str, &'static str)> {
     match provider_id {
         // Accept the legacy "claude" id too — config dirs predate the rename.
-        "claude" | "claude-code" => Some(("CLAUDE_CONFIG_DIR", ".claude")),
+        "claude" | "claude-code" => Some((CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_BASENAME)),
         "codex-cli" => Some(("CODEX_HOME", ".codex")),
         _ => None,
     }
 }
 
+/// The config dir of the System account of a config-dir agent
+/// ([`config_dir_spec`]): the folder the agent's variable names when
+/// Fleetify's environment sets it, else `~/<basename>`. `None` for an agent
+/// that isolates by HOME instead.
+///
+/// The System account runs the agent with no variable of its own
+/// ([`resolve_env`]), so the agent inherits Fleetify's, and keeps its
+/// sessions where this says. A variable set to nothing counts as unset.
+pub fn system_config_dir(provider_id: &str) -> Option<PathBuf> {
+    let (env_var, basename) = config_dir_spec(provider_id)?;
+    Some(config_dir_from(env_var, basename))
+}
+
+/// Claude Code's [`system_config_dir`], which it always has: where
+/// [`CLAUDE_CONFIG_DIR`] points in Fleetify's environment, else
+/// `~/.claude`. For the code that reads Claude Code's files, which has no
+/// other answer to fall back on.
+pub fn claude_system_config_dir() -> PathBuf {
+    config_dir_from(CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_BASENAME)
+}
+
+/// The System config dir of an agent whose variable is `env_var`, and
+/// whose own dir is `~/<basename>`.
+fn config_dir_from(env_var: &str, basename: &str) -> PathBuf {
+    env_dir(env_var).unwrap_or_else(|| fleetify_core::user_home().join(basename))
+}
+
+/// Where the variable of a config-dir agent ([`config_dir_spec`]) points in
+/// Fleetify's environment, which makes that folder the System account's
+/// config dir ([`system_config_dir`]). `None` while it is unset or set to
+/// nothing, and for an agent that isolates by HOME instead.
+pub fn config_dir_override(provider_id: &str) -> Option<PathBuf> {
+    let (env_var, _) = config_dir_spec(provider_id)?;
+    env_dir(env_var)
+}
+
+/// The folder `env_var` names in Fleetify's environment. A variable set to
+/// nothing counts as unset.
+fn env_dir(env_var: &str) -> Option<PathBuf> {
+    std::env::var_os(env_var)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Prefix that marks a discovered (on-disk, not Fleetify-managed) config-dir
 /// account id: `dir:.claude-2`.
-const DISCOVERED_PREFIX: &str = "dir:";
+pub(crate) const DISCOVERED_PREFIX: &str = "dir:";
 
 /// Best-effort friendly account name read from the agent's on-disk state.
 /// Claude stores the signed-in identity in `<config>/.claude.json` (or
@@ -349,7 +399,7 @@ async fn default_account_id(pool: &SqlitePool, provider_id: &str, user_id: &str)
 /// Scan the user's home for additional config dirs of a config-dir agent —
 /// `~/<basename>-<suffix>` siblings of the primary `~/<basename>` (which is the
 /// System account). Returns `(dir_name, abs_path)` for each.
-fn discovered_config_dirs(provider_id: &str) -> Vec<(String, PathBuf)> {
+pub(crate) fn discovered_config_dirs(provider_id: &str) -> Vec<(String, PathBuf)> {
     let Some((_, basename)) = config_dir_spec(provider_id) else {
         return Vec::new();
     };
@@ -570,16 +620,26 @@ pub async fn delete(pool: &SqlitePool, account_id: &str, force: bool) -> Result<
             .await?;
     }
 
+    // The isolated home goes first: it holds the account's sign-in. When it
+    // was removed after the row with the error ignored, a locked file (a
+    // CLI still running on Windows) left the credentials on disk with no
+    // account in the app to delete them through. Now the account stays,
+    // and deleting it again finishes the job. A home already gone is fine.
+    if let Some(home) = acc.home_dir.clone() {
+        let removed = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(home))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        match removed {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(AccountError::Io(e)),
+        }
+    }
+
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(account_id)
         .execute(pool)
         .await?;
-
-    if let Some(home) = acc.home_dir.as_deref() {
-        // Best-effort: a missing dir is fine; we never want delete to fail
-        // because the isolated home was already gone.
-        let _ = std::fs::remove_dir_all(home);
-    }
     Ok(())
 }
 
@@ -607,6 +667,62 @@ pub async fn set_default(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn deleting_an_account_removes_its_home_and_keeps_it_when_that_fails() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let insert = |id: &'static str, home: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO accounts (id,user_id,provider_id,label,kind,home_dir,is_default,created_at) \
+                     VALUES (?,'u1','claude-code','Work','cli',?,0,'2026-01-01T00:00:00Z')",
+                )
+                .bind(id)
+                .bind(home)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+
+        let home = dir.path().join("acc-ok");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(".claude/.credentials.json"), "{}").unwrap();
+        insert("acc-ok", home.to_string_lossy().into_owned()).await;
+        delete(&pool, "acc-ok", false).await.unwrap();
+        assert!(!home.exists(), "the sign-in is gone with the account");
+        assert!(get(&pool, "acc-ok").await.unwrap().is_none());
+
+        // A home that is already gone doesn't block the delete.
+        insert(
+            "acc-gone",
+            dir.path().join("never-made").to_string_lossy().into_owned(),
+        )
+        .await;
+        delete(&pool, "acc-gone", false).await.unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("locked");
+            let home = locked.join("acc-stuck");
+            std::fs::create_dir_all(home.join(".claude")).unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let removable = std::fs::create_dir(home.join("probe")).is_ok();
+            if !removable {
+                insert("acc-stuck", home.to_string_lossy().into_owned()).await;
+                let err = delete(&pool, "acc-stuck", false).await.unwrap_err();
+                assert!(matches!(err, AccountError::Io(_)), "{err}");
+                assert!(
+                    get(&pool, "acc-stuck").await.unwrap().is_some(),
+                    "kept, so deleting it again can finish"
+                );
+            }
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -681,6 +797,42 @@ mod tests {
         // Kimi/agy isolate via HOME, not a config-dir env var.
         assert!(config_dir_spec("kimi-code").is_none());
         assert!(config_dir_spec("antigravity-cli").is_none());
+    }
+
+    /// L-11: the System account of a config-dir agent is where its variable
+    /// points when Fleetify's environment sets it, and `~/<basename>`
+    /// otherwise, per agent.
+    #[test]
+    fn the_system_config_dir_follows_the_agents_variable() {
+        let home = tempfile::tempdir().unwrap();
+        // `CLAUDE_CONFIG_DIR` is unset by the pin, and Codex's variable here.
+        let _pin = crate::test_support::PinnedHome::new(home.path());
+        let _codex = crate::test_support::RestoreEnv::saving(&["CODEX_HOME"]);
+        std::env::remove_var("CODEX_HOME");
+
+        let claude = home.path().join(".claude");
+        assert_eq!(system_config_dir("claude-code"), Some(claude.clone()));
+        assert_eq!(system_config_dir("claude"), Some(claude.clone()));
+        assert_eq!(
+            system_config_dir("codex-cli"),
+            Some(home.path().join(".codex"))
+        );
+
+        let work = home.path().join("configs").join("work");
+        std::env::set_var("CLAUDE_CONFIG_DIR", &work);
+        assert_eq!(system_config_dir("claude-code"), Some(work));
+        assert_eq!(
+            system_config_dir("codex-cli"),
+            Some(home.path().join(".codex")),
+            "another agent's variable is its own"
+        );
+
+        // Set to nothing is not set.
+        std::env::set_var("CLAUDE_CONFIG_DIR", "");
+        assert_eq!(system_config_dir("claude-code"), Some(claude));
+
+        // An agent that isolates by HOME has no such dir.
+        assert_eq!(system_config_dir("kimi-code"), None);
     }
 
     /// The "set main account" + "no conversation lost" model: the account is

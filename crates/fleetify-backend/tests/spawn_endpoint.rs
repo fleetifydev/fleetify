@@ -14,6 +14,9 @@ fn enable_noauth() {
     std::env::set_var("FLEETIFY_ISSUER", "http://127.0.0.1:1");
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
     // first_task is required, and a present task normally kicks the agent's
     // first bridge turn (a real CLI subprocess). The seam skips the kick so
     // the test exercises create+seed without burning a real model turn.
@@ -28,7 +31,7 @@ async fn spawn_endpoints() {
         .await
         .expect("serve");
     let base = format!("http://{}", handle.local_addr());
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     let tmp = std::env::temp_dir().to_string_lossy().to_string();
 
     // 1. Happy path: a fully-specified spec (incl. the required first task)

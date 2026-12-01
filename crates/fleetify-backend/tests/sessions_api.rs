@@ -53,6 +53,9 @@ async fn sessions_api_round_trip_with_auth() {
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
     std::env::set_var("FLEETIFY_ISSUER", &origin);
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
 
     // 4. Boot the real backend.
     let server = TestServer::start().await;
@@ -125,6 +128,276 @@ async fn sessions_api_round_trip_with_auth() {
         .await
         .unwrap();
     assert!(list.as_array().unwrap().iter().any(|x| x["id"] == s["id"]));
+
+    // Archiving is the user's dismissal, and un-archiving takes all of it back.
+    let id = s["id"].as_str().unwrap();
+    for (action, archived_by) in [
+        ("archive", serde_json::json!("user")),
+        ("unarchive", serde_json::Value::Null),
+    ] {
+        let done = client
+            .post(format!("{base}/api/sessions/{id}/{action}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(done.status().as_u16(), 200, "{action} failed");
+        let row: serde_json::Value = client
+            .get(format!("{base}/api/sessions/{id}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(row["archived_by"], archived_by, "after {action}");
+        assert_eq!(row["archived_at"].is_null(), action == "unarchive");
+    }
+
+    // "Show sessions from terminals" is on until the user turns it off, and
+    // it takes a signed-in user to read or change it.
+    let settings = format!("{base}/api/cli-sessions/settings");
+    let unauth = client.get(&settings).send().await.unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+    for (change, enabled) in [(None, true), (Some(false), false), (Some(true), true)] {
+        if let Some(on) = change {
+            let stored = client
+                .put(&settings)
+                .bearer_auth(&token)
+                .json(&serde_json::json!({ "enabled": on }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(stored.status().as_u16(), 200, "storing {on}");
+            let stored: serde_json::Value = stored.json().await.unwrap();
+            assert_eq!(stored, serde_json::json!({ "enabled": on }));
+        }
+        let shown: serde_json::Value = client
+            .get(&settings)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(shown, serde_json::json!({ "enabled": enabled }));
+    }
+
+    // Opening a row in the chat view is recorded on the row.
+    let viewed = client
+        .post(format!("{base}/api/sessions/{id}/viewed"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(viewed.status().as_u16(), 200, "viewed failed");
+    let viewed: serde_json::Value = viewed.json().await.unwrap();
+    assert_eq!(viewed, serde_json::json!({ "ok": true }));
+    let row: serde_json::Value = client
+        .get(format!("{base}/api/sessions/{id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        row["viewed_at"].is_string(),
+        "viewed_at: {}",
+        row["viewed_at"]
+    );
+
+    // Whether a session is open outside Fleetify is its user's to ask. This
+    // row continues no CLI conversation, so the answer is "not open" without
+    // a listing: no CLI is started on the machine the test runs on.
+    let external = format!("{base}/api/sessions/{id}/external");
+    let unauth = client.get(&external).send().await.unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+    let answer = client
+        .get(&external)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), 200, "external failed");
+    let answer: serde_json::Value = answer.json().await.unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({
+            "open": false,
+            "where": null,
+            "state": null,
+            "release": "none",
+            "can_copy": false,
+        })
+    );
+
+    // Archiving stops a session Fleetify runs. A session surfaced from a
+    // terminal that nobody sent to from Fleetify is not Fleetify's to stop
+    // or to report: archive and delete leave its status as it is.
+    let surfaced: serde_json::Value = client
+        .post(format!("{base}/api/sessions"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "title": "From a terminal",
+            "project_path": tmp.to_string_lossy(),
+            "use_worktree": false,
+            "origin": "cli",
+            "claude_session_id": "conv-1",
+            "account_id": "system",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(surfaced["origin"], "cli");
+    let surfaced = surfaced["id"].as_str().unwrap();
+
+    // A session that mirrors a CLI conversation stays on it. It can't move
+    // to another provider, folder or account, or be cleared, and neither a
+    // patch nor a reset takes its upstream id.
+    let linked = format!("{base}/api/sessions/{surfaced}");
+    let refusal = serde_json::json!({
+        "error": "linked_to_cli",
+        "message": "This session mirrors a CLI conversation. Start a new session instead.",
+    });
+    let elsewhere = tempfile::tempdir().unwrap();
+    for refused in [
+        client
+            .patch(&linked)
+            .json(&serde_json::json!({ "tool": "codex-cli", "title": "Moved" })),
+        client.patch(&linked).json(&serde_json::json!({
+            "project_path": elsewhere.path().to_string_lossy(),
+            "title": "Moved",
+        })),
+        client
+            .patch(&linked)
+            .json(&serde_json::json!({ "account_id": "work", "title": "Moved" })),
+        client.delete(format!("{linked}/messages")),
+    ] {
+        let answer = refused.bearer_auth(&token).send().await.unwrap();
+        assert_eq!(answer.status().as_u16(), 409);
+        let answer: serde_json::Value = answer.json().await.unwrap();
+        assert_eq!(answer, refusal);
+    }
+    let untouched: serde_json::Value = client
+        .get(&linked)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(untouched["tool"], "claude-code");
+    assert_eq!(untouched["account_id"], "system");
+    assert_eq!(untouched["title"], "From a terminal", "a refused patch");
+    // A patch that names the provider, folder and account the session has
+    // moves nothing, so the rest of it is applied.
+    let folder = untouched["project_path"].clone();
+    let patched = client
+        .patch(&linked)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "title": "Renamed",
+            "claude_session_id": "conv-2",
+            "tool": "claude-code",
+            "project_path": folder,
+            "account_id": "system",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patched.status().as_u16(), 200, "patch failed");
+    let patched: serde_json::Value = patched.json().await.unwrap();
+    assert_eq!(patched["title"], "Renamed");
+    assert_eq!(patched["tool"], "claude-code");
+    assert_eq!(patched["project_path"], folder);
+    assert_eq!(patched["account_id"], "system");
+    assert_eq!(patched["claude_session_id"], "conv-1");
+    let reset: serde_json::Value = client
+        .post(format!("{linked}/reset"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        reset,
+        serde_json::json!({ "ok": true, "status": "idle", "claude_session_id": "conv-1" })
+    );
+    // Any other session takes all three, as before.
+    let plain = format!("{base}/api/sessions/{id}");
+    let patched: serde_json::Value = client
+        .patch(&plain)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "tool": "codex-cli", "claude_session_id": "thread-1" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(patched["tool"], "codex-cli");
+    assert_eq!(patched["claude_session_id"], "thread-1");
+    let cleared = client
+        .delete(format!("{plain}/messages"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cleared.status().as_u16(), 200, "clear failed");
+    let reset: serde_json::Value = client
+        .post(format!("{plain}/reset"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        reset,
+        serde_json::json!({ "ok": true, "status": "idle", "claude_session_id": null })
+    );
+    for (id, action, status) in [
+        (id, "archive", "stopped"),
+        (surfaced, "archive", "idle"),
+        (surfaced, "delete", "idle"),
+    ] {
+        let url = format!("{base}/api/sessions/{id}");
+        let started = client
+            .post(format!("{url}/start"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(started.status().as_u16(), 200);
+        let removal = match action {
+            "delete" => client.delete(&url),
+            _ => client.post(format!("{url}/{action}")),
+        };
+        let done = removal.bearer_auth(&token).send().await.unwrap();
+        assert_eq!(done.status().as_u16(), 200, "{action} failed");
+        let row: serde_json::Value = client
+            .get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(row["status"], status, "after {action} of {}", row["title"]);
+        assert_eq!(row["archived_by"], "user", "after {action}");
+    }
 
     server.handle.shutdown();
 }

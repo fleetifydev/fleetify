@@ -43,6 +43,7 @@ import { RemoteSshPanel } from "./remote-ssh-panel";
 import { DockerContainerPanel } from "./docker-container-panel";
 import { SessionRulesChip } from "./session-rules-chip";
 import { folderName as folderNameUtil } from "@/lib/utils";
+import { isTerminalLinked, LINKED_REFUSAL } from "@/lib/cli-sessions";
 import {
   isHostPath, containerIdFromPath, normalizeBranches, EMPTY_BRANCHES,
   leafName, parentDir, relativeWithin, displayBranch, attachDisplay,
@@ -101,6 +102,10 @@ export function SessionToolbar({
   const composerMountCreds = useAppStore(s => s.composer.containerMountCredentials);
   const composerImage = useAppStore(s => s.composer.containerImage);
   const isDraft = composerOpen || session?.local_only === true;
+  // A terminal-linked row stays on its CLI conversation, in the folder that
+  // conversation lives in. The backend refuses a move to another folder and
+  // ignores another resume id, so the chips that ask for either are off.
+  const linked = !isDraft && !!session && isTerminalLinked(session);
   // Where this session's agent runs. Falls back to parsing project_path so a
   // row written before the exec_mode column resolves the same way the
   // backend's `Session::exec_target` does, rather than reading as a host
@@ -113,6 +118,10 @@ export function SessionToolbar({
     (projectPath?.startsWith("docker://") ? "docker-attach" : "host");
   const containerId = session?.container_id ?? containerIdFromPath(projectPath);
   const [openMenu, setOpenMenu] = useState<MenuId>(null);
+  // The source picker is asked for from outside its chip too (the container
+  // chip, the `fleet:open-source-tab` event). On a linked row it stays shut
+  // whoever asks.
+  const sourceMenuOpen = openMenu === "source" && !linked;
 
   // ── git binary presence ──
   // Same probe new-agent-dialog's WorktreeToggle runs. When git
@@ -196,16 +205,25 @@ export function SessionToolbar({
       // the initial commit so every project is git-managed from
       // first open. ensureRepo is a no-op when the folder is
       // already a repo, so it's safe to call on every reload.
-      try {
-        let name: string | undefined;
-        let email: string | undefined;
-        const raw = localStorage.getItem("fleet:user");
-        if (raw) {
-          const u = JSON.parse(raw) as { name?: string; email?: string };
-          name = u?.name; email = u?.email;
-        }
-        await window.electronAPI?.gitEnsureRepo?.(projectPath, { name, email });
-      } catch { /* non-fatal — fall through, list will just be empty */ }
+      //
+      // Never for a terminal-linked session. Its folder is one the user
+      // works in from a terminal, a home or data folder as likely as a
+      // project, and they did not pick it in Fleetify: no `git init`, no
+      // `git add .`, no identity written into a repo that is there. The
+      // backend refuses the call for such a folder too. The branches the
+      // folder has are still read below.
+      if (!linked) {
+        try {
+          let name: string | undefined;
+          let email: string | undefined;
+          const raw = localStorage.getItem("fleet:user");
+          if (raw) {
+            const u = JSON.parse(raw) as { name?: string; email?: string };
+            name = u?.name; email = u?.email;
+          }
+          await window.electronAPI?.gitEnsureRepo?.(projectPath, { name, email });
+        } catch { /* non-fatal — fall through, list will just be empty */ }
+      }
       const r = await window.electronAPI.listGitBranches(projectPath);
       // Normalise rather than trusting the shape: `r ?? default` only guards
       // a null result, not one that came back missing its arrays.
@@ -215,7 +233,7 @@ export function SessionToolbar({
     } finally {
       setBranchesLoading(false);
     }
-  }, [projectPath]);
+  }, [projectPath, linked]);
   useEffect(() => {
     setBranches(EMPTY_BRANCHES);
     if (!projectPath) return;
@@ -530,8 +548,10 @@ export function SessionToolbar({
             currently-selected tab (so even before a pick lands the
             label tracks the user's intent). ── */}
       <Chip
-        active={openMenu === "source"}
+        active={sourceMenuOpen}
         chevron
+        disabled={linked}
+        title={linked ? LINKED_REFUSAL : undefined}
         onClick={() => setOpenMenu(openMenu === "source" ? null : "source")}
       >
         {(() => {
@@ -574,7 +594,7 @@ export function SessionToolbar({
             </>
           );
         })()}
-        {openMenu === "source" && (
+        {sourceMenuOpen && (
           <Menu width={340} padding={0}>
             {/* Tab strip — Local / Git / Remote. Sits flush against
                 the popover edge so the section beneath gets all the
@@ -761,7 +781,7 @@ export function SessionToolbar({
           }
         };
         return (
-          <Chip onClick={onClick}>
+          <Chip onClick={onClick} disabled={linked} title={linked ? LINKED_REFUSAL : undefined}>
             <Icon size={11} style={{ color: "var(--c-dim, #9a9a9a)" }} />
             <span style={{ color: hasSelection ? "var(--c-fg, #e6e6e6)" : "var(--c-dim, #9a9a9a)" }}>
               {label}
@@ -1118,7 +1138,7 @@ export function SessionToolbar({
             in follow-ups). ── */}
       {(() => {
         const count = cliHistory.length;
-        const disabled = !projectPath || tool !== "claude-code";
+        const disabled = linked || !projectPath || tool !== "claude-code";
         // Resume target settled? Two display modes for the chip:
         //   • no claudeSessionId → "History" + count badge (picker)
         //   • claudeSessionId set → green dot + the picked summary
@@ -1126,7 +1146,8 @@ export function SessionToolbar({
         const resumed = cliHistory.find(r => r.session_id === claudeSessionId) ?? null;
         const isResumed = !!claudeSessionId;
         const disabledReason =
-          !projectPath
+          linked ? LINKED_REFUSAL
+          : !projectPath
             ? "Pick a folder first to see previous Claude conversations"
             : tool !== "claude-code"
               ? "History resume currently supports Claude only"
@@ -1423,7 +1444,7 @@ export function SessionToolbar({
       {/* ── Add slot — placeholder for future "add another worktree /
             additional folder" affordance. Visible but inert for now
             so the row matches the reference shape. ── */}
-      <Chip onClick={pickFolder} title="Add another folder">
+      <Chip onClick={pickFolder} disabled={linked} title={linked ? LINKED_REFUSAL : "Add another folder"}>
         <Plus size={11} style={{ color: "var(--c-dim, #9a9a9a)" }} />
       </Chip>
     </div>

@@ -253,9 +253,8 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
 
-    let mut proc = cmd
-        .spawn()
-        .map_err(|e| anyhow!("copilot CLI not found ({e})"))?;
+    let mut proc =
+        super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("copilot CLI not found ({e})"))?;
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -558,7 +557,7 @@ impl GitHubCopilotBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "GitHub Copilot CLI (`copilot`) not found ({e}). Install with \
                  `npm install -g @github/copilot`, then run `copilot login`. \

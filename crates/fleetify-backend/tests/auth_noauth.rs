@@ -18,6 +18,9 @@ fn enable_noauth() {
     std::env::set_var("FLEETIFY_ISSUER", "http://127.0.0.1:1");
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
 }
 
 #[tokio::test]
@@ -35,7 +38,7 @@ async fn protected_route_skips_bearer_when_noauth_enabled() {
     let base = format!("http://{}", handle.local_addr());
 
     // No Authorization header — would normally 401 NotAuthenticated.
-    let resp = reqwest::Client::new()
+    let resp = fleetify_core::tls::http_client()
         .get(format!("{base}/api/sessions"))
         .send()
         .await
@@ -47,7 +50,7 @@ async fn protected_route_skips_bearer_when_noauth_enabled() {
         resp.text().await.unwrap_or_default()
     );
 
-    let sessions: serde_json::Value = reqwest::Client::new()
+    let sessions: serde_json::Value = fleetify_core::tls::http_client()
         .get(format!("{base}/api/sessions"))
         .send()
         .await

@@ -25,6 +25,7 @@ pub mod opencode;
 pub mod permission;
 pub mod perplexity;
 pub mod pi;
+pub mod sse;
 pub mod stderr_tail;
 
 use std::sync::Arc;

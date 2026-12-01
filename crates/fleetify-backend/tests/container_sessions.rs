@@ -22,6 +22,9 @@ fn enable_noauth() {
     std::env::set_var("FLEETIFY_ISSUER", "http://127.0.0.1:1");
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
 }
 
 /// Boot the real backend and hand back both the base URL and the handle.
@@ -43,7 +46,7 @@ async fn boot() -> (String, fleetify_backend::ServerHandle) {
 /// with `res.text()` for exactly that reason. Asserting on the text is what
 /// the user actually sees.
 async fn create_session(base: &str, body: serde_json::Value) -> (u16, String) {
-    let resp = reqwest::Client::new()
+    let resp = fleetify_core::tls::http_client()
         .post(format!("{base}/api/sessions"))
         .json(&body)
         .send()
@@ -177,7 +180,7 @@ async fn patch_validates_the_project_path_it_never_used_to() {
         .expect("session id")
         .to_string();
 
-    let resp = reqwest::Client::new()
+    let resp = fleetify_core::tls::http_client()
         .patch(format!("{base}/api/sessions/{id}"))
         .json(&serde_json::json!({ "project_path": "ssh://me@host/srv" }))
         .send()
@@ -190,7 +193,7 @@ async fn patch_validates_the_project_path_it_never_used_to() {
     );
 
     // And the stored path is untouched by the rejected PATCH.
-    let after: serde_json::Value = reqwest::Client::new()
+    let after: serde_json::Value = fleetify_core::tls::http_client()
         .get(format!("{base}/api/sessions/{id}"))
         .send()
         .await
@@ -414,7 +417,7 @@ async fn compose_scaffold_writes_the_two_service_layout() {
     let (base, _handle) = boot().await;
     let dir = std::env::temp_dir().join(format!("flt-scaffold-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let resp = reqwest::Client::new()
+    let resp = fleetify_core::tls::http_client()
         .post(format!("{base}/api/docker/compose-scaffold"))
         .json(&serde_json::json!({
             "dir": dir.to_string_lossy(),
@@ -450,7 +453,7 @@ async fn compose_scaffold_never_overwrites() {
     let dir = std::env::temp_dir().join(format!("flt-scaffold-keep-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("compose.yaml"), "services: {}\n").unwrap();
-    let resp = reqwest::Client::new()
+    let resp = fleetify_core::tls::http_client()
         .post(format!("{base}/api/docker/compose-scaffold"))
         .json(&serde_json::json!({
             "dir": dir.to_string_lossy(),
@@ -472,7 +475,7 @@ async fn compose_scaffold_never_overwrites() {
 #[tokio::test]
 async fn compose_scaffold_rejects_a_container_dir() {
     let (base, _handle) = boot().await;
-    let resp = reqwest::Client::new()
+    let resp = fleetify_core::tls::http_client()
         .post(format!("{base}/api/docker/compose-scaffold"))
         .json(&serde_json::json!({ "dir": "docker://abc123/work", "image": "postgres:16" }))
         .send()
@@ -501,7 +504,7 @@ async fn patch_writes_and_clears_the_container_recipe() {
     .await;
     assert_eq!(status, 200, "body = {created}");
     let id = as_json(&created)["id"].as_str().unwrap().to_string();
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
     let patch = |body: serde_json::Value| {
         let client = client.clone();
         let url = format!("{base}/api/sessions/{id}");
