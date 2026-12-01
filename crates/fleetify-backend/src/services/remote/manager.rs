@@ -775,6 +775,26 @@ mod tests {
         timeout(WAIT, probe).await.expect("a probe in time")
     }
 
+    /// Waits until a fresh connection has done what follows a connect: its
+    /// probe and its first round trip.
+    async fn settled(events: &mut broadcast::Receiver<RemoteEvent>) {
+        let (mut probed, mut measured) = (false, false);
+        while !(probed && measured) {
+            match next_event(events).await {
+                RemoteEvent::Probe { .. } => probed = true,
+                RemoteEvent::State {
+                    state:
+                        ConnState::Connected {
+                            latency_ms: Some(_),
+                            ..
+                        },
+                    ..
+                } => measured = true,
+                _ => {}
+            }
+        }
+    }
+
     /// How many times the probe ran, by `fake`'s log.
     fn probes_run(fake: &FakeSsh) -> usize {
         fake.calls()
@@ -918,10 +938,15 @@ esac
         assert!(master_pid(&r.ctl).is_some());
         let mode = std::fs::metadata(&r.ctl).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700, "the control directory is private");
-        assert_eq!(
-            r.mgr.snapshot().await,
-            vec![("c-ok.test".to_owned(), state)]
-        );
+        // By now maybe with its first latency.
+        let snapshot: Vec<_> = r
+            .mgr
+            .snapshot()
+            .await
+            .into_iter()
+            .map(|(id, state)| (id, kind(&state)))
+            .collect();
+        assert_eq!(snapshot, [("c-ok.test".to_owned(), kind(&state))]);
     }
 
     #[tokio::test]
@@ -1131,6 +1156,54 @@ esac
 
         r.fake.fail_flaky(None);
         state_where(&mut r.events, |s| kind(s) == "connected").await;
+    }
+
+    /// The round trips `fake` timed: `true` through a master, the check
+    /// command without one.
+    fn measured(fake: &FakeSsh) -> usize {
+        fake.calls()
+            .iter()
+            .filter(|l| {
+                l.ends_with(" -- true")
+                    || l.contains("BatchMode=yes") && l.ends_with(" -- echo fleetify-ok")
+            })
+            .count()
+    }
+
+    async fn latency_shows_right_after_connecting(tweak: impl FnOnce(&mut RemoteManagerConfig)) {
+        let mut r = rig(|cfg| {
+            // Far off: only the round trip right after the connect counts.
+            cfg.latency_every = Duration::from_secs(3600);
+            cfg.direct_every = Duration::from_secs(3600);
+            tweak(cfg);
+        });
+        r.mgr.connect(&conn("ok.test"), true).await.unwrap();
+        let shown = timeout(
+            Duration::from_secs(3),
+            state_where(&mut r.events, |s| {
+                matches!(
+                    s,
+                    ConnState::Connected {
+                        latency_ms: Some(_),
+                        ..
+                    }
+                )
+            }),
+        );
+        assert!(shown.await.is_ok(), "no latency yet: {:?}", r.fake.calls());
+        // Then on its cadence: not again within a few heartbeats.
+        tokio::time::sleep(r.cfg_heartbeat * 3).await;
+        assert_eq!(measured(&r.fake), 1, "{:?}", r.fake.calls());
+    }
+
+    #[tokio::test]
+    async fn the_latency_shows_right_after_connecting() {
+        latency_shows_right_after_connecting(|_| {}).await;
+    }
+
+    #[tokio::test]
+    async fn without_a_master_the_latency_shows_right_after_connecting_too() {
+        latency_shows_right_after_connecting(|cfg| cfg.control_dir = None).await;
     }
 
     #[tokio::test]
@@ -1490,10 +1563,12 @@ esac
 
     #[tokio::test]
     async fn a_link_stopped_while_it_waits_for_the_last_one_never_dials() {
-        let mut r = rig(|_| {});
+        // No heartbeats of the old link's own after its first.
+        let mut r = rig(|cfg| cfg.heartbeat = Duration::from_secs(3600));
         // `slowexit`: the old master takes a second to go.
         let c = conn("slowexit.test");
         r.mgr.connect(&c, true).await.unwrap();
+        settled(&mut r.events).await;
         let (mgr, id) = (Arc::clone(&r.mgr), c.id.clone());
         let forget = tokio::spawn(async move { mgr.forget(&id).await });
         state_where(&mut r.events, |s| *s == ConnState::Disconnected).await;
@@ -1529,8 +1604,9 @@ esac
         let (prompt, connect) = connect_until_asked(&mut r, "needpass.test").await;
         assert!(r.mgr.broker().answer(&prompt.id, Some("hunter2".into())));
         timeout(WAIT, connect).await.unwrap().unwrap().unwrap();
-        // The probe after the connect rode the master (it would ask too).
-        next_probe(&mut r.events).await;
+        // The probe and the round trip after the connect rode the master
+        // (they would ask too).
+        settled(&mut r.events).await;
 
         // It drops; the reconnect asks in the background, and nobody answers.
         kill_master(&r.ctl);

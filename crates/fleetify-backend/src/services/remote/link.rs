@@ -328,16 +328,22 @@ impl Link {
     /// still wanted, and what ended it may pass.
     async fn supervise(&mut self, mut master: Master) -> bool {
         let ssh = Arc::clone(&self.ssh);
-        let mut last_measured = Instant::now();
+        // The first beat comes at once and times a round trip, so the
+        // latency shows with the connection; then each on its cadence.
+        let mut last_measured = None;
+        let mut wait = Duration::ZERO;
         loop {
             let exited = tokio::select! {
+                // A stop wins over a beat that is due.
+                biased;
                 _ = &mut self.stop => {
                     self.close(&mut master).await;
                     return false;
                 }
                 () = exited(&mut master.child) => true,
-                () = sleep(ssh.cfg.heartbeat) => false,
+                () = sleep(wait) => false,
             };
+            wait = ssh.cfg.heartbeat;
             let gone = if exited {
                 // Reaped: its pid may soon be another process's.
                 master.tracked = None;
@@ -384,30 +390,34 @@ impl Link {
 
     /// One heartbeat. With a master: `-O check`, and every `latency_every`
     /// a timed `true`. Without one: a timed check command every
-    /// `direct_every` while wanted. Err: the connection is gone, and
-    /// the state that leaves.
+    /// `direct_every` while wanted. The first (`last_measured` none) times
+    /// one at once. Err: the connection is gone, and the state that
+    /// leaves.
     async fn beat(
         &self,
         master: &mut Master,
-        last_measured: &mut Instant,
+        last_measured: &mut Option<Instant>,
         wanted: bool,
     ) -> Result<(), ConnState> {
         let cfg = &self.ssh.cfg;
+        let first = last_measured.is_none();
+        let due = |every| last_measured.is_none_or(|at| at.elapsed() >= every);
         match (self.sock.as_deref(), master.child.as_mut()) {
             (Some(sock), Some(child)) => {
                 if !self.ssh.master_up(&self.id, sock, &self.dest).await {
                     let _ = child.kill().await;
                     return Err(death_state(&master.stderr.finish().await, &self.label));
                 }
-                if last_measured.elapsed() >= cfg.latency_every {
-                    *last_measured = Instant::now();
+                if due(cfg.latency_every) {
+                    *last_measured = Some(Instant::now());
                     // The check passed: a failed measurement isn't a drop.
                     let _ = self.measure(&self.ssh, "true").await;
                 }
                 Ok(())
             }
-            _ if wanted && last_measured.elapsed() >= cfg.direct_every => {
-                *last_measured = Instant::now();
+            // The one right after the connect runs however it is used.
+            _ if first || (wanted && due(cfg.direct_every)) => {
+                *last_measured = Some(Instant::now());
                 // It asks nothing: a question here would wait for nobody.
                 // A sign-in it can't make that way (a password) isn't a
                 // drop: the server is there.
