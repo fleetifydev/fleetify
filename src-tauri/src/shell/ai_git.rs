@@ -50,8 +50,10 @@ const CLAUDE: (&str, &[&str]) = (
 // Codex runs read-only, and `--skip-git-repo-check` lets it run in the helper
 // folder, which isn't a git repository. `--ignore-user-config` leaves out
 // `config.toml` and the MCP servers it lists (auth still comes from
-// `CODEX_HOME`), `--ephemeral` keeps no session file, and the features off
-// here are the tools that run a command or code. The answer comes from the
+// `CODEX_HOME`), `--ephemeral` keeps no session file, the features off
+// here are the tools that run a command or code, and web search is off. The
+// user's model and provider come back as `-c` overrides
+// (`codex_extra_args`). The answer comes from the
 // file `--output-last-message` names, which `spawn_session_cli` adds.
 const CODEX: (&str, &[&str]) = (
     "codex",
@@ -68,6 +70,8 @@ const CODEX: (&str, &[&str]) = (
         "features.unified_exec=false",
         "-c",
         "features.js_repl=false",
+        "-c",
+        "web_search=\"disabled\"",
     ],
 );
 
@@ -225,6 +229,17 @@ impl LastMessageFile {
     }
 }
 
+/// What a codex run adds to [`CODEX`]'s arguments: the model and provider
+/// of the user's own config in `codex_home`, which `--ignore-user-config`
+/// would leave out (`codex_toml::helper_overrides`), then the file its last
+/// message goes to.
+fn codex_extra_args(codex_home: &Path, last_message: &Path) -> Vec<String> {
+    let mut args = fleetify_backend::services::codex_toml::helper_overrides(codex_home);
+    args.push("--output-last-message".to_string());
+    args.push(last_message.to_string_lossy().into_owned());
+    args
+}
+
 impl Drop for LastMessageFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
@@ -264,7 +279,8 @@ async fn spawn_session_cli(
     let last_message = if is_codex(bin) {
         match LastMessageFile::create(folder) {
             Ok(file) => {
-                cmd.arg("--output-last-message").arg(&file.0);
+                let codex_home = fleetify_backend::services::codex_toml::codex_home();
+                cmd.args(codex_extra_args(&codex_home, &file.0));
                 Some(file)
             }
             Err(e) => return (false, bin.to_string(), String::new(), format!("{bin}: {e}")),
@@ -1747,6 +1763,32 @@ mod tests {
         bin
     }
 
+    /// What a codex run adds to [`CODEX`]: the model and provider of the
+    /// user's own `config.toml` as `-c` overrides, then the file its last
+    /// message goes to. Against a `CODEX_HOME` of the test's own.
+    #[test]
+    fn a_codex_run_keeps_the_users_model_and_provider() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            "model = \"local-model\"\nmodel_provider = \"ollama\"\n",
+        )
+        .unwrap();
+        let file = home.path().join("last-message.txt");
+
+        assert_eq!(
+            codex_extra_args(home.path(), &file),
+            [
+                "-c".to_string(),
+                "model=\"local-model\"".to_string(),
+                "-c".to_string(),
+                "model_provider=\"ollama\"".to_string(),
+                "--output-last-message".to_string(),
+                file.to_string_lossy().into_owned(),
+            ]
+        );
+    }
+
     /// A codex run writes its last message to the file named after
     /// `--output-last-message`, and that is the answer, whatever else it
     /// printed. The file is gone once the call returns. Against a stand-in
@@ -1944,6 +1986,11 @@ mod tests {
         }
         // `codex exec` has no such flag: the run would stop at it.
         assert!(!args.contains(&"--quiet"), "{args:?}");
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "-c" && w[1] == "web_search=\"disabled\""),
+            "{args:?}"
+        );
 
         // A fallback runs the same command as when it is chosen.
         for (bin, args) in cli_fallback_chain("") {
