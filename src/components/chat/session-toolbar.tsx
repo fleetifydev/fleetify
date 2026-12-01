@@ -52,6 +52,16 @@ import {
 
 type MenuId = "source" | "git" | "history" | null;
 
+const MODAL = '[aria-modal="true"]';
+
+/** A click or key in a modal dialog shown over the toolbar (ssh's sign-in
+ *  prompt while the Remote tab connects, a confirm), or on the scrim that
+ *  holds one. It is that dialog's: an open menu under it stays open. */
+function inModalDialog(target: EventTarget | null): boolean {
+  return target instanceof Element
+    && (target.closest(MODAL) !== null || target.querySelector(`:scope > ${MODAL}`) !== null);
+}
+
 export function SessionToolbar({
   sessionId,
   projectPath,
@@ -309,12 +319,12 @@ export function SessionToolbar({
   useEffect(() => {
     if (!openMenu) return;
     const onDoc = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node) && !inModalDialog(e.target)) {
         setOpenMenu(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || inModalDialog(e.target)) return;
       // Claim the key so closing this does nothing else: no stop, no back
       // to Fleet, no permission deny. This document listener runs before
       // those window ones.
