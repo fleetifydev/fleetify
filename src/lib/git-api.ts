@@ -97,9 +97,9 @@ type CarveNextRoundResult = { ok: true; branch: string; base: string } | { ok: f
 interface GitAPI {
   hasGhCli(): Promise<GhCliInfo>;
   gitCommit(folder: string, message: string): Promise<CommitResult>;
-  /** The commit the sidebar makes before it deletes a session. The shell
-   *  makes none in the folder of a session that runs in a terminal. */
-  gitSnapshot(worktree: string, branch: string | null, message: string): Promise<SnapshotResult>;
+  /** What the sidebar saves before it deletes a session: a named stash of
+   *  the session's own worktree (`git::snapshot` in the shell). */
+  gitSnapshot(worktree: string, message: string): Promise<SnapshotResult>;
   gitPush(folder: string): Promise<PushResult>;
   gitPullLatest(folder: string, baseBranch?: string): Promise<PullResult>;
   gitDiffSummary(folder: string, baseBranch?: string): Promise<DiffSummary>;
@@ -194,11 +194,12 @@ export const git = {
   hasGhCli:       () => api().hasGhCli(),
   commit:         (folder: string, message: string) => api().gitCommit(folder, message),
   /** What Fleetify saves on its own before a session is deleted: what the
-   *  session left uncommitted in its own worktree (on `branch`), as a named
-   *  git stash. Nothing is committed and no branch moves. The shell refuses
-   *  a main checkout and the folder of a session that runs in a terminal. A
+   *  session left uncommitted in its own worktree, as a named git stash.
+   *  Nothing is committed and no branch moves. Resolves `{ ok: false }`
+   *  rather than throwing when the stash can't be made; the shell refuses a
+   *  main checkout and the folder of a session that runs in a terminal. A
    *  commit the user asks for is `commit`. */
-  snapshot:       (worktree: string, branch: string | null, message: string) => api().gitSnapshot(worktree, branch, message),
+  snapshot:       (worktree: string, message: string) => api().gitSnapshot(worktree, message),
   push:           (folder: string) => api().gitPush(folder),
   pullLatest:     (folder: string, baseBranch?: string) => api().gitPullLatest(folder, baseBranch),
   diffSummary:    (folder: string, baseBranch?: string) => api().gitDiffSummary(folder, baseBranch),

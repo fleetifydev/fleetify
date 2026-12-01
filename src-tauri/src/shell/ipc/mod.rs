@@ -1750,16 +1750,12 @@ pub async fn git_commit(folder: String, message: String) -> serde_json::Value {
     git::commit(&PathBuf::from(folder), &message).await
 }
 /// What the sidebar saves before it deletes a session (`git::snapshot`): a
-/// named stash of the session's own worktree, on the session's branch. None
-/// in a main checkout or in the folder of a session that runs in a terminal.
-/// A commit the user asks for goes through `git_commit`.
+/// named stash of the session's own worktree. None in a main checkout or in
+/// the folder of a session that runs in a terminal. A commit the user asks
+/// for goes through `git_commit`.
 #[tauri::command]
-pub async fn git_snapshot(
-    folder: String,
-    branch: Option<String>,
-    message: String,
-) -> serde_json::Value {
-    git::snapshot(&PathBuf::from(folder), branch.as_deref(), &message).await
+pub async fn git_snapshot(folder: String, message: String) -> serde_json::Value {
+    git::snapshot(&PathBuf::from(folder), &message).await
 }
 #[tauri::command]
 pub async fn git_push(folder: String) -> serde_json::Value {
