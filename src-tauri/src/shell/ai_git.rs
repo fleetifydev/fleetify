@@ -233,11 +233,11 @@ impl LastMessageFile {
 /// of the user's own config in `codex_home`, which `--ignore-user-config`
 /// would leave out (`codex_toml::helper_overrides`), then the file its last
 /// message goes to.
-fn codex_extra_args(codex_home: &Path, last_message: &Path) -> Vec<String> {
-    let mut args = fleetify_backend::services::codex_toml::helper_overrides(codex_home);
+fn codex_extra_args(codex_home: &Path, last_message: &Path) -> Result<Vec<String>, String> {
+    let mut args = fleetify_backend::services::codex_toml::helper_overrides(codex_home)?;
     args.push("--output-last-message".to_string());
     args.push(last_message.to_string_lossy().into_owned());
-    args
+    Ok(args)
 }
 
 impl Drop for LastMessageFile {
@@ -280,7 +280,12 @@ async fn spawn_session_cli(
         match LastMessageFile::create(folder) {
             Ok(file) => {
                 let codex_home = fleetify_backend::services::codex_toml::codex_home();
-                cmd.args(codex_extra_args(&codex_home, &file.0));
+                match codex_extra_args(&codex_home, &file.0) {
+                    Ok(args) => cmd.args(args),
+                    Err(e) => {
+                        return (false, bin.to_string(), String::new(), format!("{bin}: {e}"))
+                    }
+                };
                 Some(file)
             }
             Err(e) => return (false, bin.to_string(), String::new(), format!("{bin}: {e}")),
@@ -1923,7 +1928,7 @@ mod tests {
         let file = home.path().join("last-message.txt");
 
         assert_eq!(
-            codex_extra_args(home.path(), &file),
+            codex_extra_args(home.path(), &file).unwrap(),
             [
                 "-c".to_string(),
                 "model=\"local-model\"".to_string(),
@@ -1933,6 +1938,14 @@ mod tests {
                 file.to_string_lossy().into_owned(),
             ]
         );
+
+        // A provider that can't be passed on fails the run.
+        std::fs::write(
+            home.path().join("config.toml"),
+            "model = \"m\"\nmodel_provider = \"my.provider\"\n",
+        )
+        .unwrap();
+        assert!(codex_extra_args(home.path(), &file).is_err());
     }
 
     /// A codex run writes its last message to the file named after

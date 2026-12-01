@@ -65,13 +65,16 @@ const HELPER_PROVIDER_KEYS: &[&str] = &[
 /// table. A `profile` is resolved here, its `model` and `model_provider`
 /// winning, as `--ignore-user-config` leaves out the profiles too. Nothing
 /// else is taken: no MCP server, `notify` or other setting that can start a
-/// process. Empty when the file is missing or isn't TOML.
-pub fn helper_overrides(codex_home: &std::path::Path) -> Vec<String> {
+/// process, no query parameter but `api-version`. Empty when the file is
+/// missing or isn't TOML. `Err` when the provider can't be passed on as it is
+/// configured: its id isn't a key `-c` takes, or its `base_url` holds a user
+/// name or password. What is left out is logged by key, never by value.
+pub fn helper_overrides(codex_home: &std::path::Path) -> Result<Vec<String>, String> {
     let Ok(text) = std::fs::read_to_string(codex_home.join("config.toml")) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Ok(config) = text.parse::<toml::Table>() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let profile = config
         .get("profile")
@@ -88,7 +91,17 @@ pub fn helper_overrides(codex_home: &std::path::Path) -> Vec<String> {
     if let Some(model) = pick("model") {
         pairs.push(("model".into(), toml::Value::String(model.into())));
     }
-    if let Some(provider) = pick("model_provider").filter(|id| is_override_key(id)) {
+    if let Some(provider) = pick("model_provider") {
+        if !is_override_key(provider) {
+            tracing::warn!(
+                "left out of the Codex helper's config: model_provider (not a key `-c` takes)"
+            );
+            return Err(
+                "the model_provider of the Codex config can't be passed to the helper, \
+                 which runs only with the provider it is set to"
+                    .into(),
+            );
+        }
         pairs.push((
             "model_provider".into(),
             toml::Value::String(provider.into()),
@@ -103,28 +116,63 @@ pub fn helper_overrides(codex_home: &std::path::Path) -> Vec<String> {
                 continue;
             };
             let path = format!("model_providers.{provider}.{key}");
-            match value {
-                toml::Value::String(_) | toml::Value::Integer(_) | toml::Value::Boolean(_) => {
+            match (*key, value) {
+                // On the command line, a URL's user name or password would
+                // be in sight; without the URL, the provider can't be used.
+                ("base_url", _) => {
+                    if !value.as_str().is_some_and(url_without_userinfo) {
+                        tracing::warn!(
+                            "left out of the Codex helper's config: {path} (a user name or \
+                             password in it, or not a URL)"
+                        );
+                        return Err(format!(
+                            "{path} of the Codex config holds a user name or password, or \
+                             isn't a URL, so the helper can't use the provider it names"
+                        ));
+                    }
                     pairs.push((path, value.clone()));
                 }
-                // `query_params`, `env_http_headers`: names to strings.
-                toml::Value::Table(entries) => {
-                    let mut entries: Vec<_> = entries.iter().collect();
-                    entries.sort_by(|a, b| a.0.cmp(b.0));
-                    for (name, entry) in entries {
+                // Only the API version: another parameter can be a key.
+                ("query_params", toml::Value::Table(entries)) => {
+                    for (name, entry) in sorted(entries) {
+                        if name == "api-version" && entry.is_str() {
+                            pairs.push((format!("{path}.{name}"), entry.clone()));
+                        } else {
+                            tracing::warn!("left out of the Codex helper's config: {path}.{name}");
+                        }
+                    }
+                }
+                // `env_http_headers`: header names to the names of variables.
+                (_, toml::Value::Table(entries)) => {
+                    for (name, entry) in sorted(entries) {
                         if is_override_key(name) && entry.is_str() {
                             pairs.push((format!("{path}.{name}"), entry.clone()));
                         }
                     }
                 }
+                (_, toml::Value::String(_) | toml::Value::Integer(_) | toml::Value::Boolean(_)) => {
+                    pairs.push((path, value.clone()));
+                }
                 _ => {}
             }
         }
     }
-    pairs
+    Ok(pairs
         .into_iter()
         .flat_map(|(key, value)| ["-c".to_string(), format!("{key}={value}")])
-        .collect()
+        .collect())
+}
+
+/// `table`'s entries, by name.
+fn sorted(table: &toml::Table) -> Vec<(&String, &toml::Value)> {
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries
+}
+
+/// Whether `url` is a URL with no user name or password in it.
+fn url_without_userinfo(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| url.username().is_empty() && url.password().is_none())
 }
 
 /// A key Codex's `-c` takes as one part of a dotted path: letters, digits,
@@ -165,7 +213,7 @@ name = "Azure \"prod\""
 base_url = "https://example.openai.azure.com/openai"
 env_key = "AZURE_OPENAI_API_KEY"
 wire_api = "responses"
-query_params = { api-version = "2025-04-01-preview" }
+query_params = { api-version = "2025-04-01-preview", key = "secret-in-query" }
 http_headers = { Authorization = "Bearer secret" }
 experimental_bearer_token = "secret"
 request_max_retries = 4
@@ -182,8 +230,18 @@ args = ["files-server"]
         )
         .unwrap();
 
+        let logs = crate::test_support::LogCapture::start();
+        let overrides = helper_overrides(home.path()).expect("overrides");
+        let log = logs.text();
+        // A query parameter other than `api-version` is left out, and the
+        // log names it without its value.
+        assert!(
+            log.contains("model_providers.azure.query_params.key"),
+            "{log}"
+        );
+        assert!(!log.contains("secret-in-query"), "{log}");
         assert_eq!(
-            helper_overrides(home.path()),
+            overrides,
             [
                 "-c",
                 "model=\"gpt-5-azure\"",
@@ -213,18 +271,51 @@ args = ["files-server"]
     #[test]
     fn a_helper_run_takes_back_the_top_level_model_or_nothing() {
         let home = tempfile::tempdir().unwrap();
-        assert!(helper_overrides(home.path()).is_empty());
+        assert!(helper_overrides(home.path()).unwrap().is_empty());
         std::fs::write(
             home.path().join("config.toml"),
             "model = \"o3\"\nmodel_provider = \"openai\"\n",
         )
         .unwrap();
         assert_eq!(
-            helper_overrides(home.path()),
+            helper_overrides(home.path()).unwrap(),
             ["-c", "model=\"o3\"", "-c", "model_provider=\"openai\""]
         );
         std::fs::write(home.path().join("config.toml"), "model = [").unwrap();
-        assert!(helper_overrides(home.path()).is_empty());
+        assert!(helper_overrides(home.path()).unwrap().is_empty());
+    }
+
+    /// A provider that can't be passed on as it is configured fails the
+    /// helper run, with no overrides at all, rather than sending the model
+    /// to another provider: one whose id can't be a `-c` key, or whose
+    /// `base_url` holds a user name or password, which would be on the
+    /// command line. The message and the log name the key, never the value.
+    #[test]
+    fn a_provider_that_cant_be_passed_on_fails_the_helper_run() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+
+        std::fs::write(&config, "model = \"m\"\nmodel_provider = \"my.provider\"\n").unwrap();
+        let err = helper_overrides(home.path()).expect_err("an id with a dot");
+        assert!(err.contains("model_provider"), "{err}");
+
+        std::fs::write(
+            &config,
+            "model = \"m\"\nmodel_provider = \"proxy\"\n\
+             [model_providers.proxy]\n\
+             base_url = \"https://me:hunter2@proxy.example/v1\"\n\
+             env_key = \"PROXY_KEY\"\n",
+        )
+        .unwrap();
+        let logs = crate::test_support::LogCapture::start();
+        let err = helper_overrides(home.path()).expect_err("a base_url with a password");
+        let log = logs.text();
+        assert!(err.contains("model_providers.proxy.base_url"), "{err}");
+        assert!(
+            !err.contains("hunter2") && !log.contains("hunter2"),
+            "{err} {log}"
+        );
+        assert!(log.contains("model_providers.proxy.base_url"), "{log}");
     }
 
     #[test]
