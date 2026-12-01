@@ -5,7 +5,8 @@
 //! to the user, `askpass` is the program ssh runs to ask them, `state`
 //! holds the connection states and events the UI shows, and `manager` keeps
 //! one live connection per server: each connection's `link` owns its ssh
-//! processes, which `ssh_proc` runs. `probe` finds out what a server has.
+//! processes, which `ssh_proc` runs, and `masters` stops the masters when
+//! the app quits. `probe` finds out what a server has.
 //! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
 //! against the fake `ssh` in `testing`.
 
@@ -13,6 +14,7 @@ pub mod askpass;
 pub mod errors;
 mod link;
 pub mod manager;
+mod masters;
 pub mod model;
 pub mod probe;
 pub mod prompts;
@@ -25,3 +27,4 @@ pub mod store;
 pub(crate) mod testing;
 
 pub use manager::{CmdOutput, Lease, RemoteManager, RemoteManagerConfig};
+pub use masters::shutdown_masters;

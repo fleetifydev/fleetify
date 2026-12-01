@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout, Instant};
 
 use super::errors::{classify, stderr_tail, user_message, ErrorKind, RemoteError};
 use super::manager::{Done, Entry, Outcome, RemoteManager};
+use super::masters::{TrackedMaster, MASTERS};
 use super::prompts::TokenGuard;
 use super::ssh_cmd::{common_options, control_options, SshDest};
 use super::ssh_proc::{
@@ -46,6 +47,9 @@ enum Attempt {
 /// stderr, and the token its questions go under.
 struct Master {
     child: Option<Child>,
+    /// The master's pid, for [`super::masters::shutdown_masters`] while it
+    /// runs.
+    tracked: Option<TrackedMaster>,
     stderr: Collector,
     _token: TokenGuard,
 }
@@ -232,6 +236,8 @@ impl Link {
             Ok(child) => child,
             Err(e) => return Attempt::Failed(spawn_error(&e, &self.label)),
         };
+        // Quitting stops it from the moment it runs.
+        let tracked = sock.and(child.id()).map(|pid| MASTERS.track(pid));
         let mut stderr = Collector::start(child.stderr.take());
         let cancelled = || ssh_error(ErrorKind::Cancelled, &self.label, String::new());
         let mut deadline = Instant::now() + ssh.cfg.connect_wait;
@@ -267,6 +273,7 @@ impl Link {
                 {
                     return Attempt::Up(Box::new(Master {
                         child: None,
+                        tracked: None,
                         stderr,
                         _token: token,
                     }));
@@ -281,6 +288,7 @@ impl Link {
                 if ssh.master_up(&self.id, sock, &self.dest).await {
                     return Attempt::Up(Box::new(Master {
                         child: Some(child),
+                        tracked,
                         stderr,
                         _token: token,
                     }));
@@ -317,6 +325,8 @@ impl Link {
                 () = sleep(ssh.cfg.heartbeat) => false,
             };
             let gone = if exited {
+                // Reaped: its pid may soon be another process's.
+                master.tracked = None;
                 death_state(&master.stderr.finish().await, &self.label)
             } else {
                 let idle_after = ssh.cfg.idle_after;

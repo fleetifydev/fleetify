@@ -183,13 +183,16 @@ pub fn quit(app: &AppHandle, from: &str) {
 /// `AppHandle::exit` or restart. It drops the HEAD watchers, so quitting
 /// doesn't leak their file handles, stops in-chat logins still waiting on
 /// the browser, closes the backend's headless browser, so Chrome doesn't
-/// outlive the app, and marks the shutdown clean, so the next launch doesn't
-/// report a crash. A process that is killed (Task Manager, SIGKILL) skips
-/// it, which is what makes the flag a crash signal.
+/// outlive the app, stops the ssh masters of remote connections (the exit
+/// skips the `kill_on_drop` that stops them otherwise), and marks the
+/// shutdown clean, so the next launch doesn't report a crash. A process that
+/// is killed (Task Manager, SIGKILL) skips it, which is what makes the flag a
+/// crash signal.
 pub fn on_exit() {
     head_watcher::shutdown();
     pty::kill_piped();
     close_shared_browser();
+    fleetify_backend::services::remote::shutdown_masters();
     logging::mark_clean_shutdown();
 }
 

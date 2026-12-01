@@ -315,30 +315,36 @@ fn stale_socket(stderr: &str, sock: &Path) -> bool {
     })
 }
 
-/// Creates `dir` (mode 0700) when missing. An existing one must be a
-/// directory of this user that nobody else can open: the `/tmp` fallback
-/// lies in a shared directory.
+/// Creates `dir` (mode 0700) when missing. An existing one must be
+/// [private](is_private_dir): the `/tmp` fallback lies in a shared
+/// directory.
 #[cfg(unix)]
 pub(super) fn ensure_private_dir(dir: &Path) -> Result<(), RemoteError> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::DirBuilderExt;
     let shown = dir.display();
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .map_err(|e| RemoteError::Io(format!("Couldn't create {shown}: {e}")))?;
-    // SAFETY: getuid has no preconditions and can't fail.
-    let uid = unsafe { libc::getuid() };
-    // Not followed: a link planted in /tmp doesn't pass.
-    let private = std::fs::symlink_metadata(dir)
-        .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0);
-    if private {
+    if is_private_dir(dir) {
         Ok(())
     } else {
         Err(RemoteError::Io(format!(
             "Fleetify won't keep ssh connections in {shown}: the folder must be yours and private (chmod 700)."
         )))
     }
+}
+
+/// Whether `dir` is a directory of this user that nobody else can open.
+/// A link isn't followed: one planted in /tmp doesn't pass.
+#[cfg(unix)]
+pub(super) fn is_private_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: getuid has no preconditions and can't fail.
+    let uid = unsafe { libc::getuid() };
+    std::fs::symlink_metadata(dir)
+        .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0)
 }
 
 #[cfg(not(unix))]

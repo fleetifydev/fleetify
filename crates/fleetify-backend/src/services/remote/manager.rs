@@ -311,6 +311,10 @@ pub struct RemoteManager {
 impl RemoteManager {
     /// `_pool`: the app's database, which nothing here reads yet.
     pub fn new(_pool: SqlitePool, cfg: RemoteManagerConfig) -> Arc<Self> {
+        #[cfg(unix)]
+        if let Some(dir) = &cfg.control_dir {
+            super::masters::sweep(&cfg.ssh_program, dir);
+        }
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let broker = Arc::new(PromptBroker::new(events.clone()));
         Arc::new(Self {
@@ -626,6 +630,7 @@ impl RemoteManager {
 mod tests {
     use super::*;
     use crate::services::remote::errors::{user_message, ErrorKind};
+    use crate::services::remote::masters::MASTERS;
     use crate::services::remote::model::{ConnKind, DefaultMode, Policy};
     use crate::services::remote::probe::{AgentProbe, Platform};
     use crate::services::remote::prompts::{PromptKind, PromptRequest};
@@ -1192,6 +1197,113 @@ esac
         let lease = r.mgr.lease(&c, true).await.unwrap();
         assert_eq!(masters_started(&r.fake), 3, "{:?}", r.fake.calls());
         drop(lease);
+    }
+
+    #[tokio::test]
+    async fn a_master_is_tracked_while_it_runs() {
+        let r = rig(|_| {});
+        let c = conn("ok.test");
+        r.mgr.connect(&c, true).await.unwrap();
+        let pid = master_pid(&r.ctl).unwrap();
+        assert!(MASTERS.contains(pid), "quitting wouldn't stop it");
+        r.mgr.disconnect(&c.id).await;
+        assert!(!MASTERS.contains(pid), "a closed master is still tracked");
+    }
+
+    /// Set in the process [`run_alone`] starts.
+    const ALONE: &str = "FLEETIFY_REMOTE_TEST_ALONE";
+
+    /// Runs this module's test `name` by itself, in a process of its own:
+    /// for a test of something process-wide, which would reach the other
+    /// tests' masters.
+    fn run_alone(name: &str) {
+        let module = module_path!().split_once("::").map_or("", |(_, m)| m);
+        let test = format!("{module}::{name}");
+        let out = fleetify_core::process::command(std::env::current_exe().unwrap())
+            .args([test.as_str(), "--exact", "--test-threads=1", "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the test binary runs");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let report = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{test} failed alone:\n{report}");
+        assert!(stdout.contains("1 passed"), "{test} didn't run:\n{report}");
+    }
+
+    #[tokio::test]
+    async fn quitting_stops_every_master() {
+        if std::env::var_os(ALONE).is_none() {
+            return run_alone("quitting_stops_every_master");
+        }
+        let r = rig(|_| {});
+        r.mgr.connect(&twin("ok.test", "c-a"), true).await.unwrap();
+        r.mgr.connect(&twin("ok.test", "c-b"), true).await.unwrap();
+        let pids = live_masters(&r.ctl);
+        assert_eq!(pids.len(), 2, "{:?}", r.fake.calls());
+
+        crate::services::remote::shutdown_masters();
+        until("every master stopped", || {
+            pids.iter().all(|&pid| !running(pid))
+        })
+        .await;
+        // SIGTERM, not SIGKILL: each removed its socket on the way out.
+        let left: Vec<_> = std::fs::read_dir(&r.ctl)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| crate::services::remote::ssh_cmd::is_control_socket_name(name))
+            .collect();
+        assert!(left.is_empty(), "sockets left behind: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_new_manager_asks_the_masters_a_last_run_left_to_exit() {
+        use crate::services::remote::ssh_cmd::{control_options, control_path};
+        use std::os::unix::fs::DirBuilderExt;
+        let fake = fake_ssh();
+        let ctl = fake.dir().join("ctl");
+        std::fs::DirBuilder::new().mode(0o700).create(&ctl).unwrap();
+        let home = Path::new("/nonexistent-home");
+        let dest = SshDest::from_connection(&conn("ok.test")).args(home);
+        // The last run's master, still up.
+        let sock = control_path(&ctl, "c-old", &dest);
+        let mut args = control_options(&sock, true);
+        args.push("-N".into());
+        args.extend(dest);
+        let mut leftover = fleetify_core::process::tokio_command(&fake.program)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        until("the leftover master is up", || sock.exists()).await;
+        // Not Fleetify's sockets: left alone.
+        let link = ctl.join("f".repeat(40));
+        std::os::unix::fs::symlink(&sock, &link).unwrap();
+        std::fs::write(ctl.join("notes"), "").unwrap();
+
+        let mut cfg = RemoteManagerConfig::for_tests();
+        cfg.ssh_program = fake.program.clone();
+        cfg.control_dir = Some(ctl.clone());
+        let _mgr = RemoteManager::new(SqlitePool::connect_lazy("sqlite::memory:").unwrap(), cfg);
+        let exited = timeout(WAIT, leftover.wait()).await;
+        assert!(
+            exited.is_ok(),
+            "the leftover master stayed: {:?}",
+            fake.calls()
+        );
+        let calls = fake.calls();
+        let exit = format!("-o ControlPath={} -O exit x", sock.display());
+        assert!(calls.contains(&exit), "{calls:?}");
+        let link = link.display().to_string();
+        assert!(
+            !calls
+                .iter()
+                .any(|l| l.contains(&link) || l.contains("notes")),
+            "{calls:?}"
+        );
+        assert!(!sock.exists(), "the socket stayed behind");
     }
 
     #[tokio::test]
