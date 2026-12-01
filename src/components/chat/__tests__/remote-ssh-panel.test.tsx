@@ -149,6 +149,38 @@ describe("RemoteSshPanel", () => {
     expect(listServerDir).not.toHaveBeenCalled();
   });
 
+  it("opens the waiting sign-in from the picker", () => {
+    const focusPrompt = vi.fn();
+    useRemoteStore.setState({ focusPrompt });
+    showServers(view({ id: "c1", name: "staging" }));
+    vi.mocked(connectServer).mockReturnValue(new Promise(() => {}));
+    render(<RemoteSshPanel onPick={() => {}} />);
+
+    fireEvent.click(server("staging"));
+    act(() => useRemoteStore.setState({ states: { c1: { kind: "needs_you", prompt_id: "p1" } } }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(focusPrompt).toHaveBeenCalledWith("p1");
+  });
+
+  it("offers the sign-in a reconnect waits on while a folder is shown", async () => {
+    const focusPrompt = vi.fn();
+    useRemoteStore.setState({ focusPrompt });
+    showServers(view({ id: "c1", name: "staging", state: CONNECTED }));
+    serverFolders({ "(default)": APP });
+    render(<RemoteSshPanel onPick={() => {}} />);
+    fireEvent.click(server("staging"));
+    await screen.findByRole("button", { name: "src" });
+
+    // The connection dropped; its reconnect asks in the background.
+    act(() => useRemoteStore.setState({ states: { c1: { kind: "needs_you", prompt_id: "p2" } } }));
+    expect(screen.getByText("Waiting for you to sign in…")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(focusPrompt).toHaveBeenCalledWith("p2");
+    expect(screen.getByRole("button", { name: "src" })).toBeInTheDocument();
+  });
+
   it("navigates into folders and back up", async () => {
     showServers(view({ id: "c1", name: "staging", state: CONNECTED }));
     serverFolders({ "(default)": APP, "/srv/app": APP, "/srv/app/src": SRC, "/srv": { path: "/srv", entries: [] } });

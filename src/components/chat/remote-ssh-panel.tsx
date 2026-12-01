@@ -5,8 +5,9 @@
  *
  * It lists the servers with their state, and "Manage servers…" opens
  * Settings → Remote. Picking a server connects it unless it is connected
- * (ssh's questions come up in the app's prompt dialog), then lists its
- * default folder, else its home, to browse from. A folder that fails to
+ * (ssh's questions come up in the app's prompt dialog; "Sign in" opens one
+ * a reconnect waits on), then lists its default folder, else its home, to
+ * browse from. A folder that fails to
  * open leaves the last one listed in view, under the error. Only the latest
  * request's answer is shown: a slow listing for a folder or server the user
  * has left is dropped.
@@ -56,6 +57,7 @@ export function RemoteSshPanel({ onPick }: {
   const states = useRemoteStore((s) => s.states);
   const loaded = useRemoteStore((s) => s.loaded);
   const refresh = useRemoteStore((s) => s.refresh);
+  const focusPrompt = useRemoteStore((s) => s.focusPrompt);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [browsing, setBrowsing] = useState<Browsing | null>(null);
   /** Bumped by each request and by going back: an older request's answer is dropped. */
@@ -171,10 +173,13 @@ export function RemoteSshPanel({ onPick }: {
       </div>
       {retry && !status && <Note>{retry}</Note>}
 
-      {status?.kind === "busy" && (
-        state.kind === "needs_you"
-          ? <Note icon={<KeyRound size={11} aria-hidden />}>Waiting for you to sign in…</Note>
-          : <Note icon={<Loader2 size={11} aria-hidden className="spin" />}>{status.connecting ? "Connecting…" : "Loading…"}</Note>
+      {state.kind === "needs_you" ? (
+        <Note icon={<KeyRound size={11} aria-hidden />}>
+          Waiting for you to sign in…
+          <NoteButton onClick={() => focusPrompt(state.prompt_id)}>Sign in</NoteButton>
+        </Note>
+      ) : status?.kind === "busy" && (
+        <Note icon={<Loader2 size={11} aria-hidden className="spin" />}>{status.connecting ? "Connecting…" : "Loading…"}</Note>
       )}
       {status?.kind === "failed" && (
         <Note error>
