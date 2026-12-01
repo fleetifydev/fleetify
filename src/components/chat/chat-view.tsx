@@ -20,6 +20,7 @@ import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { neutralizeDirectives } from "@/lib/directives";
 import { introNameFrom, renameSession } from "@/lib/session-titles";
+import { runGoalOnFreshAgent } from "@/lib/fleet-hub";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
@@ -2837,14 +2838,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                                   : window.prompt("Project folder path");
                                 if (!folder) return;
                                 setDelegatePhase("planning");
-                                const agent = await createSession({
-                                  title: folderName(folder) || "Fleet Agent",
-                                  project_path: folder,
-                                  tool: "claude-code",
-                                  permission_mode: "bypassPermissions",
-                                });
-                                const r = await delegateFleet([{ target_id: agent.id, task: delegateGoal }]);
-                                setActiveBatch(r.batch_id);
+                                // The user's own click: an approved batch.
+                                setActiveBatch(await runGoalOnFreshAgent(folder, delegateGoal));
                                 setDelegatePhase("tracking");
                               } catch {
                                 setDelegatePhase("preview");
