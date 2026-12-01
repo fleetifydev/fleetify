@@ -530,7 +530,7 @@ pub async fn update_from_git(
     //    that is someone else's entry is skipped, never overwritten. A server
     //    the new version no longer ships loses its stored sign-in.
     //    A plugin that is turned off stays off: its files aren't written.
-    let (materialization, written) = if super::state::get(install_id).master_enabled {
+    let (materialization, written) = if super::state::toggles().is_enabled(install_id) {
         materialize_providers(&m.name, &install_path, &m.providers)
     } else {
         (serde_json::Map::new(), Vec::new())
@@ -1569,6 +1569,45 @@ mod tests {
             assert!(left.is_empty(), "{} still holds {left:?}", dir.display());
         }
         assert!(backups().iter().any(|(_, t)| t == "edited"));
+    }
+
+    /// With a state file that can't be read, an update counts the plugin
+    /// as off and writes none of its files.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_update_with_an_unreadable_state_file_writes_no_files() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestHome::new(home.path());
+
+        let src = tempfile::tempdir().unwrap();
+        write_full_plugin(src.path(), "0.1.0");
+        let repo_url = commit_all(src.path(), "v0.1.0");
+        install_from_git(&repo_url, "demo", &Default::default(), &Approval::default())
+            .await
+            .unwrap();
+        let skill = home.path().join(".claude/skills/demo-s");
+        std::fs::remove_dir_all(&skill).unwrap();
+        std::fs::write(
+            fleetify_core::fleetify_home().join("plugin_state.json"),
+            r#"{"demo": {"master_enabled": true},}"#,
+        )
+        .unwrap();
+        write_full_plugin(src.path(), "0.2.0");
+        commit_all(src.path(), "v0.2.0");
+        let attended = Approval {
+            attended: true,
+            ..Default::default()
+        };
+        update_from_git("demo", &repo_url, "demo", &attended)
+            .await
+            .unwrap();
+        assert!(
+            !skill.exists(),
+            "an unreadable state counts the plugin as off"
+        );
     }
 
     /// Installs made before their files and servers were recorded get them

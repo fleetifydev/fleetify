@@ -512,12 +512,14 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         // Sign-ins stored before secrets were bound get bound, once, to the
         // server their name points at now, except under a name a plugin
         // owns: those sign in again.
-        let plugin_owned = services::plugins::state::load()
-            .plugins
-            .into_values()
-            .flat_map(|st| st.mcp_servers.unwrap_or_default())
+        // `is_plugin_owned` fails closed when the plugin state can't be read.
+        let registry = services::mcp_registry::list_all();
+        let plugin_owned = registry
+            .keys()
+            .filter(|name| services::plugins::state::is_plugin_owned(name))
+            .cloned()
             .collect();
-        services::mcp_secrets::bind_unbound(&services::mcp_registry::list_all(), &plugin_owned);
+        services::mcp_secrets::bind_unbound(&registry, &plugin_owned);
     }
 
     let router = app(state, ui, policy);
