@@ -1798,6 +1798,7 @@ pub async fn git_create_pr(
     #[allow(non_snake_case)] featureBranch: Option<String>,
     tool: Option<String>,
     method: Option<String>,
+    user_initiated: Option<bool>,
 ) -> serde_json::Value {
     // Settings → General → Attribution, read fresh for every PR so a change
     // applies without a restart. No data dir → the default (on).
@@ -1816,6 +1817,10 @@ pub async fn git_create_pr(
         tool.as_deref(),
         method.as_deref(),
         attribution,
+        // Set by the Create PR button and the PR dialog only; the PR the
+        // strip opens on its own, and a caller that doesn't say, run as
+        // Fleetify's own.
+        user_initiated == Some(true),
     )
     .await
 }
@@ -2025,7 +2030,17 @@ pub async fn git_apply_recovery(
     };
 
     let args_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let (rc, out, err) = git::run(
+    // The pull and pushes the user picks run as theirs (hooks, their ssh
+    // command and credentials); a command text from elsewhere doesn't, and a
+    // push of it to a repository on disk runs none of that repository's
+    // hooks (`fleetify_core::git`'s receive-pack).
+    let profile = if action == "custom-command" {
+        fleetify_core::git::Profile::Fleetify
+    } else {
+        fleetify_core::git::Profile::UserAction
+    };
+    let (rc, out, err) = git::run_as(
+        profile,
         &bin,
         &args_ref,
         &folder_pb,
@@ -2101,7 +2116,10 @@ pub async fn git_apply_preflight_fix(
     }
 
     if action == "abort-rebase" {
-        let (rc, out, err) = git::run(
+        // The user's fix from the preflight dialog: a checkout, with the
+        // repo's hooks and filters.
+        let (rc, out, err) = git::run_as(
+            fleetify_core::git::Profile::UserAction,
             "git",
             &["rebase", "--abort"],
             &folder_pb,
@@ -2128,26 +2146,42 @@ pub async fn git_diff_summary_simple(
 ) -> serde_json::Value {
     use serde_json::json;
     let base = base_branch.unwrap_or_else(|| "main".to_string());
+    if let Some(bad) = git::bad_branch_name(&base) {
+        return bad;
+    }
     let folder_pb = PathBuf::from(&folder);
     let range_dot3 = format!("{base}...HEAD");
     let range_dot2 = format!("{base}..HEAD");
     let (rc_f, files, _) = git::run(
         "git",
-        &["diff", "--name-status", &range_dot3],
+        &[
+            "diff",
+            "--name-status",
+            "--end-of-options",
+            &range_dot3,
+            "--",
+        ],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
     .await;
     let (rc_l, log, _) = git::run(
         "git",
-        &["log", "--oneline", "--no-decorate", &range_dot2],
+        &[
+            "log",
+            "--oneline",
+            "--no-decorate",
+            "--end-of-options",
+            &range_dot2,
+            "--",
+        ],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
     .await;
     let (rc_s, stat, _) = git::run(
         "git",
-        &["diff", "--shortstat", &range_dot3],
+        &["diff", "--shortstat", "--end-of-options", &range_dot3, "--"],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
@@ -4898,8 +4932,8 @@ mod tests {
             == 0
     }
 
-    /// A repository at `<tmp>/proj` with one commit, holding a bare
-    /// repository in a folder of each of `names`, committed too, whose
+    /// A repository at `<tmp>/proj` with one commit, of a file and of a bare
+    /// repository in a folder of each of `names`, whose
     /// `pre-receive` hook creates `marker`. `None` without a usable git.
     #[cfg(unix)]
     async fn repo_with_bare_folders(
@@ -4927,6 +4961,7 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        std::fs::write(repo.join("readme.txt"), "a project\n").unwrap();
         assert!(git_ok(&["add", "-A"], &repo).await);
         assert!(git_ok(&["commit", "-q", "-m", "vendored"], &repo).await);
         Some(repo)
@@ -4985,6 +5020,52 @@ mod tests {
         let pushed = git_apply_recovery(folder, "set-upstream".into(), None, None).await;
         assert_eq!(pushed["ok"], true, "{pushed}");
         assert!(!marker.exists(), "a committed repository's hook ran");
+    }
+
+    /// A custom recovery runs as Fleetify's own: its push to a repository on
+    /// disk runs none of that repository's hooks. A named action runs as the
+    /// user's, and its push does run them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_custom_recovery_push_runs_as_fleetifys_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("hook-ran");
+        let Some(repo) = repo_with_bare_folders(tmp.path(), &[], &marker).await else {
+            return; // no usable git here
+        };
+        let remote = tmp.path().join("remote.git");
+        std::fs::create_dir(&remote).unwrap();
+        assert!(git_ok(&["init", "--bare", "-q"], &remote).await);
+        let hook = remote.join("hooks").join("pre-receive");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            git_ok(
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+                &repo
+            )
+            .await
+        );
+        let folder = repo.to_string_lossy().into_owned();
+
+        let custom = git_apply_recovery(
+            folder.clone(),
+            "custom-command".into(),
+            None,
+            Some("git push origin HEAD".into()),
+        )
+        .await;
+        assert_eq!(custom["ok"], true, "{custom}");
+        assert!(!marker.exists(), "the custom push ran the remote's hook");
+
+        assert!(git_ok(&["commit", "-q", "--allow-empty", "-m", "next"], &repo).await);
+        let named = git_apply_recovery(folder, "set-upstream".into(), None, None).await;
+        assert_eq!(named["ok"], true, "{named}");
+        assert!(
+            marker.exists(),
+            "the user's push ran none of the remote's hooks"
+        );
     }
 
     /// A remote section that sets no URL, here `remote.origin.prune` alone,

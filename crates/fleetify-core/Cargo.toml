@@ -34,6 +34,9 @@ tokio = ["dep:tokio"]
 # FLEETIFY_HOME is unset or empty, so no test makes the helper folder in the
 # developer's own Fleetify home. Never part of a normal build.
 test-pinned-home = []
+# `git::trap`, a repository whose config names commands, for the git tests of
+# the crates that run git.
+test-support = []
 tls = ["dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots", "reqwest/rustls-tls"]
 
 [dev-dependencies]

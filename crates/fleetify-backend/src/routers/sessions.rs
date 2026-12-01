@@ -1171,10 +1171,14 @@ async fn git_working_diff(cwd: &str) -> WorkingDiff {
             is_repo: false,
         };
     }
-    let inside = fleetify_core::process::tokio_command("git")
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(cwd)
-        .output()
+    let dir = Some(std::path::Path::new(cwd));
+    let git = |args: &'static [&'static str]| async move {
+        fleetify_core::git::tokio_command(dir, args)
+            .await?
+            .output()
+            .await
+    };
+    let inside = git(&["rev-parse", "--is-inside-work-tree"])
         .await
         .map(|o| o.status.success())
         .unwrap_or(false);
@@ -1185,10 +1189,7 @@ async fn git_working_diff(cwd: &str) -> WorkingDiff {
             is_repo: false,
         };
     }
-    let mut diff = fleetify_core::process::tokio_command("git")
-        .args(["diff"])
-        .current_dir(cwd)
-        .output()
+    let mut diff = git(&["diff"])
         .await
         .ok()
         .filter(|o| o.status.success())
@@ -1198,10 +1199,7 @@ async fn git_working_diff(cwd: &str) -> WorkingDiff {
     if diff.len() > CAP {
         diff = format!("{}\n… (diff truncated)", trunc(&diff, CAP));
     }
-    let file_count = fleetify_core::process::tokio_command("git")
-        .args(["diff", "--name-only"])
-        .current_dir(cwd)
-        .output()
+    let file_count = git(&["diff", "--name-only"])
         .await
         .ok()
         .filter(|o| o.status.success())
@@ -2671,6 +2669,19 @@ mod tests {
         let cleared = clear_unlinked(&st.auth.pool, "row").await.unwrap();
 
         assert_eq!(cleared, Cleared::Gone);
+    }
+
+    /// The session's diff card runs git in the session's folder: none of the
+    /// commands that folder's git config names runs.
+    #[tokio::test]
+    async fn the_diff_card_runs_no_command_the_folders_git_config_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
+        let r = git_working_diff(trap.repo.to_str().unwrap()).await;
+        assert!(r.is_repo);
+        assert_eq!(r.file_count, 4);
+        assert!(r.diff.contains("+two"), "{}", r.diff);
+        trap.assert_untouched("the diff card");
     }
 
     #[tokio::test]
