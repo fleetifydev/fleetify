@@ -85,6 +85,70 @@ pub struct AntigravitySdkBridge {
     aborted: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// What one turn's request to the sidecar is built from.
+struct TurnRequest<'a> {
+    prompt: &'a str,
+    model: &'a str,
+    api_key: &'a str,
+    conversation_id: Option<&'a str>,
+    agent_cwd: &'a str,
+    mode: &'a str,
+    mcp_servers: &'a Value,
+    system_instructions: Option<&'a str>,
+    session_id: &'a str,
+}
+
+/// The one JSON request a turn's sidecar reads from stdin. It carries the
+/// fleet env (the session, backend URL and internal secret) for the script
+/// to give to the servers `to_sdk_mcp_servers` marked `fleet`, and to no
+/// other: in the sidecar's own environment it would reach the agent's
+/// children and every MCP server the SDK starts.
+fn turn_request(r: TurnRequest<'_>) -> Value {
+    let fleet_env: serde_json::Map<String, Value> =
+        crate::services::internal_auth::sidecar_env(r.session_id)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), Value::String(v)))
+            .collect();
+    json!({
+        "prompt": r.prompt,
+        "model": r.model,
+        "api_key": r.api_key,
+        "conversation_id": r.conversation_id,
+        "workspaces": [r.agent_cwd],
+        "mode": r.mode,
+        "mcp_servers": r.mcp_servers,
+        "fleet_env": fleet_env,
+        "system_instructions": r.system_instructions,
+    })
+}
+
+/// The sidecar process: `python <script>` in the agent's folder, its
+/// stdio piped. No FLEETIFY_* value is set on it (see [`turn_request`]).
+fn sidecar_command(
+    python: &std::path::Path,
+    script: &std::path::Path,
+    cwd: &str,
+    api_key: &str,
+) -> tokio::process::Command {
+    let mut command = fleetify_core::process::tokio_command(python);
+    command
+        .arg(script)
+        .current_dir(cwd)
+        .env("GEMINI_API_KEY", api_key)
+        // `PYTHONIOENCODING=utf-8` keeps Turkish/Unicode in the
+        // model's reply from crashing the sidecar on Windows
+        // (default cp1252 codec can't encode `ı` etc).
+        .env("PYTHONIOENCODING", "utf-8")
+        // Force unbuffered stdout so the per-token delta flush
+        // in the sidecar isn't held back by Python's default
+        // line-buffered tty heuristics when stdout is a pipe.
+        .env("PYTHONUNBUFFERED", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
 /// Translate a session's `permission_mode` (the existing field reused
 /// across CLI + HTTP + SDK providers as the tool-autonomy knob) into
 /// the wire value the SDK sidecar understands.
@@ -347,43 +411,19 @@ impl AntigravitySdkBridge {
                 })
                 .await;
 
-            let request = json!({
-                "prompt": prompt,
-                "model": model_out,
-                "api_key": api_key,
-                "conversation_id": cached_conv_id,
-                "workspaces": [agent_cwd.clone()],
-                "mode": autonomy_mode,
-                "mcp_servers": mcp_servers,
-                "system_instructions": system_instructions,
+            let request = turn_request(TurnRequest {
+                prompt: &prompt,
+                model: &model_out,
+                api_key: &api_key,
+                conversation_id: cached_conv_id.as_deref(),
+                agent_cwd: &agent_cwd,
+                mode: &autonomy_mode,
+                mcp_servers: &mcp_servers,
+                system_instructions: system_instructions.as_deref(),
+                session_id: &session_id_out,
             });
 
-            let mut command = fleetify_core::process::tokio_command(&python_path);
-            command
-                .arg(&script_path)
-                .current_dir(&agent_cwd)
-                .env("GEMINI_API_KEY", &api_key)
-                // `PYTHONIOENCODING=utf-8` keeps Turkish/Unicode in the
-                // model's reply from crashing the sidecar on Windows
-                // (default cp1252 codec can't encode `ı` etc).
-                .env("PYTHONIOENCODING", "utf-8")
-                // Force unbuffered stdout so the per-token delta flush
-                // in the sidecar isn't held back by Python's default
-                // line-buffered tty heuristics when stdout is a pipe.
-                .env("PYTHONUNBUFFERED", "1")
-                .env("FLEETIFY_SESSION_ID", &session_id_out)
-                .env(
-                    "FLEETIFY_BACKEND_URL",
-                    std::env::var("FLEETIFY_BACKEND_URL")
-                        .unwrap_or_else(|_| "http://127.0.0.1:8765".into()),
-                )
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-
-            if let Ok(secret) = std::env::var("FLEETIFY_INTERNAL_SECRET") {
-                command.env("FLEETIFY_INTERNAL_SECRET", secret);
-            }
+            let mut command = sidecar_command(&python_path, &script_path, &agent_cwd, &api_key);
 
             let mut child = match command.spawn() {
                 Ok(c) => c,
@@ -680,6 +720,49 @@ impl AntigravitySdkBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_turn_request(mcp_servers: &Value) -> Value {
+        turn_request(TurnRequest {
+            prompt: "hi",
+            model: "gemini-3.5-flash",
+            api_key: "AIza-k",
+            conversation_id: None,
+            agent_cwd: "/work",
+            mode: "chat",
+            mcp_servers,
+            system_instructions: None,
+            session_id: "sess-9",
+        })
+    }
+
+    #[test]
+    fn the_fleet_env_rides_the_request_not_the_sidecars_environment() {
+        let req = a_turn_request(&json!([]));
+        let secret = crate::services::internal_auth::internal_secret();
+        assert_eq!(req["fleet_env"]["FLEETIFY_INTERNAL_SECRET"], secret);
+        assert_eq!(req["fleet_env"]["FLEETIFY_SESSION_ID"], "sess-9");
+        assert_eq!(
+            req["fleet_env"]["FLEETIFY_BACKEND_URL"],
+            crate::services::internal_auth::backend_url()
+        );
+
+        // The Python process (and so the agent and every MCP server it
+        // starts) sets none of them; the secret is removed from what it
+        // would inherit.
+        let cmd = sidecar_command(
+            std::path::Path::new("python3"),
+            std::path::Path::new("/s/fleet-antigravity-sdk.py"),
+            "/work",
+            "AIza-k",
+        );
+        for (name, value) in cmd.as_std().get_envs() {
+            let name = name.to_string_lossy();
+            assert!(
+                !name.starts_with("FLEETIFY_") || value.is_none(),
+                "{name} is set on the sidecar process"
+            );
+        }
+    }
 
     #[test]
     fn rejected_gemini_keys_ask_for_a_new_key() {

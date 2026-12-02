@@ -65,8 +65,9 @@ pub fn router() -> Router<AppState> {
         .route("/accounts/http", axum::routing::get(http_accounts))
 }
 
-/// The memory routes' secret check, the one every route here makes:
-/// `X-Fleet-Internal` against the internal secret, in constant time.
+/// The secret check every route here makes: `X-Fleet-Internal` against
+/// `secret`, in constant time. Most routes take the internal secret the
+/// sidecars hold; the shell-only ones take `AppState::shell_secret`.
 fn check_internal_secret(headers: &HeaderMap, secret: &str) -> Result<(), ApiError> {
     let presented = headers
         .get("x-fleet-internal")
@@ -167,13 +168,8 @@ async fn http_accounts(
     State(st): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let presented = headers
-        .get("x-fleet-internal")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
-        return Err(ApiError::Forbidden("internal-secret mismatch".into()));
-    }
+    // Shell-only: the sidecars' secret doesn't open it.
+    check_internal_secret(&headers, &st.shell_secret)?;
     let rows = sqlx::query_as::<_, crate::models::account::Account>(
         "SELECT * FROM accounts WHERE kind = 'http'",
     )
@@ -212,13 +208,8 @@ async fn providers_reload(
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, ApiError> {
-    let presented = headers
-        .get("x-fleet-internal")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
-        return Err(ApiError::Forbidden("internal-secret mismatch".into()));
-    }
+    // Shell-only: the sidecars' secret doesn't open it.
+    check_internal_secret(&headers, &st.shell_secret)?;
     if let Some(Json(v)) = body {
         if let Some(obj) = v.get("keys").and_then(|k| k.as_object()) {
             let map: std::collections::HashMap<String, String> = obj
@@ -269,15 +260,9 @@ async fn routing_reload(
     headers: HeaderMap,
     Json(setup): Json<crate::services::routing::setup::RoutingSetup>,
 ) -> Result<Json<Value>, ApiError> {
-    // Same loopback-secret auth shape as `/dispatch` — constant-time
-    // compare so a known-prefix timing attack can't probe the secret.
-    let presented = headers
-        .get("x-fleet-internal")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
-        return Err(ApiError::Forbidden("internal-secret mismatch".into()));
-    }
+    // Shell-only, compared in constant time: the sidecars' secret doesn't
+    // open it.
+    check_internal_secret(&headers, &st.shell_secret)?;
 
     st.routing.reload_from_setup(setup);
     Ok(Json(json!({ "ok": true })))
@@ -834,13 +819,8 @@ async fn providers_warm_health(
     State(st): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let presented = headers
-        .get("x-fleet-internal")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
-        return Err(ApiError::Forbidden("internal-secret mismatch".into()));
-    }
+    // Shell-only: the sidecars' secret doesn't open it.
+    check_internal_secret(&headers, &st.shell_secret)?;
     crate::services::providers_health::warm_all(&st.http_health_cache).await;
     let cached = st.http_health_cache.get().await.unwrap_or_default();
     Ok(Json(json!({ "ok": true, "warmed": cached.len() })))
@@ -893,6 +873,9 @@ mod tests {
         );
     }
 
+    /// The shell's secret in every test app.
+    const SHELL_SECRET: &str = "shell-secret";
+
     async fn build_app(
         secret: &str,
     ) -> (
@@ -942,6 +925,7 @@ mod tests {
             app_cfg: cfg,
             sm,
             internal_secret: Arc::new(secret.to_string()),
+            shell_secret: Arc::new(SHELL_SECRET.to_string()),
             routing,
             permission_registry: Arc::new(
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),
@@ -1489,6 +1473,66 @@ mod tests {
         assert!(matches!(snap.get("deepseek"), Some(HealthSnapshot::NoKey)));
     }
 
+    /// The routes only the shell calls, and a body each accepts.
+    const SHELL_ROUTES: [(&str, &str, &str); 4] = [
+        ("POST", "/api/internal/providers/reload", "{}"),
+        (
+            "POST",
+            "/api/internal/routing/reload",
+            r#"{"enabled":false,"active_decision_router":"","active_proxy_gateway":"","resolved":{}}"#,
+        ),
+        ("POST", "/api/internal/providers/warm-health", ""),
+        ("GET", "/api/internal/accounts/http", ""),
+    ];
+
+    async fn status_of(
+        app: &axum::Router,
+        method: &str,
+        uri: &str,
+        body: &str,
+        secret: &str,
+    ) -> u16 {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("X-Fleet-Internal", secret)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        app.clone().oneshot(req).await.unwrap().status().as_u16()
+    }
+
+    #[tokio::test]
+    async fn the_shell_routes_refuse_the_sidecar_secret() {
+        let (app, _pool, _sm) = build_app("sidecar-secret").await;
+        for (method, uri, body) in SHELL_ROUTES {
+            assert_eq!(
+                status_of(&app, method, uri, body, "sidecar-secret").await,
+                403,
+                "{uri} must refuse the secret the sidecars hold"
+            );
+            // Past the check the warm-up would probe providers over the
+            // network, so it is only checked for refusing.
+            if uri.ends_with("/warm-health") {
+                continue;
+            }
+            assert_eq!(
+                status_of(&app, method, uri, body, SHELL_SECRET).await,
+                200,
+                "{uri} takes the shell's secret"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_sidecar_routes_refuse_the_shell_secret() {
+        let (app, _pool, _sm) = build_app("sidecar-secret").await;
+        let uri = "/api/internal/memory?caller_session_id=";
+        assert_eq!(status_of(&app, "GET", uri, "", SHELL_SECRET).await, 403);
+        // Past the check, the empty caller id is the answer.
+        assert_eq!(status_of(&app, "GET", uri, "", "sidecar-secret").await, 400);
+    }
+
     #[tokio::test]
     async fn providers_reload_rejects_missing_or_wrong_secret() {
         let (app, _pool, _sm) = build_app("correct-secret").await;
@@ -1520,7 +1564,7 @@ mod tests {
             .method("POST")
             .uri("/api/internal/providers/reload")
             .header("content-type", "application/json")
-            .header("X-Fleet-Internal", "s")
+            .header("X-Fleet-Internal", SHELL_SECRET)
             .body(Body::from("{}"))
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();

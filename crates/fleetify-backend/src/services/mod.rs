@@ -21,6 +21,7 @@ pub mod fleet_delegate;
 pub mod fleet_rules;
 pub mod haiku_breaker;
 pub mod haiku_client;
+pub mod internal_auth;
 pub mod library;
 pub mod mcp_auth;
 pub mod mcp_dispatch;

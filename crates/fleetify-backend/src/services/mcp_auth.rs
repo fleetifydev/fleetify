@@ -44,7 +44,7 @@ struct PendingState {
 }
 
 fn callback_base() -> String {
-    std::env::var("FLEETIFY_BACKEND_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".into())
+    crate::services::internal_auth::backend_url()
 }
 
 fn random_b64(bytes: usize) -> String {

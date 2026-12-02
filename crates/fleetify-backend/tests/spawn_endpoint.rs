@@ -113,7 +113,7 @@ async fn spawn_endpoints() {
         .await
         .unwrap();
     let caller_id = caller["id"].as_str().unwrap().to_string();
-    let secret = std::env::var("FLEETIFY_INTERNAL_SECRET").expect("secret in env after serve()");
+    let secret = fleetify_backend::services::internal_auth::internal_secret().to_string();
 
     // 4. K3 clamp: a `default` caller cannot spawn a `bypassPermissions`
     //    agent. The task is supplied so the gap check (which runs first)
