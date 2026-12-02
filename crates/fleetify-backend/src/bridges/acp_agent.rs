@@ -239,23 +239,25 @@ fn is_bypass(mode: &str) -> bool {
 }
 
 /// How to make the agent ask before acting, for a session: its ask mode and
-/// ask env when Fleet can ask the user (a permission dialog is wired, which
-/// chat dispatch does for every mode but the bypass ones and the staff
-/// agent), else neither, since every request would be refused with nobody to
-/// ask; Fleet's `plan` mode picks the agent's planning mode either way.
+/// ask env in every permission mode but the bypass ones. A request nobody
+/// can answer (no dialog: a dispatched task, the staff agent) is then
+/// refused, as OpenCode's bridge refuses it: the session's mode is never
+/// quietly widened. Fleet's `plan` mode takes the agent's planning mode, or
+/// its asking one when it has none (Goose), so writes still reach
+/// `verdict`, which denies them.
 fn ask_setup(
     profile: &AcpProfile,
     permission_mode: &str,
-    can_ask: bool,
 ) -> (Option<&'static str>, Option<(&'static str, &'static str)>) {
+    if is_bypass(permission_mode) {
+        return (None, None);
+    }
     let mode = if permission_mode == "plan" {
-        profile.plan_mode
-    } else if can_ask {
-        profile.ask_mode
+        profile.plan_mode.or(profile.ask_mode)
     } else {
-        None
+        profile.ask_mode
     };
-    (mode, profile.ask_env.filter(|_| can_ask))
+    (mode, profile.ask_env)
 }
 
 /// What Fleet's permission mode says about one tool call.
@@ -287,23 +289,19 @@ fn verdict(mode: &str, kind: &str) -> Verdict {
 /// option `kind` (`allow_once` / `allow_always` / `reject_once` /
 /// `reject_always`): agents name their options differently (`allow_once`,
 /// `once`, `accept`, `proceed_once`, …), but the kinds are the protocol's.
+/// An approval is for this one call, so only `allow_once` answers it: an
+/// `allow_always` would let the agent stop asking for the rest of its
+/// scope. A refusal may fall back to `reject_always`, the narrower side.
 fn pick_permission_option(options: &Value, approve: bool) -> Option<String> {
     let arr = options.as_array()?;
-    let (exact, prefix) = if approve {
-        ("allow_once", "allow")
+    let kind_is = |o: &&Value, k: &str| o.get("kind").and_then(|v| v.as_str()) == Some(k);
+    let chosen = if approve {
+        arr.iter().find(|o| kind_is(o, "allow_once"))?
     } else {
-        ("reject_once", "reject")
+        arr.iter()
+            .find(|o| kind_is(o, "reject_once"))
+            .or_else(|| arr.iter().find(|o| kind_is(o, "reject_always")))?
     };
-    let chosen = arr
-        .iter()
-        .find(|o| o.get("kind").and_then(|v| v.as_str()) == Some(exact))
-        .or_else(|| {
-            arr.iter().find(|o| {
-                o.get("kind")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|k| k.starts_with(prefix))
-            })
-        })?;
     chosen
         .get("optionId")
         .and_then(|v| v.as_str())
@@ -425,17 +423,27 @@ fn config_option<'a>(result: &'a Value, key: &str) -> Option<&'a Value> {
     })
 }
 
+/// A select-type config option's entries, flat: ACP lets `options` hold the
+/// entries themselves or groups of them (`{group, name, options: [...]}`).
+fn select_entries(opt: &Value) -> Vec<&Value> {
+    let Some(arr) = opt.get("options").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .flat_map(|o| match o.get("options").and_then(|v| v.as_array()) {
+            Some(group) => group.iter().collect::<Vec<_>>(),
+            None => vec![o],
+        })
+        .collect()
+}
+
 /// The values a select-type config option offers.
 fn option_values(opt: &Value) -> Vec<String> {
-    opt.get("options")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|o| o.get("value").and_then(|v| v.as_str()))
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
+    select_entries(opt)
+        .into_iter()
+        .filter_map(|o| o.get("value").and_then(|v| v.as_str()))
+        .map(String::from)
+        .collect()
 }
 
 /// The session modes the agent offers (`modes.availableModes[].id`).
@@ -528,22 +536,17 @@ fn parse_session_models(result: &Value) -> (String, Vec<ModelInfo>) {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let list = opt
-            .get("options")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|o| {
-                        let id = o.get("value").and_then(|v| v.as_str())?;
-                        let name = o.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-                        Some(ModelInfo {
-                            id: id.to_string(),
-                            name: name.to_string(),
-                        })
-                    })
-                    .collect()
+        let list: Vec<ModelInfo> = select_entries(opt)
+            .into_iter()
+            .filter_map(|o| {
+                let id = o.get("value").and_then(|v| v.as_str())?;
+                let name = o.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                Some(ModelInfo {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                })
             })
-            .unwrap_or_default();
+            .collect();
         return (current, list);
     }
     (String::new(), Vec::new())
@@ -659,6 +662,25 @@ fn failure_event(profile: &AcpProfile, error: &str, fallback: String) -> BridgeE
     }
 }
 
+/// How long a session's setup calls (`session/load`, `session/new`) may take:
+/// an agent can start its MCP servers there.
+const SETUP_TIMEOUT_SECS: u64 = 90;
+/// How long a mode or model switch may take.
+const SWITCH_TIMEOUT_SECS: u64 = 30;
+
+/// `call` with a deadline: an agent that answered `initialize` and then went
+/// quiet would otherwise hold the turn (and the bridge's state lock) forever.
+async fn bounded<T>(
+    profile: &AcpProfile,
+    what: &str,
+    secs: u64,
+    call: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::time::timeout(std::time::Duration::from_secs(secs), call)
+        .await
+        .map_err(|_| anyhow!("{} didn't answer `{what}` in {secs}s", profile.name))?
+}
+
 /// The error for an agent that never answered `initialize`.
 fn init_timeout(profile: &AcpProfile) -> anyhow::Error {
     anyhow!(
@@ -709,6 +731,8 @@ pub struct AcpAgentBridge {
     /// Per-tool allow/deny overrides (lower-cased), checked first.
     pub tool_overrides: std::collections::HashMap<String, String>,
     aborted: Arc<AtomicBool>,
+    /// Wakes a turn that has already sent its prompt when Stop comes.
+    abort_notify: Arc<tokio::sync::Notify>,
     state: Arc<Mutex<Option<State>>>,
 }
 
@@ -735,6 +759,7 @@ impl AcpAgentBridge {
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
+            abort_notify: Arc::new(tokio::sync::Notify::new()),
             state: Arc::new(Mutex::new(None)),
         }
     }
@@ -844,11 +869,7 @@ impl AcpAgentBridge {
         if let Some(name) = profile.secret_env {
             envs.push((name.to_string(), random_secret()));
         }
-        let (ask_mode, ask_env) = ask_setup(
-            profile,
-            &self.permission_mode,
-            self.permission_handler.is_some(),
-        );
+        let (ask_mode, ask_env) = ask_setup(profile, &self.permission_mode);
         if let Some((name, value)) = ask_env {
             envs.push((name.to_string(), value.to_string()));
         }
@@ -945,24 +966,46 @@ impl AcpAgentBridge {
             .resume_session_id
             .clone()
             .filter(|s| !s.is_empty() && can_load);
-        let (acp_session_id, setup) = match resume {
-            Some(rid) => match client
-                .call(
-                    "session/load",
-                    json!({ "sessionId": rid, "cwd": agent_cwd, "mcpServers": mcp_servers.clone() }),
+        // A load that times out ends the start (the agent has stopped
+        // answering); one it refuses promptly starts a fresh session.
+        let load = |rid: String| {
+            let params =
+                json!({ "sessionId": rid, "cwd": agent_cwd, "mcpServers": mcp_servers.clone() });
+            let client = client.clone();
+            async move {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(SETUP_TIMEOUT_SECS),
+                    client.call("session/load", params),
                 )
                 .await
-            {
-                Ok(resp) => (rid, resp),
-                Err(e) => {
+            }
+        };
+        let start_new = || {
+            bounded(
+                profile,
+                "session/new",
+                SETUP_TIMEOUT_SECS,
+                new_session(&client, &agent_cwd, mcp_servers.clone()),
+            )
+        };
+        let (acp_session_id, setup) = match resume {
+            Some(rid) => match load(rid.clone()).await {
+                Ok(Ok(resp)) => (rid, resp),
+                Ok(Err(e)) => {
                     tracing::warn!(target: "acp_agent", agent = profile.id, "session/load failed ({e}); starting fresh");
-                    match new_session(&client, &agent_cwd, mcp_servers).await {
+                    match start_new().await {
                         Ok(started) => started,
                         Err(e) => return Err(stderr_tail.explain(e, STREAM_CLOSED).await),
                     }
                 }
+                Err(_) => {
+                    return Err(anyhow!(
+                        "{} didn't answer `session/load` in {SETUP_TIMEOUT_SECS}s",
+                        profile.name
+                    ))
+                }
             },
-            None => match new_session(&client, &agent_cwd, mcp_servers).await {
+            None => match start_new().await {
                 Ok(started) => started,
                 Err(e) => return Err(stderr_tail.explain(e, STREAM_CLOSED).await),
             },
@@ -970,12 +1013,31 @@ impl AcpAgentBridge {
         let (mut current_model_id, mut available_models) = parse_session_models(&setup);
 
         // Make the agent ask before acting, or put it in its planning mode.
+        // The session's permission mode depends on it, so a mode that
+        // doesn't take ends the start rather than running the agent wider.
         if let Some(mode) = ask_mode {
-            if let Some((method, params)) = mode_request(&setup, &acp_session_id, mode) {
-                if let Err(e) = client.call(method, params).await {
-                    tracing::warn!(target: "acp_agent", agent = profile.id, "couldn't set mode {mode}: {e}");
-                }
-            }
+            let (method, params) =
+                mode_request(&setup, &acp_session_id, mode).ok_or_else(|| {
+                    anyhow!(
+                        "{} doesn't offer its `{mode}` mode, which this session's permission \
+                     mode needs",
+                        profile.name
+                    )
+                })?;
+            bounded(
+                profile,
+                method,
+                SWITCH_TIMEOUT_SECS,
+                client.call(method, params),
+            )
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "{} couldn't switch to its `{mode}` mode, which this session's \
+                         permission mode needs: {e:#}",
+                    profile.name
+                )
+            })?;
         }
 
         // The session's model, when it isn't already the agent's current one
@@ -988,7 +1050,14 @@ impl AcpAgentBridge {
             .filter(|m| available_models.is_empty() || available_models.iter().any(|x| x.id == *m))
         {
             let (method, params) = model_request(&setup, &acp_session_id, model);
-            match client.call(method, params).await {
+            match bounded(
+                profile,
+                method,
+                SWITCH_TIMEOUT_SECS,
+                client.call(method, params),
+            )
+            .await
+            {
                 Ok(resp) => {
                     let (current, list) = parse_session_models(&resp);
                     current_model_id = if current.is_empty() {
@@ -1063,32 +1132,16 @@ impl AcpAgentBridge {
         client
             .on_fs_read(Arc::new(move |params: Value| {
                 let root = read_root.clone();
-                Box::pin(async move {
-                    let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                    let target = super::acp::resolve_in_project(&root, path)?;
-                    let body = tokio::fs::read_to_string(&target)
-                        .await
-                        .map_err(|e| anyhow!("read {path}: {e}"))?;
-                    Ok(json!({ "content": body }))
-                })
+                Box::pin(async move { fs_read(&root, &params).await })
             }))
             .await;
         let write_root = project;
+        let write_mode = self.permission_mode.clone();
         client
             .on_fs_write(Arc::new(move |params: Value| {
                 let root = write_root.clone();
-                Box::pin(async move {
-                    let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                    let content = params.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                    let target = super::acp::resolve_in_project(&root, path)?;
-                    if let Some(parent) = target.parent() {
-                        let _ = tokio::fs::create_dir_all(parent).await;
-                    }
-                    tokio::fs::write(&target, content)
-                        .await
-                        .map_err(|e| anyhow!("write {path}: {e}"))?;
-                    Ok(json!({}))
-                })
+                let mode = write_mode.clone();
+                Box::pin(async move { fs_write(&root, &mode, &params).await })
             }))
             .await;
     }
@@ -1104,6 +1157,7 @@ impl AcpAgentBridge {
         let session_id = self.session_id.clone();
         let state_mu = self.state.clone();
         let aborted = self.aborted.clone();
+        let abort_notify = self.abort_notify.clone();
         let content = prompt_content(self.system_prompt.as_deref(), msg);
         let cold_starter = if state_mu.lock().await.is_none() {
             Some(self.cold_start_fut(ctx.account_env.clone(), ctx.container_mount_credentials))
@@ -1180,23 +1234,63 @@ impl AcpAgentBridge {
             }
 
             let cost_seen = Arc::new(Mutex::new(None::<f64>));
+            let model_seen: ModelSeen = Arc::new(Mutex::new(None));
             {
                 let tx = tx.clone();
                 let cost_seen = cost_seen.clone();
+                let model_seen = model_seen.clone();
                 let aborted = aborted.clone();
                 client
                     .on_session_update(Arc::new(move |params: Value| {
                         let tx = tx.clone();
                         let cost_seen = cost_seen.clone();
+                        let model_seen = model_seen.clone();
                         let aborted = aborted.clone();
                         Box::pin(async move {
-                            translate_session_update(params, &tx, &cost_seen, &aborted).await;
+                            translate_session_update(
+                                params,
+                                &tx,
+                                &cost_seen,
+                                &aborted,
+                                &model_seen,
+                            )
+                            .await;
                         })
                     }))
                     .await;
             }
 
-            let prompt_res = client.session_prompt(&acp_sid, content).await;
+            // Stop may come at any point: before the prompt goes out (then it
+            // never does), or after (then the turn is cancelled). Registered
+            // before the flag is read, so a Stop between the two still wakes
+            // the turn once its prompt is out.
+            let stop = abort_notify.notified();
+            tokio::pin!(stop);
+            stop.as_mut().enable();
+            if aborted.load(Ordering::SeqCst) {
+                done(tx).await;
+                return;
+            }
+            let prompt = client.session_prompt(&acp_sid, content);
+            tokio::pin!(prompt);
+            let prompt_res = tokio::select! {
+                biased;
+                res = &mut prompt => res,
+                _ = &mut stop => {
+                    let _ = client.session_cancel(&acp_sid).await;
+                    prompt.await
+                }
+            };
+            if let Some((current, list)) = model_seen.lock().await.take() {
+                if let Some(s) = state_mu.lock().await.as_mut() {
+                    if !current.is_empty() {
+                        s.current_model_id = current;
+                    }
+                    if !list.is_empty() {
+                        s.available_models = list;
+                    }
+                }
+            }
 
             // Cost: the agent's own running total when it reports one,
             // else priced from the turn's tokens.
@@ -1255,6 +1349,9 @@ impl AcpAgentBridge {
     /// Cancel the running prompt (ACP `session/cancel`).
     pub async fn abort(&self) {
         self.aborted.store(true, Ordering::SeqCst);
+        // The turn may not have sent its prompt yet; it reads the flag
+        // before it does, and this wakes it once it has.
+        self.abort_notify.notify_waiters();
         if let Some(st) = self.state.lock().await.as_ref() {
             let _ = st.client.session_cancel(&st.acp_session_id).await;
         }
@@ -1278,6 +1375,7 @@ impl AcpAgentBridge {
             permission_handler: self.permission_handler.clone(),
             tool_overrides: self.tool_overrides.clone(),
             aborted: Arc::new(AtomicBool::new(false)),
+            abort_notify: Arc::new(tokio::sync::Notify::new()),
             state: self.state.clone(),
         };
         Box::pin(async move { bridge.cold_start(account_env, mount_credentials).await })
@@ -1299,6 +1397,54 @@ async fn new_session(client: &AcpClient, cwd: &str, mcp_servers: Value) -> Resul
         .map(String::from)
         .ok_or_else(|| anyhow!("session/new: missing sessionId"))?;
     Ok((sid, resp))
+}
+
+/// `fs/read_text_file`: the file, held to the project, from its 1-based
+/// `line` for `limit` lines when the agent asks for a range.
+async fn fs_read(root: &str, params: &Value) -> Result<Value> {
+    let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let target = super::acp::resolve_in_project(root, path)?;
+    let body = tokio::fs::read_to_string(&target)
+        .await
+        .map_err(|e| anyhow!("read {path}: {e}"))?;
+    let line = params.get("line").and_then(|v| v.as_u64());
+    let limit = params.get("limit").and_then(|v| v.as_u64());
+    Ok(json!({ "content": line_range(&body, line, limit) }))
+}
+
+/// Lines `line..line+limit` (1-based) of `body`, line endings kept; the
+/// whole of it when neither is given.
+fn line_range(body: &str, line: Option<u64>, limit: Option<u64>) -> String {
+    if line.is_none() && limit.is_none() {
+        return body.to_string();
+    }
+    let skip = line.unwrap_or(1).max(1) - 1;
+    let lines = body.split_inclusive('\n').skip(skip as usize);
+    match limit {
+        Some(n) => lines.take(n as usize).collect(),
+        None => lines.collect(),
+    }
+}
+
+/// `fs/write_text_file`: held to the project, and refused when the
+/// session's permission mode denies edits (`plan`) — the agent's own
+/// permission request isn't the only way a write can arrive.
+async fn fs_write(root: &str, mode: &str, params: &Value) -> Result<Value> {
+    let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    if verdict(mode, "edit") == Verdict::Deny {
+        return Err(anyhow!(
+            "this session's permission mode ({mode}) doesn't allow writing {path}"
+        ));
+    }
+    let content = params.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    let target = super::acp::resolve_in_project(root, path)?;
+    if let Some(parent) = target.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    tokio::fs::write(&target, content)
+        .await
+        .map_err(|e| anyhow!("write {path}: {e}"))?;
+    Ok(json!({}))
 }
 
 /// The models an agent offers, from a throwaway session (no MCP servers):
@@ -1343,11 +1489,18 @@ pub async fn list_models(profile: &'static AcpProfile, cwd: &str) -> Result<Vec<
 
 // ─── session/update → BridgeEvent ────────────────────────────────────────
 
+/// What a turn's `config_option_update` said about the session's model:
+/// `(current, list)`, applied to the bridge's state once the turn ends (a
+/// handler runs in the client's read loop, where taking the state lock could
+/// wait on a call that loop has to answer).
+type ModelSeen = Arc<Mutex<Option<(String, Vec<ModelInfo>)>>>;
+
 async fn translate_session_update(
     params: Value,
     tx: &mpsc::Sender<BridgeEvent>,
     cost_total: &Arc<Mutex<Option<f64>>>,
     aborted: &Arc<AtomicBool>,
+    model_seen: &ModelSeen,
 ) {
     if aborted.load(Ordering::SeqCst) {
         return;
@@ -1488,6 +1641,9 @@ async fn translate_session_update(
             // The agent changed its model by itself (a fallback, a `/model`
             // command): keep the picker in step.
             let (current, list) = parse_session_models(&update);
+            if !list.is_empty() || !current.is_empty() {
+                *model_seen.lock().await = Some((current.clone(), list.clone()));
+            }
             if !list.is_empty() {
                 let _ = tx
                     .send(BridgeEvent::AvailableModels {
@@ -1547,11 +1703,13 @@ mod tests {
             pick_permission_option(&options, false).as_deref(),
             Some("reject")
         );
-        // Only an "always" allow on offer: take it rather than refuse.
+        // Only an "always" allow on offer: a one-call approval mustn't
+        // become a remembered grant, so the answer is `cancelled`.
         let only_always = json!([{"optionId": "a", "kind": "allow_always"}]);
+        assert_eq!(pick_permission_option(&only_always, true), None);
         assert_eq!(
-            pick_permission_option(&only_always, true).as_deref(),
-            Some("a")
+            permission_outcome(&only_always, true),
+            json!({"outcome": {"outcome": "cancelled"}})
         );
         // Nothing to reject with: cancel.
         assert_eq!(
@@ -1683,28 +1841,76 @@ mod tests {
     }
 
     #[test]
-    fn agents_are_made_to_ask_only_when_someone_can_answer() {
+    fn grouped_select_options_are_read_like_flat_ones() {
+        let result = json!({"configOptions": [
+            {"id": "model", "category": "model", "currentValue": "m1", "options": [
+                {"group": "fast", "name": "Fast", "options": [
+                    {"value": "m1", "name": "Model 1"},
+                ]},
+                {"value": "m2", "name": "Model 2"},
+            ]},
+            {"id": "mode", "category": "mode", "options": [
+                {"group": "g", "name": "G", "options": [{"value": "plan", "name": "Plan"}]},
+            ]},
+        ]});
+        let (current, models) = parse_session_models(&result);
+        assert_eq!(current, "m1");
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["m1", "m2"]
+        );
+        assert!(mode_request(&result, "s", "plan").is_some());
+    }
+
+    #[test]
+    fn reads_honor_a_requested_line_range() {
+        let body = "one\ntwo\nthree\n";
+        assert_eq!(line_range(body, None, None), body);
+        assert_eq!(line_range(body, Some(2), Some(1)), "two\n");
+        assert_eq!(line_range(body, Some(2), None), "two\nthree\n");
+        assert_eq!(line_range(body, None, Some(1)), "one\n");
+        assert_eq!(line_range(body, Some(9), Some(1)), "");
+    }
+
+    #[tokio::test]
+    async fn a_plan_session_refuses_file_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "before").unwrap();
+        let params = json!({"path": file.to_string_lossy(), "content": "after"});
+        assert!(fs_write(&root, "plan", &params).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+        // Other modes write (the agent's own request already went through
+        // `verdict`).
+        fs_write(&root, "default", &params).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+        // And never outside the project.
+        let outside = json!({"path": format!("{root}/../x.txt"), "content": "no"});
+        assert!(fs_write(&root, "default", &outside).await.is_err());
+    }
+
+    #[test]
+    fn agents_are_made_to_ask_in_every_mode_but_bypass() {
         let kilo = profile("kilo-cli").unwrap();
         let goose = profile("goose").unwrap();
-        // A dialog is wired: Kilo gets its overlay, Goose its asking mode.
+        // Kilo gets its overlay, Goose its asking mode — with or without a
+        // dialog: an unanswered request is refused, never skipped.
         assert_eq!(
-            ask_setup(kilo, "default", true),
+            ask_setup(kilo, "default"),
             (None, Some(("KILO_PERMISSION", KILO_ASK)))
         );
+        assert_eq!(ask_setup(goose, "acceptEdits"), (Some("approve"), None));
+        // The bypass modes run the agent as it is.
+        assert_eq!(ask_setup(kilo, "bypassPermissions"), (None, None));
+        assert_eq!(ask_setup(goose, "dontAsk"), (None, None));
+        // Plan mode: the planning mode, or the asking one for an agent with
+        // none, so `verdict` sees (and denies) its writes.
         assert_eq!(
-            ask_setup(goose, "acceptEdits", true),
-            (Some("approve"), None)
-        );
-        // Bypass modes and the staff agent run without one: nothing that
-        // would only end in refusals.
-        assert_eq!(ask_setup(kilo, "bypassPermissions", false), (None, None));
-        assert_eq!(ask_setup(goose, "default", false), (None, None));
-        // Plan mode picks the planning mode either way.
-        assert_eq!(ask_setup(kilo, "plan", false), (Some("plan"), None));
-        assert_eq!(
-            ask_setup(kilo, "plan", true),
+            ask_setup(kilo, "plan"),
             (Some("plan"), Some(("KILO_PERMISSION", KILO_ASK)))
         );
+        assert_eq!(ask_setup(goose, "plan"), (Some("approve"), None));
         // The overlay is the JSON Kilo merges over its permission config.
         let overlay: Value = serde_json::from_str(KILO_ASK).unwrap();
         assert_eq!(overlay["bash"], "ask");
@@ -1788,6 +1994,7 @@ mod tests {
                 &tx,
                 &cost,
                 &aborted,
+                &Arc::new(Mutex::new(None)),
             )
             .await;
         }
