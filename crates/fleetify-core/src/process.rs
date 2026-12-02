@@ -16,7 +16,8 @@
 //!
 //! The workspace's `clippy.toml` disallows `std::process::Command::new` and
 //! `tokio::process::Command::new`, so every child process in the workspace
-//! starts from one of these two.
+//! starts from one of these two. Both also drop [`INTERNAL_SECRET_ENV`] from
+//! what the child inherits.
 
 use std::ffi::OsStr;
 
@@ -25,8 +26,14 @@ use std::ffi::OsStr;
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// The variable the fleet sidecars read the backend's loopback secret from.
+/// [`command`] removes it from what a child inherits, so the secret reaches
+/// only the processes it is handed to by name.
+pub const INTERNAL_SECRET_ENV: &str = "FLEETIFY_INTERNAL_SECRET";
+
 /// A [`std::process::Command`] for `program` that, on Windows, starts it
-/// without a console window (see [the module docs](crate::process)).
+/// without a console window (see [the module docs](crate::process)), and
+/// that doesn't inherit [`INTERNAL_SECRET_ENV`].
 ///
 /// `creation_flags` replaces the flags rather than adding to them, so a caller
 /// that needs another flag passes it together with `CREATE_NO_WINDOW`.
@@ -35,6 +42,9 @@ pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     hide_console_window(&mut command);
     look_programs_up_on_path_only(&mut command);
+    // Inherited from nowhere: a sidecar that needs it gets it set by name,
+    // which overrides this removal.
+    command.env_remove(INTERNAL_SECRET_ENV);
     command
 }
 
@@ -128,6 +138,37 @@ mod tests {
                 .any(|(k, v)| k == name && v == Some(OsStr::new(value))),
             "{name} isn't set"
         );
+    }
+
+    #[test]
+    fn no_child_inherits_the_internal_secret() {
+        let command = command("git");
+        let secret = command
+            .get_envs()
+            .find(|(name, _)| *name == INTERNAL_SECRET_ENV)
+            .expect("the secret's variable is removed from what the child inherits");
+        assert_eq!(secret.1, None);
+    }
+
+    #[test]
+    fn a_caller_can_still_hand_the_secret_to_a_sidecar() {
+        let mut command = command("fleet-memory-mcp");
+        command.env(INTERNAL_SECRET_ENV, "s");
+        let secret = command
+            .get_envs()
+            .find(|(name, _)| *name == INTERNAL_SECRET_ENV)
+            .unwrap();
+        assert_eq!(secret.1, Some(OsStr::new("s")));
+    }
+
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn tokio_command_drops_the_internal_secret_too() {
+        let command = tokio_command("git");
+        assert!(command
+            .as_std()
+            .get_envs()
+            .any(|(name, value)| name == INTERNAL_SECRET_ENV && value.is_none()));
     }
 
     #[cfg(feature = "tokio")]

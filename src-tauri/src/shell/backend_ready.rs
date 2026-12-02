@@ -25,8 +25,8 @@ const POLL_TIMEOUT: Duration = Duration::from_millis(500);
 // internal secret on every internal call. They go only to the backend this
 // process started, and only once it has reported its bind. Before that, or
 // after a failed bind, whatever answers on the port is something else
-// (AnkiConnect listens on 127.0.0.1:8765 by default), and the backend sets
-// FLEETIFY_INTERNAL_SECRET before it binds, so that variable proves nothing.
+// (AnkiConnect listens on 127.0.0.1:8765 by default), and the internal
+// secret exists before the backend binds, so holding it proves nothing.
 
 /// What the embedded backend's task has reported about its start.
 #[derive(Debug, Clone, PartialEq, Eq)]

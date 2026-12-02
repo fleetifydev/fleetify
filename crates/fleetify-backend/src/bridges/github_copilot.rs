@@ -486,6 +486,23 @@ impl GitHubCopilotBridge {
         ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&map))
     }
 
+    /// The `mcpServers` a session/new or session/load sends for a turn:
+    /// none in a container, as the other ACP bridges do. The fleet sidecars
+    /// resolve to host paths that don't exist inside and their backend URL
+    /// points at the container's own loopback, and the container doesn't
+    /// get the internal secret or the user's MCP tokens.
+    fn session_mcp_servers(&self, in_container: bool) -> Value {
+        if in_container {
+            tracing::info!(
+                target: "fleetify::container",
+                session_id = %self.session_id,
+                "MCP servers dropped for this container turn"
+            );
+            return Value::Array(Vec::new());
+        }
+        self.translate_mcp_config()
+    }
+
     /// Clone-able view used by the spawned send task. Only Arc + small
     /// Copy/Clone fields — no deep clones.
     fn clone_handle(&self) -> GitHubCopilotBridge {
@@ -623,7 +640,7 @@ impl GitHubCopilotBridge {
         // the protocol; the host path does not exist on copilot's side.
         let cwd = agent_cwd;
         let existing = self.acp_session_id.lock().await.clone();
-        let mcp = self.translate_mcp_config();
+        let mcp = self.session_mcp_servers(in_container);
         let mut session_models: Vec<CopilotModel> = Vec::new();
         let mut current_model = self.model_name.clone().unwrap_or_default();
         let session_id = match existing {
@@ -898,6 +915,23 @@ mod tests {
         assert_eq!(env[0]["value"], "sess-1");
         // Internal `builtin` marker must never reach the ACP wire.
         assert!(e.get("builtin").is_none());
+    }
+
+    #[test]
+    fn a_container_turn_sends_no_mcp_servers() {
+        let cfg = serde_json::json!({
+            "mcpServers": {
+                "fleet_memory": crate::services::mcp_dispatch::builtin_mcp_config("fleet_memory", "s").unwrap(),
+                "notion": { "type": "http", "url": "https://x/mcp", "headers": { "Authorization": "Bearer t" } }
+            }
+        });
+        let b = GitHubCopilotBridge::new("s", "/tmp", "default", None, None, Some(cfg));
+        assert_eq!(b.session_mcp_servers(true), serde_json::json!([]));
+        assert_eq!(
+            b.session_mcp_servers(false).as_array().map(Vec::len),
+            Some(2),
+            "on the host the servers stay"
+        );
     }
 
     #[test]

@@ -154,6 +154,17 @@ pub fn resolve_builtin_path(basename: &str) -> String {
 /// up by the agent CLI on its own PATH, and on Windows in the project folder
 /// before it.
 pub fn resolve_builtin_sidecar(basename: &str) -> Option<String> {
+    // Unit tests run from `target/*/deps`, where no sidecar sits next to
+    // the exe: they get stand-in files that resolve like installed ones.
+    #[cfg(test)]
+    if let Some(dir) = test_sidecar_dir() {
+        let exe_name = if cfg!(windows) {
+            format!("{basename}.exe")
+        } else {
+            basename.to_string()
+        };
+        return Some(dir.join(exe_name).to_string_lossy().into_owned());
+    }
     let exe = std::env::current_exe().ok();
     sidecar_path(
         basename,
@@ -186,6 +197,31 @@ fn sidecar_path(
         return Some(path.to_string_lossy().into_owned());
     }
     Some(basename.to_string())
+}
+
+/// A directory with an empty stand-in file for each built-in sidecar,
+/// made once per unit-test process.
+#[cfg(test)]
+fn test_sidecar_dir() -> Option<&'static std::path::Path> {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("a temp dir for the stand-in sidecars");
+        for basename in [
+            "fleet-memory-mcp",
+            "fleet-dispatch-mcp",
+            "fleet-reveng-mcp",
+            "fleet-browser-mcp",
+        ] {
+            let name = if cfg!(windows) {
+                format!("{basename}.exe")
+            } else {
+                basename.to_string()
+            };
+            std::fs::write(dir.path().join(name), b"").expect("a stand-in sidecar");
+        }
+        dir
+    });
+    Some(dir.path())
 }
 
 /// One-shot migration: strip any `"builtin": true` rows from a

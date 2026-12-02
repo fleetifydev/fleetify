@@ -2000,6 +2000,7 @@ mod tests {
             app_cfg: cfg,
             sm,
             internal_secret: Arc::new("test-secret".to_string()),
+            shell_secret: Arc::new("test-shell-secret".to_string()),
             routing,
             permission_registry: Arc::new(
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),

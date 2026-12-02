@@ -30,16 +30,9 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
         );
         return;
     };
-    let secret = match std::env::var("FLEETIFY_INTERNAL_SECRET") {
-        Ok(s) => s,
-        Err(_) => {
-            tracing::warn!(
-                target: "fleet-shell",
-                "providers reload: FLEETIFY_INTERNAL_SECRET not set — backend may not be ready yet"
-            );
-            return;
-        }
-    };
+    // The shell's own secret, in this process's memory: the sidecars' one
+    // doesn't open this route.
+    let secret = fleetify_backend::services::internal_auth::shell_secret();
 
     // Build the {provider_id: api_key} payload from config + keychain.
     // Skip silently when the user isn't signed in (the cache stays
@@ -112,7 +105,7 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
     let key_count = keys.len();
     match client
         .post(&url)
-        .header("X-Fleet-Internal", &secret)
+        .header("X-Fleet-Internal", secret)
         .json(&payload)
         .send()
         .await
@@ -282,16 +275,9 @@ pub async fn warm_providers_at_boot(app: &tauri::AppHandle) {
 
     // 2) hit /api/internal/providers/warm-health to fan-out health
     //    probes against every keyed provider.
-    let secret = match std::env::var("FLEETIFY_INTERNAL_SECRET") {
-        Ok(s) => s,
-        Err(_) => {
-            tracing::warn!(
-                target: "fleet-shell",
-                "warm-health: FLEETIFY_INTERNAL_SECRET not set — skipping (next IPC will warm)"
-            );
-            return;
-        }
-    };
+    // The shell's own secret, in this process's memory: the sidecars' one
+    // doesn't open this route.
+    let secret = fleetify_backend::services::internal_auth::shell_secret();
     let url = backend_ready::backend_url(port, "/api/internal/providers/warm-health");
     let client = match fleetify_core::loopback::http_client_builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -309,7 +295,7 @@ pub async fn warm_providers_at_boot(app: &tauri::AppHandle) {
     };
     match client
         .post(&url)
-        .header("X-Fleet-Internal", &secret)
+        .header("X-Fleet-Internal", secret)
         .send()
         .await
     {

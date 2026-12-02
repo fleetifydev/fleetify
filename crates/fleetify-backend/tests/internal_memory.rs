@@ -36,7 +36,7 @@ async fn the_memory_sidecar_reaches_its_sessions_memory_without_the_api_token() 
     let server = TestServer::start().await;
     let window = server.client();
     let sidecar = server.client_without_token();
-    let secret = std::env::var("FLEETIFY_INTERNAL_SECRET").expect("serve() sets the secret");
+    let secret = fleetify_backend::services::internal_auth::internal_secret().to_string();
 
     // A session, made the way the window makes one.
     let created = window

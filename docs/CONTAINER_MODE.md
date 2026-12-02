@@ -178,7 +178,10 @@ Then pick `my-workspace` in **Run in container → Attach**.
   (`fleet_memory`, `fleet_dispatch`, `fleet_reveng`, `fleet_browser`) resolve
   to host executables next to the running app, and their callback URL points
   at the host loopback. Fleetify drops them from the session rather than
-  advertising tools that cannot answer — the agent will not offer them.
+  advertising tools that cannot answer — the agent will not offer them. The
+  servers you added in Settings stay out too: a container turn gets no MCP
+  servers at all, so neither the backend's internal secret nor your MCP
+  tokens enter the container.
 - **Antigravity CLI and SDK** are unsupported (see above).
 - **Windows containers** are untested. Every in-container command assumes a
   POSIX `sh`.
