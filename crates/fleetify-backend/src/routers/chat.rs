@@ -2349,6 +2349,16 @@ async fn run_send_flow(
             );
             // Resume Pi's own session (our Init event stamped its id).
             b.resume_session_id = session.claude_session_id.clone();
+            b.permission_mode = session.permission_mode.clone();
+            if !is_staff
+                && !matches!(
+                    session.permission_mode.as_str(),
+                    "bypassPermissions" | "dontAsk"
+                )
+            {
+                b.permission_handler =
+                    Some(build_permission_handler(&permission_session, &sink, &sid));
+            }
             if is_staff {
                 b.system_prompt = Some(
                     crate::services::staff_prompt::build(
@@ -3939,6 +3949,7 @@ async fn run_dispatched_task(
                 target.model_name.clone(),
             );
             b.resume_session_id = target.claude_session_id.clone();
+            b.permission_mode = target.permission_mode.clone();
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
@@ -4323,6 +4334,13 @@ async fn run_dispatched_task(
                             "dispatched bridge reported an error"
                         );
                         bridge_error = Some(error.clone());
+                    }
+                    // A sign-in card ends the turn without an `Error`; the
+                    // task never ran, so the run must not read as a success.
+                    BridgeEvent::LoginRequired { provider, detail } => {
+                        bridge_error = Some(detail.clone().unwrap_or_else(|| {
+                            format!("{provider} needs a sign-in before it can run this task.")
+                        }));
                     }
                     // Terminal event of the per-turn protocol. Daemon/ACP
                     // bridges (Codex, OpenCode, Cursor, Antigravity)

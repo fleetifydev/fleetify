@@ -16,6 +16,8 @@
 //! per session (it reads `~/.pi/agent/mcp.json`).
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -33,6 +35,33 @@ pub const ID: &str = "pi-agent";
 /// Seconds to wait for a command's response (a `prompt` answers once it is
 /// accepted, not when the run ends).
 const COMMAND_TIMEOUT_SECS: u64 = 60;
+
+/// The title Fleetify's permission extension puts on its `confirm`.
+const PERMISSION_TITLE: &str = "fleetify-permission";
+
+/// Fleetify's permission gate, loaded with `--extension`: Pi has no
+/// permission system of its own, and its documented way to add one is an
+/// extension whose `tool_call` handler can block. Its `ctx.ui.confirm`
+/// reaches this client as an `extension_ui_request` (checked against Pi
+/// 1.7, 2026-12-01), which `Rpc` answers by the session's permission mode.
+const PERMISSION_EXTENSION: &str = r#"// Fleetify's permission gate for Pi, which has no permission system of its
+// own: every tool call is put to Fleetify, which answers by the session's
+// permission mode and asks the user when the mode says to.
+export default function (pi) {
+  pi.on("tool_call", async (event, ctx) => {
+    const ok = await ctx.ui.confirm(
+      "fleetify-permission",
+      JSON.stringify({ tool: event.toolName, input: event.input }),
+    );
+    if (!ok) {
+      return { block: true, reason: "Fleetify's permission mode didn't allow this tool call." };
+    }
+  });
+}
+"#;
+
+/// Pi's read-only tools: Fleet's `plan` mode runs Pi with only these.
+const READ_ONLY_TOOLS: &str = "read,grep,find,ls";
 
 /// Lower-case phrases Pi uses for "sign in or add a key first"
 /// (`core/auth-guidance.ts`, `model-resolver.ts`).
@@ -102,7 +131,12 @@ fn split_model_ref(model: &str) -> Option<(&str, &str)> {
 
 /// The arguments `pi --mode rpc` starts with: resume Pi's own session when
 /// there is one, and start on the session's model.
-fn spawn_args(resume: Option<&str>, model: Option<&str>) -> Vec<String> {
+fn spawn_args(
+    resume: Option<&str>,
+    model: Option<&str>,
+    permission_mode: &str,
+    extension: Option<&str>,
+) -> Vec<String> {
     let mut args = vec!["--mode".to_string(), "rpc".to_string()];
     if let Some(id) = resume.filter(|s| !s.is_empty()) {
         args.push("--session".into());
@@ -112,7 +146,81 @@ fn spawn_args(resume: Option<&str>, model: Option<&str>) -> Vec<String> {
         args.push("--model".into());
         args.push(m.into());
     }
+    if let Some(path) = extension {
+        args.push("--extension".into());
+        args.push(path.into());
+    }
+    if permission_mode == "plan" {
+        args.push("--tools".into());
+        args.push(READ_ONLY_TOOLS.into());
+    }
     args
+}
+
+fn is_bypass(mode: &str) -> bool {
+    matches!(mode, "bypassPermissions" | "dontAsk" | "yolo")
+}
+
+/// What Fleet's permission mode says about one Pi tool call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Allow,
+    Deny,
+    Ask,
+}
+
+/// Pi's read-only tools pass (as Claude Code's reads do), edits pass in
+/// `acceptEdits`, `plan` refuses the rest (it runs with read-only tools
+/// anyway), and every other call asks the user.
+fn gate(mode: &str, tool: &str) -> Gate {
+    if is_bypass(mode) || matches!(tool, "read" | "grep" | "find" | "ls") {
+        return Gate::Allow;
+    }
+    match mode {
+        "acceptEdits" if matches!(tool, "edit" | "write") => Gate::Allow,
+        "plan" => Gate::Deny,
+        _ => Gate::Ask,
+    }
+}
+
+/// The permission extension's file, written into Fleetify's home (and
+/// rewritten when this build's copy differs).
+fn permission_extension_path() -> Result<std::path::PathBuf> {
+    let dir = fleetify_core::fleetify_home().join("agents").join("pi");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("fleet-permissions.js");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(PERMISSION_EXTENSION) {
+        std::fs::write(&path, PERMISSION_EXTENSION)?;
+    }
+    Ok(path)
+}
+
+/// What an `extension_ui_request` from Pi needs from this client.
+#[derive(Debug, PartialEq)]
+enum UiRequest {
+    /// The permission extension asking about a tool call: `{tool, input}`.
+    Permission(Value),
+    /// Another extension's dialog, which nobody here can answer.
+    Cancel,
+    /// A notice that expects no answer.
+    Ignore,
+}
+
+fn classify_ui_request(record: &Value) -> UiRequest {
+    let method = record.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    if !matches!(method, "confirm" | "select" | "input" | "editor") {
+        return UiRequest::Ignore;
+    }
+    if method == "confirm" && record.get("title").and_then(|t| t.as_str()) == Some(PERMISSION_TITLE)
+    {
+        let request = record
+            .get("message")
+            .and_then(|m| m.as_str())
+            .and_then(|m| serde_json::from_str(m).ok())
+            .unwrap_or(Value::Null);
+        return UiRequest::Permission(request);
+    }
+    UiRequest::Cancel
 }
 
 /// A Pi tool call as the Claude-style `(name, input)` pair the Process
@@ -321,7 +429,15 @@ struct Rpc {
     next_id: AtomicU64,
     pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     events: Mutex<Option<mpsc::UnboundedSender<Value>>>,
+    /// Set when a write timed out, maybe mid-line: nothing more may follow
+    /// on this connection.
+    broken: AtomicBool,
+    /// Answers the permission extension (`{tool, input}` → allowed).
+    permission: Mutex<Option<PermissionGate>>,
 }
+
+type PermissionGate =
+    Arc<dyn Fn(Value) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 impl Rpc {
     fn start(stdin: ChildStdin, stdout: ChildStdout) -> Arc<Self> {
@@ -330,6 +446,8 @@ impl Rpc {
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(None),
+            broken: AtomicBool::new(false),
+            permission: Mutex::new(None),
         });
         let reader = rpc.clone();
         tokio::spawn(async move {
@@ -341,6 +459,34 @@ impl Rpc {
                     continue;
                 };
                 let id = record.get("id").and_then(|v| v.as_str()).map(String::from);
+                if record.get("type").and_then(|t| t.as_str()) == Some("extension_ui_request") {
+                    let Some(id) = id else { continue };
+                    let answer = match classify_ui_request(&record) {
+                        UiRequest::Ignore => continue,
+                        UiRequest::Cancel => None,
+                        UiRequest::Permission(request) => Some(request),
+                    };
+                    // Answered off the read loop: asking the user can take a
+                    // while, and Pi's events keep coming meanwhile.
+                    let rpc = reader.clone();
+                    tokio::spawn(async move {
+                        let reply = match answer {
+                            Some(request) => {
+                                let gate = rpc.permission.lock().await.clone();
+                                let allowed = match gate {
+                                    Some(gate) => gate(request).await,
+                                    None => false,
+                                };
+                                json!({ "type": "extension_ui_response", "id": id, "confirmed": allowed })
+                            }
+                            None => {
+                                json!({ "type": "extension_ui_response", "id": id, "cancelled": true })
+                            }
+                        };
+                        let _ = rpc.write_record(&reply).await;
+                    });
+                    continue;
+                }
                 if record.get("type").and_then(|t| t.as_str()) == Some("response") {
                     if let Some(tx) = match id {
                         Some(id) => reader.pending.lock().await.remove(&id),
@@ -363,31 +509,56 @@ impl Rpc {
         rpc
     }
 
+    /// Write one JSONL record, within the command deadline. A write that
+    /// times out may have stopped mid-line, so it breaks the connection.
+    async fn write_record(&self, record: &Value) -> Result<()> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(anyhow!("Pi's connection is broken"));
+        }
+        let mut line = serde_json::to_vec(record)?;
+        line.push(b'\n');
+        let write = async {
+            let mut w = self.writer.lock().await;
+            w.write_all(&line).await?;
+            w.flush().await
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(COMMAND_TIMEOUT_SECS), write)
+            .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(anyhow!("Pi isn't running: {e}")),
+            Err(_) => {
+                self.broken.store(true, Ordering::SeqCst);
+                Err(anyhow!("Pi stopped reading its input"))
+            }
+        }
+    }
+
     /// Send a command and wait for its response; `Ok(data)` on success,
-    /// `Err(error)` on `success: false`.
+    /// `Err(error)` on `success: false`. One deadline covers the write and
+    /// the answer, and the pending entry goes on any failure.
     async fn command(&self, mut cmd: Value) -> Result<Value> {
         let id = format!("fleet-{}", self.next_id.fetch_add(1, Ordering::SeqCst));
         cmd["id"] = json!(id);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id.clone(), tx);
-        let mut line = serde_json::to_vec(&cmd)?;
-        line.push(b'\n');
-        {
-            let mut w = self.writer.lock().await;
-            if let Err(e) = async {
-                w.write_all(&line).await?;
-                w.flush().await
-            }
-            .await
-            {
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(COMMAND_TIMEOUT_SECS);
+        let wait = async {
+            self.write_record(&cmd).await?;
+            rx.await.map_err(|_| anyhow!("Pi exited"))
+        };
+        let resp = match tokio::time::timeout_at(deadline, wait).await {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(e)) => {
                 self.pending.lock().await.remove(&id);
-                return Err(anyhow!("Pi isn't running: {e}"));
+                return Err(e);
             }
-        }
-        let resp = tokio::time::timeout(std::time::Duration::from_secs(COMMAND_TIMEOUT_SECS), rx)
-            .await
-            .map_err(|_| anyhow!("Pi didn't answer `{}`", cmd["type"]))?
-            .map_err(|_| anyhow!("Pi exited"))?;
+            Err(_) => {
+                self.pending.lock().await.remove(&id);
+                return Err(anyhow!("Pi didn't answer `{}`", cmd["type"]));
+            }
+        };
         if resp.get("success").and_then(|v| v.as_bool()) == Some(true) {
             Ok(resp.get("data").cloned().unwrap_or(Value::Null))
         } else {
@@ -425,7 +596,14 @@ pub struct PiBridge {
     /// Pi's session id from the last turn, to resume it.
     pub resume_session_id: Option<String>,
     pub system_prompt: Option<String>,
+    /// Fleet's permission mode for the session; every mode but the bypass
+    /// ones loads the permission extension.
+    pub permission_mode: String,
+    /// Asks the user, for the calls the mode leaves to them. Without one
+    /// (a dispatched task, the staff agent) those calls are refused.
+    pub permission_handler: Option<super::permission::PermissionHandler>,
     aborted: Arc<AtomicBool>,
+    abort_notify: Arc<tokio::sync::Notify>,
     state: Arc<Mutex<Option<State>>>,
 }
 
@@ -441,7 +619,10 @@ impl PiBridge {
             model_name,
             resume_session_id: None,
             system_prompt: None,
+            permission_mode: "default".to_string(),
+            permission_handler: None,
             aborted: Arc::new(AtomicBool::new(false)),
+            abort_notify: Arc::new(tokio::sync::Notify::new()),
             state: Arc::new(Mutex::new(None)),
         }
     }
@@ -482,10 +663,22 @@ impl PiBridge {
                 .to_string_lossy()
                 .into_owned()
         };
+        let extension = if is_bypass(&self.permission_mode) {
+            None
+        } else {
+            Some(
+                permission_extension_path()
+                    .map_err(|e| anyhow!("couldn't write Pi's permission extension: {e}"))?
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
         let mut cmd = fleetify_core::process::tokio_command(&bin);
         cmd.args(spawn_args(
             self.resume_session_id.as_deref(),
             self.model_name.as_deref(),
+            &self.permission_mode,
+            extension.as_deref(),
         ))
         .current_dir(&cwd)
         .envs(account_env)
@@ -511,6 +704,30 @@ impl PiBridge {
             stderr_tail.drain(stderr, ID);
         }
         let rpc = Rpc::start(stdin, stdout);
+        let mode = self.permission_mode.clone();
+        let handler = self.permission_handler.clone();
+        *rpc.permission.lock().await = Some(Arc::new(move |request: Value| {
+            let mode = mode.clone();
+            let handler = handler.clone();
+            Box::pin(async move {
+                let tool = request.get("tool").and_then(|t| t.as_str()).unwrap_or("");
+                match gate(&mode, tool) {
+                    Gate::Allow => true,
+                    Gate::Deny => false,
+                    Gate::Ask => match handler {
+                        Some(ask) => {
+                            let input = request.get("input").cloned().unwrap_or(Value::Null);
+                            let (name, input) = translate_tool(tool, &input);
+                            ask(name, input).await
+                        }
+                        None => {
+                            tracing::warn!(target: "pi", "refused a {tool} call: nobody to ask");
+                            false
+                        }
+                    },
+                }
+            })
+        }));
 
         let state = match rpc.command(json!({ "type": "get_state" })).await {
             Ok(state) => state,
@@ -547,6 +764,7 @@ impl PiBridge {
         let text = prompt_text(self.system_prompt.as_deref(), msg);
         let session_id = self.session_id.clone();
         let aborted = self.aborted.clone();
+        let abort_notify = self.abort_notify.clone();
         let state_mu = self.state.clone();
         let needs_start = state_mu.lock().await.is_none();
         let starter = needs_start.then(|| {
@@ -556,7 +774,10 @@ impl PiBridge {
                 model_name: self.model_name.clone(),
                 resume_session_id: self.resume_session_id.clone(),
                 system_prompt: None,
+                permission_mode: self.permission_mode.clone(),
+                permission_handler: self.permission_handler.clone(),
                 aborted: Arc::new(AtomicBool::new(false)),
+                abort_notify: self.abort_notify.clone(),
                 state: self.state.clone(),
             };
             let env = ctx.account_env.clone();
@@ -619,6 +840,17 @@ impl PiBridge {
                     .await;
             }
 
+            // Stop may come before the prompt goes out (then it never does)
+            // or after (then the run is aborted). Registered before the flag
+            // is read, so a Stop between the two still reaches the run.
+            let stop = abort_notify.notified();
+            tokio::pin!(stop);
+            stop.as_mut().enable();
+            if aborted.load(Ordering::SeqCst) {
+                done(tx).await;
+                return;
+            }
+
             // Listen before prompting, so a fast run can't finish unseen.
             let mut events = rpc.listen().await;
             match rpc
@@ -646,9 +878,29 @@ impl PiBridge {
 
             let mut usage = TurnUsage::default();
             let mut failure: Option<String> = None;
-            while let Some(event) = events.recv().await {
+            let mut stop_sent = false;
+            loop {
+                let event = tokio::select! {
+                    biased;
+                    event = events.recv() => event,
+                    _ = &mut stop, if !stop_sent => {
+                        stop_sent = true;
+                        let rpc = rpc.clone();
+                        tokio::spawn(async move {
+                            let _ = rpc.command(json!({ "type": "abort" })).await;
+                        });
+                        continue;
+                    }
+                };
+                let Some(event) = event else { break };
                 if event.get("type").and_then(|t| t.as_str()) == Some("__exited") {
                     failure.get_or_insert_with(|| "Pi exited during the turn".to_string());
+                    // The next turn starts Pi again, unless another
+                    // connection has already taken this one's place.
+                    let mut guard = state_mu.lock().await;
+                    if guard.as_ref().is_some_and(|s| Arc::ptr_eq(&s.rpc, &rpc)) {
+                        *guard = None;
+                    }
                     break;
                 }
                 match translate_event(&event) {
@@ -703,6 +955,9 @@ impl PiBridge {
 
     pub async fn abort(&self) {
         self.aborted.store(true, Ordering::SeqCst);
+        // The turn may not have sent its prompt yet; it reads the flag
+        // before it does, and this wakes it once it has.
+        self.abort_notify.notify_waiters();
         let rpc = self.state.lock().await.as_ref().map(|s| s.rpc.clone());
         if let Some(rpc) = rpc {
             let _ = rpc.command(json!({ "type": "abort" })).await;
@@ -741,6 +996,45 @@ pub async fn list_models(cwd: &str) -> Result<Vec<ModelInfo>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn tool_calls_are_gated_by_the_permission_mode() {
+        // Reads pass in every mode.
+        for mode in ["default", "acceptEdits", "plan"] {
+            assert_eq!(gate(mode, "read"), Gate::Allow, "{mode}");
+            assert_eq!(gate(mode, "grep"), Gate::Allow, "{mode}");
+        }
+        assert_eq!(gate("default", "bash"), Gate::Ask);
+        assert_eq!(gate("default", "write"), Gate::Ask);
+        assert_eq!(gate("acceptEdits", "edit"), Gate::Allow);
+        assert_eq!(gate("acceptEdits", "bash"), Gate::Ask);
+        assert_eq!(gate("plan", "write"), Gate::Deny);
+        assert_eq!(gate("plan", "bash"), Gate::Deny);
+        assert_eq!(gate("bypassPermissions", "bash"), Gate::Allow);
+        // An extension's or MCP server's tool asks too.
+        assert_eq!(gate("default", "mcp__x__y"), Gate::Ask);
+    }
+
+    #[test]
+    fn extension_dialogs_are_told_apart() {
+        // What Pi 1.7 sent for the permission extension (2026-12-01).
+        let ours = json!({
+            "type": "extension_ui_request", "id": "e1", "method": "confirm",
+            "title": "fleetify-permission",
+            "message": "{\"tool\":\"bash\",\"input\":{\"command\":\"ls\"}}"
+        });
+        assert_eq!(
+            classify_ui_request(&ours),
+            UiRequest::Permission(json!({"tool": "bash", "input": {"command": "ls"}}))
+        );
+        let other = json!({"type": "extension_ui_request", "id": "e2", "method": "select",
+                           "title": "Pick one", "options": ["a"]});
+        assert_eq!(classify_ui_request(&other), UiRequest::Cancel);
+        let notice = json!({"type": "extension_ui_request", "id": "e3", "method": "notify",
+                            "message": "hi"});
+        assert_eq!(classify_ui_request(&notice), UiRequest::Ignore);
+    }
+
     use super::*;
 
     #[test]
@@ -768,9 +1062,17 @@ mod tests {
 
     #[test]
     fn spawn_resumes_and_picks_the_model() {
-        assert_eq!(spawn_args(None, None), ["--mode", "rpc"]);
         assert_eq!(
-            spawn_args(Some("abc"), Some("anthropic/claude-opus-5-5")),
+            spawn_args(None, None, "bypassPermissions", None),
+            ["--mode", "rpc"]
+        );
+        assert_eq!(
+            spawn_args(
+                Some("abc"),
+                Some("anthropic/claude-opus-5-5"),
+                "default",
+                None
+            ),
             [
                 "--mode",
                 "rpc",
@@ -781,7 +1083,22 @@ mod tests {
             ]
         );
         // A placeholder model name isn't a Pi model reference.
-        assert_eq!(spawn_args(Some(""), Some("default")), ["--mode", "rpc"]);
+        assert_eq!(
+            spawn_args(Some(""), Some("default"), "default", None),
+            ["--mode", "rpc"]
+        );
+        // The permission extension, and read-only tools for plan mode.
+        assert_eq!(
+            spawn_args(None, None, "plan", Some("/h/fleet-permissions.js")),
+            [
+                "--mode",
+                "rpc",
+                "--extension",
+                "/h/fleet-permissions.js",
+                "--tools",
+                "read,grep,find,ls"
+            ]
+        );
     }
 
     #[test]
