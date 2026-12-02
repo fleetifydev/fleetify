@@ -26,12 +26,13 @@ pub async fn run(bin: &str, args: &[&str], cwd: &Path, timeout: Duration) -> (i3
 ///
 /// [`GitProfile::UserAction`] is for what the user clicks: Commit & push,
 /// Pull, Sync (and the one their Merge leads to), a checkout they pick,
-/// Merge's local cleanup, Create PR's commits, pushes and gh calls, the
-/// pull and push recovery actions, and the preflight dialog's rebase abort.
-/// Everything Fleetify does on its own stays [`GitProfile::Fleetify`]: the
-/// git card's reads and the refresh-on-focus `fetch_base`, carving the next
-/// round, the snapshot before a delete, setting up a repo, the remote branch
-/// delete after a merge, and a custom recovery command.
+/// Merge's local cleanup, Create PR's commits, pushes and gh calls when they
+/// start it ([`pr_profile`]), the pull and push recovery actions, and the
+/// preflight dialog's rebase abort. Everything Fleetify does on its own
+/// stays [`GitProfile::Fleetify`]: the git card's reads and the
+/// refresh-on-focus `fetch_base`, carving the next round, the PR the strip
+/// opens on its own, the snapshot before a delete, setting up a repo, the
+/// remote branch delete after a merge, and a custom recovery command.
 pub(crate) async fn run_as(
     profile: GitProfile,
     bin: &str,
@@ -179,6 +180,17 @@ pub(crate) fn bad_branch_name(name: &str) -> Option<Value> {
     }
 }
 
+/// Whose action Create PR's commits, pushes and gh calls run as: the user's
+/// for the Create PR button and the PR dialog, Fleetify's for the PR the
+/// strip opens on its own.
+fn pr_profile(user_initiated: bool) -> GitProfile {
+    if user_initiated {
+        GitProfile::UserAction
+    } else {
+        GitProfile::Fleetify
+    }
+}
+
 /// The error envelope when the working tree git uses for `folder` isn't
 /// `folder` (or, with `or_above`, a folder that holds it). A repository's
 /// `core.worktree` can point git anywhere, and `git add` then stages what it
@@ -206,6 +218,61 @@ async fn foreign_worktree(folder: &Path, or_above: bool) -> Option<Value> {
             ),
         })
     })
+}
+
+/// The filter of the repo's own (by driver name) a checkout from `HEAD` to
+/// `from` in `folder` would need halfway through: one that applies to a file
+/// the checkout rewrites. (A changed file in the working tree stops the
+/// checkout before it writes anything, and comparing one without its filter
+/// would count every file the filter applies to.) `None` when there's none,
+/// or the repo has no filter of its own.
+async fn own_filter_in_the_way(folder: &Path, from: &str) -> Option<String> {
+    use tokio::io::AsyncWriteExt;
+    let drivers = fleetify_core::git::own_filters(Some(folder)).await.ok()?;
+    if drivers.is_empty() {
+        return None;
+    }
+    let committed = [
+        "diff",
+        "--name-only",
+        "-z",
+        "HEAD",
+        "--end-of-options",
+        from,
+        "--",
+    ];
+    let (_, rewritten, _) = git(&committed, folder).await;
+    let mut paths = String::new();
+    for path in rewritten.split('\0').filter(|p| !p.is_empty()) {
+        paths.push_str(path);
+        paths.push('\0');
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    let attrs = ["check-attr", "-z", "--stdin", "filter"];
+    let mut command = fleetify_core::git::tokio_command(Some(folder), &attrs)
+        .await
+        .ok()?;
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    // Written while git reads it; git answers once stdin closes.
+    let write = async move {
+        let _ = stdin.write_all(paths.as_bytes()).await;
+    };
+    let (_, out) = tokio::join!(write, child.wait_with_output());
+    let out = String::from_utf8_lossy(&out.ok()?.stdout).into_owned();
+    // `<path>\0filter\0<value>\0` for each path.
+    let fields: Vec<&str> = out.split('\0').collect();
+    fields
+        .chunks(3)
+        .filter(|t| t.len() == 3)
+        .find(|t| drivers.iter().any(|d| d == t[2]))
+        .map(|t| t[2].to_string())
 }
 
 /// Whether gh, for `args`, may run git in the folder: everything but its
@@ -1275,7 +1342,10 @@ fn write_gitignore_if_missing(folder: &Path) -> bool {
 // through OAuth, and vice versa.
 // `attribution` is the user's `gitAttribution` setting: whether the commits
 // this flow makes (both paths) and the PR footer (gh path) credit Fleetify.
-// 9 args is two over the default 7; refactor to a struct is out of scope for this cleanup.
+// `user_initiated` is true for the Create PR button and the PR dialog only:
+// their commits, pushes and gh calls run as the user's action. The PR the
+// strip opens on its own runs as Fleetify's (`pr_profile`).
+// 10 args is three over the default 7; refactor to a struct is out of scope for this cleanup.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_pr(
     folder: &Path,
@@ -1287,6 +1357,7 @@ pub async fn create_pr(
     tool: Option<&str>,
     method: Option<&str>,
     attribution: bool,
+    user_initiated: bool,
 ) -> Value {
     for name in [base, feature_branch].into_iter().flatten() {
         if let Some(bad) = Some(name)
@@ -1303,6 +1374,7 @@ pub async fn create_pr(
             return refusal;
         }
     }
+    let profile = pr_profile(user_initiated);
     let want_gh = matches!(method, Some("gh") | Some("cli"));
     let want_oauth = matches!(method, Some("oauth") | Some("link"));
 
@@ -1344,6 +1416,7 @@ pub async fn create_pr(
             feature_branch,
             tool,
             attribution,
+            profile,
         )
         .await;
     }
@@ -1356,8 +1429,16 @@ pub async fn create_pr(
             });
         };
         tracing::info!(target: "createPR", "dispatch-link (requested)");
-        let preflight =
-            ensure_repo_for_link(folder, title, base, feature_branch, tool, attribution).await;
+        let preflight = ensure_repo_for_link(
+            folder,
+            title,
+            base,
+            feature_branch,
+            tool,
+            attribution,
+            profile,
+        )
+        .await;
         if let Some(err) = preflight {
             return err;
         }
@@ -1368,6 +1449,7 @@ pub async fn create_pr(
             body.unwrap_or(""),
             base,
             draft,
+            profile,
         )
         .await;
     }
@@ -1384,13 +1466,22 @@ pub async fn create_pr(
             feature_branch,
             tool,
             attribution,
+            profile,
         )
         .await;
     }
     if let Some(token) = oauth_token {
         tracing::info!(target: "createPR", "dispatch-link (fallback)");
-        let preflight =
-            ensure_repo_for_link(folder, title, base, feature_branch, tool, attribution).await;
+        let preflight = ensure_repo_for_link(
+            folder,
+            title,
+            base,
+            feature_branch,
+            tool,
+            attribution,
+            profile,
+        )
+        .await;
         if let Some(err) = preflight {
             return err;
         }
@@ -1401,6 +1492,7 @@ pub async fn create_pr(
             body.unwrap_or(""),
             base,
             draft,
+            profile,
         )
         .await;
     }
@@ -1464,6 +1556,7 @@ async fn ensure_repo_for_link(
     feature_branch: Option<&str>,
     tool: Option<&str>,
     attribution: bool,
+    profile: GitProfile,
 ) -> Option<Value> {
     let _ = (title, base);
     if !folder.exists() {
@@ -1565,7 +1658,7 @@ async fn ensure_repo_for_link(
             // conventional AI message. Parity with create_pr_via_gh. The
             // `--allow-empty` covers a repo with no .gitignore to stage.
             let _ = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["add", ".gitignore"],
                 folder,
@@ -1574,7 +1667,7 @@ async fn ensure_repo_for_link(
             .await;
             let baseline_msg = with_fleetify_trailer("chore: initialize repository", attribution);
             let (rc, _, err) = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["commit", "--allow-empty", "-m", &baseline_msg],
                 folder,
@@ -1608,7 +1701,7 @@ async fn ensure_repo_for_link(
             // current (main) branch; the dirty-commit step commits the rest with
             // a conventional message.
             let _ = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["add", ".gitignore"],
                 folder,
@@ -1617,7 +1710,7 @@ async fn ensure_repo_for_link(
             .await;
             let baseline_msg = with_fleetify_trailer("chore: initialize repository", attribution);
             let (rc, _, err) = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["commit", "--allow-empty", "-m", &baseline_msg],
                 folder,
@@ -1666,7 +1759,7 @@ async fn ensure_repo_for_link(
     .await;
     if !dirty_out.trim().is_empty() {
         let (rc, _, err) = run_as(
-            GitProfile::UserAction,
+            profile,
             "git",
             &["add", "-A"],
             folder,
@@ -1692,7 +1785,7 @@ async fn ensure_repo_for_link(
             .unwrap_or_else(|| "Working session updates".to_string());
         let commit_msg = with_fleetify_trailer(&msg, attribution);
         let (rc, _, err) = run_as(
-            GitProfile::UserAction,
+            profile,
             "git",
             &["commit", "-m", &commit_msg],
             folder,
@@ -1749,7 +1842,7 @@ fn pr_failure(version: &str, code: &str, label: &str, msg: &str, trace: &[String
 /// `gh pr create`. Every step gets a trace line in the error message
 /// and a tracing breadcrumb so the user can diagnose without log
 /// spelunking. `attribution` gates the Fleetify commit trailer and PR footer.
-// 8 args is one over the default 7; refactor to a struct is out of scope for this cleanup.
+// 9 args is two over the default 7; refactor to a struct is out of scope for this cleanup.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_pr_via_gh(
     folder: &Path,
@@ -1760,6 +1853,7 @@ pub async fn create_pr_via_gh(
     feature_branch: Option<&str>,
     tool: Option<&str>,
     attribution: bool,
+    profile: GitProfile,
 ) -> Value {
     const HANDLER_VERSION: &str = "rust-v1-2026-05-20";
     if title.trim().is_empty() {
@@ -1933,7 +2027,7 @@ pub async fn create_pr_via_gh(
             // next) then captures everything else. `--allow-empty` covers a
             // repo with no .gitignore to stage.
             let _ = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["add", ".gitignore"],
                 folder,
@@ -1942,7 +2036,7 @@ pub async fn create_pr_via_gh(
             .await;
             let baseline_msg = with_fleetify_trailer("chore: initialize repository", attribution);
             let (rc, _, err) = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["commit", "--allow-empty", "-m", &baseline_msg],
                 folder,
@@ -1970,7 +2064,7 @@ pub async fn create_pr_via_gh(
             // static "Initial commit").
         } else {
             let (_, _, _) = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["add", "-A"],
                 folder,
@@ -1979,7 +2073,7 @@ pub async fn create_pr_via_gh(
             .await;
             let init_msg = with_fleetify_trailer("Initial commit", attribution);
             let (rc, _, err) = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["commit", "--allow-empty", "-m", &init_msg],
                 folder,
@@ -2030,7 +2124,7 @@ pub async fn create_pr_via_gh(
             )
             .await;
             let _ = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["add", ".gitignore"],
                 folder,
@@ -2039,7 +2133,7 @@ pub async fn create_pr_via_gh(
             .await;
             let baseline_msg = with_fleetify_trailer("chore: initialize repository", attribution);
             let (rc, _, err) = run_as(
-                GitProfile::UserAction,
+                profile,
                 "git",
                 &["commit", "--allow-empty", "-m", &baseline_msg],
                 folder,
@@ -2126,7 +2220,7 @@ pub async fn create_pr_via_gh(
         let n = dirty_out.lines().count();
         note("working tree dirty", true, &format!("{n} entries"));
         let (rc, _, err) = run_as(
-            GitProfile::UserAction,
+            profile,
             "git",
             &["add", "-A"],
             folder,
@@ -2156,7 +2250,7 @@ pub async fn create_pr_via_gh(
         note("commit message", true, &msg);
         let commit_msg = with_fleetify_trailer(&msg, attribution);
         let (rc, _, err) = run_as(
-            GitProfile::UserAction,
+            profile,
             "git",
             &["commit", "-m", &commit_msg],
             folder,
@@ -2252,12 +2346,8 @@ pub async fn create_pr_via_gh(
             let base_name = repo_name.clone();
             let mut attempt = 0u32;
             loop {
-                let (view_rc, _, _) = gh_as(
-                    GitProfile::UserAction,
-                    &["repo", "view", &repo_name],
-                    &bootstrap_dir,
-                )
-                .await;
+                let (view_rc, _, _) =
+                    gh_as(profile, &["repo", "view", &repo_name], &bootstrap_dir).await;
                 if view_rc != 0 {
                     break; // doesn't exist → free to create
                 }
@@ -2270,7 +2360,7 @@ pub async fn create_pr_via_gh(
         }
         note("repo name", true, &repo_name);
         let (rc, out, err) = gh_as(
-            GitProfile::UserAction,
+            profile,
             &[
                 "repo",
                 "create",
@@ -2301,7 +2391,7 @@ pub async fn create_pr_via_gh(
             );
         }
         let (rc, out, err) = run_as(
-            GitProfile::UserAction,
+            profile,
             "git",
             &["push", "-u", "origin", "--all"],
             folder,
@@ -2318,7 +2408,7 @@ pub async fn create_pr_via_gh(
         }
     } else {
         let (rc, _, err) = run_network(
-            GitProfile::UserAction,
+            profile,
             &["push", "-u", "origin", "HEAD"],
             folder,
             Duration::from_secs(60),
@@ -2337,7 +2427,7 @@ pub async fn create_pr_via_gh(
     // The renderer's optimistic Merge flip handles the rest.
     {
         let (rc_view, out_view, _) = gh_as(
-            GitProfile::UserAction,
+            profile,
             &["pr", "view", "--json", "number,url,state"],
             folder,
         )
@@ -2428,7 +2518,7 @@ pub async fn create_pr_via_gh(
         args.push("--draft".into());
     }
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (rc, out, err) = gh_as(GitProfile::UserAction, &argv, folder).await;
+    let (rc, out, err) = gh_as(profile, &argv, folder).await;
     note(
         "gh pr create",
         rc == 0,
@@ -3086,7 +3176,7 @@ pub async fn sync_main(folder: &Path, base: &str) -> Value {
         return json!({ "ok": false, "error": format!("checkout {base}: {}", errc.trim()) });
     }
     let upstream = format!("origin/{base}");
-    let (rcp, _o, errp) = git(
+    let (rcp, _o, errp) = user_git(
         &["merge", "--ff-only", "--end-of-options", &upstream],
         folder,
     )
@@ -3163,6 +3253,19 @@ pub async fn carve_next_round(folder: &Path, branch: &str, base: &str) -> Value 
         base.to_string()
     };
 
+    // This runs on its own, so a filter of the repo's own doesn't run, and a
+    // checkout that rewrites a file it applies to would stop halfway.
+    if let Some(driver) = own_filter_in_the_way(folder, &from).await {
+        return json!({
+            "ok": false,
+            "error": format!(
+                "The filter \"{driver}\" comes from this repository's own git config, and \
+                 Fleetify runs no command from a repository's config on its own. Starting the \
+                 next round would check out files it applies to, so Fleetify stopped before \
+                 changing anything. Switch to the new branch from a terminal."
+            ),
+        });
+    }
     let (rc, _o, err) = git(
         &[
             "checkout",
@@ -3644,9 +3747,10 @@ mod tests {
             "the root is the repo itself"
         );
 
-        let refused = ensure_repo_for_link(&sub, "t", None, None, None, false)
-            .await
-            .expect("the link path refuses");
+        let refused =
+            ensure_repo_for_link(&sub, "t", None, None, None, false, GitProfile::UserAction)
+                .await
+                .expect("the link path refuses");
         assert_eq!(refused["code"], "INSIDE_REPO", "{refused}");
         assert!(!sub.join(".git").exists(), "no nested repo was created");
     }
@@ -3990,6 +4094,185 @@ mod tests {
         );
         trap.assert_untouched("snapshot");
         assert_eq!(trap.staged("e.secret"), "bar\n", "the plain text went in");
+    }
+
+    /// Create PR's commits run the repo's hooks only when the user started
+    /// it (the button, the PR dialog); the PR the strip opens on its own runs
+    /// as Fleetify's and runs none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_prs_commits_run_the_repos_hooks_only_when_the_user_started_it() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(pr_profile(false), GitProfile::Fleetify);
+        assert_eq!(pr_profile(true), GitProfile::UserAction);
+        for (user_initiated, hooks_run) in [(false, false), (true, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = tmp.path().join("repo");
+            std::fs::create_dir(&repo).unwrap();
+            let git = |args: &[&str]| {
+                let out = fleetify_core::git::trap::isolated(&repo)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{args:?}");
+            };
+            git(&["init", "-q", "-b", "main"]);
+            git(&["config", "user.name", "t"]);
+            git(&["config", "user.email", "t@example.com"]);
+            std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+            let marker = tmp.path().join("pre-commit-ran");
+            let hook = repo.join(".git/hooks/pre-commit");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let profile = pr_profile(user_initiated);
+            let res = ensure_repo_for_link(&repo, "t", None, None, None, false, profile).await;
+            assert!(res.is_none(), "{res:?}");
+            assert_eq!(
+                marker.exists(),
+                hooks_run,
+                "user_initiated: {user_initiated}"
+            );
+        }
+    }
+
+    /// A repo on branch `feature` whose own config sets an "encrypting"
+    /// filter (rot13 on `*.secret`), and origin's `main` one commit ahead,
+    /// changing `changed`.
+    fn repo_with_its_own_filter_behind_origin(tmp: &Path, changed: &str) -> PathBuf {
+        let ok = |dir: &Path, args: &[&str]| {
+            let out = fleetify_core::git::trap::isolated(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let own_filter = |dir: &Path| {
+            ok(dir, &["config", "user.name", "t"]);
+            ok(dir, &["config", "user.email", "t@example.com"]);
+            ok(dir, &["config", "filter.crypt.clean", "tr a-z n-za-m"]);
+            ok(dir, &["config", "filter.crypt.smudge", "tr a-z n-za-m"]);
+            ok(dir, &["config", "filter.crypt.required", "true"]);
+        };
+        let repo = tmp.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        ok(&repo, &["init", "-q", "-b", "main"]);
+        own_filter(&repo);
+        std::fs::write(repo.join(".gitattributes"), "*.secret filter=crypt\n").unwrap();
+        std::fs::write(repo.join("e.secret"), "one\n").unwrap();
+        std::fs::write(repo.join("n.txt"), "one\n").unwrap();
+        ok(&repo, &["add", "-A"]);
+        ok(&repo, &["commit", "-q", "-m", "init"]);
+        let origin = tmp.join("origin.git");
+        ok(
+            tmp,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                &repo.to_string_lossy(),
+                &origin.to_string_lossy(),
+            ],
+        );
+        ok(
+            &repo,
+            &["remote", "add", "origin", &origin.to_string_lossy()],
+        );
+        ok(&repo, &["fetch", "-q", "origin"]);
+        ok(&repo, &["checkout", "-q", "-b", "feature"]);
+        let other = tmp.join("other");
+        // The filter is set before the checkout: set after it, a file git
+        // finds racily clean is filtered anew and changes as well.
+        ok(
+            tmp,
+            &[
+                "clone",
+                "-q",
+                "--no-checkout",
+                "-b",
+                "main",
+                &origin.to_string_lossy(),
+                &other.to_string_lossy(),
+            ],
+        );
+        own_filter(&other);
+        ok(&other, &["checkout", "-q", "main"]);
+        std::fs::write(other.join(changed), "two\n").unwrap();
+        ok(&other, &["commit", "-q", "-am", "two"]);
+        ok(&other, &["push", "-q", "origin", "HEAD:main"]);
+        repo
+    }
+
+    fn porcelain(repo: &Path) -> String {
+        let out = fleetify_core::git::trap::isolated(repo)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn rev(repo: &Path, rev: &str) -> String {
+        let out = fleetify_core::git::trap::isolated(repo)
+            .args(["rev-parse", "--verify", "--quiet", rev])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Sync is the user's: its fast-forward runs the repo's own filter, so it
+    /// finishes, rather than stop halfway with files changed that the
+    /// restoring checkout would carry onto the feature branch.
+    #[tokio::test]
+    async fn sync_runs_the_repos_own_filter_and_finishes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo_with_its_own_filter_behind_origin(tmp.path(), "e.secret");
+        let r = sync_main(&repo, "main").await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(porcelain(&repo), "", "files left changed");
+        assert_eq!(rev(&repo, "main"), rev(&repo, "origin/main"));
+        assert_eq!(current_branch_str(&repo).await.as_deref(), Some("feature"));
+    }
+
+    /// Carving the next round runs on its own, so it can't run the repo's own
+    /// filter: when its checkout would rewrite a file the filter applies to,
+    /// it refuses before starting and leaves the folder as it was. One that
+    /// only rewrites other files goes ahead.
+    #[tokio::test]
+    async fn carving_refuses_before_a_checkout_that_needs_the_repos_own_filter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo_with_its_own_filter_behind_origin(tmp.path(), "e.secret");
+        let r = carve_next_round(&repo, "next", "main").await;
+        assert_eq!(r["ok"], false, "{r}");
+        let error = r["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("crypt") && error.contains("next round"),
+            "{error}"
+        );
+        assert_eq!(porcelain(&repo), "", "the folder changed");
+        assert_eq!(rev(&repo, "refs/heads/next"), "", "the branch was made");
+        assert_eq!(current_branch_str(&repo).await.as_deref(), Some("feature"));
+
+        // A checkout that rewrites no file the filter applies to isn't held
+        // back. (Git itself may still stop it at once, before writing, on a
+        // file it finds racily clean, as freshly written test files are.)
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo_with_its_own_filter_behind_origin(tmp.path(), "n.txt");
+        let (rc, _, _) = git(&["fetch", "-q", "origin"], &repo).await;
+        assert_eq!(rc, 0);
+        assert_eq!(own_filter_in_the_way(&repo, "origin/main").await, None);
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo_with_its_own_filter_behind_origin(tmp.path(), "e.secret");
+        let (rc, _, _) = git(&["fetch", "-q", "origin"], &repo).await;
+        assert_eq!(rc, 0);
+        assert_eq!(
+            own_filter_in_the_way(&repo, "origin/main").await.as_deref(),
+            Some("crypt")
+        );
     }
 
     /// Pull and Sync, which the user clicks, are the user's: they run the
@@ -4652,7 +4935,18 @@ mod tests {
         let (rc, _, err) = git(&["remote", "set-url", "--push", "origin", &nowhere], &repo).await;
         assert_eq!(rc, 0, "git remote set-url --push: {err}");
 
-        let reply = create_pr_via_gh(&repo, "t", Some("b"), None, false, None, None, false).await;
+        let reply = create_pr_via_gh(
+            &repo,
+            "t",
+            Some("b"),
+            None,
+            false,
+            None,
+            None,
+            false,
+            GitProfile::UserAction,
+        )
+        .await;
 
         assert_eq!(reply["code"], "GH_STEP_FAILED", "{reply}");
         let error = reply["error"].as_str().unwrap_or_default();
@@ -4797,6 +5091,7 @@ mod tests {
             Some("fleet/x-ab12"),
             None,
             true,
+            GitProfile::UserAction,
         )
         .await;
         assert!(res.is_none(), "bootstrap should succeed: {res:?}");
@@ -4845,6 +5140,7 @@ mod tests {
                 Some("fleet/x-ab12"),
                 None,
                 attribution,
+                GitProfile::UserAction,
             )
             .await;
             assert!(res.is_none(), "bootstrap should succeed: {res:?}");

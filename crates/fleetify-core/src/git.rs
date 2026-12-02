@@ -109,7 +109,9 @@ pub const FIXED: &[(&str, &str)] = &[
     ("diff.submodule", "short"),
     // `log` and `show` would run gpg.program on each signed commit.
     ("log.showSignature", "false"),
-    // Run when a fetch reads a repository's alternates.
+    // Run when a fetch reads a repository's alternates. Empty, git tries to
+    // run "" and reports "cannot run :", which is harmless: a value such as
+    // `true` would still start a process, and there's no `true` on Windows.
     ("core.alternateRefsCommand", ""),
     // A submodule has a config of its own, which repo_overrides doesn't read.
     ("submodule.recurse", "false"),
@@ -216,7 +218,7 @@ fn invocation_with<S: AsRef<OsStr>>(
     call.args.push("--no-optional-locks".into());
     let mut settings: Vec<Override> = FIXED.iter().map(|&(k, v)| Override::new(k, v)).collect();
     if profile == Profile::Fleetify {
-        settings.push(Override::new("core.hooksPath", hooks_off()));
+        settings.extend(fleetify_only());
     }
     for o in overrides {
         match split_key(o.key.as_encoded_bytes()) {
@@ -304,6 +306,15 @@ fn subcommand<S: AsRef<OsStr>>(args: &[S]) -> Option<(usize, &str)> {
     None
 }
 
+/// The settings a call of Fleetify's own carries on top of [`FIXED`]: hooks
+/// off, and no signed push (which runs gpg.program).
+fn fleetify_only() -> [Override; 2] {
+    [
+        Override::new("core.hooksPath", hooks_off()),
+        Override::new("push.gpgSign", "false"),
+    ]
+}
+
 /// A `core.hooksPath` no hook can be found under: a file, which can have
 /// nothing below it. `/dev/null` on Unix. On Windows a path such as
 /// `/dev/null` or `NUL` is relative to a drive or a folder another account
@@ -320,9 +331,9 @@ fn hooks_off() -> OsString {
 
 /// The `--receive-pack` for a push to a repository on disk: git runs it on
 /// that repository, through the shell, with none of this call's settings.
-/// It runs none of that repository's hooks, alternates command or
-/// fsmonitor, and doesn't update a checked-out branch in its working tree
-/// (which would run its filters).
+/// It runs none of that repository's hooks, alternates command, fsmonitor
+/// or maintenance (gc, which runs its recentObjectsHook), and doesn't update
+/// a checked-out branch in its working tree (which would run its filters).
 #[cfg(feature = "tokio")]
 fn hardened_receive_pack() -> OsString {
     let mut hooks = OsString::from("core.hooksPath=");
@@ -331,7 +342,7 @@ fn hardened_receive_pack() -> OsString {
     command.push(sq_quote(&hooks));
     command.push(
         " -c core.alternateRefsCommand= -c core.fsmonitor=false \
-         -c receive.denyCurrentBranch=refuse receive-pack",
+         -c receive.denyCurrentBranch=refuse -c receive.autogc=false receive-pack",
     );
     command
 }
@@ -636,6 +647,16 @@ fn parse_listing(listing: &[u8]) -> Vec<Entry> {
     entries
 }
 
+/// The first key the repository's own config sets in `listing` that isn't
+/// UTF-8, shown with U+FFFD in place of the bytes that aren't.
+#[cfg(feature = "tokio")]
+fn non_utf8_repo_key(listing: &[u8]) -> Option<String> {
+    parse_listing(listing)
+        .into_iter()
+        .find(|e| e.repo && std::str::from_utf8(&e.key).is_err())
+        .map(|e| String::from_utf8_lossy(&e.key).into_owned())
+}
+
 /// `bytes` from git's output as an argument: the same bytes on Unix; git
 /// writes UTF-8 on Windows.
 fn os_from_bytes(bytes: &[u8]) -> OsString {
@@ -714,6 +735,16 @@ pub async fn repo_overrides(
         })??;
     match out.status.code() {
         Some(0) => {
+            // Off Unix an argument is Unicode: a key that isn't UTF-8 would
+            // go back to git as another name, and the override miss.
+            if !cfg!(unix) {
+                if let Some(key) = non_utf8_repo_key(&out.stdout) {
+                    return Err(std::io::Error::other(format!(
+                        "this repository's git config sets {key}, a name that isn't UTF-8, \
+                         which Fleetify can't override here"
+                    )));
+                }
+            }
             let git_ssh = std::env::var_os("GIT_SSH");
             Ok(overrides_from_listing(&out.stdout, git_ssh.as_deref()))
         }
@@ -736,6 +767,24 @@ pub async fn repo_overrides(
             )))
         }
     }
+}
+
+/// The filters of the repository's own that Fleetify's calls run without,
+/// by driver name: a write of a file one applies to stops on it. For a
+/// caller about to check files out on its own, which then refuses up front
+/// rather than stop halfway.
+#[cfg(feature = "tokio")]
+pub async fn own_filters(dir: Option<&Path>) -> std::io::Result<Vec<String>> {
+    let overrides = repo_overrides("git", dir).await?;
+    Ok(overrides
+        .iter()
+        .filter_map(|o| match split_key(o.key.as_encoded_bytes()) {
+            (b"filter", Some(driver), b"required") => {
+                Some(String::from_utf8_lossy(driver).into_owned())
+            }
+            _ => None,
+        })
+        .collect())
 }
 
 /// For a push Fleetify makes on its own: [`hardened_receive_pack`] when the
@@ -856,7 +905,7 @@ pub async fn child_env(
 ) -> std::io::Result<Vec<(OsString, OsString)>> {
     let mut settings: Vec<Override> = FIXED.iter().map(|&(k, v)| Override::new(k, v)).collect();
     if profile == Profile::Fleetify {
-        settings.push(Override::new("core.hooksPath", hooks_off()));
+        settings.extend(fleetify_only());
         let mut packs = false;
         for o in repo_overrides(program, dir).await? {
             match split_key(o.key.as_encoded_bytes()) {
@@ -1032,6 +1081,7 @@ mod tests {
             "origin-pre-receive",
             "origin-update",
             "origin-post-receive",
+            "origin-gc-hook",
         ] {
             assert!(
                 has(&markers, expected),
@@ -1445,6 +1495,12 @@ mod tests {
                 .any(|w| w[0] == "-c" && w[1].starts_with("core.hooksPath=")),
             "hooks stay on: {before:?}"
         );
+        assert!(
+            before
+                .windows(2)
+                .any(|w| w[0] == "-c" && w[1] == "push.gpgSign=false"),
+            "a push would sign: {before:?}"
+        );
         assert!(call
             .envs
             .iter()
@@ -1788,6 +1844,40 @@ mod tests {
         ] {
             assert!(!is_local_url(remote), "{remote}");
         }
+    }
+
+    /// receive-pack on a repository on disk runs its maintenance (gc, with
+    /// its recentObjectsHook) after a push unless told not to.
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn the_receive_pack_for_a_repository_on_disk_runs_no_maintenance() {
+        let rp = hardened_receive_pack().to_string_lossy().into_owned();
+        for setting in [
+            "receive.autogc=false",
+            "core.alternateRefsCommand=",
+            "core.fsmonitor=false",
+        ] {
+            assert!(rp.contains(setting), "{rp}");
+        }
+        assert!(rp.ends_with(" receive-pack"), "{rp}");
+    }
+
+    /// Off Unix git's bytes go in as UTF-8: a key that isn't stops the call
+    /// rather than become an override git wouldn't match.
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn a_key_that_isnt_utf8_is_found() {
+        let raw = b"local\0filter.\xff.clean\nevil\0global\0credential.helper\nm\0".to_vec();
+        assert_eq!(
+            non_utf8_repo_key(&raw).as_deref(),
+            Some("filter.\u{fffd}.clean")
+        );
+        let fine = b"local\0filter.x.clean\nevil\0global\0filter.\xff.clean\nmine\0".to_vec();
+        assert_eq!(
+            non_utf8_repo_key(&fine),
+            None,
+            "the user's own keys are theirs"
+        );
     }
 
     #[test]

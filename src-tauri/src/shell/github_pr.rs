@@ -90,21 +90,23 @@ pub fn push_url(origin: &Origin) -> String {
 /// credential helper off and keeps git from prompting. When the folder's own
 /// git config sets a key that changes where or how git connects (or git is
 /// too old), the push goes without the token, and the `Withheld` says why.
-/// It is the user's push (Create PR), so it runs as theirs
-/// ([`GitProfile::UserAction`]): their pre-push hook runs, as with git push.
+/// It runs as `profile` (`git::create_pr`'s `user_initiated`): as the user's
+/// for the Create PR button and the PR dialog, where their pre-push hook
+/// runs, as with git push, and as Fleetify's for the PR the strip opens on
+/// its own. Like [`run_as`]'s calls, it can't stop to ask for credentials.
 async fn push_command(
     folder: &Path,
     origin: &Origin,
     token: &str,
     refspecs: &[String],
+    profile: GitProfile,
 ) -> std::io::Result<(tokio::process::Command, Option<clone::Withheld>)> {
     let url = push_url(origin);
     let mut args: Vec<&str> = vec!["push", &url];
     args.extend(refspecs.iter().map(String::as_str));
-    let mut cmd =
-        fleetify_core::git::tokio_command_as("git", GitProfile::UserAction, Some(folder), &args)
-            .await?;
-    cmd.stdin(std::process::Stdio::null());
+    let mut cmd = fleetify_core::git::tokio_command_as("git", profile, Some(folder), &args).await?;
+    cmd.stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0");
     let withheld = match clone::push_auth(folder, &url, token).await {
         Ok(env) => {
             cmd.envs(env);
@@ -462,7 +464,8 @@ async fn call_pr(
 }
 
 /// Main entrypoint for the link path. Faithful port of
-/// `electron/github-rest.cjs::createPRViaLink`.
+/// `electron/github-rest.cjs::createPRViaLink`. `profile` is whose action
+/// its push runs as (`git::create_pr`'s `user_initiated`).
 pub async fn create_pr_via_link(
     folder: &Path,
     token: &str,
@@ -470,6 +473,7 @@ pub async fn create_pr_via_link(
     body: &str,
     base: Option<&str>,
     draft: bool,
+    profile: GitProfile,
 ) -> Value {
     // 1. Origin: parse existing or create the GitHub repo + add remote.
     let (rc, remote_out, _) = run(
@@ -589,8 +593,10 @@ pub async fn create_pr_via_link(
         }
     }
     refspecs.push(format!("HEAD:{branch}"));
-    // The user's Create PR: their pre-push hook runs, as with git push.
-    let (rc, err, withheld) = match push_command(folder, &origin, token, &refspecs).await {
+    // Create PR's push, as the user's when they started it: their pre-push
+    // hook runs, as with git push.
+    let push = push_command(folder, &origin, token, &refspecs, profile).await;
+    let (rc, err, withheld) = match push {
         Ok((push, withheld)) => {
             let (rc, _, err) = run_command(push, Duration::from_secs(60)).await;
             (rc, err, withheld)
@@ -1282,9 +1288,10 @@ mod tests {
         assert_eq!(push_url(&o), "https://github.com/foo/bar.git");
         let refspecs = vec!["HEAD:fleet/x-1".to_string()];
         let tmp = tempfile::tempdir().unwrap();
-        let (cmd, withheld) = push_command(tmp.path(), &o, token, &refspecs)
-            .await
-            .expect("the command");
+        let (cmd, withheld) =
+            push_command(tmp.path(), &o, token, &refspecs, GitProfile::UserAction)
+                .await
+                .expect("the command");
         assert_eq!(withheld, None);
         let args: Vec<String> = cmd
             .as_std()
@@ -1320,7 +1327,7 @@ mod tests {
             let (rc, _, err) = run("git", args, &repo, Duration::from_secs(15)).await;
             assert_eq!(rc, 0, "{err}");
         }
-        let (cmd, withheld) = push_command(&repo, &o, token, &refspecs)
+        let (cmd, withheld) = push_command(&repo, &o, token, &refspecs, GitProfile::UserAction)
             .await
             .expect("the command");
         assert_eq!(
