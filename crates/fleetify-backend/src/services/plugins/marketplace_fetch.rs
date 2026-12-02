@@ -77,7 +77,7 @@ pub fn gh_raw_url(repo_url: &str, path: &str) -> Result<String> {
 
 async fn http_get_json(url: &str) -> Result<Option<Value>> {
     tracing::info!(target: "fleetify.marketplace", "→ GET {url}");
-    let client = reqwest::Client::builder()
+    let client = fleetify_core::tls::http_client_builder()
         .timeout(HTTP_TIMEOUT)
         .user_agent("Fleet-Marketplace/0.1")
         .build()?;
@@ -115,7 +115,7 @@ async fn http_get_json(url: &str) -> Result<Option<Value>> {
 pub async fn fetch_raw_text(repo_url: &str, path: &str) -> Option<String> {
     let url = gh_raw_url(repo_url, path).ok()?;
     tracing::info!(target: "fleetify.marketplace", "→ GET (text) {url}");
-    let client = reqwest::Client::builder()
+    let client = fleetify_core::tls::http_client_builder()
         .timeout(HTTP_TIMEOUT)
         .user_agent("Fleet-Marketplace/0.1")
         .build()

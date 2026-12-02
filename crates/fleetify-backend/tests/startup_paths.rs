@@ -79,7 +79,7 @@ async fn starts_from_built_in_config_with_db_under_home() -> anyhow::Result<()> 
     let addr: SocketAddr = "127.0.0.1:0".parse()?;
     let handle =
         fleetify_backend::serve(addr, ServeOptions::api_only(ApiToken::generate())).await?;
-    let status = reqwest::Client::builder()
+    let status = fleetify_core::tls::http_client_builder()
         .no_proxy()
         .build()?
         .get(format!("http://{}/healthz", handle.local_addr()))

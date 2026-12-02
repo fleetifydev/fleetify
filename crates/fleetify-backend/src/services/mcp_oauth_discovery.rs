@@ -30,7 +30,7 @@ pub async fn discover(
     www_authenticate: Option<&str>,
     redirect_uri: &str,
 ) -> Result<DiscoveredOauth> {
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
 
     // 1. Protected Resource Metadata (RFC 9728).
     let prm_url = www_authenticate

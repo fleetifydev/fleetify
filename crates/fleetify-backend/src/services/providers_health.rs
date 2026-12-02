@@ -77,7 +77,10 @@ async fn probe_one(provider_id: &str) -> HealthSnapshot {
     } else {
         format!("{}/models", base)
     };
-    let client = match reqwest::Client::builder().timeout(HEALTH_TIMEOUT).build() {
+    let client = match fleetify_core::tls::http_client_builder()
+        .timeout(HEALTH_TIMEOUT)
+        .build()
+    {
         Ok(c) => c,
         Err(e) => {
             return HealthSnapshot::Failed {

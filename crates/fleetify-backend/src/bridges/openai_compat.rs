@@ -198,7 +198,7 @@ impl OpenAICompatBridge {
                 "stream": true,
                 "stream_options": {"include_usage": true},
             });
-            let mut req = reqwest::Client::new().post(&url).json(&body);
+            let mut req = fleetify_core::tls::http_client().post(&url).json(&body);
             if let Some(k) = &api_key {
                 req = req.bearer_auth(k);
             }
