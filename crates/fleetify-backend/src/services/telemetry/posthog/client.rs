@@ -34,7 +34,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(api_key: &str, host: &str) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = fleetify_core::tls::http_client_builder()
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| anyhow!("posthog client build failed: {e}"))?;

@@ -137,7 +137,7 @@ impl PerplexityBridge {
                 "messages": history,
                 "stream": true,
             });
-            let mut req = reqwest::Client::new()
+            let mut req = fleetify_core::tls::http_client()
                 .post(&url)
                 .bearer_auth(&api_key)
                 .json(&body);
