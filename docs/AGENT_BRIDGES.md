@@ -130,10 +130,15 @@ needs (Cline's `CLINE_SESSION_BACKEND_MODE=local`, Kilo's per-spawn
 OpenClaw take none), how to make it ask before acting (Goose's default mode
 approves everything, so sessions switch to `approve`; Kilo runs commands and
 writes files unasked unless spawned with `KILO_PERMISSION` set to `ask`) or
-plan, and its own "sign in first" phrases. It is made to ask only when Fleet
-can ask the user: a permission dialog is wired for every mode but the bypass
-ones and the staff agent, and with nobody to answer, each request would just
-be refused. Everything else is read from the agent:
+plan, and its own "sign in first" phrases. It is made to ask in every mode
+but the bypass ones; a request nobody can answer (no dialog: a dispatched
+task, the staff agent) is refused, as OpenCode's bridge refuses it, so the
+session's mode is never quietly widened. A mode switch that doesn't take ends
+the start instead of running the agent wider, `plan` uses the agent's asking
+mode when it has no planning one, and `fs/write_text_file` is refused in
+`plan` whatever the agent asked. Setup calls after `initialize` have
+deadlines, and Stop is honoured even when it comes before the prompt went
+out. Everything else is read from the agent:
 
 - **Resume:** `session/load` only when `initialize` advertises `loadSession`.
   The history an agent replays while answering it (Kilo streams every past
@@ -160,8 +165,20 @@ Pi has no ACP server, by its maintainer's choice; its documented integration is
 that their `response` repeats, and session events without one. A turn sends
 `prompt`, streams `message_update` text/thinking deltas and `tool_execution_*`,
 and ends on `agent_settled`; `abort` cancels; `get_available_models` / `set_model`
-handle models (`provider/model`); `--session <id>` resumes. Pi has no permission
-system and reads MCP servers only from its own `mcp.json`.
+handle models (`provider/model`); `--session <id>` resumes. Pi reads MCP
+servers only from its own `mcp.json`.
+
+Pi has no permission system of its own; its documented way to add one is an
+extension. In every mode but the bypass ones Fleetify loads a small one
+(`--extension`, written to `$FLEETIFY_HOME/agents/pi/fleet-permissions.js`)
+whose `tool_call` handler calls `ctx.ui.confirm`, which reaches the bridge as an
+`extension_ui_request`. The bridge answers by the session's mode: Pi's
+read-only tools pass, edits pass in `acceptEdits`, `plan` refuses the rest
+(and runs Pi with `--tools read,grep,find,ls`), and every other call asks the
+user — refused when no dialog is wired. Other extensions' dialogs are
+answered `cancelled`. One deadline covers each command's write and answer, a
+write that times out marks the connection broken, and a connection whose Pi
+exited is dropped so the next turn starts it again.
 
 ### Other transports
 

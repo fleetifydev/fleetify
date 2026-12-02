@@ -65,13 +65,27 @@ the key once in Settings → Models and the agent reads as authenticated; `grok
 login` (device-OAuth) also works, and the in-chat login-recovery flow runs it for
 you when a turn hits *"Authentication required"*.
 
-## Why install commands aren't auto-run
+## What the Install button runs
 
-Settings copies install / login commands to the clipboard — it **never** spawns
-them for you. Reasons: shell-injection blast radius (we'd be `exec`-ing
-user-visible strings), transparency (you see the exact command), and
-cross-platform terminal differences (subprocess output doesn't always reach the
-GUI).
+The **Install** button (`shell_install_provider` in
+`src-tauri/src/shell/ipc/mod.rs`) runs a fixed, built-in command per agent —
+never a string from the renderer:
+
+- **npm packages** (`NPM_PROVIDER_PKG`): `npm install -g <package>` for Claude
+  Code, Codex, Kimi, OpenCode, GitHub Copilot, Kilo, Cline, Qwen Code and Pi (Pi
+  with `--ignore-scripts`, as its docs say).
+- **Vendor installer scripts**, PowerShell on Windows and a shell on
+  macOS/Linux: Cursor, Hermes, Grok Build and Antigravity CLI have their own
+  branches; Goose, Kiro, oh-my-pi and OpenClaw share `SCRIPT_PROVIDER_INSTALLERS`,
+  run under `bash` with `pipefail` so a failed download fails the install, and
+  unattended: Goose with `CONFIGURE=false`, OpenClaw with `-NoOnboard` on
+  Windows and its rootless `install-cli.sh` elsewhere.
+- **The Antigravity SDK**: a `pip install` of its Python package.
+
+The copy icon next to each command shows the same command, to run it yourself
+instead. Sign-in is separate: a browser sign-in runs out of sight inside the
+card, while an agent that signs in only in its own terminal UI shows its
+command (below).
 
 ## Agents that sign in inside their own terminal UI
 

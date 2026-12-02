@@ -30,7 +30,7 @@ holds the credential. Surface in Settings → Agents via `/api/agents/scan`.
 | Antigravity CLI | `antigravity-cli` | `agy` | Google's Antigravity terminal agent (OAuth, print-mode). | shell installer · `agy` |
 | Antigravity SDK | `antigravity-sdk` | `python3` | Python SDK wrapping `google.antigravity`; uses a `GEMINI_API_KEY`. | `pip install` · set `GEMINI_API_KEY` |
 | Kilo CLI | `kilo-cli` | `kilo` | Kilo Code's terminal agent (an OpenCode fork); free models work signed out, the Kilo gateway or your own keys add the rest. **ACP.** | `npm i -g @kilocode/cli` · `kilo auth login` (optional) |
-| Cline | `cline-cli` | `cline` | Cline's terminal agent: a Cline account, ChatGPT subscription or your own keys. **ACP.** | `npm i -g cline` · `cline auth` |
+| Cline | `cline-cli` | `cline` | Cline's terminal agent: a Cline account or a ChatGPT subscription (`cline auth`), or a Cline API key in `CLINE_API_KEY`. A key for another provider saved in Cline isn't used over ACP, so it doesn't count as signed in. **ACP.** | `npm i -g cline` · `cline auth` |
 | Qwen Code | `qwen-code` | `qwen` | Alibaba's agent (a Gemini CLI fork): Qwen subscription, ModelStudio or any OpenAI-compatible/Anthropic/Gemini key. **ACP.** | `npm i -g @qwen-code/qwen-code` · `qwen` → `/auth` |
 | Goose | `goose` | `goose` | The Agentic AI Foundation's general-purpose MCP agent, 85+ providers. **ACP.** | shell installer · `goose configure` |
 | Kiro CLI | `kiro-cli` | `kiro-cli` | AWS's agent on a Kiro subscription (Builder ID, Google, GitHub or Identity Center). **ACP.** | shell installer · `kiro-cli login` |
