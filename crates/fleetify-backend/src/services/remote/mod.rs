@@ -9,7 +9,8 @@
 //! the app quits. `probe` finds out what a server has. `attachments` keeps
 //! the servers a session running here has attached; `exec` runs commands
 //! on a server and always stops them; `server_tools` are the tools an
-//! agent gets for each attached server.
+//! agent gets for each attached server, and `policy` decides what each
+//! server's policy lets them do.
 //! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
 //! against the fake `ssh` in `testing`.
 
@@ -21,6 +22,7 @@ mod link;
 pub mod manager;
 mod masters;
 pub mod model;
+pub mod policy;
 pub mod probe;
 pub mod server_tools;
 pub mod prompts;
