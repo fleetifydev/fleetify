@@ -3,6 +3,7 @@ name = "fleetify-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [lib]
 name = "fleetify_app_lib"

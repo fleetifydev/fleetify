@@ -12,6 +12,6 @@ https://github.com/fleetifydev/fleetify/blob/main/CONTRIBUTING.md
 - [ ] The title is a conventional commit, such as `fix(git): keep the branch picker open`. It becomes the changelog entry.
 - [ ] Tests are added or updated.
 - [ ] The gates pass locally.
-- [ ] Every commit has a `Signed-off-by` line (DCO): commit with `git commit -s`.
+- [ ] Every commit has a `Signed-off-by` line (DCO): commit with `git commit -s`. Signing off, I agree to [the terms for licensing contributions](https://github.com/fleetifydev/fleetify/blob/main/CONTRIBUTING.md#licensing-your-contributions).
 - [ ] No secrets, tokens or personal data in the code, the commits or the screenshots.
 - [ ] UI changes: a screenshot is attached.

@@ -144,26 +144,36 @@ async fn foreign_worktree(folder: &Path, or_above: bool) -> Option<Value> {
 
 /// The filter of the repo's own (by driver name) a checkout from `HEAD` to
 /// `from` in `folder` would need halfway through: one that applies to a file
-/// the checkout rewrites. (A changed file in the working tree stops the
+/// the checkout rewrites, by the attributes of the tree now or of `from`
+/// (the checkout applies `from`'s). Deleted files aren't counted: removing
+/// one runs no filter. (A changed file in the working tree stops the
 /// checkout before it writes anything, and comparing one without its filter
 /// would count every file the filter applies to.) `None` when there's none,
 /// or the repo has no filter of its own.
 async fn own_filter_in_the_way(folder: &Path, from: &str) -> Option<String> {
-    use tokio::io::AsyncWriteExt;
     let drivers = fleetify_core::git::own_filters(Some(folder)).await.ok()?;
     if drivers.is_empty() {
         return None;
     }
+    // Paths as diff prints them are the top's, whatever the folder.
+    let (rc, top, _) = git(&["rev-parse", "--show-toplevel"], folder).await;
+    let top = top.trim();
+    if rc != 0 || top.is_empty() {
+        return None;
+    }
+    let top = Path::new(top);
     let committed = [
         "diff",
+        "--no-relative",
         "--name-only",
         "-z",
+        "--diff-filter=d",
         "HEAD",
         "--end-of-options",
         from,
         "--",
     ];
-    let (_, rewritten, _) = git(&committed, folder).await;
+    let (_, rewritten, _) = git(&committed, top).await;
     let mut paths = String::new();
     for path in rewritten.split('\0').filter(|p| !p.is_empty()) {
         paths.push_str(path);
@@ -172,19 +182,73 @@ async fn own_filter_in_the_way(folder: &Path, from: &str) -> Option<String> {
     if paths.is_empty() {
         return None;
     }
-    let attrs = ["check-attr", "-z", "--stdin", "filter"];
-    let mut command = fleetify_core::git::tokio_command(Some(folder), &attrs)
+    if let Some(found) = filter_named(top, &paths, &drivers, None).await {
+        return Some(found);
+    }
+    // `from`'s own attributes, read from a scratch index of its tree.
+    let (rc, git_dir, _) = git(&["rev-parse", "--absolute-git-dir"], top).await;
+    if rc != 0 || git_dir.trim().is_empty() {
+        return None;
+    }
+    let index = Path::new(git_dir.trim()).join(format!(
+        "fleetify-carve-index-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let found = filter_named(top, &paths, &drivers, Some((&index, from))).await;
+    let _ = std::fs::remove_file(&index);
+    found
+}
+
+/// The first of `drivers` that `check-attr` names as the filter of one of
+/// `paths` (NUL-separated) in `top`: by the working tree's attributes, or,
+/// with `tree`, by those of that tree, read into the given scratch index.
+async fn filter_named(
+    top: &Path,
+    paths: &str,
+    drivers: &[String],
+    tree: Option<(&Path, &str)>,
+) -> Option<String> {
+    use tokio::io::AsyncWriteExt;
+    if let Some((index, from)) = tree {
+        let read = ["read-tree", "--end-of-options", from];
+        let mut command = fleetify_core::git::tokio_command(Some(top), &read)
+            .await
+            .ok()?;
+        let ok = command
+            .env("GIT_INDEX_FILE", index)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .ok()?
+            .success();
+        if !ok {
+            return None;
+        }
+    }
+    let attrs: &[&str] = if tree.is_some() {
+        &["check-attr", "--cached", "-z", "--stdin", "filter"]
+    } else {
+        &["check-attr", "-z", "--stdin", "filter"]
+    };
+    let mut command = fleetify_core::git::tokio_command(Some(top), attrs)
         .await
         .ok()?;
+    if let Some((index, _)) = tree {
+        command.env("GIT_INDEX_FILE", index);
+    }
     command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     let mut child = command.spawn().ok()?;
     let mut stdin = child.stdin.take()?;
+    let input = paths.to_owned();
     // Written while git reads it; git answers once stdin closes.
     let write = async move {
-        let _ = stdin.write_all(paths.as_bytes()).await;
+        let _ = stdin.write_all(input.as_bytes()).await;
     };
     let (_, out) = tokio::join!(write, child.wait_with_output());
     let out = String::from_utf8_lossy(&out.ok()?.stdout).into_owned();
@@ -1387,6 +1451,95 @@ fn write_gitignore_if_missing(folder: &Path) -> bool {
     std::fs::write(&path, body).is_ok()
 }
 
+/// Why the PR the strip would open on its own must wait for the user's
+/// Create PR instead: the repo runs a commit or push hook, which Fleetify's
+/// own calls don't, or keeps files in LFS, whose objects a push without
+/// git-lfs's hook doesn't upload. `None` when neither applies.
+async fn needs_user_pr(folder: &Path) -> Option<&'static str> {
+    const HOOKS: [&str; 4] = ["pre-commit", "prepare-commit-msg", "commit-msg", "pre-push"];
+    let (_, top, _) = git(&["rev-parse", "--show-toplevel"], folder).await;
+    let top = Path::new(top.trim());
+    // The repo's own hooks folder: the last `core.hooksPath` not set on the
+    // command line (Fleetify's calls set one), else `hooks` in the git dir.
+    let (_, scoped, _) = git(
+        &[
+            "config",
+            "--type=path",
+            "--show-scope",
+            "--get-all",
+            "core.hooksPath",
+        ],
+        folder,
+    )
+    .await;
+    let configured = scoped
+        .lines()
+        .filter(|l| !l.starts_with("command"))
+        .filter_map(|l| l.split_once('\t').map(|(_, v)| v.trim()))
+        .filter(|v| !v.is_empty())
+        .last()
+        .map(|v| {
+            let v = Path::new(v);
+            if v.is_absolute() || top.as_os_str().is_empty() {
+                v.to_path_buf()
+            } else {
+                top.join(v)
+            }
+        });
+    let hooks = match configured {
+        Some(dir) => Some(dir),
+        None => {
+            let (rc, common, _) = git(
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                folder,
+            )
+            .await;
+            (rc == 0 && !common.trim().is_empty()).then(|| Path::new(common.trim()).join("hooks"))
+        }
+    };
+    if let Some(dir) = hooks {
+        if HOOKS.iter().any(|h| is_runnable(&dir.join(h))) {
+            return Some(
+                "This repository runs its own commit or push hooks, which a PR Fleetify opens on its own skips. Use Create PR to open it with them.",
+            );
+        }
+    }
+    let lfs_attrs = !top.as_os_str().is_empty()
+        && std::fs::read_to_string(top.join(".gitattributes"))
+            .is_ok_and(|a| a.contains("filter=lfs"));
+    let (_, lfs_config, _) = git(
+        &["config", "--show-scope", "--get-regexp", r"^filter\.lfs\."],
+        folder,
+    )
+    .await;
+    let lfs_config = lfs_config.lines().any(|l| !l.starts_with("command"));
+    if lfs_attrs || lfs_config {
+        return Some(
+            "This repository keeps files in Git LFS, which a PR Fleetify opens on its own can't upload. Use Create PR to open it.",
+        );
+    }
+    None
+}
+
+/// Whether `path` is a hook git would run: a file, executable on Unix.
+fn is_runnable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 /// Orchestrator (faithful with `git:createPR` in electron/main.cjs):
 ///   1. Probe `gh --version` + `gh auth status` → gh path.
 ///   2. Else check `shell::github_link::get_link()` → REST link path.
@@ -1429,6 +1582,13 @@ pub async fn create_pr(
     if folder.join(".git").exists() {
         if let Some(refusal) = foreign_worktree(folder, false).await {
             return refusal;
+        }
+    }
+    // The PR the strip opens on its own runs no hook and uploads no LFS
+    // object; a repo that relies on either gets its PR from the user's click.
+    if !user_initiated {
+        if let Some(why) = needs_user_pr(folder).await {
+            return json!({ "ok": false, "code": "NEEDS_USER_PR", "error": why });
         }
     }
     let profile = pr_profile(user_initiated);
