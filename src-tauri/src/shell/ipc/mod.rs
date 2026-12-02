@@ -2797,6 +2797,12 @@ const SCRIPT_PROVIDER_INSTALLERS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// `script` run so a failed download fails the install: in `curl … | sh`,
+/// a `curl` error leaves the shell an empty script, which exits 0.
+fn with_pipefail(script: &str) -> String {
+    format!("set -o pipefail; {script}")
+}
+
 /// Map a spawned shell-installer's `Output` into the renderer's
 /// `{success, ...}` envelope. Shared by the script-based CLI installers
 /// (Cursor, Hermes) that ship outside npm.
@@ -3001,8 +3007,8 @@ pub async fn shell_install_provider(tool_key: String) -> serde_json::Value {
                 .output()
                 .await
         } else {
-            fleetify_core::process::tokio_command("sh")
-                .args(["-c", unix])
+            fleetify_core::process::tokio_command("bash")
+                .args(["-c", &with_pipefail(unix)])
                 .output()
                 .await
         };
@@ -4948,6 +4954,23 @@ pub async fn providers_set_cloudflare_account_id(
 
 #[cfg(test)]
 mod tests {
+    /// A download that fails must fail the install, not leave the shell an
+    /// empty script that "succeeds".
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_download_fails_the_script_install() {
+        let run = |script: &str| {
+            fleetify_core::process::command("bash")
+                .args(["-c", script])
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(run("false | sh"), "without pipefail the empty script wins");
+        assert!(!run(&with_pipefail("false | sh")));
+        assert!(run(&with_pipefail("echo true | sh")));
+    }
+
     use super::*;
 
     #[test]

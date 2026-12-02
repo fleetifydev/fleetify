@@ -487,11 +487,17 @@ fn own_process_group(cmd: &mut std::process::Command) {
 /// binary waiting for its browser callback. Windows' `.cmd` shims chain
 /// cmd → node → binary the same way, which `taskkill /T` walks.
 fn kill_tree(child: &mut std::process::Child) {
+    // Only while the leader is unreaped does its pid still name its group:
+    // the exit watch reaps it and keeps the entry a moment longer to drain
+    // the output, and a group id freed by then could be someone else's.
+    // Both callers hold the registry lock, so the watch can't reap it
+    // between this check and the signal.
     #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+    if let (Ok(group), Ok(None)) = (libc::pid_t::try_from(child.id()), child.try_wait()) {
         // SAFETY: `killpg` takes plain integers and touches none of our
         // memory. The child leads its own group (`own_process_group`) and
-        // is still in the registry, so not reaped: `group` is still its.
+        // `try_wait` found it unreaped under the registry lock, so `group`
+        // still names its group.
         unsafe {
             libc::killpg(group, libc::SIGKILL);
         }
@@ -541,6 +547,22 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!alive(started), "the launcher's child outlived the cancel");
+    }
+
+    /// A launcher that has already exited and been reaped: its pid no
+    /// longer names a group of ours, so no group signal goes out.
+    #[cfg(unix)]
+    #[test]
+    fn a_reaped_launcher_gets_no_group_signal() {
+        let mut cmd = fleetify_core::process::command("sh");
+        cmd.args(["-c", "exit 0"]);
+        own_process_group(&mut cmd);
+        let mut launcher = cmd.spawn().expect("sh runs");
+        let _ = launcher.wait();
+        // Reaped: `try_wait` answers from the stored status, so the
+        // `killpg` branch is skipped; `kill` on a reaped child is a no-op.
+        assert!(matches!(launcher.try_wait(), Ok(Some(_))));
+        kill_tree(&mut launcher);
     }
 
     #[test]

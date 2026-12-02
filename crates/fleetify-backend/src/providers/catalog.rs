@@ -149,12 +149,15 @@ pub enum AuthIndicator {
     },
     /// The agent's YAML config, located like `ConfigFile`, sets one of the
     /// top-level `keys` to a non-empty value (Goose's `active_provider`).
+    /// Skipped while `unless_env` holds an absolute path: the agent then
+    /// reads its config only from there (Goose's `GOOSE_PATH_ROOT`).
     YamlKey {
         env: &'static str,
         env_subdir: &'static str,
         home_dir: &'static str,
         file: &'static str,
         keys: &'static [&'static str],
+        unless_env: &'static str,
     },
     /// The agent's YAML config points `<section>.base_url` at a loopback
     /// address: a local model server, which needs no key.
@@ -1297,6 +1300,7 @@ const GOOSE_INDICATORS: &[AuthIndicator] = &[
         home_dir: GOOSE_CONFIG_DIR,
         file: "config.yaml",
         keys: &["active_provider", "GOOSE_PROVIDER"],
+        unless_env: "",
     },
     AuthIndicator::YamlKey {
         env: "XDG_CONFIG_HOME",
@@ -1304,6 +1308,7 @@ const GOOSE_INDICATORS: &[AuthIndicator] = &[
         home_dir: GOOSE_CONFIG_DIR,
         file: "config.yaml",
         keys: &["active_provider", "GOOSE_PROVIDER"],
+        unless_env: "GOOSE_PATH_ROOT",
     },
     // macOS builds have also used the Application Support layout.
     AuthIndicator::YamlKey {
@@ -1312,6 +1317,7 @@ const GOOSE_INDICATORS: &[AuthIndicator] = &[
         home_dir: "Library/Application Support/Block/goose/config",
         file: "config.yaml",
         keys: &["active_provider", "GOOSE_PROVIDER"],
+        unless_env: "GOOSE_PATH_ROOT",
     },
     AuthIndicator::EnvVar {
         name: "GOOSE_PROVIDER",

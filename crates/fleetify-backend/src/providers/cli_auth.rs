@@ -132,7 +132,18 @@ fn indicator_fires(ctx: &AuthCtx, ind: &AuthIndicator) -> bool {
             home_dir,
             file,
             keys,
-        } => yaml_top_level_key_set(&ctx.config_dir(env, env_subdir, home_dir).join(file), keys),
+            unless_env,
+        } => {
+            let relocated = !unless_env.is_empty()
+                && ctx
+                    .var(unless_env)
+                    .is_some_and(|v| Path::new(&v).is_absolute());
+            !relocated
+                && yaml_top_level_key_set(
+                    &ctx.config_dir(env, env_subdir, home_dir).join(file),
+                    keys,
+                )
+        }
         AuthIndicator::OsCredential { service, user } => os_credential_exists(service, user),
         AuthIndicator::FleetifyKey { provider } => fleetify_key_saved(provider),
         AuthIndicator::JwtInFile {
@@ -316,9 +327,13 @@ fn yaml_top_level_key_set(path: &Path, keys: &[&str]) -> bool {
         let Some((key, value)) = line.split_once(':') else {
             return false;
         };
-        let value = value.split(" #").next().unwrap_or("").trim();
-        let value = value.trim_matches(|c| c == '"' || c == '\'');
-        keys.contains(&key.trim()) && !value.is_empty() && value != "null" && value != "~"
+        let unquote = |s: &str| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+        let key = unquote(key);
+        let value = unquote(value.split(" #").next().unwrap_or(""));
+        keys.contains(&key.as_str())
+            && !value.is_empty()
+            && !value.eq_ignore_ascii_case("null")
+            && value != "~"
     })
 }
 
@@ -875,7 +890,7 @@ pub fn resolve_bin(id: &str, bin: &str) -> Option<String> {
             .or_else(|| {
                 installer_paths(id, &fleetify_core::user_home())
                     .into_iter()
-                    .find(|p| p.is_file())
+                    .find(|p| is_runnable(p))
                     .map(|p| p.to_string_lossy().into_owned())
             }),
     }
@@ -908,15 +923,37 @@ fn hint_with_path(hint: &str, bin: &str, off_path: Option<&str>) -> String {
 /// `path` as one word a terminal runs: quoted when it holds a space or a
 /// shell metacharacter (behind PowerShell's call operator on Windows).
 fn shell_word(path: &str) -> String {
-    let plain = path
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-+:\\~@%,=".contains(c));
-    if plain {
+    shell_word_for(path, cfg!(windows))
+}
+
+/// [`shell_word`] for a POSIX shell or PowerShell. Only characters neither
+/// interprets stay bare; anything else is single-quoted, which both take
+/// literally (a POSIX shell would read a bare `\`, PowerShell a `$` inside
+/// double quotes).
+fn shell_word_for(path: &str, windows: bool) -> String {
+    let plain =
+        |c: char| c.is_ascii_alphanumeric() || "/._-+:@%,=".contains(c) || (windows && c == '\\');
+    if path.chars().all(plain) {
         path.to_string()
-    } else if cfg!(windows) {
-        format!("& \"{path}\"")
+    } else if windows {
+        format!("& '{}'", path.replace('\'', "''"))
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
+    }
+}
+
+/// A file this user can run: on Unix, one with an execute bit, so a stale
+/// non-executable candidate doesn't shadow a working one after it.
+fn is_runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
     }
 }
 
@@ -1757,6 +1794,19 @@ mod tests {
         )
         .unwrap();
         assert!(fires("goose", &c));
+        // A relocated profile (absolute GOOSE_PATH_ROOT) is the only one
+        // Goose reads: the default one's provider doesn't count…
+        let root = home.join("goose-root");
+        let relocated = ctx(home, &[("GOOSE_PATH_ROOT", root.to_str().unwrap())]);
+        assert!(!fires("goose", &relocated));
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::write(root.join("config/config.yaml"), "active_provider: openai\n").unwrap();
+        assert!(fires("goose", &relocated));
+        // …while a relative one is ignored, by Goose and here.
+        assert!(fires(
+            "goose",
+            &ctx(home, &[("GOOSE_PATH_ROOT", "rel/root")])
+        ));
 
         // Pi: a login or saved key in auth.json.
         std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
@@ -1822,6 +1872,69 @@ mod tests {
         let paths = installer_paths("kilo-cli", t.path());
         assert!(!paths.is_empty());
         assert!(installer_paths("claude-code", t.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_an_execute_bit_is_not_a_runnable_candidate() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let stale = t.path().join("kilo");
+        std::fs::write(&stale, "").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_runnable(&stale));
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_runnable(&stale));
+        assert!(!is_runnable(t.path()));
+    }
+
+    #[test]
+    fn copied_commands_quote_paths_literally_for_each_shell() {
+        // POSIX: a backslash or a `$` is quoted, a quote escaped.
+        assert_eq!(
+            shell_word_for("/home/u/bin/kilo", false),
+            "/home/u/bin/kilo"
+        );
+        assert_eq!(
+            shell_word_for(r"/home/a\b/kilo", false),
+            r"'/home/a\b/kilo'"
+        );
+        assert_eq!(shell_word_for("/home/a$b/kilo", false), "'/home/a$b/kilo'");
+        assert_eq!(
+            shell_word_for("/home/o'n/kilo", false),
+            r"'/home/o'\''n/kilo'"
+        );
+        // PowerShell: backslashes are plain; `$` would expand inside double
+        // quotes, so single quotes, behind the call operator.
+        assert_eq!(
+            shell_word_for(r"C:\Users\A\omp.exe", true),
+            r"C:\Users\A\omp.exe"
+        );
+        assert_eq!(
+            shell_word_for(r"C:\Users\A$B\AppData\Local\omp\omp.exe", true),
+            r"& 'C:\Users\A$B\AppData\Local\omp\omp.exe'"
+        );
+        assert_eq!(
+            shell_word_for(r"C:\Users\O'N\omp.exe", true),
+            r"& 'C:\Users\O''N\omp.exe'"
+        );
+    }
+
+    #[test]
+    fn yaml_provider_keys_are_read_as_yaml() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("config.yaml");
+        let set = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            yaml_top_level_key_set(&file, &["active_provider", "GOOSE_PROVIDER"])
+        };
+        assert!(set("\"active_provider\": anthropic\n"));
+        assert!(set("GOOSE_PROVIDER: 'openai'  # chosen\n"));
+        assert!(!set("active_provider: Null\n"));
+        assert!(!set("active_provider: NULL\n"));
+        assert!(!set("active_provider: ~\n"));
+        assert!(!set("active_provider: \"\"\n"));
+        assert!(!set("  active_provider: nested\n"));
     }
 
     #[test]

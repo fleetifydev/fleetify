@@ -47,10 +47,22 @@ impl StderrTail {
     {
         let tail = self.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(target: "agent.stderr", agent, "{line}");
-                tail.push(&line);
+            // Bytes, decoded lossily: a line that isn't UTF-8 must not end
+            // the drain (`lines()` errors on it), or later writes would block
+            // the agent and its last words would be lost.
+            let mut reader = BufReader::new(stderr);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let line = String::from_utf8_lossy(&buf);
+                        let line = line.trim_end_matches(['\n', '\r']);
+                        tracing::debug!(target: "agent.stderr", agent, "{line}");
+                        tail.push(line);
+                    }
+                }
             }
             tail.closed.store(true, Ordering::SeqCst);
         });
@@ -199,6 +211,22 @@ mod tests {
             )
             .await;
         assert_eq!(e.to_string(), "ACP error -32000: Authentication required");
+    }
+
+    #[tokio::test]
+    async fn a_line_that_is_not_utf8_does_not_end_the_drain() {
+        let tail = StderrTail::default();
+        let (mut w, r) = tokio::io::duplex(256);
+        tail.drain(r, "test");
+        use tokio::io::AsyncWriteExt;
+        w.write_all(b"bad \xff\xfe bytes\nfatal: the real reason\n")
+            .await
+            .unwrap();
+        drop(w);
+        let e = tail
+            .explain(anyhow::anyhow!("Pi exited"), "Pi exited")
+            .await;
+        assert_eq!(e.to_string(), "fatal: the real reason");
     }
 
     #[tokio::test]
