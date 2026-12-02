@@ -175,10 +175,10 @@ async fn backend(
             response = response.header(name.trim(), value);
         }
     }
-    Ok(response
+    response
         .status(status)
         .body(axum::body::Body::from(rest))
-        .map_err(std::io::Error::other)?)
+        .map_err(std::io::Error::other)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
