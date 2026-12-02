@@ -113,7 +113,7 @@ ever launching the agent.
 Tauri shell (OS keychain)
    │  user adds/changes a key in Settings
    ▼
-POST 127.0.0.1:8765/api/internal/providers/reload   (X-Fleet-Internal header)
+POST 127.0.0.1:<port>/api/internal/providers/reload   (X-Fleet-Internal: the shell's secret)
    │  { keys: { "<id>": "<key>" }, cloudflare_account_id }
    ▼
 providers::keys::set_keys(map)   →   in-memory RwLock cache (PROVIDER_KEYS)
@@ -124,6 +124,10 @@ providers::keys::set_keys(map)   →   in-memory RwLock cache (PROVIDER_KEYS)
 - After any key change, the shell pushes the full set to the backend's loopback
   `/api/internal/providers/reload`, which replaces the in-memory `PROVIDER_KEYS`
   cache (`providers/keys.rs`). **No backend restart needed.**
+- That route, `routing/reload`, `providers/warm-health` and `accounts/http`
+  take the shell's own secret (`services::internal_auth::shell_secret`),
+  which no sidecar is given: the internal secret the fleet sidecars hold
+  doesn't open them.
 - At request time the bridge calls `keys::get_key(id)`; if absent it falls back
   to the spec's `auth.env_hint` environment variable.
 

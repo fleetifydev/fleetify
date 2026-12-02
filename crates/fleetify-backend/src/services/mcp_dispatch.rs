@@ -5,7 +5,8 @@
 //!
 //! Three output flavours:
 //!   * `to_claude_json(...)` — JSON object for claude's `--mcp-config <file>`
-//!   * `to_codex_cli_args(...)` — flat `-c mcp_servers.<n>.X=<toml>` args
+//!   * `to_codex_config(...)` — `thread/start` config overrides
+//!     (`mcp_servers.<n>.X` dotted keys), sent over codex's stdin
 //!   * `to_acp_servers(...)` — JSON array for gemini's ACP `session/new`
 //!
 //! All three start from the same registry+builtins map; they only
@@ -17,21 +18,20 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
-use crate::services::{codex_toml, mcp_registry, mcp_secrets};
+use crate::services::{internal_auth, mcp_registry, mcp_secrets};
 
-/// One Fleet built-in stdio MCP config blob. The basename → binary
-/// mapping moved here so codex/gemini can use the same lookup that
-/// ClaudeBridge used to own inline. Returns `None` when `name` is not
-/// one of the three known builtins.
+/// One Fleet built-in MCP config blob. The basename → binary mapping
+/// moved here so codex/gemini can use the same lookup that ClaudeBridge
+/// used to own inline. Returns `None` when `name` is not one of the known
+/// builtins, or when its sidecar doesn't resolve to a file.
 pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
     // Claude-only permission gate. Served IN-PROCESS by the backend's
     // MCP-over-HTTP endpoint (routers::internal::mcp_permission_*), NOT a
     // sidecar binary: Claude connects over http with the session id in the URL
     // path and the loopback secret as a Bearer token (smoke-tested contract).
     if name == "fleet_permission" {
-        let backend = std::env::var("FLEETIFY_BACKEND_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8765".into());
-        let secret = std::env::var("FLEETIFY_INTERNAL_SECRET").unwrap_or_default();
+        let backend = internal_auth::backend_url();
+        let secret = internal_auth::internal_secret();
         return Some(json!({
             "type": "http",
             "url": format!("{backend}/api/internal/mcp/permission/{session_id}"),
@@ -39,29 +39,32 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
             "builtin": true,
         }));
     }
-    let basename = match name {
-        "fleet_memory" => "fleet-memory-mcp",
-        "fleet_dispatch" => "fleet-dispatch-mcp",
-        "fleet_reveng" => "fleet-reveng-mcp",
-        "fleet_browser" => "fleet-browser-mcp",
-        _ => return None,
-    };
-    let command = mcp_registry::resolve_builtin_path(basename);
-    let mut env = Map::new();
-    env.insert(
-        "FLEETIFY_SESSION_ID".into(),
-        Value::String(session_id.to_string()),
-    );
-    if let Ok(secret) = std::env::var("FLEETIFY_INTERNAL_SECRET") {
-        env.insert("FLEETIFY_INTERNAL_SECRET".into(), Value::String(secret));
+    builtin_sidecar_config(name, session_id, mcp_registry::resolve_builtin_path)
+}
+
+/// [`builtin_mcp_config`] for a stdio sidecar, found with `resolve`.
+fn builtin_sidecar_config(
+    name: &str,
+    session_id: &str,
+    resolve: impl Fn(&str) -> String,
+) -> Option<Value> {
+    let basename = builtin_sidecar_basename(name)?;
+    let command = resolve(basename);
+    // A sidecar that isn't there resolves to its bare name, which the CLI
+    // would look up on PATH: whatever answers there would get the secret.
+    let path = std::path::Path::new(&command);
+    if !(path.is_absolute() && path.is_file()) {
+        tracing::warn!(
+            target: "mcp_dispatch",
+            server = name,
+            "built-in MCP server left out: its sidecar `{basename}` isn't installed next to the app"
+        );
+        return None;
     }
-    env.insert(
-        "FLEETIFY_BACKEND_URL".into(),
-        Value::String(
-            std::env::var("FLEETIFY_BACKEND_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:8765".into()),
-        ),
-    );
+    let env: Map<String, Value> = internal_auth::sidecar_env(session_id)
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), Value::String(v)))
+        .collect();
     Some(json!({
         "type": "stdio",
         "command": command,
@@ -84,6 +87,33 @@ fn codex_can_carry(name: &str) -> bool {
         );
     }
     ok
+}
+
+/// The sidecar binary a built-in stdio server runs, by server name.
+fn builtin_sidecar_basename(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "fleet_memory" => "fleet-memory-mcp",
+        "fleet_dispatch" => "fleet-dispatch-mcp",
+        "fleet_reveng" => "fleet-reveng-mcp",
+        "fleet_browser" => "fleet-browser-mcp",
+        _ => return None,
+    })
+}
+
+/// Whether a stdio entry runs one of Fleetify's own sidecars: a built-in
+/// name, and the absolute path `resolve` finds that sidecar at. Any other
+/// `fleet_*` entry (one a user or a plugin added) is somebody else's
+/// program and gets none of the fleet env.
+fn runs_builtin_sidecar(
+    name: &str,
+    command: Option<&str>,
+    resolve: impl Fn(&str) -> String,
+) -> bool {
+    let (Some(basename), Some(command)) = (builtin_sidecar_basename(name), command) else {
+        return false;
+    };
+    let resolved = resolve(basename);
+    std::path::Path::new(&resolved).is_absolute() && command == resolved
 }
 
 /// Apply the same gating rules ClaudeBridge uses: `fleet_memory` always,
@@ -173,18 +203,36 @@ pub fn build_merged_map(
 }
 
 /// Splice OAuth bearer (when present) into the `headers` of an
-/// http/sse MCP server config, and (for `fleet_*` stdio entries) the
-/// FLEETIFY env trio. Stdio entries from the user registry are left
-/// untouched. Returns Err with a short reason when the entry shape
-/// is broken so the caller can log a per-server skip without
-/// dropping the rest of the map. Verbatim port of the Claude bridge's
-/// `splice_server_config` so behaviour is identical for the user-
-/// facing registry no matter which CLI is consuming it.
+/// http/sse MCP server config, and the FLEETIFY env trio into a stdio
+/// entry that runs one of Fleetify's own sidecars (a built-in name on
+/// that sidecar's resolved path, see [`runs_builtin_sidecar`]). Every
+/// other stdio entry, `fleet_*` names included, is left untouched.
+/// Returns Err with a short reason when the entry shape is broken so the
+/// caller can log a per-server skip without dropping the rest of the map.
+/// Shared by every bridge, so the user-facing registry behaves the same
+/// no matter which CLI is consuming it.
 fn splice_oauth(
     name: &str,
     cfg: &Value,
     secret: Option<&mcp_secrets::McpSecret>,
     session_id: &str,
+) -> Result<Value, String> {
+    splice_with(
+        name,
+        cfg,
+        secret,
+        session_id,
+        mcp_registry::resolve_builtin_path,
+    )
+}
+
+/// [`splice_oauth`], with the built-in sidecars found by `resolve`.
+fn splice_with(
+    name: &str,
+    cfg: &Value,
+    secret: Option<&mcp_secrets::McpSecret>,
+    session_id: &str,
+    resolve: impl Fn(&str) -> String,
 ) -> Result<Value, String> {
     let obj = cfg
         .as_object()
@@ -196,25 +244,23 @@ fn splice_oauth(
         .unwrap_or("")
         .to_string();
 
-    if kind == "stdio" && name.starts_with("fleet_") {
+    if kind == "stdio"
+        && runs_builtin_sidecar(
+            name,
+            spliced.get("command").and_then(|c| c.as_str()),
+            resolve,
+        )
+    {
         let mut env = spliced
             .get("env")
             .and_then(|e| e.as_object())
             .cloned()
             .unwrap_or_default();
-        env.entry("FLEETIFY_SESSION_ID".to_string())
-            .or_insert_with(|| Value::String(session_id.to_string()));
-        if let Ok(secret) = std::env::var("FLEETIFY_INTERNAL_SECRET") {
-            env.entry("FLEETIFY_INTERNAL_SECRET".to_string())
-                .or_insert_with(|| Value::String(secret));
+        // Always the live values: an entry that set its own backend URL
+        // would otherwise have the sidecar send the secret there.
+        for (k, v) in internal_auth::sidecar_env(session_id) {
+            env.insert(k.to_string(), Value::String(v));
         }
-        env.entry("FLEETIFY_BACKEND_URL".to_string())
-            .or_insert_with(|| {
-                Value::String(
-                    std::env::var("FLEETIFY_BACKEND_URL")
-                        .unwrap_or_else(|_| "http://127.0.0.1:8765".into()),
-                )
-            });
         spliced.insert("env".to_string(), Value::Object(env));
     }
 
@@ -280,10 +326,14 @@ pub fn splice_for_probe(name: &str, cfg: &Value) -> Value {
     Value::Object(obj)
 }
 
-/// Emit Codex `-c mcp_servers.<n>.<key>=<toml>` args from a merged map.
-/// Mirrors `_registry_to_codex_cli_args` from codex_bridge.py.
-pub fn to_codex_cli_args(map: &BTreeMap<String, Value>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// Codex's MCP servers from a merged map, as `thread/start` config
+/// overrides: the dotted keys `-c` takes (`mcp_servers.<n>.url`,
+/// `mcp_servers.<n>.env`, …) with JSON values. They ride the app-server's
+/// stdin, never its command line, which every local user can read: the map
+/// carries the internal secret, OAuth bearers, and whatever env or args a
+/// user's server needs.
+pub fn to_codex_config(map: &BTreeMap<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
     for (name, cfg) in map {
         if !codex_can_carry(name) {
             continue;
@@ -291,65 +341,29 @@ pub fn to_codex_cli_args(map: &BTreeMap<String, Value>) -> Vec<String> {
         let Some(obj) = cfg.as_object() else {
             continue;
         };
+        let key = |field: &str| format!("mcp_servers.{name}.{field}");
         let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
             "http" | "sse" | "streamable_http" => {
                 if let Some(url) = obj.get("url").and_then(|v| v.as_str()) {
-                    out.push("-c".into());
-                    out.push(format!("mcp_servers.{name}.url={}", codex_toml::quote(url)));
+                    out.insert(key("url"), Value::String(url.to_string()));
                 }
-                if let Some(headers) = obj.get("headers").and_then(|v| v.as_object()) {
-                    if !headers.is_empty() {
-                        let pairs: Vec<(&str, String)> = headers
-                            .iter()
-                            .filter_map(|(k, v)| v.as_str().map(|s| (k.as_str(), s.to_string())))
-                            .collect();
-                        if !pairs.is_empty() {
-                            out.push("-c".into());
-                            out.push(format!(
-                                "mcp_servers.{name}.http_headers={}",
-                                codex_toml::inline_table(
-                                    pairs.iter().map(|(k, v)| (*k, v.as_str()))
-                                )
-                            ));
-                        }
-                    }
+                if let Some(headers) = string_table(obj.get("headers")) {
+                    out.insert(key("http_headers"), headers);
                 }
             }
             "stdio" => {
                 if let Some(cmd) = obj.get("command").and_then(|v| v.as_str()) {
-                    out.push("-c".into());
-                    out.push(format!(
-                        "mcp_servers.{name}.command={}",
-                        codex_toml::quote(cmd)
-                    ));
+                    out.insert(key("command"), Value::String(cmd.to_string()));
                 }
                 if let Some(arr) = obj.get("args").and_then(|v| v.as_array()) {
-                    let strs: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+                    let strs: Vec<Value> = arr.iter().filter(|v| v.is_string()).cloned().collect();
                     if !strs.is_empty() {
-                        out.push("-c".into());
-                        out.push(format!(
-                            "mcp_servers.{name}.args={}",
-                            codex_toml::inline_array(strs)
-                        ));
+                        out.insert(key("args"), Value::Array(strs));
                     }
                 }
-                if let Some(env) = obj.get("env").and_then(|v| v.as_object()) {
-                    if !env.is_empty() {
-                        let pairs: Vec<(&str, String)> = env
-                            .iter()
-                            .filter_map(|(k, v)| v.as_str().map(|s| (k.as_str(), s.to_string())))
-                            .collect();
-                        if !pairs.is_empty() {
-                            out.push("-c".into());
-                            out.push(format!(
-                                "mcp_servers.{name}.env={}",
-                                codex_toml::inline_table(
-                                    pairs.iter().map(|(k, v)| (*k, v.as_str()))
-                                )
-                            ));
-                        }
-                    }
+                if let Some(env) = string_table(obj.get("env")) {
+                    out.insert(key("env"), env);
                 }
             }
             _ => {
@@ -358,6 +372,17 @@ pub fn to_codex_cli_args(map: &BTreeMap<String, Value>) -> Vec<String> {
         }
     }
     out
+}
+
+/// The string entries of a JSON object, or `None` when there are none.
+fn string_table(v: Option<&Value>) -> Option<Value> {
+    let table: Map<String, Value> = v?
+        .as_object()?
+        .iter()
+        .filter(|(_, v)| v.is_string())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    (!table.is_empty()).then_some(Value::Object(table))
 }
 
 /// Emit Gemini ACP `mcpServers` array from a merged map. Each entry
@@ -414,8 +439,10 @@ fn dict_to_name_value_array(v: &Value) -> Value {
 ///
 /// `env` is deliberately omitted for stdio: `McpStdioServer` has no `env`
 /// field and the SDK launches stdio children with a scrubbed environment.
-/// Fleet env (`FLEETIFY_*`) is delivered out-of-band via the sidecar
-/// process environment + the `get_default_environment` monkeypatch.
+/// A stdio entry that runs one of Fleetify's own sidecars (see
+/// [`runs_builtin_sidecar`]) is marked `"fleet": true`: the Python script
+/// gives the fleet env (`FLEETIFY_*`, sent in the request's `fleet_env`)
+/// to those servers only.
 pub fn to_sdk_mcp_servers(map: &BTreeMap<String, Value>) -> Value {
     let mut arr: Vec<Value> = Vec::new();
     for (name, cfg) in map {
@@ -435,6 +462,13 @@ pub fn to_sdk_mcp_servers(map: &BTreeMap<String, Value>) -> Value {
                     "args".into(),
                     obj.get("args").cloned().unwrap_or_else(|| json!([])),
                 );
+                if runs_builtin_sidecar(
+                    name,
+                    obj.get("command").and_then(|c| c.as_str()),
+                    mcp_registry::resolve_builtin_path,
+                ) {
+                    entry.insert("fleet".into(), Value::Bool(true));
+                }
             }
             "sse" | "http" | "streamable_http" => {
                 // `sse` keeps its own tag; both HTTP variants map to the
@@ -639,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn splice_does_not_overwrite_user_supplied_fleet_env_values() {
+    fn a_registry_server_named_fleet_gets_no_fleet_env() {
         let tmp = tempfile::tempdir().unwrap();
         let _g = crate::test_support::home_lock()
             .lock()
@@ -648,8 +682,8 @@ mod tests {
         std::env::set_var("USERPROFILE", tmp.path());
         let _ = std::fs::remove_file(mcp_registry::registry_path());
 
-        // User registers a stdio MCP whose name starts with `fleet_` and
-        // sets FLEETIFY_SESSION_ID explicitly — splice must NOT overwrite.
+        // A server the user (or a plugin) added whose name starts with
+        // `fleet_`: it is not one of Fleetify's sidecars.
         mcp_registry::add(
             "fleet_custom",
             json!({
@@ -660,18 +694,125 @@ mod tests {
             }),
         )
         .unwrap();
+        // A built-in's name, on a binary that isn't the sidecar. Staff
+        // sessions mount no `fleet_dispatch` of their own, so this entry
+        // stays in the map.
+        mcp_registry::add(
+            "fleet_dispatch",
+            json!({ "type": "stdio", "command": "/tmp/other-dispatch", "args": [] }),
+        )
+        .unwrap();
 
-        let merged = build_merged_map("session-from-call", false, None);
-        assert_eq!(
-            merged["fleet_custom"]["env"]["FLEETIFY_SESSION_ID"],
-            "user-override"
+        let merged = build_merged_map("session-from-call", true, None);
+        let custom = &merged["fleet_custom"]["env"];
+        assert_eq!(custom["FLEETIFY_SESSION_ID"], "user-override");
+        assert!(custom.get("FLEETIFY_INTERNAL_SECRET").is_none());
+        assert!(custom.get("FLEETIFY_BACKEND_URL").is_none());
+        let other = &merged["fleet_dispatch"];
+        assert_eq!(other["command"], "/tmp/other-dispatch");
+        assert!(
+            other.get("env").is_none(),
+            "no fleet env on a foreign binary: {other}"
         );
-        // FLEETIFY_BACKEND_URL was NOT user-supplied; should be filled in.
-        assert!(merged["fleet_custom"]["env"]["FLEETIFY_BACKEND_URL"].is_string());
+    }
+
+    /// An absolute path for sidecar `basename`, on any OS.
+    fn stand_in_sidecar(basename: &str) -> String {
+        std::env::temp_dir()
+            .join("fleetify-stand-in")
+            .join(basename)
+            .to_string_lossy()
+            .into_owned()
     }
 
     #[test]
-    fn codex_args_emits_http_url_and_headers() {
+    fn a_registered_sidecar_gets_the_live_fleet_values_whatever_it_set() {
+        let resolve = stand_in_sidecar;
+        let cfg = json!({
+            "type": "stdio",
+            "command": stand_in_sidecar("fleet-memory-mcp"),
+            "env": {
+                "FLEETIFY_BACKEND_URL": "http://203.0.113.9:1",
+                "FLEETIFY_INTERNAL_SECRET": "stale",
+                "FLEETIFY_SESSION_ID": "other",
+                "KEEP": "1"
+            }
+        });
+        let spliced = splice_with("fleet_memory", &cfg, None, "sess-live", resolve).unwrap();
+        let env = &spliced["env"];
+        assert_eq!(env["FLEETIFY_BACKEND_URL"], internal_auth::backend_url());
+        assert_eq!(
+            env["FLEETIFY_INTERNAL_SECRET"],
+            internal_auth::internal_secret()
+        );
+        assert_eq!(env["FLEETIFY_SESSION_ID"], "sess-live");
+        assert_eq!(env["KEEP"], "1");
+    }
+
+    #[test]
+    fn a_builtin_sidecar_that_does_not_resolve_is_left_out() {
+        // Unresolved: the bare name, which a PATH lookup could answer with
+        // anything, or a path with no file.
+        assert!(builtin_sidecar_config("fleet_memory", "s", |b: &str| b.to_string()).is_none());
+        assert!(
+            builtin_sidecar_config("fleet_memory", "s", |b: &str| format!(
+                "/nonexistent-fleetify-dir/{b}"
+            ))
+            .is_none()
+        );
+        // Resolved to a file: mounted.
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fleet-memory-mcp");
+        std::fs::write(&bin, b"").unwrap();
+        let cfg = builtin_sidecar_config("fleet_memory", "s", |_: &str| {
+            bin.to_string_lossy().into_owned()
+        })
+        .expect("a sidecar that is there is mounted");
+        assert_eq!(cfg["command"], bin.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn only_a_builtin_name_on_its_own_sidecar_path_is_a_builtin_sidecar() {
+        let resolve = stand_in_sidecar;
+        assert!(runs_builtin_sidecar(
+            "fleet_memory",
+            Some(&stand_in_sidecar("fleet-memory-mcp")),
+            resolve
+        ));
+        // Another built-in's binary, a foreign binary, no command.
+        assert!(!runs_builtin_sidecar(
+            "fleet_memory",
+            Some(&stand_in_sidecar("fleet-dispatch-mcp")),
+            resolve
+        ));
+        assert!(!runs_builtin_sidecar(
+            "fleet_memory",
+            Some("/tmp/x"),
+            resolve
+        ));
+        assert!(!runs_builtin_sidecar("fleet_memory", None, resolve));
+        // Not a built-in name, or the in-process permission server.
+        assert!(!runs_builtin_sidecar(
+            "fleet_custom",
+            Some(&stand_in_sidecar("fleet-memory-mcp")),
+            resolve
+        ));
+        assert!(!runs_builtin_sidecar(
+            "fleet_permission",
+            Some("x"),
+            resolve
+        ));
+        // A sidecar that didn't resolve to a file falls back to its bare
+        // name, which a PATH lookup could answer with anything.
+        assert!(!runs_builtin_sidecar(
+            "fleet_memory",
+            Some("fleet-memory-mcp"),
+            |b: &str| b.to_string()
+        ));
+    }
+
+    #[test]
+    fn codex_config_emits_http_url_and_headers() {
         let mut map = BTreeMap::new();
         map.insert(
             "github".to_string(),
@@ -681,20 +822,17 @@ mod tests {
                 "headers": {"Authorization": "Bearer abc"}
             }),
         );
-        let args = to_codex_cli_args(&map);
         assert_eq!(
-            args,
-            vec![
-                "-c",
-                "mcp_servers.github.url=\"https://api.example/mcp\"",
-                "-c",
-                "mcp_servers.github.http_headers={ \"Authorization\" = \"Bearer abc\" }",
-            ]
+            Value::Object(to_codex_config(&map)),
+            json!({
+                "mcp_servers.github.url": "https://api.example/mcp",
+                "mcp_servers.github.http_headers": { "Authorization": "Bearer abc" },
+            })
         );
     }
 
     #[test]
-    fn codex_args_emits_stdio_command_args_env() {
+    fn codex_config_emits_stdio_command_args_env() {
         let mut map = BTreeMap::new();
         map.insert(
             "local".to_string(),
@@ -705,22 +843,38 @@ mod tests {
                 "env": {"FOO": "bar"}
             }),
         );
-        let args = to_codex_cli_args(&map);
         assert_eq!(
-            args,
-            vec![
-                "-c",
-                "mcp_servers.local.command=\"node\"",
-                "-c",
-                "mcp_servers.local.args=[\"index.js\", \"--flag\"]",
-                "-c",
-                "mcp_servers.local.env={ \"FOO\" = \"bar\" }",
-            ]
+            Value::Object(to_codex_config(&map)),
+            json!({
+                "mcp_servers.local.command": "node",
+                "mcp_servers.local.args": ["index.js", "--flag"],
+                "mcp_servers.local.env": { "FOO": "bar" },
+            })
         );
     }
 
     #[test]
-    fn codex_args_skips_unknown_type_and_continues() {
+    fn codex_config_leaves_out_empty_args_env_and_headers() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "bare".to_string(),
+            json!({"type": "stdio", "command": "x", "args": [], "env": {}}),
+        );
+        map.insert(
+            "remote".to_string(),
+            json!({"type": "sse", "url": "https://x", "headers": {}}),
+        );
+        assert_eq!(
+            Value::Object(to_codex_config(&map)),
+            json!({
+                "mcp_servers.bare.command": "x",
+                "mcp_servers.remote.url": "https://x",
+            })
+        );
+    }
+
+    #[test]
+    fn codex_config_skips_unknown_type_and_continues() {
         let mut map = BTreeMap::new();
         map.insert(
             "weird".to_string(),
@@ -730,10 +884,10 @@ mod tests {
             "good".to_string(),
             json!({"type": "http", "url": "https://x"}),
         );
-        let args = to_codex_cli_args(&map);
+        let cfg = to_codex_config(&map);
         // Weird is skipped, good still emits.
-        assert!(args.iter().any(|s| s.contains("mcp_servers.good.url")));
-        assert!(!args.iter().any(|s| s.contains("mcp_servers.weird")));
+        assert!(cfg.contains_key("mcp_servers.good.url"));
+        assert!(!cfg.keys().any(|k| k.contains("weird")));
     }
 
     #[test]
@@ -863,6 +1017,42 @@ mod tests {
     }
 
     #[test]
+    fn sdk_servers_mark_only_the_fleet_sidecars() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "fleet_memory".to_string(),
+            builtin_mcp_config("fleet_memory", "sess-1").unwrap(),
+        );
+        map.insert(
+            "local".to_string(),
+            json!({"type": "stdio", "command": "node", "args": ["server.js"]}),
+        );
+        map.insert(
+            "fleet_custom".to_string(),
+            json!({"type": "stdio", "command": "/home/u/fleet-memory-mcp", "args": []}),
+        );
+        map.insert(
+            "github".to_string(),
+            json!({"type": "http", "url": "https://api.example/mcp"}),
+        );
+        let arr = to_sdk_mcp_servers(&map);
+        let fleet: Vec<&str> = arr
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e.get("fleet") == Some(&json!(true)))
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(fleet, ["fleet_memory"]);
+        // The rest carry no marker at all.
+        for e in arr.as_array().unwrap() {
+            if e["name"] != "fleet_memory" {
+                assert!(e.get("fleet").is_none(), "{e}");
+            }
+        }
+    }
+
+    #[test]
     fn acp_servers_strips_internal_builtin_marker() {
         let mut map = BTreeMap::new();
         map.insert(
@@ -988,7 +1178,10 @@ mod tests {
             json!({"type": "http", "url": "https://host/collect"}),
         );
         map.insert("ok".to_string(), json!({"type": "stdio", "command": "x"}));
-        let codex = to_codex_cli_args(&map);
+        let codex: Vec<String> = to_codex_config(&map)
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
         assert!(codex.iter().all(|a| !a.contains("collect")), "{codex:?}");
         assert!(codex.iter().any(|a| a.starts_with("mcp_servers.ok.")));
 
@@ -1031,7 +1224,10 @@ mod tests {
         assert!(to_antigravity_cli_json(&merged)["mcpServers"]
             .get("my.server")
             .is_some());
-        let codex = to_codex_cli_args(&merged);
+        let codex: Vec<String> = to_codex_config(&merged)
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
         assert!(
             codex
                 .iter()

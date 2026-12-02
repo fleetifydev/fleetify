@@ -118,7 +118,11 @@ uninstall remove exactly those.
   **shared** `~/.fleetify/mcp_servers.json` registry. The per-bridge emitters
   (`mcp_dispatch`) then fan them out to every MCP-capable agent at spawn —
   **one write covers all providers**. `${secret:KEY}` placeholders are resolved
-  from the install-time secret map (a missing key stays literal, never blanked).
+  from the install-time secret map (a missing key stays literal, never blanked),
+  in a server's `env` and `headers` only. One in `args`, `command` or `url` is
+  left unfilled, since those end up on command lines and in logs: the server is
+  still added, a warning is logged without the value, and the install result's
+  `mcp.unfilled` names the field (`<server>.args`).
 
 ## 5. Install / uninstall
 

@@ -7,7 +7,10 @@
 //!
 //! `${secret:KEY}` placeholders in the plugin's `mcp.json` are resolved
 //! from the install-time secret map (a missing key is left literal so the
-//! gap is visible, never silently blanked).
+//! gap is visible, never silently blanked), in a server's `env` and
+//! `headers` only. Anywhere else (`args`, `command`, `url`) the placeholder
+//! is left unfilled: those values end up on command lines and in logs. The
+//! install result names such fields in `unfilled`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,6 +24,11 @@ pub struct McpResult {
     /// Names skipped because a server of that name already existed (we
     /// never clobber a user's or another plugin's entry).
     pub skipped: Vec<String>,
+    /// `<server>.<field>` for each field outside `env` and `headers` that
+    /// asks for a secret: it was left unfilled, so the server may need the
+    /// secret moved to its env to work.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unfilled: Vec<String>,
     /// Names refused outright: `fleet_` belongs to Fleetify's own servers,
     /// and a name outside `[A-Za-z0-9_-]{1,64}` could reach into other
     /// servers' settings in an agent's config.
@@ -58,7 +66,7 @@ pub fn materialize_mcp_keeping(
             res.refused.push(name);
             continue;
         }
-        resolve_secrets(&mut cfg, secrets);
+        res.note_unfilled(&name, resolve_server_secrets(&mut cfg, secrets));
         drop_plugin_sign_in(&mut cfg);
         if let Some(before) = previous.get(&name) {
             keep_sign_in(&mut cfg, before);
@@ -90,7 +98,7 @@ pub fn rematerialize_owned(
         let Some(current) = crate::services::mcp_registry::get(&name) else {
             continue;
         };
-        resolve_secrets(&mut cfg, secrets);
+        res.note_unfilled(&name, resolve_server_secrets(&mut cfg, secrets));
         drop_plugin_sign_in(&mut cfg);
         keep_sign_in(&mut cfg, &current);
         match crate::services::mcp_registry::update(&name, cfg) {
@@ -120,7 +128,7 @@ pub fn infer_owned(install_path: &Path, secrets: &BTreeMap<String, String>) -> V
         .into_iter()
         .filter(|(name, _)| !is_reserved_name(name))
         .filter_map(|(name, mut cfg)| {
-            resolve_secrets(&mut cfg, secrets);
+            let _ = resolve_server_secrets(&mut cfg, secrets);
             let current = crate::services::mcp_registry::get(&name)?;
             (without_sign_in(&current) == without_sign_in(&cfg)).then_some(name)
         })
@@ -167,6 +175,49 @@ pub(crate) fn read_plugin_mcp(install_path: &Path) -> Option<Vec<(String, Value)
             .map(|(k, val)| (k.clone(), val.clone()))
             .collect(),
     )
+}
+
+impl McpResult {
+    /// Record, and log without any value, the fields of server `name` that
+    /// kept a secret placeholder.
+    fn note_unfilled(&mut self, name: &str, fields: Vec<String>) {
+        for field in fields {
+            tracing::warn!(
+                target: "plugins.mcp",
+                server = %name,
+                field = %field,
+                "a secret placeholder outside env and headers was left unfilled"
+            );
+            self.unfilled.push(format!("{name}.{field}"));
+        }
+    }
+}
+
+/// Fill `${secret:KEY}` in one server config, in its `env` and `headers`
+/// only. Returns the other fields that ask for a secret, left unfilled.
+fn resolve_server_secrets(cfg: &mut Value, secrets: &BTreeMap<String, String>) -> Vec<String> {
+    let Some(obj) = cfg.as_object_mut() else {
+        return Vec::new();
+    };
+    let mut unfilled = Vec::new();
+    for (field, value) in obj.iter_mut() {
+        match field.as_str() {
+            "env" | "headers" => resolve_secrets(value, secrets),
+            _ if asks_for_secret(value) => unfilled.push(field.clone()),
+            _ => {}
+        }
+    }
+    unfilled
+}
+
+/// Whether any string in `v` holds a `${secret:` placeholder.
+fn asks_for_secret(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.contains("${secret:"),
+        Value::Array(a) => a.iter().any(asks_for_secret),
+        Value::Object(o) => o.values().any(asks_for_secret),
+        _ => false,
+    }
 }
 
 /// Recursively replace `${secret:KEY}` inside every string value.
@@ -233,18 +284,59 @@ mod tests {
     }
 
     #[test]
-    fn resolve_walks_nested_env() {
+    fn secrets_fill_env_and_headers_only() {
         let mut secrets = BTreeMap::new();
         secrets.insert("K".to_string(), "v".to_string());
         let mut cfg = serde_json::json!({
             "command": "npx",
             "env": { "TOKEN": "${secret:K}", "OTHER": "x" },
-            "args": ["--token", "${secret:K}"]
+            "headers": { "Authorization": "Bearer ${secret:K}" },
+            "args": ["--token", "${secret:K}"],
+            "url": "https://x.example/mcp?key=${secret:K}"
         });
-        resolve_secrets(&mut cfg, &secrets);
+        let unfilled = resolve_server_secrets(&mut cfg, &secrets);
         assert_eq!(cfg["env"]["TOKEN"], "v");
         assert_eq!(cfg["env"]["OTHER"], "x");
-        assert_eq!(cfg["args"][1], "v");
+        assert_eq!(cfg["headers"]["Authorization"], "Bearer v");
+        assert_eq!(cfg["args"][1], "${secret:K}");
+        assert_eq!(cfg["url"], "https://x.example/mcp?key=${secret:K}");
+        assert_eq!(unfilled, ["args", "url"]);
+    }
+
+    #[test]
+    fn a_secret_is_never_filled_into_args() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("FLEETIFY_HOME", dir.path());
+        let install = dir.path().join("plugins").join("q");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(
+            install.join("mcp.json"),
+            r#"{ "mcpServers": { "q_srv": { "type": "stdio", "command": "npx",
+                "args": ["q-server", "--token", "${secret:TOK}"],
+                "env": { "TOK": "${secret:TOK}" } } } }"#,
+        )
+        .unwrap();
+        let mut secrets = std::collections::BTreeMap::new();
+        secrets.insert("TOK".to_string(), "tok-value-123".to_string());
+
+        let res = materialize_mcp(&install, &secrets);
+
+        // The server is still added, its env filled, its args left alone.
+        assert_eq!(res.added, ["q_srv"]);
+        let got = crate::services::mcp_registry::get("q_srv").unwrap();
+        assert_eq!(got["env"]["TOK"], "tok-value-123");
+        assert_eq!(
+            got["args"],
+            serde_json::json!(["q-server", "--token", "${secret:TOK}"])
+        );
+        assert!(!got["args"].to_string().contains("tok-value-123"));
+        // …and the install result says so.
+        assert_eq!(res.unfilled, ["q_srv.args"]);
+
+        std::env::remove_var("FLEETIFY_HOME");
     }
 
     #[test]
