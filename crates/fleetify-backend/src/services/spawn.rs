@@ -172,7 +172,11 @@ fn scan_models(providers: &[&'static crate::providers::ProviderSpec], n: &str) -
 /// carry empty `default_models` in the backend catalog — their picker lists
 /// live frontend-side — but the canonical dash-form ids (exactly what the CLI
 /// dispatches, e.g. `claude-opus-4-8`) live on the API-provider consts, so the
-/// global fallback is what actually resolves a CLI agent's model.
+/// global fallback is what actually resolves a CLI agent's model. OpenRouter
+/// sits out of that scan: its `vendor/model` slugs mirror other providers'
+/// models (`anthropic/claude-opus-4.8` next to `claude-opus-4-8`), so they
+/// would turn a clear hint ambiguous, and no CLI agent dispatches them. A hint
+/// scoped to OpenRouter still matches them.
 pub fn resolve_model(provider_id: Option<&str>, hint: &str) -> ModelResolution {
     let n = norm(hint);
     if n.is_empty() {
@@ -184,8 +188,10 @@ pub fn resolve_model(provider_id: Option<&str>, hint: &str) -> ModelResolution {
             hit => return hit,
         }
     }
-    let all: Vec<&'static crate::providers::ProviderSpec> =
-        crate::providers::CATALOG.iter().collect();
+    let all: Vec<&'static crate::providers::ProviderSpec> = crate::providers::CATALOG
+        .iter()
+        .filter(|p| p.id != "openrouter")
+        .collect();
     scan_models(&all, n.as_str())
 }
 
@@ -663,6 +669,16 @@ mod tests {
         match resolve_model(Some("claude-code"), "opus 4.8") {
             ModelResolution::One(id) => assert_eq!(id, "claude-opus-4-8"),
             other => panic!("expected One(claude-opus-4-8), got {other:?}"),
+        }
+    }
+
+    /// OpenRouter's `vendor/model` mirrors of first-party models stay out of
+    /// the global scan, but a hint scoped to OpenRouter still finds them.
+    #[test]
+    fn resolve_model_scoped_to_openrouter_finds_its_slug() {
+        match resolve_model(Some("openrouter"), "opus 4.8") {
+            ModelResolution::One(id) => assert_eq!(id, "anthropic/claude-opus-4.8"),
+            other => panic!("expected One(anthropic/claude-opus-4.8), got {other:?}"),
         }
     }
 
