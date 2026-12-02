@@ -7,13 +7,15 @@
 //! one live connection per server: each connection's `link` owns its ssh
 //! processes, which `ssh_proc` runs, and `masters` stops the masters when
 //! the app quits. `probe` finds out what a server has. `attachments` keeps
-//! the servers a session running here has attached.
+//! the servers a session running here has attached; `exec` runs commands
+//! on a server and always stops them.
 //! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
 //! against the fake `ssh` in `testing`.
 
 pub mod askpass;
 pub mod attachments;
 pub mod errors;
+pub mod exec;
 mod link;
 pub mod manager;
 mod masters;

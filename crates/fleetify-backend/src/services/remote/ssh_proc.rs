@@ -231,21 +231,7 @@ impl Ssh {
         remote_cmd: &str,
         stdin: Option<Vec<u8>>,
     ) -> Result<impl Future<Output = std::io::Result<Output>>, RemoteError> {
-        let mut cmd = self.command(token);
-        if self.no_master {
-            cmd.args(no_master_options());
-        } else if let Some(sock) = self.socket(id, dest) {
-            cmd.args(control_options(&sock, false));
-        }
-        cmd.args(if self.batch {
-            batch_options()
-        } else {
-            common_options()
-        })
-        .args(dest.args(&self.cfg.home))
-        .args(["--", remote_cmd])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        let mut cmd = self.remote_command(id, token, dest, remote_cmd, self.batch);
         if stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
@@ -260,6 +246,54 @@ impl Ssh {
             };
             tokio::join!(feed, child.wait_with_output()).1
         })
+    }
+
+    /// Starts `remote_cmd` on `dest` as [`start`](Self::start) does, and
+    /// hands back its ssh with stdin, stdout and stderr piped, for a caller
+    /// that streams. It asks nothing (`BatchMode=yes`): its askpass token
+    /// ends with this call, so a question would find nobody. Through a
+    /// master there is nothing to ask; without one, a key or ssh-agent
+    /// signs in again.
+    pub(super) fn spawn(
+        &self,
+        id: &str,
+        dest: &SshDest,
+        remote_cmd: &str,
+    ) -> Result<tokio::process::Child, RemoteError> {
+        let token = self.token(id, false);
+        let mut cmd = self.remote_command(id, &token, dest, remote_cmd, true);
+        cmd.stdin(Stdio::piped());
+        cmd.spawn().map_err(|e| spawn_error(&e, &dest.label()))
+    }
+
+    /// The ssh that runs `remote_cmd` on `dest`: through connection `id`'s
+    /// master when there is one and `no_master` doesn't keep it off, flags
+    /// before the destination and `--` before the command, stdout and
+    /// stderr piped. `batch`: it asks nothing.
+    fn remote_command(
+        &self,
+        id: &str,
+        token: &TokenGuard,
+        dest: &SshDest,
+        remote_cmd: &str,
+        batch: bool,
+    ) -> tokio::process::Command {
+        let mut cmd = self.command(token);
+        if self.no_master {
+            cmd.args(no_master_options());
+        } else if let Some(sock) = self.socket(id, dest) {
+            cmd.args(control_options(&sock, false));
+        }
+        cmd.args(if batch {
+            batch_options()
+        } else {
+            common_options()
+        })
+        .args(dest.args(&self.cfg.home))
+        .args(["--", remote_cmd])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        cmd
     }
 }
 

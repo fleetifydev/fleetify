@@ -161,6 +161,24 @@ impl Lease {
     pub fn connection_id(&self) -> &str {
         &self.id
     }
+
+    /// How the server is named to the user ([`SshDest::label`]).
+    pub fn dest_label(&self) -> String {
+        self.dest.label()
+    }
+
+    /// Another use of the same connection, asking nothing: for work that
+    /// outlives this lease, such as stopping a command it started.
+    pub(super) fn another(&self) -> Lease {
+        self.usage.leases.fetch_add(1, Ordering::SeqCst);
+        self.usage.touch();
+        Lease {
+            id: self.id.clone(),
+            dest: self.dest.clone(),
+            interactive: false,
+            usage: Arc::clone(&self.usage),
+        }
+    }
 }
 
 impl Drop for Lease {
@@ -464,6 +482,34 @@ impl RemoteManager {
         self.ssh
             .exec(id, dest, remote_cmd, stdin, timeout, lease.interactive)
             .await
+    }
+
+    /// [`run`](Self::run) asking nothing (`BatchMode=yes`): for work
+    /// nobody waits on, such as stopping a command that was dropped.
+    pub(super) async fn run_quiet(
+        &self,
+        lease: &Lease,
+        remote_cmd: &str,
+        stdin: Option<Vec<u8>>,
+        timeout: Duration,
+    ) -> Result<CmdOutput, RemoteError> {
+        let (id, dest) = (&lease.id, &lease.dest);
+        self.ssh
+            .batch()
+            .exec(id, dest, remote_cmd, stdin, timeout, false)
+            .await
+    }
+
+    /// Starts `remote_cmd` on the lease's server (through its master when
+    /// there is one) and hands back its ssh, killed when dropped, with
+    /// stdin, stdout and stderr piped. It asks nothing: a connect that
+    /// needs the user happens in [`lease`](Self::lease).
+    pub async fn spawn(
+        &self,
+        lease: &Lease,
+        remote_cmd: &str,
+    ) -> Result<tokio::process::Child, RemoteError> {
+        self.ssh.spawn(&lease.id, &lease.dest, remote_cmd)
     }
 
     /// Probes the lease's server and keeps the result as the connection's
