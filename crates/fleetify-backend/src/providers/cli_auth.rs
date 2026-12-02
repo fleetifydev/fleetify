@@ -1862,7 +1862,7 @@ mod tests {
                 "omp",
                 Some(r"C:\Users\A B\AppData\Local\omp\omp.exe")
             ),
-            r#"& "C:\Users\A B\AppData\Local\omp\omp.exe" login"#
+            r"& 'C:\Users\A B\AppData\Local\omp\omp.exe' login"
         );
     }
 
