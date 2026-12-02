@@ -1118,13 +1118,15 @@ mod tests {
         assert_eq!(registered_while_and_after("codex").await, (false, false));
     }
 
-    /// The variables a command takes out of what its child inherits.
+    /// The variables a command takes out of what its child inherits, besides
+    /// the internal secret, which every command Fleetify builds drops.
     fn removed_env(cmd: &tokio::process::Command) -> Vec<String> {
         let mut removed: Vec<String> = cmd
             .as_std()
             .get_envs()
             .filter(|(_, value)| value.is_none())
             .map(|(key, _)| key.to_string_lossy().into_owned())
+            .filter(|key| key != fleetify_core::process::INTERNAL_SECRET_ENV)
             .collect();
         removed.sort();
         removed

@@ -90,6 +90,7 @@ pub async fn app_state() -> crate::routers::AppState {
         app_cfg: Arc::new(crate::config::AppConfig::load(None).expect("the built-in config")),
         sm: Box::leak(Box::new(crate::session_manager::SessionManager::for_tests())),
         internal_secret: Arc::new("test-secret".to_string()),
+        shell_secret: Arc::new("test-shell-secret".to_string()),
         routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
         permission_registry: Default::default(),
         ask_registry: Default::default(),
