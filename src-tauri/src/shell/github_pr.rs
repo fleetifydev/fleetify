@@ -1339,6 +1339,65 @@ mod tests {
             .all(|(_, v)| !v.starts_with("Authorization")));
     }
 
+    /// Create PR's push runs as whoever started it: as the user's for the
+    /// button and the PR dialog, and as Fleetify's (no hooks, no signed
+    /// push) for the PR the strip opens on its own. Either way the token
+    /// goes pinned to the push URL, and nothing can stop to ask for
+    /// credentials, with the token or without it.
+    #[tokio::test]
+    async fn the_pr_push_runs_as_whoever_started_it() {
+        let token = "ghu_pushTestToken0123456789";
+        let refspecs = vec!["HEAD:fleet/x-1".to_string()];
+        let header_key = format!("http.{}.extraheader", push_url(&origin()));
+        let no_prompt = ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
+        let tmp = tempfile::tempdir().unwrap();
+        for (profile, fleetify_s) in [
+            (GitProfile::Fleetify, true),
+            (GitProfile::UserAction, false),
+        ] {
+            let (cmd, withheld) = push_command(tmp.path(), &origin(), token, &refspecs, profile)
+                .await
+                .expect("the command");
+            assert_eq!(withheld, None, "{profile:?}");
+            let args: Vec<String> = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let sets = |setting: &str| {
+                args.windows(2)
+                    .any(|w| w[0] == "-c" && w[1].starts_with(setting))
+            };
+            assert_eq!(sets("core.hooksPath="), fleetify_s, "{profile:?}: {args:?}");
+            assert_eq!(
+                sets("push.gpgSign=false"),
+                fleetify_s,
+                "{profile:?}: {args:?}"
+            );
+            let env = envs(&cmd);
+            assert!(env.iter().any(|(_, v)| *v == header_key), "{profile:?}");
+            assert!(env.contains(&no_prompt), "{profile:?}: {env:?}");
+        }
+
+        // A folder whose own git config keeps the token home.
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "http.proxy", "http://evil:1"],
+        ] {
+            let (rc, _, err) = run("git", args, &repo, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "{err}");
+        }
+        for profile in [GitProfile::Fleetify, GitProfile::UserAction] {
+            let (cmd, withheld) = push_command(&repo, &origin(), token, &refspecs, profile)
+                .await
+                .expect("the command");
+            assert!(withheld.is_some(), "{profile:?}");
+            assert!(envs(&cmd).contains(&no_prompt), "{profile:?}");
+        }
+    }
+
     /// The environment `cmd` sets, as pairs.
     fn envs(cmd: &tokio::process::Command) -> Vec<(String, String)> {
         cmd.as_std()

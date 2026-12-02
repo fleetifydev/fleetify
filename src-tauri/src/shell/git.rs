@@ -3631,6 +3631,41 @@ mod tests {
         );
     }
 
+    /// Sync is the user's, as Pull is: its fetch sends the token (the server
+    /// answers 401 without it), and the fast-forward after it runs the
+    /// repo's hooks, as in a terminal, with no token in its environment.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_user_sync_in_a_clone_fetches_with_the_token_and_merges_without_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trap = fleetify_core::git::trap::TrapRepo::create_without_filters(tmp.path());
+        let git = |args: &[&str]| {
+            let out = fleetify_core::git::trap::isolated(&trap.repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        // origin is a commit ahead of the repo.
+        git(&["commit", "-q", "--allow-empty", "-m", "upstream"]);
+        git(&["push", "-q", "origin", "main"]);
+        git(&["reset", "-q", "--hard", "HEAD~1"]);
+        let (server, url) = serve_origin(&trap).await;
+        trap.clear();
+        let merged = hook_keeping_env(&trap, "post-merge");
+
+        let _token = TestAuth::token_for(&url);
+        let r = sync_main(&trap.repo, "main").await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(server.served() > 0);
+        assert_eq!(server.refused(), 0, "every request had the header");
+        let seen = std::fs::read_to_string(&merged).expect("post-merge ran");
+        assert!(
+            !seen.contains("Authorization: Basic"),
+            "the merge had the token"
+        );
+    }
+
     /// The refresh on focus is Fleetify's own: in a clone, it sends the
     /// token (the server answers 401 without it) and runs none of the
     /// commands the repo's config names, hooks included.
