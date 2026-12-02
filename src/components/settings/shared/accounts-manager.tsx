@@ -292,7 +292,16 @@ export function AccountsManager({
         </div>
       )}
 
-      {/* Add a new account. */}
+      {/* Add a new account. An agent that signs in only inside its own
+          terminal UI has no way to sign another login in from here: it
+          would have to run under that login's own home, which a command
+          copied into the user's terminal can't carry on every OS. */}
+      {kind === "cli" && loginKind === "command" ? (
+        <div className="acct-note">
+          {providerName ?? "This agent"} signs in inside its own terminal, so Fleetify uses its one
+          login (System).
+        </div>
+      ) : (
       <div className="acct-add">
         <input
           className="acct-add-input"
@@ -308,6 +317,7 @@ export function AccountsManager({
           Add
         </button>
       </div>
+      )}
     </div>
   );
 }
@@ -318,6 +328,7 @@ const accountsCss = `
   text-transform: uppercase; color: var(--c-dim); margin-top: 2px;
 }
 .acct-loading { display: flex; align-items: center; gap: 6px; color: var(--c-dim); font-size: 12px; }
+.acct-note { font-size: 11.5px; color: var(--c-dim); line-height: 1.5; }
 
 .acct-row {
   display: flex; align-items: center; gap: 11px;

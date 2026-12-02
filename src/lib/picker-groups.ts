@@ -693,9 +693,12 @@ export function resolveModelChip(
   // The tool's own group first: several agents share a model id (the
   // `default` placeholder of every agent that runs its own configured model),
   // and a Kilo session's `default` is Kilo's, whatever group comes first.
+  // An agent's own placeholder stays its own even when its group now holds
+  // the discovered models instead: it's never looked up in other groups.
   const ownGroup = groups.find((g) => g.id === tool);
+  const ownPlaceholder = !!model && !!CLI_MODELS[tool]?.some((m) => m.id === model);
   const activeGroup =
-    (ownGroup?.models.some((m) => m.id === model) ? ownGroup : undefined) ??
+    (ownGroup?.models.some((m) => m.id === model) || ownPlaceholder ? ownGroup : undefined) ??
     groups.find((g) => g.models.some((m) => m.id === model)) ??
     ownGroup;
   const activeModel = activeGroup?.models.find((m) => m.id === model);

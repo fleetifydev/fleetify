@@ -544,6 +544,14 @@ describe("resolveModelChip", () => {
     expect(chip.label).toBe("Kilo (configured model)");
     // Before the tiles load, too.
     expect(resolveModelChip([], "kilo-cli", "default").label).toBe("Kilo (configured model)");
+    // And once Kilo's live models replace its placeholder in its group, while
+    // Cline still lists its own `default`.
+    const discovered = buildPickerGroups(tiles, ["cline-cli", "kilo-cli"], {
+      "kilo-cli": [{ id: "kilo/openrouter/free", label: "OpenRouter Free", supports_effort: false }],
+    });
+    const live = resolveModelChip(discovered, "kilo-cli", "default");
+    expect(live.dispatchTool).toBe("kilo-cli");
+    expect(live.label).toBe("Kilo (configured model)");
     expect(resolveModelChip([], "kiro-cli", "default").label).toBe("Kiro (Auto)");
   });
 
