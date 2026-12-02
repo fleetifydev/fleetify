@@ -5978,6 +5978,7 @@ mod staff_directive_tests {
             app_cfg: Arc::new(crate::config::AppConfig::load(None).expect("config/default.toml")),
             sm: Box::leak(Box::new(crate::session_manager::SessionManager::for_tests())),
             internal_secret: Arc::new("s".to_string()),
+            shell_secret: Arc::new("t".to_string()),
             routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
             permission_registry: Arc::new(Mutex::new(HashMap::new())),
             ask_registry: Arc::new(Mutex::new(HashMap::new())),
