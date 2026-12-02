@@ -8,7 +8,8 @@
 //! processes, which `ssh_proc` runs, and `masters` stops the masters when
 //! the app quits. `probe` finds out what a server has. `attachments` keeps
 //! the servers a session running here has attached; `exec` runs commands
-//! on a server and always stops them.
+//! on a server and always stops them; `server_tools` are the tools an
+//! agent gets for each attached server.
 //! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
 //! against the fake `ssh` in `testing`.
 
@@ -21,6 +22,7 @@ pub mod manager;
 mod masters;
 pub mod model;
 pub mod probe;
+pub mod server_tools;
 pub mod prompts;
 pub mod ssh_cmd;
 pub mod ssh_config;

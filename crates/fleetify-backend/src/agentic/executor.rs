@@ -113,7 +113,7 @@ pub async fn execute(
 /// Most bytes of one tool result. The result goes to the renderer and back
 /// to the provider with every later turn of the loop, so one huge command
 /// output or minified line would bloat memory and each request after it.
-const MAX_TOOL_OUTPUT: usize = 100 * 1024;
+pub(crate) const MAX_TOOL_OUTPUT: usize = 100 * 1024;
 
 /// Largest file `read_file` loads. It reads the whole file to number its
 /// lines, so a multi-gigabyte log would be pulled into memory for a
@@ -122,7 +122,7 @@ const MAX_TOOL_OUTPUT: usize = 100 * 1024;
 const MAX_READ_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Cut `content` to [`MAX_TOOL_OUTPUT`] bytes (on a char boundary) and say so.
-fn cap_output(mut content: String) -> String {
+pub(crate) fn cap_output(mut content: String) -> String {
     if content.len() <= MAX_TOOL_OUTPUT {
         return content;
     }
@@ -164,7 +164,13 @@ async fn exec_read_file(input: &Value, ws: &Workspace) -> Result<String> {
         .await
         .map_err(|e| anyhow!("read {}: {e}", resolved.display()))?;
     let text = String::from_utf8_lossy(&bytes);
+    Ok(number_lines(&text, offset, limit))
+}
 
+/// `read_file`'s view of `text`: up to `limit` lines from line `offset`
+/// (0-based), each after its 1-based number, then a note when there is
+/// more, or `(empty file)`.
+pub(crate) fn number_lines(text: &str, offset: usize, limit: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
     let start = offset.min(total);
@@ -191,7 +197,7 @@ async fn exec_read_file(input: &Value, ws: &Workspace) -> Result<String> {
     if total == 0 {
         out.push_str("(empty file)\n");
     }
-    Ok(out)
+    out
 }
 
 async fn exec_edit_file(input: &Value, ws: &Workspace) -> Result<String> {
@@ -217,6 +223,23 @@ async fn exec_edit_file(input: &Value, ws: &Workspace) -> Result<String> {
         .await
         .map_err(|e| anyhow!("read {}: {e}", resolved.display()))?;
 
+    let (new_content, replacements) =
+        apply_edit(&content, path, old_string, new_string, replace_all)?;
+    tokio::fs::write(&resolved, &new_content)
+        .await
+        .map_err(|e| anyhow!("write {}: {e}", resolved.display()))?;
+    Ok(edited_text(path, replacements))
+}
+
+/// `edit_file`'s rules, applied to `content` (the file at `path`): the new
+/// content and how many replacements it made.
+pub(crate) fn apply_edit(
+    content: &str,
+    path: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+) -> Result<(String, usize)> {
     // An empty `old_string` matches between every pair of characters: with
     // `replace_all` it would splice `new_string` throughout the file. Only
     // an empty file has exactly one such spot, so allow it there alone.
@@ -242,15 +265,17 @@ async fn exec_edit_file(input: &Value, ws: &Workspace) -> Result<String> {
         // Single match: replacen(_, _, 1) == replace(_, _).
         content.replacen(old_string, new_string, 1)
     };
-    tokio::fs::write(&resolved, &new_content)
-        .await
-        .map_err(|e| anyhow!("write {}: {e}", resolved.display()))?;
     let replacements = if replace_all { count } else { 1 };
-    Ok(format!(
+    Ok((new_content, replacements))
+}
+
+/// What `edit_file` says once it made `replacements` in `path`.
+pub(crate) fn edited_text(path: &str, replacements: usize) -> String {
+    format!(
         "edited {} ({replacements} replacement{})",
         path,
         if replacements == 1 { "" } else { "s" }
-    ))
+    )
 }
 
 async fn exec_write_file(input: &Value, ws: &Workspace) -> Result<String> {
@@ -538,9 +563,9 @@ async fn exec_run_command(input: &Value, ws: &Workspace) -> Result<String> {
 /// What `run_command` keeps of one output stream: the first
 /// [`MAX_TOOL_OUTPUT`] bytes, plus a count of what it dropped after that.
 #[derive(Default)]
-struct Captured {
-    bytes: Vec<u8>,
-    dropped: usize,
+pub(crate) struct Captured {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) dropped: usize,
 }
 
 impl Captured {
@@ -565,7 +590,7 @@ async fn capture(mut pipe: impl AsyncRead + Unpin, into: Arc<Mutex<Captured>>) {
     }
 }
 
-fn render_output(stdout: &Captured, stderr: &Captured) -> String {
+pub(crate) fn render_output(stdout: &Captured, stderr: &Captured) -> String {
     let mut s = String::new();
     for (label, stream) in [("stdout", stdout), ("stderr", stderr)] {
         if stream.bytes.is_empty() && stream.dropped == 0 {
@@ -674,11 +699,20 @@ fn is_noise_dir(entry: &walkdir::DirEntry) -> bool {
         return false;
     }
     let name = entry.file_name().to_string_lossy();
-    matches!(
-        name.as_ref(),
-        ".git" | "node_modules" | "target" | ".venv" | "__pycache__" | ".next" | "dist" | "build"
-    )
+    NOISE_DIRS.contains(&name.as_ref())
 }
+
+/// The folders grep and glob skip.
+pub(crate) const NOISE_DIRS: [&str; 8] = [
+    ".git",
+    "node_modules",
+    "target",
+    ".venv",
+    "__pycache__",
+    ".next",
+    "dist",
+    "build",
+];
 
 #[cfg(test)]
 mod tests {
