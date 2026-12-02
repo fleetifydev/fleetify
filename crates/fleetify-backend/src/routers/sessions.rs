@@ -17,6 +17,7 @@ use crate::models::message::Message;
 use crate::models::session::{Session, SessionCreate, SessionUpdate};
 use crate::routers::{ApiError, AppState};
 use crate::services::cli_sessions::{self, reconcile, LinkedPatch};
+use crate::services::remote::attachments::{self, AttachError, AttachmentInput, AttachmentView};
 use crate::session_manager::SessionManager;
 
 pub fn router() -> Router<AppState> {
@@ -48,6 +49,10 @@ pub fn router() -> Router<AppState> {
             post(next_round_worktree),
         )
         .route("/sessions/{id}/budget", patch(set_budget))
+        .route(
+            "/sessions/{id}/remote-attachments",
+            get(get_remote_attachments).put(put_remote_attachments),
+        )
         .route("/sessions/{id}/activity", get(get_activity))
         .route("/sessions/{id}/files", get(get_files))
         .route("/sessions/{id}/diff", get(get_diff))
@@ -547,7 +552,7 @@ async fn delete_children(conn: &mut sqlx::SqliteConnection, id: &str) -> Result<
     ] {
         sqlx::query(sql).bind(id).execute(&mut *conn).await?;
     }
-    Ok(())
+    attachments::delete_for_session(conn, id).await
 }
 
 /// The Delete of a row that has to stay as a dismissal
@@ -952,6 +957,38 @@ async fn set_budget(
     Ok(Json(
         json!({"ok": true, "budget_limit": s.budget_limit, "budget_used": s.budget_used}),
     ))
+}
+
+// ── attached servers ─────────────────────────────────────────────────
+
+/// `GET /api/sessions/{id}/remote-attachments` — the servers attached to
+/// the session, by name.
+async fn get_remote_attachments(
+    State(st): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<AttachmentView>>, ApiError> {
+    owned(&st, &id, &user.id).await?;
+    let servers = attachments::load_for_session(&st.auth.pool, &id, Some(&user.id)).await?;
+    Ok(Json(servers.iter().map(AttachmentView::from).collect()))
+}
+
+/// `PUT /api/sessions/{id}/remote-attachments` — makes the body the
+/// session's attached servers; answers with them as `GET` does.
+async fn put_remote_attachments(
+    State(st): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+    Json(items): Json<Vec<AttachmentInput>>,
+) -> Result<Json<Vec<AttachmentView>>, ApiError> {
+    owned(&st, &id, &user.id).await?;
+    let servers = attachments::replace(&st.auth.pool, &id, Some(&user.id), &items)
+        .await
+        .map_err(|e| match e {
+            AttachError::Invalid(message) => ApiError::BadRequest(message),
+            AttachError::Db(e) => e.into(),
+        })?;
+    Ok(Json(servers.iter().map(AttachmentView::from).collect()))
 }
 
 // ── per-session rules ────────────────────────────────────────────────

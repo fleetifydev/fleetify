@@ -1743,6 +1743,7 @@ dependencies = [
  "fleetify-core",
  "futures-util",
  "glob",
+ "hmac",
  "http",
  "is-wsl",
  "jsonwebtoken",

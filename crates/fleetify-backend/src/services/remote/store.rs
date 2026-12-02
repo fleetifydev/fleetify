@@ -55,6 +55,19 @@ pub struct LegacyHost {
 const COLUMNS: &str = "id, user_id, name, kind, ssh_alias, host, user, port, identity_file, \
                        default_path, default_mode, policy, forward_api_keys, created_at, updated_at";
 
+/// [`COLUMNS`] of the table under `alias` in a join, each named as itself,
+/// so a [`RemoteConnection`] reads from the joined row.
+pub(super) fn columns_of(alias: &str) -> String {
+    COLUMNS
+        .split(',')
+        .map(|col| {
+            let col = col.trim();
+            format!("{alias}.{col} AS {col}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// SQLite's extended result code for a UNIQUE constraint failure.
 const SQLITE_CONSTRAINT_UNIQUE: &str = "2067";
 
