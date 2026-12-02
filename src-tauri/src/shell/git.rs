@@ -896,8 +896,7 @@ pub async fn run_killing(
         buf
     }
     let mut cmd = if is_program(bin, "git") {
-        match fleetify_core::git::tokio_command_as(bin, GitProfile::Fleetify, Some(cwd), args)
-            .await
+        match fleetify_core::git::tokio_command_as(bin, GitProfile::Fleetify, Some(cwd), args).await
         {
             Ok(cmd) => cmd,
             Err(e) => return (-1, String::new(), e.to_string()),
@@ -5027,21 +5026,49 @@ mod tests {
             };
             let wt = dir.join("wt");
             let out = fleetify_core::git::trap::isolated(&trap.repo)
-                .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                ])
                 .args(["worktree", "add", "--no-checkout", "-b", "fleet/s1"])
                 .arg(&wt)
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             let out = fleetify_core::git::trap::isolated(&wt)
-                .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
-                .args(["-c", "filter.trap.smudge=cat", "-c", "filter.trap.clean=cat"])
-                .args(["-c", "filter.crypt.smudge=cat", "-c", "filter.crypt.clean=cat"])
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                ])
+                .args([
+                    "-c",
+                    "filter.trap.smudge=cat",
+                    "-c",
+                    "filter.trap.clean=cat",
+                ])
+                .args([
+                    "-c",
+                    "filter.crypt.smudge=cat",
+                    "-c",
+                    "filter.crypt.clean=cat",
+                ])
                 .args(["-c", "filter.inc.smudge=cat", "-c", "filter.inc.clean=cat"])
                 .args(["reset", "--hard", "--quiet"])
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             std::fs::write(wt.join("new.txt"), "work\n").unwrap();
             std::fs::write(wt.join("a.txt"), "changed\n").unwrap();
             trap.clear();
