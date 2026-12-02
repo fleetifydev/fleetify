@@ -18,7 +18,7 @@
   <a href="https://github.com/fleetifydev/fleetify/releases"><img alt="İndirme" src="https://img.shields.io/github/downloads/fleetifydev/fleetify/total"></a>
   <a href="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/fleetifydev/fleetify"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/fleetifydev/fleetify/badge"></a>
-  <a href="LICENSE"><img alt="Lisans: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a><br><br>
+  <a href="docs/LICENSING.md"><img alt="Lisans: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a><br><br>
   <a href="https://fleetify.dev/tr/download"><b>İndir</b></a> · <a href="https://fleetify.dev">Web sitesi</a> · <a href="#kaynaktan-derleme">Kaynaktan derleme</a> · <a href="https://github.com/fleetifydev/fleetify/discussions">Discussions</a> · <a href="CONTRIBUTING.md">Katkıda bulunma</a><br>
   <a href="README.md">English</a> · <b>Türkçe</b>
 </p>
@@ -85,4 +85,4 @@ npm run dev:tauri:wt   # debug derlemesi: ayrı veri klasörü, giriş adımı y
 - İş birliği, basın ve kurumsal konular için: [hello@fleetify.dev](mailto:hello@fleetify.dev).
 - Katkıya açığız: önce [CONTRIBUTING.md](CONTRIBUTING.md)'yi okuyun ve her commit'inize `git commit -s` ile sign-off ekleyin. Projede herkes [Davranış Kuralları](CODE_OF_CONDUCT.md)'na uyar.
 
-Fleetify, [Apache License 2.0](LICENSE) ile lisanslanmıştır ([NOTICE](NOTICE)). Fleetify adı ve logosu bu lisansın kapsamında değildir: [TRADEMARKS.md](TRADEMARKS.md). Burada adı geçen Claude Code, Codex ve diğer ajan ve hizmetler, sahiplerinin ticari markalarıdır; Fleetify'ın bunlarla bir bağlantısı yoktur.
+Fleetify, kaynak kodu erişilebilir (source available) bir yazılımdır ve [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (FSL-1.1-ALv2) ile lisanslanmıştır ([NOTICE](NOTICE)). Fleetify'ı işte ve evde kullanabilir, kodunu okuyup değiştirebilir ve paylaşabilirsiniz; tek istisna, Fleetify'ı ya da ondan türettiğiniz bir ürünü başkalarına rakip bir ticari ürün veya hizmet olarak sunmaktır. Her sürüm, ilk kez kullanıma sunulmasından iki yıl sonra Apache License 2.0 ile de kullanılabilir hâle gelir. 0.4.0 ve önceki sürümler Apache License 2.0 ile yayımlandı ve bu lisansla kullanılabilir olmaya devam ediyor. Lisansın neye izin verdiğini [docs/LICENSING.md](docs/LICENSING.md) sade bir dille anlatır (İngilizce). Fleetify adı ve logosu bu lisansların kapsamında değildir: [TRADEMARKS.md](TRADEMARKS.md). Burada adı geçen Claude Code, Codex ve diğer ajan ve hizmetler, sahiplerinin ticari markalarıdır; Fleetify'ın bunlarla bir bağlantısı yoktur.

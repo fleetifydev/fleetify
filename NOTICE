@@ -4,6 +4,22 @@ Copyright 2026 The Fleetify Authors
 This product includes software developed by The Fleetify Authors
 (https://github.com/fleetifydev/fleetify).
 
+Fleetify is source available under the Functional Source License, Version
+1.1, ALv2 Future License (FSL-1.1-ALv2); see LICENSE. Each version becomes
+available under the Apache License, Version 2.0 on the second anniversary
+of the date it is made available. docs/LICENSING.md explains the licence:
+https://github.com/fleetifydev/fleetify/blob/main/docs/LICENSING.md
+
+Earlier versions keep the licence they were published under:
+  - Versions up to and including 0.4.0 were released under the Apache
+    License, Version 2.0, and remain available under it. So does the code
+    contributed under the Apache License 2.0 before the change to
+    FSL-1.1-ALv2 on 1 December 2026. Its text is in LICENSES/Apache-2.0.txt.
+  - From 21 June to 18 November 2026, the repository carried the MIT
+    License, with the notice "Copyright (c) 2026 Fleetify". That licence
+    and notice are in LICENSES/MIT.txt.
+The repository's git history records every change made to that code since.
+
 This product includes a modified copy of tauri-runtime-wry
 (https://github.com/tauri-apps/tauri), licensed under Apache-2.0 OR MIT,
 which carries these copyright notices:

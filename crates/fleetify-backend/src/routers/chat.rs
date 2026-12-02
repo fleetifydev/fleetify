@@ -1759,13 +1759,11 @@ async fn run_send_flow(
                 guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
                 return;
             };
-            // Safety-net: validate/heal the session's model id against the
-            // provider's baked catalog. Valid id ⇒ itself; invalid id with a
-            // known model list ⇒ heal to the first baked model; empty list
-            // (dynamic / CLI providers like Ollama) ⇒ fail-open. `None`
-            // (provider has models but none to heal to) surfaces the same
-            // error-event shape as the `unknown provider` branch above
-            // instead of calling the vendor with a dead model.
+            // Safety-net: the session's model goes out as picked; a session
+            // with no model heals to the provider's first baked model, or goes
+            // out as is when the provider has no baked list (dynamic / CLI
+            // providers like Ollama). `None` (nothing to heal to) surfaces the
+            // same error-event shape as the `unknown provider` branch above.
             let model = match crate::providers::helpers::resolve_dispatch_model(
                 session.model_name.as_deref(),
                 spec,
