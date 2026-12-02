@@ -155,6 +155,12 @@ pub fn resolve_builtin_path(basename: &str) -> String {
     } else {
         basename.to_string()
     };
+    // Unit tests run from `target/*/deps`, where no sidecar sits next to
+    // the exe: they get stand-in files that resolve like installed ones.
+    #[cfg(test)]
+    if let Some(dir) = test_sidecar_dir() {
+        return dir.join(&exe_name).to_string_lossy().into_owned();
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join(&exe_name);
@@ -167,6 +173,31 @@ pub fn resolve_builtin_path(basename: &str) -> String {
         return path.to_string_lossy().into_owned();
     }
     basename.to_string()
+}
+
+/// A directory with an empty stand-in file for each built-in sidecar,
+/// made once per unit-test process.
+#[cfg(test)]
+fn test_sidecar_dir() -> Option<&'static std::path::Path> {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("a temp dir for the stand-in sidecars");
+        for basename in [
+            "fleet-memory-mcp",
+            "fleet-dispatch-mcp",
+            "fleet-reveng-mcp",
+            "fleet-browser-mcp",
+        ] {
+            let name = if cfg!(windows) {
+                format!("{basename}.exe")
+            } else {
+                basename.to_string()
+            };
+            std::fs::write(dir.path().join(name), b"").expect("a stand-in sidecar");
+        }
+        dir
+    });
+    Some(dir.path())
 }
 
 /// True only when the builtin MCP binary actually resolves to a real

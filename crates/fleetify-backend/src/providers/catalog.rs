@@ -1265,21 +1265,22 @@ const GITHUB_COPILOT_MODELS: &[ModelSpec] = &[
 // and in the picker before the live discovery (`GET /api/v1/models`, surfaced
 // via `routers::providers::list_provider_models`) resolves the full catalog.
 // Slugs follow OpenRouter's `vendor/model` convention; the live list is the
-// source of truth, so any staleness here is purely cosmetic.
+// source of truth. Keep every entry one OpenRouter still serves: a session with
+// no model heals to the first entry (`resolve_dispatch_model`).
 const OPENROUTER_MODELS: &[ModelSpec] = &[
     ModelSpec {
-        id: "anthropic/claude-sonnet-4",
-        label: "Claude Sonnet 4",
-        context_window: Some("200K"),
+        id: "anthropic/claude-sonnet-4.6",
+        label: "Claude Sonnet 4.6",
+        context_window: Some("1M"),
         note: None,
         group: None,
         endpoint: None,
         supports_effort: false,
     },
     ModelSpec {
-        id: "anthropic/claude-opus-4",
-        label: "Claude Opus 4",
-        context_window: Some("200K"),
+        id: "anthropic/claude-opus-4.8",
+        label: "Claude Opus 4.8",
+        context_window: Some("1M"),
         note: None,
         group: None,
         endpoint: None,
@@ -1295,10 +1296,10 @@ const OPENROUTER_MODELS: &[ModelSpec] = &[
         supports_effort: false,
     },
     ModelSpec {
-        id: "openai/o1",
-        label: "o1",
-        context_window: Some("200K"),
-        note: Some("Reasoning"),
+        id: "openai/gpt-5.5",
+        label: "GPT-5.5",
+        context_window: Some("1M"),
+        note: None,
         group: None,
         endpoint: None,
         supports_effort: false,
@@ -1322,10 +1323,10 @@ const OPENROUTER_MODELS: &[ModelSpec] = &[
         supports_effort: false,
     },
     ModelSpec {
-        id: "deepseek/deepseek-r1",
-        label: "DeepSeek R1",
-        context_window: Some("128K"),
-        note: Some("Reasoning"),
+        id: "deepseek/deepseek-v4-pro",
+        label: "DeepSeek V4 Pro",
+        context_window: Some("1M"),
+        note: None,
         group: None,
         endpoint: None,
         supports_effort: false,
@@ -2556,6 +2557,29 @@ mod tests {
         ] {
             assert!(ids.contains(&current), "missing 2026 model: {current}");
         }
+    }
+
+    /// OpenRouter's baked list is only the offline fallback, but a session
+    /// with no model heals to its first entry, so every entry must be one
+    /// OpenRouter still serves.
+    #[test]
+    fn openrouter_fallback_drops_models_openrouter_no_longer_serves() {
+        let p = CATALOG.iter().find(|p| p.id == "openrouter").unwrap();
+        let ids: Vec<&str> = p.default_models.iter().map(|m| m.id).collect();
+        // Gone from openrouter.ai/api/v1/models on 2026-12-01: a turn on
+        // anthropic/claude-sonnet-4 got 404 "no provider serves this model".
+        for retired in [
+            "anthropic/claude-sonnet-4",
+            "anthropic/claude-opus-4",
+            "openai/o1",
+            "deepseek/deepseek-r1",
+        ] {
+            assert!(
+                !ids.contains(&retired),
+                "OpenRouter no longer serves {retired}"
+            );
+        }
+        assert_eq!(ids.first(), Some(&"anthropic/claude-sonnet-4.6"));
     }
 
     #[test]

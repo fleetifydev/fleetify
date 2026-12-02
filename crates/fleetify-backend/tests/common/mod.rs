@@ -3,9 +3,9 @@
 //! test file pulls it in with `mod common;`.
 //!
 //! It sets no environment variables: each test still sets the ones it needs
-//! (`FLEET_DB_URL`, `FLEETIFY_NOAUTH`, …) before it starts a server, and the
-//! ones `serve()` sets (`FLEETIFY_BACKEND_URL`, `FLEETIFY_INTERNAL_SECRET`)
-//! are there once a start returns.
+//! (`FLEET_DB_URL`, `FLEETIFY_NOAUTH`, …) before it starts a server. The
+//! internal secret and the bound URL come from
+//! `fleetify_backend::services::internal_auth`, not the environment.
 
 // Each test binary compiles its own copy and uses only some of it.
 #![allow(dead_code)]
