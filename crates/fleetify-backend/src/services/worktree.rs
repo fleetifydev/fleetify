@@ -109,10 +109,7 @@ async fn git_with(
         Ok(o) => {
             let mut stderr = redact(&o.stderr);
             if let Some(why) = fleetify_core::git::explain_failure(&stderr) {
-                stderr = format!(
-                    "{stderr}
-{why}"
-                );
+                stderr = format!("{stderr}\n{why}");
             }
             (o.status.code().unwrap_or(-1), redact(&o.stdout), stderr)
         }
