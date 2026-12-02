@@ -12,9 +12,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
-license = "Apache-2.0"
+# Fleetify's own licence (LICENSE). Versions up to 0.4.0 were Apache-2.0.
+license = "FSL-1.1-ALv2"
+# The crates are parts of the app, not libraries for crates.io. It also lets
+# cargo-deny and cargo-about leave them out of the dependency licence checks
+# (deny.toml, scripts/release/about.toml).
+publish = false
 
 [workspace.dependencies]
 fleetify-core = { path = "crates/fleetify-core" }
