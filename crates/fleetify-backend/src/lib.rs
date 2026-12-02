@@ -268,6 +268,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
 
     // Lifespan parity: one-shot ~/.fleet → ~/.fleetify migration.
     services::migration::migrate_fleet_to_fleetify();
+    // Agy MCP entries a previous run wrote and never removed (a crash or a
+    // kill mid-turn) carry its secret and the user's MCP tokens.
+    bridges::antigravity::sweep_stale_fleet_mcp();
 
     // The built-in config: nothing comes from the working directory, which
     // for an installed app is wherever it was launched from.
@@ -300,22 +303,10 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
 
     let auth_cfg = Arc::new(auth::AuthConfig::from_env());
     let jwks = auth::default_jwks_cache(&auth_cfg.jwks_url);
-    // One-shot loopback secret for the internal dispatch endpoint.
-    // 32 random bytes, hex-encoded — small enough to fit in an env
-    // var and large enough to make brute-force probing pointless.
-    // Stored in process memory only; child MCPs receive it through
-    // the env passthrough in ClaudeBridge::build_mcp_config.
-    let internal_secret = {
-        use rand::RngCore;
-        let mut bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut bytes);
-        let mut s = String::with_capacity(64);
-        for b in bytes {
-            use std::fmt::Write;
-            let _ = write!(&mut s, "{b:02x}");
-        }
-        Arc::new(s)
-    };
+    // The loopback secret for `/api/internal/*`, in process memory only
+    // (`services::internal_auth`): the fleet sidecars get it by name in
+    // their own env, the shell through the accessor.
+    let internal_secret = Arc::new(services::internal_auth::internal_secret().to_string());
     // Routing orchestrator: BuiltInRouter (capability-matrix backed) +
     // DirectGateway are the always-present defaults. External routers
     // (Not Diamond, Weave, LiteLLM) are hydrated below from `routing_setup`
@@ -452,31 +443,21 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         app_cfg: Arc::new(cfg),
         sm: session_manager::session_manager(),
         internal_secret: internal_secret.clone(),
+        shell_secret: Arc::new(services::internal_auth::shell_secret().to_string()),
         routing,
         permission_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         agent_scan_cache: routers::providers::AgentScanCache::default(),
         http_health_cache: routers::providers::HttpHealthCache::default(),
     };
-    // Surface the secret + backend URL through env so MCP processes
-    // spawned later (by ClaudeBridge::build_mcp_config) can read them
-    // without us having to plumb AppState all the way down.
-    std::env::set_var("FLEETIFY_INTERNAL_SECRET", internal_secret.as_str());
-
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
     // Pin the loopback URL the spawned MCP sidecars (and the in-process
     // fleet_permission MCP-over-HTTP server) resolve, to the port we ACTUALLY
-    // bound. Worktree dev runs on a non-default port (e.g. 8862), so the
-    // `http://127.0.0.1:8765` fallback in `mcp_dispatch::builtin_mcp_config`
-    // pointed ask_user / permission loopbacks at the wrong port. Only set it
-    // when the shell hasn't already provided one (CI / prod injection wins).
-    if std::env::var("FLEETIFY_BACKEND_URL").is_err() {
-        std::env::set_var(
-            "FLEETIFY_BACKEND_URL",
-            format!("http://127.0.0.1:{}", local_addr.port()),
-        );
-    }
+    // bound. Worktree dev runs on a non-default port (e.g. 8862). The URL is
+    // always this bind: an inherited FLEETIFY_BACKEND_URL could send the
+    // secret somewhere else.
+    services::internal_auth::set_bound_port(local_addr.port());
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
     let agent_scan_cache = state.agent_scan_cache.clone();
