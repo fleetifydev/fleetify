@@ -16,6 +16,7 @@ pub mod compactor;
 pub mod container;
 pub mod dispatch;
 pub mod dispatch_exec;
+pub mod dispatch_prompts;
 pub mod exec_target;
 pub mod fleet_brain;
 pub mod fleet_delegate;

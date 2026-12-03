@@ -1,13 +1,18 @@
 //! Shared, I/O-free domain types for the Fleetify backend + shell, the
 //! HTTP client builder for calls to the app's own loopback services
 //! ([`loopback`]), shared with the MCP sidecars, the clients for servers
-//! outside this machine (`tls`, behind the `tls` feature), the
-//! constructors every child process starts from ([`process`]), the builder
-//! of Fleetify's own git calls ([`git`]), and the private folder helper CLI
-//! runs start in ([`helper_cwd`]).
+//! outside this machine (`tls`, behind the `tls` feature), a capped reader
+//! for their responses ([`capped`]), the constructors every child process
+//! starts from ([`process`]), the builder of Fleetify's own git calls
+//! ([`git`]), and the private folder helper CLI runs start in
+//! ([`helper_cwd`]).
+
+// Every `unsafe` block says why it is sound.
+#![warn(clippy::undocumented_unsafe_blocks)]
 
 use std::path::{Path, PathBuf};
 
+pub mod capped;
 pub mod endpoints;
 pub mod git;
 pub mod helper_cwd;

@@ -27,6 +27,7 @@ pub mod perplexity;
 pub mod pi;
 pub mod sse;
 pub mod stderr_tail;
+pub mod usage;
 
 use std::sync::Arc;
 
@@ -569,6 +570,45 @@ pub enum BridgeEvent {
         /// What the agent said, when it said something (shown on the card).
         detail: Option<String>,
     },
+    /// How the agent's account is billed and how much of its plan's usage windows it has used
+    /// (see `bridges::usage`). On a subscription the windows are what runs out, not dollars;
+    /// the renderer shows them instead of an API-priced cost. Any field may be absent.
+    /// What the session runs with, as its agent starts it: the CLI's version, the permission mode,
+    /// its MCP servers and their status, and the tools, skills, plugins and sub-agents it has.
+    Env {
+        detail: Value,
+    },
+    /// How the turn went: how long it took (`duration_ms`, `api_ms`, `ttft_ms`), how many model
+    /// calls (`turns`), why it stopped (`stop_reason`), permissions it was denied (`denied`: tool
+    /// names), and its tokens per model (`models`: [{model, input, output, cache_read,
+    /// cache_write, web_searches}]). Fields an agent does not report are absent.
+    TurnStats {
+        detail: Value,
+    },
+    /// What the agent is going through right now that is not a step of its own: an API retry
+    /// (`retry` {attempt, max, delay_ms, error, status}), compacting its conversation
+    /// (`compacting`, then `compacted` {ok}), a model switch (`fallback` {from, to}), or its
+    /// thinking so far (`thinking` {tokens}). `idle` clears it. Without this the agent looks frozen.
+    Live {
+        kind: String,
+        detail: Value,
+    },
+    /// How full the session's context window is after the turn: the last request's tokens
+    /// (what the model holds now) against the model's window. Near the top the agent compacts.
+    Context {
+        used: u64,
+        window: u64,
+    },
+    Usage {
+        /// the agent (`"claude"`, `"codex"`)
+        provider: String,
+        /// `"subscription"` or `"api"`, when the agent said
+        billing: Option<String>,
+        /// the subscription's plan, when known
+        plan: Option<String>,
+        /// `[{id, used, resets_at, status, minutes, overage}]`
+        windows: Value,
+    },
 }
 
 /// End `child` and everything it started. On Windows an agent installed as a
@@ -674,6 +714,28 @@ impl BridgeEvent {
                 json!({"type": "cost", "usage": usage, "cost_usd": cost_usd, "model": model})
             }
             BridgeEvent::Error { error } => json!({"type": "error", "error": error}),
+            BridgeEvent::Env { detail } => json!({"type": "env", "env": detail}),
+            BridgeEvent::TurnStats { detail } => {
+                let mut v = detail.clone();
+                if let Value::Object(ref mut m) = v {
+                    m.insert("type".into(), json!("turn_stats"));
+                }
+                v
+            }
+            BridgeEvent::Live { kind, detail } => {
+                json!({"type": "live", "kind": kind, "detail": detail})
+            }
+            BridgeEvent::Context { used, window } => {
+                json!({"type": "context", "used": used, "window": window})
+            }
+            BridgeEvent::Usage {
+                provider,
+                billing,
+                plan,
+                windows,
+            } => {
+                json!({"type": "usage", "provider": provider, "billing": billing, "plan": plan, "windows": windows})
+            }
             BridgeEvent::CompactBoundary { compact_metadata } => {
                 json!({"type": "compact_boundary", "compact_metadata": compact_metadata})
             }

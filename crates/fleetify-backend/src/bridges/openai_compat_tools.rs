@@ -131,7 +131,9 @@ impl OpenAICompatToolAdapter {
             extra_headers: ctx.extra_headers.clone(),
             effort: None,
             streaming: streams_tool_calls(spec.id),
-            http: fleetify_core::tls::http_client(),
+            // Credentials ride custom headers too (`extra_headers`): no
+            // redirect to another origin.
+            http: fleetify_core::tls::credential_client(),
         })
     }
 
@@ -161,7 +163,9 @@ impl OpenAICompatToolAdapter {
             extra_headers: http::HeaderMap::new(),
             effort: None,
             streaming: true,
-            http: fleetify_core::tls::http_client(),
+            // Credentials ride custom headers too (`extra_headers`): no
+            // redirect to another origin.
+            http: fleetify_core::tls::credential_client(),
         }
     }
 

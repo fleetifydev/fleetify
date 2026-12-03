@@ -213,7 +213,9 @@ pub async fn callback(code: &str, state: &str) -> Result<String> {
     if let Some(ref res) = pending.resource {
         form.push(("resource", res.as_str()));
     }
-    let r = fleetify_core::tls::http_client()
+    // A 307 would resend the form, code or refresh token included: no
+    // redirect to another origin.
+    let r = fleetify_core::tls::credential_client()
         .post(&pending.token_url)
         .form(&form)
         .timeout(Duration::from_secs(20))
@@ -311,7 +313,9 @@ pub async fn refresh(server_name: &str) -> Result<bool> {
     if let Some(ref res) = resource {
         form.push(("resource", res.as_str()));
     }
-    let r = fleetify_core::tls::http_client()
+    // A 307 would resend the form, code or refresh token included: no
+    // redirect to another origin.
+    let r = fleetify_core::tls::credential_client()
         .post(&token_url)
         .form(&form)
         .timeout(Duration::from_secs(20))

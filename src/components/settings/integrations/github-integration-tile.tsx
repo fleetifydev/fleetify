@@ -14,6 +14,7 @@ import { useGitHubIdentity, type GhAuthEvent } from "@/hooks/use-github-identity
 import type { GitHubInstallation } from "@/lib/github-link-api";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import { copyText } from "@/lib/clipboard";
+import { openExternalUrl } from "@/lib/links";
 
 export function GitHubIntegrationTile() {
   const gh = useGitHubIdentity();
@@ -66,7 +67,7 @@ export function GitHubIntegrationTile() {
       inst.account_type === "Organization"
         ? `https://github.com/organizations/${inst.account_login}/settings/installations/${inst.installation_id}`
         : `https://github.com/settings/installations/${inst.installation_id}`;
-    try { window.electronAPI?.openExternal?.(url); } catch { /* best effort */ }
+    openExternalUrl(url);
   };
 
   const pickCli = async () => {
@@ -79,7 +80,7 @@ export function GitHubIntegrationTile() {
       if (ev.phase === "code" && ev.code) setDeviceCode(ev.code);
       else if (ev.phase === "url" && ev.url) {
         setVerifyUrl(ev.url);
-        try { window.electronAPI?.openExternal?.(ev.url); } catch { /* best effort */ }
+        openExternalUrl(ev.url);
       } else if (ev.phase === "done") {
         try { eventCleanupRef.current?.(); } catch { /* idempotent */ }
         eventCleanupRef.current = null;
@@ -234,7 +235,7 @@ export function GitHubIntegrationTile() {
               {verifyUrl && (
                 <button
                   onClick={() => {
-                    try { window.electronAPI?.openExternal?.(verifyUrl); } catch { /* best effort */ }
+                    openExternalUrl(verifyUrl);
                   }}
                   style={miniBtn}
                 >

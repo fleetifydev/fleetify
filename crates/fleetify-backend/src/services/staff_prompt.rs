@@ -12,6 +12,43 @@ use crate::models::session::Session;
 use crate::services::cli_sessions::ROSTER_ELIGIBLE_SQL;
 use sqlx::SqlitePool;
 
+/// The `perm` field guide: the permission modes of every provider the Fleet
+/// can spawn, from the capability table, so the ids it gives are ones the
+/// provider has. Providers with the same modes share a line, and the API
+/// providers one line between them.
+fn perm_guide() -> String {
+    use crate::providers::ProviderKind;
+    let mut lines: Vec<(String, Vec<&'static str>)> = Vec::new();
+    let mut api: Option<String> = None;
+    for spec in crate::providers::CATALOG.iter() {
+        let modes = crate::services::spawn::spawn_modes(spec.id);
+        if modes.is_empty() {
+            continue;
+        }
+        let line = modes
+            .iter()
+            .map(|(id, label)| format!("`{id}` ({label})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if spec.kind != ProviderKind::Cli {
+            api.get_or_insert(line);
+            continue;
+        }
+        match lines.iter_mut().find(|(l, _)| *l == line) {
+            Some((_, ids)) => ids.push(spec.id),
+            None => lines.push((line, vec![spec.id])),
+        }
+    }
+    let mut out: Vec<String> = lines
+        .into_iter()
+        .map(|(line, ids)| format!("    - {}: {line}", ids.join(", ")))
+        .collect();
+    if let Some(line) = api {
+        out.push(format!("    - API providers: {line}"));
+    }
+    out.join("\n")
+}
+
 /// Pull every non-staff agent session for `user_id` and render the
 /// staff system prompt with the live roster + dispatch protocol.
 /// Returns the prompt verbatim. Caller sets it on the ClaudeBridge.
@@ -184,8 +221,15 @@ shows the user an inline folder picker. Field guide:
   when not stated — the best available provider is auto-selected.
 - `model`: a model hint, e.g. "opus 4.8" — the backend canonicalises it.
   Omit when not stated — the provider's default model is used.
-- `perm`: "bypass" (full auto), "acceptEdits", "plan", or "default" (ask).
-  Omit when not stated (defaults to ask).
+- `perm`: the permission mode. Each provider names its modes differently;
+  these are the ones each offers, its default first:
+{perm_guide}
+  Give the id from the line of the `tool` you pick, or plain words ("ask",
+  "accept edits", "plan", "full auto"), which take that provider's mode for
+  them: "full auto" is `always-proceed` on antigravity-cli and `yolo` on
+  kimi-code. A provider without a mode for the words starts in its default,
+  so check its line before promising a mode. Omit when not stated: the
+  agent starts in its provider's default.
 - `template`: optional, e.g. "reverse_engineering".
 - `worktree`: git worktree isolation, default false (the agent works
   directly in the project folder). Set true ONLY when the user explicitly
@@ -259,6 +303,7 @@ The fleet has a per-project memory layer that survives across sessions.
         running = running,
         idle = idle,
         agent_list = agent_list,
+        perm_guide = perm_guide(),
     );
     // Append the personal-assistant layer: who the user is, what Fleet knows
     // about them, their projects/activity, and the companion-mode guidance that

@@ -400,5 +400,93 @@ async fn sessions_api_round_trip_with_auth() {
         assert_eq!(row["archived_by"], "user", "after {action}");
     }
 
+    // Another user on the same install can't touch or use this user's
+    // account.
+    let mint = |sub: &str| {
+        encode(
+            &header,
+            &serde_json::json!({
+                "sub": sub, "email": format!("{sub}@b.com"),
+                "iss": format!("{origin}/api/auth"),
+                "aud": "http://127.0.0.1:8765",
+                "iat": now(), "exp": now() + 3600
+            }),
+            &EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap(),
+        )
+        .unwrap()
+    };
+    let other = mint("user-2");
+    let created: serde_json::Value = client
+        .post(format!("{base}/api/providers/openai/accounts"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "label": "Work", "kind": "http" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let account = created["account"]["id"].as_str().expect("an account id");
+    let accounts = format!("{base}/api/providers/openai/accounts/{account}");
+    for (what, refused) in [
+        (
+            "rename",
+            client
+                .patch(&accounts)
+                .json(&serde_json::json!({ "label": "Mine" })),
+        ),
+        ("make main", client.post(format!("{accounts}/default"))),
+        ("delete", client.delete(format!("{accounts}?force=1"))),
+        (
+            "start a session on",
+            client
+                .post(format!("{base}/api/sessions"))
+                .json(&serde_json::json!({
+                    "title": "T2", "project_path": tmp.to_string_lossy(), "account_id": account,
+                })),
+        ),
+    ] {
+        let answer = refused.bearer_auth(&other).send().await.unwrap();
+        assert_eq!(
+            answer.status().as_u16(),
+            404,
+            "another user could {what} the account"
+        );
+    }
+    let theirs: serde_json::Value = client
+        .post(format!("{base}/api/sessions"))
+        .bearer_auth(&other)
+        .json(&serde_json::json!({ "title": "T3", "project_path": tmp.to_string_lossy() }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let moved = client
+        .patch(format!(
+            "{base}/api/sessions/{}",
+            theirs["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&other)
+        .json(&serde_json::json!({ "account_id": account }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        moved.status().as_u16(),
+        404,
+        "another user's session moved onto the account"
+    );
+    // The owner still can.
+    let renamed = client
+        .patch(&accounts)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "label": "Personal" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(renamed.status().as_u16(), 200);
+
     server.handle.shutdown();
 }

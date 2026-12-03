@@ -234,15 +234,10 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
         .to_string_lossy()
         .into_owned();
 
-    // npm ships a `.cmd` shim on Windows; run it via `cmd /C`. winget's `.exe`
-    // and Unix binaries spawn directly.
-    let mut cmd = if cfg!(windows) && bin.to_ascii_lowercase().ends_with(".cmd") {
-        let mut c = tokio_command("cmd");
-        c.arg("/C").arg(&bin);
-        c
-    } else {
-        tokio_command(&bin)
-    };
+    // npm ships a `.cmd` shim on Windows. It too is spawned as itself: Rust
+    // runs it through cmd.exe with the escaping a batch file needs, which a
+    // hand-built `cmd /C` skipped (`spawn::argv_for`).
+    let mut cmd = tokio_command(&bin);
     cmd.arg("--acp")
         .arg("--stdio")
         .arg(format!("--add-dir={}", cwd))

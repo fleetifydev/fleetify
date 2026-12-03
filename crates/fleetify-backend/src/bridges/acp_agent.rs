@@ -735,9 +735,9 @@ fn init_timeout(profile: &AcpProfile) -> anyhow::Error {
 }
 
 /// What a turn says after a request was refused because nobody could be
-/// asked: approval prompts don't reach a turn the Fleet sends, or the
-/// Fleet's own session, yet. Some agents (agy) end the turn on a refusal
-/// without a word, so without this the step just shows as failed.
+/// asked: the Fleet's own session has no dialog (a turn the Fleet dispatches
+/// asks the target session's windows). Some agents (agy) end the turn on a
+/// refusal without a word, so without this the step just shows as failed.
 fn unasked_refusal(profile: &AcpProfile, tool: &str) -> String {
     let step = if tool.is_empty() {
         "a step".to_string()
@@ -745,9 +745,8 @@ fn unasked_refusal(profile: &AcpProfile, tool: &str) -> String {
         format!("`{tool}`")
     };
     format!(
-        "{} asked for approval to run {step}, and this turn had no one to ask: approval \
-         prompts don't reach tasks the Fleet sends yet. Ask the agent from its own chat, or \
-         set its permission mode to one that doesn't ask.",
+        "{} asked for approval to run {step}, and this turn had no one to ask. Ask the \
+         agent from its own chat, or set its permission mode to one that doesn't ask.",
         profile.name
     )
 }
@@ -794,9 +793,9 @@ pub struct AcpAgentBridge {
     aborted: Arc<AtomicBool>,
     /// Wakes a turn that has already sent its prompt when Stop comes.
     abort_notify: Arc<tokio::sync::Notify>,
-    /// The tool of a request refused because nobody could be asked (a turn
-    /// the Fleet sent, the Fleet's own session), so the turn says why
-    /// instead of ending on a bare failed step.
+    /// The tool of a request refused because nobody could be asked (the
+    /// Fleet's own session), so the turn says why instead of ending on a
+    /// bare failed step.
     refused_unasked: Arc<Mutex<Option<String>>>,
     state: Arc<Mutex<Option<State>>>,
 }

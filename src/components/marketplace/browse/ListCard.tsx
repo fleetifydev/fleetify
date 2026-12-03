@@ -15,6 +15,7 @@ import { Package } from "lucide-react";
 import type { CatalogPlugin } from "@/types/plugin";
 import { pluginLabel } from "@/types/plugin";
 import { usePluginStore } from "@/stores/plugin-store";
+import { inlinePluginIcon } from "@/lib/plugin-icon";
 
 export function ListCard({
   plugin, onClick, onInstall,
@@ -55,9 +56,9 @@ export function ListCard({
         border: "1px solid var(--sidebar-border)",
         display: "flex", alignItems: "center", justifyContent: "center",
       }}>
-        {plugin.manifest.icon ? (
+        {inlinePluginIcon(plugin.manifest.icon) ? (
           <img
-            src={plugin.manifest.icon}
+            src={inlinePluginIcon(plugin.manifest.icon)}
             alt=""
             referrerPolicy="no-referrer"
             style={{ width: 17, height: 17, objectFit: "contain" }}

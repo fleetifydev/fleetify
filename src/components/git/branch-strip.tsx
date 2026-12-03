@@ -1691,8 +1691,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // resolves the working branch's PR, which would open the wrong one.
   const onOpenSelected = () => {
     if (effSelectedRepoPr && !effSelectedIsBranchPr && effSelectedRepoPr.url) {
-      const w = window as unknown as { electronAPI?: { openExternal?: (url: string) => Promise<unknown> } };
-      void w.electronAPI?.openExternal?.(effSelectedRepoPr.url);
+      openExternalUrl(effSelectedRepoPr.url);
       return;
     }
     // Branch-own selection: prefer the selected entry's number — `pr`
@@ -2432,8 +2431,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             selectedStatus={overlaidPr}
             onSelect={setSelectedPrNumber}
             onOpenUrl={(p) => {
-              const w = window as unknown as { electronAPI?: { openExternal?: (url: string) => Promise<unknown> } };
-              if (p.url) void w.electronAPI?.openExternal?.(p.url);
+              if (p.url) openExternalUrl(p.url);
               else if (folder) void git.openPR(folder, p.number);
             }}
           />

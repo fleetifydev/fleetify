@@ -425,15 +425,24 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                 }
 
                 let session_opt = permission_sessions.lock().await.get(&sid).cloned();
-                if let Some(ps) = session_opt {
-                    let resolved = ps.resolve(&req_id, approved, always).await;
+                let local = match &session_opt {
+                    Some(ps) => ps.resolve(&req_id, approved, always).await,
+                    None => false,
+                };
+                // Not this window's prompt: a turn the Fleet dispatched to
+                // the session, asking every window subscribed to it.
+                let dispatched = !local
+                    && crate::services::dispatch_prompts::resolve(&sid, &req_id, approved, always)
+                        .await;
+                if session_opt.is_some() || dispatched {
                     tracing::info!(
                         target: "perm",
                         session = %sid,
                         req_id = %req_id,
                         approved,
                         always,
-                        resolved,
+                        resolved = local || dispatched,
+                        dispatched,
                         "permission_response.local"
                     );
                 } else {
@@ -2346,6 +2355,7 @@ async fn run_send_flow(
             &text,
             &sid,
             project_for_recall,
+            session.user_id.as_deref(),
         )
         .await
     {
@@ -3564,6 +3574,12 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            // A dispatched turn asks the windows subscribed to the session.
+            b = b.with_permission_handler(crate::services::dispatch_prompts::handler(
+                sm,
+                &target_id,
+                crate::bridges::permission::PromptSource::Claude,
+            ));
             AnyBridge::Claude(std::sync::Arc::new(b))
         }
         "openai"
@@ -3642,6 +3658,13 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            if target.permission_mode == "default" {
+                b = b.with_permission_handler(crate::services::dispatch_prompts::handler(
+                    sm,
+                    &target_id,
+                    crate::bridges::permission::PromptSource::Acp,
+                ));
+            }
             AnyBridge::Kimi(std::sync::Arc::new(b))
         }
         "codex-cli" => {
@@ -3652,6 +3675,16 @@ async fn run_dispatched_task(
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
+            }
+            if !matches!(
+                target.permission_mode.as_str(),
+                "never" | "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(crate::services::dispatch_prompts::handler(
+                    sm,
+                    &target_id,
+                    crate::bridges::permission::PromptSource::Codex,
+                ));
             }
             AnyBridge::Codex(std::sync::Arc::new(b))
         }
@@ -3668,6 +3701,16 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            if !matches!(
+                target.permission_mode.as_str(),
+                "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(crate::services::dispatch_prompts::handler(
+                    sm,
+                    &target_id,
+                    crate::bridges::permission::PromptSource::Acp,
+                ));
+            }
             AnyBridge::OpenCode(std::sync::Arc::new(b))
         }
         "hermes-agent" => {
@@ -3686,6 +3729,16 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            if !matches!(
+                target.permission_mode.as_str(),
+                "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(crate::services::dispatch_prompts::handler(
+                    sm,
+                    &target_id,
+                    crate::bridges::permission::PromptSource::Acp,
+                ));
+            }
             AnyBridge::Hermes(std::sync::Arc::new(b))
         }
         "cursor-cli" => {
@@ -3701,6 +3754,16 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            if !matches!(
+                target.permission_mode.as_str(),
+                "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(crate::services::dispatch_prompts::handler(
+                    sm,
+                    &target_id,
+                    crate::bridges::permission::PromptSource::Acp,
+                ));
+            }
             AnyBridge::Cursor(std::sync::Arc::new(b))
         }
         "grok-build" => {
@@ -3716,6 +3779,16 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            if !matches!(
+                target.permission_mode.as_str(),
+                "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(crate::services::dispatch_prompts::handler(
+                    sm,
+                    &target_id,
+                    crate::bridges::permission::PromptSource::Acp,
+                ));
+            }
             AnyBridge::GrokCli(std::sync::Arc::new(b))
         }
         "github-copilot" => {
@@ -3770,6 +3843,13 @@ async fn run_dispatched_task(
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
+            }
+            if !crate::bridges::acp_agent::is_bypass(&target.permission_mode) {
+                b = b.with_permission_handler(crate::services::dispatch_prompts::handler(
+                    sm,
+                    &target_id,
+                    crate::bridges::permission::PromptSource::Acp,
+                ));
             }
             AnyBridge::AcpAgent(std::sync::Arc::new(b))
         }

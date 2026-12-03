@@ -29,6 +29,7 @@ import { SessionHoverPreview } from "@/components/layout/session-hover-preview";
 import { SideRow, SidebarShell } from "./sidebar-shell";
 export { SideRow } from "./sidebar-shell"; // keep existing import sites working
 import { AccountFooter } from "./account-footer";
+import { StateMark, type MarkKind } from "@/components/ui/state-mark";
 
 type SessionStats = { message_count: number; total_cost_usd: number };
 
@@ -109,109 +110,21 @@ export function Ib({ children, onClick, title }: { children: React.ReactNode; on
  * (clean comet trail, not a filled C), and (2) a paper-thin stroke
  * (1px) that scales nicely on retina without looking heavy on 1×.
  */
-function AgentStatusIcon({ status, size = 14 }: { status: string; size?: number }) {
-  // ── Status dot system ──
-  // Every state shares the same outer touch box (`size`) so the row
-  // rhythm never jumps when an agent transitions. Inside the box:
+export function AgentStatusIcon({ status, size = 14 }: { status: string; size?: number }) {
+  // ── Status marks ──
+  // One family (components/ui/state-mark.tsx): a ring of the same size in every state, and what is inside it
+  // says the state. Every state shares the same outer box (`size`), so the row rhythm never jumps when an
+  // agent changes state, and a column of agents reads as one line of rings.
   //
-  //   running   — solid #3b82f6 blue dot, gentle pulse animation.
-  //               Calls clear attention to live work without spinning.
-  //   starting  — same shape, dimmer blue, no pulse (still warming up).
-  //   waiting   — orange pause bars (∥). Demands user action — distinct
-  //               silhouette earns it.
-  //   error     — solid red dot.
-  //   idle/stopped — small hollow neutral ring. Present but recessive.
-  //
-  // Sizes are tuned for a 12px outer box: dot 5px, ring 5px.
-  // Rationale: tiny enough that a column of idle agents stays calm,
-  // big enough that a colored status reads instantly.
-
-  if (status === "running") {
-    // ── Working dots ──
-    // Three dots fading in sequence — bare, no surrounding pill. The
-    // surrounding row already provides enough visual context; wrapping
-    // the dots in a chip made the running state feel like a separate
-    // tag instead of an inline status. Same animation, just floating.
-    return (
-      <span style={{
-        display: "inline-flex", alignItems: "center", justifyContent: "center",
-        height: size, gap: 2.5, flexShrink: 0,
-      }}>
-        <style>{`@keyframes wdots { 0%,80%,100%{opacity:0.25;transform:translateY(0)} 40%{opacity:1;transform:translateY(-0.5px)} }`}</style>
-        {[0, 1, 2].map(i => (
-          <span key={i} aria-hidden style={{
-            display: "block",
-            width: 2.5, height: 2.5, borderRadius: "50%",
-            background: "var(--c-med)",
-            animation: `wdots 1.2s ease-in-out ${i * 0.18}s infinite`,
-          }} />
-        ))}
-      </span>
-    );
-  }
-
-  if (status === "starting") {
-    return (
-      <span style={{
-        display: "inline-flex", alignItems: "center", justifyContent: "center",
-        width: size, height: size, flexShrink: 0,
-      }}>
-        <span aria-hidden style={{
-          display: "block",
-          width: 5, height: 5, borderRadius: "50%",
-          background: "#1e40af",
-        }} />
-      </span>
-    );
-  }
-
-  if (status === "waiting") {
-    return (
-      <div style={{ width: size, height: size, display: "flex", alignItems: "center", justifyContent: "center", gap: 2, flexShrink: 0 }}>
-        <style>{`@keyframes pause-bar { 0%,100%{opacity:0.4;transform:scaleY(0.7)} 50%{opacity:1;transform:scaleY(1)} }`}</style>
-        {[0, 1].map(i => (
-          <span key={i} style={{
-            width: 2, height: 6, borderRadius: 1.5, display: "block", flexShrink: 0,
-            background: "#fb923c",
-            animation: `pause-bar 1.8s ease-in-out ${i * 0.25}s infinite`,
-            transformOrigin: "center",
-          }} />
-        ))}
-      </div>
-    );
-  }
-
-  if (status === "error") {
-    return (
-      <span style={{
-        display: "inline-flex", alignItems: "center", justifyContent: "center",
-        width: size, height: size, flexShrink: 0,
-      }}>
-        <span aria-hidden style={{
-          width: 5, height: 5, borderRadius: "50%",
-          background: "#f87171", display: "block",
-        }} />
-      </span>
-    );
-  }
-
-  // idle / stopped — small hollow ring. Visible but quiet.
+  //   running   — a faint track with a bright arc turning on it, the way macOS shows work under way.
+  //   starting  — the same ring, dimmer: warming up.
+  //   waiting   — an amber ring with a dot in it: your turn.
+  //   error     — a red ring with a cross in it.
+  //   idle/stopped — an empty, quiet ring.
+  const kind: MarkKind = status === "running" || status === "starting" ? "work" : status === "waiting" ? "need" : status === "error" ? "fail" : "idle";
   return (
-    <span style={{
-      display: "inline-flex", alignItems: "center", justifyContent: "center",
-      width: size, height: size, flexShrink: 0,
-    }}>
-      <span
-        aria-hidden
-        style={{
-          display: "block",
-          width: 5, height: 5,
-          borderRadius: "50%",
-          border: "1px solid var(--c-dim)",
-          boxSizing: "border-box",
-          background: "transparent",
-        }}
-      />
+    <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: size, height: size, flexShrink: 0, color: kind === "work" ? "var(--c-med)" : undefined, opacity: status === "starting" ? 0.5 : undefined }}>
+      <StateMark kind={kind} size={Math.max(10, size - 2)} />
     </span>
   );
 }

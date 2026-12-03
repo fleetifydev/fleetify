@@ -1,4 +1,6 @@
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::DefaultBodyLimit;
@@ -7,13 +9,14 @@ use axum::middleware::from_fn_with_state;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use tokio::net::TcpListener;
 
 use crate::access::{self, AccessPolicy};
 use crate::log_budget::LogBudget;
 use crate::routers::{
     accounts, auth as auth_router, browser, chat, cli_sessions, docker, events, fleet, fs, groups,
     internal, library, marketplace, mcp, messages, plugins, prompt, prompts, providers, routing,
-    runtime, sessions, ssh, user, workflows, workspace, AppState,
+    runtime, sessions, ssh, usage, user, workflows, workspace, AppState,
 };
 use crate::ui::{self, UiAssets, UiFiles};
 
@@ -37,6 +40,7 @@ pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Route
         .merge(docker::router())
         .merge(providers::router())
         .merge(accounts::router())
+        .merge(usage::router())
         .merge(plugins::router())
         .merge(marketplace::router())
         .merge(library::router())
@@ -96,4 +100,220 @@ pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Route
 /// with the app's other version files.
 async fn healthz() -> Json<Value> {
     Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
+}
+
+/// How long a client has to send a request's headers: on a new connection,
+/// and on a kept-alive one from the end of the last response. axum's `serve`
+/// sets no timer, so a connection that never finished its headers (or sat
+/// idle) stayed open for good. A response being streamed (SSE) and an
+/// upgraded WebSocket aren't reading headers, so it never cuts them off.
+pub(crate) const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Serves `router` on `listener` over HTTP/1.1 (with upgrades, for the
+/// WebSockets) until `shutdown` resolves, as axum's `serve` with graceful
+/// shutdown did, but with `header_read_timeout` ([`HEADER_READ_TIMEOUT`]).
+/// Once `shutdown` resolves it stops accepting, lets each connection finish
+/// what it's doing, and returns when they have all closed.
+pub(crate) async fn serve_connections(
+    listener: TcpListener,
+    router: Router,
+    shutdown: impl Future<Output = ()>,
+    header_read_timeout: Duration,
+) {
+    use hyper_util::rt::{TokioIo, TokioTimer};
+    use hyper_util::service::TowerToHyperService;
+
+    // Connections watch `signal` close to start shutting down; the loop
+    // waits for `closed` to have no receivers left.
+    let (signal_tx, signal_rx) = tokio::sync::watch::channel(());
+    let (closed_tx, closed_rx) = tokio::sync::watch::channel(());
+    let mut shutdown = std::pin::pin!(shutdown);
+    loop {
+        let stream = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(e) => {
+                    // Out of file descriptors, say: back off, as axum does.
+                    tracing::debug!(error = %e, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            },
+            () = &mut shutdown => break,
+        };
+        let service = TowerToHyperService::new(router.clone());
+        let signal_tx = signal_tx.clone();
+        let closed_rx = closed_rx.clone();
+        tokio::spawn(async move {
+            let mut builder = hyper::server::conn::http1::Builder::new();
+            builder
+                .timer(TokioTimer::new())
+                .header_read_timeout(header_read_timeout);
+            let conn = builder
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades();
+            let mut conn = std::pin::pin!(conn);
+            tokio::select! {
+                result = conn.as_mut() => {
+                    if let Err(e) = result {
+                        tracing::trace!(error = %e, "connection ended with an error");
+                    }
+                }
+                () = signal_tx.closed() => {
+                    conn.as_mut().graceful_shutdown();
+                    let _ = conn.as_mut().await;
+                }
+            }
+            drop(closed_rx);
+        });
+    }
+    // No new connections from here: the socket closes now, not once the
+    // open connections have finished.
+    drop(listener);
+    drop(signal_rx);
+    drop(closed_rx);
+    closed_tx.closed().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A server with one route, `GET /ok`, and the timeout given; and a
+    /// sender that shuts it down.
+    async fn server(timeout: Duration) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Router::new().route("/ok", get(|| async { "ok" }));
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve_connections(
+            listener,
+            router,
+            async {
+                let _ = rx.await;
+            },
+            timeout,
+        ));
+        (addr, tx)
+    }
+
+    /// Reads until the server closes the connection; panics if it hasn't
+    /// within 5 s.
+    async fn until_closed(stream: &mut tokio::net::TcpStream) -> String {
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out))
+            .await
+            .expect("the server kept the connection open")
+            .unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Whether a listening socket is still open at `addr` with nobody
+    /// accepting on it: a connection goes through, and a request on it gets
+    /// no answer at all. Tests run in parallel, so once the server's socket
+    /// is closed another test may bind the same port; that server answers
+    /// (or closes), which this tells apart.
+    async fn left_listening(addr: std::net::SocketAddr) -> bool {
+        let Ok(mut s) = tokio::net::TcpStream::connect(addr).await else {
+            return false;
+        };
+        let _ = s
+            .write_all(b"GET /probe HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await;
+        let mut buf = [0u8; 1];
+        tokio::time::timeout(Duration::from_secs(1), s.read(&mut buf))
+            .await
+            .is_err()
+    }
+
+    #[tokio::test]
+    async fn a_request_is_answered() {
+        let (addr, _stop) = server(Duration::from_secs(5)).await;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let answer = until_closed(&mut s).await;
+        assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+        assert!(answer.ends_with("ok"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_never_finishes_its_headers_is_closed() {
+        let (addr, _stop) = server(Duration::from_millis(300)).await;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n")
+            .await
+            .unwrap();
+        let answer = until_closed(&mut s).await;
+        assert!(!answer.contains("200 OK"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn an_idle_kept_alive_connection_is_closed() {
+        let (addr, _stop) = server(Duration::from_millis(300)).await;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        // The answer, then nothing more: the server closes it.
+        let answer = until_closed(&mut s).await;
+        assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn shutting_down_refuses_new_connections_while_open_ones_finish() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                "slow"
+            }),
+        );
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve_connections(
+            listener,
+            router,
+            async {
+                let _ = stopped.await;
+            },
+            Duration::from_secs(30),
+        ));
+        // A request still being answered keeps the server draining.
+        let mut open = tokio::net::TcpStream::connect(addr).await.unwrap();
+        open.write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !left_listening(addr).await,
+            "the server kept its socket open while it shut down"
+        );
+        let answer = until_closed(&mut open).await;
+        assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+        assert!(answer.ends_with("slow"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn shutting_down_stops_accepting_and_returns() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Router::new().route("/ok", get(|| async { "ok" }));
+        let served = tokio::spawn(serve_connections(
+            listener,
+            router,
+            async {},
+            Duration::from_secs(5),
+        ));
+        tokio::time::timeout(Duration::from_secs(5), served)
+            .await
+            .expect("serve_connections didn't return after the shutdown")
+            .unwrap();
+        assert!(!left_listening(addr).await);
+    }
 }
