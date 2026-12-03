@@ -65,9 +65,14 @@ jobs:
         run: |
           if (-not $env:ImageVersion) { throw 'The runner sets no ImageVersion, which the Rust cache key needs.' }
           "IMAGE_VERSION=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_ENV
+      # The cache holds dependencies only, never the workspace's own crates, so
+      # a pull request's copy would hold nothing main's doesn't. Saving it cost
+      # about two minutes a run and filled the repository's 10 GB of cache,
+      # evicting main's. Pull requests restore main's cache and save none.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ env.IMAGE_VERSION }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The 4 fleet-*-mcp sidecars are standalone workspace bins, NOT deps of
       # src-tauri — nothing compiles them implicitly. But Tauri's externalBin
       # build script resolves `binaries/fleet-*-mcp-<triple>` at build time, so
@@ -166,9 +171,14 @@ jobs:
             exit 1
           fi
           echo "IMAGE_VERSION=${ImageOS:-}-${ImageVersion}" >> "$GITHUB_ENV"
+      # The cache holds dependencies only, never the workspace's own crates, so
+      # a pull request's copy would hold nothing main's doesn't. Saving it cost
+      # about two minutes a run and filled the repository's 10 GB of cache,
+      # evicting main's. Pull requests restore main's cache and save none.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ env.IMAGE_VERSION }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # As in the rust job: Tauri's build script needs the sidecars staged
       # under this OS's target triple.
       - name: Stage MCP sidecars (Tauri externalBin)
