@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+
+vi.mock("@/lib/posthog", () => ({ capture: vi.fn() }));
 import { wsManager } from "@/services/ws-manager";
 import { useChatStore } from "@/stores/chat-store";
 

@@ -120,9 +120,24 @@ pub fn app_origins(port: u16, extra: &[String]) -> Arc<[String]> {
     ];
     let extra = extra
         .iter()
-        .map(|origin| origin.trim().trim_end_matches('/').to_ascii_lowercase())
+        .map(|origin| canonical_origin(origin.trim().trim_end_matches('/')))
         .filter(|origin| !origin.is_empty());
     own.into_iter().chain(extra).collect()
+}
+
+/// `origin` lowercased and without its scheme's default port, as a browser
+/// serializes the `Origin` it sends (`http://localhost:80` is sent as
+/// `http://localhost`).
+fn canonical_origin(origin: &str) -> String {
+    let origin = origin.to_ascii_lowercase();
+    for (scheme, port) in [("http://", ":80"), ("https://", ":443")] {
+        if origin.starts_with(scheme) {
+            if let Some(bare) = origin.strip_suffix(port) {
+                return bare.to_string();
+            }
+        }
+    }
+    origin
 }
 
 /// What [`decide`] needs to know about a request.
