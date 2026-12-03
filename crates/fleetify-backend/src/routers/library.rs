@@ -87,7 +87,31 @@ async fn list_items(Query(q): Query<ListQuery>) -> Result<Json<Value>, ApiError>
     Ok(Json(serde_json::to_value(rows)?))
 }
 
-async fn get_item(AxPath(id): AxPath<String>) -> Result<Json<Value>, ApiError> {
+/// A library item's id from a request path. Items get UUIDs
+/// (`create_item`), and the id names the item's folder, which delete
+/// removes: anything that isn't a UUID, `..%2F..` for one, is refused (400)
+/// before a path is built from it. Displays in the hyphenated lowercase form
+/// the folders are named in.
+#[derive(Debug, Clone, Copy)]
+struct ItemId(uuid::Uuid);
+
+impl<'de> Deserialize<'de> for ItemId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        uuid::Uuid::try_parse(&raw)
+            .map(ItemId)
+            .map_err(|_| serde::de::Error::custom("a library item id is a UUID"))
+    }
+}
+
+impl std::fmt::Display for ItemId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.hyphenated().fmt(f)
+    }
+}
+
+async fn get_item(AxPath(id): AxPath<ItemId>) -> Result<Json<Value>, ApiError> {
+    let id = id.to_string();
     let item = store::get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("library item {id} not found")))?;
     Ok(Json(serde_json::to_value(item)?))
@@ -341,7 +365,8 @@ async fn create_item(
     Ok(Json(serde_json::to_value(item)?))
 }
 
-async fn delete_item(AxPath(id): AxPath<String>) -> Result<Json<Value>, ApiError> {
+async fn delete_item(AxPath(id): AxPath<ItemId>) -> Result<Json<Value>, ApiError> {
+    let id = id.to_string();
     let item = store::get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("library item {id} not found")))?;
     materialize::unmaterialize_item(&item.materialized, &item.hook_merge, &item.rule_merge);
@@ -355,9 +380,10 @@ async fn delete_item(AxPath(id): AxPath<String>) -> Result<Json<Value>, ApiError
 /// scratch so dropped providers are cleaned up.
 async fn update_item(
     State(_st): State<AppState>,
-    AxPath(id): AxPath<String>,
+    AxPath(id): AxPath<ItemId>,
     Json(b): Json<CreateBody>,
 ) -> Result<Json<Value>, ApiError> {
+    let id = id.to_string();
     let mut item = store::get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("library item {id} not found")))?;
     if item.kind.is_provider_scoped() && b.providers.is_empty() {
@@ -523,6 +549,75 @@ fn write_payload(dir: &Path, kind: LibraryKind, body: &str) -> std::io::Result<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_item_id_is_a_uuid() {
+        let id = "7f0b8a52-3c1e-4f7a-9d2b-0c4e5a6b7c8d";
+        let parsed: ItemId = serde_json::from_value(json!(id)).unwrap();
+        assert_eq!(parsed.to_string(), id);
+        for bad in ["../x", "..", "../../victim", "a/b", "", "x", "7f0b8a52"] {
+            assert!(
+                serde_json::from_value::<ItemId>(json!(bad)).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+    }
+
+    /// An id names the item's folder, which delete removes. One that isn't
+    /// a UUID, such as `..%2F..%2Fvictim`, is refused before any path is
+    /// built from it.
+    // The env lock is held across the requests: the handlers read
+    // FLEETIFY_HOME.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_id_that_is_not_a_uuid_reaches_no_folder() {
+        use tower::ServiceExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join(".fleetify");
+        let victim = home.join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        // The store's folder exists once the user has any item.
+        std::fs::create_dir_all(home.join("library").join("items")).unwrap();
+        std::fs::write(
+            victim.join("meta.json"),
+            serde_json::to_vec(&json!({
+                "id": "victim", "kind": "prompt", "name": "v", "slug": "v",
+                "providers": [], "created_at": "t", "updated_at": "t",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let state = crate::test_support::app_state().await;
+        let _lock = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _restore = crate::test_support::RestoreEnv::saving(&["FLEETIFY_HOME"]);
+        std::env::set_var("FLEETIFY_HOME", &home);
+        assert!(
+            store::get("../../victim").is_some(),
+            "the fixture must be reachable through the raw id"
+        );
+
+        for method in ["GET", "DELETE"] {
+            let res = router()
+                .with_state(state.clone())
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri("/library/items/..%2F..%2Fvictim")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                axum::http::StatusCode::BAD_REQUEST,
+                "{method}"
+            );
+        }
+        assert!(victim.join("meta.json").is_file(), "the folder was removed");
+    }
 
     #[test]
     fn sanitize_filename_strips_paths() {

@@ -164,22 +164,16 @@ pub async fn preflight(
         );
     }
 
-    let container_home = super::lifecycle::container_home(id).await;
     let host_home = fleetify_core::user_home();
-    let creds = super::credentials::resolve(
-        provider_id,
-        mount_credentials,
-        Some(host_home.as_path()),
-        &container_home,
-    );
+    let creds =
+        super::credentials::resolve(provider_id, mount_credentials, Some(host_home.as_path()));
     if let Some(reason) = creds.missing_credential {
         anyhow::bail!("{reason}");
     }
-    // Mounts cannot be added to a container that is already running. For
-    // `docker-attach` the credential mount has to have happened at
-    // provision time, so a resolved mount here is only meaningful for
-    // `docker-run` — where `lifecycle::run_argv` already consumed it.
-    // Nothing to do with it on the exec path.
+    // Tier B's sign-in files were copied in when Fleetify provisioned the
+    // container (`lifecycle::ensure_ready`), so nothing to do with them on
+    // the exec path. An attached container is the user's own and gets no
+    // copy.
 
     let mut args: Vec<String> = spec.sandbox_args.iter().map(|s| s.to_string()).collect();
     if provider_id == "claude-code" {

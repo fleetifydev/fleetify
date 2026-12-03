@@ -39,7 +39,7 @@ Four stdio JSON-RPC 2.0 MCP servers, each a workspace crate emitting a
 |---|---|---|---|
 | `crates/memory-mcp` | `fleet-memory-mcp` | `remember(title, content, kind?)`, `recall(query?, limit?)` | Project-scoped long-term memory that survives across sessions. Reads and writes its session's memory through `GET`/`POST /api/internal/memory`, with the internal secret and its session id (the window's `/api/sessions/{id}/memory` needs the per-run API token, which a sidecar never holds). |
 | `crates/dispatch-mcp` | `fleet-dispatch-mcp` | `dispatch_to_agent(agent, task)` | Agent-to-agent task routing without returning to the user. Rate-limited (5 / 60 s / session); self-dispatch refused. POSTs `/api/internal/dispatch`. |
-| `crates/reveng-mcp` | `fleet-reveng-mcp` | `fetch_url`, `discover_assets`, `find_endpoints`, `save_asset` | Reverse-engineering toolkit (scrape + asset/endpoint discovery). Pure-local; writes under `<project>/.fleetify/reveng-assets/`. |
+| `crates/reveng-mcp` | `fleet-reveng-mcp` | `fetch_url`, `discover_assets`, `find_endpoints`, `save_asset` | Reverse-engineering toolkit (scrape + asset/endpoint discovery). Fetches reach public addresses only (see below); writes under `<project>/.fleetify/reveng-assets/`. |
 | `crates/browser-mcp` | `fleet-browser-mcp` | `navigate`, `read_page`, `click`, `fill`, `inspect`, `back`, `forward`, `reload`, `screenshot`, `eval` | Browser automation. Owns no browser: it forwards each call to the backend's shared browser service (`POST /api/internal/browser/action`), so the agent and the user's Browser panel drive the same page. Headless Chromium starts on the first call. |
 | _(in-process, no binary)_ | HTTP `/api/internal/mcp/permission/{sid}` | `permission_prompt(tool_name, input)` | Claude-CLI permission gate (`--permission-prompt-tool`), served **in-process over HTTP** by the backend — not a sidecar binary. Claude connects with the session id in the URL + an `Authorization: Bearer <internal-secret>`. Wired only by the Claude bridge. |
 
@@ -62,6 +62,19 @@ Fleetify's own sidecars.
 
 Exposed to the model as `mcp__<server>__<tool>`, e.g.
 `mcp__fleet_memory__remember`, `mcp__fleet_dispatch__dispatch_to_agent`.
+
+**`fleet-reveng-mcp`'s fetches** (`fetch_url`, `discover_assets`) go to http
+and https URLs on public addresses only. A name must resolve to public
+addresses alone; the check runs in the sidecar's own DNS resolver, for the
+addresses it then dials, and again on every redirect. No proxy is used.
+`FLEETIFY_REVENG_ALLOW_LOCAL=1` in the sidecar's environment also allows
+loopback and private addresses, for a site on your machine or network.
+Link-local addresses (`169.254.0.0/16`, `fe80::/10`) and the cloud metadata
+addresses outside that range (`fd00:ec2::254`, `100.100.100.200`,
+`192.0.0.192`) are refused either way. A refused fetch tells the model only that
+the address isn't public; the setting is for you to choose, not for the model
+to ask about. The address rules live in
+`fleetify_core::net`, shared with the plugin icon fetcher.
 
 **Known issues:**
 

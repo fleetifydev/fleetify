@@ -64,15 +64,26 @@ pub(crate) fn spawn_agent(
 /// was a string prefix test, so `<project>/../x` and `<project>-other/x`
 /// passed; this compares canonical paths by component (through symlinks,
 /// and through the deepest existing ancestor for a file not yet written).
-/// Without a project folder there is no root to hold the agent to, as
-/// before.
+/// Without a project folder there is no root to hold the agent to, so every
+/// request is refused ([`fs_capabilities`] doesn't offer them then).
 pub(crate) fn resolve_in_project(project: &str, path: &str) -> anyhow::Result<std::path::PathBuf> {
     if project.is_empty() {
-        return Ok(std::path::PathBuf::from(path));
+        return Err(anyhow::anyhow!(
+            "this session has no project folder, so file requests are off: {path}"
+        ));
     }
     crate::agentic::Workspace::new(project)?
         .resolve(path)
         .map_err(|_| anyhow::anyhow!("path outside project: {path}"))
+}
+
+/// The `clientCapabilities` a bridge offers an ACP agent: the file system
+/// (`fs/read_text_file`, `fs/write_text_file`, served inside `project`)
+/// only when the session has a project folder. Without one the agent uses
+/// its own file tools, under its own permission checks.
+pub(crate) fn fs_capabilities(project: &str) -> Value {
+    let on = !project.is_empty();
+    json!({ "fs": { "readTextFile": on, "writeTextFile": on } })
 }
 
 #[derive(Default)]
@@ -827,6 +838,24 @@ mod tests {
         ] {
             assert!(resolve_in_project(&p, &outside).is_err(), "{outside}");
         }
+    }
+
+    /// A session without a project folder has no root to hold an agent's
+    /// file requests to: they are refused, and the client doesn't offer the
+    /// file system to the agent at all.
+    #[test]
+    fn without_a_project_the_file_system_is_off() {
+        for path in ["/etc/hostname", "notes.txt", "~/.ssh/id_ed25519"] {
+            assert!(resolve_in_project("", path).is_err(), "{path}");
+        }
+        assert_eq!(
+            fs_capabilities(""),
+            json!({ "fs": { "readTextFile": false, "writeTextFile": false } })
+        );
+        assert_eq!(
+            fs_capabilities("/work/app"),
+            json!({ "fs": { "readTextFile": true, "writeTextFile": true } })
+        );
     }
 
     /// Regression: each `session/update` ran in its own task, so a burst of

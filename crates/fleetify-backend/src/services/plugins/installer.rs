@@ -1186,9 +1186,22 @@ struct RunOutput {
 /// than writing on into a staging dir the caller has already removed. The
 /// URL follows `--`, and the destination goes in as a path, not a string.
 async fn clone_shallow(repo_url: &str, dest: &std::path::Path) -> RunOutput {
-    let mut cmd = fleetify_core::process::tokio_command("git");
-    cmd.args(["clone", "--depth", "1", "--single-branch", "--"])
-        .arg(repo_url)
+    let cmd = fleetify_core::git::tokio_command(
+        None,
+        &["clone", "--depth", "1", "--single-branch", "--"],
+    )
+    .await;
+    let mut cmd = match cmd {
+        Ok(cmd) => cmd,
+        Err(e) => {
+            return RunOutput {
+                ok: false,
+                stdout: String::new(),
+                stderr: e.to_string(),
+            }
+        }
+    };
+    cmd.arg(repo_url)
         .arg(dest)
         .stdin(std::process::Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -1244,10 +1257,25 @@ fn plugin_subdir(clone: &std::path::Path, plugin_path: &str) -> Result<PathBuf, 
     if trimmed.is_empty() {
         return Ok(clone.to_path_buf());
     }
-    if trimmed.contains("..") || plugin_path.starts_with('/') || plugin_path.starts_with('\\') {
+    // Plain folder names only, read the same on every platform: no `..`, no
+    // root, no `\` (a separator on Windows), and no `:`, which on Windows
+    // names a drive (`C:x` is relative to that drive's folder, and joining
+    // it replaces the clone path) or a stream. A `.` part is skipped, as in
+    // the `./plugins/x` sources marketplaces write.
+    let escapes =
+        trimmed.contains("..") || plugin_path.starts_with('/') || plugin_path.contains(['\\', ':']);
+    if escapes {
         return Err(InstallError::PathEscape(plugin_path.into()));
     }
-    Ok(clone.join(trimmed))
+    let mut out = clone.to_path_buf();
+    for part in std::path::Path::new(trimmed).components() {
+        match part {
+            std::path::Component::Normal(name) => out.push(name),
+            std::path::Component::CurDir => {}
+            _ => return Err(InstallError::PathEscape(plugin_path.into())),
+        }
+    }
+    Ok(out)
 }
 
 /// Refuse a plugin whose folder leaves the clone, or whose files include a
@@ -1328,6 +1356,34 @@ mod tests {
             plugin_subdir(base, "/abs"),
             Err(InstallError::PathEscape(_))
         ));
+    }
+
+    /// Only plain folder names below the clone: no parent, root or drive
+    /// parts, and no `:` (on Windows `C:x` is relative to another drive's
+    /// folder, and joining it replaces the clone path).
+    #[test]
+    fn plugin_subdir_refuses_drive_and_root_parts() {
+        let base = std::path::Path::new("/clone");
+        for bad in [
+            "C:evil",
+            "C:/evil",
+            "plugins/C:evil",
+            "a:b",
+            "a\\..\\..\\b",
+            "\\\\server\\share",
+            "plugins/../..",
+            "..",
+        ] {
+            assert!(
+                matches!(plugin_subdir(base, bad), Err(InstallError::PathEscape(_))),
+                "{bad:?} must be refused"
+            );
+        }
+        // A `./` prefix, as marketplace manifests write sources, stays fine.
+        assert_eq!(
+            plugin_subdir(base, "./plugins/x").unwrap(),
+            base.join("plugins").join("x")
+        );
     }
 
     #[test]

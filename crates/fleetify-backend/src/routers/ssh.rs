@@ -14,19 +14,20 @@ use serde_json::{json, Value};
 use crate::routers::{ApiError, AppState};
 
 // Field-validation regexes — pin out characters that could be
-// interpreted as ssh option flags or shell metacharacters. Matches
-// chat.py's Pydantic patterns exactly.
+// interpreted as ssh option flags or shell metacharacters. None of the
+// three may start with `-`: ssh would read `-J…@host` or `-F…` as an
+// option, not as the user or the key it was meant to be.
 fn host_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$").expect("host_re"))
 }
 fn user_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9._-]+$").expect("user_re"))
+    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9._][A-Za-z0-9._-]*$").expect("user_re"))
 }
 fn ident_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9/_.~-]+$").expect("ident_re"))
+    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9/_.~][A-Za-z0-9/_.~-]*$").expect("ident_re"))
 }
 
 pub fn router() -> Router<AppState> {
@@ -112,6 +113,9 @@ fn build_ssh_args(t: &SshTarget, home: &Path) -> Vec<String> {
         args.push("-i".into());
         args.push(expanded);
     }
+    // `--` ends ssh's options, so the destination is never read as one.
+    // Callers append the remote command after it.
+    args.push("--".into());
     args.push(format!("{}@{}", t.user, t.host));
     args
 }
@@ -398,6 +402,38 @@ mod tests {
             identity_file: Some("/etc/key; rm -rf /".into()),
         };
         assert!(validate(&bad2).is_err());
+    }
+
+    fn target(user: &str, identity_file: Option<&str>) -> SshTarget {
+        SshTarget {
+            host: "h".into(),
+            user: user.into(),
+            port: 22,
+            identity_file: identity_file.map(Into::into),
+        }
+    }
+
+    /// `user@host` is one argument and the identity file follows `-i`, but
+    /// either one starting with `-` would read as an ssh option.
+    #[test]
+    fn validate_rejects_a_user_or_identity_file_that_starts_with_a_dash() {
+        assert!(validate(&target("-Jjump", None)).is_err());
+        assert!(validate(&target("-v", None)).is_err());
+        assert!(validate(&target("u", Some("-F/tmp/cfg"))).is_err());
+        assert!(validate(&target("u", Some("-oProxyCommand"))).is_err());
+        // A dash anywhere else stays legal.
+        assert!(validate(&target("deploy-bot", Some("~/.ssh/id-ed25519"))).is_ok());
+        assert!(validate(&target("u", Some("keys/id-rsa"))).is_ok());
+    }
+
+    /// The destination comes after `--`, so ssh never reads it as an option
+    /// even if validation ever lets one through.
+    #[test]
+    fn build_ssh_args_ends_the_options_before_the_destination() {
+        let args = build_ssh_args(&target("u", Some("~/.ssh/id")), Path::new("/home/me"));
+        let dest = args.iter().position(|a| a == "u@h").unwrap();
+        assert_eq!(args[dest - 1], "--", "{args:?}");
+        assert_eq!(dest, args.len() - 1, "{args:?}");
     }
 
     #[test]
