@@ -10,6 +10,7 @@ Fleetify is maintained by a small team. Pick the channel that fits your question
 | Report a security vulnerability | [SECURITY.md](SECURITY.md): report it privately, never in a public issue |
 | Report a breach of the Code of Conduct | conduct@fleetify.dev, as the [Code of Conduct](CODE_OF_CONDUCT.md) describes |
 | Talk business: partnerships, press, companies | [hello@fleetify.dev](mailto:hello@fleetify.dev) |
+| Buy a commercial licence, or ask whether a use needs one | [sales@fleetify.dev](mailto:sales@fleetify.dev); [docs/LICENSING.md](docs/LICENSING.md) explains the licence |
 
 Before you ask, search the [issues](https://github.com/fleetifydev/fleetify/issues) and the [discussions](https://github.com/fleetifydev/fleetify/discussions): your question may already have an answer. The issue forms ask for what we need to reproduce a bug, such as the version, the OS and the logs.
 
