@@ -3,7 +3,7 @@
 //!
 //! The first ACP agents each got a hand-forked bridge (`kimi.rs`,
 //! `opencode.rs`, `hermes.rs`, …). The agents added since — Kilo, Cline,
-//! Qwen Code, Goose, Kiro, oh-my-pi, OpenClaw — differ only in how they're
+//! Qwen Code, Goose, Kiro, oh-my-pi, OpenClaw, Antigravity CLI — differ only in how they're
 //! started and in a few habits, and they announce the rest themselves:
 //! whether a session can be resumed (`agentCapabilities.loadSession`), which
 //! models and modes they offer (`session/new`'s `models`, `modes` and
@@ -208,6 +208,25 @@ pub static PROFILES: &[AcpProfile] = &[
         // `openclaw onboard --install-daemon` sets up.
         sign_in_errors: &["no api key found", "econnrefused"],
     },
+    // Antigravity CLI. `agy acp` resumes a conversation by its id, lists its
+    // models and, in its `default` mode, asks before edits and commands.
+    // Signed out it fails with "You are not logged into Antigravity". MCP
+    // servers from `session/new` are started (agy 1.5.23, checked
+    // 2026-12-03). Its folder trust is set before the spawn, in `cold_start`.
+    AcpProfile {
+        id: "antigravity-cli",
+        name: "Antigravity CLI",
+        bin: "agy",
+        args: &["acp"],
+        env: &[],
+        secret_env: None,
+        setup_hint: "run `agy` and sign in with Google",
+        mcp_servers: true,
+        ask_mode: Some("default"),
+        ask_env: None,
+        plan_mode: Some("plan"),
+        sign_in_errors: &["not logged into antigravity"],
+    },
 ];
 
 /// The profile for catalog id `id`, if this bridge drives it.
@@ -234,8 +253,13 @@ pub fn models_to_json(models: &[ModelInfo]) -> Value {
 
 // ─── Pure helpers (unit-tested) ──────────────────────────────────────────
 
-fn is_bypass(mode: &str) -> bool {
-    matches!(mode, "bypassPermissions" | "dontAsk" | "yolo")
+/// The modes that answer every request without asking: Fleet's, Kimi's
+/// `yolo` and Antigravity's `always-proceed`.
+pub(crate) fn is_bypass(mode: &str) -> bool {
+    matches!(
+        mode,
+        "bypassPermissions" | "dontAsk" | "yolo" | "always-proceed"
+    )
 }
 
 /// How to make the agent ask before acting, for a session: its ask mode and
@@ -831,6 +855,7 @@ impl AcpAgentBridge {
     async fn cold_start(
         &self,
         account_env: Vec<(String, String)>,
+        home_override: Option<std::path::PathBuf>,
         mount_credentials: bool,
     ) -> Result<()> {
         let mut guard = self.state.lock().await;
@@ -881,6 +906,12 @@ impl AcpAgentBridge {
         envs.extend(preflight.envs.iter().cloned());
         let mut args: Vec<String> = profile.args.iter().map(|a| a.to_string()).collect();
         args.extend(preflight.args.iter().cloned());
+        // agy works only in a folder it trusts, and a new session worktree
+        // isn't one yet: trust it in the account's own agy settings.
+        if profile.id == "antigravity-cli" && !in_container {
+            let home = home_override.unwrap_or_else(fleetify_core::user_home);
+            super::antigravity::trust_workspace(&home, &cwd);
+        }
 
         let mut cmd = crate::services::container::spawn::command(
             &crate::services::container::spawn::SpawnRequest {
@@ -1160,7 +1191,11 @@ impl AcpAgentBridge {
         let abort_notify = self.abort_notify.clone();
         let content = prompt_content(self.system_prompt.as_deref(), msg);
         let cold_starter = if state_mu.lock().await.is_none() {
-            Some(self.cold_start_fut(ctx.account_env.clone(), ctx.container_mount_credentials))
+            Some(self.cold_start_fut(
+                ctx.account_env.clone(),
+                ctx.home_override.clone(),
+                ctx.container_mount_credentials,
+            ))
         } else {
             None
         };
@@ -1360,6 +1395,7 @@ impl AcpAgentBridge {
     fn cold_start_fut(
         &self,
         account_env: Vec<(String, String)>,
+        home_override: Option<std::path::PathBuf>,
         mount_credentials: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
         let bridge = AcpAgentBridge {
@@ -1378,7 +1414,11 @@ impl AcpAgentBridge {
             abort_notify: Arc::new(tokio::sync::Notify::new()),
             state: self.state.clone(),
         };
-        Box::pin(async move { bridge.cold_start(account_env, mount_credentials).await })
+        Box::pin(async move {
+            bridge
+                .cold_start(account_env, home_override, mount_credentials)
+                .await
+        })
     }
 }
 

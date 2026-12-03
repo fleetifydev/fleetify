@@ -375,27 +375,6 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                 }
             }
 
-            "auth_code" => {
-                // The user pasted the OOB OAuth code from the provider's
-                // sign-in page. Route it to the live bridge for that
-                // session — the Antigravity CLI bridge writes it into the
-                // agy process that's blocking on its "paste the code"
-                // prompt. No-op for any other bridge / unknown session.
-                let sid = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
-                let code = v.get("code").and_then(|x| x.as_str()).unwrap_or("");
-                if !sid.is_empty() && !code.is_empty() {
-                    if let Some(b) = bridges.lock().await.get(sid).cloned() {
-                        b.send_auth_code(code).await;
-                    } else {
-                        tracing::warn!(
-                            target: "chat",
-                            session = %sid,
-                            "auth_code for a session with no live bridge — ignored"
-                        );
-                    }
-                }
-            }
-
             "permission_response" => {
                 // Renderer's permission dialog wired up. Payload shape
                 // (parity with the Electron build):
@@ -2003,37 +1982,6 @@ async fn run_send_flow(
             }
             AnyBridge::Kimi(Arc::new(b))
         }
-        "antigravity-cli" => {
-            let is_staff = session.title == "Staff Agent";
-            // agy `-p` has no system-prompt flag, so the staff dispatch protocol
-            // (or a template prompt) is carried in the message by the bridge —
-            // parity with the antigravity-sdk arm below. Without this the Fleet
-            // (staff) agy agent never learns the `[[DISPATCH:...]]` protocol and
-            // fabricates "recipient not found" instead of delegating.
-            let system_prompt = if is_staff {
-                Some(
-                    crate::services::staff_prompt::build(
-                        &st.auth.pool,
-                        &sid,
-                        session.user_id.as_deref(),
-                    )
-                    .await,
-                )
-            } else {
-                crate::services::templates::resolve(session.agent_template.as_deref())
-                    .map(|tpl| tpl.system_prompt.to_string())
-            };
-            let mut b = crate::bridges::antigravity::AntigravityBridge::new(
-                sid.clone(),
-                agent_cwd.clone(),
-                session.permission_mode.clone(),
-                session.model_name.clone(),
-                is_staff,
-                session.agent_template.clone(),
-            );
-            b.system_prompt = system_prompt;
-            AnyBridge::Antigravity(Arc::new(b))
-        }
         "antigravity-sdk" => {
             let is_staff = session.title == "Staff Agent";
             let system_prompt = if is_staff {
@@ -2288,7 +2236,7 @@ async fn run_send_flow(
             AnyBridge::GitHubCopilot(Arc::new(b))
         }
         // Every agent the generic ACP bridge drives (Kilo, Cline, Qwen Code,
-        // Goose, Kiro, oh-my-pi, OpenClaw).
+        // Goose, Kiro, oh-my-pi, OpenClaw, Antigravity CLI).
         tool if crate::bridges::acp_agent::profile(tool).is_some() => {
             let profile = crate::bridges::acp_agent::profile(tool).expect("checked above");
             let is_staff = session.title == "Staff Agent";
@@ -2324,12 +2272,7 @@ async fn run_send_flow(
             }
             // The dialog for the modes that can ask; the bypass modes are
             // answered by the bridge without it.
-            if !is_staff
-                && !matches!(
-                    session.permission_mode.as_str(),
-                    "bypassPermissions" | "dontAsk"
-                )
-            {
+            if !is_staff && !crate::bridges::acp_agent::is_bypass(&session.permission_mode) {
                 b = b.with_permission_handler(build_permission_handler(
                     &permission_session,
                     &sink,
@@ -3894,16 +3837,6 @@ async fn run_dispatched_task(
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             AnyBridge::GitHubCopilot(std::sync::Arc::new(b))
         }
-        "antigravity-cli" => AnyBridge::Antigravity(std::sync::Arc::new(
-            crate::bridges::antigravity::AntigravityBridge::new(
-                target_id.clone(),
-                target_cwd.clone(),
-                target.permission_mode.clone(),
-                target.model_name.clone(),
-                false, // dispatched tasks always land on non-staff agents
-                target.agent_template.clone(),
-            ),
-        )),
         "antigravity-sdk" => {
             let system_prompt =
                 crate::services::templates::resolve(target.agent_template.as_deref())

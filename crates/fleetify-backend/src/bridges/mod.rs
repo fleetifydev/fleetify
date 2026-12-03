@@ -51,9 +51,10 @@ pub struct BridgeContext {
     /// CLI may not honour runtime model override — flag as a
     /// known limitation but don't block.
     pub model_override: Option<String>,
-    /// Multi-account: HOME path for the selected account. Used ONLY by the
-    /// antigravity bridge for its in-process disk reads; the actual subprocess
-    /// env comes from `account_env`. `None` ⇒ System account.
+    /// Multi-account: HOME path for the selected account. Used only where
+    /// Fleetify itself writes an agent's files: the Antigravity CLI's folder
+    /// trust, in that account's agy settings. The subprocess env comes from
+    /// `account_env`. `None` ⇒ System account.
     pub home_override: Option<std::path::PathBuf>,
     /// Env vars to set on the spawned CLI subprocess so it reads the selected
     /// account's credentials — `CLAUDE_CONFIG_DIR=<dir>` for config-dir agents
@@ -114,14 +115,9 @@ pub enum AnyBridge {
     /// an injected `XAI_API_KEY` env (no ACP `authenticate`); MCP is filtered to
     /// http/sse only (grok rejects stdio MCP entries).
     GrokCli(Arc<grok_cli::GrokCliBridge>),
-    /// Antigravity (`agy`) CLI — Google's terminal coding agent.
-    /// Headless `-p` mode with `--conversation <uuid>` resume; no
-    /// streaming until upstream adds a `stream-json` mode.
-    Antigravity(Arc<antigravity::AntigravityBridge>),
     /// Antigravity SDK — the Python `google-antigravity` package, driven
-    /// from a sidecar process. Sibling of `Antigravity` above but with
-    /// real per-turn model selection (`LocalAgentConfig(model=...)`)
-    /// and API-key auth instead of the CLI's OAuth.
+    /// from a sidecar process, with API-key auth. The Antigravity CLI
+    /// (`agy acp`) runs on [`AnyBridge::AcpAgent`].
     AntigravitySdk(Arc<antigravity_sdk::AntigravitySdkBridge>),
     /// Provider-agnostic agentic runner. Wraps any `ToolAdapter`
     /// (OpenAI-compat today; Anthropic/Gemini-direct/others slot in
@@ -159,7 +155,6 @@ impl AnyBridge {
             AnyBridge::Hermes(b) => b.send_message(msg, ctx).await,
             AnyBridge::Cursor(b) => b.send_message(msg, ctx).await,
             AnyBridge::GrokCli(b) => b.send_message(msg, ctx).await,
-            AnyBridge::Antigravity(b) => b.send_message(msg, ctx).await,
             AnyBridge::AntigravitySdk(b) => b.send_message(msg, ctx).await,
             AnyBridge::Agentic(b) => b.send_message(msg, ctx).await,
             AnyBridge::GitHubCopilot(b) => b.send_message(msg, ctx).await,
@@ -179,21 +174,11 @@ impl AnyBridge {
             AnyBridge::Hermes(b) => b.abort().await,
             AnyBridge::Cursor(b) => b.abort().await,
             AnyBridge::GrokCli(b) => b.abort().await,
-            AnyBridge::Antigravity(b) => b.abort().await,
             AnyBridge::AntigravitySdk(b) => b.abort().await,
             AnyBridge::Agentic(b) => b.abort().await,
             AnyBridge::GitHubCopilot(b) => b.abort().await,
             AnyBridge::AcpAgent(b) => b.abort().await,
             AnyBridge::Pi(b) => b.abort().await,
-        }
-    }
-    /// Feed an out-of-band auth code into a bridge that's mid-sign-in.
-    /// Only the Antigravity CLI bridge currently needs this — its `-p`
-    /// OAuth flow blocks on stdin for the code the user pastes from the
-    /// Google sign-in page. Every other bridge no-ops.
-    pub async fn send_auth_code(&self, code: &str) {
-        if let AnyBridge::Antigravity(b) = self {
-            b.send_auth_code(code).await;
         }
     }
     /// claude_session_id (if the agent emitted one in `init`). For
@@ -1020,9 +1005,9 @@ mod any_bridge_tests {
 /// Refuse a non-host execution target for a bridge that cannot run anywhere
 /// but the host, surfacing the provider's own reason.
 ///
-/// Used by the two Antigravity bridges. Both do substantial host-side work
-/// around the spawn — a PTY, config written next to the agent, a transcript
-/// read back off disk — so they cannot simply be wrapped in `docker exec`.
+/// Used by the Antigravity SDK bridge, which does substantial host-side work
+/// around the spawn (a sidecar, config written next to the agent), so it
+/// cannot simply be wrapped in `docker exec`.
 /// Failing here names the reason and the fix; failing at the spawn produces
 /// an opaque OS error instead.
 pub(crate) fn refuse_non_host_target(project_path: &str) -> anyhow::Result<()> {
@@ -1031,9 +1016,9 @@ pub(crate) fn refuse_non_host_target(project_path: &str) -> anyhow::Result<()> {
         ExecTarget::Local => Ok(()),
         ExecTarget::Unsupported(reason) => anyhow::bail!("{reason}"),
         ExecTarget::Container { .. } => {
-            // Provider id is not threaded down here, and both callers are
-            // Antigravity, so read the reason off the CLI entry — the SDK's
-            // is equivalent and the CLI's is the stricter of the two.
+            // Provider id is not threaded down here, and the caller is the
+            // Antigravity SDK, so read the reason off the CLI entry: the
+            // SDK's is equivalent and the CLI's is the stricter of the two.
             let reason = match crate::services::container::spec_for("antigravity-cli")
                 .map(|s| s.support)
             {

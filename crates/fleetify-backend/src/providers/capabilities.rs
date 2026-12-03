@@ -197,6 +197,27 @@ const ANTIGRAVITY_MODES: &[PermMode] = &[
         label: "Always proceed (YOLO)",
     },
 ];
+/// The Antigravity CLI runs over ACP (`agy acp`), so it asks through Fleet's
+/// dialog and takes Fleet's `acceptEdits` and `plan`. The two native ids stay,
+/// so sessions saved with them keep working.
+const ANTIGRAVITY_CLI_MODES: &[PermMode] = &[
+    PermMode {
+        id: "request-review",
+        label: "Request review",
+    },
+    PermMode {
+        id: "acceptEdits",
+        label: "Accept edits",
+    },
+    PermMode {
+        id: "plan",
+        label: "Plan mode",
+    },
+    PermMode {
+        id: "always-proceed",
+        label: "Always proceed (YOLO)",
+    },
+];
 const HTTP_MODES: &[PermMode] = &[
     PermMode {
         id: "default",
@@ -225,7 +246,11 @@ pub fn permission_capability(provider_id: &str) -> PermissionCapability {
             approvals: &["untrusted", "on-request", "never"],
             sandboxes: &["read-only", "workspace-write", "danger-full-access"],
         },
-        "antigravity-cli" | "antigravity-sdk" => PermissionCapability::Modes {
+        "antigravity-cli" => PermissionCapability::Modes {
+            modes: ANTIGRAVITY_CLI_MODES,
+            sandbox: None,
+        },
+        "antigravity-sdk" => PermissionCapability::Modes {
             modes: ANTIGRAVITY_MODES,
             sandbox: Some(SANDBOX_TOGGLE),
         },
@@ -527,13 +552,20 @@ mod tests {
             }
             _ => panic!("codex must be ApprovalSandbox"),
         }
-        // Antigravity: 3-tier Modes + sandbox toggle.
+        // Antigravity CLI: ACP modes, no sandbox toggle; the SDK keeps both.
         match permission_capability("antigravity-cli") {
+            PermissionCapability::Modes { modes, sandbox } => {
+                assert_eq!(modes.len(), 4);
+                assert!(sandbox.is_none());
+            }
+            _ => panic!("agy must be Modes"),
+        }
+        match permission_capability("antigravity-sdk") {
             PermissionCapability::Modes { modes, sandbox } => {
                 assert_eq!(modes.len(), 3);
                 assert!(sandbox.is_some());
             }
-            _ => panic!("agy must be Modes + sandbox"),
+            _ => panic!("the Antigravity SDK must be Modes + sandbox"),
         }
         // Perplexity: None.
         assert_eq!(

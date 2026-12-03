@@ -115,21 +115,12 @@ const CLI_MODELS: Record<string, PickerModel[]> = {
       supports_effort: false,
     },
   ],
-  // Antigravity's `-p` (print) mode pins to whatever model the user
-  // last selected via the TUI's `/model` slash command — that selection
-  // is stored server-side (agy backend writes it via `setUserSettings`,
-  // reads it via `fetchAvailableModels`). Exhaustive testing confirmed
-  // there is NO local override surface: 25+ vectors tried (every CLI
-  // flag variant, env vars, both settings.json files, project
-  // descriptors, plugin.json, stdin slash injection, interactive-mode
-  // pipe) — all are silently ignored by the print-mode pipeline.
-  //
-  // So the picker exposes a single "Auto" entry that reflects "use
-  // whatever agy is configured to use." When upstream lands a `--model`
-  // flag (or we ship PTY-driven dispatch that can run `/model <id>`
-  // before each turn), the full per-(model × effort) list returns.
+  // The Antigravity CLI runs over ACP (`agy acp`) and reports its models
+  // live in `session/new`, so the picker's list comes from
+  // `/agents/antigravity-cli/models`. Until that lands, one placeholder for
+  // "whatever agy is set up with"; the bridge never sends it as a model id.
   "antigravity-cli": [
-    { id: "agy-default", label: "Auto", ctx: "1M", effort: EFFORT_NONE, supports_effort: false },
+    { id: "default", label: "Antigravity (configured model)", ctx: "1M", effort: EFFORT_NONE, supports_effort: false },
   ],
   // Antigravity SDK — sibling of `agy` driven from a Python sidecar
   // wrapping `google.antigravity`. Here we DO expose the full per-
