@@ -1772,7 +1772,9 @@ class WSManager {
           detail: typeof data.detail === "string" ? data.detail : undefined,
           accountId: typeof data.account_id === "string" ? data.account_id : undefined,
           loginKind:
-            kind === "browser" || kind === "api_key" || kind === "provider_key" ? kind : undefined,
+            kind === "browser" || kind === "api_key" || kind === "provider_key" || kind === "command"
+              ? kind
+              : undefined,
         });
         break;
       }

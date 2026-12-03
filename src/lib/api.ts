@@ -447,9 +447,11 @@ export interface CliScanBucket {
   authenticated: boolean;
   path: string | null;
   /** How Fleetify signs it in; null when it needs no sign-in. */
-  login_kind?: "browser" | "api_key" | "provider_key" | null;
+  login_kind?: "browser" | "api_key" | "provider_key" | "command" | null;
   /** For `provider_key`: the providers a key can be added for. */
   key_providers?: { id: string; label: string }[];
+  /** The agent's own sign-in command (shown for a `command` kind). */
+  login_hint?: string;
 }
 
 export interface ProviderScan {
@@ -471,6 +473,15 @@ export interface ProviderScan {
   grok_build:      CliScanBucket;
   github_copilot:  CliScanBucket;
   hermes_agent:    CliScanBucket;
+  // Added 2026-11-30: the catalog id with `-` → `_`.
+  kilo_cli:        CliScanBucket;
+  cline_cli:       CliScanBucket;
+  qwen_code:       CliScanBucket;
+  goose:           CliScanBucket;
+  kiro_cli:        CliScanBucket;
+  oh_my_pi:        CliScanBucket;
+  pi_agent:        CliScanBucket;
+  openclaw:        CliScanBucket;
   // `running` = live daemon probe; `installed` = durable presence (daemon
   // reachable OR the `ollama` binary on disk) the onboarding picker buckets on,
   // so an installed-but-stopped daemon isn't mislabelled "Installable".

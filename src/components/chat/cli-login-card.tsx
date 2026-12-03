@@ -16,9 +16,8 @@
  * one-line result.
  */
 import { useEffect, useState } from "react";
-import { Check, Copy, ExternalLink, KeyRound, LogIn } from "lucide-react";
+import { Check, ExternalLink, KeyRound, LogIn } from "lucide-react";
 import type { CliLoginBlock } from "@/types/chat";
-import { copyText } from "@/lib/clipboard";
 import { openExternalUrl } from "@/lib/links";
 import { providers as providersApi } from "@/lib/providers-api";
 import { useAgentScanStore } from "@/stores/agent-scan-store";
@@ -26,6 +25,7 @@ import { loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import { CliLoginPanel } from "@/components/cli-login/cli-login-panel";
 import { ProviderKeyForm } from "@/components/cli-login/provider-key-form";
+import { CommandSignIn } from "@/components/cli-login/command-sign-in";
 
 const AI_STUDIO_KEY_URL = "https://aistudio.google.com/apikey";
 
@@ -41,18 +41,37 @@ const AGENT_NAMES: Record<string, string> = {
   "hermes-agent": "Hermes Agent",
   "antigravity-cli": "Antigravity CLI",
   "antigravity-sdk": "Antigravity SDK",
+  "kilo-cli": "Kilo CLI",
+  "cline-cli": "Cline",
+  "qwen-code": "Qwen Code",
+  goose: "Goose",
+  "kiro-cli": "Kiro CLI",
+  "oh-my-pi": "oh-my-pi",
+  "pi-agent": "Pi",
+  openclaw: "OpenClaw",
 };
 
-/** How the card signs the agent in: the backend's `login_kind`, or `hint`
- *  (its own command, run in the user's terminal) when Fleetify can't. */
-type CardKind = NonNullable<CliLoginBlock["login_kind"]> | "hint";
+/** How the card signs the agent in: the backend's `login_kind`, where a
+ *  `command` (an agent that signs in only in its own terminal UI) and no
+ *  kind at all both show the agent's command to run in a terminal. */
+type CardKind = Exclude<NonNullable<CliLoginBlock["login_kind"]>, "command"> | "hint";
 
 /** For a block that didn't say how. */
 const FALLBACK_KIND: Record<string, CardKind> = {
   opencode: "hint",
   "hermes-agent": "provider_key",
   "antigravity-sdk": "api_key",
+  "qwen-code": "hint",
+  goose: "hint",
+  "oh-my-pi": "hint",
+  "pi-agent": "hint",
+  openclaw: "hint",
 };
+
+function cardKind(block: CliLoginBlock): CardKind {
+  if (block.login_kind === "command") return "hint";
+  return block.login_kind ?? FALLBACK_KIND[block.provider] ?? "browser";
+}
 
 // Cards that already started their sign-in: React StrictMode mounts twice,
 // and a cancelled sign-in must not restart when the card remounts.
@@ -66,12 +85,13 @@ interface Props {
 
 export function CliLoginCard({ block, messageId }: Props) {
   const { provider, account_id: accountId } = block;
-  const kind: CardKind = block.login_kind ?? FALLBACK_KIND[provider] ?? "browser";
+  const kind = cardKind(block);
   const scanEntry = useAgentScanStore((s) => s.scan[provider]);
   const name = scanEntry?.display_name || AGENT_NAMES[provider] || provider;
   const scanStatus = useAgentScanStore((s) => s.status);
   const login = useCliLoginStore((s) => s.logins[loginKey(provider, accountId)]);
   const start = useCliLoginStore((s) => s.start);
+  const [stillSignedOut, setStillSignedOut] = useState(false);
 
   // The agent's name and Hermes' providers come from the scan: load it if
   // nothing has yet.
@@ -129,9 +149,23 @@ export function CliLoginCard({ block, messageId }: Props) {
       ) : kind === "api_key" ? (
         <GeminiKeyForm name={name} />
       ) : kind === "hint" ? (
-        <TerminalHint
+        <CommandSignIn
+          agentId={provider}
+          name={name}
           command={scanEntry?.login_hint || `${provider} auth login`}
-          onDone={() => useCliLoginStore.getState().markSignedIn(provider, accountId)}
+          checkLabel="I’ve signed in — send it again"
+          stillSignedOut={stillSignedOut}
+          onCheck={async () => {
+            // Resend only once the agent agrees it's signed in (an unknown
+            // answer resends too: the turn itself will tell).
+            const status = await providersApi.agentAuthStatus(provider, accountId);
+            if (status && !status.authenticated) {
+              setStillSignedOut(true);
+              return;
+            }
+            setStillSignedOut(false);
+            useCliLoginStore.getState().markSignedIn(provider, accountId);
+          }}
         />
       ) : login ? (
         <>
@@ -213,44 +247,15 @@ function GeminiKeyForm({ name }: { name: string }) {
   );
 }
 
-/** An agent Fleetify can't sign in in place: its own command to run in a
- *  terminal, then send the message again. */
-function TerminalHint({ command, onDone }: { command: string; onDone: () => void }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-      <span style={detailLine}>Run this in your terminal to sign in:</span>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <code style={commandChip}>{command}</code>
-        <button
-          type="button"
-          onClick={() =>
-            void copyText(command).then((ok) => {
-              if (!ok) return;
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            })
-          }
-          style={plainBtn}
-        >
-          {copied ? <Check size={11} /> : <Copy size={11} />}
-          {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-      <button type="button" onClick={onDone} style={ghostBtn}>
-        I’ve signed in — send it again
-      </button>
-    </div>
-  );
-}
-
 /** What the agent said, without the plumbing Fleetify wraps around an ACP
  *  error ("session/new failed: ACP error -32000: Authentication required —
- *  …" reads "Authentication required — …"). */
+ *  …" reads "Authentication required — …"), nor the bare JSON-RPC "Internal
+ *  error" some agents put before their reason (Goose, Kilo). */
 function agentWords(detail: string): string {
   return detail
     .replace(/^(?:[\w/ -]+ failed: )+/i, "")
     .replace(/^ACP error -?\d+: /i, "")
+    .replace(/^Internal error(?: —|:) /i, "")
     .trim();
 }
 
@@ -287,42 +292,6 @@ const actionLink: React.CSSProperties = {
   textDecoration: "none",
   cursor: "pointer",
   width: "fit-content",
-};
-const commandChip: React.CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 12,
-  color: "var(--c-high)",
-  background: "var(--c-srf2)",
-  border: "1px solid var(--c-brd)",
-  borderRadius: 6,
-  padding: "3px 8px",
-};
-const plainBtn: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 5,
-  background: "transparent",
-  border: "none",
-  padding: 0,
-  cursor: "pointer",
-  color: "var(--c-dim)",
-  fontSize: 12,
-  fontFamily: "var(--font-sans)",
-};
-const ghostBtn: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 6,
-  width: "fit-content",
-  background: "transparent",
-  border: "1px solid var(--c-brd)",
-  borderRadius: 6,
-  padding: "4px 10px",
-  cursor: "pointer",
-  color: "var(--c-med)",
-  fontSize: 12,
-  fontWeight: 500,
-  fontFamily: "var(--font-sans)",
 };
 const primaryBtn: React.CSSProperties = {
   display: "inline-flex",

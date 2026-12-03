@@ -2282,6 +2282,92 @@ async fn run_send_flow(
                 crate::bridges::parse_tool_overrides(session.tool_overrides.as_deref());
             AnyBridge::GitHubCopilot(Arc::new(b))
         }
+        // Every agent the generic ACP bridge drives (Kilo, Cline, Qwen Code,
+        // Goose, Kiro, oh-my-pi, OpenClaw).
+        tool if crate::bridges::acp_agent::profile(tool).is_some() => {
+            let profile = crate::bridges::acp_agent::profile(tool).expect("checked above");
+            let is_staff = session.title == "Staff Agent";
+            let mut b = crate::bridges::acp_agent::AcpAgentBridge::new(
+                profile,
+                sid.clone(),
+                agent_cwd.clone(),
+                session.permission_mode.clone(),
+                session.model_name.clone(),
+                is_staff,
+                session.agent_template.clone(),
+            );
+            b.tool_overrides =
+                crate::bridges::parse_tool_overrides(session.tool_overrides.as_deref());
+            // Resume the agent's own session: our Init event stamped its id
+            // into session.claude_session_id.
+            b.resume_session_id = session.claude_session_id.clone();
+            // ACP has no system-prompt slot: staff gets the orchestrator
+            // prompt, anyone else their template's, as a leading text block.
+            if is_staff {
+                b.system_prompt = Some(
+                    crate::services::staff_prompt::build(
+                        &st.auth.pool,
+                        &sid,
+                        session.user_id.as_deref(),
+                    )
+                    .await,
+                );
+            } else if let Some(tpl) =
+                crate::services::templates::resolve(session.agent_template.as_deref())
+            {
+                b.system_prompt = Some(tpl.system_prompt.to_string());
+            }
+            // The dialog for the modes that can ask; the bypass modes are
+            // answered by the bridge without it.
+            if !is_staff
+                && !matches!(
+                    session.permission_mode.as_str(),
+                    "bypassPermissions" | "dontAsk"
+                )
+            {
+                b = b.with_permission_handler(build_permission_handler(
+                    &permission_session,
+                    &sink,
+                    &sid,
+                ));
+            }
+            AnyBridge::AcpAgent(Arc::new(b))
+        }
+        "pi-agent" => {
+            let is_staff = session.title == "Staff Agent";
+            let mut b = crate::bridges::pi::PiBridge::new(
+                sid.clone(),
+                agent_cwd.clone(),
+                session.model_name.clone(),
+            );
+            // Resume Pi's own session (our Init event stamped its id).
+            b.resume_session_id = session.claude_session_id.clone();
+            b.permission_mode = session.permission_mode.clone();
+            if !is_staff
+                && !matches!(
+                    session.permission_mode.as_str(),
+                    "bypassPermissions" | "dontAsk"
+                )
+            {
+                b.permission_handler =
+                    Some(build_permission_handler(&permission_session, &sink, &sid));
+            }
+            if is_staff {
+                b.system_prompt = Some(
+                    crate::services::staff_prompt::build(
+                        &st.auth.pool,
+                        &sid,
+                        session.user_id.as_deref(),
+                    )
+                    .await,
+                );
+            } else if let Some(tpl) =
+                crate::services::templates::resolve(session.agent_template.as_deref())
+            {
+                b.system_prompt = Some(tpl.system_prompt.to_string());
+            }
+            AnyBridge::Pi(Arc::new(b))
+        }
         other => {
             send_json(
                 &sink,
@@ -3727,6 +3813,40 @@ async fn run_dispatched_task(
                 ),
             ))
         }
+        tool if crate::bridges::acp_agent::profile(tool).is_some() => {
+            let profile = crate::bridges::acp_agent::profile(tool).expect("checked above");
+            let mut b = crate::bridges::acp_agent::AcpAgentBridge::new(
+                profile,
+                target_id.clone(),
+                target_cwd.clone(),
+                target.permission_mode.clone(),
+                target.model_name.clone(),
+                false, // dispatched tasks always land on non-staff agents
+                target.agent_template.clone(),
+            );
+            b.tool_overrides =
+                crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
+            b.resume_session_id = target.claude_session_id.clone();
+            if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
+            {
+                b.system_prompt = Some(tpl.system_prompt.to_string());
+            }
+            AnyBridge::AcpAgent(std::sync::Arc::new(b))
+        }
+        "pi-agent" => {
+            let mut b = crate::bridges::pi::PiBridge::new(
+                target_id.clone(),
+                target_cwd.clone(),
+                target.model_name.clone(),
+            );
+            b.resume_session_id = target.claude_session_id.clone();
+            b.permission_mode = target.permission_mode.clone();
+            if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
+            {
+                b.system_prompt = Some(tpl.system_prompt.to_string());
+            }
+            AnyBridge::Pi(std::sync::Arc::new(b))
+        }
         other => {
             guard::end_turn(&pool, sm, &target_id, "idle").await;
             let summary = format!("Cannot dispatch: agent uses unsupported tool `{other}`.");
@@ -4105,6 +4225,13 @@ async fn run_dispatched_task(
                             "dispatched bridge reported an error"
                         );
                         bridge_error = Some(error.clone());
+                    }
+                    // A sign-in card ends the turn without an `Error`; the
+                    // task never ran, so the run must not read as a success.
+                    BridgeEvent::LoginRequired { provider, detail } => {
+                        bridge_error = Some(detail.clone().unwrap_or_else(|| {
+                            format!("{provider} needs a sign-in before it can run this task.")
+                        }));
                     }
                     // Terminal event of the per-turn protocol. Daemon/ACP
                     // bridges (Codex, OpenCode, Cursor, Antigravity)
