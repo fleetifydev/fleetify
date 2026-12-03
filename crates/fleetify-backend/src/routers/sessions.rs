@@ -82,6 +82,10 @@ async fn spawn_session(
     AuthUser(user): AuthUser,
     Json(spec): Json<crate::services::spawn::SpawnSpec>,
 ) -> Result<Json<Session>, ApiError> {
+    // A card the Staff Agent's spawn left for the folder picker names the
+    // staff session; the user's override is their "Create anyway".
+    let requested_by = spec.requested_by.clone();
+    let override_clamp = spec.override_clamp;
     // Re-resolve through the canonicaliser so the form can pass human-ish
     // edits (e.g. "opus 4.8" / "claude code"); the folder picker supplies an
     // absolute project_path, which resolves to itself.
@@ -118,10 +122,58 @@ async fn spawn_session(
             crate::services::exec_target::validate_project_path(p).map_err(ApiError::BadRequest)?;
         resolved.spec.project_path = Some(validated);
     }
-    let s = crate::services::spawn::create(&st, Some(&user.id), &resolved.spec, None)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    // The Staff Agent asked for this spawn, and the user's Create finishes
+    // it: clamp it as the staff directive would, now that the folder (and so
+    // whether it runs in a container) is known. "Create anyway" skips it: the
+    // user's click is the approval.
+    if let Some(staff_id) = requested_by.as_deref().filter(|_| !override_clamp) {
+        if resolved.spec.tool.is_none() {
+            resolved.spec.tool = Some(crate::services::spawn::auto_pick_tool(&st).await);
+        }
+        let staff = owned(&st, staff_id, &user.id).await.map_err(|_| {
+            ApiError::Forbidden(
+                "permission clamp: the session that asked for this agent could not be read".into(),
+            )
+        })?;
+        crate::services::permission_clamp::check_spawn(
+            &staff,
+            resolved.spec.tool.as_deref().unwrap_or("claude-code"),
+            resolved
+                .spec
+                .permission_mode
+                .as_deref()
+                .unwrap_or("default"),
+            resolved.spec.project_path.as_deref(),
+        )
+        .map_err(ApiError::Forbidden)?;
+    }
+    let (kick_result_sid, requester) = spawn_kick(requested_by.as_deref(), override_clamp);
+    let s = crate::services::spawn::create(
+        &st,
+        Some(&user.id),
+        &resolved.spec,
+        kick_result_sid,
+        requester,
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(Json(s))
+}
+
+/// Who the first turn of a spawn made through the spawn route answers to,
+/// as `(kick_result_sid, requester)` for `spawn::create`. A Staff Agent
+/// spawn the user finishes in the folder picker (without "Create anyway")
+/// is the staff agent's: its result reaches the staff chat, and the turn is
+/// clamped again when admitted. Anything else is the user's own.
+fn spawn_kick(
+    requested_by: Option<&str>,
+    override_clamp: bool,
+) -> (Option<&str>, crate::services::dispatch_exec::Requester) {
+    use crate::services::dispatch_exec::Requester;
+    match requested_by {
+        Some(staff) if !override_clamp => (Some(staff), Requester::Agent),
+        _ => (None, Requester::User),
+    }
 }
 
 /// The session `id`, if `user_id` may act on it: it is theirs, or it has no
@@ -191,6 +243,11 @@ async fn create_session(
     Json(mut data): Json<SessionCreate>,
 ) -> Result<Json<Session>, ApiError> {
     let raw = data.project_path.trim().to_string();
+    if crate::services::dispatch::has_directive_brackets(&data.title) {
+        return Err(ApiError::BadRequest(
+            "a session title can't contain [[ or ]]".into(),
+        ));
+    }
     let is_staff = data.title.trim() == "Staff Agent";
     let is_studio = crate::studio::registry::find_studio_tool(&data.tool).is_some();
 
@@ -309,6 +366,14 @@ async fn update_session(
     Json(mut p): Json<SessionUpdate>,
 ) -> Result<Json<Session>, ApiError> {
     let s = owned(&st, &id, &user.id).await?;
+    if p.title
+        .as_deref()
+        .is_some_and(crate::services::dispatch::has_directive_brackets)
+    {
+        return Err(ApiError::BadRequest(
+            "a session title can't contain [[ or ]]".into(),
+        ));
+    }
     // PATCH was the only way to reach the DB with an unvalidated path, and
     // for a container session it was the only way in at all — so the one
     // endpoint that most needed a guard had none. Now that create accepts
@@ -882,7 +947,12 @@ async fn fork_session(
          VALUES (?,?,?,?,?,?,'idle',?,?,?,?,1,'default','new',?,0,0,0.0)",
     )
     .bind(&new_id)
-    .bind(format!("{} (fork)", s.title))
+    // A title Fleetify makes goes in neutralised: titles go into Fleet's
+    // prompts, and an older row's title may still hold double brackets.
+    .bind(crate::services::dispatch::neutralize_directives(&format!(
+        "{} (fork)",
+        s.title
+    )))
     .bind(&s.project_path)
     .bind(&s.group_path)
     .bind(&s.tool)
@@ -2030,6 +2100,21 @@ fn trunc(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first turn of a Staff Agent spawn the user finishes in the folder
+    /// picker is the staff agent's: its result reaches the staff chat, and
+    /// it is clamped again when admitted. "Create anyway" and the user's own
+    /// spawns are the user's.
+    #[test]
+    fn a_picker_spawn_kicks_off_as_the_staff_agents() {
+        use crate::services::dispatch_exec::Requester;
+        assert_eq!(
+            spawn_kick(Some("staff-1"), false),
+            (Some("staff-1"), Requester::Agent)
+        );
+        assert_eq!(spawn_kick(Some("staff-1"), true), (None, Requester::User));
+        assert_eq!(spawn_kick(None, false), (None, Requester::User));
+    }
     use crate::test_support::{app_state, me, ME};
 
     /// Regression: deleting a session that has a transcript must actually

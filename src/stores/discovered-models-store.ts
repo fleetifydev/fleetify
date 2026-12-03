@@ -33,7 +33,7 @@ import { planModelHeal, type HealTarget } from "@/lib/model-heal";
 
 /** CLI agents whose lineup the backend serves from the remote model catalog
  *  (fleetify.dev/api) - cheap to fetch eagerly at mount. */
-export const REMOTE_CATALOG_AGENTS = ["claude-code", "codex-cli", "kimi-code", "antigravity-cli"] as const;
+export const REMOTE_CATALOG_AGENTS = ["claude-code", "codex-cli", "kimi-code"] as const;
 
 /** CLI agents whose lineup comes from a live local CLI/ACP probe - fetched
  *  lazily (picker open) to avoid spawning processes at app mount. Their
@@ -42,6 +42,7 @@ export const REMOTE_CATALOG_AGENTS = ["claude-code", "codex-cli", "kimi-code", "
 export const LIVE_PROBE_AGENTS = [
   "opencode", "cursor-cli", "grok-build", "github-copilot", "hermes-agent",
   "kilo-cli", "cline-cli", "qwen-code", "goose", "kiro-cli", "oh-my-pi", "pi-agent", "openclaw",
+  "antigravity-cli",
 ] as const;
 
 /** A live-probe agent whose lineup this run hasn't discovered yet: its picker

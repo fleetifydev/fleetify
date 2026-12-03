@@ -3,7 +3,7 @@
 //!
 //! The first ACP agents each got a hand-forked bridge (`kimi.rs`,
 //! `opencode.rs`, `hermes.rs`, …). The agents added since — Kilo, Cline,
-//! Qwen Code, Goose, Kiro, oh-my-pi, OpenClaw — differ only in how they're
+//! Qwen Code, Goose, Kiro, oh-my-pi, OpenClaw, Antigravity CLI — differ only in how they're
 //! started and in a few habits, and they announce the rest themselves:
 //! whether a session can be resumed (`agentCapabilities.loadSession`), which
 //! models and modes they offer (`session/new`'s `models`, `modes` and
@@ -208,6 +208,25 @@ pub static PROFILES: &[AcpProfile] = &[
         // `openclaw onboard --install-daemon` sets up.
         sign_in_errors: &["no api key found", "econnrefused"],
     },
+    // Antigravity CLI. `agy acp` resumes a conversation by its id, lists its
+    // models and, in its `default` mode, asks before edits and commands.
+    // Signed out it fails with "You are not logged into Antigravity". MCP
+    // servers from `session/new` are started (agy 1.5.23, checked
+    // 2026-12-03). Its folder trust is set before the spawn, in `cold_start`.
+    AcpProfile {
+        id: "antigravity-cli",
+        name: "Antigravity CLI",
+        bin: "agy",
+        args: &["acp"],
+        env: &[],
+        secret_env: None,
+        setup_hint: "run `agy` and sign in with Google",
+        mcp_servers: true,
+        ask_mode: Some("default"),
+        ask_env: None,
+        plan_mode: Some("plan"),
+        sign_in_errors: &["not logged into antigravity"],
+    },
 ];
 
 /// The profile for catalog id `id`, if this bridge drives it.
@@ -234,8 +253,13 @@ pub fn models_to_json(models: &[ModelInfo]) -> Value {
 
 // ─── Pure helpers (unit-tested) ──────────────────────────────────────────
 
-fn is_bypass(mode: &str) -> bool {
-    matches!(mode, "bypassPermissions" | "dontAsk" | "yolo")
+/// The modes that answer every request without asking: Fleet's, Kimi's
+/// `yolo` and Antigravity's `always-proceed`.
+pub(crate) fn is_bypass(mode: &str) -> bool {
+    matches!(
+        mode,
+        "bypassPermissions" | "dontAsk" | "yolo" | "always-proceed"
+    )
 }
 
 /// How to make the agent ask before acting, for a session: its ask mode and
@@ -487,18 +511,37 @@ fn mode_request(result: &Value, session_id: &str, mode: &str) -> Option<(&'stati
 /// offer nothing else), else the `session/set_model` method.
 fn model_request(result: &Value, session_id: &str, model: &str) -> (&'static str, Value) {
     match config_option(result, "model") {
-        Some(opt) => {
+        // An agent that lists its models in the `models` field takes those
+        // ids through `session/set_model`, unless its config option offers
+        // the same id: agy's offers only the base model, its effort tiers
+        // being separate entries in `models`.
+        Some(opt)
+            if !reports_models_field(result) || option_values(opt).iter().any(|v| v == model) =>
+        {
             let config_id = opt.get("id").and_then(|v| v.as_str()).unwrap_or("model");
             (
                 "session/set_config_option",
                 json!({ "sessionId": session_id, "configId": config_id, "value": model }),
             )
         }
-        None => (
+        _ => (
             "session/set_model",
             json!({ "sessionId": session_id, "modelId": model }),
         ),
     }
+}
+
+/// Whether a setup result reports its models in the `models` field, the
+/// source [`parse_session_models`] prefers over `configOptions`.
+fn reports_models_field(result: &Value) -> bool {
+    result.get("models").is_some_and(|m| {
+        m.get("currentModelId")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty())
+            || m.get("availableModels")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty())
+    })
 }
 
 /// `(currentModelId, availableModels)` from a setup or switch result:
@@ -691,6 +734,24 @@ fn init_timeout(profile: &AcpProfile) -> anyhow::Error {
     )
 }
 
+/// What a turn says after a request was refused because nobody could be
+/// asked: approval prompts don't reach a turn the Fleet sends, or the
+/// Fleet's own session, yet. Some agents (agy) end the turn on a refusal
+/// without a word, so without this the step just shows as failed.
+fn unasked_refusal(profile: &AcpProfile, tool: &str) -> String {
+    let step = if tool.is_empty() {
+        "a step".to_string()
+    } else {
+        format!("`{tool}`")
+    };
+    format!(
+        "{} asked for approval to run {step}, and this turn had no one to ask: approval \
+         prompts don't reach tasks the Fleet sends yet. Ask the agent from its own chat, or \
+         set its permission mode to one that doesn't ask.",
+        profile.name
+    )
+}
+
 /// A random hex token for `AcpProfile::secret_env`.
 fn random_secret() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -733,6 +794,10 @@ pub struct AcpAgentBridge {
     aborted: Arc<AtomicBool>,
     /// Wakes a turn that has already sent its prompt when Stop comes.
     abort_notify: Arc<tokio::sync::Notify>,
+    /// The tool of a request refused because nobody could be asked (a turn
+    /// the Fleet sent, the Fleet's own session), so the turn says why
+    /// instead of ending on a bare failed step.
+    refused_unasked: Arc<Mutex<Option<String>>>,
     state: Arc<Mutex<Option<State>>>,
 }
 
@@ -760,6 +825,7 @@ impl AcpAgentBridge {
             tool_overrides: std::collections::HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
             abort_notify: Arc::new(tokio::sync::Notify::new()),
+            refused_unasked: Arc::new(Mutex::new(None)),
             state: Arc::new(Mutex::new(None)),
         }
     }
@@ -831,6 +897,7 @@ impl AcpAgentBridge {
     async fn cold_start(
         &self,
         account_env: Vec<(String, String)>,
+        home_override: Option<std::path::PathBuf>,
         mount_credentials: bool,
     ) -> Result<()> {
         let mut guard = self.state.lock().await;
@@ -881,6 +948,12 @@ impl AcpAgentBridge {
         envs.extend(preflight.envs.iter().cloned());
         let mut args: Vec<String> = profile.args.iter().map(|a| a.to_string()).collect();
         args.extend(preflight.args.iter().cloned());
+        // agy works only in a folder it trusts, and a new session worktree
+        // isn't one yet: trust it in the account's own agy settings.
+        if profile.id == "antigravity-cli" && !in_container {
+            let home = home_override.unwrap_or_else(fleetify_core::user_home);
+            super::antigravity::trust_workspace(&home, &cwd);
+        }
 
         let mut cmd = crate::services::container::spawn::command(
             &crate::services::container::spawn::SpawnRequest {
@@ -1093,12 +1166,14 @@ impl AcpAgentBridge {
         let mode = self.permission_mode.clone();
         let handler = self.permission_handler.clone();
         let overrides = self.tool_overrides.clone();
+        let refused = self.refused_unasked.clone();
         let agent = self.profile.id;
         client
             .on_permission_request(Arc::new(move |params: Value| {
                 let mode = mode.clone();
                 let handler = handler.clone();
                 let overrides = overrides.clone();
+                let refused = refused.clone();
                 Box::pin(async move {
                     let options = params.get("options").cloned().unwrap_or(Value::Null);
                     let tool_call = params.get("toolCall").cloned().unwrap_or(Value::Null);
@@ -1108,7 +1183,7 @@ impl AcpAgentBridge {
                         .unwrap_or("other")
                         .to_string();
                     let (name, input) = permission_tool_name(&tool_call);
-                    if let Some(forced) = super::tool_override_decision(&overrides, &name) {
+                    if let Some(forced) = super::acp_override_decision(&overrides, Some(&tool_call)) {
                         return Ok(permission_outcome(&options, forced));
                     }
                     let approve = match verdict(&mode, &kind) {
@@ -1118,6 +1193,7 @@ impl AcpAgentBridge {
                             Some(h) => h(name, input).await,
                             None => {
                                 tracing::warn!(target: "acp_agent", agent, "refused a permission request: nobody to ask");
+                                *refused.lock().await = Some(name);
                                 false
                             }
                         },
@@ -1158,9 +1234,14 @@ impl AcpAgentBridge {
         let state_mu = self.state.clone();
         let aborted = self.aborted.clone();
         let abort_notify = self.abort_notify.clone();
+        let refused_unasked = self.refused_unasked.clone();
         let content = prompt_content(self.system_prompt.as_deref(), msg);
         let cold_starter = if state_mu.lock().await.is_none() {
-            Some(self.cold_start_fut(ctx.account_env.clone(), ctx.container_mount_credentials))
+            Some(self.cold_start_fut(
+                ctx.account_env.clone(),
+                ctx.home_override.clone(),
+                ctx.container_mount_credentials,
+            ))
         } else {
             None
         };
@@ -1187,13 +1268,14 @@ impl AcpAgentBridge {
                     return;
                 }
             }
-            let Some((client, acp_sid, model_id, models)) =
+            let Some((client, acp_sid, model_id, models, config_models)) =
                 state_mu.lock().await.as_ref().map(|s| {
                     (
                         s.client.clone(),
                         s.acp_session_id.clone(),
                         s.current_model_id.clone(),
                         s.available_models.clone(),
+                        !reports_models_field(&s.setup),
                     )
                 })
             else {
@@ -1253,6 +1335,7 @@ impl AcpAgentBridge {
                                 &cost_seen,
                                 &aborted,
                                 &model_seen,
+                                config_models,
                             )
                             .await;
                         })
@@ -1271,6 +1354,7 @@ impl AcpAgentBridge {
                 done(tx).await;
                 return;
             }
+            refused_unasked.lock().await.take();
             let prompt = client.session_prompt(&acp_sid, content);
             tokio::pin!(prompt);
             let prompt_res = tokio::select! {
@@ -1290,6 +1374,13 @@ impl AcpAgentBridge {
                         s.available_models = list;
                     }
                 }
+            }
+            if let Some(tool) = refused_unasked.lock().await.take() {
+                let _ = tx
+                    .send(BridgeEvent::Error {
+                        error: unasked_refusal(profile, &tool),
+                    })
+                    .await;
             }
 
             // Cost: the agent's own running total when it reports one,
@@ -1360,6 +1451,7 @@ impl AcpAgentBridge {
     fn cold_start_fut(
         &self,
         account_env: Vec<(String, String)>,
+        home_override: Option<std::path::PathBuf>,
         mount_credentials: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
         let bridge = AcpAgentBridge {
@@ -1376,9 +1468,14 @@ impl AcpAgentBridge {
             tool_overrides: self.tool_overrides.clone(),
             aborted: Arc::new(AtomicBool::new(false)),
             abort_notify: Arc::new(tokio::sync::Notify::new()),
+            refused_unasked: self.refused_unasked.clone(),
             state: self.state.clone(),
         };
-        Box::pin(async move { bridge.cold_start(account_env, mount_credentials).await })
+        Box::pin(async move {
+            bridge
+                .cold_start(account_env, home_override, mount_credentials)
+                .await
+        })
     }
 }
 
@@ -1484,6 +1581,13 @@ pub async fn list_models(profile: &'static AcpProfile, cwd: &str) -> Result<Vec<
         )
         .await?;
     let _ = child.kill().await;
+    // agy saves a conversation from `session/new` on, so each probe would
+    // leave an empty one in the user's agy history.
+    if profile.id == "antigravity-cli" {
+        if let Some(sid) = result.get("sessionId").and_then(|v| v.as_str()) {
+            super::antigravity::forget_probe_conversation(&bin, sid).await;
+        }
+    }
     Ok(parse_session_models(&result).1)
 }
 
@@ -1501,6 +1605,10 @@ async fn translate_session_update(
     cost_total: &Arc<Mutex<Option<f64>>>,
     aborted: &Arc<AtomicBool>,
     model_seen: &ModelSeen,
+    // The session's models come from `configOptions`, so a config update
+    // can change them. When they come from the `models` field, the config
+    // entry may be coarser (agy's lists one base model) and is ignored.
+    config_models: bool,
 ) {
     if aborted.load(Ordering::SeqCst) {
         return;
@@ -1637,7 +1745,7 @@ async fn translate_session_update(
                 .unwrap_or_else(|| json!([]));
             let _ = tx.send(BridgeEvent::SlashCommands { commands }).await;
         }
-        "config_option_update" => {
+        "config_option_update" if config_models => {
             // The agent changed its model by itself (a fallback, a `/model`
             // command): keep the picker in step.
             let (current, list) = parse_session_models(&update);
@@ -1995,6 +2103,7 @@ mod tests {
                 &cost,
                 &aborted,
                 &Arc::new(Mutex::new(None)),
+                true,
             )
             .await;
         }
