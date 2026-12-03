@@ -1,19 +1,41 @@
 //! The relay protocol: how two ends talk end to end through a relay that
 //! forwards their bytes and can't read them.
 //!
-//! The two ends are the *desktop* and the *host*, the machine that runs
-//! sessions. This crate holds the protocol's versioned wire schema: the
-//! messages about sessions — listing, opening with a resume position,
-//! commands, events — with capability flags and a must-understand bit on
-//! every field ([`schema`], encoded by [`codec`], driven by [`peer`]).
+//! The two ends are the *desktop*, which starts a channel (the Noise
+//! initiator), and the *host*, the machine that runs sessions (the
+//! responder). The protocol is layered:
+//!
+//! 1. **Bootstrap** ([`bootstrap`]): two cleartext messages in which the ends
+//!    agree on a protocol version. Their layout is frozen for every version.
+//! 2. **Channel** ([`channel`]): a `Noise_IK_25519_ChaChaPoly_BLAKE2s`
+//!    handshake whose prologue binds both bootstrap messages, then records
+//!    sealed with the keys it yields, rekeyed in-band and by re-handshake.
+//! 3. **Link and multiplexing**: per-hop ordered delivery, fragmentation of
+//!    messages into records, streams with credit and priority, coalescing and
+//!    padding. Not in this crate yet; `docs/RELAY_PROTOCOL.md` marks where
+//!    they go.
+//! 4. **Schema** ([`schema`], encoded by [`codec`], driven by [`peer`]): the
+//!    versioned messages about sessions — listing, opening with a resume
+//!    position, commands, events — with capability flags and a
+//!    must-understand bit on every field.
 //!
 //! The crate is pure: no async runtime, no sockets, no clock. Callers move
-//! bytes and pass the time in.
+//! bytes and pass the time in. `docs/RELAY_PROTOCOL.md` describes every byte.
 
+pub mod bootstrap;
+pub mod channel;
 pub mod codec;
 pub mod peer;
 pub mod schema;
+pub mod version;
 
+pub use bootstrap::{BootstrapError, Id, ReplyStatus};
+pub use channel::{
+    respond, ChannelError, HelloOutcome, Initiator, InitiatorConfig, InitiatorHandshake,
+    PendingInitiator, PublicKey, RekeyPolicy, ResponderConfig, ResponderHandshake, StaticKeypair,
+    Transport,
+};
 pub use codec::DecodeError;
 pub use peer::{Incoming, Peer, PeerError};
 pub use schema::Message;
+pub use version::{ProtocolVersion, VersionPolicy};

@@ -4,9 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The relay protocol: a versioned wire schema for sessions"
+description = "The relay protocol: a frozen bootstrap, a Noise IK channel and a versioned wire schema"
 
 # Pure types and state machines: no async runtime, no server, no I/O. Both ends
-# depend on this crate, so it stays small.
+# of the channel depend on this crate, so it stays small.
 [dependencies]
+# Pinned to an exact version: the channel's security rests on it, and a new
+# release is taken only after it has been read (docs/RELAY_PROTOCOL.md).
+# Only the primitives of the one suite the protocol uses, and the OS RNG.
+snow = { version = "=0.10.3", default-features = false, features = [
+  "std",
+  "use-curve25519",
+  "use-chacha20poly1305",
+  "use-blake2",
+  "use-getrandom",
+] }
 thiserror.workspace = true
+zeroize = "1"
