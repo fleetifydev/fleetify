@@ -229,8 +229,12 @@ the default is **deny**.
 
 Bypass modes (`bypassPermissions` / `dontAsk`, and the native `yolo` /
 `always-proceed`) auto-allow; staff sessions skip the dialog (they only call
-read-only tools). A task the Fleet sends has no dialog yet either: on the generic
-ACP bridge its approval requests are refused, and the turn ends with an error
+read-only tools). A turn the Fleet dispatches is bound to no window, so its
+prompts go to every window subscribed to the target session
+(`services::dispatch_prompts`): the session view shows the dialog and the Fleet
+map the card, and an answer from either resolves it. A prompt nobody answers
+in 30 minutes is refused. A request with nobody to ask at all (the staff
+session) is refused, and on the generic ACP bridge the turn ends with an error
 that names the step and how to get past it.
 
 ---
