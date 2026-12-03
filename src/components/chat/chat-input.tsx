@@ -36,6 +36,7 @@ import { permissionCapabilityFor, permissionModesFor, defaultPermissionMode, isL
 import { decideModeCommand } from "@/lib/permission-modes";
 import type { PermMode } from "@/lib/providers-api";
 import { ToolMatrixEditor } from "./tool-matrix-editor";
+import { PermissionDetail } from "./permission-detail";
 import { SandboxControl } from "./sandbox-control";
 import { ComposerDropMenu } from "./composer-drop-menu";
 import { PromptsPicker } from "./prompts-picker";
@@ -43,6 +44,7 @@ import { HelpDialog } from "./help-dialog";
 import { listPrompts, resolvePromptArg } from "@/lib/prompts-api";
 import { buildElementContextBlock, elementRefLabel, elementRefTitle, mergePromptIntoDraft, type ElementRef } from "@/lib/element-ref";
 import { isTerminalLinked, PROVIDER_LOCKED, ENHANCE_UNAVAILABLE } from "@/lib/cli-sessions";
+import { canAlwaysAllow } from "@/lib/always-allow";
 
 /* ─────────────────── source kinds (Fleet hub) ─────────────────── */
 
@@ -75,13 +77,10 @@ const CODEX_MODELS: ModelOption[] = [
   { id: "gpt-5.4", label: "GPT-5.4", ctx: "200K" },
   { id: "gpt-5.5", label: "GPT-5.5", ctx: "200K" },
 ];
-// Antigravity print mode pins to the user's server-side model selection
-// (set via the TUI's `/model` slash command and persisted by agy's
-// backend). No local override surface exists — see `picker-groups.ts`
-// for the long list of vectors we tested. Single "Auto" entry until
-// PTY-driven dispatch lands and we can run `/model <id>` per turn.
+// The Antigravity CLI's real lineup is discovered live (ACP `session/new`);
+// this is only the placeholder for "whatever agy is set up with".
 const AGY_MODELS: ModelOption[] = [
-  { id: "agy-default", label: "Auto", ctx: "1M" },
+  { id: "default", label: "Antigravity (configured model)", ctx: "1M" },
 ];
 // Antigravity SDK exposes full per-(model × effort) selection because
 // `LocalAgentConfig(model=...)` accepts the id at construction. List
@@ -957,6 +956,10 @@ export interface AgentMention {
 
 interface ChatInputProps {
   onSend: (msg: string, attachments?: Attachment[]) => void;
+  /** A place at the top of the composer box, for a strip that belongs to it (Fleet: who the message goes to). */
+  headSlot?: (el: HTMLDivElement | null) => void;
+  /** The message goes to another agent (named in the head strip): this composer's own model and Fleet mode do not apply, so they hide. */
+  hideModel?: boolean;
   onStop?: () => void;
   onModelChange?: (modelId: string) => void;
   onEffortChange?: (effort: Effort) => void;
@@ -1161,6 +1164,8 @@ export function ChatInput({
   sandbox,
   toolOverridesRaw,
   hideBranchStrip,
+  headSlot,
+  hideModel,
   sessionTitle,
 }: ChatInputProps) {
   const [value, setValue]       = useState("");
@@ -1215,7 +1220,9 @@ export function ChatInput({
       if (!isOnScreen(wrapperRef.current)) return;
       e.preventDefault();
       if (shortcut === "deny") onPermissionDeny?.(permissionRequest.id, permissionRequest.tool_name);
-      else if (shortcut === "allowAlways") onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
+      // A call the backend says can't be always-allowed: Mod+Shift+Enter
+      // allows it once (canAlwaysAllow).
+      else if (shortcut === "allowAlways" && canAlwaysAllow(permissionRequest)) onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
       else onPermissionAllow?.(permissionRequest.id, permissionRequest.tool_name);
     };
     window.addEventListener("keydown", handler);
@@ -1371,16 +1378,16 @@ export function ChatInput({
     take();
     return useChatStore.subscribe(take);
   }, [sessionId]);
-  // Returns null when the turn dispatched, else a human-readable reason the
-  // send had to fall back to staging.
-  const autoSendRef = useRef<(text: string) => string | null>(() => "composer not ready");
+  // A browser pick: the element becomes a chip and its prompt is staged in
+  // the input. It never sends the turn: the page in the browser panel can
+  // write and post a pick itself, so the user always presses Send here.
   useEffect(() => {
     const handler = (e: Event) => {
-      const d = (e as CustomEvent<Omit<ElementRef, "id"> & { prompt?: string; autosend?: boolean; sessionId?: string | null }>).detail;
+      const d = (e as CustomEvent<Omit<ElementRef, "id"> & { prompt?: unknown; sessionId?: string | null }>).detail;
       if (!d) return;
-      const { prompt: promptRaw, autosend, sessionId: target, ...fields } = d;
+      const { prompt: promptRaw, sessionId: target, ...fields } = d;
       if (!takesComposerEvent(target, sessionId, paneIdx)) return;
-      const typed = (promptRaw || "").trim();
+      const typed = (typeof promptRaw === "string" ? promptRaw : "").trim();
       // Sync the ref by hand so an immediate dispatch below sees the new chip
       // without waiting for React to flush state.
       const cur = elementRefsRef.current;
@@ -1389,21 +1396,9 @@ export function ChatInput({
         : [...cur, { ...fields, id: crypto.randomUUID(), selector: fields.selector || "element", text: fields.text || "", url: fields.url || "" }];
       elementRefsRef.current = next;
       setElementRefs(next);
-      const merged = mergePromptIntoDraft(valueRef.current, typed);
-      // The browser box's Send means "run the agent now". When a guard blocks
-      // (streaming, locked, refine card up, no session…) we fall back to
-      // staging — never queue a turn — and SAY so: a silent fallback reads
-      // as "the Send button is broken".
-      if (typed && autosend) {
-        const blocked = autoSendRef.current(merged);
-        if (!blocked) return;
-        console.warn("[browser-select] box send fell back to staging:", blocked);
-        setEnhanceToast(`Not sent — ${blocked}. Staged in the composer.`);
-      }
-      // Staging path: the typed question lands in the input rather than
-      // making the user retype it; append so picking a second element keeps
-      // the first.
-      if (typed) setValue(merged);
+      // The typed question lands in the input rather than making the user
+      // retype it; append so picking a second element keeps the first.
+      if (typed) setValue(mergePromptIntoDraft(valueRef.current, typed));
       requestAnimationFrame(() => ref.current?.focus());
     };
     window.addEventListener("fleet:add-element-ref", handler);
@@ -2225,27 +2220,6 @@ export function ChatInput({
     setEnhanceUndo(null); setEnhanceToast(null);
     if (ref.current) ref.current.style.height = "0px";
   }, [onSend, tool, sessionId, model]);
-
-  // Direct dispatch for the browser box's Send (reassigned every render so
-  // the once-registered element-ref handler always sees fresh guards).
-  // Bypasses Fleet refine on purpose — the user asked for the agent to run
-  // NOW; the refine card would turn "send" back into "stage". Session
-  // composers only: a control-center instance must never answer a
-  // browser-pane send.
-  useEffect(() => {
-    autoSendRef.current = (text: string): string | null => {
-      if (controlCenter) return "control-center composer";
-      if (!sessionId) return "no active session";
-      if (askQuestion) return "a question is waiting for an answer";
-      if (locked) return "composer is locked";
-      if (streaming) return "agent is still responding";
-      if (refining) return "refine in progress";
-      if (pendingRefine) return "refine card is open";
-      if (disabled) return "composer is disabled";
-      dispatchSend(text, attachments);
-      return null;
-    };
-  });
 
   /* ── submit ──
    * When Fleet co-pilot is active (agent session, not turned off),
@@ -3073,6 +3047,7 @@ export function ChatInput({
             pointerEvents: locked ? "none" : undefined,
           }}
         >
+          {headSlot && <div ref={headSlot} className="ci-head-slot" />}
           {/* Attachments */}
           {attachments.length > 0 && (
             <div style={{ padding: "10px 12px 0", display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -3323,23 +3298,15 @@ export function ChatInput({
                     Allow this agent to <span>{permVerb}</span>?
                   </div>
 
-                  {/* Command / target preview — inset surface, mono, scroll-capped */}
-                  {permissionRequest.command && (
-                    <div style={{
-                      padding: "8px 11px",
-                      background: "rgba(var(--fg-rgb),0.04)",
-                      border: "1px solid var(--c-brd)",
-                      borderRadius: 7,
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 11.5, lineHeight: 1.55,
-                      color: "var(--c-med)",
-                      maxHeight: 168, overflowY: "auto",
-                      whiteSpace: "pre-wrap", wordBreak: "break-word",
-                      marginBottom: 9,
-                    }}>
-                      {permissionRequest.command}
-                    </div>
-                  )}
+                  {/* What the user approves — the command, path or raw
+                      input in full, with expand controls for long text and
+                      the tool's whole input. Keyed by request so a new
+                      prompt starts collapsed. */}
+                  <PermissionDetail
+                    key={permissionRequest.id}
+                    command={permissionRequest.command}
+                    input={permissionRequest.input}
+                  />
 
                   {/* Actions — compact button row (Deny / Allow / Always allow),
                       right-aligned. The composer still GROWS open; only the
@@ -3372,19 +3339,22 @@ export function ChatInput({
                       }}
                     >Allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd></button>
 
-                    <button
-                      onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
-                      onMouseDown={e => e.preventDefault()}
-                      onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
-                      onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "1"; }}
-                      style={{
-                        display: "inline-flex", alignItems: "center", gap: 6,
-                        height: 26, padding: "0 11px",
-                        background: "var(--c-high)", border: "1px solid var(--c-high)",
-                        borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
-                        cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
-                      }}
-                    >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
+                    {canAlwaysAllow(permissionRequest) && (
+                      <button
+                        onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
+                        onMouseDown={e => e.preventDefault()}
+                        onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
+                        onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "1"; }}
+                        title="Allow this exact command or path every time for this agent"
+                        style={{
+                          display: "inline-flex", alignItems: "center", gap: 6,
+                          height: 26, padding: "0 11px",
+                          background: "var(--c-high)", border: "1px solid var(--c-high)",
+                          borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
+                          cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
+                        }}
+                      >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
+                    )}
                   </div>
                   <div style={{ height: 1, background: "var(--c-brd)", margin: "9px -13px 0" }} />
                 </div>
@@ -3745,20 +3715,20 @@ export function ChatInput({
             {/* Fleet mode chip — hub only. Sits left of the model chip so
                 Fleet mode + model read as one status cluster. Opens an
                 upward dropdown (Manual / Refine only / Co-pilot / Auto). */}
-            {controlCenter ? (
+            {controlCenter && !hideModel ? (
               <FleetModeChip sessionId={sessionId ?? null} controlCenter={!!controlCenter} />
             ) : null}
 
             {/* Model chip — moved left so model identity anchors the left
                 status cluster alongside permissions/fleet, matching the
                 design direction of Feature C. */}
-            <ModelChip
+            {!hideModel && <ModelChip
               modelLabel={modelLabel}
               effort={effort}
               tool={chipDispatchTool}
               open={openDrop === "model"}
               onToggle={() => setOpenDrop(d => d === "model" ? null : "model")}
-            />
+            />}
 
             {/* Tool cluster — sleeker. The frequent actions stay visible
                 (Plus = attach, Mic = voice), and the secondary actions

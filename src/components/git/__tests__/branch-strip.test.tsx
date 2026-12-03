@@ -409,6 +409,48 @@ describe("BranchStrip — createPR forwards `tool` to dispatcher", () => {
   });
 });
 
+describe("BranchStrip — who started a PR", () => {
+  beforeEach(() => {
+    createPRMock.mockReset();
+  });
+
+  // The draft PR the strip opens on its own is Fleetify's: its commits and
+  // push must run none of the repo's hooks, so it never says the user
+  // started it.
+  it("the PR the strip opens on its own doesn't claim the user started it", async () => {
+    gitContextMock.mockResolvedValue({
+      branch: "fleet/foo-abc12345", baseBranch: "main",
+      plus: 1, minus: 0, remoteHttpsUrl: "https://github.com/u/r",
+    });
+    prStatusMock.mockResolvedValue({ ok: true, pr: null });
+    createPRMock.mockResolvedValue({ ok: true, prNumber: 3, prUrl: "https://github.com/u/r/pull/3" });
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
+    await waitFor(() => expect(createPRMock).toHaveBeenCalled());
+    const opts = createPRMock.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(opts.userInitiated).not.toBe(true);
+  });
+
+  // The Create PR button is the user's.
+  it("the Create PR button marks the PR as one the user started", async () => {
+    gitContextMock.mockResolvedValue({
+      // baseBranch:null keeps the strip's own PR from firing.
+      branch: "fleet/foo-abc12345", baseBranch: null,
+      plus: 1, minus: 0, remoteHttpsUrl: "https://github.com/u/r",
+    });
+    createPRMock.mockResolvedValue({ ok: true, prNumber: 1, prUrl: "https://github.com/u/r/pull/1" });
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await waitFor(() => {
+      expect(createPRMock).toHaveBeenCalledWith(
+        "/repo",
+        expect.objectContaining({ userInitiated: true }),
+      );
+    });
+  });
+});
+
 describe("BranchStrip — auto-OAuth pre-flight on Create PR", () => {
   beforeEach(() => {
     createPRMock.mockReset();

@@ -33,13 +33,22 @@ fn base() -> Value {
 }
 
 #[test]
-fn the_bundle_ships_the_licence_and_notice() {
-    // Apache-2.0 asks a redistribution to carry the licence and the NOTICE
-    // file, so every bundle does, in a `legal` folder of its resources.
+fn the_bundle_ships_the_licences_and_notice() {
+    // Every bundle carries, in a `legal` folder of its resources, Fleetify's
+    // licence and the NOTICE file, which both carry its `Required Notice:`
+    // line, and the texts of the licences earlier code came under: the Apache
+    // License 2.0, the MIT License and FSL-1.1-ALv2 ask a redistribution to
+    // carry them with that code.
     let resources = &base()["bundle"]["resources"];
     assert_eq!(
         resources,
-        &json!({ "../LICENSE": "legal/LICENSE", "../NOTICE": "legal/NOTICE" }),
+        &json!({
+            "../LICENSE": "legal/LICENSE",
+            "../NOTICE": "legal/NOTICE",
+            "../LICENSES/Apache-2.0.txt": "legal/LICENSES/Apache-2.0.txt",
+            "../LICENSES/MIT.txt": "legal/LICENSES/MIT.txt",
+            "../LICENSES/FSL-1.1-ALv2.txt": "legal/LICENSES/FSL-1.1-ALv2.txt"
+        }),
         "bundle.resources"
     );
     for source in resources.as_object().unwrap().keys() {

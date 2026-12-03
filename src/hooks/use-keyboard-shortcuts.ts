@@ -1,4 +1,5 @@
 import { useEffect, type RefObject } from "react";
+import { useFleetDive } from "@/components/fleet/dive-store";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { wsManager } from "@/services/ws-manager";
@@ -6,6 +7,14 @@ import { stopSession, archiveSession } from "@/lib/api";
 import { git } from "@/lib/git-api";
 import { getPlatform, type Platform } from "@/lib/utils";
 import { isOnScreen, modalOpen } from "@/hooks/use-escape-to-stop";
+
+/** A panel shortcut opens its view in the agent dived into on Fleet's map, when there is one; otherwise in the active session's panel. */
+function openView(state: ReturnType<typeof useAppStore.getState>, view: Parameters<ReturnType<typeof useAppStore.getState>["openWorkspaceView"]>[0]) {
+  const dive = useFleetDive.getState().id;
+  if (!dive) { state.openWorkspaceView(view); return; }
+  state.paneSetWorkspaceView(dive, view);
+  if (!state.rightPanelOpen) state.toggleRightPanel();
+}
 
 /** Resolve the active session's project folder, or null if Fleet view. */
 function activeFolder(): string | null {
@@ -72,26 +81,26 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
     // Cmd+Shift+P — preview panel
     id: "panel-preview",
     matches: (e, mod, shift) => mod && shift && (e.key === "P" || e.key === "p"),
-    run: (e, { state }) => { e.preventDefault(); state.openWorkspaceView("preview"); },
+    run: (e, { state }) => { e.preventDefault(); openView(state, "preview"); },
   },
   {
     // Cmd+Shift+D — diff panel
     id: "panel-diff",
     matches: (e, mod, shift) => mod && shift && (e.key === "D" || e.key === "d"),
-    run: (e, { state }) => { e.preventDefault(); state.openWorkspaceView("diff"); },
+    run: (e, { state }) => { e.preventDefault(); openView(state, "diff"); },
   },
   {
     // Cmd+Shift+F — files panel
     id: "panel-files",
     matches: (e, mod, shift) => mod && shift && (e.key === "F" || e.key === "f"),
-    run: (e, { state }) => { e.preventDefault(); state.openWorkspaceView("files"); },
+    run: (e, { state }) => { e.preventDefault(); openView(state, "files"); },
   },
   {
     // Ctrl+` — terminal panel (guarded by ctrlKey directly, NOT meta, so ⌘`
     // — macOS window switching — never fires it)
     id: "panel-terminal",
     matches: (e) => e.ctrlKey && !e.metaKey && e.key === "`",
-    run: (e, { state }) => { e.preventDefault(); state.openWorkspaceView("terminal"); },
+    run: (e, { state }) => { e.preventDefault(); openView(state, "terminal"); },
   },
   {
     // New draft session — Cmd+N on macOS, Ctrl+T (the new-tab convention) on

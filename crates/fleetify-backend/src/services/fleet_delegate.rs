@@ -15,7 +15,9 @@ use serde::Serialize;
 
 use crate::routers::AppState;
 use crate::services::auto_planner::PlanDispatch;
-use crate::services::dispatch_exec::{dispatch_one, read_dispatch_outcome, DispatchSpec};
+use crate::services::dispatch_exec::{
+    dispatch_one, read_dispatch_outcome, DispatchSpec, Requester,
+};
 
 /// Keep at most this many batches; evict the oldest (by `created_at`) over cap.
 const MAX_BATCHES: usize = 40;
@@ -159,14 +161,16 @@ fn set_title(batch_id: &str, index: usize, title: &str) {
 }
 
 /// Fire a planned set of dispatches under one batch. Each dispatch is resolved
-/// and guarded by `dispatch_one`; a guard rejection marks that dispatch
-/// `Failed` without stopping the others (partial success). Returns the batch
-/// id immediately; the per-dispatch tasks update status as they progress.
+/// and guarded by `dispatch_one`, as `requester`; a guard rejection, the
+/// permission clamp's included, marks that dispatch `Failed` without
+/// stopping the others (partial success). Returns the batch id immediately;
+/// the per-dispatch tasks update status as they progress.
 pub fn start_batch(
     st: AppState,
     user_id: Option<&str>,
     caller_session_id: &str,
     dispatches: Vec<PlanDispatch>,
+    requester: Requester,
 ) -> String {
     let seed: Vec<DispatchState> = dispatches
         .iter()
@@ -184,7 +188,9 @@ pub fn start_batch(
         };
         tokio::spawn(async move {
             set_status(&bid, idx, DispatchStatus::Running, "", "");
-            match dispatch_one(&st, &caller, &spec).await {
+            // `User` when the user approved the plan; `Agent` when the hub
+            // fired it unseen, clamped against the Staff Agent.
+            match dispatch_one(&st, &caller, &spec, requester).await {
                 Ok((target, join)) => {
                     set_title(&bid, idx, &target.title);
                     // Wait for the bridge run to finish, then read its outcome
@@ -204,7 +210,13 @@ pub fn start_batch(
                         ),
                     }
                 }
-                Err(e) => set_status(&bid, idx, DispatchStatus::Failed, "", &format!("{e:?}")),
+                Err(e) => {
+                    let why = match e {
+                        crate::services::dispatch_exec::DispatchError::PermissionClamp(m) => m,
+                        other => format!("{other:?}"),
+                    };
+                    set_status(&bid, idx, DispatchStatus::Failed, "", &why)
+                }
             }
         });
     }

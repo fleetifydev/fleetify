@@ -93,7 +93,10 @@ naive `~/.{id}`:
 
 On install, for each provider in `providers[]`, `materializers::materialize`
 copies the plugin's components into that agent's home (`installer.rs` loops the
-providers; uninstall reverses by prefix-walk).
+providers). A target that already exists (the user's own skill, another
+plugin's) is skipped, never overwritten, and a symlink in the plugin is never
+copied. The install records the paths it wrote, and update, disable and
+uninstall remove exactly those.
 
 - **Skills** (universal). Each `.<provider>/skills/<name>/SKILL.md` → the
   agent's `skills/<plugin>-<name>/`. Two correctness rules:
@@ -115,22 +118,81 @@ providers; uninstall reverses by prefix-walk).
   **shared** `~/.fleetify/mcp_servers.json` registry. The per-bridge emitters
   (`mcp_dispatch`) then fan them out to every MCP-capable agent at spawn —
   **one write covers all providers**. `${secret:KEY}` placeholders are resolved
-  from the install-time secret map (a missing key stays literal, never blanked).
+  from the install-time secret map (a missing key stays literal, never blanked),
+  in a server's `env` and `headers` only. One in `args`, `command` or `url` is
+  left unfilled, since those end up on command lines and in logs: the server is
+  still added, a warning is logged without the value, and the install result's
+  `mcp.unfilled` names the field (`<server>.args`).
 
 ## 5. Install / uninstall
 
 ```
-POST /api/plugins/install  { repo_url }
-  └─ git clone → parse+validate manifest → place at ~/.fleetify/plugins/<name>/
+POST /api/plugins/install  { source_id, plugin_path, scope, secrets,
+                             expected_version, expected_declares, confirm_inventory }
+  └─ git clone → parse+validate manifest → refuse symlinks
+     → check the version and the real inventory against what the dialog showed
+     → place at ~/.fleetify/plugins/<name>/
      → materialize(provider) for each provider → MCP → registry
+POST /api/plugins/{id}/update  { expected_version, expected_declares,
+                                 confirm_inventory, attended }
 POST /api/plugins/{id}/uninstall
-  └─ for each provider: remove artifacts under the agent home matching the
-     `<plugin>-` prefix (skills/commands/prompts/agents/hooks/plugins)
-     → drop the plugin's MCP servers from the registry → rm the install dir
+  └─ remove the paths the install recorded → drop the MCP servers it added
+     (and their stored sign-ins) → rm the install dir
 ```
 
-State (master enable + per-scope user/project/agent toggles) lives in
-`~/.fleetify/plugin_state.json`.
+**What the user was shown.** `services/plugins/inventory.rs` reads a plugin's
+real inventory from its files (MCP servers with their commands, URLs, the
+settings that name a command an agent runs for them such as `headersHelper`, and
+the names of their env vars, headers and sign-in settings; hooks, commands, skills,
+sub-agents, templates, workflows) and digests every file but `.git`. An install
+or update whose inventory exceeds the counts the user was shown (sub-agents
+share the `templates` count; Codex prompts may be listed under `prompts`)
+answers 409 `inventory_exceeds_declared` with the inventory and a `fingerprint`
+of the whole file tree, and goes ahead only when the request repeats that
+fingerprint in `confirm_inventory`. A clone whose version isn't
+`expected_version` answers 409 `version_mismatch`. An update without
+`attended: true` (the launch sweep, or a request that doesn't say) answers 409
+`update_needs_review` when it adds or redefines an MCP server, adds a command,
+adds or changes a hook, installs for more agents, requires a new secret, or adds
+or changes any file other than the plugin's root-level `README.md`, `LICENSE`,
+`LICENSE.md`, `CHANGELOG.md`, `NOTICE` and images (markdown bodies count: they
+are what the agent follows); the Installed tab shows it until the user applies
+it.
+
+**MCP servers.** A plugin's servers join the shared registry only under names
+that are free; a name already taken is skipped, and `fleet_` names and names
+outside `[A-Za-z0-9_-]{1,64}` are refused. The install records the names it
+added (`mcp_servers` in its state entry), and update, secret edits, disable and
+uninstall touch only those. A server the user adds under such a name later is
+the user's. A plugin's `oauth` block isn't installed: signing in to a plugin's
+server always runs discovery with its checks.
+
+**Files.** Each path an install writes is recorded with a digest of every file
+it wrote. Disable, update and uninstall delete the files that still match and
+Python caches (`__pycache__/`, `*.pyc`). Everything else, a written file whose
+content changed, a file added to one of its folders, a link (moved, never
+followed), or anything recorded without a digest, moves to
+`~/.fleetify/plugin-backups/<plugin>/<time>-<id>/` (private to the user, never
+overwritten, never reached through a link), so nothing of the plugin stays live
+and nothing of the user's is lost. An install made before paths were recorded
+has the paths its files would write backed up the same way. Backups are kept
+for 30 days, judged by the time in their folder's name; `GET
+/api/plugins/backups` lists them, and the Installed tab shows the recent ones.
+The install, update, uninstall and disable responses name the folder they used.
+Paths that can't be taken out stay on the record; a later disable or uninstall,
+a reinstall, and a check at startup (for removed or turned-off plugins) retry
+them. The startup check also backs up (all but caches) any folder a removal had
+moved aside, as `.<name>.fleetify-removing-<id>`, when the process stopped. Recorded paths are checked first: only absolute paths under an agent's
+component folders, without `..`, are taken out. Uninstall refuses while the
+plugin state file can't be read.
+
+State (master enable, per-scope user/project/agent toggles, recorded paths and
+MCP servers) lives in `~/.fleetify/plugin_state.json`. The master toggle is
+enforced: off removes the plugin's files from the agents' homes, keeps its MCP
+servers out of sessions and probes, and hides its templates, workflows and
+commands. If the file can't be read, every plugin counts as off. Per-scope
+toggles are recorded but not enforced yet, so the UI offers no per-project
+install, no add or remove scope controls and no per-scope uninstall.
 
 ## 6. The marketplace repo
 

@@ -7,6 +7,11 @@
 //!
 //! - A request has to be addressed to the backend's own host,
 //!   `127.0.0.1:<port>` or `localhost:<port>`.
+//! - A request that carries an `Origin` header has to come from one of the
+//!   app's own origins ([`app_origins`]), in every build and mode: a web page
+//!   in a browser can't call the backend, sockets included. Scripts send no
+//!   `Origin`. The internal routes are exempt: their handlers check the
+//!   internal secret, and an agent CLI's HTTP client may send an `Origin`.
 //! - An API request also needs this run's [`ApiToken`]. The shell makes it
 //!   at startup, passes it to [`crate::serve`] and gives it to the renderer
 //!   over IPC (`backend_api_token`). It travels in the `X-Fleetify-Token`
@@ -80,6 +85,9 @@ impl fmt::Debug for ApiToken {
 pub struct AccessPolicy {
     /// The port the backend bound.
     pub port: u16,
+    /// The app's own origins, lowercase ([`app_origins`]): a request whose
+    /// `Origin` header is another one is refused.
+    pub origins: Arc<[String]>,
     /// This run's token.
     pub token: ApiToken,
     /// Whether API requests need the token; see [`token_required`].
@@ -97,6 +105,41 @@ pub fn token_required(release: bool, no_auth: bool, force: bool) -> bool {
     release || !no_auth || force
 }
 
+/// The origins the app's own UI sends requests from: the backend's
+/// (`http://127.0.0.1:<port>` and `http://localhost:<port>`, the addresses
+/// [`host_allowed`] answers), and `extra`, the origins the shell loads the
+/// UI from besides the backend: in a debug build, the dev server's. Each is
+/// lowercased, without a trailing `/`. Tauri's own origins
+/// (`tauri://localhost`, `http(s)://tauri.localhost`) aren't among them: no
+/// window loads the app from them. The main window goes from its startup
+/// page, which calls nothing, to the backend's or the dev server's origin.
+pub fn app_origins(port: u16, extra: &[String]) -> Arc<[String]> {
+    let own = [
+        format!("http://127.0.0.1:{port}"),
+        format!("http://localhost:{port}"),
+    ];
+    let extra = extra
+        .iter()
+        .map(|origin| canonical_origin(origin.trim().trim_end_matches('/')))
+        .filter(|origin| !origin.is_empty());
+    own.into_iter().chain(extra).collect()
+}
+
+/// `origin` lowercased and without its scheme's default port, as a browser
+/// serializes the `Origin` it sends (`http://localhost:80` is sent as
+/// `http://localhost`).
+fn canonical_origin(origin: &str) -> String {
+    let origin = origin.to_ascii_lowercase();
+    for (scheme, port) in [("http://", ":80"), ("https://", ":443")] {
+        if origin.starts_with(scheme) {
+            if let Some(bare) = origin.strip_suffix(port) {
+                return bare.to_string();
+            }
+        }
+    }
+    origin
+}
+
 /// What [`decide`] needs to know about a request.
 pub struct RequestFacts<'a> {
     pub method: &'a Method,
@@ -110,21 +153,32 @@ pub struct RequestFacts<'a> {
     pub query_token: Option<&'a str>,
     /// Whether the request asks to upgrade to a WebSocket.
     pub websocket_upgrade: bool,
+    /// The `Origin` header, when the request has one. A request with two,
+    /// or with one that isn't text, has `Some("")`, which no origin matches.
+    pub origin: Option<&'a str>,
 }
 
 /// What [`decide`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
-    /// Refused, with the reason the log line gives: `"host"` or `"token"`.
+    /// Refused, with the reason the log line gives: `"host"`, `"origin"` or
+    /// `"token"`.
     Forbidden(&'static str),
 }
 
 /// Whether the backend answers a request. The rules, in order:
 ///
 /// 1. A request addressed to another host is refused (`"host"`).
-/// 2. Without the token requirement, everything else is allowed.
-/// 3. These need no token:
+/// 2. A request with an `Origin` header that isn't one of the app's own
+///    ([`AccessPolicy::origins`]) is refused (`"origin"`), whether or not
+///    the token is required, except under `/api/internal/`. Those handlers
+///    check the internal secret, a custom header (`X-Fleet-Internal`, or a
+///    Bearer token for the permission server) that a page can't send
+///    cross-origin without a CORS preflight, which the backend never grants.
+///    An agent CLI's HTTP client may send an `Origin` of its own.
+/// 3. Without the token requirement, everything else is allowed.
+/// 4. These need no token:
 ///    - `GET`/`HEAD /healthz`;
 ///    - `GET`/`HEAD` of any path outside `/api/`, `/ws/` and `/events/` (the
 ///      UI);
@@ -133,15 +187,22 @@ pub enum Verdict {
 ///    - `GET /api/mcp/auth/callback`;
 ///    - `POST /api/csp-report` ([`crate::ui::CSP_REPORT_PATH`]): the browser
 ///      sends CSP violation reports itself, without the token.
-/// 4. The token in the header is allowed.
-/// 5. The token in the query is allowed on a WebSocket upgrade under `/ws/`
+/// 5. The token in the header is allowed.
+/// 6. The token in the query is allowed on a WebSocket upgrade under `/ws/`
 ///    and on `GET /events/status`.
-/// 6. Everything else is refused (`"token"`).
+/// 7. Everything else is refused (`"token"`).
 ///
 /// Every token comparison goes through [`ApiToken::matches`].
 pub fn decide(facts: &RequestFacts<'_>, policy: &AccessPolicy) -> Verdict {
     if !host_allowed(facts.host, policy.port) {
         return Verdict::Forbidden("host");
+    }
+    if !is_internal(facts.path)
+        && facts
+            .origin
+            .is_some_and(|origin| !origin_allowed(origin, &policy.origins))
+    {
+        return Verdict::Forbidden("origin");
     }
     if !policy.token_required || needs_no_token(facts) {
         return Verdict::Allow;
@@ -162,7 +223,19 @@ pub fn decide(facts: &RequestFacts<'_>, policy: &AccessPolicy) -> Verdict {
     Verdict::Forbidden("token")
 }
 
-/// Rule 3 of [`decide`].
+/// Rule 2 of [`decide`]: whether `origin` is one of the app's own, in any
+/// letter case.
+fn origin_allowed(origin: &str, origins: &[String]) -> bool {
+    origins.iter().any(|own| own.eq_ignore_ascii_case(origin))
+}
+
+/// The internal routes, whose handlers check the internal secret: rules 2
+/// and 4 of [`decide`].
+fn is_internal(path: &str) -> bool {
+    path.starts_with("/api/internal/")
+}
+
+/// Rule 4 of [`decide`].
 fn needs_no_token(facts: &RequestFacts<'_>) -> bool {
     let (method, path) = (facts.method, facts.path);
     let read = *method == Method::GET || *method == Method::HEAD;
@@ -170,12 +243,12 @@ fn needs_no_token(facts: &RequestFacts<'_>) -> bool {
         .iter()
         .any(|prefix| path.starts_with(prefix));
     (read && (path == crate::HEALTH_PATH || !api))
-        || path.starts_with("/api/internal/")
+        || is_internal(path)
         || (*method == Method::GET && path == MCP_AUTH_CALLBACK_PATH)
         || (*method == Method::POST && path == crate::ui::CSP_REPORT_PATH)
 }
 
-/// Rule 5 of [`decide`]: where the query token counts.
+/// Rule 6 of [`decide`]: where the query token counts.
 fn query_token_counts(facts: &RequestFacts<'_>) -> bool {
     *facts.method == Method::GET
         && ((facts.websocket_upgrade && facts.path.starts_with("/ws/"))
@@ -219,6 +292,7 @@ pub async fn guard(State(policy): State<AccessPolicy>, req: Request, next: Next)
             header_token: single_header(req.headers(), API_TOKEN_HEADER),
             query_token: query_token.as_deref(),
             websocket_upgrade: is_websocket_upgrade(req.headers()),
+            origin: origin_header(req.headers()),
         };
         decide(&facts, &policy)
     };
@@ -247,6 +321,17 @@ fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     match (values.next(), values.next()) {
         (Some(value), None) => value.to_str().ok(),
         _ => None,
+    }
+}
+
+/// The `Origin` header ([`RequestFacts::origin`]): `None` without one, its
+/// value with one, and `Some("")` with two or with one that isn't text.
+fn origin_header(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(header::ORIGIN).iter();
+    match (values.next(), values.next()) {
+        (None, _) => None,
+        (Some(value), None) => Some(value.to_str().unwrap_or("")),
+        (Some(_), Some(_)) => Some(""),
     }
 }
 
@@ -430,10 +515,12 @@ mod tests {
         }
     }
 
-    /// A policy for a backend bound to port 8765, with a new token.
+    /// A policy for a backend bound to port 8765, with a new token, and a
+    /// dev server on port 3000.
     fn policy(token_required: bool) -> AccessPolicy {
         AccessPolicy {
             port: 8765,
+            origins: app_origins(8765, &["http://localhost:3000".to_string()]),
             token: ApiToken::generate(),
             token_required,
             refusal_log: Arc::default(),
@@ -449,6 +536,7 @@ mod tests {
             header_token: None,
             query_token: None,
             websocket_upgrade: false,
+            origin: None,
         }
     }
 
@@ -491,7 +579,7 @@ mod tests {
                 },
                 BAD_HOST,
             ),
-            // 3. What needs no token.
+            // 4. What needs no token.
             ("HEAD /healthz", facts(&head, "/healthz"), ALLOW),
             ("GET /healthz", facts(&get, "/healthz"), ALLOW),
             ("GET of the UI", facts(&get, "/"), ALLOW),
@@ -536,7 +624,7 @@ mod tests {
                 NO_TOKEN,
             ),
             ("HEAD of an API path", facts(&head, "/api/fs/dir"), NO_TOKEN),
-            // 4. The header token counts everywhere.
+            // 5. The header token counts everywhere.
             (
                 "an API path without a token",
                 facts(&get, "/api/fs/dir"),
@@ -567,7 +655,7 @@ mod tests {
                 },
                 ALLOW,
             ),
-            // 5. The query token counts on socket upgrades and the status
+            // 6. The query token counts on socket upgrades and the status
             //    stream only.
             (
                 "an API path with only the query token",
@@ -650,7 +738,7 @@ mod tests {
                 },
                 NO_TOKEN,
             ),
-            // 6. Everything else.
+            // 7. Everything else.
             (
                 "an unknown API path",
                 facts(&get, "/api/no-such-route"),
@@ -660,6 +748,204 @@ mod tests {
         for (name, facts, want) in rows {
             assert_eq!(decide(&facts, &policy), want, "{name}");
         }
+    }
+
+    #[test]
+    fn the_apps_own_origins_are_allowed_and_every_other_origin_is_refused() {
+        const BAD_ORIGIN: Verdict = Verdict::Forbidden("origin");
+        let (get, post) = (Method::GET, Method::POST);
+        for token_required in [true, false] {
+            let policy = policy(token_required);
+            let token = policy.token.as_str();
+            // A request the token rules allow: the socket upgrade with the
+            // query token, as the renderer opens it.
+            let socket = |origin| RequestFacts {
+                query_token: Some(token),
+                websocket_upgrade: true,
+                origin,
+                ..facts(&get, "/ws/sessions")
+            };
+            for origin in [
+                "http://127.0.0.1:8765",
+                "http://localhost:8765",
+                "HTTP://LOCALHOST:8765",
+                "http://localhost:3000",
+            ] {
+                assert_eq!(
+                    decide(&socket(Some(origin)), &policy),
+                    Verdict::Allow,
+                    "{origin}, token required: {token_required}"
+                );
+            }
+            // Scripts and sidecars send no Origin.
+            assert_eq!(decide(&socket(None), &policy), Verdict::Allow);
+            for origin in [
+                "https://evil.example",
+                "http://127.0.0.1:8766",
+                "http://127.0.0.1:3000",
+                "http://localhost:5173",
+                "http://localhost",
+                "http://127.0.0.1:8765.evil.example",
+                "null",
+                "",
+                "file://",
+                // No window loads the app from Tauri's own schemes.
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+            ] {
+                assert_eq!(
+                    decide(&socket(Some(origin)), &policy),
+                    BAD_ORIGIN,
+                    "{origin:?}, token required: {token_required}"
+                );
+            }
+            // On every other path: a POST with the header token, the UI and
+            // /healthz.
+            let evil = Some("https://evil.example");
+            for facts in [
+                RequestFacts {
+                    header_token: Some(token),
+                    origin: evil,
+                    ..facts(&post, "/api/sessions")
+                },
+                RequestFacts {
+                    origin: evil,
+                    ..facts(&get, "/")
+                },
+                RequestFacts {
+                    origin: evil,
+                    ..facts(&get, "/healthz")
+                },
+            ] {
+                assert_eq!(decide(&facts, &policy), BAD_ORIGIN, "{}", facts.path);
+            }
+        }
+        // The host is checked first.
+        assert_eq!(
+            decide(
+                &RequestFacts {
+                    host: Some("evil.example:8765"),
+                    origin: Some("https://evil.example"),
+                    ..facts(&get, "/")
+                },
+                &policy(true)
+            ),
+            Verdict::Forbidden("host")
+        );
+    }
+
+    #[test]
+    fn the_internal_routes_take_any_origin_and_every_other_api_route_doesnt() {
+        // The internal routes' handlers check the internal secret, a custom
+        // header a page can't send cross-origin without a preflight the
+        // backend never grants; an agent CLI's HTTP client may send an
+        // Origin of its own.
+        let (get, post) = (Method::GET, Method::POST);
+        for token_required in [true, false] {
+            let policy = policy(token_required);
+            for origin in ["https://evil.example", "null", ""] {
+                for (method, path) in [
+                    (&post, "/api/internal/dispatch"),
+                    (&post, "/api/internal/mcp/permission/s1"),
+                    (&get, "/api/internal/browser/action"),
+                ] {
+                    assert_eq!(
+                        decide(
+                            &RequestFacts {
+                                origin: Some(origin),
+                                ..facts(method, path)
+                            },
+                            &policy
+                        ),
+                        Verdict::Allow,
+                        "{method} {path} from {origin:?}, token required: {token_required}"
+                    );
+                }
+                // The same Origin on an API route, with the token, and on a
+                // path that only starts like the internal prefix.
+                for path in ["/api/sessions", "/api/internalx", "/api/internal"] {
+                    assert_eq!(
+                        decide(
+                            &RequestFacts {
+                                header_token: Some(policy.token.as_str()),
+                                origin: Some(origin),
+                                ..facts(&post, path)
+                            },
+                            &policy
+                        ),
+                        Verdict::Forbidden("origin"),
+                        "{path} from {origin:?}, token required: {token_required}"
+                    );
+                }
+            }
+            // The host is still checked first.
+            assert_eq!(
+                decide(
+                    &RequestFacts {
+                        host: Some("evil.example:8765"),
+                        origin: Some("https://evil.example"),
+                        ..facts(&post, "/api/internal/dispatch")
+                    },
+                    &policy
+                ),
+                Verdict::Forbidden("host")
+            );
+        }
+    }
+
+    #[test]
+    fn app_origins_lists_the_backend_and_the_extra_origins() {
+        let origins = app_origins(
+            4321,
+            &[" HTTP://Localhost:3001/ ".to_string(), String::new()],
+        );
+        assert_eq!(
+            origins.as_ref(),
+            [
+                "http://127.0.0.1:4321",
+                "http://localhost:4321",
+                "http://localhost:3001",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_guard_reads_the_origin_header_and_counts_two_as_a_wrong_one() {
+        let logs = LogCapture::start();
+        let policy = policy(false);
+        let status = |req: Request<Body>| async { through(&policy, req).await.0 };
+
+        assert_eq!(status(get_with("/api/x", &[])).await, StatusCode::OK);
+        assert_eq!(
+            status(get_with("/api/x", &[("origin", "http://127.0.0.1:8765")])).await,
+            StatusCode::OK
+        );
+        let (refused, body) = through(
+            &policy,
+            get_with("/api/x", &[("Origin", "https://evil.example")]),
+        )
+        .await;
+        assert_eq!(
+            (refused, body.as_str()),
+            (StatusCode::FORBIDDEN, "forbidden")
+        );
+        assert_eq!(
+            status(get_with(
+                "/api/x",
+                &[
+                    ("origin", "http://127.0.0.1:8765"),
+                    ("origin", "http://127.0.0.1:8765")
+                ]
+            ))
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert!(
+            logs.text().contains(r#"reason="origin""#),
+            "{}",
+            logs.text()
+        );
     }
 
     #[test]
@@ -684,7 +970,7 @@ mod tests {
         );
     }
 
-    /// Rule 3 alone, cell by cell. GET and HEAD are the reads: the rows try
+    /// Rule 4 alone, cell by cell. GET and HEAD are the reads: the rows try
     /// them and other methods on the health path, a UI path and each API
     /// prefix, then the routes that need no token for any method or for one
     /// method. The health rows name HEALTH_PATH rather than its value, so they

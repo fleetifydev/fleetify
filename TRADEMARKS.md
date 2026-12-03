@@ -1,8 +1,16 @@
 # Trademarks
 
-Fleetify's code is licensed under the [Apache License 2.0](LICENSE). The
-Fleetify name and logo are not. Section 6 of the licence grants no permission
-to use the licensor's trade names, trademarks or product names, beyond
+Fleetify's code is source-available under the
+[PolyForm Noncommercial License 1.0.0](LICENSE)
+(PolyForm-Noncommercial-1.0.0); earlier code came under the
+[Functional Source License](LICENSES/FSL-1.1-ALv2.txt) (FSL-1.1-ALv2) and,
+up to and including 0.4.0, the [Apache License 2.0](LICENSES/Apache-2.0.txt).
+The Fleetify name and logo are not licensed under any of them. The PolyForm
+licence grants copyright and patent licences only, and says it implies no
+other licences. The FSL's Trademarks clause gives no right to use the
+licensor's trademarks, trade names, service marks or product names, beyond
+displaying the licence details and naming the licensor as the origin of the
+software. Section 6 of the Apache License 2.0 likewise grants none, beyond
 describing where the code comes from and reproducing the [NOTICE](NOTICE)
 file.
 

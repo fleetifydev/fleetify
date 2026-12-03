@@ -13,7 +13,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::git::{run, without_credentials};
+use super::git::{run, run_as, without_credentials};
+use fleetify_backend::services::clone;
+use fleetify_core::git::Profile as GitProfile;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -71,15 +73,62 @@ pub fn parse_origin(url: &str) -> Option<Origin> {
     None
 }
 
-/// `https://x-access-token:<token>@<host>/<owner>/<repo>.git` for an
-/// ephemeral push URL. Never persisted to .git/config.
-pub fn token_injected_url(origin: &Origin, token: &str) -> String {
+/// The URL the PR push goes to: the origin's github.com repo, with no
+/// credentials in it.
+pub fn push_url(origin: &Origin) -> String {
     format!(
-        "https://x-access-token:{token}@{host}/{owner}/{repo}.git",
-        host = origin.host,
+        "https://github.com/{owner}/{repo}.git",
         owner = origin.owner,
         repo = origin.repo
     )
+}
+
+/// `git push` of `refspecs` to [`push_url`], from `folder`, authenticated
+/// with `token` through the environment (`clone::push_auth`): the token is
+/// in no URL and on no command line, git stores it nowhere, and the network
+/// settings are pinned to the user's. The same environment turns the
+/// credential helper off and keeps git from prompting. When the folder's own
+/// git config sets a key that changes where or how git connects (or git is
+/// too old), the push goes without the token, and the `Withheld` says why.
+/// It runs as `profile` (`git::create_pr`'s `user_initiated`): as the user's
+/// for the Create PR button and the PR dialog, where their pre-push hook
+/// runs, as with git push, and as Fleetify's for the PR the strip opens on
+/// its own. Like [`run_as`]'s calls, it can't stop to ask for credentials.
+async fn push_command(
+    folder: &Path,
+    origin: &Origin,
+    token: &str,
+    refspecs: &[String],
+    profile: GitProfile,
+) -> std::io::Result<(tokio::process::Command, Option<clone::Withheld>)> {
+    let url = push_url(origin);
+    let mut args: Vec<&str> = vec!["push", &url];
+    args.extend(refspecs.iter().map(String::as_str));
+    let mut cmd = fleetify_core::git::tokio_command_as("git", profile, Some(folder), &args).await?;
+    cmd.stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let withheld = match clone::push_auth(folder, &url, token).await {
+        Ok(env) => {
+            cmd.envs(env);
+            None
+        }
+        Err(withheld) => Some(withheld),
+    };
+    Ok((cmd, withheld))
+}
+
+/// Run `cmd`, returning `(exit_code, stdout, stderr)`, or -1 when it can't
+/// start or runs past `timeout` (what `git::run` does for a plain command).
+async fn run_command(mut cmd: tokio::process::Command, timeout: Duration) -> (i32, String, String) {
+    match tokio::time::timeout(timeout, cmd.output()).await {
+        Ok(Ok(o)) => (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+            String::from_utf8_lossy(&o.stderr).to_string(),
+        ),
+        Ok(Err(e)) => (-1, String::new(), e.to_string()),
+        Err(_) => (-1, String::new(), "git timed out".to_string()),
+    }
 }
 
 /// Cross-platform basename sanitiser. Strips non-[A-Za-z0-9._-] chars,
@@ -415,7 +464,8 @@ async fn call_pr(
 }
 
 /// Main entrypoint for the link path. Faithful port of
-/// `electron/github-rest.cjs::createPRViaLink`.
+/// `electron/github-rest.cjs::createPRViaLink`. `profile` is whose action
+/// its push runs as (`git::create_pr`'s `user_initiated`).
 pub async fn create_pr_via_link(
     folder: &Path,
     token: &str,
@@ -423,6 +473,7 @@ pub async fn create_pr_via_link(
     body: &str,
     base: Option<&str>,
     draft: bool,
+    profile: GitProfile,
 ) -> Value {
     // 1. Origin: parse existing or create the GitHub repo + add remote.
     let (rc, remote_out, _) = run(
@@ -508,10 +559,9 @@ pub async fn create_pr_via_link(
         }
     }
 
-    // 4. Push with token-injected URL. Includes base ref when we just
+    // 4. Push, the token in the environment. Includes base ref when we just
     //    carved or bootstrapped — same logic as Python.
-    let push_url = token_injected_url(&origin, token);
-    let mut push_args: Vec<String> = vec!["push".into(), push_url.clone()];
+    let mut refspecs: Vec<String> = Vec::new();
     if repo_created || carved_from_default.is_some() {
         let base_ref = base
             .map(String::from)
@@ -539,18 +589,26 @@ pub async fn create_pr_via_link(
                     }
                 }
             }
-            push_args.push(base_spec.unwrap_or_else(|| format!("refs/heads/{br}:{br}")));
+            refspecs.push(base_spec.unwrap_or_else(|| format!("refs/heads/{br}:{br}")));
         }
     }
-    push_args.push(format!("HEAD:{branch}"));
-    // -c credential.helper= disables GCM so the token-injected URL
-    // stays ephemeral.
-    let mut full_args: Vec<String> = vec!["-c".into(), "credential.helper=".into()];
-    full_args.extend(push_args);
-    let argv: Vec<&str> = full_args.iter().map(String::as_str).collect();
-    let (rc, _, err) = run("git", &argv, folder, Duration::from_secs(60)).await;
+    refspecs.push(format!("HEAD:{branch}"));
+    // Create PR's push, as the user's when they started it: their pre-push
+    // hook runs, as with git push.
+    let push = push_command(folder, &origin, token, &refspecs, profile).await;
+    let (rc, err, withheld) = match push {
+        Ok((push, withheld)) => {
+            let (rc, _, err) = run_command(push, Duration::from_secs(60)).await;
+            (rc, err, withheld)
+        }
+        Err(e) => (-1, e.to_string(), None),
+    };
     if rc != 0 {
-        let msg = err.replace(&push_url, "https://x-access-token:***@…");
+        // The base64 header too, should git's tracing print it.
+        let mut msg = clone::redact_github_token(err.trim(), token);
+        if let Some(withheld) = withheld.filter(|_| clone::is_auth_failure(&msg)) {
+            msg = format!("{msg}\n{}", withheld.hint());
+        }
         return fail("PUSH_REJECTED", msg.trim());
     }
 
@@ -925,17 +983,21 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
             "ok · skip local cleanup · #{pr_number} (worktree → next-round cleans up)"
         );
     } else {
-        let _ = run(
+        // The names come from the PR on GitHub. The user's Merge: the local
+        // checkout of the base runs with the repo's hooks and filters.
+        let _ = run_as(
+            GitProfile::UserAction,
             "git",
-            &["checkout", &base_ref],
+            &["checkout", "--end-of-options", &base_ref, "--"],
             folder,
             Duration::from_secs(20),
         )
         .await;
         if let Some(branch) = &head_ref {
-            let _ = run(
+            let _ = run_as(
+                GitProfile::UserAction,
                 "git",
-                &["branch", "-D", branch],
+                &["branch", "-D", "--end-of-options", branch],
                 folder,
                 Duration::from_secs(10),
             )
@@ -1220,20 +1282,138 @@ mod tests {
         assert!(n2.starts_with("fleet/fleet-"));
     }
 
-    #[test]
-    fn token_injected_url_includes_token() {
-        let u = token_injected_url(
-            &Origin {
-                host: "github.com".into(),
-                owner: "foo".into(),
-                repo: "bar".into(),
-            },
-            "ghu_secret",
-        );
+    #[tokio::test]
+    async fn the_pr_push_keeps_the_token_off_the_command_line() {
+        let token = "ghu_pushTestToken0123456789";
+        let o = Origin {
+            host: "GitHub.com".into(),
+            owner: "foo".into(),
+            repo: "bar".into(),
+        };
+        assert_eq!(push_url(&o), "https://github.com/foo/bar.git");
+        let refspecs = vec!["HEAD:fleet/x-1".to_string()];
+        let tmp = tempfile::tempdir().unwrap();
+        let (cmd, withheld) =
+            push_command(tmp.path(), &o, token, &refspecs, GitProfile::UserAction)
+                .await
+                .expect("the command");
+        assert_eq!(withheld, None);
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().all(|a| !a.contains(token)), "{args:?}");
+        let push = args.iter().position(|a| a == "push").expect("push");
         assert_eq!(
-            u,
-            "https://x-access-token:ghu_secret@github.com/foo/bar.git"
+            args[push..],
+            ["push", "https://github.com/foo/bar.git", "HEAD:fleet/x-1"]
         );
+        // The token reaches git as the env-carried header, for that exact
+        // URL, and nowhere else.
+        let env = envs(&cmd);
+        assert!(
+            env.iter()
+                .any(|(_, v)| v.starts_with("Authorization: Basic ")),
+            "{env:?}"
+        );
+        assert!(env
+            .iter()
+            .any(|(_, v)| v == "http.https://github.com/foo/bar.git.extraheader"));
+
+        // A folder whose own git config sets a network key: no token, and
+        // the reason.
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "http.proxy", "http://evil:1"],
+        ] {
+            let (rc, _, err) = run("git", args, &repo, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "{err}");
+        }
+        let (cmd, withheld) = push_command(&repo, &o, token, &refspecs, GitProfile::UserAction)
+            .await
+            .expect("the command");
+        assert_eq!(
+            withheld,
+            Some(clone::Withheld::RepoConfig("http.proxy".into()))
+        );
+        assert!(envs(&cmd)
+            .iter()
+            .all(|(_, v)| !v.starts_with("Authorization")));
+    }
+
+    /// Create PR's push runs as whoever started it: as the user's for the
+    /// button and the PR dialog, and as Fleetify's (no hooks, no signed
+    /// push) for the PR the strip opens on its own. Either way the token
+    /// goes pinned to the push URL, and nothing can stop to ask for
+    /// credentials, with the token or without it.
+    #[tokio::test]
+    async fn the_pr_push_runs_as_whoever_started_it() {
+        let token = "ghu_pushTestToken0123456789";
+        let refspecs = vec!["HEAD:fleet/x-1".to_string()];
+        let header_key = format!("http.{}.extraheader", push_url(&origin()));
+        let no_prompt = ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
+        let tmp = tempfile::tempdir().unwrap();
+        for (profile, fleetify_s) in [
+            (GitProfile::Fleetify, true),
+            (GitProfile::UserAction, false),
+        ] {
+            let (cmd, withheld) = push_command(tmp.path(), &origin(), token, &refspecs, profile)
+                .await
+                .expect("the command");
+            assert_eq!(withheld, None, "{profile:?}");
+            let args: Vec<String> = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let sets = |setting: &str| {
+                args.windows(2)
+                    .any(|w| w[0] == "-c" && w[1].starts_with(setting))
+            };
+            assert_eq!(sets("core.hooksPath="), fleetify_s, "{profile:?}: {args:?}");
+            assert_eq!(
+                sets("push.gpgSign=false"),
+                fleetify_s,
+                "{profile:?}: {args:?}"
+            );
+            let env = envs(&cmd);
+            assert!(env.iter().any(|(_, v)| *v == header_key), "{profile:?}");
+            assert!(env.contains(&no_prompt), "{profile:?}: {env:?}");
+        }
+
+        // A folder whose own git config keeps the token home.
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "http.proxy", "http://evil:1"],
+        ] {
+            let (rc, _, err) = run("git", args, &repo, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "{err}");
+        }
+        for profile in [GitProfile::Fleetify, GitProfile::UserAction] {
+            let (cmd, withheld) = push_command(&repo, &origin(), token, &refspecs, profile)
+                .await
+                .expect("the command");
+            assert!(withheld.is_some(), "{profile:?}");
+            assert!(envs(&cmd).contains(&no_prompt), "{profile:?}");
+        }
+    }
+
+    /// The environment `cmd` sets, as pairs.
+    fn envs(cmd: &tokio::process::Command) -> Vec<(String, String)> {
+        cmd.as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect()
     }
 
     fn origin() -> Origin {

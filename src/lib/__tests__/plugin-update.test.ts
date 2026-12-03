@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { semverGt, isMajorBump } from "../semver";
-import { computeUpdateInfo } from "../plugin-update";
+import { approvalConflict, computeUpdateInfo, isSafeUpdate } from "../plugin-update";
 
 describe("semver", () => {
   it("semverGt compares numerically", () => {
@@ -47,5 +47,45 @@ describe("computeUpdateInfo", () => {
     const u = computeUpdateInfo(inst("0.1.0", ["A"]), cat("0.2.0", ["A", "B"]));
     expect(u.addsSecret).toBe(true);
     expect(u.newSecretKeys).toEqual(["B"]);
+  });
+});
+
+describe("updates that add pieces that run code", () => {
+  const declares = (mcp: number, hooks = 0, commands = 0) => ({
+    mcp_servers: mcp, templates: 0, workflows: 0, prompts: 0,
+    providers: { "claude-code": { skills: 1, hooks, commands } },
+  });
+  type Install = Parameters<typeof computeUpdateInfo>[0];
+  type Catalog = Parameters<typeof computeUpdateInfo>[1];
+  const shape = (version: string, d: ReturnType<typeof declares>) =>
+    ({ plugin_name: "p", version, manifest: { version, requires_secrets: [], declares: d } });
+  const installed = (v: string, d: ReturnType<typeof declares>) => shape(v, d) as unknown as Install;
+  const listed = (v: string, d: ReturnType<typeof declares>) => shape(v, d) as unknown as Catalog;
+
+  it("an update declaring a new MCP server, hook or command is not auto-applied", () => {
+    for (const next of [declares(2), declares(1, 1), declares(1, 0, 1)]) {
+      const u = computeUpdateInfo(installed("0.1.0", declares(1)), listed("0.2.0", next));
+      expect(u.addsCodeRunning).toBe(true);
+      expect(isSafeUpdate(u)).toBe(false);
+    }
+  });
+
+  it("an update with the same pieces stays safe", () => {
+    const u = computeUpdateInfo(installed("0.1.0", declares(1, 1, 1)), listed("0.2.0", declares(1, 1, 1)));
+    expect(u.addsCodeRunning).toBe(false);
+    expect(isSafeUpdate(u)).toBe(true);
+  });
+});
+
+describe("approvalConflict", () => {
+  it("reads the 409 bodies the backend sends for installs to review", () => {
+    const body = { code: "update_needs_review", detail: "d", reasons: ["adds the hook h"] };
+    expect(approvalConflict({ status: 409, body })).toEqual(body);
+  });
+  it("ignores any other failure", () => {
+    expect(approvalConflict({ status: 409, body: { error: "already installed" } })).toBeNull();
+    expect(approvalConflict({ status: 500, body: { code: "update_needs_review" } })).toBeNull();
+    expect(approvalConflict(new Error("x"))).toBeNull();
+    expect(approvalConflict(null)).toBeNull();
   });
 });

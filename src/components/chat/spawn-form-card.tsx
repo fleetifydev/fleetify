@@ -2,6 +2,7 @@ import { useState, type CSSProperties } from "react";
 import type { SpawnFormBlock, SpawnSpecDraft } from "@/types/chat";
 import { spawnSession } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
+import { PermissionDetail } from "./permission-detail";
 
 const MONO = "'SF Mono','Menlo','Monaco','Consolas',monospace";
 
@@ -41,6 +42,11 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
   const [status, setStatus] = useState(block.status);
   const [createdId, setCreatedId] = useState(block.created_session_id);
   const [error, setError] = useState<string | undefined>(block.error);
+  // The permission clamp refused the spawn: the agent would run with more
+  // permissions than the agent that asked. Create then reads "Create anyway
+  // in <mode>", and the user's click is the approval the server needs.
+  const [refused, setRefused] = useState(!!block.clamp_refused);
+  const mode = d.permission_mode || "default";
 
   const set = (patch: Partial<SpawnSpecDraft>) => setD((prev) => ({ ...prev, ...patch }));
   const projectCandidates =
@@ -62,11 +68,17 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
     setStatus("creating");
     setError(undefined);
     try {
-      const s = await spawnSession({ ...d, use_worktree: !!d.use_worktree });
+      const s = await spawnSession({
+        ...d,
+        use_worktree: !!d.use_worktree,
+        ...(refused ? { override_clamp: true } : {}),
+      });
       setCreatedId(s.id as string);
       setStatus("created");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setError(message);
+      if (message.includes("permission clamp")) setRefused(true);
       setStatus("failed");
     }
   }
@@ -143,14 +155,33 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
           {/* Context line: which agent this folder is for. Everything else
               (provider/model/perm/task) is already resolved in the draft. */}
           <div style={{ fontSize: 12, color: "#c4c4c4", lineHeight: 1.5 }}>
-            {d.title || "Agent"} · {d.tool || "auto provider"}
-            {taskPreview ? (
+            {d.title || "Agent"} · {d.tool || "auto provider"} · in{" "}
+            <span style={{ fontFamily: MONO, color: refused ? "#e0706a" : "#c4c4c4" }}>{mode}</span> mode
+            {taskPreview && !refused ? (
               <span style={{ color: "#6a6a6a" }}>
                 {" — "}
                 {taskPreview.length > 90 ? `${taskPreview.slice(0, 90)}…` : taskPreview}
               </span>
             ) : null}
           </div>
+
+          {/* "Create anyway" overrides the clamp, so the card shows exactly
+              what it approves: where, with what, in which mode, and the
+              agent-written task in full. */}
+          {refused && (
+            <div data-testid="spawn-approval" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ fontSize: 11.5, color: "#a8a8a8", lineHeight: 1.6, fontFamily: MONO }}>
+                <div>provider: {d.tool || "auto"}</div>
+                <div>model: {d.model_name || "provider default"}</div>
+                <div>template: {d.agent_template || "none"}</div>
+                <div>mode: {mode}</div>
+                {d.effort ? <div>effort: {d.effort}</div> : null}
+                <div>folder: {d.project_path || "not picked yet"}</div>
+              </div>
+              <div style={{ fontSize: 11, color: "#a8a8a8", fontWeight: 600 }}>First task</div>
+              <PermissionDetail command={d.first_task ?? ""} />
+            </div>
+          )}
 
           <button
             onClick={pickFolder}
@@ -220,7 +251,7 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
                 cursor: canCreate ? "pointer" : "default",
               }}
             >
-              {status === "creating" ? "Creating…" : "Create"}
+              {status === "creating" ? "Creating…" : refused ? `Create anyway in ${mode}` : "Create"}
             </button>
           </div>
         </div>

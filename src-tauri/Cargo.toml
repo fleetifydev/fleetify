@@ -3,6 +3,7 @@ name = "fleetify-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [lib]
 name = "fleetify_app_lib"
@@ -111,6 +112,11 @@ tauri = { version = "2", features = ["tray-icon"] }
 winreg = "0.55"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }
 
+# libc: `killpg`, so cancelling a piped sign-in (shell/pty.rs) ends the
+# binary an npm launcher script started too. Already in the lockfile.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # x11-dl: install a non-fatal X error handler (see setup() in lib.rs) — GDK
 # aborts the whole app on any async X error otherwise. Already in the
 # lockfile via tao/wry.
@@ -125,6 +131,10 @@ zbus = "5.9"
 
 [dev-dependencies]
 tempfile = "3"
+# `git::trap`, for the tests that check the shell's git calls, and, as in
+# fleetify-backend's, the guard that keeps the tests' helper runs out of the
+# developer's own Fleetify home (`fleetify_core::helper_cwd`).
+fleetify-core = { workspace = true, features = ["tokio", "tls", "test-support", "test-pinned-home"] }
 # The backend's helpers for tests (`cli_sessions::detach_pool`), for this
 # crate's tests only: resolver 2 keeps a dev-dependency's features out of a
 # normal build.

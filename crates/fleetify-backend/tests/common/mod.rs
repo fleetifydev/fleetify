@@ -3,9 +3,9 @@
 //! test file pulls it in with `mod common;`.
 //!
 //! It sets no environment variables: each test still sets the ones it needs
-//! (`FLEET_DB_URL`, `FLEETIFY_NOAUTH`, …) before it starts a server, and the
-//! ones `serve()` sets (`FLEETIFY_BACKEND_URL`, `FLEETIFY_INTERNAL_SECRET`)
-//! are there once a start returns.
+//! (`FLEET_DB_URL`, `FLEETIFY_NOAUTH`, …) before it starts a server. The
+//! internal secret and the bound URL come from
+//! `fleetify_backend::services::internal_auth`, not the environment.
 
 // Each test binary compiles its own copy and uses only some of it.
 #![allow(dead_code)]
@@ -15,6 +15,16 @@ use std::time::Duration;
 
 use fleetify_backend::access::{ApiToken, API_TOKEN_HEADER};
 use fleetify_backend::{ServeOptions, ServerHandle};
+
+/// Point `FLEETIFY_HOME` at a temp folder of this test binary's own, for as
+/// long as it runs: what the backend writes there (its device id, the
+/// telemetry outbox, the helper folder) never lands in the developer's home.
+/// Call it with the other variables, before a server starts.
+pub fn pin_fleetify_home() {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| tempfile::tempdir().expect("a temp dir"));
+    std::env::set_var("FLEETIFY_HOME", home.path());
+}
 
 /// A running backend. Dropping it shuts the server down, so keep it alive
 /// while the test sends requests.

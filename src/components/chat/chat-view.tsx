@@ -1,4 +1,6 @@
 import { useEffect, useRef, useCallback, useState, useMemo, memo, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { providerName } from "@/components/ui/provider-logo";
 import Lenis from "lenis";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError } from "@/stores/chat-store";
@@ -8,7 +10,7 @@ import { MessageContent, StreamingMessage } from "./message-content";
 import { CompactionPill } from "./compaction-pill";
 import { ContainerSetupPill } from "./container-setup-pill";
 import { PermissionDialog } from "./permission-dialog";
-import { paneOwnsInput } from "./pane-session-context";
+import { PaneSessionProvider, paneOwnsInput } from "./pane-session-context";
 import { CursorQuestionCard } from "./cursor-question-card";
 import { CursorPlanCard } from "./cursor-plan-card";
 import { SessionToolbar } from "./session-toolbar";
@@ -18,6 +20,9 @@ import { parseStoredMessage } from "@/lib/session-messages";
 import { attachToolResults } from "@/lib/tool-results";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
+import { neutralizeDirectives } from "@/lib/directives";
+import { introNameFrom, renameSession } from "@/lib/session-titles";
+import { runGoalOnFreshAgent } from "@/lib/fleet-hub";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
@@ -25,7 +30,7 @@ import { useMarkViewed } from "@/hooks/use-mark-viewed";
 import { isTerminalLinked, isRosterEligible } from "@/lib/cli-sessions";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
 import { providers } from "@/lib/providers-api";
-import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
+import { lineupUnverified, useDiscoveredModelsStore } from "@/stores/discovered-models-store";
 import { resolveSessionModel, sendBlockMessage } from "@/lib/model-resolution";
 import { isSessionEstablished, markSessionEstablished } from "@/lib/session-established";
 import { FleetDecisionCard } from "./fleet-decision-card";
@@ -34,11 +39,16 @@ import { BatchProgressCard } from "@/components/dashboard/fleet-panel/batch-prog
 import { useFleetStore, AUTO_CHAIN_CAP } from "@/stores/fleet-store";
 import { OpenInMenu } from "@/components/layout/open-in-menu";
 import { isLandingLayout } from "./landing-layout";
+import { FleetRoots } from "@/components/fleet/fleet-roots";
+import { FleetCockpit, FleetConversation } from "@/components/fleet/cockpit";
+import { useFleetDive } from "@/components/fleet/dive-store";
 import { PanelLeft, PanelRight, Trash2, X, Check, GitCompareArrows, ListTodo, Terminal as TerminalIcon, Play, FolderOpen, Layers, Copy, GitBranch, Sparkles, HelpCircle, Globe, Scissors, Loader2 } from "lucide-react";
 import type { ContentBlock, ChatMessage } from "@/types/chat";
 import type { Session } from "@/types/session";
 import type { WorkspaceView } from "@/stores/app-store";
 import { isViewSelectable } from "@/components/workspace/view-gate";
+import { openExternalUrl } from "@/lib/links";
+import { useFleetDemo } from "@/components/fleet/demo-fleet";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
  *  was an inline IIFE inside ChatView, which re-renders on every
@@ -201,7 +211,7 @@ export function usePaneEscapeToStop(
   useEscapeToStop(surface, streaming && ownsEscape, onStop);
 }
 
-export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
+export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   /** When set, this ChatView instance is rendering inside a split-
    *  pane grid and is bound to THIS sessionId rather than the global
    *  activeSessionId. The store's activeSessionId still drives the
@@ -215,6 +225,10 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
   /** Click handler for the pane's close button — only rendered
    *  when this ChatView is inside the split grid. */
   onClosePane?: () => void;
+  /** Rendered inside a surface that has its own header: this view's header steps aside. `true` hides its
+   *  composer too (Fleet's own conversation, written in Fleet's composer); "header" keeps it (an agent dived
+   *  into on Fleet's map keeps everything its own chat has: the branch strip, mode, model, attachments). */
+  bare?: boolean | "header";
 } = {}) {
   // ── Granular app-store selectors ──
   // Was: a single destructure of useAppStore() — Zustand returns the
@@ -966,20 +980,25 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
       const session = useAppStore.getState().sessions.find((s) => s.id === sessionId);
       if (session && session.tool !== "auto") {
         const tiles = (await providers.listCatalog()).tiles ?? [];
+        const discovered = useDiscoveredModelsStore.getState().models;
         const groups = buildPickerGroups(
           tiles,
           tiles.filter((t) => t.spec.kind === "cli" && t.connected).map((t) => t.spec.id),
-          useDiscoveredModelsStore.getState().models,
+          discovered,
         );
         const dispatchTool = resolveDispatchTool(session.tool);
-        const provModels = groups.find((g) => g.id === dispatchTool)?.models ?? [];
+        // An agent whose live lineup isn't known yet (no picker opened since
+        // launch) has only its static fallback to heal against: proceed with
+        // the session's own pick ("unverified") rather than undo it.
+        const unverified = lineupUnverified(dispatchTool, discovered);
+        const provModels = unverified ? [] : (groups.find((g) => g.id === dispatchTool)?.models ?? []);
         // providerKnownEmpty: only assert when the provider tile EXISTS and is
         // connected but the resolved group has no models — i.e. we genuinely
         // know the provider yet have nothing to heal to. Otherwise leave false
         // so resolveSessionModel reports "unverified" (fail-open) on an empty
         // list (cold-start race / transient discovery miss) and we never block.
         const tile = tiles.find((t) => t.spec.id === dispatchTool);
-        const providerKnownEmpty = !!tile && tile.connected && provModels.length === 0;
+        const providerKnownEmpty = !unverified && !!tile && tile.connected && provModels.length === 0;
         const r = resolveSessionModel(session.model_name ?? null, provModels, { providerKnownEmpty });
         if (r.status === "healed") {
           // Persist the corrected model the same way the toolbar picker does
@@ -1112,6 +1131,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             // and wait for "Dispatch all".
             if (auto && p.dispatches.length > 0) {
               setDelegatePhase("tracking");
+              // Fired unseen, so unapproved: the backend clamps it against
+              // the Staff Agent's mode.
               delegateFleet(p.dispatches)
                 .then(r => setActiveBatch(r.batch_id))
                 .catch(() => setDelegatePhase("preview"));
@@ -1344,12 +1365,15 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // that is open in a terminal right now, and nothing of one that was only
     // surfaced from a terminal, which the user has not brought into Fleetify.
     // Fleet picks the agents it gives work to from this block, by id.
+    // Titles and folder names are agent-chosen text (a spawned agent names
+    // itself), so they go in with their double brackets neutralised: no
+    // directive can ride in the block for Fleet to repeat.
     const rosterSessions = currentAgentSessions.filter(isRosterEligible);
     const statusLines = rosterSessions.map(s => {
       const folder = s.project_path
         ? (folderName(s.project_path) || s.project_path)
         : "none";
-      return `- ${s.title} (id: ${s.id}, project: ${folder}, status: ${s.status ?? "idle"})`;
+      return `- ${neutralizeDirectives(s.title)} (id: ${s.id}, project: ${neutralizeDirectives(folder)}, status: ${s.status ?? "idle"})`;
     }).join("\n");
     const statusSnapshot = rosterSessions.length > 0
       ? `\n\n---\n[FLEET STATUS]\n${statusLines}\n[END STATUS]`
@@ -1627,7 +1651,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // session appears in the sidebar immediately. The auto-intro-
     // response watcher below replaces it with the agent's parsed
     // name once the response lands.
-    const folderTitle = folderName(activeSession.project_path) || "Session";
+    // A title Fleetify makes goes in neutralised: the backend refuses one
+    // with double brackets, and titles go into Fleet's prompts.
+    const folderTitle = neutralizeDirectives(folderName(activeSession.project_path) || "Session");
     updateSession(activeSessionId, { title: folderTitle });
     apiUpdateSession(activeSessionId, { title: folderTitle }).catch(() => {});
 
@@ -1651,9 +1677,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // them. They use the typewriter helper → land char-by-char.
     const sid = activeSessionId;
     const provider = activeSession.tool || "claude-code";
-    const modelLabel = activeSession.model_name
-      ? (WELCOME_MODEL_LABELS[activeSession.model_name] || activeSession.model_name)
-      : "default model";
+    const modelId = activeSession.model_name;
+    const modelLabel = modelId ? (WELCOME_MODEL_LABELS[modelId] || modelId) : "default model";
     const permLabelMap: Record<string, string> = {
       default: "Ask permission",
       acceptEdits: "Auto-accept edits",
@@ -1661,7 +1686,13 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
       plan: "Plan only",
     };
     const permLabel = permLabelMap[activeSession.permission_mode] || activeSession.permission_mode;
-    const providerCap = provider.charAt(0).toUpperCase() + provider.slice(1);
+    const known = providerName(provider);
+    const providerCap = known !== "Custom" ? known : provider.charAt(0).toUpperCase() + provider.slice(1);
+    // `default` is the picker's "whatever the agent is set up with", not an id.
+    const agentLabel =
+      modelId === "default"
+        ? `**${providerCap}** on its configured model`
+        : `**${providerCap} ${modelLabel}**`;
 
     const ctxId = `welcome-ctx-${sid}`;
     const peekId = `welcome-peek-${sid}`;
@@ -1673,7 +1704,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     });
     typeOutAssistantMessage(
       sid, ctxId,
-      `Working in **${folderTitle}** with **${providerCap} ${modelLabel}** · ${permLabel}.`,
+      `Working in **${folderTitle}** with ${agentLabel} · ${permLabel}.`,
       14,
     );
 
@@ -1955,11 +1986,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
         timestamp: new Date().toISOString(),
       });
       const projectName = folderName(fresh.project_path) || "your project";
+      const known = providerName(fresh.tool);
       const providerLabel =
-        fresh.tool === "claude-code" ? "Claude Code"
-        : fresh.tool === "codex-cli" ? "Codex"
-        : fresh.tool === "kimi-code" ? "Kimi Code"
-        : fresh.tool.charAt(0).toUpperCase() + fresh.tool.slice(1);
+        known !== "Custom" ? known : fresh.tool.charAt(0).toUpperCase() + fresh.tool.slice(1);
       const text = `Ready when you are — I'll be working in **${projectName}** with **${providerLabel}**. What would you like to do?`;
       typeOutAssistantMessage(did, welcomeId, text, 14);
     }, 10_000);
@@ -1996,13 +2025,10 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
         ? [(b as { text: string }).text]
         : [])
       .join("\n");
-    const match = text.match(/\*\*([^*\n]{1,60})\*\*/);
-    if (match && match[1]) {
-      const name = match[1].trim();
-      if (name && name !== activeSession?.title) {
-        updateSession(activeSessionId, { title: name });
-        apiUpdateSession(activeSessionId, { title: name }).catch(() => {});
-      }
+    const name = introNameFrom(text);
+    if (name && name !== activeSession?.title) {
+      updateSession(activeSessionId, { title: name });
+      apiUpdateSession(activeSessionId, { title: name }).catch(() => {});
     }
     autoIntroTitleParsedRef.current.add(activeSessionId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2117,11 +2143,53 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
   // are hidden from the sidebar list. They shouldn't show up in the
   // active-fleet count either. Match the sidebar filter rule
   // (chat-view <-> sidebar.tsx must agree on what counts).
+  // the make-believe fleet (⌘K → Demo, development builds): fake agents shown on Fleet's map only
+  const demoSessions = useFleetDemo(s => s.sessions);
   const agentSessions = sessions.filter(s =>
     s.id !== staffSessionId
     && !(s as Session & { archived_at?: string | null }).archived_at
     && (s.title || "").trim() !== "New chat"
   );
+  // Fleet's home: with agents to show, the empty Fleet chat opens on the orbit
+  // map instead of the centred headline; the composer docks below it.
+  // Fleet's map stays while the user talks to Fleet itself: its replies show on the map, under the hub.
+  // The header's Map / Chat switch shows the full Fleet conversation instead.
+  const [fleetView, setFleetViewState] = useState<"map" | "chat">(() => { try { return localStorage.getItem("fleet:view") === "chat" ? "chat" : "map"; } catch { return "map"; } });
+  const setFleetView = (v: "map" | "chat") => { setFleetViewState(v); try { localStorage.setItem("fleet:view", v); } catch { /* the choice just isn't remembered */ } };
+  const hasFleetMap = isControlCenter && !isComposing && agentSessions.length > 0;
+  const orbit = hasFleetMap && fleetView === "map";
+  // Fleet puts its own toolbars into this header, in line with the title, the way a chat's header holds its controls
+  const [fleetHeadLeft, setFleetHeadLeft] = useState<HTMLDivElement | null>(null);
+  const [fleetHeadRight, setFleetHeadRight] = useState<HTMLDivElement | null>(null);
+  const [fleetHeadMid, setFleetHeadMid] = useState<HTMLDivElement | null>(null);
+  // the card picked on Fleet: the composer then talks to that agent, and the card's bar docks on the composer
+  const [fleetTarget, setFleetTarget] = useState<{ ids: string[]; label: string } | null>(null);
+  // stable, and a no-op when nothing changed: Fleet reports its target from an effect
+  const onFleetTarget = useCallback((ids: string[] | null, label: string) => setFleetTarget(prev => {
+    const key = ids?.join(",") ?? "";
+    if ((prev?.ids.join(",") ?? "") === key && (prev?.label ?? "") === label) return prev;
+    return { ids: ids ?? [], label };
+  }), []);
+  const [fleetDock, setFleetDock] = useState<HTMLDivElement | null>(null);
+  // a session entered from the map: its full chat opens beside the map, and the map stays
+  const [fleetPanel, setFleetPanel] = useState<string | null>(null);
+  /** dived into an agent (or into Fleet's own conversation): the header becomes that page's header */
+  const fleetDived = orbit && !!fleetPanel;
+  // the app's right panel shows the agent dived into; a sub-agent picked there dives into it
+  // (only the map's own chat view: a chat shown inside a pane or the cockpit leaves it alone)
+  useEffect(() => {
+    if (!orbit) return;
+    useFleetDive.getState().set(fleetPanel && fleetPanel !== "fleet" ? fleetPanel : null);
+    return () => useFleetDive.getState().set(null);
+  }, [orbit, fleetPanel]);
+  useEffect(() => {
+    const dive = (e: Event) => { const id = (e as CustomEvent<string>).detail; if (id) setFleetPanel(id); };
+    window.addEventListener("fleet:dive", dive);
+    return () => window.removeEventListener("fleet:dive", dive);
+  }, []);
+  const target = orbit && fleetTarget?.ids.length ? fleetTarget : null;
+  // the hub selected: the composer talks to Fleet itself
+  const fleetFocused = orbit && !target && fleetTarget?.label === "Fleet";
 
   // When Fleet is open, pre-load messages for ALL agents in the background
   // so IdleRow and RunningPanel can show last activity without user navigating.
@@ -2164,10 +2232,12 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             into the messages below. No blur, no mask, no overlay. */}
         <div className="drag-region" style={{
           height: 44, flexShrink: 0, position: "relative", zIndex: 2,
-          display: "flex", alignItems: "center", justifyContent: "space-between",
+          display: bare ? "none" : "flex", alignItems: "center", justifyContent: "space-between",
           padding: "0 16px",
           background: "var(--card)",
         }}>
+          {/* Fleet's island sits in the middle of the header, over the map */}
+          {orbit && !fleetDived && <div ref={setFleetHeadMid} className="fr-head-mid" />}
           {/* ── Symmetric layout when sidebar is collapsed ──
               Traffic lights: 12px circles at chat-x: 28/48/68
               (centers), 8px edge-to-edge gap. Green right edge x:74.
@@ -2220,7 +2290,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                 same context the user sees in the sidebar. The previous
                 version showed nothing but the title — high-traffic
                 surface, zero information density. */}
-            {isControlCenter ? (
+            {fleetDived ? null : isControlCenter ? (
               // Fleet hub: fixed "Fleet" label, no pencil affordance,
               // no rename. The Fleet hub is the command center — its
               // identity isn't a per-session title the user owns, so
@@ -2249,8 +2319,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                       return;
                     }
                     if (activeSessionId) {
-                      updateSession(activeSessionId, { title: next });
-                      apiUpdateSession(activeSessionId, { title: next }).catch(() => {});
+                      // A rename the backend refuses (a title with [[ or ]])
+                      // is undone, and the chat says why.
+                      void renameSession(activeSessionId, activeSession.title, next);
                     }
                   }}
                 />
@@ -2264,6 +2335,13 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                 {/* SessionRoutingChip removed — too noisy above chat */}
               </>
             )}
+            {hasFleetMap && !fleetDived && (
+              <div className="fr-viewswitch" role="tablist" aria-label="Fleet view">
+                <button type="button" role="tab" aria-selected={fleetView === "map"} className={fleetView === "map" ? "is-on" : undefined} onClick={() => setFleetView("map")}>Map</button>
+                <button type="button" role="tab" aria-selected={fleetView === "chat"} className={fleetView === "chat" ? "is-on" : undefined} onClick={() => setFleetView("chat")}>Chat</button>
+              </div>
+            )}
+            {orbit && <div ref={setFleetHeadLeft} className="fr-head-slot" />}
             {/* Fleet hub: header reads as empty wordmark space — the
                 "Fleet" label + running/idle stat strip were removed
                 per the user. The right Fleet panel carries identity
@@ -2275,6 +2353,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                 inherited IBtn's default 30×30 which made them look
                 visibly larger than the PanelLeft toggle on the left
                 edge of the same row. */}
+            {orbit && <div ref={setFleetHeadRight} className="fr-head-slot" />}
             <OpenInMenu projectPath={
               isControlCenter ? null
               : isComposing ? (composer.projectPath || null)
@@ -2302,7 +2381,25 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                 sense when a workspace is attached to an active agent.
                 Agent session → full PanelViewMenu picker.
                 Pane mode follows the pane's own right-state. */}
-            {isControlCenter ? (
+            {fleetDived && fleetPanel !== "fleet" ? (() => {
+              // dived into an agent on Fleet's map: the same picker its own chat has, for that agent's workspace in the right panel
+              const sid = fleetPanel as string;
+              return (
+                <PanelViewMenu
+                  sessionId={sid}
+                  withAgent
+                  open={rightPanelOpen}
+                  activeViews={paneViewsById[sid] ?? []}
+                  onToggle={toggleRightPanel}
+                  onSelectView={(v) => { paneAddView(sid, v); if (!useAppStore.getState().rightPanelOpen) toggleRightPanel(); }}
+                  onRemoveView={(v) => {
+                    const left = (paneViewsById[sid] ?? []).filter(x => x !== v);
+                    paneRemoveView(sid, v);
+                    if (!left.length && useAppStore.getState().rightPanelOpen) toggleRightPanel();
+                  }}
+                />
+              );
+            })() : isControlCenter ? (
               <IBtn
                 onClick={toggleRightPanel}
                 title={rightPanelOpen ? "Hide Fleet panel" : "Show Fleet panel"}
@@ -2388,7 +2485,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             messages 0). Pointer-events: none so it doesn't intercept
             scroll/clicks meant for the messages. */}
         <div aria-hidden style={{
-          position: "absolute", left: 0, right: 0, top: 44,
+          position: "absolute", left: 0, right: 0, top: bare ? 0 : 44,
           height: 16, zIndex: 1, pointerEvents: "none",
           background: "linear-gradient(to bottom, var(--card) 0%, color-mix(in srgb, var(--card) 60%, transparent) 50%, transparent 100%)",
         }} />
@@ -2420,20 +2517,32 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             All four flex-grows + the headline transition over 0.3s. None of
             these elements unmount on the switch, so React keeps every node
             (including ChatInput) stable. */}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, position: orbit ? "relative" : undefined }}>
           {/* Top spacer — pushes the centered block down in landing,
               collapses to nothing in normal mode. Always present. */}
-          <div style={{ flex: landing ? 1 : 0, transition: "flex-grow 0.3s ease", flexShrink: 0 }} aria-hidden />
+          <div style={{ flexGrow: landing && !orbit ? 1 : 0, flexShrink: 0, flexBasis: "0%", transition: "flex-grow 0.3s ease" }} aria-hidden />
+          {/* Fleet's canvas fills the column (absolute, see .fr-map); this spacer holds the composer at the bottom */}
+          {orbit && <div style={{ flex: 1 }} aria-hidden />}
+          {orbit && fleetPanel === "fleet" && effectiveSessionId && (
+            <FleetConversation onClose={() => setFleetPanel(null)} busy={isStreaming} head={{ left: fleetHeadLeft, right: fleetHeadRight }}
+              chat={<PaneSessionProvider sessionId={effectiveSessionId}><ChatView key="fleet-conversation" paneSessionId={effectiveSessionId} bare /></PaneSessionProvider>} />
+          )}
+          {orbit && fleetPanel && fleetPanel !== "fleet" && agentSessions.some(s => s.id === fleetPanel) && (
+            <FleetCockpit session={agentSessions.find(s => s.id === fleetPanel)!} onClose={() => setFleetPanel(null)} head={{ left: fleetHeadLeft, right: fleetHeadRight }}
+              chat={<PaneSessionProvider sessionId={fleetPanel}><ChatView key={fleetPanel} paneSessionId={fleetPanel} bare="header" /></PaneSessionProvider>} />
+          )}
+          {orbit && <FleetRoots sessions={demoSessions.length ? [...agentSessions, ...demoSessions] : agentSessions} onOpen={setFleetPanel} onLeave={(id) => useAppStore.getState().setActiveSession(id)} panelId={fleetPanel} head={{ left: fleetHeadLeft, right: fleetHeadRight, mid: fleetHeadMid }} dock={fleetDock}
+            onTarget={onFleetTarget} fleetSessionId={isControlCenter ? effectiveSessionId : null} />}
           {/* Headline — fades + collapses out of the flow when leaving
               landing. maxHeight gives the height collapse something to
               animate; overflow hidden clips it as it shrinks. */}
           <div
-            aria-hidden={!landing}
+            aria-hidden={!landing || orbit}
             style={{
               flexShrink: 0,
               overflow: "hidden",
-              opacity: landing ? 1 : 0,
-              maxHeight: landing ? 80 : 0,
+              opacity: landing && !orbit ? 1 : 0,
+              maxHeight: landing && !orbit ? 80 : 0,
               transform: landing ? "none" : "translateY(-6px)",
               transition: "opacity 0.25s ease, max-height 0.3s ease, transform 0.3s ease",
               pointerEvents: landing ? "auto" : "none",
@@ -2449,7 +2558,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
           <div
             ref={scrollRef}
             data-chat-scroll="1"
-            style={{ flex: landing ? 0 : 1, transition: "flex-grow 0.3s ease", overflowY: "auto", overflowX: "hidden", overscrollBehavior: "none", minHeight: 0 }}
+            style={{ flex: landing || orbit ? 0 : 1, display: orbit ? "none" : undefined, transition: "flex-grow 0.3s ease", overflowY: "auto", overflowX: "hidden", overscrollBehavior: "none", minHeight: 0 }}
             onContextMenu={(e) => {
                 const sel = window.getSelection()?.toString().trim() ?? "";
                 if (!sel) return;
@@ -2510,12 +2619,19 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
               max-width transition has two animatable endpoints — the chat
               column is narrower than 2000px in practice, so it reads as
               full-width while still easing. */}
-          <div style={{
+          <div data-fleet-composer={orbit ? "1" : undefined} style={{
+            // Fleet's own conversation is read here and written in Fleet's composer
+            ...(bare === true ? { display: "none" } : {}),
             width: "100%",
-            maxWidth: landing ? 720 : 2000,
+            // on Fleet's map it keeps one width: it must not jump wider once Fleet has a conversation
+            maxWidth: landing || orbit ? 720 : 2000,
             margin: "0 auto",
-            paddingInline: landing ? 24 : 0,
-            transition: "max-width 0.3s ease, padding 0.3s ease",
+            paddingInline: landing || orbit ? 24 : 0,
+            ...(orbit ? {} : { transition: "max-width 0.3s ease, padding 0.3s ease" }),
+            // on Fleet the canvas runs under the composer, which floats above it
+            ...(orbit ? { position: "relative" as const, zIndex: fleetPanel ? 9 : 2 } : {}),
+            // dived into an agent, the agent's own composer takes over: Fleet's fades out of the way and comes back on the way out
+            ...(orbit && fleetPanel && fleetPanel !== "fleet" ? { position: "absolute" as const, left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: "none" as const, visibility: "hidden" as const, transition: "opacity .18s ease, visibility 0s .18s" } : orbit ? { opacity: 1, visibility: "visible" as const, transition: "opacity .25s ease .15s, max-width 0.3s ease, padding 0.3s ease" } : {}),
           }}>
             {activeSession && <ExternalStatusLine session={activeSession} />}
             <ChatInput
@@ -2529,7 +2645,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
               // discards A's draft instead of preserving it. Acceptable
               // — that's the standard mental model for chat apps.
               key={effectiveSessionId ?? "fleet-empty"}
-              onSend={isControlCenter ? handleStaffSend : handleAgentSend}
+              headSlot={orbit ? setFleetDock : undefined}
+              hideModel={!!target}
+              onSend={target ? (text, attachments) => { for (const id of target.ids) void wsManager.send(id, text, attachments); } : isControlCenter ? handleStaffSend : handleAgentSend}
               // Empty-hub / compose source picker — the composer's "+"
               // (and the empty-landing affordance) spawns a draft agent
               // and deep-links the toolbar into the matching source tab.
@@ -2551,9 +2669,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
           // the pane that owns input.
           paneIdx={paneIdx}
           permissionRequest={permissionRequest && permissionRequest.tool_name !== "AskUserQuestion" ? permissionRequest : null}
-          onPermissionAllow={effectiveSessionId ? (id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false, toolName) : undefined}
-          onPermissionAllowAlways={effectiveSessionId ? (id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true, toolName) : undefined}
-          onPermissionDeny={effectiveSessionId ? (id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false, toolName) : undefined}
+          onPermissionAllow={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false) : undefined}
+          onPermissionAllowAlways={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true) : undefined}
+          onPermissionDeny={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false) : undefined}
           placeholder={
             askQuestion
               ? "Type a custom answer…  or pick an option above"
@@ -2567,6 +2685,10 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                 : permissionRequest.tool_name === "ExitPlanMode" || permissionRequest.tool_name === "EnterPlanMode"
                   ? "Review the plan above to continue…"
                   : "Approve or deny above to continue…"
+              : target
+                ? `Message ${target.label}…`
+              : fleetFocused
+                ? "Tell Fleet what to do: start a session, hand off a task, check on an agent…"
               : isControlCenter
                 ? fleetGlobalMode === "auto"
                   ? "Describe a goal — Fleet plans and dispatches it across your agents…"
@@ -2728,9 +2850,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                 <PermissionDialog
                   request={permissionRequest}
                   paneIdx={paneIdx}
-                  onAllow={(id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false, toolName)}
-                  onAllowAlways={(id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true, toolName)}
-                  onDeny={(id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false, toolName)}
+                  onAllow={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false)}
+                  onAllowAlways={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true)}
+                  onDeny={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false)}
                 />
               ) : null}
               {cursorQuestion && effectiveSessionId ? (
@@ -2797,7 +2919,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                         titleFor={(id) => agentSessions.find(s => s.id === id)?.title ?? id}
                         onConfirm={(dispatches) => {
                           setDelegatePhase("tracking");
-                          delegateFleet(dispatches)
+                          // The user's own "Dispatch all": an approved plan.
+                          delegateFleet(dispatches, { approved: true })
                             .then(r => setActiveBatch(r.batch_id))
                             .catch(() => setDelegatePhase("preview"));
                         }}
@@ -2829,14 +2952,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                                   : window.prompt("Project folder path");
                                 if (!folder) return;
                                 setDelegatePhase("planning");
-                                const agent = await createSession({
-                                  title: folderName(folder) || "Fleet Agent",
-                                  project_path: folder,
-                                  tool: "claude-code",
-                                  permission_mode: "bypassPermissions",
-                                });
-                                const r = await delegateFleet([{ target_id: agent.id, task: delegateGoal }]);
-                                setActiveBatch(r.batch_id);
+                                // The user's own click: an approved batch.
+                                setActiveBatch(await runGoalOnFreshAgent(folder, delegateGoal));
                                 setDelegatePhase("tracking");
                               } catch {
                                 setDelegatePhase("preview");
@@ -2939,7 +3056,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
               composer. Always present (mirrors the top spacer) so it can
               animate flex-grow 1→0 in lockstep; collapses to nothing in
               normal mode. */}
-          <div style={{ flex: landing ? 1 : 0, transition: "flex-grow 0.3s ease", flexShrink: 0 }} aria-hidden />
+          <div style={{ flexGrow: landing && !orbit ? 1 : 0, flexShrink: 0, flexBasis: "0%", transition: "flex-grow 0.3s ease" }} aria-hidden />
         </div>
       </div>
       {chatCtxMenu && (
@@ -3056,7 +3173,7 @@ export function ChatContextMenu({ x, y, text, sessionId, onClose }: {
       <Sep />
       <Row icon={Globe} label="Search online" onClick={() => {
         const url = `https://www.google.com/search?q=${encodeURIComponent(text)}`;
-        (window as unknown as { electronAPI?: { openExternal?: (u: string) => void } }).electronAPI?.openExternal?.(url);
+        openExternalUrl(url);
         onClose();
       }} />
     </div>
@@ -3346,9 +3463,13 @@ const PANEL_VIEWS: {
 
 /** Exported for tests. */
 export function PanelViewMenu({
-  open, activeViews, onSelectView, onRemoveView,
+  open, activeViews, onSelectView, onRemoveView, sessionId, withAgent,
 }: {
   open: boolean;
+  /** the session whose workspace this picks for, when it is not the active one (an agent dived into on Fleet's map) */
+  sessionId?: string | null;
+  /** list the Agent view too: on Fleet every view of the agent can be opened by hand */
+  withAgent?: boolean;
   activeViews: WorkspaceView[];
   /** Kept for back-compat with callers that still pass an onToggle.
    *  The "Close panel" footer was dropped — toggling open/closed is
@@ -3360,15 +3481,22 @@ export function PanelViewMenu({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  // the menu opens in a layer of its own, above everything: a page laid over the chat (Fleet's) must not cover it
+  const [at, setAt] = useState<{ top: number; right: number } | null>(null);
   // Read straight from the store rather than plumbing two more props through
   // the pane/global branch at the call site — the menu is the only consumer.
-  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const storeActiveId = useAppStore((s) => s.activeSessionId);
+  const activeSessionId = sessionId ?? storeActiveId;
   const staffSessionId  = useAppStore((s) => s.staffSessionId);
+  const views: typeof PANEL_VIEWS = withAgent ? [...PANEL_VIEWS, { id: "process", label: "Agent", Icon: Sparkles }] : PANEL_VIEWS;
 
   useEffect(() => {
     if (!menuOpen) return;
     const click = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setMenuOpen(false);
+      const t = e.target as Node;
+      if (wrapRef.current?.contains(t) || menuRef.current?.contains(t)) return;
+      setMenuOpen(false);
     };
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -3392,8 +3520,8 @@ export function PanelViewMenu({
   return (
     <div ref={wrapRef} style={{ position: "relative", display: "flex" }}>
       <button
-        onClick={() => setMenuOpen(v => !v)}
-        onContextMenu={(e) => { e.preventDefault(); setMenuOpen(v => !v); }}
+        onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setAt({ top: r.bottom + 5, right: window.innerWidth - r.right }); setMenuOpen(v => !v); }}
+        onContextMenu={(e) => { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); setAt({ top: r.bottom + 5, right: window.innerWidth - r.right }); setMenuOpen(v => !v); }}
         title="Open panel section"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
@@ -3413,11 +3541,12 @@ export function PanelViewMenu({
         <PanelRight size={14} />
       </button>
 
-      {menuOpen && (
+      {menuOpen && at && createPortal(
         <div
+          ref={menuRef}
           role="menu"
           style={{
-            position: "absolute", top: "calc(100% + 5px)", right: 0,
+            position: "fixed", top: at.top, right: at.right,
             minWidth: 198, zIndex: 1000,
             background: "var(--popover)",
             border: "1px solid var(--c-brd2)",
@@ -3428,7 +3557,7 @@ export function PanelViewMenu({
             animation: "fleetMenuIn 0.12s cubic-bezier(0.4, 0, 0.2, 1)",
           }}
         >
-          {PANEL_VIEWS.filter(v => isViewSelectable(v.id, activeSessionId, staffSessionId))
+          {views.filter(v => isViewSelectable(v.id, activeSessionId, staffSessionId))
             .map(({ id, label, Icon, shortcut }) => {
             const active = open && activeViews.includes(id);
             return (
@@ -3489,7 +3618,8 @@ export function PanelViewMenu({
               </button>
             );
           })}
-        </div>
+        </div>,
+        document.body,
       )}
 
       <style>{`

@@ -20,6 +20,27 @@ pub enum ContainerSupport {
     Unsupported(&'static str),
 }
 
+/// A file that holds a CLI's sign-in, for the opt-in copy into a container
+/// (Tier B, see `credentials`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CredentialFile {
+    /// Where this machine keeps it, relative to the host's home.
+    pub host: &'static str,
+    /// Where the CLI reads it inside a Linux container, relative to the
+    /// container user's `$HOME`.
+    pub container: &'static str,
+}
+
+impl CredentialFile {
+    /// A file kept at the same home-relative path on both sides.
+    const fn at(path: &'static str) -> Self {
+        Self {
+            host: path,
+            container: path,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ProviderContainerSpec {
     /// The binary name **inside** the container. Never a host-resolved path:
@@ -32,9 +53,12 @@ pub struct ProviderContainerSpec {
     /// because the container replaced the sandbox the CLI would have built
     /// for itself. Appended to the provider's normal args.
     pub sandbox_args: &'static [&'static str],
-    /// `$HOME`-relative directory holding this CLI's credentials, for the
-    /// opt-in scoped mount (Tier B). Relative on both sides of the boundary.
-    pub credential_home: Option<&'static str>,
+    /// The files holding this CLI's sign-in, for the opt-in copy (Tier B),
+    /// as the provider catalog's sign-in indicators name them
+    /// (`providers::catalog`, verified against each CLI). Files, never the
+    /// folder around them: that folder also holds the settings, hooks and
+    /// MCP config the CLI runs commands from.
+    pub credential_files: &'static [CredentialFile],
     /// Shell command that installs this CLI inside a container Fleetify
     /// provisioned, for the auto-install step. Sourced from each bridge's
     /// own "not found" error message — the same command we already tell
@@ -61,6 +85,60 @@ pub struct ProviderContainerSpec {
 /// where an argv flag would simply be ignored.
 pub const CODEX_CONTAINER_SANDBOX: &str = "danger-full-access";
 
+/// Cursor's tokens: `%APPDATA%\Cursor\auth.json` on Windows and
+/// `~/.config/cursor/auth.json` on Linux. macOS keeps them in the login
+/// keychain, so there is no file to copy from a Mac. Inside a Linux
+/// container Cursor reads the Linux path.
+const CURSOR_TOKENS: CredentialFile = CredentialFile {
+    host: if cfg!(windows) {
+        "AppData/Roaming/Cursor/auth.json"
+    } else {
+        ".config/cursor/auth.json"
+    },
+    container: ".config/cursor/auth.json",
+};
+
+/// Hermes' sign-in files. Its home is `~/.hermes`, and
+/// `%LOCALAPPDATA%\hermes` on Windows.
+const HERMES_FILES: &[CredentialFile] = &[
+    CredentialFile {
+        host: if cfg!(windows) {
+            "AppData/Local/hermes/auth.json"
+        } else {
+            ".hermes/auth.json"
+        },
+        container: ".hermes/auth.json",
+    },
+    CredentialFile {
+        host: if cfg!(windows) {
+            "AppData/Local/hermes/.env"
+        } else {
+            ".hermes/.env"
+        },
+        container: ".hermes/.env",
+    },
+    CredentialFile {
+        host: if cfg!(windows) {
+            "AppData/Local/hermes/config.yaml"
+        } else {
+            ".hermes/config.yaml"
+        },
+        container: ".hermes/config.yaml",
+    },
+];
+
+// The sign-in files each provider's copy carries. Named consts, because a
+// `const fn` call in `spec_for`'s arms would not be promoted to `'static`.
+const CLAUDE_FILES: &[CredentialFile] = &[CredentialFile::at(".claude/.credentials.json")];
+const CODEX_FILES: &[CredentialFile] = &[CredentialFile::at(".codex/auth.json")];
+const KIMI_FILES: &[CredentialFile] =
+    &[CredentialFile::at(".kimi-code/credentials/kimi-code.json")];
+const GROK_FILES: &[CredentialFile] = &[CredentialFile::at(".grok/auth.json")];
+const OPENCODE_FILES: &[CredentialFile] = &[CredentialFile::at(".local/share/opencode/auth.json")];
+const COPILOT_FILES: &[CredentialFile] = &[CredentialFile::at(".copilot/config.json")];
+const AGY_FILES: &[CredentialFile] = &[CredentialFile::at(".gemini/oauth_creds.json")];
+const CURSOR_FILES: &[CredentialFile] = &[CURSOR_TOKENS];
+
 /// The container profile for a canonical provider id, or `None` when the id
 /// is unknown. Callers must treat `None` as "refuse by name" rather than
 /// "fall through to the host argv" — running an unmapped provider through
@@ -84,7 +162,9 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             // probed container user; putting it here would break every
             // root container with an error that reads like a CLI bug.
             sandbox_args: &[],
-            credential_home: Some(".claude"),
+            // Linux and Windows keep the OAuth login here; macOS keeps it in
+            // the keychain, so there is no file to copy from a Mac.
+            credential_files: CLAUDE_FILES,
             install_sh: Some("npm install -g @anthropic-ai/claude-code"),
             support: ContainerSupport::Supported,
         },
@@ -96,7 +176,7 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             // as argv. `--sandbox` on the command line would be ignored.
             // See CODEX_CONTAINER_SANDBOX for the value that actually applies.
             sandbox_args: &[],
-            credential_home: Some(".codex"),
+            credential_files: CODEX_FILES,
             install_sh: Some("npm install -g @openai/codex"),
             support: ContainerSupport::Supported,
         },
@@ -107,7 +187,7 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             // `~/.kimi-code/credentials/` (kimi-code 2.8), not `~/.kimi`.
             auth_env: &["KIMI_API_KEY", "MOONSHOT_API_KEY"],
             sandbox_args: &[],
-            credential_home: Some(".kimi-code"),
+            credential_files: KIMI_FILES,
             install_sh: Some("npm install -g @moonshot-ai/kimi-code@latest"),
             support: ContainerSupport::Supported,
         },
@@ -125,7 +205,9 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             // handshake — the same class of mistake as putting codex's
             // sandbox in argv.
             sandbox_args: &[],
-            credential_home: Some(".cursor"),
+            // The tokens, not `~/.cursor/cli-config.json`, whose `authInfo`
+            // is a cache that outlives them.
+            credential_files: CURSOR_FILES,
             install_sh: Some("curl https://cursor.com/install -fsS | bash"),
             support: ContainerSupport::Supported,
         },
@@ -135,7 +217,7 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             // non-standard name that breaks SDK integrations — never emit it.
             auth_env: &["XAI_API_KEY"],
             sandbox_args: &[],
-            credential_home: Some(".grok"),
+            credential_files: GROK_FILES,
             install_sh: Some("curl -fsSL https://x.ai/cli/install.sh | bash"),
             support: ContainerSupport::Supported,
         },
@@ -145,10 +227,10 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             sandbox_args: &[],
             // auth.json lives under the XDG *data* dir — NOT the
             // `~/.config/opencode` config home that
-            // `plugins::providers::provider_home` returns. Mounting the
-            // config home carries settings but no credentials, which fails
-            // in the confusing "logged out despite the mount" way.
-            credential_home: Some(".local/share/opencode"),
+            // `plugins::providers::provider_home` returns. The config home
+            // carries settings but no credentials, which fails in the
+            // confusing "logged out despite the copy" way.
+            credential_files: OPENCODE_FILES,
             install_sh: Some("npm install -g opencode-ai"),
             support: ContainerSupport::Supported,
         },
@@ -156,7 +238,9 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             binary: "copilot",
             auth_env: &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
             sandbox_args: &[],
-            credential_home: Some(".copilot"),
+            // Where `copilot login` keeps the token when there is no OS
+            // keychain to hold it, which is the case inside a container.
+            credential_files: COPILOT_FILES,
             install_sh: Some("npm install -g @github/copilot"),
             support: ContainerSupport::Supported,
         },
@@ -167,9 +251,10 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             auth_env: &["ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
             sandbox_args: &[],
             // Hermes keeps everything (config, keys, sessions, memory,
-            // skills) in one state dir, mounted at /opt/data in its own
-            // official image.
-            credential_home: Some(".hermes"),
+            // skills) in one state dir. Its sign-in is an OAuth login in
+            // `auth.json`, a provider key in `.env`, and the provider picked
+            // in `config.yaml`.
+            credential_files: HERMES_FILES,
             install_sh: Some("pip install \"hermes-agent[acp]\""),
             support: ContainerSupport::Supported,
         },
@@ -180,8 +265,9 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             // auth path at all.
             auth_env: &[],
             sandbox_args: &["--dangerously-skip-permissions"],
-            // Antigravity CLI stages under the shared Gemini namespace.
-            credential_home: Some(".gemini"),
+            // Older agy builds kept the login here; agy 1.5 keeps it in the
+            // OS credential store.
+            credential_files: AGY_FILES,
             // Unsupported for now, and not merely for lack of env auth. The
             // bridge is host-coupled in three ways that a `docker exec` argv
             // cannot carry: it runs agy through a PTY, it writes agy's
@@ -191,7 +277,7 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             // reads the turn's output back out of a transcript JSONL on the
             // host afterwards. Making those three happen inside a container
             // is its own piece of work, and it depends on the opt-in
-            // credential mount landing first since there is no key to inject.
+            // credential copy, since there is no key to inject.
             install_sh: None,
             support: ContainerSupport::Unsupported(
                 "The Antigravity CLI agent can't run in a container yet: it needs a terminal, \
@@ -204,7 +290,7 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             binary: "",
             auth_env: &[],
             sandbox_args: &[],
-            credential_home: None,
+            credential_files: &[],
             install_sh: None,
             support: ContainerSupport::Unsupported(
                 "The Antigravity SDK agent drives a host Python SDK that provisions its own \
@@ -291,11 +377,42 @@ mod tests {
 
     /// opencode keeps credentials in the XDG *data* dir, not the config home.
     #[test]
-    fn opencode_credential_home_is_the_xdg_data_dir() {
+    fn opencode_credentials_are_in_the_xdg_data_dir() {
         assert_eq!(
-            spec_for("opencode").unwrap().credential_home,
-            Some(".local/share/opencode")
+            spec_for("opencode").unwrap().credential_files,
+            &[CredentialFile::at(".local/share/opencode/auth.json")]
         );
+    }
+
+    /// The copy writes each file under the container user's home, so every
+    /// target is a plain relative file path: no leading `/`, no `..`, no
+    /// empty part, and never just a folder.
+    #[test]
+    fn every_credential_target_is_a_relative_file_path() {
+        for id in [
+            "claude-code",
+            "codex-cli",
+            "kimi-code",
+            "cursor-cli",
+            "grok-build",
+            "opencode",
+            "github-copilot",
+            "hermes-agent",
+            "antigravity-cli",
+        ] {
+            let files = spec_for(id).unwrap().credential_files;
+            assert!(!files.is_empty(), "{id} lists no sign-in file");
+            for f in files {
+                for path in [f.host, f.container] {
+                    assert!(!path.starts_with('/'), "{id}: {path}");
+                    assert!(
+                        path.split('/').all(|part| !part.is_empty() && part != ".."),
+                        "{id}: {path}"
+                    );
+                    assert!(path.contains('/'), "{id}: {path} is not inside a folder");
+                }
+            }
+        }
     }
 
     /// claude-code must NOT carry --dangerously-skip-permissions statically:

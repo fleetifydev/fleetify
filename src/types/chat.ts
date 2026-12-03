@@ -91,6 +91,11 @@ export interface SpawnSpecDraft {
   first_task?: string | null;
   /** Git worktree isolation — default off (work directly in the folder). */
   use_worktree?: boolean | null;
+  /** The session whose agent asked for this spawn (the Staff Agent). The
+   *  spawn route clamps the spawn against it when Create posts the card. */
+  requested_by?: string | null;
+  /** The user chose "Create anyway" on a card the clamp refused. */
+  override_clamp?: boolean;
 }
 
 export interface SpawnGap {
@@ -109,6 +114,9 @@ export interface SpawnFormBlock {
   status: "pending" | "creating" | "created" | "cancelled" | "failed";
   created_session_id?: string;
   error?: string;
+  /** The permission clamp refused the spawn: the agent would run with more
+   *  permissions than the one that asked. The card offers "Create anyway". */
+  clamp_refused?: boolean;
 }
 
 /** Server push that delivers a spawn form/result into the staff transcript. */
@@ -122,6 +130,7 @@ export interface WSSpawnForm {
   created_session_id?: string;
   title?: string;
   error?: string;
+  clamp_refused?: boolean;
 }
 
 /** Named output produced by an agent — file, report, code, data, or image. */
@@ -214,7 +223,7 @@ export interface CliLoginBlock {
   detail?: string;
   /** How to sign it in (`cli_auth::LoginKind`); absent when Fleetify can't
    *  sign it in in place (OpenCode's paid providers). */
-  login_kind?: "browser" | "api_key" | "provider_key";
+  login_kind?: "browser" | "api_key" | "provider_key" | "command";
   /** Set once the sign-in succeeded; the card then shows a one-line result. */
   signed_in?: boolean;
   /** False when there was no prompt left to resume (send it again). */
@@ -368,7 +377,7 @@ export interface WSLoginRequired {
   detail?: string;
   /** The session's account, when it isn't System. */
   account_id?: string;
-  login_kind?: "browser" | "api_key" | "provider_key";
+  login_kind?: "browser" | "api_key" | "provider_key" | "command";
 }
 
 /** The backend refused a send: the session is open outside Fleetify, or it
@@ -490,8 +499,19 @@ export interface WSPermissionRequest {
   type: "tool_permission_request";
   id: string;
   tool_name: string;
-  tool_description?: string;
+  /** The card's verb, for a tool the renderer has no name for; null lets
+   *  the renderer pick its own. */
+  tool_description?: string | null;
+  /** What the user approves: the command, path or raw input, in full. */
   command: string;
+  /** The input the tool runs with, for the card's full view: Claude's tool
+   *  input, Codex's approval params, an ACP tool call's `rawInput`. */
+  input?: unknown;
+  /** Whether the card offers "Always allow", as the backend decided: false
+   *  for the browser's eval, for a name that is only a tool kind or a
+   *  protocol method, and for a prompt with nothing narrow enough to scope
+   *  one "Always allow" to. */
+  can_always_allow?: boolean;
 }
 
 /** Emitted by the agentic loop's permission gate when the session's mode
@@ -710,7 +730,34 @@ export interface WSCursorCreatePlan {
   }>;
 }
 
+/** How the agent's account is billed and its plan's usage windows (backend `bridges/usage.rs`). */
+export interface WSUsage {
+  type: "usage";
+  session_id: string;
+  provider: string;
+  billing: "subscription" | "api" | null;
+  plan: string | null;
+  windows: { id: string; used: number | null; resets_at: number | null; status: "ok" | "warning" | "limited"; minutes: number | null; overage: boolean }[];
+}
+
+/** How full the session's context window is after the turn (backend `BridgeEvent::Context`). */
+export interface WSContext { type: "context"; session_id: string; used: number; window: number }
+
+/** What the agent is going through right now (backend `BridgeEvent::Live`). */
+export interface WSLive { type: "live"; session_id: string; kind: string; detail: Record<string, unknown> }
+
+/** How the turn went: times, model calls, stop reason, denials, tokens per model (backend `BridgeEvent::TurnStats`). */
+export interface WSTurnStats { type: "turn_stats"; session_id: string; [k: string]: unknown }
+
+/** What the session runs with (backend `BridgeEvent::Env`). */
+export interface WSEnv { type: "env"; session_id: string; env: Record<string, unknown> }
+
 export type WSServerMessage =
+  | WSEnv
+  | WSTurnStats
+  | WSLive
+  | WSContext
+  | WSUsage
   | WSInitMessage
   | WSMessageDelta
   | WSThinking

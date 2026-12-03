@@ -16,10 +16,13 @@ use crate::shell::{
 };
 
 #[tauri::command]
-pub async fn auth_sign_in() -> serde_json::Value {
+pub async fn auth_sign_in(app: tauri::AppHandle) -> serde_json::Value {
     match auth::sign_in().await {
         Ok(t) => {
             let user = auth::userinfo().await.ok();
+            // In the background: the keychain reads shouldn't hold up the
+            // window's answer.
+            tauri::async_runtime::spawn(async move { identity_changed(&app).await });
             serde_json::json!({ "ok": true, "user": user, "expiresAt": t.expires_at })
         }
         Err(e) => serde_json::json!({ "ok": false, "error": e.message, "kind": e.kind }),
@@ -27,9 +30,26 @@ pub async fn auth_sign_in() -> serde_json::Value {
 }
 
 #[tauri::command]
-pub async fn auth_sign_out() -> serde_json::Value {
+pub async fn auth_sign_out(app: tauri::AppHandle) -> serde_json::Value {
     auth::sign_out().await;
+    identity_changed(&app).await;
     serde_json::json!({ "ok": true })
+}
+
+/// After a sign-in or a sign-out: the backend still holds the previous
+/// user's provider keys, router keys and GitHub clone token. Clears the
+/// token, then pushes the keys and routers of whoever is signed in now, which
+/// is none after a sign-out, and the new user's clone token.
+async fn identity_changed(app: &tauri::AppHandle) {
+    fleetify_backend::services::clone::set_github_token(None);
+    // On a first sign-in the backend has no row for the user until it sees
+    // their token; the account keys pushed next are looked up by that row.
+    crate::shell::providers_setup::ensure_backend_user(app).await;
+    crate::shell::providers_setup::reload_backend(app).await;
+    crate::shell::routing_setup::reload_backend(app).await;
+    if auth::get_user_id().await.is_some() {
+        github_link::push_clone_token().await;
+    }
 }
 
 #[tauri::command]
@@ -46,8 +66,14 @@ pub async fn auth_get_access_token(force: Option<bool>) -> serde_json::Value {
 }
 
 #[tauri::command]
-pub async fn auth_get_state() -> serde_json::Value {
-    auth::get_state().await
+pub async fn auth_get_state(app: tauri::AppHandle) -> serde_json::Value {
+    let check = auth::get_state().await;
+    if check.signed_out {
+        // The sign-in server refused the saved sign-in: as for a sign-out,
+        // the backend lets go of that user's keys and clone token.
+        identity_changed(&app).await;
+    }
+    check.state
 }
 
 // ── window.fleetify.getApiToken ───────────────────────────────────
@@ -473,21 +499,38 @@ const BROWSER_EMBED_PROFILE: [u8; 16] = *b"fleetbrowser0001";
 // so it matches the real WKWebView engine — no fingerprint mismatch, no bot
 // captcha.
 const BROWSER_EMBED_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
-// URL-fragment marker the content script uses to hand a picked element back to
-// the app (read in on_navigation, never via page IPC).
-// The content script hands data back by navigating to `https://fleet.internal/
-// <kind>/<payload>`; on_navigation matches the marker, reads the payload, and
-// cancels the navigation. A full navigation reliably fires the navigation
-// delegate (WKWebView does NOT fire it for same-document hash changes).
-const PICK_MARKER: &str = "fleet.internal/pick/";
-const META_MARKER: &str = "fleet.internal/meta/";
-const READ_MARKER: &str = "fleet.internal/read/";
+// The content script hands data back to the app (read in on_navigation, never
+// via page IPC) by navigating to `https://fleet.internal/<kind>/<payload>`;
+// on_navigation matches the host and path exactly (panel_navigation), reads
+// the payload, and cancels the navigation. A full navigation reliably fires
+// the navigation delegate (WKWebView does NOT fire it for same-document hash
+// changes). `.internal` is reserved, so the host is never a real site.
+const SENTINEL_HOST: &str = "fleet.internal";
+const PICK_PATH: &str = "/pick/";
+const META_PATH: &str = "/meta/";
+const READ_PATH: &str = "/read/";
+
+/// Whether the user has Select armed in the Browser panel, as the renderer
+/// last set it (`browser_embed_set_select`). The panel takes a pick message
+/// only while it is, and a picked element or a dismissal turns it off.
+static SELECT_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Arms or disarms Select for the panel's navigation handler
+/// ([`SELECT_ARMED`]).
+fn set_select_armed(on: bool) {
+    SELECT_ARMED.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether Select is armed ([`SELECT_ARMED`]).
+fn select_armed() -> bool {
+    SELECT_ARMED.load(std::sync::atomic::Ordering::SeqCst)
+}
 // Element-select overlay, injected at document-start on every page. Exposes
 // window.__fleetStartSelect(mode)/__fleetStopSelect(); modes are 'ask' (a
-// press opens an action box: copy CSS/XPath/HTML, add the element to the
-// chat, or write a prompt and Send — Send dispatches the agent turn
-// immediately via submit:true) and 'copy:<kind>' (every press copies that
-// representation and the picker stays armed). Picking triggers on
+// press opens an action box: copy CSS/XPath/HTML, or add the element and an
+// optional prompt to the chat, where they wait in the composer for the user
+// to send) and 'copy:<kind>' (every press copies that representation and the
+// picker stays armed). Picking triggers on
 // window-capture pointerdown — see PRESS_EVT inside for why. Right-click in either mode opens a one-off menu
 // (ask / copy css / xpath / component / html / text). Every capture carries a
 // rich payload (selector, xpath, rect, attrs, curated computed styles,
@@ -501,6 +544,8 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
 (function () {
   if (window.__fleetSelInit) return; window.__fleetSelInit = true;
   var active = false, mode = 'ask', box = null, last = null, promptHost = null, menuHost = null, bubbleHost = null, swallowClick = false, promptKey = null, cursorStyle = null;
+  // Where the pointer last pressed or moved, for the bubble a failed copy shows.
+  var lastX = 20, lastY = 20;
   // Press beats click: pages like YouTube and Google sign-in install their
   // own document-level delegation long before the user arms Select, and
   // same-node capture listeners run in registration order — a late
@@ -663,6 +708,7 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   }
   function onMove(e) {
     if (!active) return;
+    lastX = e.clientX; lastY = e.clientY;
     var el = document.elementFromPoint(e.clientX, e.clientY);
     if (!el || el === last) return;
     if (el === menuHost || el === promptHost || el === bubbleHost) return;
@@ -711,7 +757,14 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   // unfocused and its async Clipboard API would reject (NotAllowedError).
   // Order: sync execCommand inside the gesture (works on any origin, plain
   // http included) → this page's navigator.clipboard (secure contexts) →
-  // a caught last-resort message to the app.
+  // a caught last-resort message to the app, which takes it only while
+  // Select is armed in a copy mode; in ask mode a bubble says the copy
+  // failed instead. Returns false when it has already failed.
+  function copyFailed(v) {
+    if (mode.indexOf('copy:') === 0) { send({ action: 'copy', kind: 'fallback', value: v }); return true; }
+    showBubble(lastX, lastY, "Couldn't copy: the page blocks the clipboard");
+    return false;
+  }
   function copyToClipboard(value) {
     var v = String(value == null ? '' : value);
     var ok = false;
@@ -726,18 +779,18 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
       ok = !!(document.execCommand && document.execCommand('copy'));
       ta.remove();
     } catch (_) { ok = false; }
-    if (ok) return;
+    if (ok) return true;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(v).catch(function () { send({ action: 'copy', kind: 'fallback', value: v }); });
-        return;
+        navigator.clipboard.writeText(v).catch(function () { copyFailed(v); });
+        return true;
       }
     } catch (_) {}
-    send({ action: 'copy', kind: 'fallback', value: v });
+    return copyFailed(v);
   }
   function doCopy(kind, info, el, x, y) {
-    copyToClipboard(String(copyValue(kind, info, el) || ''));
-    showBubble(x, y, '✓ Copied ' + (KIND_LABEL[kind] || kind));
+    lastX = x; lastY = y;
+    if (copyToClipboard(String(copyValue(kind, info, el) || ''))) showBubble(x, y, '✓ Copied ' + (KIND_LABEL[kind] || kind));
   }
   function hideMenu() {
     if (menuHost) { try { menuHost.remove(); } catch (_) {} menuHost = null; }
@@ -788,9 +841,10 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   // root so the host page's CSS cannot restyle it and ours cannot leak out.
   // It has to be injected INTO the page rather than drawn in the app: the
   // native webview renders above the app's DOM, so a React box at these
-  // coordinates would be hidden behind the page. One box, three intents:
-  // copy a representation (CSS/XPath/HTML), add the element straight to the
-  // chat, or write a prompt and send both.
+  // coordinates would be hidden behind the page. One box, two intents: copy
+  // a representation (CSS/XPath/HTML), or add the element, with whatever
+  // prompt was typed, to the chat. Adding never sends: the page can reach
+  // this box, so the user sends from the app's own composer.
   function hidePrompt() {
     if (promptKey) { document.removeEventListener('keydown', promptKey, true); promptKey = null; }
     if (promptHost) { try { promptHost.remove(); } catch (_) {} promptHost = null; }
@@ -813,10 +867,9 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
       'background:#1c1c1c;color:#e8e8e8;border:1px solid #3a3a3a;border-radius:10px;' +
       'box-shadow:0 10px 30px rgba(0,0,0,0.45);padding:9px;box-sizing:border-box;');
     var ta = document.createElement('textarea');
-    // Send = dispatch the agent turn immediately (submit:true; the composer
-    // falls back to staging when it can't safely send). Add = stage only.
-    function finish() { info.prompt = ta.value.trim(); info.submit = true; hidePrompt(); if (box) box.style.display = 'none'; send(info); }
-    function addOnly() { info.prompt = ''; info.submit = false; hidePrompt(); if (box) box.style.display = 'none'; send(info); }
+    // Add to chat: the element becomes a chip in the composer and the typed
+    // prompt, if any, waits in its input.
+    function finish() { info.prompt = ta.value.trim(); hidePrompt(); if (box) box.style.display = 'none'; send(info); }
     // Dismissing must also un-arm the app's Select pill — the picking
     // listeners are already gone, so without telling the app the pill would
     // stay lit until the next manual toggle. Idempotent: the document-level
@@ -868,9 +921,9 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
       b.setAttribute('title', title);
       b.setAttribute('style', 'font:inherit;font-size:11px;padding:3px 7px;border-radius:5px;cursor:pointer;background:transparent;color:#9a9a9a;border:1px solid #333;');
       b.addEventListener('click', function () {
-        copyToClipboard(String(get() || ''));
+        var copied = copyToClipboard(String(get() || ''));
         try { ta.focus(); } catch (_) {}
-        b.textContent = '✓';
+        b.textContent = copied ? '✓' : '✕';
         setTimeout(function () { b.textContent = label; }, 900);
       });
       return b;
@@ -888,34 +941,14 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
         (primary ? 'background:#4c8dff;color:#fff;border:1px solid #4c8dff;' : 'background:transparent;color:#aaa;border:1px solid #3a3a3a;'));
       return b;
     }
-    var add = mkBtn('Add', false), submit = mkBtn('Send', true);
-    add.setAttribute('title', 'Add element to the chat without a prompt');
-    submit.setAttribute('title', 'Send to the agent now (Enter)');
-    // Send icon built node-by-node, never from an HTML string: YouTube and
-    // the Google sign-in pages enforce Trusted Types
-    // (require-trusted-types-for 'script'), where assigning a plain string
-    // as element markup THROWS — it aborted showPrompt mid-way and the box
-    // never appeared on those sites. Guarded by a test that bans the setter
-    // outright.
-    var svgNS = 'http://www.w3.org/2000/svg';
-    var icon = document.createElementNS(svgNS, 'svg');
-    icon.setAttribute('width', '12'); icon.setAttribute('height', '12');
-    icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('fill', 'none');
-    icon.setAttribute('stroke', 'currentColor'); icon.setAttribute('stroke-width', '2');
-    icon.setAttribute('stroke-linecap', 'round'); icon.setAttribute('stroke-linejoin', 'round');
-    var iconPath1 = document.createElementNS(svgNS, 'path');
-    iconPath1.setAttribute('d', 'm22 2-7 20-4-9-9-4Z');
-    var iconPath2 = document.createElementNS(svgNS, 'path');
-    iconPath2.setAttribute('d', 'M22 2 11 13');
-    icon.appendChild(iconPath1); icon.appendChild(iconPath2);
-    var sendLabel = document.createElement('span');
-    sendLabel.textContent = 'Send';
-    submit.textContent = '';
-    submit.appendChild(icon); submit.appendChild(sendLabel);
-    submit.style.display = 'inline-flex'; submit.style.alignItems = 'center'; submit.style.gap = '5px';
-    add.addEventListener('click', addOnly);
-    submit.addEventListener('click', finish);
-    // Enter sends, Shift+Enter is a newline, Escape cancels — the composer
+    // Text labels only, never markup from an HTML string: YouTube and the
+    // Google sign-in pages enforce Trusted Types (require-trusted-types-for
+    // 'script'), where assigning a plain string as element markup THROWS and
+    // the box never appears. Guarded by a test that bans the setter outright.
+    var add = mkBtn('Add to chat', true);
+    add.setAttribute('title', 'Add the element and your prompt to the chat (Enter)');
+    add.addEventListener('click', finish);
+    // Enter adds, Shift+Enter is a newline, Escape cancels — the composer
     // convention the rest of the app already uses.
     ta.addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); finish(); }
@@ -927,7 +960,7 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
       if (ev.key === 'Escape') { ev.preventDefault(); dismiss(); }
       ev.stopPropagation();
     });
-    row.appendChild(add); row.appendChild(submit);
+    row.appendChild(add);
     wrap.appendChild(head); wrap.appendChild(ta); wrap.appendChild(row);
     root.appendChild(wrap);
     try { ta.focus(); } catch (_) {}
@@ -1042,6 +1075,175 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   else window.addEventListener('load', postMeta);
 })();"#;
 
+/// What the Browser panel's navigation handler does with a navigation.
+#[derive(Debug, PartialEq, Eq)]
+enum PanelNavigation {
+    /// Let it load.
+    Load,
+    /// Cancel it.
+    Refuse,
+    /// Cancel it, and hand `payload` to the app as `event`. `ends_pick`: the
+    /// message is a picked element or a dismissal, after which Select is off.
+    Message {
+        event: &'static str,
+        payload: String,
+        ends_pick: bool,
+    },
+}
+
+/// Whether a pick message (its URL-encoded JSON `payload`) ends the pick: a
+/// picked element or a dismissal does, a copy or an error report doesn't.
+/// An unreadable one doesn't either; the renderer drops it.
+fn pick_ends_selection(payload: &str) -> bool {
+    let Ok(json) = percent_encoding::percent_decode_str(payload).decode_utf8() else {
+        return false;
+    };
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return false;
+    };
+    message.is_object()
+        && !matches!(
+            message.get("action").and_then(|a| a.as_str()),
+            Some("copy" | "error")
+        )
+}
+
+/// The URL a `browser_embed_*` command, or the agent's `navigate`, asked the
+/// panel to open, once the browser URL policy allows it
+/// (`fleetify_backend::services::browser_url`).
+fn embed_url(raw: &str) -> Result<tauri::Url, String> {
+    fleetify_backend::services::browser_url::check_open(raw).map_err(|refusal| refusal.to_string())
+}
+
+/// What the Browser panel does with a navigation to `url`, with Select armed
+/// or not (`select_armed`).
+///
+/// A navigation to the sentinel host is always cancelled. It is a message
+/// only when it is exactly `https://fleet.internal/<kind>/<payload>`, and a
+/// pick message only while Select is armed. The page can navigate there too,
+/// so a pick is trusted no further than the composer it is staged in. The
+/// handler can't tell the page from its frames, so that isn't checked.
+fn panel_navigation(url: &tauri::Url, select_armed: bool) -> PanelNavigation {
+    if url.host_str() == Some(SENTINEL_HOST) {
+        let exact = url.scheme() == "https" && url.port().is_none();
+        let path = url.path();
+        let message =
+            |event: &'static str, payload: &str, ends_pick: bool| PanelNavigation::Message {
+                event,
+                payload: payload.to_string(),
+                ends_pick,
+            };
+        return match (exact, path) {
+            (true, p) if p.starts_with(PICK_PATH) && select_armed => {
+                let payload = &p[PICK_PATH.len()..];
+                message("browser-embed:pick", payload, pick_ends_selection(payload))
+            }
+            (true, p) if p.starts_with(META_PATH) => {
+                message("browser-embed:meta", &p[META_PATH.len()..], false)
+            }
+            (true, p) if p.starts_with(READ_PATH) => {
+                message("browser-embed:read", &p[READ_PATH.len()..], false)
+            }
+            _ => PanelNavigation::Refuse,
+        };
+    }
+    // Everything else follows the browser URL policy. The handler also sees
+    // the page's frames on macOS and Linux and can't tell them apart, which
+    // is why the page variant lets the documents frames use through.
+    match fleetify_backend::services::browser_url::check_page_navigation(url) {
+        Ok(()) => PanelNavigation::Load,
+        Err(refusal) => {
+            tracing::warn!(target: "browser", %refusal, "the Browser panel refused a navigation");
+            PanelNavigation::Refuse
+        }
+    }
+}
+
+/// The Browser panel's webview for `url`, with Select disarmed: what
+/// `browser_embed_create` adds to the main window. `emit` hands a message
+/// from the content script to the app as an event; `on_url` gets each
+/// loaded page's URL.
+fn new_panel<R: tauri::Runtime>(
+    url: tauri::Url,
+    emit: impl Fn(&'static str, String) + Send + 'static,
+    on_url: impl Fn(String) + Send + Sync + 'static,
+) -> tauri::webview::WebviewBuilder<R> {
+    // A new panel starts with Select off.
+    set_select_armed(false);
+    tauri::webview::WebviewBuilder::new(BROWSER_EMBED_LABEL, tauri::WebviewUrl::External(url))
+        .data_store_identifier(BROWSER_EMBED_PROFILE)
+        .user_agent(BROWSER_EMBED_UA)
+        // Element-select content script (see SELECT_JS). Runs at document
+        // start on every page; the picked element is handed back via a URL
+        // fragment sentinel which we read in on_navigation below. It is the
+        // only script this webview gets: the vendored runtime gives it no
+        // Tauri IPC (see BROWSER_EMBED_LABEL).
+        .initialization_script(SELECT_JS)
+        .on_navigation(move |url| handle_panel_navigation(url, &emit))
+        .on_page_load(move |wv, _payload| {
+            if let Ok(u) = wv.url() {
+                // Strip our internal sentinel fragments so they never reach the
+                // URL bar / history / agent-browser mirror.
+                let mut s = u.to_string();
+                if let Some(i) = s.find("#__fleet") {
+                    s.truncate(i);
+                }
+                on_url(s);
+            }
+        })
+}
+
+/// The panel's navigation handler: whether `url` loads. The content script
+/// hands data back by NAVIGATING to a sentinel host; we read it here, hand
+/// it on through `emit` and CANCEL the navigation, so the page never
+/// actually changes. A full navigation reliably fires this delegate —
+/// same-document hash changes do NOT on WKWebView. It reads the armed state
+/// ([`select_armed`]), and a picked element or a dismissal disarms it.
+fn handle_panel_navigation(url: &tauri::Url, emit: &dyn Fn(&'static str, String)) -> bool {
+    match panel_navigation(url, select_armed()) {
+        PanelNavigation::Load => true,
+        PanelNavigation::Refuse => false,
+        PanelNavigation::Message {
+            event,
+            payload,
+            ends_pick,
+        } => {
+            if ends_pick {
+                set_select_armed(false);
+            }
+            emit(event, payload);
+            false
+        }
+    }
+}
+
+/// Arms Select in `mode`, or disarms it, and the page script that does the
+/// same in the panel: what `browser_embed_set_select` evaluates there. The
+/// mode is interpolated into that script, so only the known modes pass;
+/// anything else is `ask`.
+fn apply_select(on: bool, mode: Option<&str>) -> String {
+    set_select_armed(on);
+    if on {
+        let mode = match mode {
+            Some("copy:css") => "copy:css",
+            Some("copy:xpath") => "copy:xpath",
+            Some("copy:component") => "copy:component",
+            Some("copy:html") => "copy:html",
+            Some("copy:text") => "copy:text",
+            _ => "ask",
+        };
+        format!("window.__fleetStartSelect && window.__fleetStartSelect('{mode}')")
+    } else {
+        "window.__fleetStopSelect && window.__fleetStopSelect()".to_string()
+    }
+}
+
+/// Disarms Select for a panel that is closing: what `browser_embed_close`
+/// does first.
+fn panel_closing() {
+    set_select_armed(false);
+}
+
 #[tauri::command]
 pub async fn browser_embed_create(
     app: tauri::AppHandle,
@@ -1051,69 +1253,35 @@ pub async fn browser_embed_create(
     width: f64,
     height: f64,
 ) -> serde_json::Value {
-    use tauri::{
-        webview::WebviewBuilder, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl,
-    };
+    use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
     let pos = LogicalPosition::new(x, y);
     let size = LogicalSize::new(width.max(1.0), height.max(1.0));
+    let parsed = match embed_url(&url) {
+        Ok(u) => u,
+        Err(error) => return serde_json::json!({ "ok": false, "error": error }),
+    };
     // Reuse if already present → just navigate + reposition.
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
-        if let Ok(u) = url.parse() {
-            let _ = wv.navigate(u);
-        }
+        let _ = wv.navigate(parsed);
         let _ = wv.set_position(pos);
         let _ = wv.set_size(size);
         return serde_json::json!({ "ok": true, "reused": true });
     }
-    let parsed = match url.parse() {
-        Ok(u) => u,
-        Err(e) => return serde_json::json!({ "ok": false, "error": format!("bad url: {e}") }),
-    };
     let window = match app.get_window("main") {
         Some(w) => w,
         None => return serde_json::json!({ "ok": false, "error": "no main window" }),
     };
     let app_nav = app.clone();
     let app_pick = app.clone();
-    let builder = WebviewBuilder::new(BROWSER_EMBED_LABEL, WebviewUrl::External(parsed))
-        .data_store_identifier(BROWSER_EMBED_PROFILE)
-        .user_agent(BROWSER_EMBED_UA)
-        // Element-select content script (see SELECT_JS). Runs at document
-        // start on every page; the picked element is handed back via a URL
-        // fragment sentinel which we read in on_navigation below. It is the
-        // only script this webview gets: the vendored runtime gives it no
-        // Tauri IPC (see BROWSER_EMBED_LABEL).
-        .initialization_script(SELECT_JS)
-        .on_navigation(move |url| {
-            // The content script hands data back by NAVIGATING to a sentinel
-            // host; we read it here and CANCEL the navigation (return false) so
-            // the page never actually changes. A full navigation reliably fires
-            // this delegate — same-document hash changes do NOT on WKWebView.
-            let s = url.as_str();
-            for (marker, event) in [
-                (PICK_MARKER, "browser-embed:pick"),
-                (META_MARKER, "browser-embed:meta"),
-                (READ_MARKER, "browser-embed:read"),
-            ] {
-                if let Some(idx) = s.find(marker) {
-                    let enc = &s[idx + marker.len()..];
-                    let _ = app_pick.emit(event, enc.to_string());
-                    return false;
-                }
-            }
-            true
-        })
-        .on_page_load(move |wv, _payload| {
-            if let Ok(u) = wv.url() {
-                // Strip our internal sentinel fragments so they never reach the
-                // URL bar / history / agent-browser mirror.
-                let mut s = u.to_string();
-                if let Some(i) = s.find("#__fleet") {
-                    s.truncate(i);
-                }
-                let _ = app_nav.emit("browser-embed:url", s);
-            }
-        });
+    let builder = new_panel(
+        parsed,
+        move |event, payload| {
+            let _ = app_pick.emit(event, payload);
+        },
+        move |url| {
+            let _ = app_nav.emit("browser-embed:url", url);
+        },
+    );
     match window.add_child(builder, pos, size) {
         Ok(_) => serde_json::json!({ "ok": true }),
         Err(e) => serde_json::json!({ "ok": false, "error": format!("add_child: {e}") }),
@@ -1124,16 +1292,26 @@ pub async fn browser_embed_create(
 pub async fn browser_embed_navigate(app: tauri::AppHandle, url: String) -> serde_json::Value {
     use tauri::Manager;
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
-        match url.parse() {
+        match embed_url(&url) {
             Ok(u) => {
                 let _ = wv.navigate(u);
                 serde_json::json!({ "ok": true })
             }
-            Err(e) => serde_json::json!({ "ok": false, "error": format!("bad url: {e}") }),
+            Err(error) => serde_json::json!({ "ok": false, "error": error }),
         }
     } else {
         serde_json::json!({ "ok": false, "error": "no embed webview" })
     }
+}
+
+/// The app's own loopback ports (the backend's, and in a debug build the dev
+/// server's), which the browser URL policy refuses. The renderer's copy of
+/// the policy (src/lib/browser-url.ts) asks for them: in a debug build the
+/// app loads from the dev server, so its own origin doesn't show the
+/// backend's port.
+#[tauri::command]
+pub fn browser_url_app_ports() -> Vec<u16> {
+    fleetify_backend::services::browser_url::app_ports()
 }
 
 #[tauri::command]
@@ -1232,7 +1410,8 @@ pub async fn navigate_embedded_page(
     url: String,
 ) -> Option<(String, String)> {
     use tauri::{Listener, Manager};
-    let parsed: tauri::Url = url.parse().ok()?;
+    // The backend checked it already; the panel checks what it opens itself.
+    let parsed = embed_url(&url).ok()?;
     let wv = app.get_webview(BROWSER_EMBED_LABEL)?;
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let tx = std::sync::Mutex::new(Some(tx));
@@ -1268,22 +1447,8 @@ pub async fn browser_embed_set_select(
     mode: Option<String>,
 ) -> serde_json::Value {
     use tauri::Manager;
+    let js = apply_select(on, mode.as_deref());
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
-        let js = if on {
-            // The mode string is interpolated into page JS — never pass a
-            // caller-controlled value through; unknown modes fall back to ask.
-            let mode = match mode.as_deref() {
-                Some("copy:css") => "copy:css",
-                Some("copy:xpath") => "copy:xpath",
-                Some("copy:component") => "copy:component",
-                Some("copy:html") => "copy:html",
-                Some("copy:text") => "copy:text",
-                _ => "ask",
-            };
-            format!("window.__fleetStartSelect && window.__fleetStartSelect('{mode}')")
-        } else {
-            "window.__fleetStopSelect && window.__fleetStopSelect()".to_string()
-        };
         let _ = wv.eval(&js);
     }
     serde_json::json!({ "ok": true })
@@ -1337,6 +1502,7 @@ pub async fn browser_embed_clear_data(app: tauri::AppHandle) -> serde_json::Valu
 #[tauri::command]
 pub async fn browser_embed_close(app: tauri::AppHandle) -> serde_json::Value {
     use tauri::Manager;
+    panel_closing();
     if let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) {
         let _ = wv.close();
     }
@@ -1749,9 +1915,10 @@ pub async fn git_checkout(
 pub async fn git_commit(folder: String, message: String) -> serde_json::Value {
     git::commit(&PathBuf::from(folder), &message).await
 }
-/// The commit the sidebar makes before it deletes a session
-/// (`git::snapshot`): none in the folder of a session that runs in a
-/// terminal. A commit the user asks for goes through `git_commit`.
+/// What the sidebar saves before it deletes a session (`git::snapshot`): a
+/// named stash of the session's own worktree. None in a main checkout or in
+/// the folder of a session that runs in a terminal. A commit the user asks
+/// for goes through `git_commit`.
 #[tauri::command]
 pub async fn git_snapshot(folder: String, message: String) -> serde_json::Value {
     git::snapshot(&PathBuf::from(folder), &message).await
@@ -1798,6 +1965,7 @@ pub async fn git_create_pr(
     #[allow(non_snake_case)] featureBranch: Option<String>,
     tool: Option<String>,
     method: Option<String>,
+    user_initiated: Option<bool>,
 ) -> serde_json::Value {
     // Settings → General → Attribution, read fresh for every PR so a change
     // applies without a restart. No data dir → the default (on).
@@ -1816,6 +1984,10 @@ pub async fn git_create_pr(
         tool.as_deref(),
         method.as_deref(),
         attribution,
+        // Set by the Create PR button and the PR dialog only; the PR the
+        // strip opens on its own, and a caller that doesn't say, run as
+        // Fleetify's own.
+        user_initiated == Some(true),
     )
     .await
 }
@@ -2012,68 +2184,98 @@ pub async fn git_apply_recovery(
         return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") });
     }
 
-    let (bin, argv): (String, Vec<String>) = match action.as_str() {
-        "pull-rebase" => (
-            "git".into(),
-            vec![
-                "pull".into(),
-                "--rebase".into(),
-                "origin".into(),
-                base.clone(),
-            ],
-        ),
-        "force-with-lease" => (
-            "git".into(),
-            vec![
-                "push".into(),
-                "--force-with-lease".into(),
-                "origin".into(),
-                "HEAD".into(),
-            ],
-        ),
-        "set-upstream" => (
-            "git".into(),
-            vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()],
-        ),
-        "custom-command" => {
-            let Some(cmd) = command.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-                return json!({ "ok": false, "error": "custom-command requires a command string" });
+    // What reaches git or gh is only what the app planned: a named action's
+    // own command, which needs an `origin` remote and a base branch that is
+    // a branch name, or a custom command in one of the forms
+    // `ai_git::vet_recovery_command` knows, with remotes the repository has.
+    let ctx = ai_git::recovery_context(&folder_pb, &base).await;
+    let planned = match ai_git::plan_recovery(&action, &base, command.as_deref(), &ctx) {
+        Ok(planned) => planned,
+        Err(reason) => {
+            return json!({ "ok": false, "error": format!("recovery refused: {reason}") })
+        }
+    };
+    // The pull and pushes the user picks run as theirs (hooks, their ssh
+    // command and credentials); a command text from elsewhere doesn't. The
+    // fixed actions go to the network through `git::run_network`: in a clone
+    // Fleetify manages, with the linked GitHub token in git's environment.
+    // `pull-rebase` is a fetch and then a local rebase, which checks files
+    // out with no token in its environment.
+    let user = fleetify_core::git::Profile::UserAction;
+    let timeout = std::time::Duration::from_secs(30);
+    let (label, (rc, out, err)) = match action.as_str() {
+        "pull-rebase" => {
+            let fetched = git::run_network(
+                user,
+                &[
+                    "-c",
+                    "fetch.writeFetchHEAD=true",
+                    "fetch",
+                    "--end-of-options",
+                    "origin",
+                    &base,
+                ],
+                &folder_pb,
+                timeout,
+            )
+            .await;
+            let label = format!("git pull --rebase origin {base}");
+            if fetched.0 != 0 {
+                (label, fetched)
+            } else {
+                // What `pull --rebase` replays: the branch's commits since it
+                // forked from origin/<base> (by that ref's reflog), so that a
+                // commit the remote dropped in a force-push doesn't come
+                // back. With no fork point, everything not in FETCH_HEAD.
+                let tracking = format!("refs/remotes/origin/{base}");
+                let fork_point = ["merge-base", "--fork-point", &tracking, "HEAD"];
+                let (rc, fork, _) = git::run("git", &fork_point, &folder_pb, timeout).await;
+                let fork = fork.trim();
+                let rebase: Vec<&str> = if rc == 0 && !fork.is_empty() {
+                    vec!["rebase", "--onto", "FETCH_HEAD", fork]
+                } else {
+                    vec!["rebase", "FETCH_HEAD"]
+                };
+                let rebased = git::run_as(user, "git", &rebase, &folder_pb, timeout).await;
+                (label, rebased)
+            }
+        }
+        "force-with-lease" | "set-upstream" => {
+            let args: &[&str] = if action == "force-with-lease" {
+                &["push", "--force-with-lease", "origin", "HEAD"]
+            } else {
+                &["push", "-u", "origin", "HEAD"]
             };
-            if ai_git::has_shell_meta(cmd) {
-                return json!({
-                    "ok": false,
-                    "error": "command contains shell metacharacters (refused)"
-                });
-            }
-            let tokens = ai_git::tokenize_command(cmd);
-            if tokens.is_empty() {
-                return json!({ "ok": false, "error": "command parsed to zero tokens" });
-            }
-            let head = tokens[0].clone();
-            if !ai_git::RECOVERY_BINARIES.contains(&head.as_str()) {
-                return json!({
-                    "ok": false,
-                    "error": format!("binary not allowed: {head}. Only {} are supported.", ai_git::RECOVERY_BINARIES.join(", "))
-                });
-            }
-            (head, tokens[1..].to_vec())
+            (
+                format!("git {}", args.join(" ")),
+                git::run_network(user, args, &folder_pb, timeout).await,
+            )
+        }
+        "custom-command" => {
+            // A form `ai_git::vet_recovery_command` knows, with remotes the
+            // repository has; a push of it to a repository on disk runs none
+            // of that repository's hooks (`fleetify_core::git`'s receive-pack).
+            let args_ref: Vec<&str> = planned.args.iter().map(String::as_str).collect();
+            (
+                format!("{} {}", planned.bin, planned.args.join(" ")),
+                git::run_as(
+                    fleetify_core::git::Profile::Fleetify,
+                    planned.bin,
+                    &args_ref,
+                    &folder_pb,
+                    timeout,
+                )
+                .await,
+            )
         }
         _ => {
             return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") })
         }
     };
 
-    let args_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let (rc, out, err) = git::run(
-        &bin,
-        &args_ref,
-        &folder_pb,
-        std::time::Duration::from_secs(30),
-    )
-    .await;
     if rc != 0 {
         let msg = if err.is_empty() {
-            format!("{bin} {} failed", argv.join(" "))
+            format!("{label} failed")
         } else {
             err.trim().to_string()
         };
@@ -2140,7 +2342,10 @@ pub async fn git_apply_preflight_fix(
     }
 
     if action == "abort-rebase" {
-        let (rc, out, err) = git::run(
+        // The user's fix from the preflight dialog: a checkout, with the
+        // repo's hooks and filters.
+        let (rc, out, err) = git::run_as(
+            fleetify_core::git::Profile::UserAction,
             "git",
             &["rebase", "--abort"],
             &folder_pb,
@@ -2167,26 +2372,42 @@ pub async fn git_diff_summary_simple(
 ) -> serde_json::Value {
     use serde_json::json;
     let base = base_branch.unwrap_or_else(|| "main".to_string());
+    if let Some(bad) = git::bad_branch_name(&base) {
+        return bad;
+    }
     let folder_pb = PathBuf::from(&folder);
     let range_dot3 = format!("{base}...HEAD");
     let range_dot2 = format!("{base}..HEAD");
     let (rc_f, files, _) = git::run(
         "git",
-        &["diff", "--name-status", &range_dot3],
+        &[
+            "diff",
+            "--name-status",
+            "--end-of-options",
+            &range_dot3,
+            "--",
+        ],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
     .await;
     let (rc_l, log, _) = git::run(
         "git",
-        &["log", "--oneline", "--no-decorate", &range_dot2],
+        &[
+            "log",
+            "--oneline",
+            "--no-decorate",
+            "--end-of-options",
+            &range_dot2,
+            "--",
+        ],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
     .await;
     let (rc_s, stat, _) = git::run(
         "git",
-        &["diff", "--shortstat", &range_dot3],
+        &["diff", "--shortstat", "--end-of-options", &range_dot3, "--"],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
@@ -2333,9 +2554,13 @@ pub fn voice_has_byok_key(provider: String) -> serde_json::Value {
     voice::has_byok_key(&provider)
 }
 
+/// Async, and off to a blocking thread: listing checks each downloaded
+/// model's file, which hashes it the first time.
 #[tauri::command]
-pub fn voice_list_models() -> serde_json::Value {
-    voice::list_models()
+pub async fn voice_list_models() -> serde_json::Value {
+    tokio::task::spawn_blocking(voice::list_models)
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
 }
 
 #[tauri::command]
@@ -2497,6 +2722,8 @@ pub async fn gh_auth_login_capture(app: tauri::AppHandle) -> serde_json::Value {
         // host shell's environment (and so ConPTY-spawned children on
         // Windows don't fall back to a TERM-less "dumb" mode).
         cmd.env("TERM", "xterm-256color");
+        // What every child the app starts gets (`fleetify_core::process`).
+        crate::shell::pty::apply_child_env_defaults(&mut cmd);
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| {
             format!("Couldn't launch gh: {e}. Is the GitHub CLI installed and on PATH?")
@@ -2758,7 +2985,50 @@ const NPM_PROVIDER_PKG: &[(&str, &str)] = &[
     // `npm install -g` is the documented all-OS install for each.
     ("opencode", "opencode-ai"),
     ("github-copilot", "@github/copilot"),
+    ("kilo-cli", "@kilocode/cli"),
+    ("cline-cli", "cline"),
+    ("qwen-code", "@qwen-code/qwen-code"),
+    ("pi-agent", "@earendil-works/pi-coding-agent"),
 ];
+
+/// npm packages whose documented install skips their lifecycle scripts
+/// (Pi: `npm install -g --ignore-scripts …`).
+const NPM_IGNORE_SCRIPTS: &[&str] = &["pi-agent"];
+
+/// Agents that ship their own installer script: `(id, Windows PowerShell,
+/// macOS/Linux sh)`. Each runs unattended — Goose's `CONFIGURE=false` and
+/// OpenClaw's `-NoOnboard` skip the setup wizards they'd otherwise open in a
+/// terminal nobody sees, and OpenClaw's rootless `install-cli.sh` brings its
+/// own Node under `~/.openclaw` instead of upgrading the system's through
+/// sudo — and matches the catalog's `install_hints`.
+const SCRIPT_PROVIDER_INSTALLERS: &[(&str, &str, &str)] = &[
+    (
+        "goose",
+        "$env:CONFIGURE='false'; irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex",
+        "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash",
+    ),
+    (
+        "kiro-cli",
+        "irm 'https://cli.kiro.dev/install.ps1' | iex",
+        "curl -fsSL https://cli.kiro.dev/install | bash",
+    ),
+    (
+        "oh-my-pi",
+        "irm https://omp.sh/install.ps1 | iex",
+        "curl -fsSL https://omp.sh/install | sh",
+    ),
+    (
+        "openclaw",
+        "& ([scriptblock]::Create((iwr -useb https://openclaw.ai/install.ps1))) -NoOnboard",
+        "curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash",
+    ),
+];
+
+/// `script` run so a failed download fails the install: in `curl … | sh`,
+/// a `curl` error leaves the shell an empty script, which exits 0.
+fn with_pipefail(script: &str) -> String {
+    format!("set -o pipefail; {script}")
+}
 
 /// Map a spawned shell-installer's `Output` into the renderer's
 /// `{success, ...}` envelope. Shared by the script-based CLI installers
@@ -2948,6 +3218,29 @@ pub async fn shell_install_provider(tool_key: String) -> serde_json::Value {
         };
         return shell_installer_result(res, "grok-build");
     }
+    if let Some((_, windows, unix)) = SCRIPT_PROVIDER_INSTALLERS
+        .iter()
+        .find(|(id, _, _)| *id == tool_key)
+    {
+        let res = if cfg!(windows) {
+            fleetify_core::process::tokio_command("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    windows,
+                ])
+                .output()
+                .await
+        } else {
+            fleetify_core::process::tokio_command("bash")
+                .args(["-c", &with_pipefail(unix)])
+                .output()
+                .await
+        };
+        return shell_installer_result(res, &tool_key);
+    }
     let pkg = NPM_PROVIDER_PKG
         .iter()
         .find(|(k, _)| *k == tool_key)
@@ -2961,8 +3254,13 @@ pub async fn shell_install_provider(tool_key: String) -> serde_json::Value {
     // Windows resolves `npm.cmd`; Unix resolves `npm` (no shell needed —
     // tokio::process honors PATHEXT on Windows for explicit `.cmd`).
     let bin = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let mut args = vec!["install", "--global"];
+    if NPM_IGNORE_SCRIPTS.contains(&tool_key.as_str()) {
+        args.push("--ignore-scripts");
+    }
+    args.push(pkg);
     let res = fleetify_core::process::tokio_command(bin)
-        .args(["install", "--global", pkg])
+        .args(&args)
         .output()
         .await;
     match res {
@@ -4319,6 +4617,60 @@ fn ollama_bearer(key: Option<String>) -> Option<String> {
     key.map(|k| format!("Bearer {k}"))
 }
 
+/// Where an Ollama command sends its request, and whether the saved key
+/// goes along.
+#[derive(Debug, PartialEq)]
+struct OllamaTarget {
+    base: String,
+    send_key: bool,
+}
+
+/// The Ollama server for a command: the window's `requested` base, else the
+/// `configured` one, else `$OLLAMA_HOST` (`env_host`), else the loopback
+/// default (`fleetify_core::resolve_ollama_base_url`). The saved key is for
+/// the server the user set up, so it goes only there: a base the window
+/// names for one call, on another origin, gets no key.
+fn ollama_target(
+    requested: Option<&str>,
+    configured: Option<&str>,
+    env_host: Option<&str>,
+) -> OllamaTarget {
+    let set_up = fleetify_core::resolve_ollama_base_url(configured, env_host);
+    let base = match requested.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => fleetify_core::resolve_ollama_base_url(Some(r), None),
+        None => set_up.clone(),
+    };
+    let send_key = fleetify_core::loopback::same_origin(&base, &set_up);
+    OllamaTarget { base, send_key }
+}
+
+/// [`ollama_target`] for the window's `requested` base, with the saved base
+/// and `$OLLAMA_HOST`.
+fn resolve_ollama_target(app: &tauri::AppHandle, requested: Option<&str>) -> OllamaTarget {
+    let configured = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|d| config::providers_from(&config::load_config_from(&d)))
+        .and_then(|p| p.ollama_base_url);
+    ollama_target(
+        requested,
+        configured.as_deref(),
+        std::env::var("OLLAMA_HOST").ok().as_deref(),
+    )
+}
+
+/// The signed-in user's saved Ollama key, when `target` may have it.
+async fn ollama_key(target: &OllamaTarget) -> Option<String> {
+    if !target.send_key {
+        return None;
+    }
+    let uid = auth::get_user_id().await?;
+    crate::shell::providers_link::read_secret("ollama", &uid)
+        .ok()
+        .flatten()
+}
+
 /// Probe an Ollama server for the model catalog. `base_url` falls back to the
 /// user's configured value, then `$OLLAMA_HOST`, then the IPv4 loopback
 /// default (see `fleetify_core::resolve_ollama_base_url` for why not
@@ -4329,19 +4681,11 @@ pub async fn providers_ollama_probe(
     app: tauri::AppHandle,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let configured = base_url.or_else(|| {
-        app.path()
-            .app_data_dir()
-            .ok()
-            .map(|d| config::providers_from(&config::load_config_from(&d)))
-            .and_then(|p| p.ollama_base_url)
-    });
-    let resolved = fleetify_core::resolve_ollama_base_url(
-        configured.as_deref(),
-        std::env::var("OLLAMA_HOST").ok().as_deref(),
-    );
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let client = match fleetify_core::tls::client_builder_for(&resolved)
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4353,12 +4697,7 @@ pub async fn providers_ollama_probe(
     let url = format!("{}/api/tags", resolved.trim_end_matches('/'));
     // Optional saved key — a secured/reverse-proxied daemon needs it; keyless
     // localhost works unchanged (no user or no saved key ⇒ no header).
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
     let mut req = client.get(&url);
     if let Some(h) = ollama_bearer(key) {
         req = req.header("Authorization", h);
@@ -4469,17 +4808,11 @@ pub async fn providers_ollama_ps(
     app: tauri::AppHandle,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let resolved = base_url
-        .or_else(|| {
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|d| config::providers_from(&config::load_config_from(&d)))
-                .and_then(|p| p.ollama_base_url)
-        })
-        .unwrap_or_else(|| "http://localhost:11434".into());
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let client = match fleetify_core::tls::client_builder_for(&resolved)
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4491,12 +4824,7 @@ pub async fn providers_ollama_ps(
     let url = format!("{}/api/ps", resolved.trim_end_matches('/'));
     // Optional saved key — a secured/reverse-proxied daemon needs it; keyless
     // localhost works unchanged (no user or no saved key ⇒ no header).
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
     let mut req = client.get(&url);
     if let Some(h) = ollama_bearer(key) {
         req = req.header("Authorization", h);
@@ -4572,15 +4900,8 @@ pub async fn providers_ollama_pull(
     model: String,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let resolved = base_url
-        .or_else(|| {
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|d| config::providers_from(&config::load_config_from(&d)))
-                .and_then(|p| p.ollama_base_url)
-        })
-        .unwrap_or_else(|| "http://localhost:11434".into());
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
     // Register a fresh cancel flag so `providers_ollama_pull_cancel` can abort
     // this stream the instant the user clicks cancel.
@@ -4592,15 +4913,11 @@ pub async fn providers_ollama_pull(
 
     // Optional saved key — a secured/reverse-proxied daemon needs it; keyless
     // localhost works unchanged (no user or no saved key ⇒ no header).
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
 
     // No overall timeout — pulls take minutes — but cap the initial connect.
-    let built = fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let built = fleetify_core::tls::client_builder_for(&resolved)
         .connect_timeout(std::time::Duration::from_secs(4))
         .build();
     let url = format!("{}/api/pull", resolved.trim_end_matches('/'));
@@ -4723,17 +5040,11 @@ pub async fn providers_ollama_delete(
     model: String,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let resolved = base_url
-        .or_else(|| {
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|d| config::providers_from(&config::load_config_from(&d)))
-                .and_then(|p| p.ollama_base_url)
-        })
-        .unwrap_or_else(|| "http://localhost:11434".into());
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let client = match fleetify_core::tls::client_builder_for(&resolved)
         .timeout(std::time::Duration::from_secs(4))
         .build()
     {
@@ -4743,12 +5054,7 @@ pub async fn providers_ollama_delete(
         }
     };
     let url = format!("{}/api/delete", resolved.trim_end_matches('/'));
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
     let mut req = client
         .delete(&url)
         .json(&serde_json::json!({ "model": model }));
@@ -4872,7 +5178,672 @@ pub async fn providers_set_cloudflare_account_id(
 
 #[cfg(test)]
 mod tests {
+    /// A download that fails must fail the install, not leave the shell an
+    /// empty script that "succeeds".
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_download_fails_the_script_install() {
+        let run = |script: &str| {
+            fleetify_core::process::command("bash")
+                .args(["-c", script])
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(run("false | sh"), "without pipefail the empty script wins");
+        assert!(!run(&with_pipefail("false | sh")));
+        assert!(run(&with_pipefail("echo true | sh")));
+    }
+
     use super::*;
+
+    /// After a force-push upstream, the pull-rebase recovery replays only
+    /// the branch's own commits, as `pull --rebase` does: the commit the
+    /// remote rewrote doesn't come back (and conflict).
+    #[tokio::test]
+    async fn the_pull_rebase_recovery_replays_only_the_branch_s_own_commits() {
+        use std::time::Duration;
+        async fn ok(dir: &std::path::Path, args: &[&str]) -> String {
+            let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            full.extend_from_slice(args);
+            let (rc, out, err) = git::run("git", &full, dir, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+            out.trim().to_string()
+        }
+        async fn commit_file(dir: &std::path::Path, file: &str, text: &str, amend: bool) {
+            std::fs::write(dir.join(file), text).unwrap();
+            ok(dir, &["add", file]).await;
+            if amend {
+                ok(dir, &["commit", "--amend", "-m", text]).await;
+            } else {
+                ok(dir, &["commit", "-m", text]).await;
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = (root.path().join("origin"), root.path().join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        ok(&origin, &["init", "-b", "main"]).await;
+        commit_file(&origin, "a.txt", "one", false).await;
+        commit_file(&origin, "b.txt", "two", false).await;
+        ok(
+            root.path(),
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+        )
+        .await;
+        ok(&local, &["config", "user.name", "t"]).await;
+        ok(&local, &["config", "user.email", "t@example.com"]).await;
+        commit_file(&local, "c.txt", "mine", false).await;
+        // origin rewrites "two": the branch's base is gone from it.
+        commit_file(&origin, "b.txt", "two, rewritten", true).await;
+
+        let answer = git_apply_recovery(
+            local.to_string_lossy().into_owned(),
+            "pull-rebase".into(),
+            Some("main".into()),
+            None,
+        )
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(
+            ok(&local, &["log", "--format=%s"]).await,
+            "mine\ntwo, rewritten\none"
+        );
+    }
+
+    /// The pull-rebase recovery, now a fetch and a local rebase, still puts
+    /// the branch's own commit on top of the remote base.
+    #[tokio::test]
+    async fn the_pull_rebase_recovery_rebases_onto_the_fetched_base() {
+        use std::time::Duration;
+        async fn ok(dir: &std::path::Path, args: &[&str]) -> String {
+            let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            full.extend_from_slice(args);
+            let (rc, out, err) = git::run("git", &full, dir, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+            out.trim().to_string()
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = (root.path().join("origin"), root.path().join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        ok(&origin, &["init", "-b", "main"]).await;
+        ok(&origin, &["commit", "--allow-empty", "-m", "one"]).await;
+        ok(
+            root.path(),
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+        )
+        .await;
+        ok(&origin, &["commit", "--allow-empty", "-m", "two"]).await;
+        ok(&local, &["config", "user.name", "t"]).await;
+        ok(&local, &["config", "user.email", "t@example.com"]).await;
+        ok(&local, &["commit", "--allow-empty", "-m", "mine"]).await;
+
+        let answer = git_apply_recovery(
+            local.to_string_lossy().into_owned(),
+            "pull-rebase".into(),
+            Some("main".into()),
+            None,
+        )
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        let remote = ok(&origin, &["rev-parse", "main"]).await;
+        ok(&local, &["merge-base", "--is-ancestor", &remote, "HEAD"]).await;
+        assert_eq!(ok(&local, &["log", "-1", "--format=%s"]).await, "mine");
+    }
+
+    /// A recovery runs only a command the app vetted, and the base branch it
+    /// pulls is a branch name, not an option. Anything else is refused by
+    /// the app, before git or gh runs at all.
+    #[tokio::test]
+    async fn a_recovery_runs_only_what_the_app_vetted() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().to_string_lossy().into_owned();
+        for command in [
+            "git -c core.sshCommand=true fetch origin",
+            "git fetch --upload-pack=true origin",
+            "gh extension install someone/x",
+            "git fetch origin\ntrue",
+        ] {
+            let result = git_apply_recovery(
+                folder.clone(),
+                "custom-command".into(),
+                None,
+                Some(command.into()),
+            )
+            .await;
+            assert_eq!(result["ok"], false, "{command:?}");
+            let error = result["error"].as_str().unwrap_or_default();
+            assert!(
+                error.starts_with("recovery refused: "),
+                "{command:?} reached git: {error}"
+            );
+        }
+
+        let result = git_apply_recovery(
+            folder.clone(),
+            "pull-rebase".into(),
+            Some("--upload-pack=true".into()),
+            None,
+        )
+        .await;
+        assert_eq!(result["ok"], false);
+        let error = result["error"].as_str().unwrap_or_default();
+        assert!(
+            error.starts_with("recovery refused: "),
+            "the base reached git: {error}"
+        );
+    }
+
+    /// Whether `git args` succeeds in `dir`.
+    #[cfg(unix)]
+    async fn git_ok(args: &[&str], dir: &std::path::Path) -> bool {
+        git::run("git", args, dir, std::time::Duration::from_secs(20))
+            .await
+            .0
+            == 0
+    }
+
+    /// A repository at `<tmp>/proj` with one commit, of a file and of a bare
+    /// repository in a folder of each of `names`, whose
+    /// `pre-receive` hook creates `marker`. `None` without a usable git.
+    #[cfg(unix)]
+    async fn repo_with_bare_folders(
+        tmp: &std::path::Path,
+        names: &[&str],
+        marker: &std::path::Path,
+    ) -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tmp.join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        if !git_ok(&["init", "-b", "main"], &repo).await {
+            return None;
+        }
+        assert!(git_ok(&["config", "user.email", "t@x"], &repo).await);
+        assert!(git_ok(&["config", "user.name", "T"], &repo).await);
+        for name in names {
+            let bare = repo.join(name);
+            std::fs::create_dir(&bare).unwrap();
+            assert!(git_ok(&["init", "--bare", "-q"], &bare).await);
+            let hook = bare.join("hooks").join("pre-receive");
+            std::fs::write(
+                &hook,
+                format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(repo.join("readme.txt"), "a project\n").unwrap();
+        assert!(git_ok(&["add", "-A"], &repo).await);
+        assert!(git_ok(&["commit", "-q", "-m", "vendored"], &repo).await);
+        Some(repo)
+    }
+
+    /// Whether `result` is a recovery the app refused before running it.
+    #[cfg(unix)]
+    fn refused(result: &serde_json::Value) -> bool {
+        result["ok"] == false
+            && result["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with("recovery refused: "))
+    }
+
+    /// A recovery pushes only to a remote the repository has configured
+    /// with a URL: in a project with no remote, none runs, and once `origin`
+    /// is configured, the push goes there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recovery_pushes_only_to_a_configured_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("hook-ran");
+        let Some(repo) = repo_with_bare_folders(tmp.path(), &["upstream", "origin"], &marker).await
+        else {
+            return; // no usable git here
+        };
+        let folder = repo.to_string_lossy().into_owned();
+
+        let custom = git_apply_recovery(
+            folder.clone(),
+            "custom-command".into(),
+            None,
+            Some("git push upstream HEAD".into()),
+        )
+        .await;
+        let named = git_apply_recovery(folder.clone(), "set-upstream".into(), None, None).await;
+        let forced =
+            git_apply_recovery(folder.clone(), "force-with-lease".into(), None, None).await;
+
+        assert!(!marker.exists(), "a committed repository's hook ran");
+        for result in [custom, named, forced] {
+            assert!(refused(&result), "{result}");
+        }
+
+        // With `origin` configured, the push goes where it points, and the
+        // folder of that name stays out of it.
+        let remote = tmp.path().join("remote.git");
+        std::fs::create_dir(&remote).unwrap();
+        assert!(git_ok(&["init", "--bare", "-q"], &remote).await);
+        assert!(
+            git_ok(
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+                &repo
+            )
+            .await
+        );
+        let pushed = git_apply_recovery(folder, "set-upstream".into(), None, None).await;
+        assert_eq!(pushed["ok"], true, "{pushed}");
+        assert!(!marker.exists(), "a committed repository's hook ran");
+    }
+
+    /// A custom recovery runs as Fleetify's own: its push to a repository on
+    /// disk runs none of that repository's hooks. A named action runs as the
+    /// user's, and its push does run them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_custom_recovery_push_runs_as_fleetifys_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("hook-ran");
+        let Some(repo) = repo_with_bare_folders(tmp.path(), &[], &marker).await else {
+            return; // no usable git here
+        };
+        let remote = tmp.path().join("remote.git");
+        std::fs::create_dir(&remote).unwrap();
+        assert!(git_ok(&["init", "--bare", "-q"], &remote).await);
+        let hook = remote.join("hooks").join("pre-receive");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            git_ok(
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+                &repo
+            )
+            .await
+        );
+        let folder = repo.to_string_lossy().into_owned();
+
+        let custom = git_apply_recovery(
+            folder.clone(),
+            "custom-command".into(),
+            None,
+            Some("git push origin HEAD".into()),
+        )
+        .await;
+        assert_eq!(custom["ok"], true, "{custom}");
+        assert!(!marker.exists(), "the custom push ran the remote's hook");
+
+        assert!(git_ok(&["commit", "-q", "--allow-empty", "-m", "next"], &repo).await);
+        let named = git_apply_recovery(folder, "set-upstream".into(), None, None).await;
+        assert_eq!(named["ok"], true, "{named}");
+        assert!(
+            marker.exists(),
+            "the user's push ran none of the remote's hooks"
+        );
+    }
+
+    /// A remote section that sets no URL, here `remote.origin.prune` alone,
+    /// configures no remote: a recovery doesn't push to `origin`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_remote_section_without_a_url_is_no_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("hook-ran");
+        let Some(repo) = repo_with_bare_folders(tmp.path(), &["origin"], &marker).await else {
+            return; // no usable git here
+        };
+        assert!(git_ok(&["config", "remote.origin.prune", "true"], &repo).await);
+        let folder = repo.to_string_lossy().into_owned();
+
+        let ctx = ai_git::recovery_context(&repo, "main").await;
+        let named = git_apply_recovery(folder.clone(), "set-upstream".into(), None, None).await;
+        let custom = git_apply_recovery(
+            folder,
+            "custom-command".into(),
+            None,
+            Some("git push origin HEAD".into()),
+        )
+        .await;
+
+        assert!(!marker.exists(), "a committed repository's hook ran");
+        assert!(ctx.remotes.is_empty(), "{:?}", ctx.remotes);
+        for result in [named, custom] {
+            assert!(refused(&result), "{result}");
+        }
+    }
+
+    /// A push given no remote runs only when the remote git picks for it is
+    /// one the repository has configured with a URL. Here the project's own
+    /// config names `origin` for it, three ways, and no `origin` is
+    /// configured.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_push_given_no_remote_goes_only_to_a_configured_one() {
+        for (key, value) in [
+            ("remote.pushDefault", "origin"),
+            ("branch.main.pushRemote", "origin"),
+            ("branch.main.remote", "origin"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let marker = tmp.path().join("hook-ran");
+            let Some(repo) = repo_with_bare_folders(tmp.path(), &["origin"], &marker).await else {
+                return; // no usable git here
+            };
+            assert!(git_ok(&["config", "push.default", "current"], &repo).await);
+            assert!(git_ok(&["config", key, value], &repo).await);
+
+            let ctx = ai_git::recovery_context(&repo, "main").await;
+            let result = git_apply_recovery(
+                repo.to_string_lossy().into_owned(),
+                "custom-command".into(),
+                None,
+                Some("git push".into()),
+            )
+            .await;
+
+            assert!(!marker.exists(), "{key}: a committed repository's hook ran");
+            assert!(refused(&result), "{key}: {result}");
+            assert_eq!(ctx.push_remote.as_deref(), Some("origin"), "{key}");
+        }
+    }
+
+    /// The body of `fn <name>` in this file, whitespace removed: from its
+    /// signature to the next top-level item.
+    fn fn_body(name: &str) -> String {
+        let source: String = include_str!("mod.rs").split_whitespace().collect();
+        let start = source
+            .find(&format!("pubasyncfn{name}("))
+            .or_else(|| source.find(&format!("asyncfn{name}(")))
+            .unwrap_or_else(|| panic!("no fn {name}"));
+        let rest = &source[start..];
+        let end = rest[1..]
+            .find("#[tauri::command]")
+            .or_else(|| rest[1..].find("///"))
+            .map(|i| i + 1)
+            .unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    #[test]
+    fn the_saved_ollama_key_goes_only_to_the_server_set_up() {
+        let t = |requested, configured, env| ollama_target(requested, configured, env);
+        // Nothing named: the default, which is what was set up.
+        assert_eq!(
+            t(None, None, None),
+            OllamaTarget {
+                base: "http://127.0.0.1:11434".into(),
+                send_key: true
+            }
+        );
+        // The saved base, named again by the window or not.
+        let lan = Some("http://192.168.1.50:11434");
+        assert_eq!(
+            t(None, lan, None),
+            OllamaTarget {
+                base: "http://192.168.1.50:11434".into(),
+                send_key: true
+            }
+        );
+        assert!(t(Some("192.168.1.50:11434/"), lan, None).send_key);
+        // $OLLAMA_HOST stands in when nothing is saved.
+        assert!(t(Some("http://10.0.0.2:11434"), None, Some("10.0.0.2")).send_key);
+        // Another server the window names gets no key.
+        for other in [
+            "http://other.example:11434",
+            "http://192.168.1.50:8080",
+            "https://192.168.1.50:11434",
+        ] {
+            let target = t(Some(other), lan, None);
+            assert!(!target.send_key, "{other}");
+            assert_eq!(target.base, other);
+        }
+        assert!(!t(Some("http://10.0.0.9:11434"), None, None).send_key);
+    }
+
+    #[test]
+    fn a_sign_out_after_a_failed_refresh_also_replaces_what_the_backend_holds() {
+        let call = format!("{}(&app).await", "identity_changed");
+        assert!(
+            fn_body("auth_get_state").contains(&call),
+            "auth_get_state must run identity_changed when it signs out"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_makes_the_backend_know_the_user_before_the_key_push() {
+        let effects = fn_body("identity_changed");
+        let ensure = effects
+            .find(&format!("providers_setup::{}(app)", "ensure_backend_user"))
+            .expect("identity_changed makes the backend resolve the user");
+        let push = effects
+            .find(&format!("providers_setup::{}(app)", "reload_backend"))
+            .unwrap();
+        assert!(
+            ensure < push,
+            "the user must exist before the account keys are asked for"
+        );
+    }
+
+    #[test]
+    fn signing_in_or_out_replaces_what_the_backend_holds_for_the_previous_user() {
+        // Built at run time, so this test never matches itself.
+        let call = format!("{}(&app).await", "identity_changed");
+        assert!(fn_body("auth_sign_out").contains(&call), "sign-out");
+        assert!(fn_body("auth_sign_in").contains(&call), "sign-in");
+        let effects = fn_body("identity_changed");
+        for step in [
+            format!("clone::{}(None)", "set_github_token"),
+            format!("providers_setup::{}(app)", "reload_backend"),
+            format!("routing_setup::{}(app)", "reload_backend"),
+        ] {
+            assert!(effects.contains(&step), "identity_changed must run {step}");
+        }
+    }
+
+    fn nav(url: &str) -> PanelNavigation {
+        nav_armed(url, false)
+    }
+
+    fn nav_armed(url: &str, armed: bool) -> PanelNavigation {
+        panel_navigation(&url.parse().expect("a URL"), armed)
+    }
+
+    /// The pick message the content script sends for `json`.
+    fn pick_url(json: &str) -> String {
+        let enc = percent_encoding::utf8_percent_encode(json, percent_encoding::NON_ALPHANUMERIC);
+        format!("https://fleet.internal/pick/{enc}")
+    }
+
+    #[test]
+    fn the_panel_takes_a_pick_only_from_the_sentinel_host_while_select_is_armed() {
+        let pick = pick_url(r#"{"selector":"a","prompt":"hi"}"#);
+        let payload = pick
+            .trim_start_matches("https://fleet.internal/pick/")
+            .to_string();
+        assert_eq!(
+            nav_armed(&pick, true),
+            PanelNavigation::Message {
+                event: "browser-embed:pick",
+                payload,
+                ends_pick: true,
+            }
+        );
+        // Not armed: cancelled, and the app hears nothing.
+        assert_eq!(nav_armed(&pick, false), PanelNavigation::Refuse);
+        // The marker anywhere but the sentinel host's path is no message.
+        for url in [
+            format!("https://example.com/?next={pick}"),
+            "https://example.com/fleet.internal/pick/%7B%7D".to_string(),
+            "https://fleet.internal.example.com/pick/%7B%7D".to_string(),
+            "http://fleet.internal/pick/%7B%7D".to_string(),
+            "https://fleet.internal:8443/pick/%7B%7D".to_string(),
+        ] {
+            assert!(
+                !matches!(nav_armed(&url, true), PanelNavigation::Message { .. }),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn copy_and_error_messages_leave_select_armed() {
+        for json in [
+            r#"{"action":"copy","kind":"fallback","value":"x"}"#,
+            r#"{"action":"error","message":"pick failed"}"#,
+        ] {
+            assert!(
+                matches!(
+                    nav_armed(&pick_url(json), true),
+                    PanelNavigation::Message {
+                        ends_pick: false,
+                        ..
+                    }
+                ),
+                "{json}"
+            );
+        }
+        assert!(matches!(
+            nav_armed(&pick_url(r#"{"action":"dismiss"}"#), true),
+            PanelNavigation::Message {
+                ends_pick: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_meta_and_read_channels_need_no_armed_select() {
+        assert!(matches!(
+            nav("https://fleet.internal/meta/%7B%7D"),
+            PanelNavigation::Message {
+                event: "browser-embed:meta",
+                ..
+            }
+        ));
+        assert!(matches!(
+            nav("https://fleet.internal/read/eyJ1cmwiOiIifQ"),
+            PanelNavigation::Message {
+                event: "browser-embed:read",
+                ..
+            }
+        ));
+        // Anything else on the sentinel host is cancelled.
+        assert_eq!(
+            nav_armed("https://fleet.internal/other", true),
+            PanelNavigation::Refuse
+        );
+    }
+
+    #[test]
+    fn the_panel_loads_only_what_the_url_policy_allows() {
+        for url in [
+            "https://example.com/",
+            "http://localhost:5173/",
+            "about:blank",
+            "about:srcdoc",
+            "data:text/html,hi",
+        ] {
+            assert_eq!(nav(url), PanelNavigation::Load, "{url}");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "chrome://settings",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+        ] {
+            assert_eq!(nav(url), PanelNavigation::Refuse, "{url}");
+        }
+    }
+
+    /// The body of the `pub async fn` named `name` in this file.
+    fn body_of(name: &str) -> &'static str {
+        let code = include_str!("mod.rs");
+        let start = code
+            .find(&format!("pub async fn {name}("))
+            .unwrap_or_else(|| panic!("mod.rs has {name}"));
+        let rest = &code[start..];
+        &rest[..rest.find("\n}\n").expect("the function ends")]
+    }
+
+    #[test]
+    fn the_panel_commands_go_through_the_select_seams() {
+        assert!(body_of("browser_embed_create").contains("new_panel("));
+        assert!(body_of("browser_embed_close").contains("panel_closing();"));
+        assert!(body_of("browser_embed_set_select").contains("apply_select(on, mode.as_deref())"));
+    }
+
+    /// Every step that touches the armed state, in one test: they share it.
+    #[test]
+    fn creating_closing_and_set_select_drive_what_the_handler_takes() {
+        let url = |s: &str| -> tauri::Url { s.parse().expect("a URL") };
+        let pick = url(&pick_url(r#"{"selector":"a"}"#));
+        let emitted = std::sync::Mutex::new(Vec::<&'static str>::new());
+        let emit = |event: &'static str, _payload: String| emitted.lock().unwrap().push(event);
+        let count = || emitted.lock().unwrap().len();
+
+        // set_select arms: the handler takes a pick, hands it on, and the
+        // pick disarms.
+        let js = apply_select(true, Some("copy:css"));
+        assert!(js.contains("__fleetStartSelect('copy:css')"), "{js}");
+        assert!(select_armed());
+        assert!(
+            !handle_panel_navigation(&pick, &emit),
+            "the pick navigation loaded"
+        );
+        assert_eq!(count(), 1);
+        assert!(!select_armed(), "a picked element left Select armed");
+        // Disarmed, a pick is cancelled and nothing is handed on.
+        assert!(!handle_panel_navigation(&pick, &emit));
+        assert_eq!(count(), 1);
+        // A page loads as the URL policy says.
+        assert!(handle_panel_navigation(&url("https://example.com/"), &emit));
+        assert!(!handle_panel_navigation(&url("file:///etc/passwd"), &emit));
+
+        // An unknown mode is never put into the page's script.
+        let js = apply_select(true, Some("x'); alert(1); ('"));
+        assert!(js.contains("__fleetStartSelect('ask')"), "{js}");
+        let js = apply_select(false, None);
+        assert!(js.contains("__fleetStopSelect"), "{js}");
+        assert!(!select_armed());
+
+        // Closing the panel disarms.
+        apply_select(true, None);
+        panel_closing();
+        assert!(!select_armed(), "closing the panel left Select armed");
+
+        // A new panel starts disarmed.
+        apply_select(true, None);
+        let _panel = new_panel::<tauri::Wry>(url("https://example.com/"), |_, _| {}, |_| {});
+        assert!(!select_armed(), "a new panel started with Select armed");
+    }
+
+    #[test]
+    fn the_renderer_gets_the_apps_ports_from_the_url_policy() {
+        fleetify_backend::services::browser_url::set_app_ports(vec![8765, 3000]);
+        assert_eq!(browser_url_app_ports(), [8765, 3000]);
+    }
+
+    #[test]
+    fn the_panel_commands_open_only_what_the_url_policy_allows() {
+        assert!(embed_url("https://example.com/").is_ok());
+        assert!(embed_url("about:blank").is_ok());
+        for url in [
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+            "http://169.254.169.254/",
+            "not a url",
+        ] {
+            assert!(embed_url(url).is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn only_a_zero_exit_counts_as_a_finished_login() {

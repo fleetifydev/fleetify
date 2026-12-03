@@ -126,6 +126,24 @@ fn indicator_fires(ctx: &AuthCtx, ind: &AuthIndicator) -> bool {
             file,
             section,
         } => yaml_section_base_url_is_local(&ctx.config_dir(env, "", home_dir).join(file), section),
+        AuthIndicator::YamlKey {
+            env,
+            env_subdir,
+            home_dir,
+            file,
+            keys,
+            unless_env,
+        } => {
+            let relocated = !unless_env.is_empty()
+                && ctx
+                    .var(unless_env)
+                    .is_some_and(|v| Path::new(&v).is_absolute());
+            !relocated
+                && yaml_top_level_key_set(
+                    &ctx.config_dir(env, env_subdir, home_dir).join(file),
+                    keys,
+                )
+        }
         AuthIndicator::OsCredential { service, user } => os_credential_exists(service, user),
         AuthIndicator::FleetifyKey { provider } => fleetify_key_saved(provider),
         AuthIndicator::JwtInFile {
@@ -283,11 +301,40 @@ fn jwt_file_valid(path: &Path, field: &str, with: &[&str], min_ttl_secs: u64) ->
         .is_some_and(|exp| exp - unix_now() >= min_ttl_secs as i64)
 }
 
-/// `path` is JSON whose `field` holds something.
+/// `path` is JSON whose `field` holds something. A dotted `field` walks
+/// nested objects (`security.auth.selectedType`).
 fn json_field_holds_something(path: &Path, field: &str) -> bool {
     read_json(path)
-        .and_then(|v| v.get(field).cloned())
+        .and_then(|v| {
+            field
+                .split('.')
+                .try_fold(v, |node, key| node.get(key).cloned())
+        })
         .is_some_and(|f| holds_something(&f))
+}
+
+/// The YAML file sets one of the top-level `keys` to a non-empty value. A
+/// line scan, not a YAML parse: a key at column 0, its value on the same
+/// line (`active_provider: anthropic`), quotes and comments allowed.
+fn yaml_top_level_key_set(path: &Path, keys: &[&str]) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    raw.lines().any(|line| {
+        if line.starts_with(char::is_whitespace) || line.starts_with('#') {
+            return false;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            return false;
+        };
+        let unquote = |s: &str| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+        let key = unquote(key);
+        let value = unquote(value.split(" #").next().unwrap_or(""));
+        keys.contains(&key.as_str())
+            && !value.is_empty()
+            && !value.eq_ignore_ascii_case("null")
+            && value != "~"
+    })
 }
 
 /// `path` holds something: non-empty JSON, or non-blank text.
@@ -479,6 +526,19 @@ pub enum StatusProbe {
         signed_in: &'static str,
         signed_out: &'static str,
     },
+    /// Answers with its exit code (`openclaw models status --check`: 0 ok,
+    /// 2 expiring soon, 1 missing or expired). Other codes don't answer.
+    ExitCode {
+        args: &'static [&'static str],
+        signed_in: &'static [i32],
+        signed_out: &'static [i32],
+    },
+    /// Prints JSON whose `field` lists what the agent can use: a non-empty
+    /// array ⇒ signed in (`omp models --json` → `models`).
+    JsonItems {
+        args: &'static [&'static str],
+        field: &'static str,
+    },
 }
 
 /// The agent's own, read-only sign-in check, where it has one. Its answer
@@ -497,16 +557,59 @@ pub fn status_probe_for(id: &str) -> Option<StatusProbe> {
             signed_in: "Logged in",
             signed_out: "Not logged in",
         }),
+        // "Logged in with Builder ID" / "Not logged in" (exit 1). With
+        // KIRO_API_KEY it says "Authenticated with API key", which the
+        // indicator answers instead.
+        "kiro-cli" => Some(StatusProbe::Text {
+            args: &["whoami"],
+            signed_in: "Logged in",
+            signed_out: "Not logged in",
+        }),
+        // The models it has credentials for; none ⇒ nothing to run with.
+        "oh-my-pi" => Some(StatusProbe::JsonItems {
+            args: &["models", "--json"],
+            field: "models",
+        }),
+        "openclaw" => Some(StatusProbe::ExitCode {
+            args: &["models", "status", "--check"],
+            signed_in: &[0, 2],
+            signed_out: &[1],
+        }),
         _ => None,
     }
 }
 
 const STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Read a status probe's output. `None` when it doesn't answer the question
-/// (an older CLI without the command prints usage or an error instead).
-pub fn parse_status_output(probe: &StatusProbe, stdout: &str, stderr: &str) -> Option<bool> {
+/// Read a status probe's output and exit code. `None` when it doesn't
+/// answer the question (an older CLI without the command prints usage or an
+/// error instead).
+pub fn parse_status_output(
+    probe: &StatusProbe,
+    stdout: &str,
+    stderr: &str,
+    exit_code: Option<i32>,
+) -> Option<bool> {
     match *probe {
+        StatusProbe::ExitCode {
+            signed_in,
+            signed_out,
+            ..
+        } => {
+            let code = exit_code?;
+            if signed_in.contains(&code) {
+                Some(true)
+            } else if signed_out.contains(&code) {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        StatusProbe::JsonItems { field, .. } => {
+            let start = stdout.find('{')?;
+            let v: Value = serde_json::from_str(stdout[start..].trim()).ok()?;
+            Some(v.get(field)?.as_array()?.iter().next().is_some())
+        }
         StatusProbe::JsonBool { field, .. } => {
             let start = stdout.find('{')?;
             let v: Value = serde_json::from_str(stdout[start..].trim()).ok()?;
@@ -533,7 +636,10 @@ pub fn parse_status_output(probe: &StatusProbe, stdout: &str, stderr: &str) -> O
 /// can't run, times out, or gives no answer.
 async fn run_status_probe(bin: &str, probe: &StatusProbe, ctx: &AuthCtx) -> Option<bool> {
     let args = match probe {
-        StatusProbe::JsonBool { args, .. } | StatusProbe::Text { args, .. } => *args,
+        StatusProbe::JsonBool { args, .. }
+        | StatusProbe::Text { args, .. }
+        | StatusProbe::ExitCode { args, .. }
+        | StatusProbe::JsonItems { args, .. } => *args,
     };
     let mut cmd = tokio_command(bin);
     cmd.args(args)
@@ -550,16 +656,17 @@ async fn run_status_probe(bin: &str, probe: &StatusProbe, ctx: &AuthCtx) -> Opti
         probe,
         &String::from_utf8_lossy(&out.stdout),
         &String::from_utf8_lossy(&out.stderr),
+        out.status.code(),
     )
 }
 
 // ─── The verdict ─────────────────────────────────────────────────────────
 
-/// Does the agent need a sign-in before it can answer? OpenCode doesn't:
-/// its free `opencode/*` models run with no credentials, and a paid provider
-/// is an optional extra.
+/// Does the agent need a sign-in before it can answer? OpenCode and its
+/// fork Kilo don't: their free models run with no credentials, and a paid
+/// provider is an optional extra.
 pub fn sign_in_required(id: &str) -> bool {
-    id != "opencode"
+    !matches!(id, "opencode" | "kilo-cli")
 }
 
 /// Is `spec` signed in for `ctx`? `bin` is the resolved binary (the status
@@ -725,6 +832,13 @@ fn indicator_file(ctx: &AuthCtx, ind: &AuthIndicator) -> Option<PathBuf> {
             home_dir,
             file,
             ..
+        }
+        | AuthIndicator::YamlKey {
+            env,
+            env_subdir,
+            home_dir,
+            file,
+            ..
         } => Some(ctx.config_dir(env, env_subdir, home_dir).join(file)),
         AuthIndicator::ProviderKey {
             env,
@@ -772,7 +886,111 @@ pub fn resolve_bin(id: &str, bin: &str) -> Option<String> {
         _ if bin.is_empty() => None,
         _ => which::which(bin)
             .ok()
-            .map(|p| p.to_string_lossy().into_owned()),
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| {
+                installer_paths(id, &fleetify_core::user_home())
+                    .into_iter()
+                    .find(|p| is_runnable(p))
+                    .map(|p| p.to_string_lossy().into_owned())
+            }),
+    }
+}
+
+/// The sign-in command for a person to type in their own terminal: the
+/// catalog's `login_hint`, its binary spelled out as the full path Fleetify
+/// found it at when that isn't on the PATH (OpenClaw's rootless installer
+/// leaves `~/.openclaw/bin` off it), so the command works as shown.
+pub fn terminal_login_hint(spec: &ProviderSpec, resolved: Option<&str>) -> String {
+    let on_path = !spec.bin.is_empty() && which::which(spec.bin).is_ok();
+    hint_with_path(
+        spec.login_hint,
+        spec.bin,
+        if on_path { None } else { resolved },
+    )
+}
+
+/// `hint` with its leading `bin` replaced by `off_path`, when there is one.
+fn hint_with_path(hint: &str, bin: &str, off_path: Option<&str>) -> String {
+    let (Some(path), Some(rest)) = (off_path, hint.strip_prefix(bin)) else {
+        return hint.to_string();
+    };
+    if bin.is_empty() || !(rest.is_empty() || rest.starts_with(' ')) {
+        return hint.to_string();
+    }
+    format!("{}{rest}", shell_word(path))
+}
+
+/// `path` as one word a terminal runs: quoted when it holds a space or a
+/// shell metacharacter (behind PowerShell's call operator on Windows).
+fn shell_word(path: &str) -> String {
+    shell_word_for(path, cfg!(windows))
+}
+
+/// [`shell_word`] for a POSIX shell or PowerShell. Only characters neither
+/// interprets stay bare; anything else is single-quoted, which both take
+/// literally (a POSIX shell would read a bare `\`, PowerShell a `$` inside
+/// double quotes).
+fn shell_word_for(path: &str, windows: bool) -> String {
+    let plain =
+        |c: char| c.is_ascii_alphanumeric() || "/._-+:@%,=".contains(c) || (windows && c == '\\');
+    if path.chars().all(plain) {
+        path.to_string()
+    } else if windows {
+        format!("& '{}'", path.replace('\'', "''"))
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
+}
+
+/// A file this user can run: on Unix, one with an execute bit, so a stale
+/// non-executable candidate doesn't shadow a working one after it.
+fn is_runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Where an agent's own installer puts its binary, for when that dir isn't
+/// on the PATH a desktop app inherits (a GUI login session often lacks
+/// `~/.local/bin`, and Kilo's installer uses `~/.kilo/bin`).
+fn installer_paths(id: &str, home: &Path) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        match id {
+            "oh-my-pi" => vec![local.join("omp").join("omp.exe")],
+            "qwen-code" => vec![local.join("qwen-code").join("bin").join("qwen.cmd")],
+            "goose" => vec![home.join(".local").join("bin").join("goose.exe")],
+            "kilo-cli" => vec![home.join(".kilo").join("bin").join("kilo.exe")],
+            "pi-agent" => vec![home.join(".pi").join("agent").join("pi.cmd")],
+            _ => Vec::new(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let local_bin = home.join(".local").join("bin");
+        match id {
+            "kilo-cli" => vec![home.join(".kilo/bin/kilo"), local_bin.join("kilo")],
+            "kiro-cli" => vec![local_bin.join("kiro-cli")],
+            "oh-my-pi" => vec![local_bin.join("omp")],
+            "goose" => vec![local_bin.join("goose")],
+            "qwen-code" => vec![local_bin.join("qwen")],
+            "pi-agent" => vec![home.join(".pi/agent/bin/pi"), local_bin.join("pi")],
+            "openclaw" => vec![
+                home.join(".openclaw/bin/openclaw"),
+                local_bin.join("openclaw"),
+            ],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -832,7 +1050,9 @@ async fn runs_version(program: &str, timeout: Duration) -> bool {
 /// Probe whether `module` is importable under the first Python we can
 /// resolve. Honours FLEETIFY_EMBEDDED_PYTHON for forward-compat with a
 /// bundled interpreter. 5-second timeout — startup + stdlib import is
-/// sub-second on real machines.
+/// sub-second on real machines. It runs in the user's private helper folder
+/// ([`fleetify_core::helper_cwd`]); when that can't be had, the module
+/// counts as missing.
 pub async fn python_module_installed(module: &str) -> PythonProbe {
     let python_path: Option<String> = match std::env::var("FLEETIFY_EMBEDDED_PYTHON") {
         Ok(p) if std::path::Path::new(&p).exists() => Some(p),
@@ -844,16 +1064,19 @@ pub async fn python_module_installed(module: &str) -> PythonProbe {
             path: None,
         };
     };
+    let cwd = match fleetify_core::helper_cwd::helper_cwd() {
+        Ok(cwd) => cwd,
+        Err(e) => {
+            tracing::warn!("python module probe: helper folder: {e}");
+            return PythonProbe {
+                installed: false,
+                path: Some(py),
+            };
+        }
+    };
     let installed = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio_command(&py)
-            .args(["-c", &format!("import {module}")])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            // Without it a timed-out import kept running in the background.
-            .kill_on_drop(true)
-            .status(),
+        module_probe_command(&py, module, &cwd).status(),
     )
     .await
     .map(|r| r.map(|s| s.success()).unwrap_or(false))
@@ -862,6 +1085,31 @@ pub async fn python_module_installed(module: &str) -> PythonProbe {
         installed,
         path: Some(py),
     }
+}
+
+/// The command that imports `module` under the Python `py`, in `cwd`, and
+/// exits 0 when that works.
+///
+/// It runs in isolated mode (`-I`): no module comes from the folder it runs
+/// in, nor from `PYTHONPATH` or the other `PYTHON*` variables. Isolated mode
+/// also leaves out the user's site-packages, where Fleetify's own installer
+/// puts the Antigravity SDK (`pip install --user`), so the script adds them
+/// back before it imports `module`.
+fn module_probe_command(py: &str, module: &str, cwd: &Path) -> tokio::process::Command {
+    let script = format!(
+        "import site\n\
+         site.addsitedir(site.getusersitepackages())\n\
+         import {module}\n"
+    );
+    let mut cmd = tokio_command(py);
+    cmd.args(["-I", "-c", &script])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        // Without it a timed-out import kept running in the background.
+        .kill_on_drop(true);
+    cmd
 }
 
 // ─── Signing in ──────────────────────────────────────────────────────────
@@ -883,6 +1131,12 @@ pub enum LoginKind {
     /// (Hermes: `hermes auth add <provider> --api-key <key>`, see
     /// [`HERMES_KEY_PROVIDERS`]).
     ProviderKey,
+    /// The agent signs in only inside its own full-screen terminal UI (Qwen
+    /// Code's `/auth`, `goose configure`, `openclaw onboard`, Pi's and
+    /// oh-my-pi's `/login`), which Fleetify can't drive out of sight: the
+    /// card shows the command to run in a terminal and checks again when
+    /// the window regains focus.
+    Command,
 }
 
 /// The command Fleetify runs to sign an agent in. `argv[0]` is the agent's
@@ -935,6 +1189,29 @@ pub fn login_spec(id: &str) -> Option<LoginSpec> {
         ),
         "hermes-agent" => (LoginKind::ProviderKey, &["hermes", "auth", "add"], false),
         "antigravity-sdk" => (LoginKind::ApiKey, &[], false),
+        // Kilo's device flow: prints "Go to: <url>" and "enter code: <code>",
+        // opens the browser, polls. Optional — Kilo runs free models without.
+        "kilo-cli" => (
+            LoginKind::Browser,
+            &["kilo", "auth", "login", "--provider", "kilo"],
+            false,
+        ),
+        // A Cline account: browser OAuth back to a 127.0.0.1 callback.
+        "cline-cli" => (LoginKind::Browser, &["cline", "auth", "cline"], false),
+        // Kiro's sign-in portal (app.kiro.dev) lets the user pick Builder ID,
+        // Google, GitHub or Identity Center in the browser.
+        "kiro-cli" => (LoginKind::Browser, &["kiro-cli", "login"], false),
+        // These sign in only inside their own terminal UI (see
+        // `LoginKind::Command`); the card shows the command.
+        "qwen-code" => (LoginKind::Command, &["qwen"], false),
+        "goose" => (LoginKind::Command, &["goose", "configure"], false),
+        "oh-my-pi" => (LoginKind::Command, &["omp", "login"], false),
+        "pi-agent" => (LoginKind::Command, &["pi"], false),
+        "openclaw" => (
+            LoginKind::Command,
+            &["openclaw", "onboard", "--install-daemon"],
+            false,
+        ),
         _ => return None,
     };
     Some(LoginSpec { kind, argv, tty })
@@ -1089,6 +1366,98 @@ fn set_dotenv_var(text: &str, name: &str, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run from a folder that holds a `json.py` of its own, the probe for
+    /// `json` takes the standard library's, not the folder's: the folder a
+    /// probe starts in is not where its modules come from.
+    #[tokio::test]
+    async fn the_module_probe_imports_nothing_from_the_folder_it_runs_in() {
+        let Some(py) = working_python_path().await else {
+            eprintln!("skipping: no working python on PATH");
+            return;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join("imported");
+        std::fs::write(
+            folder.path().join("json.py"),
+            format!("open({:?}, 'w').close()\n", marker.to_string_lossy()),
+        )
+        .unwrap();
+
+        let status = module_probe_command(&py, "json", folder.path())
+            .status()
+            .await
+            .unwrap();
+
+        assert!(!marker.exists(), "the folder's json.py was imported");
+        assert!(status.success(), "the standard library's json imports");
+    }
+
+    /// An empty entry in `PYTHONPATH` stands for the folder Python runs
+    /// in, from before it starts: its `sitecustomize.py` and `json.py` would
+    /// load. The probe takes nothing from there either.
+    #[tokio::test]
+    async fn the_module_probe_takes_no_module_from_an_empty_pythonpath_entry() {
+        let Some(py) = working_python_path().await else {
+            eprintln!("skipping: no working python on PATH");
+            return;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let mut markers = Vec::new();
+        for module in ["json", "sitecustomize"] {
+            let marker = folder.path().join(format!("{module}-imported"));
+            std::fs::write(
+                folder.path().join(format!("{module}.py")),
+                format!("open({:?}, 'w').close()\n", marker.to_string_lossy()),
+            )
+            .unwrap();
+            markers.push(marker);
+        }
+
+        let status = module_probe_command(&py, "json", folder.path())
+            .env("PYTHONPATH", if cfg!(windows) { ";" } else { ":" })
+            .status()
+            .await
+            .unwrap();
+
+        for marker in markers {
+            assert!(!marker.exists(), "{} ran", marker.display());
+        }
+        assert!(status.success(), "the standard library's json imports");
+    }
+
+    /// The user's own site-packages count: Fleetify's installer puts the
+    /// Antigravity SDK there (`pip install --user`). `PYTHONUSERBASE` points
+    /// it at a folder of the test's own.
+    #[tokio::test]
+    async fn the_module_probe_finds_a_module_in_the_users_site_packages() {
+        let Some(py) = working_python_path().await else {
+            eprintln!("skipping: no working python on PATH");
+            return;
+        };
+        let base = tempfile::tempdir().unwrap();
+        let site = fleetify_core::process::tokio_command(&py)
+            .args(["-c", "import site; print(site.getusersitepackages())"])
+            .env("PYTHONUSERBASE", base.path())
+            .output()
+            .await
+            .unwrap();
+        let site = std::path::PathBuf::from(String::from_utf8_lossy(&site.stdout).trim());
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(site.join("fleetify_probe_user_module.py"), "").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+
+        let status = module_probe_command(&py, "fleetify_probe_user_module", folder.path())
+            .env("PYTHONUSERBASE", base.path())
+            .status()
+            .await
+            .unwrap();
+
+        assert!(
+            status.success(),
+            "the user's site-packages were not searched"
+        );
+    }
 
     fn ctx(home: &Path, env: &[(&str, &str)]) -> AuthCtx {
         AuthCtx {
@@ -1558,35 +1927,251 @@ mod tests {
     fn status_probe_output_parses_both_shapes() {
         let claude = status_probe_for("claude-code").unwrap();
         assert_eq!(
-            parse_status_output(&claude, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#, ""),
+            parse_status_output(
+                &claude,
+                r#"{"loggedIn":true,"authMethod":"claude.ai"}"#,
+                "",
+                Some(0)
+            ),
             Some(true)
         );
         assert_eq!(
-            parse_status_output(&claude, "{\n  \"loggedIn\": false\n}\n", ""),
+            parse_status_output(&claude, "{\n  \"loggedIn\": false\n}\n", "", Some(1)),
             Some(false)
         );
         // An older claude without `auth status` prints something else.
         assert_eq!(
-            parse_status_output(&claude, "", "error: unknown option '--json'"),
+            parse_status_output(&claude, "", "error: unknown option '--json'", Some(0)),
             None
         );
 
         let codex = status_probe_for("codex-cli").unwrap();
         assert_eq!(
-            parse_status_output(&codex, "Logged in using ChatGPT\n", ""),
+            parse_status_output(&codex, "Logged in using ChatGPT\n", "", Some(0)),
             Some(true)
         );
         assert_eq!(
-            parse_status_output(&codex, "", "Not logged in\n"),
+            parse_status_output(&codex, "", "Not logged in\n", Some(0)),
             Some(false)
         );
-        assert_eq!(parse_status_output(&codex, "", "unknown command"), None);
+        assert_eq!(
+            parse_status_output(&codex, "", "unknown command", Some(0)),
+            None
+        );
     }
 
     #[test]
     fn opencode_needs_no_sign_in() {
         assert!(!sign_in_required("opencode"));
+        // Kilo (an OpenCode fork) runs free models signed out too.
+        assert!(!sign_in_required("kilo-cli"));
         assert!(sign_in_required("claude-code"));
+        assert!(sign_in_required("qwen-code"));
+    }
+
+    #[test]
+    fn the_new_agents_detect_their_own_sign_in_files() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let c = ctx(home, &[]);
+        for id in ["cline-cli", "qwen-code", "goose", "pi-agent"] {
+            assert!(
+                !fires(id, &c),
+                "{id} reads as signed in with nothing on disk"
+            );
+        }
+
+        // Cline: a saved Cline account token (a key for another provider
+        // isn't restored over ACP, so it doesn't count).
+        let cline = home.join(".cline/data/settings");
+        std::fs::create_dir_all(&cline).unwrap();
+        std::fs::write(
+            cline.join("providers.json"),
+            r#"{"version":1,"providers":{"anthropic":{"settings":{"apiKey":"sk-ant"}}}}"#,
+        )
+        .unwrap();
+        assert!(!fires("cline-cli", &c));
+        std::fs::write(
+            cline.join("providers.json"),
+            r#"{"version":1,"providers":{"cline":{"settings":{"auth":{"accessToken":"tok"}}}}}"#,
+        )
+        .unwrap();
+        assert!(fires("cline-cli", &c));
+
+        // Qwen Code: an auth type picked in /auth (a nested field).
+        std::fs::create_dir_all(home.join(".qwen")).unwrap();
+        std::fs::write(
+            home.join(".qwen/settings.json"),
+            r#"{"security":{"auth":{}}}"#,
+        )
+        .unwrap();
+        assert!(!fires("qwen-code", &c));
+        std::fs::write(
+            home.join(".qwen/settings.json"),
+            r#"{"security":{"auth":{"selectedType":"qwen-subscription"}}}"#,
+        )
+        .unwrap();
+        assert!(fires("qwen-code", &c));
+
+        // Goose: a provider picked in `goose configure` (YAML).
+        #[cfg(not(windows))]
+        let goose = home.join(".config/goose");
+        #[cfg(windows)]
+        let goose = home.join("AppData/Roaming/Block/goose/config");
+        std::fs::create_dir_all(&goose).unwrap();
+        std::fs::write(
+            goose.join("config.yaml"),
+            "GOOSE_MODE: auto\nactive_provider: \n",
+        )
+        .unwrap();
+        assert!(!fires("goose", &c));
+        std::fs::write(
+            goose.join("config.yaml"),
+            "# set up by goose configure\nactive_provider: anthropic\nproviders:\n  anthropic:\n    model: claude-opus-5-5\n",
+        )
+        .unwrap();
+        assert!(fires("goose", &c));
+        // A relocated profile (absolute GOOSE_PATH_ROOT) is the only one
+        // Goose reads: the default one's provider doesn't count…
+        let root = home.join("goose-root");
+        let relocated = ctx(home, &[("GOOSE_PATH_ROOT", root.to_str().unwrap())]);
+        assert!(!fires("goose", &relocated));
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::write(root.join("config/config.yaml"), "active_provider: openai\n").unwrap();
+        assert!(fires("goose", &relocated));
+        // …while a relative one is ignored, by Goose and here.
+        assert!(fires(
+            "goose",
+            &ctx(home, &[("GOOSE_PATH_ROOT", "rel/root")])
+        ));
+
+        // Pi: a login or saved key in auth.json.
+        std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+        std::fs::write(home.join(".pi/agent/auth.json"), "{}").unwrap();
+        assert!(!fires("pi-agent", &c));
+        std::fs::write(
+            home.join(".pi/agent/auth.json"),
+            r#"{"anthropic":{"type":"api_key","key":"sk-ant"}}"#,
+        )
+        .unwrap();
+        assert!(fires("pi-agent", &c));
+    }
+
+    #[test]
+    fn terminal_commands_name_a_binary_the_path_lacks() {
+        // On the PATH (or not found at all): the catalog's command as is.
+        assert_eq!(
+            hint_with_path("openclaw onboard --install-daemon", "openclaw", None),
+            "openclaw onboard --install-daemon"
+        );
+        // Found off the PATH: the command names where it is.
+        assert_eq!(
+            hint_with_path(
+                "openclaw onboard --install-daemon",
+                "openclaw",
+                Some("/home/u/.openclaw/bin/openclaw")
+            ),
+            "/home/u/.openclaw/bin/openclaw onboard --install-daemon"
+        );
+        assert_eq!(
+            hint_with_path("qwen", "qwen", Some("/home/u/.local/bin/qwen")),
+            "/home/u/.local/bin/qwen"
+        );
+        // A hint that doesn't start with the binary stays as written.
+        assert_eq!(
+            hint_with_path("set GEMINI_API_KEY", "python3", Some("/usr/bin/python3")),
+            "set GEMINI_API_KEY"
+        );
+        assert_eq!(hint_with_path("pinentry", "pi", Some("/x/pi")), "pinentry");
+        #[cfg(not(windows))]
+        assert_eq!(
+            hint_with_path(
+                "goose configure",
+                "goose",
+                Some("/home/a b/.local/bin/goose")
+            ),
+            "'/home/a b/.local/bin/goose' configure"
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            hint_with_path(
+                "omp login",
+                "omp",
+                Some(r"C:\Users\A B\AppData\Local\omp\omp.exe")
+            ),
+            r"& 'C:\Users\A B\AppData\Local\omp\omp.exe' login"
+        );
+    }
+
+    #[test]
+    fn installers_off_the_path_are_still_found() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = installer_paths("kilo-cli", t.path());
+        assert!(!paths.is_empty());
+        assert!(installer_paths("claude-code", t.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_an_execute_bit_is_not_a_runnable_candidate() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let stale = t.path().join("kilo");
+        std::fs::write(&stale, "").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_runnable(&stale));
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_runnable(&stale));
+        assert!(!is_runnable(t.path()));
+    }
+
+    #[test]
+    fn copied_commands_quote_paths_literally_for_each_shell() {
+        // POSIX: a backslash or a `$` is quoted, a quote escaped.
+        assert_eq!(
+            shell_word_for("/home/u/bin/kilo", false),
+            "/home/u/bin/kilo"
+        );
+        assert_eq!(
+            shell_word_for(r"/home/a\b/kilo", false),
+            r"'/home/a\b/kilo'"
+        );
+        assert_eq!(shell_word_for("/home/a$b/kilo", false), "'/home/a$b/kilo'");
+        assert_eq!(
+            shell_word_for("/home/o'n/kilo", false),
+            r"'/home/o'\''n/kilo'"
+        );
+        // PowerShell: backslashes are plain; `$` would expand inside double
+        // quotes, so single quotes, behind the call operator.
+        assert_eq!(
+            shell_word_for(r"C:\Users\A\omp.exe", true),
+            r"C:\Users\A\omp.exe"
+        );
+        assert_eq!(
+            shell_word_for(r"C:\Users\A$B\AppData\Local\omp\omp.exe", true),
+            r"& 'C:\Users\A$B\AppData\Local\omp\omp.exe'"
+        );
+        assert_eq!(
+            shell_word_for(r"C:\Users\O'N\omp.exe", true),
+            r"& 'C:\Users\O''N\omp.exe'"
+        );
+    }
+
+    #[test]
+    fn yaml_provider_keys_are_read_as_yaml() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("config.yaml");
+        let set = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            yaml_top_level_key_set(&file, &["active_provider", "GOOSE_PROVIDER"])
+        };
+        assert!(set("\"active_provider\": anthropic\n"));
+        assert!(set("GOOSE_PROVIDER: 'openai'  # chosen\n"));
+        assert!(!set("active_provider: Null\n"));
+        assert!(!set("active_provider: NULL\n"));
+        assert!(!set("active_provider: ~\n"));
+        assert!(!set("active_provider: \"\"\n"));
+        assert!(!set("  active_provider: nested\n"));
     }
 
     #[test]

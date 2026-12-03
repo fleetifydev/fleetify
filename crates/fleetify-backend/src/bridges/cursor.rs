@@ -117,15 +117,10 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
         .to_string_lossy()
         .into_owned();
 
-    let mut cmd = if cfg!(windows) && bin.to_ascii_lowercase().ends_with(".cmd") {
-        let mut c = tokio_command("cmd");
-        c.arg("/C").arg(&bin).arg("acp");
-        c
-    } else {
-        let mut c = tokio_command(&bin);
-        c.arg("acp");
-        c
-    };
+    // A Windows `.cmd` shim too is spawned as itself: Rust runs it through
+    // cmd.exe with the escaping a batch file needs (`spawn::argv_for`).
+    let mut cmd = tokio_command(&bin);
+    cmd.arg("acp");
     cmd.current_dir(&cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -733,9 +728,10 @@ impl CursorBridge {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    // Per-tool override takes priority over mode logic.
+                    // Per-tool override takes priority over mode logic. It
+                    // matches the request's kind, not the agent's title.
                     let approve = if let Some(forced) =
-                        super::tool_override_decision(&overrides, &tool_name)
+                        super::acp_override_decision(&overrides, params.get("toolCall"))
                     {
                         forced
                     } else if bypass {
@@ -822,7 +818,7 @@ impl CursorBridge {
 
         // Handshake. Cursor needs NO `authenticate` — `session/new` works with
         // creds cached by `cursor-agent login` / CURSOR_API_KEY (verified).
-        let client_caps = json!({ "fs": { "readTextFile": true, "writeTextFile": true } });
+        let client_caps = super::acp::fs_capabilities(&project);
         tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),

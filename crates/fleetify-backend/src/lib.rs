@@ -3,6 +3,9 @@
 //! then binds an axum server on a background tokio task; the Tauri shell
 //! calls it from its setup hook.
 
+// Every `unsafe` block says why it is sound.
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod http;
 mod log_budget;
 
@@ -160,6 +163,12 @@ pub struct ServeOptions {
     pub routing_setup: services::routing::setup::RoutingSetup,
     /// This run's API token. The shell gives the same token to the renderer.
     pub api_token: access::ApiToken,
+    /// The origins the app's UI loads from besides the backend's own: in a
+    /// debug build, the Vite dev server's (`http://localhost:<VITE_PORT>`).
+    /// The access guard refuses a request whose `Origin` is neither one of
+    /// these nor the backend's ([`access::app_origins`]), and the
+    /// browser never opens their loopback ports ([`services::browser_url`]).
+    pub app_origins: Vec<String>,
 }
 
 impl ServeOptions {
@@ -172,6 +181,7 @@ impl ServeOptions {
             ui: None,
             routing_setup: services::routing::setup::RoutingSetup::default(),
             api_token,
+            app_origins: Vec::new(),
         }
     }
 }
@@ -224,6 +234,29 @@ fn resolve_db_path_in(configured: &str, home: &Path, noauth_on_shared_home: bool
     path.with_file_name(name)
 }
 
+/// The app's own loopback ports: the backend's, and the port of each of
+/// `app_origins` on a loopback host.
+fn app_loopback_ports(backend_port: u16, app_origins: &[String]) -> Vec<u16> {
+    let mut ports = vec![backend_port];
+    for origin in app_origins {
+        let Ok(url) = url::Url::parse(origin) else {
+            continue;
+        };
+        let loopback = match url.host() {
+            Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        };
+        if let Some(port) = url.port_or_known_default().filter(|_| loopback) {
+            if !ports.contains(&port) {
+                ports.push(port);
+            }
+        }
+    }
+    ports
+}
+
 /// Whether startup loads a `.env` file into the process environment. Only
 /// debug builds do. `dotenvy` searches the working directory and its
 /// ancestors, so a release build launched from a terminal inside some
@@ -250,6 +283,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         ui,
         routing_setup,
         api_token,
+        app_origins,
     } = opts;
     // Debug builds load the first `.env` found walking up from the working
     // directory (the workspace root's under `npm run dev:tauri`) into the
@@ -268,6 +302,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
 
     // Lifespan parity: one-shot ~/.fleet → ~/.fleetify migration.
     services::migration::migrate_fleet_to_fleetify();
+    // Agy MCP entries a previous run wrote and never removed (a crash or a
+    // kill mid-turn) carry its secret and the user's MCP tokens.
+    bridges::antigravity::sweep_stale_fleet_mcp();
 
     // The built-in config: nothing comes from the working directory, which
     // for an installed app is wherever it was launched from.
@@ -276,9 +313,14 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // under the Fleetify home (`~/.fleetify/fleet.db`, or `$FLEETIFY_HOME`),
     // with its own name for a no-auth run on the shared home (see
     // `resolve_db_path_in`).
+    let db_path = resolve_db_path(&cfg.database.path);
+    // The home holds every transcript, clones' remotes, sign-ins and logs:
+    // make it, and what an earlier version left with the default umask,
+    // private before anything else is written.
+    services::private_data::secure_data_home(&fleetify_core::fleetify_home(), &db_path);
     let pool = match std::env::var("FLEET_DB_URL") {
         Ok(url) => db::init_pool(&url).await?,
-        Err(_) => db::init_pool_at(&resolve_db_path(&cfg.database.path)).await?,
+        Err(_) => db::init_pool_at(&db_path).await?,
     };
     reset_stale_session_state(&pool).await;
     normalize_legacy_verbatim_project_paths(&pool).await;
@@ -295,22 +337,10 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
 
     let auth_cfg = Arc::new(auth::AuthConfig::from_env());
     let jwks = auth::default_jwks_cache(&auth_cfg.jwks_url);
-    // One-shot loopback secret for the internal dispatch endpoint.
-    // 32 random bytes, hex-encoded — small enough to fit in an env
-    // var and large enough to make brute-force probing pointless.
-    // Stored in process memory only; child MCPs receive it through
-    // the env passthrough in ClaudeBridge::build_mcp_config.
-    let internal_secret = {
-        use rand::RngCore;
-        let mut bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut bytes);
-        let mut s = String::with_capacity(64);
-        for b in bytes {
-            use std::fmt::Write;
-            let _ = write!(&mut s, "{b:02x}");
-        }
-        Arc::new(s)
-    };
+    // The loopback secret for `/api/internal/*`, in process memory only
+    // (`services::internal_auth`): the fleet sidecars get it by name in
+    // their own env, the shell through the accessor.
+    let internal_secret = Arc::new(services::internal_auth::internal_secret().to_string());
     // Routing orchestrator: BuiltInRouter (capability-matrix backed) +
     // DirectGateway are the always-present defaults. External routers
     // (Not Diamond, Weave, LiteLLM) are hydrated below from `routing_setup`
@@ -447,31 +477,24 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         app_cfg: Arc::new(cfg),
         sm: session_manager::session_manager(),
         internal_secret: internal_secret.clone(),
+        shell_secret: Arc::new(services::internal_auth::shell_secret().to_string()),
         routing,
         permission_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         agent_scan_cache: routers::providers::AgentScanCache::default(),
         http_health_cache: routers::providers::HttpHealthCache::default(),
     };
-    // Surface the secret + backend URL through env so MCP processes
-    // spawned later (by ClaudeBridge::build_mcp_config) can read them
-    // without us having to plumb AppState all the way down.
-    std::env::set_var("FLEETIFY_INTERNAL_SECRET", internal_secret.as_str());
-
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
     // Pin the loopback URL the spawned MCP sidecars (and the in-process
     // fleet_permission MCP-over-HTTP server) resolve, to the port we ACTUALLY
-    // bound. Worktree dev runs on a non-default port (e.g. 8862), so the
-    // `http://127.0.0.1:8765` fallback in `mcp_dispatch::builtin_mcp_config`
-    // pointed ask_user / permission loopbacks at the wrong port. Only set it
-    // when the shell hasn't already provided one (CI / prod injection wins).
-    if std::env::var("FLEETIFY_BACKEND_URL").is_err() {
-        std::env::set_var(
-            "FLEETIFY_BACKEND_URL",
-            format!("http://127.0.0.1:{}", local_addr.port()),
-        );
-    }
+    // bound. Worktree dev runs on a non-default port (e.g. 8862). The URL is
+    // always this bind: an inherited FLEETIFY_BACKEND_URL could send the
+    // secret somewhere else.
+    services::internal_auth::set_bound_port(local_addr.port());
+    // The browser never opens the backend itself, nor the dev server
+    // (services::browser_url).
+    services::browser_url::set_app_ports(app_loopback_ports(local_addr.port(), &app_origins));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
     let agent_scan_cache = state.agent_scan_cache.clone();
@@ -492,19 +515,48 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     );
     let policy = access::AccessPolicy {
         port: local_addr.port(),
+        origins: access::app_origins(local_addr.port(), &app_origins),
         token: api_token,
         token_required,
         refusal_log: Default::default(),
     };
+    // One-shot migrations of the MCP registry, stored sign-ins and plugin
+    // records. They run before the server takes requests and before the MCP
+    // status warm-up below, so nothing starts from the old state.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        services::mcp_registry::purge_legacy_builtin_seeds();
+        // Plugins installed before their files and MCP servers were
+        // recorded get them recorded, once.
+        services::plugins::installer::record_legacy_installs();
+        // Retry what earlier removals couldn't take out.
+        services::plugins::installer::retry_leftovers_at_startup();
+        // Sign-ins stored before secrets were bound get bound, once, to the
+        // server their name points at now, except under a name a plugin
+        // owns: those sign in again.
+        // `is_plugin_owned` fails closed when the plugin state can't be read.
+        let registry = services::mcp_registry::list_all();
+        let plugin_owned = registry
+            .keys()
+            .filter(|name| services::plugins::state::is_plugin_owned(name))
+            .cloned()
+            .collect();
+        services::mcp_secrets::bind_unbound(&registry, &plugin_owned);
+    }
+
     let router = app(state, ui, policy);
-    tokio::spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async {
+    tokio::spawn(http::serve_connections(
+        listener,
+        router,
+        async {
             let _ = shutdown_rx.await;
-        });
-        if let Err(e) = server.await {
-            tracing::error!("fleet-backend server error: {e}");
-        }
-    });
+        },
+        http::HEADER_READ_TIMEOUT,
+    ));
 
     // Warm the CLI agent scan cache so Settings → Agents renders
     // instantly on first open. Best-effort: any failure logs and the
@@ -538,6 +590,25 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         routers::providers::prewarm_remote_catalog().await;
         tracing::debug!("remote_catalog_cache: warmed at startup");
     });
+
+    // Take the GitHub token out of the origin URL of clones earlier versions
+    // made (`clone::sweep_stored_tokens`), once, in the background and a
+    // little after startup: the shell pushes the token in by then, which
+    // turning a partial clone of a private repository into a full one needs.
+    // Best-effort: a clone it can't fix gets fixed the next time it's used.
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        services::clone::sweep_stored_tokens().await;
+    });
+    // Prune plugin backups older than 30 days, off the request path.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        tokio::task::spawn_blocking(services::plugins::installer::prune_old_backups);
+    }
 
     // Warm MCP server statuses at boot so Settings → Tools & MCPs and the
     // composer show real connection state on first open instead of "Unknown"
@@ -599,14 +670,6 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // strips stale `builtin: true` rows from registries written by
     // older builds so upgrades don't leave the user with phantom MCPs
     // they can't delete from the UI.
-    if std::env::var("FLEET_DB_URL")
-        .ok()
-        .as_deref()
-        .unwrap_or("")
-        .ne("sqlite::memory:")
-    {
-        services::mcp_registry::purge_legacy_builtin_seeds();
-    }
 
     tracing::info!("fleetify-backend listening on http://{local_addr}");
     Ok(ServerHandle {
@@ -743,6 +806,29 @@ mod stale_state_tests {
             assert_eq!(count, stored, "{id}");
             assert_eq!(imported(&pool, id).await, holds, "{id}");
         }
+    }
+}
+
+#[cfg(test)]
+mod app_port_tests {
+    use super::app_loopback_ports;
+
+    #[test]
+    fn the_apps_loopback_ports_are_the_backends_and_its_loopback_origins() {
+        let origins = |list: &[&str]| list.iter().map(|o| o.to_string()).collect::<Vec<_>>();
+        assert_eq!(app_loopback_ports(8765, &[]), [8765]);
+        assert_eq!(
+            app_loopback_ports(8765, &origins(&["http://localhost:3000"])),
+            [8765, 3000]
+        );
+        assert_eq!(
+            app_loopback_ports(8765, &origins(&["http://127.0.0.1:8765"])),
+            [8765]
+        );
+        assert_eq!(
+            app_loopback_ports(8765, &origins(&["https://example.com", "not a url"])),
+            [8765]
+        );
     }
 }
 

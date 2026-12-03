@@ -33,8 +33,43 @@ const AGY =
   "&code_challenge=ab-K9QF-2BQ7-cd&redirect_uri=http%3A%2F%2Flocalhost%3A43117%2Foauth2callback\r\n" +
   "Waiting for authentication (timeout 60s)...\r\n" +
   "Or, paste the authorization code here and press Enter: \x1b[?25h";
+// Captured 2026-11-30, piped. Kilo's "enter code" is its polling token (a
+// fake one of the same shape here); the code to confirm is the URL's.
+const KILO =
+  "\x1b[0m\n┌  Add credential\n│\n●  Go to: https://app.kilo.ai/device-auth?code=N84X-7ECJ\n│\n" +
+  "●  Open https://app.kilo.ai/device-auth?code=N84X-7ECJ and enter code: " +
+  "Xq9fZ2kLmP4vR7tY_wB3nC8dE1gH5jK6sA0uI2oQ4zT\n" +
+  "\x1b[?25l│\n◒  Waiting for authorization\x1b[999D\x1b[J◐  Waiting for authorization";
+const CLINE =
+  "\x1b[2m[auth] Enter this code in your browser: GZWT-DSHS\x1b[0m\n" +
+  "\x1b[2m[auth] https://authkit.cline.bot/device?user_code=GZWT-DSHS\x1b[0m\n";
+// Kiro opens its portal and prints only a spinner.
+const KIRO =
+  "\x1b[?25l▰▱▱▱▱▱▱ Opening auth portal and logging in...▰▰▱▱▱▱▱ Opening auth portal and logging in...";
 
 describe("parseLoginOutput", () => {
+  it("reads the code from Kilo's device URL, not its polling token", () => {
+    const o = parseLoginOutput(KILO);
+    expect(o.url).toBe("https://app.kilo.ai/device-auth?code=N84X-7ECJ");
+    expect(o.code).toBe("N84X-7ECJ");
+    expect(o.asksForCode).toBe(false);
+  });
+
+  it("reads Cline's device code and URL", () => {
+    const o = parseLoginOutput(CLINE);
+    expect(o.url).toBe("https://authkit.cline.bot/device?user_code=GZWT-DSHS");
+    expect(o.code).toBe("GZWT-DSHS");
+  });
+
+  it("finds nothing to show in Kiro's spinner", () => {
+    expect(parseLoginOutput(KIRO)).toEqual({
+      url: null,
+      code: null,
+      asksForCode: false,
+      signedInAs: null,
+    });
+  });
+
   it("reads Claude Code's fallback URL and its paste-code prompt", () => {
     const o = parseLoginOutput(CLAUDE);
     expect(o.url).toBe(

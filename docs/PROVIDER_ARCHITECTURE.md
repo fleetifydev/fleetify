@@ -113,7 +113,7 @@ ever launching the agent.
 Tauri shell (OS keychain)
    │  user adds/changes a key in Settings
    ▼
-POST 127.0.0.1:8765/api/internal/providers/reload   (X-Fleet-Internal header)
+POST 127.0.0.1:<port>/api/internal/providers/reload   (X-Fleet-Internal: the shell's secret)
    │  { keys: { "<id>": "<key>" }, cloudflare_account_id }
    ▼
 providers::keys::set_keys(map)   →   in-memory RwLock cache (PROVIDER_KEYS)
@@ -124,6 +124,10 @@ providers::keys::set_keys(map)   →   in-memory RwLock cache (PROVIDER_KEYS)
 - After any key change, the shell pushes the full set to the backend's loopback
   `/api/internal/providers/reload`, which replaces the in-memory `PROVIDER_KEYS`
   cache (`providers/keys.rs`). **No backend restart needed.**
+- That route, `routing/reload`, `providers/warm-health` and `accounts/http`
+  take the shell's own secret (`services::internal_auth::shell_secret`),
+  which no sidecar is given: the internal secret the fleet sidecars hold
+  doesn't open them.
 - At request time the bridge calls `keys::get_key(id)`; if absent it falls back
   to the spec's `auth.env_hint` environment variable.
 
@@ -175,6 +179,8 @@ match session.tool {
     "codex-cli"                                => AnyBridge::Codex(…)      // app-server
     "antigravity-cli"                          => AnyBridge::Antigravity(…)// PTY -p
     "antigravity-sdk"                          => AnyBridge::AntigravitySdk(…) // py sidecar
+    id if acp_agent::profile(id).is_some()     => AnyBridge::AcpAgent(…)   // generic ACP
+    "pi-agent"                                 => AnyBridge::Pi(…)         // Pi RPC
     "openai"|"anthropic"|"deepseek"|"grok"|"nvidia-nim"
       |"kimi-api"|"gemini-api"|"openrouter"
       |"cloudflare-workers-ai"                 => AnyBridge::Agentic(OpenAICompat…) // tool loop
@@ -220,11 +226,12 @@ user sees and the dispatch `tool` are reconciled by `resolveModelChip` /
    bridge + agentic runner handle it. Add a key-input tile (automatic from the
    spec) and, if it has a `/models` endpoint, wire live discovery in
    `routers/providers.rs::discover_provider_models`.
-3. **CLI agent** (`kind: Cli`): add a bridge in `crates/fleetify-backend/src/bridges/`
-   and a `match` arm in `routers/chat.rs`. If it speaks ACP, reuse
-   `bridges/acp.rs::AcpClient` (mirror `opencode.rs`/`hermes.rs`); otherwise
-   implement the transport (subprocess/PTY/HTTP). Add a `ScanProbe` arm if it
-   installs off-PATH.
+3. **CLI agent** (`kind: Cli`): if it speaks ACP the standard way, add an
+   `AcpProfile` to `bridges/acp_agent.rs::PROFILES` — dispatch, model discovery
+   and the scan pick it up by id. Otherwise add a bridge in
+   `crates/fleetify-backend/src/bridges/` and `match` arms in `routers/chat.rs`.
+   See [`AGENTS.md`](AGENTS.md#adding-a-new-cli-agent) for detection, sign-in and
+   install.
 4. **Onboarding parity**: add the id to the hardcoded `PROVIDERS` list in
    `src/components/onboarding/onboarding-chat.tsx` (a mount-time drift guard
    `console.warn`s if the catalog gains an id the onboarding list lacks), and add

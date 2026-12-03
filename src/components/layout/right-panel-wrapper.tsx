@@ -20,6 +20,8 @@
 import { FleetPanel } from "@/components/dashboard/fleet-panel";
 import { WorkspacePanel } from "@/components/workspace/workspace-panel";
 import { useAppStore } from "@/stores/app-store";
+import { useFleetDive } from "@/components/fleet/dive-store";
+import { PaneSessionProvider } from "@/components/chat/pane-session-context";
 import type { Session } from "@/types/session";
 
 interface Props {
@@ -39,6 +41,9 @@ export function RightPanelWrapper({ sessions, onSelectAgent }: Props) {
   // right-panel toggle handles open/close from outside. Two rows of
   // chrome on the Fleet hub looked cluttered.
   const isIndividualAgent = !!activeSessionId && activeSessionId !== staffSessionId;
+  // dived into an agent on Fleet's map: the panel is that agent's workspace, as in its own chat
+  const diveId = useFleetDive(s => s.id);
+  const dived = !isIndividualAgent && diveId ? sessions.find(s => s.id === diveId) : undefined;
 
   return (
     <div style={{
@@ -46,7 +51,10 @@ export function RightPanelWrapper({ sessions, onSelectAgent }: Props) {
       background: "transparent",
       overflow: "hidden",
     }}>
-      {isIndividualAgent
+      {dived
+        // it slides in once the dive has landed, a transform and a fade only: the page beside it is not laid out again
+        ? <div key={dived.id} className="fr-ws-in"><PaneSessionProvider sessionId={dived.id}><WorkspacePanel onClose={() => {}} /></PaneSessionProvider></div>
+        : isIndividualAgent
         ? <WorkspacePanel onClose={() => {}} />
         : <FleetPanel sessions={sessions} onSelectAgent={onSelectAgent} />
       }

@@ -31,7 +31,8 @@ each one to the renderer over WebSocket. Every concrete bridge is a variant of
 | `GitHubCopilot` | github-copilot | **ACP** (`copilot --acp`) |
 | `Kimi` | kimi-code | **ACP** (`kimi acp`) |
 | `GrokCli` | grok-build | **ACP** (`grok agent stdio`); http/sse MCP only |
-| `Antigravity` | antigravity-cli | PTY `agy -p` (headless one-shot) |
+| `AcpAgent` | kilo-cli / cline-cli / qwen-code / goose / kiro-cli / oh-my-pi / openclaw / antigravity-cli | **ACP**, one generic bridge configured per agent (`acp_agent::AcpProfile`) |
+| `Pi` | pi-agent | Pi's JSONL RPC mode (`pi --mode rpc`) |
 | `AntigravitySdk` | antigravity-sdk | Python sidecar (NDJSON over stdout) |
 | `OpenAICompat` | ollama / ollama-cloud | HTTP `/chat/completions` SSE (single-shot, no tools) |
 | `Agentic` | openai / anthropic / deepseek / grok / nvidia-nim / kimi-api / gemini-api / openrouter / cloudflare-workers-ai | HTTP-compat wrapped in a tool-use loop |
@@ -77,7 +78,7 @@ One multiplexed socket (`src/services/ws-manager.ts`) carries all sessions.
 |---|---|
 | `send` | `{ session_id, message, images? }` |
 | `enhance_prompt` | `send` with `[fleet:enhance-prompt]` prefix |
-| `permission_response` | `{ session_id, id, approved, always, tool_name }` |
+| `permission_response` | `{ session_id, id, approved, always }` — `always` records the request's own key: its tool plus the command or path its card showed |
 | `model_switch` | `{ session_id, model }` |
 | `config_switch` | `{ session_id, config_id, value }` (effort/mode for ACP agents) |
 | `auth_code` | `{ session_id, code }` |
@@ -85,7 +86,12 @@ One multiplexed socket (`src/services/ws-manager.ts`) carries all sessions.
 | `cursor_question_response` / `cursor_plan_response` | Cursor extension replies |
 | `subscribe` / `unsubscribe` | `{ session_ids }` multiplex management |
 
-**Inbound (backend → renderer):** the `BridgeEvent` set above, plus the
+**Inbound (backend → renderer):** the `BridgeEvent` set above, plus
+`tool_permission_request` (`{ id, tool_name, tool_description, command, input,
+can_always_allow }`: `command` is the command, path or raw input in full, `input`
+the input the tool runs with (Claude's tool input, Codex's approval params, an ACP
+tool call's `rawInput`), read by the bridge that sent the prompt, and `can_always_allow` false when nothing on the card is
+narrow enough to scope an "Always allow" to), plus the
 **dispatch** family for Fleet's agent-to-agent protocol (`dispatch_ack`,
 `dispatch_incoming`, `dispatch_stream`, `dispatch_progress`, `dispatch_result`),
 the **subagent** family (`subagent_start/progress/end`), and Cursor's
@@ -119,6 +125,65 @@ line-delimited stdio. `AcpClient` is transport-agnostic:
 Cursor adds blocking extension requests (`cursor/ask_question`,
 `cursor/create_plan`) handled via the generic-request mechanism.
 
+### The generic ACP bridge (`bridges/acp_agent.rs`)
+
+Kilo, Cline, Qwen Code, Goose, Kiro, oh-my-pi and OpenClaw share one bridge. Each
+`AcpProfile` says only what the protocol can't: how to start the agent, the env it
+needs (Cline's `CLINE_SESSION_BACKEND_MODE=local`, Kilo's per-spawn
+`KILO_SERVER_PASSWORD`), whether it takes Fleet's MCP servers at all (Cline and
+OpenClaw take none), how to make it ask before acting (Goose's default mode
+approves everything, so sessions switch to `approve`; Kilo runs commands and
+writes files unasked unless spawned with `KILO_PERMISSION` set to `ask`) or
+plan, and its own "sign in first" phrases. It is made to ask in every mode
+but the bypass ones; a request nobody can answer (no dialog: a dispatched
+task, the staff agent) is refused, as OpenCode's bridge refuses it, so the
+session's mode is never quietly widened. A mode switch that doesn't take ends
+the start instead of running the agent wider, `plan` uses the agent's asking
+mode when it has no planning one, and `fs/write_text_file` is refused in
+`plan` whatever the agent asked. Setup calls after `initialize` have
+deadlines, and Stop is honoured even when it comes before the prompt went
+out. Everything else is read from the agent:
+
+- **Resume:** `session/load` only when `initialize` advertises `loadSession`.
+  The history an agent replays while answering it (Kilo streams every past
+  message and tool call) is dropped in `AcpClient`, which buffers only state
+  updates (commands, modes, config, usage) until a turn's handler is set:
+  Fleet already holds the transcript.
+- **MCP servers:** stdio always; http and sse entries only when
+  `mcpCapabilities` advertises them (Goose takes http but refuses a session
+  with an sse entry; Kiro takes stdio only).
+- **Models:** `session/new`'s `models`, else its `configOptions` model entry;
+  switched with `session/set_config_option` when the agent files the model there
+  (Kilo, Goose, Kiro, omp), else `session/set_model`.
+- **Modes:** `session/set_mode` for a listed mode, else the `mode` config option.
+- **Permissions:** answered by Fleet's mode (bypass allows all, `acceptEdits`
+  reads and edits, `plan` only reads; the rest ask the user), with the option
+  picked by its ACP `kind`, never a guessed id.
+- **Cost:** `usage_update`'s running total, as the growth since the last turn;
+  otherwise priced from the turn's tokens.
+
+### Pi (`bridges/pi.rs`)
+
+Pi has no ACP server, by its maintainer's choice; its documented integration is
+`pi --mode rpc`: strict JSONL (split on LF only), commands with an optional `id`
+that their `response` repeats, and session events without one. A turn sends
+`prompt`, streams `message_update` text/thinking deltas and `tool_execution_*`,
+and ends on `agent_settled`; `abort` cancels; `get_available_models` / `set_model`
+handle models (`provider/model`); `--session <id>` resumes. Pi reads MCP
+servers only from its own `mcp.json`.
+
+Pi has no permission system of its own; its documented way to add one is an
+extension. In every mode but the bypass ones Fleetify loads a small one
+(`--extension`, written to `$FLEETIFY_HOME/agents/pi/fleet-permissions.js`)
+whose `tool_call` handler calls `ctx.ui.confirm`, which reaches the bridge as an
+`extension_ui_request`. The bridge answers by the session's mode: Pi's
+read-only tools pass, edits pass in `acceptEdits`, `plan` refuses the rest
+(and runs Pi with `--tools read,grep,find,ls`), and every other call asks the
+user — refused when no dialog is wired. Other extensions' dialogs are
+answered `cancelled`. One deadline covers each command's write and answer, a
+write that times out marks the connection broken, and a connection whose Pi
+exited is dropped so the next turn starts it again.
+
 ### Other transports
 
 - **Claude** (`bridges/claude.rs`) — spawns `claude --output-format stream-json`;
@@ -134,8 +199,12 @@ Cursor adds blocking extension requests (`cursor/ask_question`,
   in a real tool-use loop (`drive_agentic_loop`), translating `TurnEvent`s to
   `BridgeEvent`s and gating tool use through an interactive permission prompt.
   This is why HTTP API providers can use tools, not just chat.
-- **Antigravity CLI** (`bridges/antigravity.rs`) — drives `agy -p` over a PTY
-  (`portable_pty`), one-shot per turn; resumes via `--conversation <uuid>`.
+- **Antigravity CLI** — a profile of the generic ACP bridge (`agy acp`). Its ACP
+  session id is agy's conversation id. `bridges/antigravity.rs` keeps what is
+  agy-specific: finding the binary, trusting the session's folder in agy's
+  settings before the spawn, deleting the conversation a model-list probe saves,
+  and the startup sweep of MCP config entries the earlier `agy -p` bridge left
+  behind.
 - **Antigravity SDK** (`bridges/antigravity_sdk.rs`) — spawns a Python sidecar
   that emits NDJSON events; one process per turn; model set via
   `LocalAgentConfig(model=…)`.
@@ -153,12 +222,20 @@ the default is **deny**.
   `oneshot`) and replies.
 - **ACP bridges** — `session/request_permission` is answered by the bridge's
   permission handler (matched by option `kind`: `allow_once` / `reject_once` /
-  …).
+  …). A JSON-RPC id may be a number or a string (agy sends strings); the answer
+  carries it back as it came.
 - **Agentic runner** — an in-loop `InteractiveGate` awaits
   `/api/chat/permission_response` (5-minute timeout).
 
-Bypass modes (`bypassPermissions` / `dontAsk`) auto-allow; staff sessions skip
-the dialog (they only call read-only tools).
+Bypass modes (`bypassPermissions` / `dontAsk`, and the native `yolo` /
+`always-proceed`) auto-allow; staff sessions skip the dialog (they only call
+read-only tools). A turn the Fleet dispatches is bound to no window, so its
+prompts go to every window subscribed to the target session
+(`services::dispatch_prompts`): the session view shows the dialog and the Fleet
+map the card, and an answer from either resolves it. A prompt nobody answers
+in 30 minutes is refused. A request with nobody to ask at all (the staff
+session) is refused, and on the generic ACP bridge the turn ends with an error
+that names the step and how to get past it.
 
 ---
 
@@ -166,8 +243,8 @@ the dialog (they only call read-only tools).
 
 The previous ACP/Claude session id is persisted as `session.claude_session_id`
 (populated from the prior turn's `Init`). On the next turn the bridge resumes:
-Claude `--resume`, ACP `session/load` (falling back to `session/new`), Antigravity
-`--conversation`.
+Claude `--resume`, ACP `session/load` (falling back to `session/new`; for the
+Antigravity CLI the session id is agy's conversation id).
 
 ---
 

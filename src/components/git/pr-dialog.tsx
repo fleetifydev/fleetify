@@ -16,6 +16,7 @@ import { git, defaultPRTitle } from "@/lib/git-api";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { github, type GitHubLinkPayload } from "@/lib/github-link-api";
 import { followLink } from "@/components/markdown-link";
+import { openExternalUrl } from "@/lib/links";
 
 type Phase = "compose" | "creating" | "done" | "error";
 
@@ -186,6 +187,8 @@ export function PRDialog({
       // Only sent for a bootstrap-shape session; omitted otherwise so a
       // session already on its feature branch keeps committing there.
       ...(featureBranch ? { featureBranch } : {}),
+      // The user's submit: commits and push run as theirs.
+      userInitiated: true,
     });
     if (!r.ok) {
       setError(r.error);
@@ -416,8 +419,7 @@ export function PRDialog({
               ) : errorCode === "REPO_CREATE_FORBIDDEN" ? (
                 <RepoCreateForbiddenBlock
                   onOpenGitHubNew={() => {
-                    const w = window as unknown as { electronAPI?: { openExternal?: (url: string) => Promise<unknown> } };
-                    w.electronAPI?.openExternal?.("https://github.com/new");
+                    openExternalUrl("https://github.com/new");
                   }}
                   onRetry={() => { setError(null); setErrorCode(null); submit(); }}
                 />

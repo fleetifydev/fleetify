@@ -10,6 +10,7 @@ import { useRouterConfig } from "@/hooks/use-router-config";
 import { RoutersStatusBar } from "@/components/settings/routers/routers-status-bar";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { permissionCapabilityFor, permissionModesFor } from "@/lib/capabilities";
+import { followLink } from "@/components/markdown-link";
 
 interface PluginTemplate {
   name: string; title: string; description: string;
@@ -215,6 +216,8 @@ export function NewAgentView({ onClose }: Props) {
   const [mode,      setMode]      = useState("new");
   const [resumeId,  setResumeId]  = useState<string | null>(null);
   const [loading,   setLoading]   = useState(false);
+  // Why the backend refused the session (a title with [[ or ]], …).
+  const [launchError, setLaunchError] = useState<string | null>(null);
   const [showSug,   setShowSug]   = useState(false);
   const [claudeSessions, setClaudeSessions] = useState<ClaudeSession[]>([]);
   const [sessLoading,    setSessLoading]    = useState(false);
@@ -446,6 +449,7 @@ export function NewAgentView({ onClose }: Props) {
   const launch = async () => {
     if (!path.trim()) return;
     setLoading(true);
+    setLaunchError(null);
     try {
       // Resolve agent_template from either the built-in grid (selectedTemplate)
       // or a plugin/library template (selectedTpl). The backend resolver
@@ -467,7 +471,10 @@ export function NewAgentView({ onClose }: Props) {
         effort,
       });
       addSession(s); setActiveSession(s.id); onClose();
-    } catch (e) { console.error(e); } finally { setLoading(false); }
+    } catch (e) {
+      console.error(e);
+      setLaunchError(e instanceof Error ? e.message : String(e));
+    } finally { setLoading(false); }
   };
 
   // Block a 2nd off-worktree session on a folder already owned by a live
@@ -1055,6 +1062,11 @@ export function NewAgentView({ onClose }: Props) {
               onMouseLeave={e => { e.currentTarget.style.color="var(--c-dim)"; e.currentTarget.style.borderColor="var(--c-brd)"; }}>
               Cancel
             </button>
+            {launchError && (
+              <div role="alert" style={{ fontSize: 11.5, color: "#e0706a", marginRight: "auto" }}>
+                {launchError}
+              </div>
+            )}
             <button className="na-launch" onClick={launch} disabled={loading || !canLaunch}>
               {loading ? "Launching…" : "Launch Agent →"}
             </button>
@@ -1167,11 +1179,7 @@ function WorktreeToggle({ value, onChange, folderInGit }: {
           but they'll share your working directory and skip the PR flow.{" "}
           <a
             href="https://git-scm.com/downloads"
-            onClick={(e) => {
-              e.preventDefault();
-              try { window.electronAPI?.openExternal?.("https://git-scm.com/downloads"); }
-              catch { /* best effort */ }
-            }}
+            onClick={(e) => followLink(e, "https://git-scm.com/downloads")}
             style={{ color: "var(--c-med)", textDecoration: "underline", cursor: "pointer" }}
           >
             Install Git ↗

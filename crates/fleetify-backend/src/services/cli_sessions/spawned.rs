@@ -427,7 +427,15 @@ mod tests {
 
         let mut removed = removed_env(&cmd);
         removed.sort();
-        assert_eq!(removed, ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"]);
+        // Every command Fleetify builds also drops the internal secret.
+        assert_eq!(
+            removed,
+            [
+                "CLAUDECODE",
+                "CLAUDE_CODE_ENTRYPOINT",
+                fleetify_core::process::INTERNAL_SECRET_ENV
+            ]
+        );
         // What the command sets itself stays.
         assert!(cmd
             .as_std()

@@ -7,9 +7,10 @@ import {
   SlidersHorizontal, X, Check, MoreHorizontal,
   PanelLeft, PanelLeftClose,
 } from "lucide-react";
+import { create } from "zustand";
 import { useAppStore } from "@/stores/app-store";
 import { ProviderLogo } from "@/components/ui/provider-logo";
-import { useChatStore } from "@/stores/chat-store";
+import { useChatStore, pushChatError } from "@/stores/chat-store";
 import { useShallow } from "zustand/react/shallow";
 import { SessionContextMenu } from "@/components/layout/session-context-menu";
 import { forkSession, fetchBulkStats, stopSession, restartSession, resetSession, deleteSession, apiFetch } from "@/lib/api";
@@ -28,6 +29,7 @@ import { SessionHoverPreview } from "@/components/layout/session-hover-preview";
 import { SideRow, SidebarShell } from "./sidebar-shell";
 export { SideRow } from "./sidebar-shell"; // keep existing import sites working
 import { AccountFooter } from "./account-footer";
+import { StateMark, type MarkKind } from "@/components/ui/state-mark";
 
 type SessionStats = { message_count: number; total_cost_usd: number };
 
@@ -108,110 +110,51 @@ export function Ib({ children, onClick, title }: { children: React.ReactNode; on
  * (clean comet trail, not a filled C), and (2) a paper-thin stroke
  * (1px) that scales nicely on retina without looking heavy on 1×.
  */
-function AgentStatusIcon({ status, size = 14 }: { status: string; size?: number }) {
-  // ── Status dot system ──
-  // Every state shares the same outer touch box (`size`) so the row
-  // rhythm never jumps when an agent transitions. Inside the box:
+export function AgentStatusIcon({ status, size = 14 }: { status: string; size?: number }) {
+  // ── Status marks ──
+  // One family (components/ui/state-mark.tsx): a ring of the same size in every state, and what is inside it
+  // says the state. Every state shares the same outer box (`size`), so the row rhythm never jumps when an
+  // agent changes state, and a column of agents reads as one line of rings.
   //
-  //   running   — solid #3b82f6 blue dot, gentle pulse animation.
-  //               Calls clear attention to live work without spinning.
-  //   starting  — same shape, dimmer blue, no pulse (still warming up).
-  //   waiting   — orange pause bars (∥). Demands user action — distinct
-  //               silhouette earns it.
-  //   error     — solid red dot.
-  //   idle/stopped — small hollow neutral ring. Present but recessive.
-  //
-  // Sizes are tuned for a 12px outer box: dot 5px, ring 5px.
-  // Rationale: tiny enough that a column of idle agents stays calm,
-  // big enough that a colored status reads instantly.
-
-  if (status === "running") {
-    // ── Working dots ──
-    // Three dots fading in sequence — bare, no surrounding pill. The
-    // surrounding row already provides enough visual context; wrapping
-    // the dots in a chip made the running state feel like a separate
-    // tag instead of an inline status. Same animation, just floating.
-    return (
-      <span style={{
-        display: "inline-flex", alignItems: "center", justifyContent: "center",
-        height: size, gap: 2.5, flexShrink: 0,
-      }}>
-        <style>{`@keyframes wdots { 0%,80%,100%{opacity:0.25;transform:translateY(0)} 40%{opacity:1;transform:translateY(-0.5px)} }`}</style>
-        {[0, 1, 2].map(i => (
-          <span key={i} aria-hidden style={{
-            display: "block",
-            width: 2.5, height: 2.5, borderRadius: "50%",
-            background: "var(--c-med)",
-            animation: `wdots 1.2s ease-in-out ${i * 0.18}s infinite`,
-          }} />
-        ))}
-      </span>
-    );
-  }
-
-  if (status === "starting") {
-    return (
-      <span style={{
-        display: "inline-flex", alignItems: "center", justifyContent: "center",
-        width: size, height: size, flexShrink: 0,
-      }}>
-        <span aria-hidden style={{
-          display: "block",
-          width: 5, height: 5, borderRadius: "50%",
-          background: "#1e40af",
-        }} />
-      </span>
-    );
-  }
-
-  if (status === "waiting") {
-    return (
-      <div style={{ width: size, height: size, display: "flex", alignItems: "center", justifyContent: "center", gap: 2, flexShrink: 0 }}>
-        <style>{`@keyframes pause-bar { 0%,100%{opacity:0.4;transform:scaleY(0.7)} 50%{opacity:1;transform:scaleY(1)} }`}</style>
-        {[0, 1].map(i => (
-          <span key={i} style={{
-            width: 2, height: 6, borderRadius: 1.5, display: "block", flexShrink: 0,
-            background: "#fb923c",
-            animation: `pause-bar 1.8s ease-in-out ${i * 0.25}s infinite`,
-            transformOrigin: "center",
-          }} />
-        ))}
-      </div>
-    );
-  }
-
-  if (status === "error") {
-    return (
-      <span style={{
-        display: "inline-flex", alignItems: "center", justifyContent: "center",
-        width: size, height: size, flexShrink: 0,
-      }}>
-        <span aria-hidden style={{
-          width: 5, height: 5, borderRadius: "50%",
-          background: "#f87171", display: "block",
-        }} />
-      </span>
-    );
-  }
-
-  // idle / stopped — small hollow ring. Visible but quiet.
+  //   running   — a faint track with a bright arc turning on it, the way macOS shows work under way.
+  //   starting  — the same ring, dimmer: warming up.
+  //   waiting   — an amber ring with a dot in it: your turn.
+  //   error     — a red ring with a cross in it.
+  //   idle/stopped — an empty, quiet ring.
+  const kind: MarkKind = status === "running" || status === "starting" ? "work" : status === "waiting" ? "need" : status === "error" ? "fail" : "idle";
   return (
-    <span style={{
-      display: "inline-flex", alignItems: "center", justifyContent: "center",
-      width: size, height: size, flexShrink: 0,
-    }}>
-      <span
-        aria-hidden
-        style={{
-          display: "block",
-          width: 5, height: 5,
-          borderRadius: "50%",
-          border: "1px solid var(--c-dim)",
-          boxSizing: "border-box",
-          background: "transparent",
-        }}
-      />
+    <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: size, height: size, flexShrink: 0, color: kind === "work" ? "var(--c-med)" : undefined, opacity: status === "starting" ? 0.5 : undefined }}>
+      <StateMark kind={kind} size={Math.max(10, size - 2)} />
     </span>
+  );
+}
+
+/** What a delete saved in a git stash, for the notice the sidebar shows once
+ *  the session is gone. A store of its own: the row that made the stash is
+ *  unmounted by then. */
+type StashNotice = { title: string; project: string; stashMessage: string; stash: string };
+const useStashNotice = create<{ notice: StashNotice | null; show: (n: StashNotice | null) => void }>((set) => ({
+  notice: null,
+  show: (notice) => set({ notice }),
+}));
+
+/** Where a deleted session's stash is, and how to get it back. */
+function StashNoticeDialog() {
+  const notice = useStashNotice(s => s.notice);
+  const show = useStashNotice(s => s.show);
+  // A notice belongs to the sidebar that shows it.
+  useEffect(() => () => show(null), [show]);
+  if (!notice) return null;
+  const close = () => show(null);
+  return (
+    <ConfirmDialog
+      title="Uncommitted work kept in a git stash"
+      message={`What "${notice.title}" left uncommitted is in a git stash in ${notice.project}. There, \`git stash list\` shows it as "${notice.stashMessage}". Restore it with \`git stash apply ${notice.stash}\`.`}
+      confirmLabel="OK"
+      hideCancel
+      onConfirm={close}
+      onCancel={close}
+    />
   );
 }
 
@@ -250,35 +193,64 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
     return () => document.removeEventListener("mousedown", h);
   }, [menu]);
 
-  // Permanent delete with a Conductor-style safety net: if the session's
-  // worktree has uncommitted changes, snapshot them as a commit first so
-  // work isn't lost when the session row is removed. Best-effort — any
-  // failure (no folder, no git, nothing to commit) is silent and we
-  // delete regardless. Deletes only the session/chat, never the folder.
+  // Permanent delete. The backend removes the git worktree Fleetify made for
+  // the session, so what the session left uncommitted there is saved first,
+  // as a named git stash: nothing is committed and no branch moves, and the
+  // stash outlives the worktree (`git stash list` in the project). The
+  // session is deleted only once the stash is made. When it can't be made
+  // (a conflicted worktree, a git error, a timeout), nothing is deleted: the
+  // error shows in the session's chat, and the worktree stays as it is.
+  // Deletes only the session/chat, never a project folder.
   //
-  // No snapshot for a terminal-linked session. Its folder is one a session
-  // in a terminal uses, and Fleetify changes nothing in such a folder on its
-  // own (R45): a terminal may be at work in it right now, and the snapshot
-  // would commit the user's half-done edits and every file git doesn't
-  // ignore. The shell refuses the snapshot in such a folder too.
+  // A session that works in place in its project folder has no worktree: the
+  // delete leaves that folder as it is, uncommitted changes included, so
+  // nothing runs in it. Nor in the folder of a terminal-linked session, which
+  // Fleetify changes nothing in on its own (R45): a terminal may be at work in
+  // it right now, and the backend keeps its worktree. The shell refuses both
+  // too.
   const linked = isTerminalLinked(session);
+  const worktree = session.worktree_path || null;
+  const stashesFirst = worktree != null && !linked;
+  const setActiveSession = useAppStore(s => s.setActiveSession);
+  const deleting = useRef(false);
   const doDelete = useCallback(() => {
-    const folder = session.project_path;
-    const deleteAfter = () => {
+    if (deleting.current) return;
+    const deleteNow = () => {
       removeSession(session.id);
       deleteSession(session.id).catch(() => {});
     };
-    if (folder && !linked) {
-      import("@/lib/git-api").then(async ({ git }) => {
-        try {
-          await git.snapshot(folder, `chore: snapshot before delete (${session.title})`);
-        } catch { /* ignore — proceed to delete */ }
-        deleteAfter();
-      }).catch(deleteAfter);
-    } else {
-      deleteAfter();
+    if (!stashesFirst || !worktree) {
+      deleteNow();
+      return;
     }
-  }, [session.project_path, session.id, session.title, linked, removeSession]);
+    deleting.current = true;
+    const stashMessage = `Fleetify: snapshot before delete (${session.title})`;
+    const keep = (why: string) => {
+      deleting.current = false;
+      pushChatError(
+        session.id,
+        `"${session.title}" wasn't deleted: what it left uncommitted in its worktree couldn't be saved in a git stash (${why}). The session and its worktree are as they were.`,
+      );
+      setActiveSession(session.id);
+    };
+    import("@/lib/git-api")
+      .then(({ git }) => git.snapshot(worktree, stashMessage))
+      .then((r) => {
+        if (!r.ok) {
+          keep(r.error || "the stash failed");
+          return;
+        }
+        deleteNow();
+        if (r.stash) {
+          useStashNotice.getState().show({
+            title: session.title,
+            project: session.project_path,
+            stashMessage,
+            stash: r.stash,
+          });
+        }
+      }, (e: unknown) => keep(e instanceof Error ? e.message : String(e)));
+  }, [stashesFirst, worktree, session.id, session.title, session.project_path, removeSession, setActiveSession]);
 
   const cost = stats?.total_cost_usd;
   const costLabel = cost != null && cost > 0
@@ -411,7 +383,11 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
       {confirmDelete && (
         <ConfirmDialog
           title={`Delete "${session.title}"?`}
-          message="This permanently removes the session and its messages. This can't be undone."
+          message={stashesFirst
+            ? "This permanently removes the session, its messages and its worktree. Uncommitted changes in the worktree are kept in a git stash first; ignored files and nested repositories in it are not. If the stash can't be made, nothing is deleted. This can't be undone."
+            : linked && worktree
+              ? "This permanently removes the session and its messages. Its worktree is kept: a terminal may be using it. This can't be undone."
+              : "This permanently removes the session and its messages. This can't be undone."}
           confirmLabel="Delete"
           destructive
           onConfirm={() => { setConfirmDelete(false); doDelete(); }}
@@ -983,6 +959,7 @@ export function Sidebar() {
             onClick={() => setFeedbackOpen(true)} />
           <AccountFooter />
           <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
+          <StashNoticeDialog />
         </div>
       }
     >

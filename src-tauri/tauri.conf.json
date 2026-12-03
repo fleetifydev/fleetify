@@ -51,7 +51,10 @@
     ],
     "resources": {
       "../LICENSE": "legal/LICENSE",
-      "../NOTICE": "legal/NOTICE"
+      "../NOTICE": "legal/NOTICE",
+      "../LICENSES/Apache-2.0.txt": "legal/LICENSES/Apache-2.0.txt",
+      "../LICENSES/MIT.txt": "legal/LICENSES/MIT.txt",
+      "../LICENSES/FSL-1.1-ALv2.txt": "legal/LICENSES/FSL-1.1-ALv2.txt"
     },
     "icon": [
       "icons/32x32.png",
@@ -62,7 +65,7 @@
     ],
     "publisher": "Fleetify",
     "copyright": "Copyright © 2026 The Fleetify Authors",
-    "license": "Apache-2.0",
+    "license": "PolyForm-Noncommercial-1.0.0",
     "category": "DeveloperTool",
     "shortDescription": "A command center for AI agents.",
     "longDescription": "Run Claude Code, Codex, OpenCode and other AI coding agents side by side from one desktop app. Give each session its own git worktree, follow every session's status and spend in the Fleet hub, and open pull requests without leaving Fleetify.",

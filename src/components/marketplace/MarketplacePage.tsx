@@ -30,7 +30,7 @@ import { useEffect, useState } from "react";
 import { PanelLeft, Settings as SettingsIcon, Check } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { usesInAppTitleBar } from "@/lib/utils";
-import { usePluginStore } from "@/stores/plugin-store";
+import { usePluginStore, installFor } from "@/stores/plugin-store";
 import type { CatalogPlugin } from "@/types/plugin";
 import { BrowseTab } from "./browse/BrowseTab";
 import { InstalledTab } from "./installed/InstalledTab";
@@ -273,9 +273,7 @@ export function MarketplacePage() {
           source_is_official={quickInstallSource.is_official}
           plugin_path={quickInstall.path}
           manifest={quickInstall.manifest}
-          existingInstall={installs.find(
-            i => i.plugin_name === quickInstall.manifest.name,
-          )}
+          existingInstall={installFor(installs, quickInstall)}
           onClose={() => setQuickInstall(null)}
           onSuccess={() => setQuickInstall(null)}
         />

@@ -577,9 +577,10 @@ impl OpenCodeBridge {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    // Per-tool override takes priority over mode logic.
+                    // Per-tool override takes priority over mode logic. It
+                    // matches the request's kind, not the agent's title.
                     let approve = if let Some(forced) =
-                        super::tool_override_decision(&overrides, &tool_name)
+                        super::acp_override_decision(&overrides, params.get("toolCall"))
                     {
                         forced
                     } else if bypass {
@@ -649,7 +650,7 @@ impl OpenCodeBridge {
 
         // Handshake. OpenCode needs NO `authenticate` — free models work and
         // paid creds load from ~/.local/share/opencode/auth.json out of band.
-        let client_caps = json!({ "fs": { "readTextFile": true, "writeTextFile": true } });
+        let client_caps = super::acp::fs_capabilities(&project);
         tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
@@ -1327,16 +1328,17 @@ mod tests {
         // Set an override map and confirm lookup works.
         b.tool_overrides =
             super::super::parse_tool_overrides(Some(r#"{"bash":"deny","read":"allow"}"#));
+        let call = |kind: &str| json!({"title": "x", "kind": kind});
         assert_eq!(
-            super::super::tool_override_decision(&b.tool_overrides, "bash"),
+            super::super::acp_override_decision(&b.tool_overrides, Some(&call("execute"))),
             Some(false)
         );
         assert_eq!(
-            super::super::tool_override_decision(&b.tool_overrides, "READ"),
+            super::super::acp_override_decision(&b.tool_overrides, Some(&call("read"))),
             Some(true)
         );
         assert_eq!(
-            super::super::tool_override_decision(&b.tool_overrides, "webfetch"),
+            super::super::acp_override_decision(&b.tool_overrides, Some(&call("fetch"))),
             None
         );
     }

@@ -1122,7 +1122,10 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             console.warn("[auto-PR] failed", r.error);
             const err = (r.error || "").toLowerCase();
             const stickyExisting = err.includes("already exists") || err.includes("pull request for branch");
-            if (!stickyExisting) {
+            // The repo runs its own hooks or keeps files in LFS: its PR
+            // waits for the user's Create PR, so this one isn't retried.
+            const needsUser = (r as { code?: string }).code === "NEEDS_USER_PR";
+            if (!stickyExisting && !needsUser) {
               autoPrFiredRef.current.delete(folder);
             }
           }
@@ -1688,8 +1691,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // resolves the working branch's PR, which would open the wrong one.
   const onOpenSelected = () => {
     if (effSelectedRepoPr && !effSelectedIsBranchPr && effSelectedRepoPr.url) {
-      const w = window as unknown as { electronAPI?: { openExternal?: (url: string) => Promise<unknown> } };
-      void w.electronAPI?.openExternal?.(effSelectedRepoPr.url);
+      openExternalUrl(effSelectedRepoPr.url);
       return;
     }
     // Branch-own selection: prefer the selected entry's number — `pr`
@@ -1876,6 +1878,8 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
         ...(featureBranch ? { featureBranch } : {}),
         tool: tool ?? undefined,
         ...(method ? { method } : {}),
+        // The user's click: the strip's own draft PR (above) never sets it.
+        userInitiated: true,
       });
       glog("ui", "executeCreatePR.result", { ok: r.ok, code: r.ok ? undefined : r.code, prNumber: r.ok ? r.prNumber : null, existed: r.ok ? !!r.existed : null });
       if (r.ok) {
@@ -2427,8 +2431,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             selectedStatus={overlaidPr}
             onSelect={setSelectedPrNumber}
             onOpenUrl={(p) => {
-              const w = window as unknown as { electronAPI?: { openExternal?: (url: string) => Promise<unknown> } };
-              if (p.url) void w.electronAPI?.openExternal?.(p.url);
+              if (p.url) openExternalUrl(p.url);
               else if (folder) void git.openPR(folder, p.number);
             }}
           />

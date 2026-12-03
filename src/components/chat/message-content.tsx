@@ -1,4 +1,5 @@
 import React from "react";
+import { usePaneSessionId } from "./pane-session-context";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -29,6 +30,7 @@ import { useTypewriter } from "@/hooks/use-typewriter";
 import { highlightToHtml, highlightLines, langFromPath } from "@/lib/shiki";
 import { folderName } from "@/lib/utils";
 import { humanizeToolName } from "@/lib/tool-names";
+import { resolveInsideFolders } from "@/lib/path-scope";
 
 /* ── Shiki-backed highlighter hook ──
    Streams plain text through Shiki on mount → returns HTML string the
@@ -263,9 +265,13 @@ function basename(p: string): string {
  *  dropped, so `find /Users/x/.fleetify-wt-97/clones/github.com/o/r/.fleetify-
  *  worktrees/<uuid>/app/models …` reads as `find app/models …`. */
 export function shortenFleetPath(text: string): string {
+  // Each pattern starts only where a word starts ((?<!\S)) and grows lazily to the marker, so it stays linear. The old
+  // `\S*` tried every position of a word and scanned to its end: on a long run with no spaces (a base64 image an agent
+  // read, 100 KB in one "word") that is ~10^10 steps, and a session holding a few of them froze the app for minutes.
+  if (!/\.fleetify-worktrees\/|\/clones\//i.test(text)) return text;
   return text
-    .replace(/\S*\/\.fleetify-worktrees\/[0-9a-f-]{8,}\//gi, "")
-    .replace(/\S*\/clones\/[^/\s]+\/[^/\s]+\/[^/\s]+\//gi, "");
+    .replace(/(?<!\S)\S*?\/\.fleetify-worktrees\/[0-9a-f-]{8,}\//gi, "")
+    .replace(/(?<!\S)\S*?\/clones\/[^/\s]+\/[^/\s]+\/[^/\s]+\//gi, "");
 }
 
 /** Turn a long absolute path into a clean, human-scannable one: strip the
@@ -602,12 +608,33 @@ function DiffView({ fpath, oldText, newText }: {
   );
 }
 
+/** The folders of the session a message belongs to: the split pane's own
+ *  session, else the active one. Its worktree first, then its project
+ *  folder. Empty without a session. */
+function useSessionFolders(): string[] {
+  const paneSid = usePaneSessionId();
+  const worktree = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.worktree_path ?? "");
+  const project = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.project_path ?? "");
+  return useMemo(() => [worktree, project].filter(Boolean), [worktree, project]);
+}
+
 /** Lazily read + preview a file's content inside a Read tool card when the
  *  agent didn't surface the read output itself (e.g. Claude Code, which shows
  *  "Read main.py" but doesn't echo the file body in its stream). Fetches via
  *  the backend `/api/fs/file` endpoint and renders a Shiki-highlighted preview
- *  matching the card style. Silent (renders nothing) if the file can't be read. */
+ *  matching the card style. Silent (renders nothing) if the file can't be read.
+ *
+ *  Only for a file inside the session's folders: the agent can name any
+ *  path, and this read is the app's, not the agent's. The caller mounts it
+ *  only once the agent's read has succeeded. */
 function ReadFilePreview({ filePath }: { filePath: string }) {
+  const folders = useSessionFolders();
+  const target = resolveInsideFolders(filePath, folders);
+  if (target == null) return null;
+  return <ScopedReadFilePreview filePath={target} />;
+}
+
+function ScopedReadFilePreview({ filePath }: { filePath: string }) {
   const [content, setContent] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -700,13 +727,27 @@ function ReadOutputView({ output, filePath }: { output: string; filePath: string
   );
 }
 
+/** A tool result that is a picture (`{"source":{"type":"base64","media_type":"image/…","data":…},"type":"image"}`, what a
+ *  Read of an image returns) as a data URL; anything else, null. */
+export function imageOfOutput(out?: string): string | null {
+  if (!out || out.length < 64 || out.charCodeAt(0) !== 123 || !out.includes('"image"', out.length - 240)) return null;
+  try {
+    const j = JSON.parse(out) as { type?: string; source?: { type?: string; media_type?: string; data?: unknown } };
+    const src = j?.source;
+    if (j?.type === "image" && src?.type === "base64" && typeof src.data === "string" && /^image\/[a-z+.-]+$/i.test(src.media_type ?? "")) return `data:${src.media_type};base64,${src.data}`;
+  } catch { /* not a picture */ }
+  return null;
+}
+
 function renderToolDetail(
   toolName: string,
   input: Record<string, unknown>,
   output?: string,
-  _isError?: boolean,
+  isError?: boolean,
+  done?: boolean,
 ) {
-  void _isError; // surfaced via the row's "failed" badge — body stays neutral
+  // isError is surfaced via the row's "failed" badge; the body stays neutral,
+  // except that a failed read gets no preview of the file.
 
   // Bash: Claude-Desktop-style card — "Bash" header, `$ <command>`
   // and optional `<stdout>` below a hairline. Shell wrapper is
@@ -751,7 +792,9 @@ function renderToolDetail(
   // Grep / Glob / MCP tools surface stdout the same way Bash does.
   // Without this the user expanded a tool row and saw only the query;
   // the actual result was invisible even though the bridge captured it.
-  const outputBlock = shortenFleetPath((output ?? "").trim());
+  // a picture the agent read (a screenshot, say) comes back as base64 JSON: it is shown as the picture, never as text
+  const picture = imageOfOutput(output);
+  const outputBlock = picture ? "" : shortenFleetPath((output ?? "").trim());
   const outputPanel = outputBlock ? (
     <pre style={{
       margin: "0",
@@ -784,13 +827,20 @@ function renderToolDetail(
     // When the agent captured the read output, show it. Read/View output is
     // file content — render it IDE-style (line-number gutter + Shiki colours)
     // instead of the flat mono panel. Other file tools keep the plain panel.
+    if (picture) {
+      return <>{pathHead}<div style={{ borderTop: "1px solid var(--sidebar-border)", padding: "8px 12px" }}>
+        <img src={picture} alt={pp.name} loading="lazy" decoding="async" style={{ display: "block", maxWidth: "100%", maxHeight: 320, borderRadius: 6, objectFit: "contain" }} />
+      </div></>;
+    }
     if (outputBlock) {
       if (toolName === "Read" || toolName === "View" || toolName === "NotebookRead") {
         return <>{pathHead}<ReadOutputView output={outputBlock} filePath={fullPath} /></>;
       }
       return withOutput(pathHead);
     }
-    if (toolName === "Read" || toolName === "View") {
+    // The agent's read succeeded but its output carried no file body: the
+    // app reads the file itself, for a preview.
+    if ((toolName === "Read" || toolName === "View") && done && !isError) {
       return (
         <>
           {pathHead}
@@ -1271,7 +1321,7 @@ export const MarkdownBody = React.memo(MarkdownBodyInner, (prev, next) => prev.t
    with a small chevron. Click to expand into the detail card
    (`renderToolDetail` paints the actual Bash/Edit/etc. card body)
    plus the tool's output (stdout / stderr / file contents). */
-function ToolCallRow({ toolName, toolKind, input, output, isError, forceOpen }: {
+function ToolCallRow({ toolName, toolKind, input, output, isError, done, forceOpen }: {
   toolName: string;
   toolKind?: string;
   input: Record<string, unknown>;
@@ -1279,6 +1329,8 @@ function ToolCallRow({ toolName, toolKind, input, output, isError, forceOpen }: 
    *  while the tool is still running, populated once it returns. */
   output?: string;
   isError?: boolean;
+  /** Whether the matching tool_result block has arrived. */
+  done?: boolean;
   /** When true, the row's expandable detail section is locked
    *  open. Driven by Verbose transcript view — the user wants
    *  to see every tool's raw payload without clicking each row. */
@@ -1351,7 +1403,7 @@ function ToolCallRow({ toolName, toolKind, input, output, isError, forceOpen }: 
             background: "var(--sidebar)",
             overflow: "hidden",
           }}>
-            {renderToolDetail(toolName, input, output, isError)}
+            {renderToolDetail(toolName, input, output, isError, done)}
           </div>
         </div>
       </div>
@@ -1389,9 +1441,10 @@ function SubagentChatRow({
   // subscribed every SubagentChatRow to the entire app store, so a
   // single notification push or pane-focus change re-rendered every
   // dispatch row in the chat.
-  const activeSessionId = useAppStore(s => s.activeSessionId);
+  // the pane's own session when inside one (a split pane, Fleet's session view), else the active one
+  const paneSid = usePaneSessionId();
   const staffSessionId = useAppStore(s => s.staffSessionId);
-  const sid = activeSessionId || staffSessionId;
+  const sid = paneSid || staffSessionId;
   const subagentTasks = useChatStore(s => selectSession(sid)(s).subagentTasks);
   const setSelected = useChatStore(s => s.setSelectedSubagentTask);
   const addView = useAppStore(s => s.addWorkspaceView);
@@ -1492,6 +1545,7 @@ function ToolGroup({ tools, results, forceOpen, dropTools }: {
         input={t.input || {}}
         output={result?.output}
         isError={result?.is_error}
+        done={result !== undefined}
         forceOpen={forceOpen}
       />
     );
@@ -1608,6 +1662,7 @@ function ToolGroup({ tools, results, forceOpen, dropTools }: {
                   input={t.input || {}}
                   output={result?.output}
                   isError={result?.is_error}
+                  done={result !== undefined}
                   forceOpen={forceOpen}
                 />
               );
@@ -2191,7 +2246,10 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   // from the committed message and register a completed sub-agent task (id =
   // agentId or tool_use id), with tokens / tool_uses / duration pulled from
   // the `<usage>` block. startSubagent is idempotent, so re-renders are safe.
-  const sessId = useAppStore.getState().activeSessionId || useAppStore.getState().staffSessionId;
+  // the session this message belongs to: the pane's own when it is shown in one (a split pane, a session dived into
+  // from Fleet's map), else the active one; never Fleet's own session by default, or its runs would take them
+  const paneSid = usePaneSessionId();
+  const sessId = paneSid || useAppStore.getState().activeSessionId || useAppStore.getState().staffSessionId;
   useEffect(() => {
     if (!sessId) return;
     const store = useChatStore.getState();
@@ -3413,7 +3471,7 @@ function toolFilePath(name: string, input: Record<string, unknown> | undefined):
 }
 
 /* ── Streaming message ── */
-export function StreamingMessage({ text, thinking }: { text: string; thinking: string }) {
+export function StreamingMessage({ text, thinking, sessionId }: { text: string; thinking: string; sessionId?: string | null }) {
   // Per-field selectors — full-state useAppStore() subscribed the
   // streaming bubble to every notification push, draft keystroke and
   // pane-focus change on top of the per-token deltas it already needs
@@ -3421,7 +3479,8 @@ export function StreamingMessage({ text, thinking }: { text: string; thinking: s
   // this is the hottest component during a stream.
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const staffSessionId = useAppStore(s => s.staffSessionId);
-  const sid = activeSessionId || staffSessionId;
+  // a caller that shows a given session (a card on Fleet's map) names it: the active one is someone else's
+  const sid = sessionId ?? (activeSessionId || staffSessionId);
   const { activeToolCalls, streamStartTime, isStreaming, contentSoFar } = useChatStore(selectSession(sid));
   const toolCallList = Object.entries(activeToolCalls);
   // Smoothly reveal the trailing (still-streaming) text block so the live
@@ -3538,6 +3597,7 @@ export function StreamingMessage({ text, thinking }: { text: string; thinking: s
                 input={tb.input}
                 output={completedResults[tb.tool_id]?.output}
                 isError={completedResults[tb.tool_id]?.is_error}
+                done={completedResults[tb.tool_id] !== undefined}
                 forceOpen={forceToolOpen}
               />
             );

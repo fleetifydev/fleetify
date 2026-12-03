@@ -11,8 +11,10 @@
 //! its single responsibility.
 
 pub mod credentials;
+pub mod git_paths;
 pub mod lifecycle;
 pub mod providers;
+pub mod recipe;
 pub mod spawn;
 
 pub use providers::{spec_for, ContainerSupport, ProviderContainerSpec};

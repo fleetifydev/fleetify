@@ -6,6 +6,7 @@ members = [
   "crates/fleet-wipe",
   "crates/fleetify-core",
   "crates/fleetify-backend",
+  "crates/fleetify-session-runtime",
   "crates/memory-mcp",
   "crates/reveng-mcp",
   "src-tauri",
@@ -14,7 +15,13 @@ members = [
 [workspace.package]
 version = "0.4.0"
 edition = "2021"
-license = "Apache-2.0"
+# Fleetify's own licence (LICENSE). Versions up to 0.4.0 were Apache-2.0, and
+# the code from 1 December 2026 until this licence came under FSL-1.1-ALv2.
+license = "PolyForm-Noncommercial-1.0.0"
+# The crates are parts of the app, not libraries for crates.io. It also lets
+# cargo-deny and cargo-about leave them out of the dependency licence checks
+# (deny.toml, scripts/release/about.toml).
+publish = false
 
 [workspace.dependencies]
 fleetify-core = { path = "crates/fleetify-core" }
@@ -27,6 +34,10 @@ thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+# One sqlx for every crate: a workspace can link SQLite (libsqlite3-sys) only once.
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
+async-trait = "0.1"
+sha2 = "0.10"
 
 # Release profile = small + fast for shipped installers. LTO + opt-level
 # 3 trade compile time for ~20% smaller binaries and stripped symbols

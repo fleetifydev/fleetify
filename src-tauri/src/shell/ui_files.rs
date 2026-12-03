@@ -304,12 +304,15 @@ mod tests {
     }
 
     #[test]
-    fn the_bundle_declares_apache_without_a_click_through() {
+    fn the_bundle_declares_its_licence_without_a_click_through() {
         // The bundler puts `license` in the rpm License header.
         let config = tauri_conf();
         let bundle = &config["bundle"];
-        assert_eq!(bundle["license"], "Apache-2.0", "bundle: {bundle}");
-        // No licenseFile: Apache-2.0 needs no click-through (NSIS "I Agree" page, DMG prompt).
+        assert_eq!(
+            bundle["license"], "PolyForm-Noncommercial-1.0.0",
+            "bundle: {bundle}"
+        );
+        // No licenseFile: the bundles show no click-through (NSIS "I Agree" page, DMG prompt).
         for key in ["licenseFile", "license-file"] {
             assert!(bundle.get(key).is_none(), "bundle.{key}: {bundle}");
         }

@@ -15,7 +15,8 @@ installing a release.
 release build serves the UI from files embedded in the binary, on the
 same origin and under a Content-Security-Policy, so there's no CORS in
 prod and no port forwarding anywhere. A debug build loads the UI from the
-Vite dev server.
+Vite dev server, which sends it with the same policy plus what hot reload
+needs (`src/lib/dev-csp.ts`).
 
 ```
 fleetify-app (single Tauri binary)
@@ -141,6 +142,15 @@ UI itself still needs the app window: a plain browser tab has no Tauri bridge
 and stops at sign-in. Add `FLEETIFY_REQUIRE_API_TOKEN=1` to keep the token
 check on in a no-auth run.
 
+In every mode, the backend refuses a request whose `Origin` header isn't one
+of the app's own: its address (`http://127.0.0.1:<port>`,
+`http://localhost:<port>`) or, in a debug build, the Vite dev server's. So a
+web page open in a browser can't call it, WebSockets included.
+Scripts send no `Origin` and aren't affected. The internal routes
+(`/api/internal/*`) take any `Origin`: they need the internal secret, in a
+header a web page can't send to another origin, and the agents' own HTTP
+clients may send an `Origin`.
+
 ### Where things live
 
 | Path                                       | Contents |
@@ -154,6 +164,15 @@ check on in a no-auth run.
 
 [INSTALL.md](INSTALL.md#remove-your-data) gives the exact folders on each OS,
 logs included.
+
+On macOS and Linux the data folder, its `clones/` and `accounts/` folders and
+the log folder are private to your user (mode 0700), and the databases and
+their `-wal`/`-shm` files are 0600. Startup tightens a folder or database an
+older version created with wider permissions. The data folder and the sessions
+database are tightened where they are when you keep them elsewhere behind a
+symlink; any other symlink inside the data folder is left as it is. A
+filesystem that refuses the change keeps its modes, and a folder owned by
+another user isn't used for logs.
 
 ## Troubleshooting
 

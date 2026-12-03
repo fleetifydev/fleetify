@@ -20,6 +20,7 @@ import {
 } from "@/lib/providers-api";
 import { CliLoginPanel } from "@/components/cli-login/cli-login-panel";
 import { ProviderKeyForm } from "@/components/cli-login/provider-key-form";
+import { CommandSignIn } from "@/components/cli-login/command-sign-in";
 import { isSigningIn, loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
@@ -499,6 +500,13 @@ export function AgentCard({
                   providers={scan?.key_providers ?? []}
                   onSignedIn={onChanged}
                 />
+              ) : loginKind === "command" ? (
+                <CommandSignIn
+                  agentId={spec.id}
+                  name={spec.display_name}
+                  command={loginHint}
+                  onCheck={onChanged}
+                />
               ) : shownLogin ? (
                 <CliLoginPanel
                   login={shownLogin}
@@ -521,7 +529,7 @@ export function AgentCard({
                   <LogIn size={12} /> Sign in to {spec.display_name}
                 </button>
               )}
-              {loginHint && !signingIn && (
+              {loginHint && !signingIn && loginKind !== "command" && (
                 <>
                   <div style={{ fontSize: 11, color: "var(--c-dim)", margin: "10px 0 6px" }}>
                     {loginKind === "provider_key"

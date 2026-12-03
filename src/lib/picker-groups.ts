@@ -115,21 +115,12 @@ const CLI_MODELS: Record<string, PickerModel[]> = {
       supports_effort: false,
     },
   ],
-  // Antigravity's `-p` (print) mode pins to whatever model the user
-  // last selected via the TUI's `/model` slash command — that selection
-  // is stored server-side (agy backend writes it via `setUserSettings`,
-  // reads it via `fetchAvailableModels`). Exhaustive testing confirmed
-  // there is NO local override surface: 25+ vectors tried (every CLI
-  // flag variant, env vars, both settings.json files, project
-  // descriptors, plugin.json, stdin slash injection, interactive-mode
-  // pipe) — all are silently ignored by the print-mode pipeline.
-  //
-  // So the picker exposes a single "Auto" entry that reflects "use
-  // whatever agy is configured to use." When upstream lands a `--model`
-  // flag (or we ship PTY-driven dispatch that can run `/model <id>`
-  // before each turn), the full per-(model × effort) list returns.
+  // The Antigravity CLI runs over ACP (`agy acp`) and reports its models
+  // live in `session/new`, so the picker's list comes from
+  // `/agents/antigravity-cli/models`. Until that lands, one placeholder for
+  // "whatever agy is set up with"; the bridge never sends it as a model id.
   "antigravity-cli": [
-    { id: "agy-default", label: "Auto", ctx: "1M", effort: EFFORT_NONE, supports_effort: false },
+    { id: "default", label: "Antigravity (configured model)", ctx: "1M", effort: EFFORT_NONE, supports_effort: false },
   ],
   // Antigravity SDK — sibling of `agy` driven from a Python sidecar
   // wrapping `google.antigravity`. Here we DO expose the full per-
@@ -199,6 +190,34 @@ const CLI_MODELS: Record<string, PickerModel[]> = {
   "hermes-agent": [
     { id: "default", label: "Hermes (configured model)", effort: EFFORT_NONE, supports_effort: false },
   ],
+  // The agents added 2026-11-30 report their models live (ACP `session/new`,
+  // Pi's `get_available_models`). Until that lands, one placeholder for
+  // "whatever the agent is set up with"; the bridges never send it as a
+  // model id.
+  "kilo-cli": [
+    { id: "default", label: "Kilo (configured model)", effort: EFFORT_NONE, supports_effort: false },
+  ],
+  "cline-cli": [
+    { id: "default", label: "Cline (configured model)", effort: EFFORT_NONE, supports_effort: false },
+  ],
+  "qwen-code": [
+    { id: "default", label: "Qwen Code (configured model)", effort: EFFORT_NONE, supports_effort: false },
+  ],
+  goose: [
+    { id: "default", label: "Goose (configured model)", effort: EFFORT_NONE, supports_effort: false },
+  ],
+  "kiro-cli": [
+    { id: "default", label: "Kiro (Auto)", effort: EFFORT_NONE, supports_effort: false },
+  ],
+  "oh-my-pi": [
+    { id: "default", label: "oh-my-pi (configured model)", effort: EFFORT_NONE, supports_effort: false },
+  ],
+  "pi-agent": [
+    { id: "default", label: "Pi (configured model)", effort: EFFORT_NONE, supports_effort: false },
+  ],
+  openclaw: [
+    { id: "default", label: "OpenClaw (configured model)", effort: EFFORT_NONE, supports_effort: false },
+  ],
 };
 
 /** Display names for the five CLI agents — matches each CLI ProviderSpec's
@@ -216,6 +235,14 @@ const CLI_FALLBACK_LABELS: Record<string, string> = {
   "antigravity-cli":               "Antigravity CLI",
   "antigravity-sdk": "Antigravity SDK",
   "hermes-agent":            "Hermes Agent",
+  "kilo-cli":        "Kilo CLI",
+  "cline-cli":       "Cline",
+  "qwen-code":       "Qwen Code",
+  goose:             "Goose",
+  "kiro-cli":        "Kiro CLI",
+  "oh-my-pi":        "oh-my-pi",
+  "pi-agent":        "Pi",
+  openclaw:          "OpenClaw",
 };
 
 /** Flat lookup of every CLI model id → its friendly label, derived from
@@ -654,9 +681,17 @@ export function resolveModelChip(
   if (tool === "auto") {
     return { dispatchTool: "auto", label: "Auto" };
   }
+  // The tool's own group first: several agents share a model id (the
+  // `default` placeholder of every agent that runs its own configured model),
+  // and a Kilo session's `default` is Kilo's, whatever group comes first.
+  // An agent's own placeholder stays its own even when its group now holds
+  // the discovered models instead: it's never looked up in other groups.
+  const ownGroup = groups.find((g) => g.id === tool);
+  const ownPlaceholder = !!model && !!CLI_MODELS[tool]?.some((m) => m.id === model);
   const activeGroup =
+    (ownGroup?.models.some((m) => m.id === model) || ownPlaceholder ? ownGroup : undefined) ??
     groups.find((g) => g.models.some((m) => m.id === model)) ??
-    groups.find((g) => g.id === tool);
+    ownGroup;
   const activeModel = activeGroup?.models.find((m) => m.id === model);
   // When the session has no model (null/empty), resolve the chip to the
   // provider's OWN default model name instead of a placeholder-looking
@@ -665,7 +700,9 @@ export function resolveModelChip(
   const groupDefault = groupForTool?.models.find((m) => m.default) ?? groupForTool?.models[0];
   const label =
     activeModel?.label ??
-    (model ? CLI_MODEL_LABELS[model] : undefined) ??
+    (model
+      ? (CLI_MODELS[tool]?.find((m) => m.id === model)?.label ?? CLI_MODEL_LABELS[model])
+      : undefined) ??
     // Hermes ids are `provider:model` (e.g. `copilot:claude-opus-4.8`). Before
     // the picker's lazy discovery populates the group, a persisted Hermes pick
     // (or a healed default) matches no group, so show the bare model name

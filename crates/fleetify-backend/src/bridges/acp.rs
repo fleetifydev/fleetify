@@ -64,15 +64,26 @@ pub(crate) fn spawn_agent(
 /// was a string prefix test, so `<project>/../x` and `<project>-other/x`
 /// passed; this compares canonical paths by component (through symlinks,
 /// and through the deepest existing ancestor for a file not yet written).
-/// Without a project folder there is no root to hold the agent to, as
-/// before.
+/// Without a project folder there is no root to hold the agent to, so every
+/// request is refused ([`fs_capabilities`] doesn't offer them then).
 pub(crate) fn resolve_in_project(project: &str, path: &str) -> anyhow::Result<std::path::PathBuf> {
     if project.is_empty() {
-        return Ok(std::path::PathBuf::from(path));
+        return Err(anyhow::anyhow!(
+            "this session has no project folder, so file requests are off: {path}"
+        ));
     }
     crate::agentic::Workspace::new(project)?
         .resolve(path)
         .map_err(|_| anyhow::anyhow!("path outside project: {path}"))
+}
+
+/// The `clientCapabilities` a bridge offers an ACP agent: the file system
+/// (`fs/read_text_file`, `fs/write_text_file`, served inside `project`)
+/// only when the session has a project folder. Without one the agent uses
+/// its own file tools, under its own permission checks.
+pub(crate) fn fs_capabilities(project: &str) -> Value {
+    let on = !project.is_empty();
+    json!({ "fs": { "readTextFile": on, "writeTextFile": on } })
 }
 
 #[derive(Default)]
@@ -366,14 +377,14 @@ async fn write_frame(writer: &Arc<Mutex<Option<DynWriter>>>, frame: &Value) -> R
     Ok(())
 }
 
-async fn write_result(writer: &Arc<Mutex<Option<DynWriter>>>, req_id: i64, result: Value) {
+async fn write_result(writer: &Arc<Mutex<Option<DynWriter>>>, req_id: Value, result: Value) {
     let frame = json!({ "jsonrpc": "2.0", "id": req_id, "result": result });
     let _ = write_frame(writer, &frame).await;
 }
 
 async fn write_error(
     writer: &Arc<Mutex<Option<DynWriter>>>,
-    req_id: i64,
+    req_id: Value,
     code: i64,
     message: String,
 ) {
@@ -514,19 +525,49 @@ fn format_acp_error(err: &Value) -> String {
     }
 }
 
+/// A `session/update` that belongs to a conversation's transcript. One that
+/// arrives before any turn's handler is history an agent replays while
+/// answering `session/load` (Kilo streams every past message, thought and
+/// tool call): Fleet already holds that transcript, so it's dropped rather
+/// than handed to the next turn, where it would show the old turns again.
+fn is_transcript_update(params: &Value) -> bool {
+    matches!(
+        params
+            .get("update")
+            .and_then(|u| u.get("sessionUpdate"))
+            .and_then(|k| k.as_str()),
+        Some(
+            "user_message_chunk"
+                | "agent_message_chunk"
+                | "agent_thought_chunk"
+                | "tool_call"
+                | "tool_call_update"
+                | "plan"
+        )
+    )
+}
+
 async fn dispatch(
     msg: Value,
     pending: &Arc<Mutex<PendingMap>>,
     handlers: &Arc<Mutex<Handlers>>,
     writer: &Arc<Mutex<Option<DynWriter>>>,
 ) {
-    let id = msg.get("id").and_then(|v| v.as_i64());
+    // A JSON-RPC id is a number or a string: agy numbers its requests "1",
+    // "2", …. Ours are numbers, so a response is matched by number, and an
+    // agent's request gets its id back exactly as it came. Read as a number
+    // only, agy's permission requests passed for notifications: never
+    // answered, so its turn waited forever and no dialog opened.
+    let id = msg.get("id").filter(|v| !v.is_null()).cloned();
     let has_result_or_error = msg.get("result").is_some() || msg.get("error").is_some();
     let method = msg.get("method").and_then(|v| v.as_str()).map(String::from);
 
     // Response to one of OUR requests.
-    if let Some(req_id) = id {
+    if let Some(id) = id {
         if has_result_or_error {
+            let Some(req_id) = id.as_i64() else {
+                return;
+            };
             if let Some(tx) = pending.lock().await.remove(&req_id) {
                 if let Some(err) = msg.get("error") {
                     // Log the COMPLETE raw JSON-RPC error (code + message + data,
@@ -546,7 +587,7 @@ async fn dispatch(
 
         // Inbound REQUEST from the agent (has id + method, no result/error).
         if let Some(m) = method {
-            handle_inbound_request(req_id, m, msg, handlers.clone(), writer.clone()).await;
+            handle_inbound_request(id, m, msg, handlers.clone(), writer.clone()).await;
             return;
         }
     }
@@ -558,7 +599,7 @@ async fn dispatch(
 }
 
 async fn handle_inbound_request(
-    req_id: i64,
+    req_id: Value,
     method: String,
     msg: Value,
     handlers: Arc<Mutex<Handlers>>,
@@ -615,9 +656,10 @@ async fn handle_inbound_notification(method: String, msg: Value, handlers: Arc<M
             // turn's `session/prompt` answer, handled inline, could overtake
             // queued updates, which were then dropped with the turn.
             h(params).await;
-        } else if g.session_update_pending.len() < 128 {
+        } else if !is_transcript_update(&params) && g.session_update_pending.len() < 128 {
             // No handler yet (cold_start) — buffer so `on_session_update` can
-            // replay it, instead of dropping the initial advertisement.
+            // replay it, instead of dropping the initial advertisement. Not
+            // the transcript: see `is_transcript_update`.
             g.session_update_pending.push(params);
         }
         return;
@@ -798,6 +840,24 @@ mod tests {
         }
     }
 
+    /// A session without a project folder has no root to hold an agent's
+    /// file requests to: they are refused, and the client doesn't offer the
+    /// file system to the agent at all.
+    #[test]
+    fn without_a_project_the_file_system_is_off() {
+        for path in ["/etc/hostname", "notes.txt", "~/.ssh/id_ed25519"] {
+            assert!(resolve_in_project("", path).is_err(), "{path}");
+        }
+        assert_eq!(
+            fs_capabilities(""),
+            json!({ "fs": { "readTextFile": false, "writeTextFile": false } })
+        );
+        assert_eq!(
+            fs_capabilities("/work/app"),
+            json!({ "fs": { "readTextFile": true, "writeTextFile": true } })
+        );
+    }
+
     /// Regression: each `session/update` ran in its own task, so a burst of
     /// text chunks could reach the handler out of order.
     #[tokio::test]
@@ -843,6 +903,69 @@ mod tests {
         .await
         .expect("all 50 updates handled");
         assert_eq!(*seen.lock().await, (0..50).collect::<Vec<_>>());
+    }
+
+    /// What `session/load` replays (Kilo streams every past message, thought
+    /// and tool call, captured 2026-11-30) is history Fleet already holds:
+    /// none of it may reach the next turn's handler. The state updates around
+    /// it still do.
+    #[tokio::test]
+    async fn a_replayed_transcript_is_not_handed_to_the_next_turn() {
+        let (_client_to_agent_r, client_to_agent_w) = duplex(64 * 1024);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(64 * 1024);
+        let client = Arc::new(AcpClient::new());
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        // More history than the buffer holds, then the commands advertisement.
+        let mut kinds: Vec<&str> = Vec::new();
+        for _ in 0..40 {
+            kinds.extend([
+                "user_message_chunk",
+                "agent_thought_chunk",
+                "tool_call",
+                "tool_call_update",
+                "agent_message_chunk",
+            ]);
+        }
+        kinds.push("available_commands_update");
+        for kind in kinds {
+            let notif = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "update": { "sessionUpdate": kind } }
+            });
+            let mut bytes = serde_json::to_vec(&notif).unwrap();
+            bytes.push(b'\n');
+            agent_to_client_w.write_all(&bytes).await.unwrap();
+        }
+        agent_to_client_w.flush().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Value>(512);
+        client
+            .on_session_update(Arc::new(move |params: Value| {
+                let tx = tx.clone();
+                Box::pin(async move {
+                    let _ = tx.send(params).await;
+                })
+            }))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        let mut delivered = Vec::new();
+        while let Ok(params) = rx.try_recv() {
+            delivered.push(
+                params["update"]["sessionUpdate"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            );
+        }
+        assert_eq!(delivered, vec!["available_commands_update".to_string()]);
+        client.shutdown().await;
     }
 
     /// EOF before a response arrives must fail the future, not hang.

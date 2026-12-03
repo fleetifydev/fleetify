@@ -24,6 +24,7 @@ pub mod routing;
 pub mod runtime;
 pub mod sessions;
 pub mod ssh;
+pub mod usage;
 pub mod user;
 pub mod workflows;
 pub mod workspace;
@@ -50,6 +51,12 @@ pub struct AppState {
     /// auth without exposing the user's bearer to a subprocess. Not
     /// routed past localhost — anything off-loopback ignores it.
     pub internal_secret: std::sync::Arc<String>,
+    /// The secret for the routes only the app's shell calls
+    /// (`/api/internal/routing/reload`, `providers/reload`,
+    /// `providers/warm-health`, `accounts/http`): they swap keys and
+    /// gateways. Never handed to a sidecar, so a sidecar's secret doesn't
+    /// open them. See `services::internal_auth::shell_secret`.
+    pub shell_secret: std::sync::Arc<String>,
     /// Provider router orchestrator. Holds the active DecisionRouter +
     /// ProxyGateway registries and the master `enabled` toggle. Chat /
     /// dispatch flows consult this on every turn (when enabled) to pick

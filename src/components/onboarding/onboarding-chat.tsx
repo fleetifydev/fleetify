@@ -38,6 +38,7 @@ import { apiScanProviders, checkPythonRuntime, type CliScanBucket, type Provider
 import { providers as providersApi } from "@/lib/providers-api";
 import { CliLoginPanel } from "@/components/cli-login/cli-login-panel";
 import { ProviderKeyForm } from "@/components/cli-login/provider-key-form";
+import { CommandSignIn } from "@/components/cli-login/command-sign-in";
 import { isSigningIn, loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import type { ProviderTile } from "@/lib/providers-api";
 import { modelsForTile } from "@/lib/picker-groups";
@@ -52,6 +53,7 @@ import { ThemeModeCards } from "@/components/theme/theme-mode-cards";
 import { capture, optIn, optOut } from "@/lib/posthog";
 import { sendPrivacyChoice, type PrivacyChoiceOutcome } from "@/lib/privacy-choice";
 import { ConsentWidget, type ConsentChoice } from "@/components/onboarding/consent-widget";
+import { openExternalUrl } from "@/lib/links";
 import {
   DASHBOARD_SYNC_QUESTION,
   dashboardSyncQuestion,
@@ -190,6 +192,17 @@ const PROVIDERS: ProviderDef[] = [
   // `hermes model` config has authenticated (Copilot, Anthropic, ...). Installs
   // via the official curl|bash / irm script; detected via the scan probe.
   { id: "hermes-agent",         label: "Hermes Agent",      logo: "hermes-agent", kind: "cli", scanKey: "hermes_agent",                     hint: "CLI agent (multi-provider)" },
+  // Added 2026-11-30 — each speaks ACP (Pi its own RPC mode). Kilo needs no
+  // sign-in for its free models; Qwen Code, Goose, oh-my-pi, Pi and OpenClaw
+  // sign in inside their own terminal UI, so their row shows the command.
+  { id: "kilo-cli",       label: "Kilo CLI",          logo: "kilo-cli",   kind: "cli", scanKey: "kilo_cli",   hint: "CLI agent (free models)" },
+  { id: "cline-cli",      label: "Cline",             logo: "cline-cli",  kind: "cli", scanKey: "cline_cli",  hint: "CLI agent" },
+  { id: "qwen-code",      label: "Qwen Code",         logo: "qwen-code",  kind: "cli", scanKey: "qwen_code",  hint: "Qwen CLI" },
+  { id: "goose",          label: "Goose",             logo: "goose",      kind: "cli", scanKey: "goose",      hint: "CLI agent (multi-provider)" },
+  { id: "kiro-cli",       label: "Kiro CLI",          logo: "kiro-cli",   kind: "cli", scanKey: "kiro_cli",   hint: "AWS CLI agent" },
+  { id: "oh-my-pi",       label: "oh-my-pi",          logo: "oh-my-pi",   kind: "cli", scanKey: "oh_my_pi",   hint: "CLI agent (multi-provider)" },
+  { id: "pi-agent",       label: "Pi",                logo: "pi-agent",   kind: "cli", scanKey: "pi_agent",   hint: "CLI agent (multi-provider)" },
+  { id: "openclaw",       label: "OpenClaw",          logo: "openclaw",   kind: "cli", scanKey: "openclaw",   hint: "Personal AI agent (Gateway)" },
   // SDK pairs a pip install with a GEMINI_API_KEY entry. The renderer
   // handles the two-stage flow inline.
   { id: "antigravity-sdk",label: "Antigravity SDK",   logo: "antigravity-cli",    kind: "api", envKey: "gemini", scanKey: "antigravity_sdk", hint: "Python SDK + Gemini key" },
@@ -1550,6 +1563,10 @@ function ScanWidget({
   const startLogin = useCliLoginStore((s) => s.start);
   // The row whose provider-key form is open (Hermes).
   const [keyFormFor, setKeyFormFor] = useState<string | null>(null);
+  // The row whose sign-in command is open (agents that sign in only in their
+  // own terminal UI), and whether its last check found it still signed out.
+  const [commandFor, setCommandFor] = useState<string | null>(null);
+  const [commandStillOut, setCommandStillOut] = useState(false);
   // Provider ids the user has just saved a key/URL for in this
   // session. The scan probes env vars (PATH-bound) and Ollama's
   // running daemon — neither flips immediately after a
@@ -1690,7 +1707,31 @@ function ScanWidget({
       setKeyFormFor((cur) => (cur === p.id ? null : p.id));
       return;
     }
+    if (kind === "command") {
+      setCommandStillOut(false);
+      setCommandFor((cur) => (cur === p.id ? null : p.id));
+      return;
+    }
     void startLogin(p.id);
+  };
+
+  // A `command`-kind agent was signed in from a terminal: ask the scan.
+  const checkCommandSignIn = async (p: ProviderDef) => {
+    if (!p.scanKey) return;
+    // The agent's own answer (its status command or sign-in files), not the
+    // whole provider scan; the scan only when that can't answer.
+    const status = await providersApi.agentAuthStatus(p.id);
+    let signedIn = status?.authenticated;
+    if (signedIn === undefined) {
+      const fresh = await apiScanProviders().catch(() => null);
+      signedIn = (fresh?.[p.scanKey] as CliScanBucket | undefined)?.authenticated ?? false;
+    }
+    if (signedIn) {
+      setCommandFor(null);
+      setStates((prev) => ({ ...prev, [p.id]: { status: "ok", detail: "Ready" } }));
+    } else {
+      setCommandStillOut(true);
+    }
   };
   // ── Install handler ──
   // Race-based completion detection. We start TWO signals in parallel:
@@ -1989,7 +2030,7 @@ function ScanWidget({
             action = {
               label: "Get Python",
               onClick: () => {
-                window.electronAPI?.openExternal?.("https://www.python.org/downloads/").catch(() => {});
+                openExternalUrl("https://www.python.org/downloads/");
               },
             };
           } else {
@@ -2096,6 +2137,17 @@ function ScanWidget({
                     setKeyFormFor(null);
                     setStates((prev) => ({ ...prev, [p.id]: { status: "ok", detail: "Ready" } }));
                   }}
+                />
+              </div>
+            )}
+            {commandFor === p.id && !frozen && (
+              <div style={rowDetail}>
+                <CommandSignIn
+                  agentId={p.id}
+                  name={p.label}
+                  command={bucket?.login_hint ?? ""}
+                  stillSignedOut={commandStillOut}
+                  onCheck={() => checkCommandSignIn(p)}
                 />
               </div>
             )}
@@ -2370,7 +2422,7 @@ function apiKeyUrl(id: string): string | null {
 }
 
 function openKeyPage(url: string) {
-  window.electronAPI?.openExternal?.(url)?.catch(() => {});
+  openExternalUrl(url);
 }
 
 /* ── KeyEntryRow ──────────────────────────────────────────────────
@@ -3300,7 +3352,7 @@ function GithubWidget({
         setVerifyUrl(ev.url);
         // Open the browser ourselves the moment we know the URL so the
         // user doesn't have to wait for gh's own browser hand-off.
-        try { window.electronAPI?.openExternal?.(ev.url); } catch { /* best effort */ }
+        openExternalUrl(ev.url);
       } else if (ev.phase === "done") {
         if (ev.ok && ev.login) {
           setCliState({ kind: "ready", login: ev.login });
@@ -3684,7 +3736,7 @@ function GithubWidget({
               {verifyUrl && (
                 <button
                   onClick={() => {
-                    try { window.electronAPI?.openExternal?.(verifyUrl); } catch { /* best effort */ }
+                    openExternalUrl(verifyUrl);
                   }}
                   style={{
                     height: 24,

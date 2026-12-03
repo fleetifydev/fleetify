@@ -108,6 +108,7 @@ pub fn spawn_piped(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    own_process_group(&mut cmd);
     if let Some(c) = cwd {
         cmd.current_dir(c);
     }
@@ -203,9 +204,83 @@ pub fn spawn_piped(
     Ok(id)
 }
 
+/// The shells the in-app terminal may start: on Windows `%ComSpec%`, cmd,
+/// Windows PowerShell and pwsh; elsewhere `$SHELL` and the shells
+/// `/etc/shells` lists.
+fn allowed_shells() -> Vec<String> {
+    if cfg!(windows) {
+        let mut shells: Vec<String> = [
+            "cmd",
+            "cmd.exe",
+            "powershell",
+            "powershell.exe",
+            "pwsh",
+            "pwsh.exe",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        shells.extend(std::env::var("ComSpec").ok());
+        shells
+    } else {
+        let mut shells: Vec<String> = std::fs::read_to_string("/etc/shells")
+            .map(|list| shells_listed(&list))
+            .unwrap_or_default();
+        shells.extend(std::env::var("SHELL").ok());
+        shells.push("/bin/sh".into());
+        shells
+    }
+}
+
+/// The shells in an `/etc/shells` file: one absolute path a line, `#`
+/// starting a comment.
+fn shells_listed(list: &str) -> Vec<String> {
+    list.lines()
+        .map(|line| line.split('#').next().unwrap_or("").trim())
+        .filter(|line| line.starts_with('/'))
+        .map(String::from)
+        .collect()
+}
+
+/// Whether the terminal may start `program`: one of `allowed`, compared
+/// case-insensitively on Windows.
+fn shell_allowed(program: &str, allowed: &[String]) -> bool {
+    allowed.iter().any(|shell| {
+        if cfg!(windows) {
+            shell.eq_ignore_ascii_case(program)
+        } else {
+            shell == program
+        }
+    })
+}
+
+/// What `fleetify_core::process::command` gives every child, after the
+/// caller's own environment so it can't be undone: on Windows the shell and
+/// what it starts look a bare program name up on PATH only, not in the
+/// working directory first.
+pub(crate) fn apply_child_env_defaults(cmd: &mut CommandBuilder) {
+    for (k, v) in fleetify_core::process::child_env_defaults() {
+        cmd.env(k, v);
+    }
+}
+
+/// The window's extra environment for the terminal, without the variables
+/// that make the dynamic loader load a library into every program the shell
+/// starts (`LD_*`, `DYLD_*`).
+fn terminal_env(env: HashMap<String, String>) -> HashMap<String, String> {
+    env.into_iter()
+        .filter(|(k, _)| {
+            let k = k.to_ascii_uppercase();
+            !k.starts_with("LD_") && !k.starts_with("DYLD_")
+        })
+        .collect()
+}
+
 /// Spawn a PTY running `shell` (or $SHELL / cmd.exe). Returns a uuid the
 /// renderer uses to address subsequent write/resize/kill calls and to
-/// subscribe to `pty:data:<id>` + `pty:exit:<id>` events.
+/// subscribe to `pty:data:<id>` + `pty:exit:<id>` events. A `shell` that
+/// isn't a shell ([`allowed_shells`]) is refused, and `env` loses the
+/// loader variables ([`terminal_env`]).
 pub fn spawn(
     app: AppHandle,
     shell: Option<String>,
@@ -214,6 +289,11 @@ pub fn spawn(
     cols: Option<u16>,
     rows: Option<u16>,
 ) -> Result<String, String> {
+    if let Some(shell) = shell.as_deref() {
+        if !shell_allowed(shell, &allowed_shells()) {
+            return Err(format!("{shell} isn't a shell the terminal can start"));
+        }
+    }
     let program = shell.unwrap_or_else(|| {
         if cfg!(windows) {
             std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into())
@@ -221,7 +301,15 @@ pub fn spawn(
             std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
         }
     });
-    spawn_argv(app, program, Vec::new(), cwd, env, cols, rows)
+    spawn_argv(
+        app,
+        program,
+        Vec::new(),
+        cwd,
+        env.map(terminal_env),
+        cols,
+        rows,
+    )
 }
 
 /// Like [`spawn`] but runs `program` with explicit `args` — used by the
@@ -279,6 +367,7 @@ pub fn spawn_argv(
             cmd.env(k, v);
         }
     }
+    apply_child_env_defaults(&mut cmd);
 
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     // Drop the slave so the child's stdout EOFs when the child exits.
@@ -453,7 +542,7 @@ pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
 pub fn kill_piped() {
     let mut registry = proc_registry().lock().unwrap_or_else(|p| p.into_inner());
     for (_, mut entry) in registry.drain() {
-        let _ = entry.child.kill();
+        kill_tree(&mut entry.child);
     }
 }
 
@@ -463,14 +552,180 @@ pub fn kill(id: &str) -> Result<(), String> {
         return Ok(());
     }
     if let Some(mut entry) = proc_registry().lock().unwrap().remove(id) {
-        let _ = entry.child.kill();
+        kill_tree(&mut entry.child);
     }
     Ok(())
+}
+
+/// Make a piped login lead a process group of its own (Unix), so
+/// [`kill_tree`] reaches what it starts.
+fn own_process_group(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// End a piped login and everything it started. npm installs some CLIs as a
+/// Node launcher that runs the real binary as its child (Cline's `.cline`,
+/// Codex's and Kilo's native builds): killing the launcher alone leaves that
+/// binary waiting for its browser callback. Windows' `.cmd` shims chain
+/// cmd → node → binary the same way, which `taskkill /T` walks.
+fn kill_tree(child: &mut std::process::Child) {
+    // Only while the leader is unreaped does its pid still name its group:
+    // the exit watch reaps it and keeps the entry a moment longer to drain
+    // the output, and a group id freed by then could be someone else's.
+    // Both callers hold the registry lock, so the watch can't reap it
+    // between this check and the signal.
+    #[cfg(unix)]
+    if let (Ok(group), Ok(None)) = (libc::pid_t::try_from(child.id()), child.try_wait()) {
+        // SAFETY: `killpg` takes plain integers and touches none of our
+        // memory. The child leads its own group (`own_process_group`) and
+        // `try_wait` found it unreaped under the registry lock, so `group`
+        // still names its group.
+        unsafe {
+            libc::killpg(group, libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let _ = fleetify_core::process::command(format!(r"{root}\System32\taskkill.exe"))
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a CLI's npm launcher does (Cline's `bin/cline` runs `.cline`):
+    /// cancelling the login must end the binary it started, not just it.
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_login_ends_what_its_launcher_started() {
+        use std::io::BufRead;
+        let mut cmd = fleetify_core::process::command("sh");
+        cmd.args(["-c", "sleep 60 & echo $!; wait"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped());
+        own_process_group(&mut cmd);
+        let mut launcher = cmd.spawn().expect("sh runs");
+        let mut line = String::new();
+        std::io::BufReader::new(launcher.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let started: libc::pid_t = line.trim().parse().expect("the child's pid");
+
+        kill_tree(&mut launcher);
+        let _ = launcher.wait();
+        // Gone once whoever adopted it reaps it: poll briefly.
+        // SAFETY: signal 0 only checks that the pid exists.
+        let alive = |pid: libc::pid_t| unsafe { libc::kill(pid, 0) == 0 };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while alive(started) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!alive(started), "the launcher's child outlived the cancel");
+    }
+
+    /// A launcher that has already exited and been reaped: its pid no
+    /// longer names a group of ours, so no group signal goes out.
+    #[cfg(unix)]
+    #[test]
+    fn a_reaped_launcher_gets_no_group_signal() {
+        let mut cmd = fleetify_core::process::command("sh");
+        cmd.args(["-c", "exit 0"]);
+        own_process_group(&mut cmd);
+        let mut launcher = cmd.spawn().expect("sh runs");
+        let _ = launcher.wait();
+        // Reaped: `try_wait` answers from the stored status, so the
+        // `killpg` branch is skipped; `kill` on a reaped child is a no-op.
+        assert!(matches!(launcher.try_wait(), Ok(Some(_))));
+        kill_tree(&mut launcher);
+    }
+
+    #[test]
+    fn the_terminal_starts_only_a_shell() {
+        let listed =
+            shells_listed("# /etc/shells\n/bin/sh\n/bin/bash\n/usr/bin/zsh # mine\n\nnot-a-path\n");
+        assert_eq!(listed, ["/bin/sh", "/bin/bash", "/usr/bin/zsh"]);
+        for shell in ["/bin/bash", "/usr/bin/zsh"] {
+            assert!(shell_allowed(shell, &listed), "{shell}");
+        }
+        for other in [
+            "/usr/bin/python3",
+            "bash",
+            "/tmp/bash",
+            "/bin/bash -c id",
+            "",
+        ] {
+            assert!(!shell_allowed(other, &listed), "{other}");
+        }
+    }
+
+    #[test]
+    fn every_pty_the_shell_starts_gets_the_default_child_environment() {
+        // Each `CommandBuilder::new` in the shell's PTY code, up to its
+        // `spawn_command`, applies the defaults. Test modules left out.
+        for (file, source) in [
+            ("pty.rs", include_str!("pty.rs")),
+            ("ipc/mod.rs", include_str!("ipc/mod.rs")),
+        ] {
+            let code = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+            let mut rest = code;
+            let mut found = 0;
+            while let Some(at) = rest.find("CommandBuilder::new(") {
+                let tail = &rest[at..];
+                let spawn = tail
+                    .find("spawn_command(")
+                    .unwrap_or_else(|| panic!("{file}: a builder that is never spawned"));
+                assert!(
+                    tail[..spawn].contains(&format!("{}(&mut cmd)", "apply_child_env_defaults")),
+                    "{file}: a PTY child without the default environment"
+                );
+                found += 1;
+                rest = &tail[spawn..];
+            }
+            assert!(found > 0, "{file}: no PTY builder found");
+        }
+    }
+
+    #[test]
+    fn a_pty_child_gets_the_default_child_environment() {
+        let mut cmd = CommandBuilder::new("cmd");
+        cmd.env("NoDefaultCurrentDirectoryInExePath", "0");
+        apply_child_env_defaults(&mut cmd);
+        for (k, v) in fleetify_core::process::child_env_defaults() {
+            assert_eq!(cmd.get_env(k), Some(std::ffi::OsStr::new(v)), "{k}");
+        }
+    }
+
+    #[test]
+    fn the_terminal_env_loses_the_loader_variables() {
+        let env: HashMap<String, String> = [
+            ("LD_PRELOAD", "/tmp/x.so"),
+            ("LD_LIBRARY_PATH", "/tmp"),
+            ("ld_audit", "/tmp/a.so"),
+            ("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib"),
+            ("FOO", "bar"),
+            ("OLD_VALUE", "kept"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let mut kept: Vec<String> = terminal_env(env).into_keys().collect();
+        kept.sort();
+        assert_eq!(kept, ["FOO", "OLD_VALUE"]);
+    }
 
     #[test]
     fn a_child_that_exited_keeps_its_last_output_and_exit_code() {

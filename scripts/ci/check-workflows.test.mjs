@@ -4253,7 +4253,7 @@ describe("actionlint", () => {
   test("the documented gates end with actionlint, as ci.yml runs it after the script tests", () => {
     for (const [file, heading] of [
       ["CONTRIBUTING.md", "## The gates"],
-      ["CLAUDE.md", "### Unit + integration (gates that run in CI)"],
+      ["docs/TESTING.md", "## Unit + integration (gates that run in CI)"],
     ]) {
       const commands = codeBlockUnder(file, heading)
         .split("\n")
@@ -4283,7 +4283,7 @@ describe("version check", () => {
   test("the documented gates list the version check right after the script tests, as ci.yml runs it", () => {
     for (const [file, heading] of [
       ["CONTRIBUTING.md", "## The gates"],
-      ["CLAUDE.md", "### Unit + integration (gates that run in CI)"],
+      ["docs/TESTING.md", "## Unit + integration (gates that run in CI)"],
     ]) {
       const commands = codeBlockUnder(file, heading)
         .split("\n")
