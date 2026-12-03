@@ -770,15 +770,20 @@ function DiffBars({ add, del }: { add: number; del: number }) {
   return <span className="fr-cdif" aria-hidden><b className="m" style={{ width: w(del) }} /><b className="p" style={{ width: w(add) }} /></span>;
 }
 
-/** What the flow instrument has to say, or nothing where there is no flow to show: the run of turns while
- *  the agent is moving, a flat row where it has stopped with work still open, and nothing at all once it
- *  is done — a finished agent is not meant to be flowing. */
+/** What the flow instrument has to say, or nothing where there is no flow to show.
+ *
+ *  A card that has stopped with work still open gets the flat row whether or not its turns are to hand: that
+ *  it is not moving is a statement about now, not about its history, and it is the reading the map is for —
+ *  a session the app has only just picked up has no turns at all, and is exactly the one worth marking.
+ *  A card that is working draws what its turns wrote, once there are two to compare. A card that is done
+ *  draws nothing: a finished agent is not meant to be flowing. */
+const FLOW_BARS = 8;
 function flowOf(turns: TurnStat[] | undefined, state: NodeState): { bars: number[]; dead: boolean; rate: number | null } | null {
+  if (state === "needs" || state === "failed") return { bars: Array<number>(FLOW_BARS).fill(0), dead: true, rate: null };
   if (state === "done" || !turns || turns.length < 2) return null;
   const out = (t: TurnStat) => t.models.reduce((n, m) => n + m.output, 0);
   // eight of the ten kept: enough to show the shape, wide enough that each bar is still a bar
-  const bars = turns.slice(-8).map(out), dead = state === "needs" || state === "failed";
-  if (dead) return { bars, dead, rate: null };
+  const bars = turns.slice(-FLOW_BARS).map(out);
   // a run of turns that reported no tokens would draw a flat row and read as stopped: say nothing instead
   if (!bars.some(v => v > 0)) return null;
   let rate: number | null = null;
@@ -786,7 +791,7 @@ function flowOf(turns: TurnStat[] | undefined, state: NodeState): { bars: number
     const t = turns[i]!;
     if (out(t) > 0 && t.apiMs && t.apiMs > 0) rate = out(t) / (t.apiMs / 1000);
   }
-  return { bars, dead, rate };
+  return { bars, dead: false, rate };
 }
 
 /** A card's facts, each one in the instrument that shows its shape, with the figure still beside it: how far
@@ -804,7 +809,7 @@ function CardGauges({ session, state, files, todos }: { session: Session; state:
   // the others. `ord` puts the survivors back in reading order.
   const facts: { ord: number; el: ReactNode }[] = [];
   if (todos.length > 0) facts.push({ ord: 1, el: <span className="g" key="plan" title={`Plan: ${done} of ${todos.length} steps done`}><PlanSegs done={done} total={todos.length} /><b>{done}/{todos.length}</b></span> });
-  if (flow) facts.push({ ord: 2, el: <span className="g" key="flow" title={flow.dead ? `Its last ${flow.bars.length} turns; nothing running now` : `What its last ${flow.bars.length} turns wrote${flow.rate === null ? "" : `, at ${kfmt(Math.round(flow.rate))} tokens a second`}`}><FlowBars bars={flow.bars} dead={flow.dead} />{flow.dead ? "idle" : flow.rate === null ? null : <><b>{kfmt(Math.round(flow.rate))}</b>/s</>}</span> });
+  if (flow) facts.push({ ord: 2, el: <span className="g" key="flow" title={flow.dead ? "Nothing running: this agent has stopped" : `What its last ${flow.bars.length} turns wrote${flow.rate === null ? "" : `, at ${kfmt(Math.round(flow.rate))} tokens a second`}`}><FlowBars bars={flow.bars} dead={flow.dead} />{flow.dead ? "idle" : flow.rate === null ? null : <><b>{kfmt(Math.round(flow.rate))}</b>/s</>}</span> });
   if (lv && lv.tone !== "ok") facts.push({ ord: 4, el: <span className={`g t-${lv.tone}`} key="ctx" title={`Context window: ${lv.pct}% used`}><b>{lv.pct}%</b>context<Arc pct={lv.pct} /></span> });
   if (files.length > 0) facts.push({ ord: 3, el: <span className="g" key="diff" title={`${files.length} file${files.length === 1 ? "" : "s"} changed:\n${files.map(f => f.path).join("\n")}`}><DiffBars add={add} del={del} /><b>+{kfmt(add)}</b><i>−{kfmt(del)}</i></span> });
   const shown = facts.slice(0, 3).sort((a, b) => a.ord - b.ord);
