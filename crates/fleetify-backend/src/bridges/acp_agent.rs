@@ -734,6 +734,24 @@ fn init_timeout(profile: &AcpProfile) -> anyhow::Error {
     )
 }
 
+/// What a turn says after a request was refused because nobody could be
+/// asked: approval prompts don't reach a turn the Fleet sends, or the
+/// Fleet's own session, yet. Some agents (agy) end the turn on a refusal
+/// without a word, so without this the step just shows as failed.
+fn unasked_refusal(profile: &AcpProfile, tool: &str) -> String {
+    let step = if tool.is_empty() {
+        "a step".to_string()
+    } else {
+        format!("`{tool}`")
+    };
+    format!(
+        "{} asked for approval to run {step}, and this turn had no one to ask: approval \
+         prompts don't reach tasks the Fleet sends yet. Ask the agent from its own chat, or \
+         set its permission mode to one that doesn't ask.",
+        profile.name
+    )
+}
+
 /// A random hex token for `AcpProfile::secret_env`.
 fn random_secret() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -776,6 +794,10 @@ pub struct AcpAgentBridge {
     aborted: Arc<AtomicBool>,
     /// Wakes a turn that has already sent its prompt when Stop comes.
     abort_notify: Arc<tokio::sync::Notify>,
+    /// The tool of a request refused because nobody could be asked (a turn
+    /// the Fleet sent, the Fleet's own session), so the turn says why
+    /// instead of ending on a bare failed step.
+    refused_unasked: Arc<Mutex<Option<String>>>,
     state: Arc<Mutex<Option<State>>>,
 }
 
@@ -803,6 +825,7 @@ impl AcpAgentBridge {
             tool_overrides: std::collections::HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
             abort_notify: Arc::new(tokio::sync::Notify::new()),
+            refused_unasked: Arc::new(Mutex::new(None)),
             state: Arc::new(Mutex::new(None)),
         }
     }
@@ -1143,12 +1166,14 @@ impl AcpAgentBridge {
         let mode = self.permission_mode.clone();
         let handler = self.permission_handler.clone();
         let overrides = self.tool_overrides.clone();
+        let refused = self.refused_unasked.clone();
         let agent = self.profile.id;
         client
             .on_permission_request(Arc::new(move |params: Value| {
                 let mode = mode.clone();
                 let handler = handler.clone();
                 let overrides = overrides.clone();
+                let refused = refused.clone();
                 Box::pin(async move {
                     let options = params.get("options").cloned().unwrap_or(Value::Null);
                     let tool_call = params.get("toolCall").cloned().unwrap_or(Value::Null);
@@ -1168,6 +1193,7 @@ impl AcpAgentBridge {
                             Some(h) => h(name, input).await,
                             None => {
                                 tracing::warn!(target: "acp_agent", agent, "refused a permission request: nobody to ask");
+                                *refused.lock().await = Some(name);
                                 false
                             }
                         },
@@ -1208,6 +1234,7 @@ impl AcpAgentBridge {
         let state_mu = self.state.clone();
         let aborted = self.aborted.clone();
         let abort_notify = self.abort_notify.clone();
+        let refused_unasked = self.refused_unasked.clone();
         let content = prompt_content(self.system_prompt.as_deref(), msg);
         let cold_starter = if state_mu.lock().await.is_none() {
             Some(self.cold_start_fut(
@@ -1327,6 +1354,7 @@ impl AcpAgentBridge {
                 done(tx).await;
                 return;
             }
+            refused_unasked.lock().await.take();
             let prompt = client.session_prompt(&acp_sid, content);
             tokio::pin!(prompt);
             let prompt_res = tokio::select! {
@@ -1346,6 +1374,13 @@ impl AcpAgentBridge {
                         s.available_models = list;
                     }
                 }
+            }
+            if let Some(tool) = refused_unasked.lock().await.take() {
+                let _ = tx
+                    .send(BridgeEvent::Error {
+                        error: unasked_refusal(profile, &tool),
+                    })
+                    .await;
             }
 
             // Cost: the agent's own running total when it reports one,
@@ -1433,6 +1468,7 @@ impl AcpAgentBridge {
             tool_overrides: self.tool_overrides.clone(),
             aborted: Arc::new(AtomicBool::new(false)),
             abort_notify: Arc::new(tokio::sync::Notify::new()),
+            refused_unasked: self.refused_unasked.clone(),
             state: self.state.clone(),
         };
         Box::pin(async move {
