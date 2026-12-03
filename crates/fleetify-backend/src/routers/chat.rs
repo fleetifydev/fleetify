@@ -4332,7 +4332,7 @@ mod tests {
         report_dispatch_refused(
             &pool,
             &sm,
-            &*rt,
+            &rt,
             task(&target, "do the thing"),
             &refusal(Some(true), Some("terminal")),
         )
@@ -4424,7 +4424,7 @@ mod tests {
             let mut live = rt.subscribe("staff-1", None).await;
             let mut target_live = rt.subscribe("target-2", None).await;
 
-            report_dispatch_refused(&pool, &sm, &*rt, task(&target, "do the thing"), &info).await;
+            report_dispatch_refused(&pool, &sm, &rt, task(&target, "do the thing"), &info).await;
 
             let outcome =
                 crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
@@ -4506,7 +4506,7 @@ mod tests {
         let mut target_live = rt.subscribe("target-2", None).await;
         let mut statuses = sm.subscribe_status();
 
-        let admitted = admit_dispatch(&pool, &sm, &*rt, task(&target, "reply PONG")).await;
+        let admitted = admit_dispatch(&pool, &sm, &rt, task(&target, "reply PONG")).await;
 
         assert!(!admitted, "the dispatch got a turn");
         // The row is as it was: a dispatch is not the user sending to it.
@@ -4566,7 +4566,7 @@ mod tests {
             let rt = crate::test_support::session_rt().await;
             let mut live = rt.subscribe("staff-1", None).await;
 
-            let admitted = admit_dispatch(&pool, &sm, &*rt, task(&target, "reply PONG")).await;
+            let admitted = admit_dispatch(&pool, &sm, &rt, task(&target, "reply PONG")).await;
 
             assert!(admitted, "{id}");
             assert!(
