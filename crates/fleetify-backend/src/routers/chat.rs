@@ -452,7 +452,13 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
 
                 let session_opt = permission_sessions.lock().await.get(&sid).cloned();
                 if let Some(ps) = session_opt {
-                    if approved && always && !tool_name.is_empty() {
+                    // A server tool under `ask` asks every call: its
+                    // answer never feeds always-allow.
+                    if approved
+                        && always
+                        && !tool_name.is_empty()
+                        && !ps.is_once(&req_id).await
+                    {
                         ps.allow_always(&tool_name).await;
                     }
                     let resolved = ps.resolve(&req_id, approved).await;
@@ -681,6 +687,18 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                         })
                         .clone()
                 };
+                // The server MCP endpoint asks this chat's user about
+                // server tools through the same round-trips. Removed when
+                // this chat closes.
+                if session.title != "Staff Agent" {
+                    st.approval_routes.lock().await.insert(
+                        sid.clone(),
+                        crate::bridges::permission::ApprovalRoute {
+                            session: perm_session.clone(),
+                            send: approval_send(&sink),
+                        },
+                    );
+                }
                 // Same for the Cursor extension-request round-trip.
                 let interactive_session = {
                     let mut map = interactive_sessions.lock().await;
@@ -816,6 +834,18 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
     for b in bridges.lock().await.values() {
         b.abort().await;
     }
+    // Stop routing server-tool asks to this chat before failing what's
+    // parked. A route another chat registered for the same session since
+    // stays.
+    {
+        let map = permission_sessions.lock().await;
+        let mut routes = st.approval_routes.lock().await;
+        for (sid, ps) in map.iter() {
+            if routes.get(sid).is_some_and(|r| Arc::ptr_eq(&r.session, ps)) {
+                routes.remove(sid);
+            }
+        }
+    }
     // Fail every parked permission prompt so bridge tasks awaiting these
     // futures unblock with `denied` instead of leaking forever. Same
     // `finally:` semantics as `permission_futures` cleanup in the
@@ -894,6 +924,18 @@ fn build_permission_handler(
         if let Value::Object(ref mut m) = payload {
             m.insert("session_id".into(), Value::String(sid.clone()));
         }
+        let sink = sink.clone();
+        Box::pin(async move {
+            send_json(&sink, payload).await;
+        })
+    })
+}
+
+/// The sink half of an [`crate::bridges::permission::ApprovalRoute`]: ships
+/// a frame, already stamped with its `session_id`, to this chat.
+fn approval_send(sink: &Sink) -> crate::bridges::permission::SendPayload {
+    let sink = sink.clone();
+    Arc::new(move |payload| {
         let sink = sink.clone();
         Box::pin(async move {
             send_json(&sink, payload).await;
@@ -1672,9 +1714,41 @@ async fn run_send_flow(
         crate::services::exec_target::parse(&agent_cwd),
         crate::services::exec_target::ExecTarget::Container { .. }
     );
+    // The servers attached to this session, read once per turn. A CLI
+    // bridge's own ask about one of their tools follows the one-asker rule
+    // (R48): `server_rule` wraps its permission handler. Claude's asks
+    // arrive over `fleet_permission`, which applies the rule itself.
+    let attached_servers: Arc<Vec<crate::services::remote::attachments::AttachedServer>> =
+        Arc::new(
+            match crate::services::remote::attachments::load_for_session(
+                &st.auth.pool,
+                &sid,
+                session.user_id.as_deref(),
+            )
+            .await
+            {
+                Ok(servers) => servers,
+                Err(e) => {
+                    tracing::warn!(
+                        target: "fleet-backend",
+                        session_id = %sid,
+                        "attached servers unreadable: {e}"
+                    );
+                    Vec::new()
+                }
+            },
+        );
+    let plan_mode =
+        crate::services::remote::policy::plan_mode(Some(session.permission_mode.as_str()));
+    let server_rule = |handler: crate::bridges::permission::PermissionHandler| {
+        crate::bridges::permission::apply_server_rule(handler, attached_servers.clone(), plan_mode)
+    };
     let any_bridge: AnyBridge = match session.tool.as_str() {
         "claude-code" => {
             let mut b = claude_bridge_for(&session, agent_cwd.clone());
+            // Claude waits as long as the user takes to answer a server
+            // tool's ask (a container turn gets no server tools).
+            b.has_attached_servers = !in_container && !attached_servers.is_empty();
             b.effort = session.effort.clone().unwrap_or_default();
             // Staff vs non-staff (parity with chat.py: title gates the
             // orchestrator role). Staff gets the dispatch-protocol
@@ -1995,11 +2069,11 @@ async fn run_send_flow(
             // Live permission dialog only in `default` mode (the one mode ACP
             // routes through on_permission_request); staff sessions skip it.
             if !is_staff && session.permission_mode == "default" {
-                b = b.with_permission_handler(build_permission_handler(
+                b = b.with_permission_handler(server_rule(build_permission_handler(
                     &permission_session,
                     &sink,
                     &sid,
-                ));
+                )));
             }
             AnyBridge::Kimi(Arc::new(b))
         }
@@ -2105,11 +2179,11 @@ async fn run_send_flow(
                     "never" | "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(build_permission_handler(
+                b = b.with_permission_handler(server_rule(build_permission_handler(
                     &permission_session,
                     &sink,
                     &sid,
-                ));
+                )));
             }
             AnyBridge::Codex(Arc::new(b))
         }
@@ -2138,11 +2212,11 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(build_permission_handler(
+                b = b.with_permission_handler(server_rule(build_permission_handler(
                     &permission_session,
                     &sink,
                     &sid,
-                ));
+                )));
             }
             AnyBridge::OpenCode(Arc::new(b))
         }
@@ -2182,11 +2256,11 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(build_permission_handler(
+                b = b.with_permission_handler(server_rule(build_permission_handler(
                     &permission_session,
                     &sink,
                     &sid,
-                ));
+                )));
             }
             AnyBridge::Hermes(Arc::new(b))
         }
@@ -2215,11 +2289,11 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(build_permission_handler(
+                b = b.with_permission_handler(server_rule(build_permission_handler(
                     &permission_session,
                     &sink,
                     &sid,
-                ));
+                )));
                 // Cursor's blocking extension methods (ask_question / create_plan)
                 // surface to the renderer through the same per-session round-trip
                 // infrastructure as permissions (see interactive_session).
@@ -2260,11 +2334,11 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(build_permission_handler(
+                b = b.with_permission_handler(server_rule(build_permission_handler(
                     &permission_session,
                     &sink,
                     &sid,
-                ));
+                )));
             }
             AnyBridge::GrokCli(Arc::new(b))
         }
@@ -2330,11 +2404,11 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(build_permission_handler(
+                b = b.with_permission_handler(server_rule(build_permission_handler(
                     &permission_session,
                     &sink,
                     &sid,
-                ));
+                )));
             }
             AnyBridge::AcpAgent(Arc::new(b))
         }
@@ -2354,8 +2428,11 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b.permission_handler =
-                    Some(build_permission_handler(&permission_session, &sink, &sid));
+                b.permission_handler = Some(server_rule(build_permission_handler(
+                    &permission_session,
+                    &sink,
+                    &sid,
+                )));
             }
             if is_staff {
                 b.system_prompt = Some(

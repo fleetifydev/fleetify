@@ -37,6 +37,7 @@ use crate::models::session::Session;
 use crate::routers::mcp_http::{self, McpServer, McpToolResult};
 use crate::routers::sessions::{add_session_memory, list_session_memory, MEMORY_LIST_MAX};
 use crate::routers::{ApiError, AppState};
+use crate::services::remote::{attachments, policy};
 
 pub fn router() -> Router<AppState> {
     // Mounted at `/api/internal` by `http::app`; this router just
@@ -531,6 +532,16 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
         });
     }
 
+    // A server tool (`mcp__server_<slug>__<tool>`): the one-asker rule
+    // (R48). Under `ask` the server endpoint asks, so Claude's own ask is
+    // approved here; a tool the server's policy doesn't allow is turned down;
+    // otherwise the ask goes to the user as any other.
+    if policy::split_tool_name(tool).is_some() {
+        if let Some(decision) = server_tool_decision(st, sid, tool, &input).await {
+            return decision;
+        }
+    }
+
     // The PermissionSession is registered by chat.rs when the user's WS opens.
     // If it never opened (or already closed) we have nowhere to surface the
     // dialog, so default to deny (safer than silently allow).
@@ -555,6 +566,43 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
         json!({ "behavior": "allow", "updatedInput": input })
     } else {
         json!({ "behavior": "deny", "message": "User declined this action." })
+    }
+}
+
+/// The decision for Claude's ask about server tool `tool` of session `sid`
+/// per [`policy::bridge_ask`], with the session's permission mode read now;
+/// `None` to put it to the user as any other ask.
+async fn server_tool_decision(
+    st: &AppState,
+    sid: &str,
+    tool: &str,
+    input: &Value,
+) -> Option<Value> {
+    let session = caller_session(st, sid).await.ok()?;
+    let servers = match attachments::load_for_session(
+        &st.auth.pool,
+        sid,
+        session.user_id.as_deref(),
+    )
+    .await
+    {
+        Ok(servers) => servers,
+        Err(e) => {
+            tracing::warn!(target: "perm", session_id = %sid, "attached servers unreadable: {e}");
+            return None;
+        }
+    };
+    let plan = policy::plan_mode(Some(session.permission_mode.as_str()));
+    let (server, class) = policy::server_of_request(&servers, tool, input)?;
+    match policy::bridge_ask(server.connection.policy, plan, class) {
+        policy::BridgeAsk::AutoApprove => {
+            Some(json!({ "behavior": "allow", "updatedInput": input }))
+        }
+        policy::BridgeAsk::Deny => Some(json!({
+            "behavior": "deny",
+            "message": policy::read_only_refusal(&server.connection.name, plan),
+        })),
+        policy::BridgeAsk::PassThrough => None,
     }
 }
 
@@ -880,6 +928,7 @@ mod tests {
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),
             ),
             ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            approval_routes: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             agent_scan_cache: crate::routers::providers::AgentScanCache::default(),
             http_health_cache: crate::routers::providers::HttpHealthCache::default(),
             remote: RemoteManager::new(pool.clone(), RemoteManagerConfig::for_tests()),

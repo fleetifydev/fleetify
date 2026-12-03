@@ -98,6 +98,7 @@ pub async fn app_state() -> crate::routers::AppState {
         routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
         permission_registry: Default::default(),
         ask_registry: Default::default(),
+        approval_routes: Default::default(),
         agent_scan_cache: Default::default(),
         http_health_cache: Default::default(),
         remote,

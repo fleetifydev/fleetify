@@ -26,9 +26,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 use uuid::Uuid;
+
+use crate::services::remote::attachments::AttachedServer;
+use crate::services::remote::model::Policy;
+use crate::services::remote::policy;
 
 /// Bridge-facing async callback. Returns `true` when the user approves
 /// the tool, `false` when they deny it OR when the session shuts down
@@ -39,7 +44,19 @@ use uuid::Uuid;
 pub type PermissionHandler =
     Arc<dyn Fn(String, Value) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
-type PendingMap = HashMap<String, oneshot::Sender<bool>>;
+/// Ships one outbound frame to the renderer (the WS sink, wrapped).
+pub type SendPayload =
+    Arc<dyn Fn(Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// A prompt parked awaiting the user. `once` marks a prompt from
+/// [`PermissionSession::request_once`], whose answer never feeds
+/// always-allow.
+struct Pending {
+    tx: oneshot::Sender<bool>,
+    once: bool,
+}
+
+type PendingMap = HashMap<String, Pending>;
 
 /// Per-WS-session state for the in-flight permission flow.
 #[derive(Default)]
@@ -92,19 +109,53 @@ impl PermissionSession {
             tracing::debug!(target: "perm", tool = %tool_name, "auto-allow (always_allow)");
             return true;
         }
-        let req_id = Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel::<bool>();
-        self.pending.lock().await.insert(req_id.clone(), tx);
-
         let payload = json!({
             "type": "tool_permission_request",
-            "id": req_id,
             "tool_name": tool_name,
             "tool_description": Value::Null,
             "command": format_command(&tool_name, &tool_input),
             "can_always_allow": always_ok,
         });
-        send_payload(payload).await;
+        self.round_trip(payload, &tool_name, false, |p| send_payload(p))
+            .await
+    }
+
+    /// One round-trip that never consults or adds to always-allow: the
+    /// answer to `payload` (a `tool_permission_request` without its `id`,
+    /// which this adds) decides this call alone. For server tools under the
+    /// `ask` policy, which ask on every call.
+    pub async fn request_once(&self, payload: Value, send: &SendPayload) -> bool {
+        let tool_name = payload
+            .get("tool_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        self.round_trip(payload, &tool_name, true, |p| send(p)).await
+    }
+
+    /// Park a receiver under a new request id, send `payload` stamped with
+    /// it, and await the user's answer (`false` when the session ends first).
+    async fn round_trip<S, Fut>(
+        &self,
+        mut payload: Value,
+        tool_name: &str,
+        once: bool,
+        send: S,
+    ) -> bool
+    where
+        S: FnOnce(Value) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel::<bool>();
+        self.pending
+            .lock()
+            .await
+            .insert(req_id.clone(), Pending { tx, once });
+        if let Value::Object(ref mut m) = payload {
+            m.insert("id".into(), Value::String(req_id.clone()));
+        }
+        send(payload).await;
 
         tracing::info!(target: "perm", tool = %tool_name, req_id = %req_id, "request.sent");
         let decision = rx.await.unwrap_or_else(|_| {
@@ -124,11 +175,22 @@ impl PermissionSession {
     /// Returns `true` when a sender was actually waiting (so chat.rs
     /// can log "stale response" otherwise).
     pub async fn resolve(&self, req_id: &str, approved: bool) -> bool {
-        let Some(tx) = self.pending.lock().await.remove(req_id) else {
+        let Some(p) = self.pending.lock().await.remove(req_id) else {
             return false;
         };
-        let _ = tx.send(approved);
+        let _ = p.tx.send(approved);
         true
+    }
+
+    /// Whether the pending request `req_id` came from
+    /// [`Self::request_once`], so an "Always allow" sent with its answer
+    /// must not be recorded.
+    pub async fn is_once(&self, req_id: &str) -> bool {
+        self.pending
+            .lock()
+            .await
+            .get(req_id)
+            .is_some_and(|p| p.once)
     }
 
     /// Record an always-allow entry. Empty `tool_name` is a no-op
@@ -150,8 +212,8 @@ impl PermissionSession {
     /// mid-prompt.
     pub async fn fail_all_pending(&self) {
         let mut map = self.pending.lock().await;
-        for (_, tx) in map.drain() {
-            let _ = tx.send(false);
+        for (_, p) in map.drain() {
+            let _ = p.tx.send(false);
         }
     }
 }
@@ -274,6 +336,94 @@ fn is_acp_call_without_title(input: &Value) -> bool {
 fn is_codex_method(name: &str) -> bool {
     name.ends_with("/requestApproval")
         || matches!(name, "execCommandApproval" | "applyPatchApproval")
+}
+
+
+/// The server a permission card is about, as the renderer labels it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ServerLabel {
+    pub connection_id: String,
+    pub name: String,
+    pub policy: Policy,
+}
+
+impl From<&AttachedServer> for ServerLabel {
+    fn from(s: &AttachedServer) -> Self {
+        Self {
+            connection_id: s.connection.id.clone(),
+            name: s.connection.name.clone(),
+            policy: s.connection.policy,
+        }
+    }
+}
+
+/// How the server endpoint (or the agentic executor) reaches the user of a
+/// session whose chat is open: the session's permission round-trips and the
+/// sink of the chat that opened them. Registered per session in
+/// `AppState::approval_routes` by the chat's `send`, removed when that chat
+/// closes.
+#[derive(Clone)]
+pub struct ApprovalRoute {
+    pub session: Arc<PermissionSession>,
+    pub send: SendPayload,
+}
+
+impl ApprovalRoute {
+    /// Ask the user about one call of server tool `tool_name`
+    /// (`mcp__server_<slug>__<tool>`) with `input`. Asks every time: the
+    /// card offers no "Always allow", and an earlier one isn't honoured.
+    pub async fn ask_server_tool(
+        &self,
+        session_id: &str,
+        label: &ServerLabel,
+        tool_name: &str,
+        input: &Value,
+    ) -> bool {
+        let payload = json!({
+            "type": "tool_permission_request",
+            "session_id": session_id,
+            "tool_name": tool_name,
+            "tool_description": Value::Null,
+            "command": format_command(tool_name, input),
+            "server": label,
+            "can_always_allow": false,
+        });
+        self.session.request_once(payload, &self.send).await
+    }
+}
+
+/// Wrap a CLI bridge's permission `handler` with the one-asker rule (R48)
+/// for the session's attached `servers`: a request about one of their tools
+/// is approved unasked (the server endpoint asks instead), turned down (the
+/// tool may not run), or put to the user as any other, per
+/// [`policy::bridge_ask`]. Every other request goes to `handler`.
+pub fn apply_server_rule(
+    handler: PermissionHandler,
+    servers: Arc<Vec<AttachedServer>>,
+    plan: bool,
+) -> PermissionHandler {
+    if servers.is_empty() {
+        return handler;
+    }
+    Arc::new(move |tool_name: String, tool_input: Value| {
+        let rule = policy::server_of_request(&servers, &tool_name, &tool_input)
+            .map(|(server, class)| policy::bridge_ask(server.connection.policy, plan, class));
+        match rule {
+            Some(policy::BridgeAsk::AutoApprove) => {
+                tracing::debug!(
+                    target: "perm",
+                    tool = %tool_name,
+                    "server tool: the endpoint asks"
+                );
+                Box::pin(async { true })
+            }
+            Some(policy::BridgeAsk::Deny) => {
+                tracing::debug!(target: "perm", tool = %tool_name, "server tool: read-only");
+                Box::pin(async { false })
+            }
+            Some(policy::BridgeAsk::PassThrough) | None => handler(tool_name, tool_input),
+        }
+    })
 }
 
 /// Human-readable single-line description of what the tool will do.

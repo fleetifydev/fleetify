@@ -698,6 +698,11 @@ impl Drop for McpConfigFile {
     }
 }
 
+/// Claude's MCP tool timeout (`MCP_TOOL_TIMEOUT`, ms) for a session with
+/// attached servers: a day, so a server tool waiting on the user's answer
+/// isn't cut off.
+const SERVER_MCP_TOOL_TIMEOUT_MS: u64 = 86_400_000;
+
 /// Drives the `claude` subprocess. `--mcp-config` injection is Phase 4.
 pub struct ClaudeBridge {
     pub session_id: String,
@@ -742,6 +747,11 @@ pub struct ClaudeBridge {
     /// (served by `fleet_permission`). Independent of `permission_handler` —
     /// staff agents ask the user too, with no per-tool approval dialog.
     pub ask_user_enabled: bool,
+    /// The session has servers attached (and isn't in a container). A
+    /// server tool under the `ask` policy waits on the user inside its MCP
+    /// call, so the CLI's MCP tool timeout is raised to a day
+    /// ([`SERVER_MCP_TOOL_TIMEOUT_MS`]).
+    pub has_attached_servers: bool,
     child: Arc<Mutex<Option<Child>>>,
     aborted: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -763,6 +773,7 @@ impl ClaudeBridge {
             agent_template: None,
             permission_handler: None,
             ask_user_enabled: false,
+            has_attached_servers: false,
             child: Arc::new(Mutex::new(None)),
             aborted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -1240,6 +1251,12 @@ impl ClaudeBridge {
         }
         if let Some(ref url) = ctx.base_url_override {
             envs.push(("ANTHROPIC_BASE_URL".to_string(), url.clone()));
+        }
+        if self.has_attached_servers {
+            envs.push((
+                "MCP_TOOL_TIMEOUT".to_string(),
+                SERVER_MCP_TOOL_TIMEOUT_MS.to_string(),
+            ));
         }
         // Forward proxy auth headers to claude-code via its
         // `ANTHROPIC_CUSTOM_HEADERS` env var (newline-separated

@@ -85,6 +85,16 @@ pub struct AppState {
     pub ask_registry: std::sync::Arc<
         tokio::sync::Mutex<std::collections::HashMap<String, crate::bridges::acp::RequestHandler>>,
     >,
+    /// session_id → how to ask the user of that session's open chat about a
+    /// server tool (`ApprovalRoute::ask_server_tool`). Registered by
+    /// chat.rs on every non-staff `send`, removed when that chat closes.
+    /// Consumed by the per-attachment server MCP endpoint
+    /// (`routers::remote_mcp`); no entry means no chat to ask in.
+    pub approval_routes: std::sync::Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<String, crate::bridges::permission::ApprovalRoute>,
+        >,
+    >,
     /// CLI agent scan result, primed at backend startup and refreshed
     /// on install / manual ?refresh=1 hits. See routers::providers.
     pub agent_scan_cache: crate::routers::providers::AgentScanCache,

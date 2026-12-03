@@ -2027,6 +2027,7 @@ mod tests {
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),
             ),
             ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            approval_routes: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             agent_scan_cache: AgentScanCache::default(),
             http_health_cache: HttpHealthCache::default(),
             remote,
