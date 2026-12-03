@@ -314,6 +314,7 @@ impl CloneCtx {
             Ok(_) => return Err(std::io::Error::other("git-empty isn't a plain folder")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::create_dir_all(parent)?;
+                #[cfg_attr(not(unix), allow(unused_mut))]
                 let mut builder = std::fs::DirBuilder::new();
                 #[cfg(unix)]
                 {
