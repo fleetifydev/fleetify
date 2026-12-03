@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod auth;
 pub mod browser;
 pub mod chat;
+pub(crate) mod chat_conn;
 pub mod cli_sessions;
 pub mod docker;
 pub mod events;
@@ -61,19 +62,19 @@ pub struct AppState {
     /// dispatch flows consult this on every turn (when enabled) to pick
     /// (agent, model) and resolve proxy base URLs / headers.
     pub routing: std::sync::Arc<RoutingOrchestrator>,
-    /// session_id → live PermissionHandler. Populated by chat.rs WS
-    /// handler when a session opens (currently used only by Claude —
+    /// session_id → live PermissionHandler. A running turn registers it
+    /// and removes it when the turn ends (currently used only by Claude —
     /// Codex/Gemini bridge their approval hooks in-process). Consumed
     /// by the in-process permission MCP server (and the legacy
-    /// /permission_prompt loopback), which calls the handler so the WS
-    /// dialog round-trip stays the single source of truth across bridges.
+    /// /permission_prompt loopback), which calls the handler so the
+    /// session's prompts stay the single source of truth across bridges.
     pub permission_registry: std::sync::Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<String, crate::bridges::permission::PermissionHandler>,
         >,
     >,
-    /// session_id → live AskUserQuestion handler. Populated by chat.rs
-    /// when a Claude session's WS opens. Consumed by the fleet-permission
+    /// session_id → live AskUserQuestion handler. A running turn registers
+    /// it and removes it when the turn ends. Consumed by the fleet-permission
     /// loopback (`/api/internal/permission_prompt`): when Claude calls the
     /// built-in `AskUserQuestion` tool (which can't render headlessly), the
     /// loopback routes to this handler instead of the yes/no permission

@@ -460,6 +460,14 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         http_health_cache: routers::providers::HttpHealthCache::default(),
         session_rt: session_rt.clone(),
     };
+    // After the boot reconcile, before the first command: the runtime runs
+    // every session's turns through the agent bridges. The runtime and the
+    // state now hold each other; its `shutdown` lets go of the driver.
+    state
+        .session_rt
+        .install_driver(Arc::new(services::session_runtime::ChatTurnDriver::new(
+            state.clone(),
+        )));
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
     // Pin the loopback URL the spawned MCP sidecars (and the in-process

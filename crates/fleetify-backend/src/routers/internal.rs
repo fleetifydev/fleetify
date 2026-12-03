@@ -531,9 +531,9 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
         });
     }
 
-    // The PermissionSession is registered by chat.rs when the user's WS opens.
-    // If it never opened (or already closed) we have nowhere to surface the
-    // dialog, so default to deny (safer than silently allow).
+    // A running turn registers its permission handler here and removes it
+    // when the turn ends. With no turn running there is nowhere to surface
+    // the dialog, so default to deny (safer than silently allow).
     let handler = {
         let guard = st.permission_registry.lock().await;
         guard.get(sid).cloned()

@@ -1,26 +1,40 @@
 //! The session runtime as the backend hosts it: where its log lives, what
-//! happens to a log file that can't be opened, and what start-up does with
-//! the turns the last run left in flight.
+//! happens to a log file that can't be opened, what start-up does with the
+//! turns the last run left in flight, and the driver that runs a session's
+//! turns through the agent bridges.
 //!
 //! The runtime (`fleetify_session_runtime`) gives every session one actor
 //! that owns its turn, its queue of sends and its prompts, so a turn belongs
 //! to the app, not to the connection that started it.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fleetify_session_runtime::{LogStore, Supervisor};
-use serde_json::json;
+use fleetify_session_runtime::{
+    ControlOp, FailStage, LogStore, PromptBook, PromptSpec, Supervisor, TurnContext, TurnDriver,
+    TurnEnd, TurnInput,
+};
+use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
+use crate::bridges::permission::{format_command, PermissionHandler};
+use crate::bridges::AnyBridge;
 use crate::models::session::Session;
+use crate::routers::AppState;
 use crate::services::exec_target::ExecTarget;
 
 /// Written into the transcript of a session whose turn was cut off because
 /// the app closed while it ran.
 pub const INTERRUPTED_NOTICE: &str =
     "Fleetify closed while this turn was running, so the turn stopped. Send a message to continue.";
+
+/// What a window shows when a turn's task panicked.
+pub const CRASHED_NOTICE: &str =
+    "This turn stopped because of an internal error. Send a message to try again.";
 
 /// The runtime's log file for the sessions database at `db_path`: beside it,
 /// its file stem followed by `-runtime` (`fleet.db` → `fleet-runtime.db`).
@@ -199,4 +213,324 @@ pub async fn reconcile_at_boot(pool: &SqlitePool, rt: &Supervisor) {
     ))
     .execute(pool)
     .await;
+}
+
+/// The permission callback a bridge asks the person through, for one turn:
+/// each request becomes a `tool_permission_request` prompt of the session,
+/// shown to every window that follows it and answered from any of them. It
+/// returns whether the person approved; a prompt cancelled with its turn
+/// (Interrupt, Stop, or the turn's end) denies. "Always allow" keeps the
+/// tool's name, so the same tool is approved without asking for the rest of
+/// the session.
+pub fn permission_handler(prompts: &PromptBook) -> PermissionHandler {
+    let prompts = prompts.clone();
+    Arc::new(move |tool_name: String, input: Value| {
+        let prompts = prompts.clone();
+        Box::pin(async move {
+            let mut fields = Map::new();
+            // Today's frame always carries the tool's name, even an empty one.
+            fields.insert("tool_name".into(), Value::String(tool_name.clone()));
+            fields.insert("tool_description".into(), Value::Null);
+            fields.insert(
+                "command".into(),
+                Value::String(format_command(&tool_name, &input)),
+            );
+            let auto_key = (!tool_name.is_empty()).then(|| tool_name.clone());
+            let spec = PromptSpec {
+                wire_type: "tool_permission_request".into(),
+                id: None,
+                tool_name,
+                fields,
+                subject: input,
+                auto_key,
+            };
+            prompts
+                .ask(spec)
+                .await
+                .is_some_and(|answer| answer["approved"] == true)
+        })
+    })
+}
+
+/// The handler for an agent's blocking request to the person (a question, a
+/// plan to accept), for one turn: the request becomes a `wire_type` prompt of
+/// the session, carrying the request's own fields, and the answer comes back
+/// as it was given. A prompt cancelled with its turn answers
+/// `{"outcome":{"outcome":"cancelled"}}`.
+pub fn request_handler(
+    prompts: &PromptBook,
+    wire_type: &'static str,
+) -> crate::bridges::acp::RequestHandler {
+    let prompts = prompts.clone();
+    Arc::new(move |request: Value| {
+        let prompts = prompts.clone();
+        Box::pin(async move {
+            let fields = match &request {
+                Value::Object(map) => map.clone(),
+                _ => Map::new(),
+            };
+            let spec = PromptSpec {
+                wire_type: wire_type.into(),
+                id: None,
+                tool_name: String::new(),
+                fields,
+                subject: request,
+                auto_key: None,
+            };
+            Ok(prompts
+                .ask(spec)
+                .await
+                .unwrap_or_else(|| json!({"outcome": {"outcome": "cancelled"}})))
+        })
+    })
+}
+
+/// Every session's live bridge: the one its running turn built.
+type Bridges = Arc<tokio::sync::Mutex<HashMap<String, AnyBridge>>>;
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Runs a session's turns for the session runtime: each one is
+/// `routers::chat::run_send_flow`, through the agent bridge the session's
+/// tool names.
+///
+/// It holds the app's state, and the runtime holds it in turn; the runtime's
+/// `shutdown` lets go of it, which ends that cycle.
+pub struct ChatTurnDriver {
+    st: AppState,
+    bridges: Bridges,
+    /// The turn that owns each session's entries in `bridges` and in the
+    /// permission and question registries, so a turn cut off late can't
+    /// remove the ones the next turn put there.
+    owners: Arc<std::sync::Mutex<HashMap<String, u64>>>,
+    next_turn: AtomicU64,
+    /// One lock per session that its controls take, so they apply in order
+    /// even when a Stop has stopped waiting for one.
+    controls: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl ChatTurnDriver {
+    pub fn new(st: AppState) -> Self {
+        Self {
+            st,
+            bridges: Arc::default(),
+            owners: Arc::default(),
+            next_turn: AtomicU64::new(1),
+            controls: std::sync::Mutex::default(),
+        }
+    }
+
+    async fn bridge(&self, session_id: &str) -> Option<AnyBridge> {
+        self.bridges.lock().await.get(session_id).cloned()
+    }
+}
+
+/// What a turn leaves behind in the driver and the registries, taken out
+/// when the turn ends.
+struct TurnEntries {
+    session_id: String,
+    turn: u64,
+    owners: Arc<std::sync::Mutex<HashMap<String, u64>>>,
+    bridges: Bridges,
+    permission_registry: Arc<tokio::sync::Mutex<HashMap<String, PermissionHandler>>>,
+    ask_registry: Arc<tokio::sync::Mutex<HashMap<String, crate::bridges::acp::RequestHandler>>>,
+}
+
+impl TurnEntries {
+    /// Gives up the session's entries when this turn still owns them.
+    fn disown(&self) -> bool {
+        let mut owners = lock(&self.owners);
+        if owners.get(&self.session_id) != Some(&self.turn) {
+            return false; // a newer turn has them
+        }
+        owners.remove(&self.session_id);
+        true
+    }
+
+    /// At the turn's own end: no other turn of the session can start before
+    /// this returns.
+    async fn remove(self) {
+        if !self.disown() {
+            return;
+        }
+        self.bridges.lock().await.remove(&self.session_id);
+        self.permission_registry
+            .lock()
+            .await
+            .remove(&self.session_id);
+        self.ask_registry.lock().await.remove(&self.session_id);
+    }
+
+    /// When the runtime cut the turn off: the next turn may already be
+    /// starting, so this checks it still owns them, and takes nothing out
+    /// that it would have to wait for. What it leaves is overwritten by the
+    /// next turn, and is dead meanwhile: the ended turn's prompts are
+    /// cancelled at once.
+    fn remove_now(self) {
+        // Held while removing: no new turn claims the session meanwhile.
+        let mut owners = lock(&self.owners);
+        if owners.get(&self.session_id) != Some(&self.turn) {
+            return;
+        }
+        owners.remove(&self.session_id);
+        if let Ok(mut bridges) = self.bridges.try_lock() {
+            bridges.remove(&self.session_id);
+        }
+        if let Ok(mut registry) = self.permission_registry.try_lock() {
+            registry.remove(&self.session_id);
+        }
+        if let Ok(mut registry) = self.ask_registry.try_lock() {
+            registry.remove(&self.session_id);
+        }
+    }
+}
+
+/// Ends what a turn started when the turn's task ends, also when the runtime
+/// aborts it after the grace: dropping a `JoinHandle` only detaches its task,
+/// so without this a turn cut off would go on running its agent, and could
+/// write `idle` over `stopped` once its stream finally ended.
+struct TurnGuard {
+    inner: tokio::task::AbortHandle,
+    entries: Option<TurnEntries>,
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        self.inner.abort();
+        if let Some(entries) = self.entries.take() {
+            entries.remove_now();
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TurnDriver for ChatTurnDriver {
+    async fn run_turn(&self, ctx: TurnContext, input: TurnInput) -> TurnEnd {
+        let sid = ctx.session_id.clone();
+        let pool = &self.st.auth.pool;
+        let session = match sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(&sid)
+            .fetch_optional(pool)
+            .await
+        {
+            Ok(Some(session)) => session,
+            Ok(None) => {
+                return TurnEnd::Failed {
+                    stage: FailStage::Preparing,
+                    reason: "session not found".into(),
+                }
+            }
+            Err(e) => {
+                return TurnEnd::Failed {
+                    stage: FailStage::Preparing,
+                    reason: format!("the session couldn't be read: {e}"),
+                }
+            }
+        };
+        let turn = self.next_turn.fetch_add(1, Ordering::Relaxed);
+        lock(&self.owners).insert(sid.clone(), turn);
+        self.st.ask_registry.lock().await.insert(
+            sid.clone(),
+            request_handler(&ctx.prompts, "ask_user_question"),
+        );
+        let task = tokio::spawn(crate::routers::chat::run_send_flow(
+            self.st.clone(),
+            ctx.clone(),
+            Arc::clone(&self.bridges),
+            session,
+            input.text,
+            input.command_id,
+        ));
+        let mut guard = TurnGuard {
+            inner: task.abort_handle(),
+            entries: Some(TurnEntries {
+                session_id: sid.clone(),
+                turn,
+                owners: Arc::clone(&self.owners),
+                bridges: Arc::clone(&self.bridges),
+                permission_registry: Arc::clone(&self.st.permission_registry),
+                ask_registry: Arc::clone(&self.st.ask_registry),
+            }),
+        };
+        let end = match task.await {
+            Ok(end) => end,
+            Err(e) if e.is_panic() => {
+                tracing::error!(target: "fleet-backend", session = %sid, "a turn's task panicked");
+                let _ = self.st.sm.update_status(pool, &sid, "idle").await;
+                ctx.emitter
+                    .emit(json!({"type": "error", "error": CRASHED_NOTICE}))
+                    .await;
+                ctx.emitter
+                    .emit(json!({"type": "status", "status": "done"}))
+                    .await;
+                TurnEnd::Failed {
+                    stage: FailStage::Agent,
+                    reason: "turn task panicked".into(),
+                }
+            }
+            Err(_) => TurnEnd::Failed {
+                stage: FailStage::Agent,
+                reason: "turn task cancelled".into(),
+            },
+        };
+        if let Some(entries) = guard.entries.take() {
+            entries.remove().await;
+        }
+        end
+    }
+
+    async fn interrupt(&self, session_id: &str) {
+        if let Some(bridge) = self.bridge(session_id).await {
+            bridge.abort().await;
+        }
+    }
+
+    async fn stop(&self, session_id: &str) {
+        // A desktop session's container stays for its next turn; what stops
+        // is the turn's agent, which the bridge's abort ends, in a container
+        // too.
+        self.interrupt(session_id).await;
+    }
+
+    async fn control(&self, session_id: &str, op: ControlOp) -> Result<Option<Value>, String> {
+        // In order per session, also after a Stop stopped waiting for one,
+        // so an older result is never published after a newer one.
+        let in_order = Arc::clone(
+            lock(&self.controls)
+                .entry(session_id.to_owned())
+                .or_default(),
+        );
+        let _in_order = in_order.lock().await;
+        let Some(bridge) = self.bridge(session_id).await else {
+            if matches!(op, ControlOp::AuthCode(_)) {
+                tracing::warn!(
+                    target: "chat",
+                    session = %session_id,
+                    "auth_code for a session with no live bridge — ignored"
+                );
+            }
+            return Ok(None);
+        };
+        match op {
+            ControlOp::SetModel(model) => match bridge.set_model(&model).await {
+                Ok(models) => Ok(Some(json!({
+                    "type": "available_models_update",
+                    "models": models,
+                    "current_model": model,
+                }))),
+                Err(e) => Err(format!("Model switch failed: {e}")),
+            },
+            ControlOp::SetConfig { id, value } => bridge
+                .set_config(&id, &value)
+                .await
+                .map(|_| None)
+                .map_err(|e| format!("Config switch failed: {e}")),
+            ControlOp::AuthCode(code) => {
+                bridge.send_auth_code(&code).await;
+                Ok(None)
+            }
+        }
+    }
 }
