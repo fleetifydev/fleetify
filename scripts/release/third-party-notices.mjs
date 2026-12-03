@@ -126,6 +126,10 @@ export const NO_LICENCE_FILE = Object.freeze({
   // with them. Each one's readme.md ends "[MIT][license] © [Junyoung Choi]".
   "rehype-katex": { licence: "MIT", holder: "Junyoung Choi", source: "readme.md" },
   "remark-math": { licence: "MIT", holder: "Junyoung Choi", source: "readme.md" },
+  // Rive's web runtime, from the rive-wasm repository. Its package.json says
+  // MIT; the package ships no licence file and names no copyright holder, so
+  // the standard text stays as it is.
+  "@rive-app/webgl2": { licence: "MIT" },
 });
 
 /** The copyright line of a standard text, which a NO_LICENCE_FILE holder fills in. */

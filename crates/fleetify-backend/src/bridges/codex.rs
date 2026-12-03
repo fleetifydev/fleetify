@@ -30,20 +30,11 @@ use super::BridgeEvent;
 
 const INIT_TIMEOUT_SECS: u64 = 30;
 
-/// Fleet permission_mode → (approvalPolicy, sandbox). Mirrors `_PERM_MAP`.
+/// Fleet permission_mode → (approvalPolicy, sandbox). The table lives in
+/// `capabilities::codex_policy`, which the spawn and dispatch clamps rank
+/// from too; an id Codex doesn't know runs as `untrusted`.
 fn permission_mode_to_codex(mode: &str) -> (&'static str, &'static str) {
-    match mode {
-        "default" => ("untrusted", "workspace-write"),
-        "acceptEdits" => ("on-request", "workspace-write"),
-        "bypassPermissions" | "dontAsk" => ("never", "danger-full-access"),
-        "plan" => ("never", "read-only"),
-        // Native Codex approval-policy passthrough (approval axis only;
-        // sandbox axis deferred to Phase 3).
-        "untrusted" => ("untrusted", "workspace-write"),
-        "on-request" => ("on-request", "workspace-write"),
-        "never" => ("never", "danger-full-access"),
-        _ => ("untrusted", "workspace-write"),
-    }
+    crate::providers::capabilities::codex_policy(mode).unwrap_or(("untrusted", "workspace-write"))
 }
 
 /// Effort picker → Codex model_reasoning_effort. `""` ⇒ don't pass the
@@ -435,9 +426,8 @@ impl CodexBridge {
         // Apply the user-selected sandbox override when it's one of the three
         // known Codex sandbox values. Unknown strings fall back to the derived
         // value so we never pass garbage to the codex CLI.
-        const KNOWN_SANDBOXES: &[&str] = &["read-only", "workspace-write", "danger-full-access"];
         let sandbox: &str = match self.sandbox.as_deref() {
-            Some(s) if KNOWN_SANDBOXES.contains(&s) => s,
+            Some(s) if crate::providers::capabilities::CODEX_SANDBOXES.contains(&s) => s,
             Some(unknown) => {
                 tracing::warn!(
                     target: "codex",
@@ -793,6 +783,38 @@ impl CodexBridge {
                 .await;
 
             let usage_acc = Arc::new(Mutex::new(UsageAcc::default()));
+            let turn_started = std::time::Instant::now();
+
+            // the account's billing and plan windows: read as the turn starts (in the background,
+            // so the turn is not held up), and kept current by the app-server's own updates
+            {
+                let (c, tx) = (client.clone(), bridge_tx.clone());
+                tokio::spawn(async move { read_usage(&c, &tx, true).await });
+            }
+            let tx_limits = bridge_tx.clone();
+            client
+                .on_notification(
+                    "account/rateLimits/updated",
+                    Arc::new(move |params: Value| {
+                        let tx = tx_limits.clone();
+                        Box::pin(async move {
+                            if let Some(rl) = params.get("rateLimits") {
+                                let windows = super::usage::codex_windows(rl);
+                                if !windows.is_empty() {
+                                    let _ = tx
+                                        .send(BridgeEvent::Usage {
+                                            provider: "codex".into(),
+                                            billing: None,
+                                            plan: super::usage::codex_plan(rl),
+                                            windows: json!(windows),
+                                        })
+                                        .await;
+                                }
+                            }
+                        })
+                    }),
+                )
+                .await;
 
             // Surface codex-reported errors (e.g. an unsupported model) so a
             // failed turn shows the real reason instead of an empty reply.
@@ -912,13 +934,18 @@ impl CodexBridge {
                 .await;
 
             let acc_tokens = usage_acc.clone();
+            let tx_ctx = bridge_tx.clone();
             client
                 .on_notification(
                     "thread/tokenUsage/updated",
                     Arc::new(move |params: Value| {
                         let acc = acc_tokens.clone();
+                        let tx = tx_ctx.clone();
                         Box::pin(async move {
                             accumulate_usage(&acc, &params).await;
+                            if let Some((used, window)) = context_of(&params) {
+                                let _ = tx.send(BridgeEvent::Context { used, window }).await;
+                            }
                         })
                     }),
                 )
@@ -1024,6 +1051,29 @@ impl CodexBridge {
                         }
                     }
                 }
+            }
+
+            // the windows after this turn's use, before `done` closes the turn's stream
+            read_usage(&client, &bridge_tx, false).await;
+
+            // how the turn went: how long it took and its tokens (Codex reports no more than that per turn)
+            {
+                let u = usage_acc.lock().await.clone();
+                let _ = bridge_tx
+                    .send(BridgeEvent::TurnStats {
+                        detail: json!({
+                            "duration_ms": turn_started.elapsed().as_millis() as u64,
+                            "models": if u.has_any() { json!([{
+                                "model": model_label,
+                                "input": u.input_tokens,
+                                "output": u.output_tokens,
+                                "cache_read": u.cache_read_tokens,
+                                "cache_write": u.cache_write_tokens,
+                                "web_searches": 0,
+                            }]) } else { json!([]) },
+                        }),
+                    })
+                    .await;
             }
 
             let final_usage = usage_acc.lock().await.clone();
@@ -1148,6 +1198,61 @@ impl UsageAcc {
             "cache_read_tokens": self.cache_read_tokens,
             "cache_write_tokens": self.cache_write_tokens,
         })
+    }
+}
+
+/// How full the thread's context window is, from `thread/tokenUsage/updated`: the last request's
+/// tokens (reasoning is not kept in the context) against `modelContextWindow`.
+fn context_of(params: &Value) -> Option<(u64, u64)> {
+    let tu = params.get("tokenUsage")?;
+    let window = tu.get("modelContextWindow")?.as_u64().filter(|w| *w > 0)?;
+    let last = tu.get("last")?;
+    let n = |k: &str| last.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+    let total = last
+        .get("totalTokens")
+        .and_then(|x| x.as_u64())
+        .unwrap_or_else(|| n("inputTokens") + n("outputTokens"));
+    Some((total.saturating_sub(n("reasoningOutputTokens")), window))
+}
+
+/// How the Codex account is billed (`account/read`, when `with_account`) and how much of its
+/// plan's windows it has used (`account/rateLimits/read`), sent as one `Usage` event. Each call is
+/// bounded: an older app-server without these methods, or a slow backend, only means no event.
+async fn read_usage(client: &Arc<CodexClient>, tx: &mpsc::Sender<BridgeEvent>, with_account: bool) {
+    let bound = std::time::Duration::from_secs(3);
+    let (mut billing, mut plan) = (None, None);
+    if with_account {
+        if let Ok(Ok(v)) = tokio::time::timeout(bound, client.call("account/read", json!({}))).await
+        {
+            (billing, plan) = super::usage::codex_billing(&v);
+        }
+    }
+    let mut windows = Vec::new();
+    if let Ok(Ok(v)) = tokio::time::timeout(
+        bound,
+        client.call(
+            "account/rateLimits/read",
+            json!({ "excludeResetCreditDetails": true }),
+        ),
+    )
+    .await
+    {
+        if let Some(rl) = v.get("rateLimits") {
+            windows = super::usage::codex_windows(rl);
+            if plan.is_none() {
+                plan = super::usage::codex_plan(rl);
+            }
+        }
+    }
+    if billing.is_some() || !windows.is_empty() {
+        let _ = tx
+            .send(BridgeEvent::Usage {
+                provider: "codex".into(),
+                billing,
+                plan,
+                windows: json!(windows),
+            })
+            .await;
     }
 }
 
@@ -1598,6 +1703,21 @@ mod tests {
         let launch = codex_launch("", &Default::default(), false, &[]);
         assert!(launch.thread_config.is_none());
         assert_eq!(launch.args, ["app-server", "--listen", "stdio://"]);
+    }
+
+    #[test]
+    fn token_usage_says_how_full_the_context_is() {
+        let p = json!({"threadId": "t", "turnId": "u", "tokenUsage": {
+            "total": {"totalTokens": 900000},
+            "last": {"totalTokens": 120000, "inputTokens": 110000, "cachedInputTokens": 90000, "outputTokens": 10000, "reasoningOutputTokens": 4000},
+            "modelContextWindow": 272000}});
+        assert_eq!(context_of(&p), Some((116000, 272000)));
+        assert_eq!(
+            context_of(
+                &json!({"tokenUsage": {"last": {"totalTokens": 5}, "modelContextWindow": null}})
+            ),
+            None
+        );
     }
 
     #[test]

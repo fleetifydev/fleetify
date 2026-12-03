@@ -366,14 +366,14 @@ async fn write_frame(writer: &Arc<Mutex<Option<DynWriter>>>, frame: &Value) -> R
     Ok(())
 }
 
-async fn write_result(writer: &Arc<Mutex<Option<DynWriter>>>, req_id: i64, result: Value) {
+async fn write_result(writer: &Arc<Mutex<Option<DynWriter>>>, req_id: Value, result: Value) {
     let frame = json!({ "jsonrpc": "2.0", "id": req_id, "result": result });
     let _ = write_frame(writer, &frame).await;
 }
 
 async fn write_error(
     writer: &Arc<Mutex<Option<DynWriter>>>,
-    req_id: i64,
+    req_id: Value,
     code: i64,
     message: String,
 ) {
@@ -542,13 +542,21 @@ async fn dispatch(
     handlers: &Arc<Mutex<Handlers>>,
     writer: &Arc<Mutex<Option<DynWriter>>>,
 ) {
-    let id = msg.get("id").and_then(|v| v.as_i64());
+    // A JSON-RPC id is a number or a string: agy numbers its requests "1",
+    // "2", …. Ours are numbers, so a response is matched by number, and an
+    // agent's request gets its id back exactly as it came. Read as a number
+    // only, agy's permission requests passed for notifications: never
+    // answered, so its turn waited forever and no dialog opened.
+    let id = msg.get("id").filter(|v| !v.is_null()).cloned();
     let has_result_or_error = msg.get("result").is_some() || msg.get("error").is_some();
     let method = msg.get("method").and_then(|v| v.as_str()).map(String::from);
 
     // Response to one of OUR requests.
-    if let Some(req_id) = id {
+    if let Some(id) = id {
         if has_result_or_error {
+            let Some(req_id) = id.as_i64() else {
+                return;
+            };
             if let Some(tx) = pending.lock().await.remove(&req_id) {
                 if let Some(err) = msg.get("error") {
                     // Log the COMPLETE raw JSON-RPC error (code + message + data,
@@ -568,7 +576,7 @@ async fn dispatch(
 
         // Inbound REQUEST from the agent (has id + method, no result/error).
         if let Some(m) = method {
-            handle_inbound_request(req_id, m, msg, handlers.clone(), writer.clone()).await;
+            handle_inbound_request(id, m, msg, handlers.clone(), writer.clone()).await;
             return;
         }
     }
@@ -580,7 +588,7 @@ async fn dispatch(
 }
 
 async fn handle_inbound_request(
-    req_id: i64,
+    req_id: Value,
     method: String,
     msg: Value,
     handlers: Arc<Mutex<Handlers>>,

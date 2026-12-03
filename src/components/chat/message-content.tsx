@@ -1,4 +1,5 @@
 import React from "react";
+import { usePaneSessionId } from "./pane-session-context";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -264,9 +265,13 @@ function basename(p: string): string {
  *  dropped, so `find /Users/x/.fleetify-wt-97/clones/github.com/o/r/.fleetify-
  *  worktrees/<uuid>/app/models …` reads as `find app/models …`. */
 export function shortenFleetPath(text: string): string {
+  // Each pattern starts only where a word starts ((?<!\S)) and grows lazily to the marker, so it stays linear. The old
+  // `\S*` tried every position of a word and scanned to its end: on a long run with no spaces (a base64 image an agent
+  // read, 100 KB in one "word") that is ~10^10 steps, and a session holding a few of them froze the app for minutes.
+  if (!/\.fleetify-worktrees\/|\/clones\//i.test(text)) return text;
   return text
-    .replace(/\S*\/\.fleetify-worktrees\/[0-9a-f-]{8,}\//gi, "")
-    .replace(/\S*\/clones\/[^/\s]+\/[^/\s]+\/[^/\s]+\//gi, "");
+    .replace(/(?<!\S)\S*?\/\.fleetify-worktrees\/[0-9a-f-]{8,}\//gi, "")
+    .replace(/(?<!\S)\S*?\/clones\/[^/\s]+\/[^/\s]+\/[^/\s]+\//gi, "");
 }
 
 /** Turn a long absolute path into a clean, human-scannable one: strip the
@@ -727,6 +732,18 @@ function ReadOutputView({ output, filePath }: { output: string; filePath: string
   );
 }
 
+/** A tool result that is a picture (`{"source":{"type":"base64","media_type":"image/…","data":…},"type":"image"}`, what a
+ *  Read of an image returns) as a data URL; anything else, null. */
+export function imageOfOutput(out?: string): string | null {
+  if (!out || out.length < 64 || out.charCodeAt(0) !== 123 || !out.includes('"image"', out.length - 240)) return null;
+  try {
+    const j = JSON.parse(out) as { type?: string; source?: { type?: string; media_type?: string; data?: unknown } };
+    const src = j?.source;
+    if (j?.type === "image" && src?.type === "base64" && typeof src.data === "string" && /^image\/[a-z+.-]+$/i.test(src.media_type ?? "")) return `data:${src.media_type};base64,${src.data}`;
+  } catch { /* not a picture */ }
+  return null;
+}
+
 function renderToolDetail(
   toolName: string,
   input: Record<string, unknown>,
@@ -778,7 +795,9 @@ function renderToolDetail(
   // Grep / Glob / MCP tools surface stdout the same way Bash does.
   // Without this the user expanded a tool row and saw only the query;
   // the actual result was invisible even though the bridge captured it.
-  const outputBlock = shortenFleetPath((output ?? "").trim());
+  // a picture the agent read (a screenshot, say) comes back as base64 JSON: it is shown as the picture, never as text
+  const picture = imageOfOutput(output);
+  const outputBlock = picture ? "" : shortenFleetPath((output ?? "").trim());
   const outputPanel = outputBlock ? (
     <pre style={{
       margin: "0",
@@ -811,6 +830,11 @@ function renderToolDetail(
     // When the agent captured the read output, show it. Read/View output is
     // file content — render it IDE-style (line-number gutter + Shiki colours)
     // instead of the flat mono panel. Other file tools keep the plain panel.
+    if (picture) {
+      return <>{pathHead}<div style={{ borderTop: "1px solid var(--sidebar-border)", padding: "8px 12px" }}>
+        <img src={picture} alt={pp.name} loading="lazy" decoding="async" style={{ display: "block", maxWidth: "100%", maxHeight: 320, borderRadius: 6, objectFit: "contain" }} />
+      </div></>;
+    }
     if (outputBlock) {
       if (toolName === "Read" || toolName === "View" || toolName === "NotebookRead") {
         return <>{pathHead}<ReadOutputView output={outputBlock} filePath={fullPath} /></>;
@@ -1436,9 +1460,10 @@ function SubagentChatRow({
   // subscribed every SubagentChatRow to the entire app store, so a
   // single notification push or pane-focus change re-rendered every
   // dispatch row in the chat.
-  const activeSessionId = useAppStore(s => s.activeSessionId);
+  // the pane's own session when inside one (a split pane, Fleet's session view), else the active one
+  const paneSid = usePaneSessionId();
   const staffSessionId = useAppStore(s => s.staffSessionId);
-  const sid = activeSessionId || staffSessionId;
+  const sid = paneSid || staffSessionId;
   const subagentTasks = useChatStore(s => selectSession(sid)(s).subagentTasks);
   const setSelected = useChatStore(s => s.setSelectedSubagentTask);
   const addView = useAppStore(s => s.addWorkspaceView);
@@ -2238,7 +2263,10 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   // from the committed message and register a completed sub-agent task (id =
   // agentId or tool_use id), with tokens / tool_uses / duration pulled from
   // the `<usage>` block. startSubagent is idempotent, so re-renders are safe.
-  const sessId = useAppStore.getState().activeSessionId || useAppStore.getState().staffSessionId;
+  // the session this message belongs to: the pane's own when it is shown in one (a split pane, a session dived into
+  // from Fleet's map), else the active one; never Fleet's own session by default, or its runs would take them
+  const paneSid = usePaneSessionId();
+  const sessId = paneSid || useAppStore.getState().activeSessionId || useAppStore.getState().staffSessionId;
   useEffect(() => {
     if (!sessId) return;
     const store = useChatStore.getState();
@@ -3466,7 +3494,7 @@ function toolFilePath(name: string, input: Record<string, unknown> | undefined):
 }
 
 /* ── Streaming message ── */
-export function StreamingMessage({ text, thinking }: { text: string; thinking: string }) {
+export function StreamingMessage({ text, thinking, sessionId }: { text: string; thinking: string; sessionId?: string | null }) {
   // Per-field selectors — full-state useAppStore() subscribed the
   // streaming bubble to every notification push, draft keystroke and
   // pane-focus change on top of the per-token deltas it already needs
@@ -3474,7 +3502,8 @@ export function StreamingMessage({ text, thinking }: { text: string; thinking: s
   // this is the hottest component during a stream.
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const staffSessionId = useAppStore(s => s.staffSessionId);
-  const sid = activeSessionId || staffSessionId;
+  // a caller that shows a given session (a card on Fleet's map) names it: the active one is someone else's
+  const sid = sessionId ?? (activeSessionId || staffSessionId);
   const serverName = useServerNames(sid);
   const { activeToolCalls, streamStartTime, isStreaming, contentSoFar } = useChatStore(selectSession(sid));
   const toolCallList = Object.entries(activeToolCalls);

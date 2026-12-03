@@ -421,7 +421,7 @@
       "env": [],
       "api": null,
       "models_endpoint": null,
-      "supports_live": false,
+      "supports_live": true,
       "models": [
         {
           "id": "agy-default",
@@ -449,7 +449,7 @@
           },
           "cost": null,
           "group": null,
-          "note": "Server-pinned model (print mode)",
+          "note": "The model agy is set to",
           "endpoint": null,
           "hidden": false,
           "active": true,
@@ -459,6 +459,186 @@
           "release_date": null,
           "last_updated": null,
           "knowledge": null
+        },
+        {
+          "id": "gemini-4-hydrogen-high",
+          "label": "Gemini 4 Hydrogen (High)",
+          "family": "gemini-hydrogen",
+          "context": 1048576,
+          "output_limit": 65536,
+          "reasoning": true,
+          "supports_effort": false,
+          "effort": {
+            "kind": "none"
+          },
+          "tool_call": true,
+          "attachment": true,
+          "structured_output": true,
+          "temperature": false,
+          "open_weights": false,
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": {
+            "input": 1.5,
+            "output": 7.5,
+            "cache_read": 0.075
+          },
+          "group": null,
+          "note": null,
+          "endpoint": null,
+          "hidden": false,
+          "active": true,
+          "priority": 220,
+          "default": false,
+          "aliases": [],
+          "release_date": "2026-11-12",
+          "last_updated": "2026-11-12",
+          "knowledge": "2026-03"
+        },
+        {
+          "id": "gemini-4-hydrogen-low",
+          "label": "Gemini 4 Hydrogen (Low)",
+          "family": "gemini-hydrogen",
+          "context": 1048576,
+          "output_limit": 65536,
+          "reasoning": true,
+          "supports_effort": false,
+          "effort": {
+            "kind": "none"
+          },
+          "tool_call": true,
+          "attachment": true,
+          "structured_output": true,
+          "temperature": false,
+          "open_weights": false,
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": {
+            "input": 1.5,
+            "output": 7.5,
+            "cache_read": 0.075
+          },
+          "group": null,
+          "note": null,
+          "endpoint": null,
+          "hidden": false,
+          "active": true,
+          "priority": 200,
+          "default": false,
+          "aliases": [],
+          "release_date": "2026-11-12",
+          "last_updated": "2026-11-12",
+          "knowledge": "2026-03"
+        },
+        {
+          "id": "gemini-4-hydrogen-medium",
+          "label": "Gemini 4 Hydrogen (Medium)",
+          "family": "gemini-hydrogen",
+          "context": 1048576,
+          "output_limit": 65536,
+          "reasoning": true,
+          "supports_effort": false,
+          "effort": {
+            "kind": "none"
+          },
+          "tool_call": true,
+          "attachment": true,
+          "structured_output": true,
+          "temperature": false,
+          "open_weights": false,
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": {
+            "input": 1.5,
+            "output": 7.5,
+            "cache_read": 0.075
+          },
+          "group": null,
+          "note": null,
+          "endpoint": null,
+          "hidden": false,
+          "active": true,
+          "priority": 210,
+          "default": false,
+          "aliases": [],
+          "release_date": "2026-11-12",
+          "last_updated": "2026-11-12",
+          "knowledge": "2026-03"
+        },
+        {
+          "id": "gemini-4-hydrogen-xhigh",
+          "label": "Gemini 4 Hydrogen (XHigh)",
+          "family": "gemini-hydrogen",
+          "context": 1048576,
+          "output_limit": 65536,
+          "reasoning": true,
+          "supports_effort": false,
+          "effort": {
+            "kind": "none"
+          },
+          "tool_call": true,
+          "attachment": true,
+          "structured_output": true,
+          "temperature": false,
+          "open_weights": false,
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": {
+            "input": 1.5,
+            "output": 7.5,
+            "cache_read": 0.075
+          },
+          "group": null,
+          "note": null,
+          "endpoint": null,
+          "hidden": false,
+          "active": true,
+          "priority": 230,
+          "default": false,
+          "aliases": [],
+          "release_date": "2026-11-12",
+          "last_updated": "2026-11-12",
+          "knowledge": "2026-03"
         }
       ]
     },

@@ -91,6 +91,11 @@ export interface SpawnSpecDraft {
   first_task?: string | null;
   /** Git worktree isolation — default off (work directly in the folder). */
   use_worktree?: boolean | null;
+  /** The session whose agent asked for this spawn (the Staff Agent). The
+   *  spawn route clamps the spawn against it when Create posts the card. */
+  requested_by?: string | null;
+  /** The user chose "Create anyway" on a card the clamp refused. */
+  override_clamp?: boolean;
 }
 
 export interface SpawnGap {
@@ -109,6 +114,9 @@ export interface SpawnFormBlock {
   status: "pending" | "creating" | "created" | "cancelled" | "failed";
   created_session_id?: string;
   error?: string;
+  /** The permission clamp refused the spawn: the agent would run with more
+   *  permissions than the one that asked. The card offers "Create anyway". */
+  clamp_refused?: boolean;
 }
 
 /** Server push that delivers a spawn form/result into the staff transcript. */
@@ -122,6 +130,7 @@ export interface WSSpawnForm {
   created_session_id?: string;
   title?: string;
   error?: string;
+  clamp_refused?: boolean;
 }
 
 /** Named output produced by an agent — file, report, code, data, or image. */
@@ -497,14 +506,21 @@ export interface WSPermissionRequest {
   type: "tool_permission_request";
   id: string;
   tool_name: string;
+  /** The card's verb, for a tool the renderer has no name for; null lets
+   *  the renderer pick its own. */
   tool_description?: string | null;
+  /** What the user approves: the command, path or raw input, in full. */
   command: string;
+  /** The input the tool runs with, for the card's full view: Claude's tool
+   *  input, Codex's approval params, an ACP tool call's `rawInput`. */
+  input?: unknown;
   /** Set for an attached server's tool, asked by its MCP endpoint. */
   server?: PermissionServer;
-  /** Whether the call can be always-allowed, as the backend decided from
-   *  the call itself (never for the browser's eval, nor for a name that is
-   *  only a tool kind or a protocol method, nor for a server under the `ask`
-   *  policy, which asks every call). */
+  /** Whether the card offers "Always allow", as the backend decided: false
+   *  for the browser's eval, for a name that is only a tool kind or a
+   *  protocol method, for a prompt with nothing narrow enough to scope
+   *  one "Always allow" to, and for a server under the `ask` policy, which
+   *  asks every call. */
   can_always_allow?: boolean;
 }
 
@@ -726,7 +742,34 @@ export interface WSCursorCreatePlan {
   }>;
 }
 
+/** How the agent's account is billed and its plan's usage windows (backend `bridges/usage.rs`). */
+export interface WSUsage {
+  type: "usage";
+  session_id: string;
+  provider: string;
+  billing: "subscription" | "api" | null;
+  plan: string | null;
+  windows: { id: string; used: number | null; resets_at: number | null; status: "ok" | "warning" | "limited"; minutes: number | null; overage: boolean }[];
+}
+
+/** How full the session's context window is after the turn (backend `BridgeEvent::Context`). */
+export interface WSContext { type: "context"; session_id: string; used: number; window: number }
+
+/** What the agent is going through right now (backend `BridgeEvent::Live`). */
+export interface WSLive { type: "live"; session_id: string; kind: string; detail: Record<string, unknown> }
+
+/** How the turn went: times, model calls, stop reason, denials, tokens per model (backend `BridgeEvent::TurnStats`). */
+export interface WSTurnStats { type: "turn_stats"; session_id: string; [k: string]: unknown }
+
+/** What the session runs with (backend `BridgeEvent::Env`). */
+export interface WSEnv { type: "env"; session_id: string; env: Record<string, unknown> }
+
 export type WSServerMessage =
+  | WSEnv
+  | WSTurnStats
+  | WSLive
+  | WSContext
+  | WSUsage
   | WSInitMessage
   | WSMessageDelta
   | WSThinking

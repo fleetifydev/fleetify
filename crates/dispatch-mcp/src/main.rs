@@ -115,7 +115,7 @@ async fn handle(msg: Value) -> Option<Value> {
                             "title":           { "type": "string", "description": "Short agent name, e.g. \"code-reviewer\"." },
                             "tool":            { "type": "string", "description": "Provider id, e.g. \"claude\", \"openai\", \"gemini\". Omit to auto-pick the best available." },
                             "model":           { "type": "string", "description": "Model hint, e.g. \"opus 4.8\" — canonicalised server-side. Omit for the provider's default model." },
-                            "permission_mode": { "type": "string", "description": "\"default\" | \"acceptEdits\" | \"plan\" | \"bypassPermissions\". Clamped to your own level." },
+                            "permission_mode": { "type": "string", "description": "The permission mode: the provider's own mode id, or plain words (\"ask\", \"accept edits\", \"plan\", \"full auto\") that take that provider's mode for them, e.g. \"full auto\" is always-proceed on antigravity-cli and yolo on kimi-code. A provider with no mode for the words starts in its default. Omit for the default. Clamped to your own level." },
                             "agent_template":  { "type": "string", "description": "Optional builtin template id, e.g. \"reverse_engineering\"." },
                             "use_worktree":    { "type": "boolean", "description": "Git worktree isolation. Default false (work directly in the folder); set true only when isolation is explicitly needed." }
                         },
