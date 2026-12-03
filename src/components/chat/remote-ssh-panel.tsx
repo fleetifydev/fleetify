@@ -12,15 +12,20 @@
  * request's answer is shown: a slow listing for a folder or server the user
  * has left is dropped.
  *
- * Running a session on a server comes in the next phase. Until then "Use
- * this folder" is shown disabled.
+ * The footer's switch says what the folder is for. Running the session on
+ * the server comes in the next update, so "Run on server" is shown disabled
+ * and "Attach to this session" is the choice, whatever the server's default
+ * mode (ruling R50): "Attach this folder" attaches the server to the
+ * session with its tools starting in the folder listed. The session's own
+ * folder is untouched.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, KeyRound, Loader2, Settings } from "lucide-react";
 import { pillFor, retryNote } from "@/components/remote/status";
+import { Choice } from "@/components/settings/remote/dialog-fields";
 import { destination } from "@/components/settings/remote/labels";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
-import { connectServer, listServerDir, type ConnState, type RemoteDirListing } from "@/lib/remote-api";
+import { connectServer, listServerDir, type ConnState, type DefaultMode, type RemoteDirListing } from "@/lib/remote-api";
 import { useRemoteStore } from "@/stores/remote-store";
 import { RemoteFolderListing, rowHandlers, rowStyle } from "./remote-folder-listing";
 
@@ -38,6 +43,12 @@ interface Browsing { id: string; listing: RemoteDirListing | null; status: Statu
 
 const NEXT_UPDATE = "Running sessions on servers comes in the next update.";
 
+/** The footer's switch. Run is off until running on a server ships. */
+const FOOTER_MODES: { value: DefaultMode; label: string; disabled?: boolean; title?: string }[] = [
+  { value: "run", label: "Run on server", disabled: true, title: NEXT_UPDATE },
+  { value: "attach", label: "Attach to this session" },
+];
+
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Server `id`'s state: what the socket said last, else what the list said. */
@@ -49,9 +60,12 @@ function liveState(id: string): ConnState | undefined {
 const openSettings = () =>
   window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Remote" } }));
 
-export function RemoteSshPanel({ onPick }: {
-  /** A folder picked on a server. The caller closes the picker. */
-  onPick: (pick: { connectionId: string; path: string }) => void;
+export function RemoteSshPanel({ onPick, attachRefusal = null }: {
+  /** A folder picked on a server, to attach the server with. The caller
+   *  closes the picker; a rejection's message is shown here. */
+  onPick: (pick: { connectionId: string; path: string }) => void | Promise<void>;
+  /** Why this session can't take servers; null when it can. */
+  attachRefusal?: string | null;
 }) {
   const connections = useRemoteStore((s) => s.connections);
   const states = useRemoteStore((s) => s.states);
@@ -61,6 +75,11 @@ export function RemoteSshPanel({ onPick }: {
   const focusPrompt = useRemoteStore((s) => s.focusPrompt);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [browsing, setBrowsing] = useState<Browsing | null>(null);
+  // Attach is the only mode until running on a server ships (R50).
+  const [mode, setMode] = useState<DefaultMode>("attach");
+  const [attaching, setAttaching] = useState(false);
+  /** Why the last attach failed, with the server and folder it was for. */
+  const [attachError, setAttachError] = useState<{ id: string; path: string; message: string } | null>(null);
   /** Bumped by each request and by going back: an older request's answer is dropped. */
   const latest = useRef(0);
 
@@ -150,6 +169,20 @@ export function RemoteSshPanel({ onPick }: {
   }
 
   const { listing, status } = browsing;
+  const canAttach = mode === "attach" && !!listing && !status && !attaching && attachRefusal === null;
+  const attach = async () => {
+    if (!canAttach) return;
+    const path = listing.path;
+    setAttaching(true);
+    setAttachError(null);
+    try {
+      await onPick({ connectionId: server.id, path });
+    } catch (e) {
+      setAttachError({ id: server.id, path, message: errorText(e) });
+    } finally {
+      setAttaching(false);
+    }
+  };
   const state = states[server.id] ?? server.state;
   const pill = pillFor(state);
   const retry = retryNote(state);
@@ -198,22 +231,32 @@ export function RemoteSshPanel({ onPick }: {
         />
       )}
 
-      <div style={{ display: "flex", justifyContent: "flex-end", padding: "7px 10px", borderTop: "1px solid var(--c-brd)" }}>
+      {attachError && listing && attachError.id === server.id && attachError.path === listing.path && (
+        <Note error>{attachError.message}</Note>
+      )}
+      <div
+        style={{
+          display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8,
+          padding: "7px 10px", borderTop: "1px solid var(--c-brd)",
+        }}
+      >
+        <Choice<DefaultMode> label="This session" options={FOOTER_MODES} value={mode} onChange={setMode} inline />
         {/* The title is on the wrapper too: a disabled button may not get
-            the hover that shows it. The next phase enables the button. */}
-        <span title={NEXT_UPDATE}>
+            the hover that shows it. */}
+        <span title={attachRefusal ?? undefined} style={{ marginLeft: "auto" }}>
           <button
             type="button"
-            disabled
-            title={NEXT_UPDATE}
-            onClick={() => listing && !status && onPick({ connectionId: server.id, path: listing.path })}
+            disabled={!canAttach}
+            title={attachRefusal ?? undefined}
+            onClick={() => void attach()}
             style={{
               padding: "4px 12px", fontSize: 11.5, fontWeight: 600, fontFamily: "var(--font-sans)",
               color: "var(--card, #0a0a0a)", background: "var(--c-fg)", border: "none", borderRadius: 4,
-              outline: "none", cursor: "default", opacity: 0.4,
+              outline: "none", cursor: canAttach ? "pointer" : "default", opacity: canAttach ? 1 : 0.4,
+              whiteSpace: "nowrap",
             }}
           >
-            Use this folder
+            Attach this folder
           </button>
         </span>
       </div>

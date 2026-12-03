@@ -73,27 +73,38 @@ export function TextField({ label, value, onChange, placeholder, hint, grow, aut
   );
 }
 
-/** One of a few options, as a row of buttons; arrow keys move the choice. */
-export function Choice<T extends string>({ label, options, value, onChange }: {
+/** One of a few options, as a row of buttons; arrow keys move the choice.
+ *  A `disabled` option can't be chosen, by click or by key; its `title`
+ *  says why. `inline` leaves out the label line (screen readers still get
+ *  it) and the margin under the control, for a toolbar or a footer. */
+export function Choice<T extends string>({ label, options, value, onChange, inline = false }: {
   label: string;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; disabled?: boolean; title?: string }[];
   value: T;
   onChange(value: T): void;
+  inline?: boolean;
 }) {
   const id = useId();
   const group = useRef<HTMLDivElement>(null);
   const move = (step: number) => {
-    const next = (options.findIndex((o) => o.value === value) + step + options.length) % options.length;
-    onChange(options[next]!.value);
-    group.current?.querySelectorAll<HTMLElement>("[role='radio']")[next]?.focus();
+    const from = options.findIndex((o) => o.value === value);
+    // The next option that can be chosen, wrapping; none: stay.
+    for (let i = 1; i < options.length; i += 1) {
+      const next = (from + step * i + options.length * i) % options.length;
+      if (options[next]!.disabled) continue;
+      onChange(options[next]!.value);
+      group.current?.querySelectorAll<HTMLElement>("[role='radio']")[next]?.focus();
+      return;
+    }
   };
   return (
-    <div style={{ marginBottom: 14 }}>
-      <div id={id} style={labelStyle}>{label}</div>
+    <div style={inline ? undefined : { marginBottom: 14 }}>
+      {!inline && <div id={id} style={labelStyle}>{label}</div>}
       <div
         ref={group}
         role="radiogroup"
-        aria-labelledby={id}
+        aria-labelledby={inline ? undefined : id}
+        aria-label={inline ? label : undefined}
         style={{
           display: "inline-flex", gap: 2, padding: 2,
           borderRadius: 9, background: "var(--c-srf)", border: "1px solid var(--c-brd)",
@@ -107,21 +118,31 @@ export function Choice<T extends string>({ label, options, value, onChange }: {
       >
         {options.map((o) => {
           const on = o.value === value;
+          const off = o.disabled === true;
           return (
             <button
               key={o.value}
               type="button"
               role="radio"
               aria-checked={on}
+              // Not the `disabled` attribute: a disabled button may not get
+              // the hover that shows its title.
+              aria-disabled={off || undefined}
+              title={o.title}
               tabIndex={on ? 0 : -1}
-              onClick={() => onChange(o.value)}
+              onClick={() => {
+                if (!off) onChange(o.value);
+              }}
               style={{
-                padding: "5px 12px", borderRadius: 7, border: "none", cursor: "pointer",
-                fontFamily: "inherit", fontSize: 12, fontWeight: on ? 600 : 500,
+                padding: inline ? "4px 10px" : "5px 12px", borderRadius: 7, border: "none",
+                cursor: off ? "default" : "pointer",
+                fontFamily: "inherit", fontSize: inline ? 11.5 : 12, fontWeight: on ? 600 : 500,
                 background: on ? "var(--card)" : "transparent",
                 color: on ? "var(--c-high)" : "var(--c-dim)",
+                opacity: off ? 0.5 : 1,
                 boxShadow: on ? "0 1px 2px rgba(0,0,0,0.18)" : "none",
                 transition: "background 0.12s, color 0.12s",
+                whiteSpace: "nowrap",
               }}
             >
               {o.label}

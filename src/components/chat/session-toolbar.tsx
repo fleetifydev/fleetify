@@ -42,7 +42,7 @@ import type { Session } from "@/types/session";
 import { RemoteSshPanel } from "./remote-ssh-panel";
 import { DockerContainerPanel } from "./docker-container-panel";
 import { SessionRulesChip } from "./session-rules-chip";
-import { ServersChip } from "@/components/remote/servers-chip";
+import { attachServer, ServersChip, useServersRefusal } from "@/components/remote/servers-chip";
 import { folderName as folderNameUtil } from "@/lib/utils";
 import { isTerminalLinked, LINKED_REFUSAL } from "@/lib/cli-sessions";
 import {
@@ -117,6 +117,8 @@ export function SessionToolbar({
   const execMode: ExecMode =
     (isDraft ? composerExecMode : session?.exec_mode) ??
     (projectPath?.startsWith("docker://") ? "docker-attach" : "host");
+  // Why the source picker's "Attach this folder" is off; null when it isn't.
+  const serversRefusal = useServersRefusal(tool, execMode);
   const containerId = session?.container_id ?? containerIdFromPath(projectPath);
   const [openMenu, setOpenMenu] = useState<MenuId>(null);
   // The source picker is asked for from outside its chip too (the container
@@ -657,12 +659,20 @@ export function SessionToolbar({
 
             {/* ── Remote tab — the saved servers (Settings → Remote).
                 Pick a server, connect it if need be, and browse its
-                folders. A picked folder only closes the picker for now:
-                the session's project_path is left alone until sessions
-                can run on a server (the next phase turns the pick into
-                one). */}
+                folders. A picked folder attaches the server to this
+                session; project_path is left alone until sessions can
+                run on a server. */}
             {sourceTab === "remote" && (
-              <RemoteSshPanel onPick={() => setOpenMenu(null)} />
+              <RemoteSshPanel
+                attachRefusal={serversRefusal}
+                onPick={async ({ connectionId, path }) => {
+                  // Attaches the server with its tools starting in the
+                  // folder, beside the session's other servers. The
+                  // session's own folder stays as it is.
+                  await attachServer(isDraft ? null : sessionId, connectionId, path);
+                  setOpenMenu(null);
+                }}
+              />
             )}
 
             {/* ── Container tab — where the agent RUNS.

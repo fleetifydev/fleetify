@@ -83,6 +83,15 @@ export async function attachServer(
   await setSessionServers(sessionId, [...others, { connection_id: connectionId, workdir }]);
 }
 
+/** Why a session with agent `providerId`, running per `execMode`, can't
+ *  take servers; null when it can. */
+export function useServersRefusal(providerId: string, execMode: string): string | null {
+  const { tiles } = useProvidersConfig();
+  if (execMode !== "host") return CONTAINER_REASON;
+  const capability = serverToolsFor(tiles, providerId);
+  return capability.kind === "none" ? capability.reason : null;
+}
+
 /** An attached server as the chip shows it. */
 interface Shown {
   id: string;
@@ -109,7 +118,6 @@ export function ServersChip({
   const connections = useRemoteStore((s) => s.connections);
   const states = useRemoteStore((s) => s.states);
   const saved = useRemoteStore((s) => (sessionId ? s.attachments[sessionId] : undefined));
-  const { tiles } = useProvidersConfig();
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -134,8 +142,7 @@ export function ServersChip({
   const execMode =
     (isDraft ? composerExecMode : session?.exec_mode) ??
     (session?.project_path?.startsWith("docker://") ? "docker-attach" : "host");
-  const capability = serverToolsFor(tiles, providerId);
-  const reason = execMode !== "host" ? CONTAINER_REASON : capability.kind === "none" ? capability.reason : null;
+  const reason = useServersRefusal(providerId, execMode);
 
   const live = (id: string) => connections.find((c) => c.id === id);
   // Names and policies as Settings has them now; the backend's view is
