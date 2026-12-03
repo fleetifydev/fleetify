@@ -1926,7 +1926,11 @@ mod tests {
             }
             // With the route's secret (the shell's for the reloads), the
             // same body is the caller's mistake.
-            let secret = if uri.ends_with("/reload") { SHELL_SECRET } else { "s" };
+            let secret = if uri.ends_with("/reload") {
+                SHELL_SECRET
+            } else {
+                "s"
+            };
             let req = Request::builder()
                 .method("POST")
                 .uri(uri)
