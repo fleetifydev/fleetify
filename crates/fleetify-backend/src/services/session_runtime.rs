@@ -21,7 +21,7 @@ use fleetify_session_runtime::{
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
-use crate::bridges::permission::{format_command, PermissionHandler};
+use crate::bridges::permission::{can_always_allow, format_command, PermissionHandler};
 use crate::bridges::AnyBridge;
 use crate::models::session::Session;
 use crate::routers::AppState;
@@ -254,7 +254,13 @@ pub fn permission_handler(prompts: &PromptBook) -> PermissionHandler {
                 "command".into(),
                 Value::String(format_command(&tool_name, &input)),
             );
-            let auto_key = (!tool_name.is_empty()).then(|| tool_name.clone());
+            // "Always allow" only for a call that may be always-allowed (never
+            // the browser's eval, an untitled call, an ACP kind or a Codex
+            // method); the card offers it only then, and the runtime records
+            // an always answer only under this key.
+            let always_ok = can_always_allow(&tool_name, &input);
+            fields.insert("can_always_allow".into(), Value::Bool(always_ok));
+            let auto_key = always_ok.then(|| tool_name.clone());
             let spec = PromptSpec {
                 wire_type: "tool_permission_request".into(),
                 id: None,
