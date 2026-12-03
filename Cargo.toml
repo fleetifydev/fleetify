@@ -6,6 +6,7 @@ members = [
   "crates/fleet-wipe",
   "crates/fleetify-core",
   "crates/fleetify-backend",
+  "crates/fleetify-session-runtime",
   "crates/memory-mcp",
   "crates/reveng-mcp",
   "src-tauri",
@@ -32,6 +33,10 @@ thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+# One sqlx for every crate: a workspace can link SQLite (libsqlite3-sys) only once.
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
+async-trait = "0.1"
+sha2 = "0.10"
 
 # Release profile = small + fast for shipped installers. LTO + opt-level
 # 3 trade compile time for ~20% smaller binaries and stripped symbols
