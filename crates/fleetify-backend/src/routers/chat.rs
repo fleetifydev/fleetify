@@ -457,11 +457,7 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                 if let Some(ps) = session_opt {
                     // A server tool under `ask` asks every call: its
                     // answer never feeds always-allow.
-                    if approved
-                        && always
-                        && !tool_name.is_empty()
-                        && !ps.is_once(&req_id).await
-                    {
+                    if approved && always && !tool_name.is_empty() && !ps.is_once(&req_id).await {
                         ps.allow_always(&tool_name).await;
                     }
                     let resolved = ps.resolve(&req_id, approved).await;
@@ -1459,7 +1455,10 @@ fn with_servers_block(prompt: Option<String>, servers_block: &str) -> Option<Str
 /// Whether the agent `tool` is told about the attached servers in front of
 /// a message: it takes their MCP entries but has no system-prompt slot.
 fn announces_servers_in_message(tool: &str) -> bool {
-    matches!(tool, "grok-build" | "opencode" | "cursor-cli" | "github-copilot")
+    matches!(
+        tool,
+        "grok-build" | "opencode" | "cursor-cli" | "github-copilot"
+    )
 }
 
 /// `text` with `servers_block` in front when session `sid`'s agent hasn't
@@ -2598,7 +2597,13 @@ async fn run_send_flow(
         text.clone()
     };
     let effective_text = if announces_servers_in_message(&session.tool) {
-        announce_servers(st.sm, &sid, &attached_servers, &servers_block, effective_text)
+        announce_servers(
+            st.sm,
+            &sid,
+            &attached_servers,
+            &servers_block,
+            effective_text,
+        )
     } else {
         effective_text
     };
@@ -4265,7 +4270,13 @@ async fn run_dispatched_task(
         "routing decision applied to dispatched bridge context"
     );
     let task_for_agent = if announces_servers_in_message(&target.tool) {
-        announce_servers(sm, &target_id, &target_servers, &servers_block, task.clone())
+        announce_servers(
+            sm,
+            &target_id,
+            &target_servers,
+            &servers_block,
+            task.clone(),
+        )
     } else {
         task.clone()
     };

@@ -718,7 +718,12 @@ mod tests {
         )
         .unwrap();
 
-        let merged = build_merged_map("sess-7", /*is_staff*/ false, /*template*/ None, &[]);
+        let merged = build_merged_map(
+            "sess-7",
+            /*is_staff*/ false,
+            /*template*/ None,
+            &[],
+        );
         let names: Vec<&str> = merged.keys().map(String::as_str).collect();
         // User entry first; then built-ins.
         assert!(names.contains(&"github"));

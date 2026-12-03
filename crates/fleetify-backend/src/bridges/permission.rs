@@ -45,8 +45,7 @@ pub type PermissionHandler =
     Arc<dyn Fn(String, Value) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 /// Ships one outbound frame to the renderer (the WS sink, wrapped).
-pub type SendPayload =
-    Arc<dyn Fn(Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+pub type SendPayload = Arc<dyn Fn(Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// A prompt parked awaiting the user. `once` marks a prompt from
 /// [`PermissionSession::request_once`], whose answer never feeds
@@ -130,7 +129,8 @@ impl PermissionSession {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        self.round_trip(payload, &tool_name, true, |p| send(p)).await
+        self.round_trip(payload, &tool_name, true, |p| send(p))
+            .await
     }
 
     /// Park a receiver under a new request id, send `payload` stamped with
@@ -337,7 +337,6 @@ fn is_codex_method(name: &str) -> bool {
     name.ends_with("/requestApproval")
         || matches!(name, "execCommandApproval" | "applyPatchApproval")
 }
-
 
 /// The server a permission card is about, as the renderer labels it.
 #[derive(Clone, Debug, Serialize)]

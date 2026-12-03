@@ -225,8 +225,8 @@ pub async fn delete_for_session(conn: &mut SqliteConnection, session_id: &str) -
 /// tools to session `session_id`: the lowercase hex of
 /// HMAC-SHA256(`secret`, `"{session_id}|{connection_id}"`).
 pub fn server_token(secret: &str, session_id: &str, connection_id: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
-        .expect("HMAC takes a key of any length");
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes a key of any length");
     mac.update(session_id.as_bytes());
     mac.update(b"|");
     mac.update(connection_id.as_bytes());

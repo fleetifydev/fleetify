@@ -123,7 +123,9 @@ pub async fn exec(
     limits: ExecLimits,
 ) -> Result<ExecOutput, RemoteError> {
     if body.contains('\0') {
-        return Err(RemoteError::Io("A command can't contain a NUL character.".into()));
+        return Err(RemoteError::Io(
+            "A command can't contain a NUL character.".into(),
+        ));
     }
     if let ExecInput::Bytes(bytes) = &input {
         if bytes.len() > TRANSFER_CAP {
@@ -166,10 +168,14 @@ pub async fn exec(
     let stderr = Arc::new(Mutex::new(Capture::new(limits.max_stderr, &marker)));
     let mut readers = Readers(Vec::with_capacity(2));
     if let Some(pipe) = child.stdout.take() {
-        readers.0.push(tokio::spawn(capture(pipe, Arc::clone(&stdout))));
+        readers
+            .0
+            .push(tokio::spawn(capture(pipe, Arc::clone(&stdout))));
     }
     if let Some(pipe) = child.stderr.take() {
-        readers.0.push(tokio::spawn(capture(pipe, Arc::clone(&stderr))));
+        readers
+            .0
+            .push(tokio::spawn(capture(pipe, Arc::clone(&stderr))));
     }
 
     let waited = tokio::time::timeout(limits.timeout, child.wait()).await;
@@ -192,7 +198,10 @@ pub async fn exec(
     let (stdout, stdout_dropped) = stdout.lock().take();
     let (stderr, stderr_dropped) = stderr.lock().take();
     if status == Some(SSH_FAILED) {
-        return Err(RemoteError::from_ssh(&String::from_utf8_lossy(&stderr), &label));
+        return Err(RemoteError::from_ssh(
+            &String::from_utf8_lossy(&stderr),
+            &label,
+        ));
     }
     if !timed_out {
         guard.disarm();
@@ -238,10 +247,16 @@ exec cat < "$f"
         return Err(transfer_timed_out(&format!("Reading {path}"), lease));
     }
     if out.status == Some(TOO_BIG) || out.stdout_dropped > 0 {
-        return Err(RemoteError::Io(format!("{path} is larger than {}.", size_text(cap))));
+        return Err(RemoteError::Io(format!(
+            "{path} is larger than {}.",
+            size_text(cap)
+        )));
     }
     if out.status != Some(0) {
-        return Err(RemoteError::Io(format!("Couldn't read {path}: {}", reason(&out))));
+        return Err(RemoteError::Io(format!(
+            "Couldn't read {path}: {}",
+            reason(&out)
+        )));
     }
     Ok(out.stdout)
 }
@@ -294,7 +309,10 @@ mv -f -- "$t" "$f" || {{ rm -f "$t"; exit 1; }}
         return Err(transfer_timed_out(&format!("Writing {path}"), lease));
     }
     if out.status != Some(0) {
-        return Err(RemoteError::Io(format!("Couldn't write {path}: {}", reason(&out))));
+        return Err(RemoteError::Io(format!(
+            "Couldn't write {path}: {}",
+            reason(&out)
+        )));
     }
     Ok(())
 }

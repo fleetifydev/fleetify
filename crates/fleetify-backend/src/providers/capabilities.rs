@@ -385,9 +385,10 @@ pub fn server_tools(spec: &ProviderSpec) -> ServerTools {
                 spec.display_name
             ))
         }
-        _ if spec.kind == ProviderKind::Cli => {
-            none(format!("Attach isn't verified for {} yet.", spec.display_name))
-        }
+        _ if spec.kind == ProviderKind::Cli => none(format!(
+            "Attach isn't verified for {} yet.",
+            spec.display_name
+        )),
         // Every other HTTP provider runs Fleetify's agentic loop.
         _ => ServerTools::Agentic,
     }

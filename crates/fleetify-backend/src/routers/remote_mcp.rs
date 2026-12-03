@@ -179,13 +179,8 @@ impl ServerMcp<'_> {
     /// Ask the user of the session's open chat about this call; `Err` with
     /// the refusal when no chat is open or the user said no.
     async fn ask(&self, tool: &str, args: &Value) -> Result<(), McpToolResult> {
-        let route: Option<ApprovalRoute> = self
-            .st
-            .approval_routes
-            .lock()
-            .await
-            .get(self.sid)
-            .cloned();
+        let route: Option<ApprovalRoute> =
+            self.st.approval_routes.lock().await.get(self.sid).cloned();
         let Some(route) = route else {
             self.log_call(tool, "no_chat");
             return Err(McpToolResult::error(format!(

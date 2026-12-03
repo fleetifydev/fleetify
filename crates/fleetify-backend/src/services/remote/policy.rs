@@ -168,9 +168,9 @@ fn named_in<'a>(
             }
             m.values().find_map(|x| named_in(servers, x, depth - 1))
         }
-        Value::Array(items) if depth > 0 => items
-            .iter()
-            .find_map(|x| named_in(servers, x, depth - 1)),
+        Value::Array(items) if depth > 0 => {
+            items.iter().find_map(|x| named_in(servers, x, depth - 1))
+        }
         _ => None,
     }
 }

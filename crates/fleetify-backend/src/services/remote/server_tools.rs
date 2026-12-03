@@ -17,7 +17,9 @@ use serde_json::{json, Value};
 
 use super::attachments::AttachedServer;
 use super::errors::stderr_tail;
-use super::exec::{exec, read_remote, write_remote, ExecInput, ExecLimits, ExecOutput, TRANSFER_CAP};
+use super::exec::{
+    exec, read_remote, write_remote, ExecInput, ExecLimits, ExecOutput, TRANSFER_CAP,
+};
 use super::manager::{Lease, RemoteManager};
 use super::model::is_absolute_remote_path;
 use super::probe::ProbeResult;
@@ -403,15 +405,24 @@ async fn read_file(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
     let bytes = read_remote(cx.mgr, cx.lease, &resolve(cx.server, path), TRANSFER_CAP)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(number_lines(&String::from_utf8_lossy(&bytes), offset, limit))
+    Ok(number_lines(
+        &String::from_utf8_lossy(&bytes),
+        offset,
+        limit,
+    ))
 }
 
 async fn write_file(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
     let path = str_arg(args, "path")?;
     let content = str_arg(args, "content")?;
-    write_remote(cx.mgr, cx.lease, &resolve(cx.server, path), content.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
+    write_remote(
+        cx.mgr,
+        cx.lease,
+        &resolve(cx.server, path),
+        content.as_bytes(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(format!("wrote {path} ({} bytes)", content.len()))
 }
 
@@ -636,7 +647,9 @@ fn download_target(local: Option<&Workspace>, args: &Value) -> Result<Local, Str
     let local_path = str_arg(args, "local_path")?;
     let file = contained(ws, local_path)?;
     if file.is_dir() {
-        return Err(format!("{local_path} is a folder; give the path of a file."));
+        return Err(format!(
+            "{local_path} is a folder; give the path of a file."
+        ));
     }
     Ok(Local::Target(file))
 }
@@ -656,9 +669,14 @@ async fn upload(cx: &Cx<'_>, args: &Value, bytes: &[u8]) -> Result<String, Strin
 async fn download(cx: &Cx<'_>, args: &Value, file: &Path) -> Result<String, String> {
     let remote_path = str_arg(args, "remote_path")?;
     let local_path = str_arg(args, "local_path")?;
-    let bytes = read_remote(cx.mgr, cx.lease, &resolve(cx.server, remote_path), TRANSFER_CAP)
-        .await
-        .map_err(|e| e.to_string())?;
+    let bytes = read_remote(
+        cx.mgr,
+        cx.lease,
+        &resolve(cx.server, remote_path),
+        TRANSFER_CAP,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     write_local(file, &bytes)
         .await
         .map_err(|e| format!("Couldn't write {local_path}: {e}"))?;
@@ -676,7 +694,9 @@ fn contained(ws: &Workspace, path: &str) -> Result<PathBuf, String> {
         .components()
         .any(|c| matches!(c, Component::ParentDir))
     {
-        return Err(format!("{path} must stay inside this session's local folder."));
+        return Err(format!(
+            "{path} must stay inside this session's local folder."
+        ));
     }
     ws.resolve(path).map_err(|e| e.to_string())
 }
