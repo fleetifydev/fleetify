@@ -157,7 +157,9 @@ const BUSY_STATUSES: &str = "('running','compacting','starting','waiting')";
 /// runtime marks interrupted (a busy row, or one whose log shows a turn in
 /// flight) gets one notice in its transcript, is set `idle`, and, for a
 /// Claude Code turn in a container, has that agent stopped there: it outlives
-/// the app, since the container doesn't see the app go.
+/// the app, since the container doesn't see the app go. It returns once those
+/// agents are stopped (each `docker exec` is bounded), since the stop finds
+/// the agent by its session's ID, which the session's next agent has too.
 pub async fn reconcile_at_boot(pool: &SqlitePool, rt: &Supervisor) {
     let busy: Vec<String> = sqlx::query_scalar(&format!(
         "SELECT id FROM sessions WHERE status IN {BUSY_STATUSES} \
@@ -169,6 +171,9 @@ pub async fn reconcile_at_boot(pool: &SqlitePool, rt: &Supervisor) {
         tracing::warn!(target: "fleet-backend", "could not list the sessions left busy: {e}");
         Vec::new()
     });
+    // The agents stopped in their containers: awaited below, side by side,
+    // so none of them is still being stopped when the first send comes.
+    let mut kills = tokio::task::JoinSet::new();
     for id in rt.reconcile(&busy).await {
         let session = match sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
             .bind(&id)
@@ -201,12 +206,13 @@ pub async fn reconcile_at_boot(pool: &SqlitePool, rt: &Supervisor) {
             .await;
         if session.tool == "claude-code" {
             if let ExecTarget::Container { id: container, .. } = session.exec_target() {
-                tokio::spawn(async move {
+                kills.spawn(async move {
                     crate::services::container::lifecycle::kill_in_container(&container, &id).await;
                 });
             }
         }
     }
+    while kills.join_next().await.is_some() {}
     // What is left busy has no turn of this process: background rows, and
     // rows whose log shows their last turn ended.
     let _ = sqlx::query(&format!(

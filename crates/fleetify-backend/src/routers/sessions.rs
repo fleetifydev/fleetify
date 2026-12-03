@@ -887,17 +887,19 @@ async fn clear_messages(
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    owned(&st, &id, &user.id).await?;
+    let row = owned(&st, &id, &user.id).await?;
+    // A turn still running on it stops first, and has ended before the
+    // messages go, so nothing it writes as it ends outlives the clear. A
+    // terminal-linked row takes no clear (below), and its turn runs on.
+    if !cli_sessions::is_terminal_linked(&row) && st.session_rt.state(&id).await.has_live_turn() {
+        crate::services::session_runtime::stop_session(&st, &id).await?;
+    }
     // Clear empties a session and takes it off its CLI conversation. A
     // terminal-linked row mirrors that conversation, so it can do neither.
     match clear_unlinked(&st.auth.pool, &id).await? {
         Cleared::Yes => {
-            // A turn still running on it stops, and the session's log starts
-            // over, so a window that reconnects doesn't replay what was
-            // cleared.
-            if st.session_rt.state(&id).await.has_live_turn() {
-                crate::services::session_runtime::stop_session(&st, &id).await?;
-            }
+            // The session's log starts over, so a window that reconnects
+            // doesn't replay what was cleared.
             st.session_rt.reset_log(&id).await;
             Ok(Json(json!({"ok": true})))
         }
