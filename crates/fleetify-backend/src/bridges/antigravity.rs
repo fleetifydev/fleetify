@@ -104,6 +104,31 @@ pub(crate) fn trust_workspace(home: &Path, cwd: &str) {
     }
 }
 
+/// Delete the empty conversation a model-list probe's `session/new` saved:
+/// agy keeps it on disk, and `session/close` leaves it there (agy 1.5.23,
+/// checked 2026-12-03), so the user's agy history would fill with untitled
+/// entries. Best effort.
+pub(crate) async fn forget_probe_conversation(bin: &str, conversation_id: &str) {
+    // An id agy itself returned; checked so it can't pass as a flag.
+    if uuid::Uuid::parse_str(conversation_id).is_err() {
+        return;
+    }
+    let mut cmd = fleetify_core::process::tokio_command(bin);
+    cmd.args(["conversations", "clean", "--yes", conversation_id])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    super::apply_clean_path(&mut cmd);
+    match tokio::time::timeout(std::time::Duration::from_secs(15), cmd.status()).await {
+        Ok(Ok(status)) if status.success() => {}
+        Ok(Ok(status)) => {
+            tracing::debug!(%status, "agy: couldn't delete the model probe's conversation")
+        }
+        Ok(Err(e)) => tracing::debug!("agy: couldn't run `conversations clean`: {e}"),
+        Err(_) => tracing::debug!("agy: `conversations clean` timed out"),
+    }
+}
+
 /// What one turn of the earlier `agy -p` bridge changed in agy's global MCP
 /// config: `added` keys it created, and `restored` values it overwrote. Each
 /// turn recorded its change in a ledger and undid it at turn end. A turn that

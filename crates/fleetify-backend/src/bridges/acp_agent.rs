@@ -1524,6 +1524,13 @@ pub async fn list_models(profile: &'static AcpProfile, cwd: &str) -> Result<Vec<
         )
         .await?;
     let _ = child.kill().await;
+    // agy saves a conversation from `session/new` on, so each probe would
+    // leave an empty one in the user's agy history.
+    if profile.id == "antigravity-cli" {
+        if let Some(sid) = result.get("sessionId").and_then(|v| v.as_str()) {
+            super::antigravity::forget_probe_conversation(&bin, sid).await;
+        }
+    }
     Ok(parse_session_models(&result).1)
 }
 
