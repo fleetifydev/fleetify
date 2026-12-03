@@ -5,6 +5,7 @@ import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { getPlatform } from "@/lib/utils";
 import { isOnScreen, cardShortcut, cardShortcutOwnedElsewhere } from "@/hooks/use-escape-to-stop";
 import { paneOwnsInput } from "./pane-session-context";
+import { canAlwaysAllow } from "@/lib/always-allow";
 
 interface Props {
   request: PermissionRequest;
@@ -69,6 +70,9 @@ export function PermissionDialog({
   const meta = VARIANT_META[variant];
   const isQuestion = variant === "question";
   const isPlan     = variant === "plan";
+  // Questions are answered once, and so is a call the backend says can't
+  // be always-allowed (canAlwaysAllow).
+  const offerAlways = !isQuestion && canAlwaysAllow(request);
 
   /* Keyboard shortcuts.
    *
@@ -106,13 +110,14 @@ export function PermissionDialog({
       if (!isOnScreen(rootRef.current)) return;
       e.preventDefault();
       if (shortcut === "deny") onDeny(request.id, request.tool_name);
-      // A question can't be always-allowed: Mod+Shift+Enter answers it once.
-      else if (shortcut === "allowAlways" && !isQuestion) onAllowAlways(request.id, request.tool_name);
+      // A question, or a call the backend says can't be always-allowed:
+      // Mod+Shift+Enter answers it once.
+      else if (shortcut === "allowAlways" && offerAlways) onAllowAlways(request.id, request.tool_name);
       else onAllow(request.id, request.tool_name);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [request.id, request.tool_name, paneIdx, onAllow, onAllowAlways, onDeny, isQuestion]);
+  }, [request.id, request.tool_name, paneIdx, onAllow, onAllowAlways, onDeny, offerAlways]);
 
   return (
     <>
@@ -253,9 +258,10 @@ export function PermissionDialog({
                 <kbd style={{ fontFamily: MONO, fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd>
               </button>
 
-              {/* Always allow — hidden for questions. Highest weight,
+              {/* Always allow — hidden for questions and for calls the
+                  backend says can't be always-allowed. Highest weight,
                   bright surface, primary CTA. */}
-              {!isQuestion && (
+              {offerAlways && (
                 <button
                   className="perm-btn"
                   onClick={() => onAllowAlways(request.id, request.tool_name)}

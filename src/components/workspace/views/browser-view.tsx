@@ -21,6 +21,7 @@ import {
   selectModeLabel, selectModeMenuLabel, type SelectMode,
 } from "@/lib/element-ref";
 import { withApiTokenQuery } from "@/lib/api-token";
+import { browserUrlAllowed } from "@/lib/browser-url";
 import { useAppStore } from "@/stores/app-store";
 
 /* ── Browser pane ──
@@ -109,6 +110,17 @@ function BrowserView() {
   // URL mirroring with the agent's backend CDP browser.
   const mirrorWsRef = useRef<WebSocket | null>(null);
   const lastMirror = useRef("");
+  // The app's own loopback ports, which the URL policy refuses. The shell
+  // knows them all; this page's origin alone doesn't show the backend's in
+  // a debug build, where the app loads from the dev server.
+  const appPortsRef = useRef<number[]>([]);
+  useEffect(() => {
+    void tauriInvoke("browser_url_app_ports")
+      .then((ports) => {
+        if (Array.isArray(ports)) appPortsRef.current = ports.filter((p): p is number => typeof p === "number");
+      })
+      .catch(() => { /* the shell refuses those URLs itself */ });
+  }, []);
 
   const measure = useCallback(() => {
     const el = slotRef.current;
@@ -137,9 +149,20 @@ function BrowserView() {
   }, [measure]);
 
   // Create the embedded webview if needed, else navigate the existing one.
+  // Every URL the panel opens passes the URL policy first (lib/browser-url;
+  // the shell applies it again): the address bar's and the agent's mirror.
   const openOrNavigate = useCallback((url: string) => {
+    if (!browserUrlAllowed(url, window.location.origin, appPortsRef.current)) {
+      setErr("This address can't be opened in the browser panel.");
+      return;
+    }
     if (activeRef.current) {
-      void tauriInvoke("browser_embed_navigate", { url });
+      void tauriInvoke("browser_embed_navigate", { url })
+        .then((res) => {
+          const r = res as { ok?: boolean; error?: string } | undefined;
+          setErr(r?.ok === false ? (r.error ?? "navigation failed") : null);
+        })
+        .catch((e) => setErr(String(e)));
       return;
     }
     const b = measure() ?? { x: 0, y: 0, width: 800, height: 600 };
@@ -224,7 +247,8 @@ function BrowserView() {
         socket.onmessage = (ev) => {
           try {
             const m = JSON.parse(typeof ev.data === "string" ? ev.data : "") as { type?: string; url?: string };
-            if (m.type === "url" && typeof m.url === "string" && m.url && m.url !== lastMirror.current) {
+            if (m.type === "url" && typeof m.url === "string" && m.url && m.url !== lastMirror.current
+              && browserUrlAllowed(m.url, window.location.origin, appPortsRef.current)) {
               lastMirror.current = m.url;
               setEditUrl(m.url);
               openOrNavigate(m.url);
@@ -339,11 +363,12 @@ function BrowserView() {
   }, [selecting]);
 
   // Messages from the in-page element box arrive as URL-encoded JSON. Three
-  // kinds: copy (LAST-RESORT clipboard write — the page copies in its own
-  // document first, where focus and the user gesture live; this document is
-  // usually unfocused at that moment, so the write may legitimately miss and
-  // must never surface an unhandled rejection), dismiss (Esc/× in the box —
-  // un-arm the Select pill), and a real pick → composer.
+  // kinds: copy (LAST-RESORT clipboard write in a copy mode — the page copies
+  // in its own document first, where focus and the user gesture live; this
+  // document is usually unfocused at that moment, so the write may
+  // legitimately miss and must never surface an unhandled rejection),
+  // dismiss (Esc/× in the box — un-arm the Select pill), and a real pick →
+  // composer.
   useEffect(() => {
     const listen = (window as unknown as { __TAURI__?: { event?: { listen?: (n: string, cb: (e: { payload: unknown }) => void) => Promise<() => void> } } }).__TAURI__?.event?.listen;
     if (!listen) return;
@@ -353,9 +378,12 @@ function BrowserView() {
       const msg = parsePickPayload(e.payload);
       if (!msg) return;
       if (msg.action === "copy") {
-        // The box stays open in-page, so Select stays armed-looking there;
-        // don't flip our pill either.
-        if (msg.value) void copyTextSafe(msg.value);
+        // Only while Select is armed in a copy mode, where the picker copies
+        // on each click: the page itself can post this message, and must not
+        // write the clipboard at any other time. The picker copies in the
+        // page first, so this fallback is rarely needed. Select stays armed.
+        const copying = selectingRef.current && selectModeRef.current.startsWith("copy:");
+        if (copying && typeof msg.value === "string" && msg.value) void copyTextSafe(msg.value);
         return;
       }
       if (msg.action === "error") {
@@ -377,11 +405,11 @@ function BrowserView() {
       window.dispatchEvent(new CustomEvent("fleet:add-element-ref", {
         detail: {
           ...detail,
-          // Typed into the in-page composer that opens at the picked
-          // element. Empty when the user sent without writing anything.
-          prompt: msg.prompt || "",
-          // The box's Send dispatches the agent turn immediately; Add stages.
-          autosend: !!msg.submit,
+          // Typed into the in-page box that opens at the picked element.
+          // Empty when the user added the element without writing anything.
+          // It is only staged in the composer: a pick never sends a turn,
+          // since the page itself can write and post this message.
+          prompt: typeof msg.prompt === "string" ? msg.prompt : "",
           // In a split pane, this pane's composer takes it (pickSessionRef).
           sessionId: pickSessionRef.current,
         },
@@ -650,6 +678,14 @@ function BrowserView() {
                 <span>{hostOf(u)}</span>
               </button>
             ))}
+        </div>
+      )}
+
+      {/* While a page is open, the webview covers the slot below, so an error
+          (a refused address, a navigation the shell turned down) shows here. */}
+      {active && err && (
+        <div role="alert" style={{ flexShrink: 0, padding: "5px 10px", fontSize: 11.5, fontFamily: SANS, color: "#f87171", background: "var(--sidebar)", borderBottom: "1px solid var(--sidebar-border)" }}>
+          {err}
         </div>
       )}
 

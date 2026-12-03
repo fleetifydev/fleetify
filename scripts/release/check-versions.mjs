@@ -14,7 +14,7 @@
  *   - Cargo.lock's entry for each workspace crate;
  *   - .release-please-manifest.json, where release-please keeps the version
  *     it last released.
- * With the workspace's eight crates, that makes 14 sources. The check catches
+ * With the workspace's nine crates, that makes 15 sources. The check catches
  * a version changed by hand in one place, a workspace crate that Cargo.lock
  * lacks, and a crate with a version of its own, which release-please would
  * leave behind.
