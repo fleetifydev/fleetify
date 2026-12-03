@@ -795,10 +795,17 @@ class WSManager {
    *  - Otherwise nothing: a session opened for the first time loads its
    *    messages in the chat view. */
   private onAttach(sid: string, at: WSAttachFields) {
-    const had = this.tracker.get(sid) !== undefined || this.staleViews.has(sid);
+    const stale = this.staleViews.has(sid);
+    const had = this.tracker.get(sid) !== undefined || stale;
     this.staleViews.delete(sid);
     this.tracker.begin(sid, at.epoch, at.seq);
-    if (at.resumed) return;
+    if (at.resumed) {
+      // Stale with a position kept: the last reload failed. It is tried
+      // again once no turn runs, so a reload can't cut into one.
+      if (stale && at.turn) this.staleViews.add(sid);
+      else if (stale) void this.reloadTranscript(sid);
+      return;
+    }
     const streaming = useChatStore.getState().sessions[sid]?.isStreaming ?? false;
     if (at.turn) {
       this.resetView(sid);
@@ -819,8 +826,16 @@ class WSManager {
    *  its turn and its open prompts if it has them. */
   private reattach(sid: string) {
     if (!this.subscribed.has(sid)) return;
-    this.tracker.forget(sid);
+    this.forgetPosition(sid);
     this._sendOrQueue(this.subscribeFrame([sid]));
+  }
+
+  /** Forgets `sid`'s position so its next attach is a fresh one. A session
+   *  that had one is marked stale, so that attach reloads its transcript
+   *  even when it finds the session idle: a turn may have ended unseen. */
+  private forgetPosition(sid: string) {
+    if (this.tracker.get(sid) !== undefined) this.staleViews.add(sid);
+    this.tracker.forget(sid);
   }
 
   /** The backend refused the connection's token. At most once in 30 s, a
@@ -906,9 +921,14 @@ class WSManager {
     try {
       rows = await fetchMessages(sid, { limit: 50 });
     } catch {
-      return; // the chat keeps what it shows
+      rows = undefined;
     }
-    if (this.transcriptReloads.get(sid) !== asked || !Array.isArray(rows)) return;
+    if (this.transcriptReloads.get(sid) !== asked) return;
+    if (!Array.isArray(rows)) {
+      // The chat keeps what it shows, and the next attach tries again.
+      this.staleViews.add(sid);
+      return;
+    }
     const page = parseStoredMessages(rows).filter((m) => m.id !== inFlightRowId);
     const chat = useChatStore.getState();
     const shown = chat.sessions[sid]?.messages ?? [];
@@ -935,8 +955,7 @@ class WSManager {
         useChatStore.getState().clearStreaming(sid);
         this.staleViews.add(sid);
       }
-      if (this.tracker.get(sid) !== undefined) this.staleViews.add(sid);
-      this.tracker.forget(sid);
+      this.forgetPosition(sid);
     }
   }
 
@@ -955,12 +974,12 @@ class WSManager {
    *  - Any other is dropped quietly. */
   private commandExpired(frame: CommandFrame): boolean {
     if (frame.type === "send" || frame.type === "abort") {
-      if (frame.type === "abort") this.tracker.forget(frame.session_id);
+      if (frame.type === "abort") this.forgetPosition(frame.session_id);
       this.pending.keep(frame);
       this.probes.add(frame.command_id);
       return true;
     }
-    if (ANSWER_TYPES.has(frame.type)) this.tracker.forget(frame.session_id);
+    if (ANSWER_TYPES.has(frame.type)) this.forgetPosition(frame.session_id);
     return false;
   }
 

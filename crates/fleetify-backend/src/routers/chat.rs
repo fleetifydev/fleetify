@@ -2642,7 +2642,7 @@ async fn run_dispatched_task(
     // last expensive turn. Emit a dispatch_result with a clear summary
     // so the caller's pending card resolves with the real reason.
     if let Some(limit) = target.budget_limit {
-        if target.budget_used >= limit {
+        if let Some(summary) = budget_exhausted(&target) {
             tracing::warn!(
                 target: "dispatch",
                 session_id = %target_id,
@@ -2650,10 +2650,6 @@ async fn run_dispatched_task(
                 used = target.budget_used,
                 limit = limit,
                 "dispatch refused: budget exhausted",
-            );
-            let summary = format!(
-                "Budget exhausted: ${:.2} of ${:.2} used. Raise the cap on the target agent to retry.",
-                target.budget_used, limit
             );
             fail_dispatch(
                 &pool,
@@ -3832,6 +3828,18 @@ async fn admit_dispatch(
     true
 }
 
+/// What a dispatch's caller is told when `target` has used up its budget
+/// cap, or `None` while it has budget left (or no cap).
+fn budget_exhausted(target: &Session) -> Option<String> {
+    let limit = target.budget_limit?;
+    (target.budget_used >= limit).then(|| {
+        format!(
+            "Budget exhausted: ${:.2} of ${:.2} used. Raise the cap on the target agent to retry.",
+            target.budget_used, limit
+        )
+    })
+}
+
 /// Whether a dispatched turn that [`admit_dispatch`] admitted still gets it
 /// once it has a slot (`admission::acquire_agent_permit`) and holds the
 /// session's turn, and its target as it is then when it does.
@@ -3872,6 +3880,21 @@ where
             dispatched.target.clone()
         }
     };
+    // A turn of the target may have used up its budget during the wait.
+    if let Some(summary) = budget_exhausted(&target) {
+        tracing::warn!(
+            target: "dispatch",
+            session_id = %target.id,
+            caller = %dispatched.caller_sid,
+            "dispatch refused after its wait: budget exhausted"
+        );
+        let dispatched = DispatchedTask {
+            target: &target,
+            ..dispatched
+        };
+        report_dispatch_without_a_turn(pool, sm, rt, dispatched, &summary).await;
+        return None;
+    }
     // An agent's run is clamped again: the target, or the agent that asked,
     // may have changed during the wait.
     if dispatched.requester == crate::services::dispatch_exec::Requester::Agent {
