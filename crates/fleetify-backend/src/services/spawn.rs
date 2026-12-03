@@ -147,15 +147,26 @@ pub enum ModelResolution {
 /// id/label match wins outright; otherwise normalized-substring matches are
 /// collected and deduped.
 fn scan_models(providers: &[&'static crate::providers::ProviderSpec], n: &str) -> ModelResolution {
+    scan_pairs(
+        providers
+            .iter()
+            .flat_map(|p| p.default_models.iter().map(|m| (m.id, m.label))),
+        n,
+    )
+}
+
+/// [`scan_models`] over `(id, label)` pairs.
+fn scan_pairs(
+    models: impl IntoIterator<Item = (&'static str, &'static str)>,
+    n: &str,
+) -> ModelResolution {
     let mut hits: Vec<&'static str> = Vec::new();
-    for p in providers {
-        for m in p.default_models {
-            if norm(m.id) == n || norm(m.label) == n {
-                return ModelResolution::One(m.id);
-            }
-            if norm(m.id).contains(n) || norm(m.label).contains(n) {
-                hits.push(m.id);
-            }
+    for (id, label) in models {
+        if norm(id) == n || norm(label) == n {
+            return ModelResolution::One(id);
+        }
+        if norm(id).contains(n) || norm(label).contains(n) {
+            hits.push(id);
         }
     }
     hits.sort_unstable();
@@ -165,6 +176,25 @@ fn scan_models(providers: &[&'static crate::providers::ProviderSpec], n: &str) -
         1 => ModelResolution::One(hits[0]),
         _ => ModelResolution::Many(hits),
     }
+}
+
+/// `(id, label)` of each model the embedded catalog snapshot lists for
+/// `provider_id`.
+fn snapshot_models(provider_id: &str) -> Vec<(&'static str, &'static str)> {
+    crate::providers::catalog_snapshot::snapshot_providers()
+        .and_then(|p| p.get(provider_id))
+        .and_then(|p| p.get("models"))
+        .and_then(|m| m.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let id = m.get("id")?.as_str()?;
+                    let label = m.get("label").and_then(|l| l.as_str()).unwrap_or(id);
+                    Some((id, label))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Fuzzy-match a model hint to a catalog model id. Tries the scoped provider
@@ -184,8 +214,17 @@ pub fn resolve_model(provider_id: Option<&str>, hint: &str) -> ModelResolution {
     }
     if let Some(p) = provider_id.and_then(crate::providers::find_provider) {
         match scan_models(&[p], n.as_str()) {
-            ModelResolution::None => {} // fall through to global
+            ModelResolution::None => {} // fall through
             hit => return hit,
+        }
+        // An ACP agent lists its models live, so the static catalog has none
+        // for it; the embedded snapshot carries the ids it reports (the
+        // Antigravity CLI's Gemini 4 Hydrogen tiers).
+        if p.default_models.is_empty() && crate::bridges::acp_agent::profile(p.id).is_some() {
+            match scan_pairs(snapshot_models(p.id), n.as_str()) {
+                ModelResolution::None => {} // fall through to global
+                hit => return hit,
+            }
         }
     }
     let all: Vec<&'static crate::providers::ProviderSpec> = crate::providers::CATALOG
