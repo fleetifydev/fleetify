@@ -94,7 +94,7 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
     // each labeled key from the keychain, and push them as `account_keys`
     // alongside the legacy System keys above. CLI agents need nothing here —
     // their isolation is a HOME override resolved from the DB at dispatch.
-    let account_keys = build_account_keys(&client, port, &secret, user.as_deref()).await;
+    let account_keys = build_account_keys(&client, port, secret, user.as_deref()).await;
 
     let url = backend_ready::backend_url(port, "/api/internal/providers/reload");
     let payload = json!({
