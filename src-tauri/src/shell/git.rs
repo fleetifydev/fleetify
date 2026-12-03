@@ -1328,8 +1328,7 @@ async fn needs_user_pr(folder: &Path) -> Option<&'static str> {
         .lines()
         .filter(|l| !l.starts_with("command"))
         .filter_map(|l| l.split_once('\t').map(|(_, v)| v.trim()))
-        .filter(|v| !v.is_empty())
-        .last()
+        .rfind(|v| !v.is_empty())
         .map(|v| {
             let v = Path::new(v);
             if v.is_absolute() || top.as_os_str().is_empty() {
