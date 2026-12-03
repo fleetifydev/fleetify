@@ -3211,6 +3211,28 @@ button.fr-is-fx:hover { background: var(--c-srf2); }
 .fr-carc .track { stroke: rgba(var(--fg-rgb), .16); } .fr-carc .fill { stroke: rgba(var(--fg-rgb), .8); transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1); }
 .fr-cfacts .t-warning b { color: #ff9f0a; } .fr-cfacts .t-warning .fill { stroke: #ff9f0a; }
 .fr-cfacts .t-limited b { color: #ff453a; } .fr-cfacts .t-limited .fill { stroke: #ff453a; }
+/* Three instruments, for the facts a bare figure cannot show the shape of: the run of a plan, whether the
+   turns are still flowing, which way a diff leans. Each is .fr-carc's own two strokes as a filled form, at
+   .fr-cfacts' own size — a new shape, never a new value. */
+.fr-cseg { display: inline-flex; align-items: stretch; gap: 2px; width: 42px; height: 6px; flex: none; }
+.fr-cseg i { flex: 1; border-radius: 1px; background: rgba(var(--fg-rgb), .14); }
+.fr-cseg i.ok { background: rgba(var(--fg-rgb), .8); }
+.fr-cseg i.now { background: rgba(var(--fg-rgb), .8); animation: fr-cseg-now 1.7s ease-in-out infinite; }
+/* the step it is on takes the card's own tone, and stops breathing: the card is not moving either */
+.fr-srow--needs .fr-cseg i.now { background: #ff9f0a; animation: none; }
+.fr-srow--failed .fr-cseg i.now { background: #ff453a; animation: none; }
+.fr-srow--done .fr-cseg i.ok { background: rgba(var(--fg-rgb), .3); }
+@keyframes fr-cseg-now { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+.fr-chist { display: inline-flex; align-items: flex-end; gap: 1.5px; width: 40px; height: 11px; flex: none; }
+.fr-chist i { flex: 1; min-height: 1px; border-radius: .5px; background: rgba(var(--fg-rgb), .3); }
+.fr-chist i.now { background: rgba(var(--fg-rgb), .8); }
+/* nothing running: the row goes flat on its own, since a dead bar is given no height to stand on */
+.fr-chist.is-dead i { background: rgba(var(--fg-rgb), .14); }
+.fr-cdif { display: inline-flex; align-items: center; gap: 3px; height: 6px; flex: none; }
+.fr-cdif b { display: block; height: 4px; border-radius: 1px; }
+.fr-cdif b.p { background: rgba(var(--fg-rgb), .8); }
+.fr-cdif b.m { background: rgba(var(--fg-rgb), .3); }
+@media (prefers-reduced-motion: reduce) { .fr-cseg i.now { animation: none; } }
 /* what it asks or what broke, under the head, in the chat's own blocks and their own colours */
 :root[data-fleet-look="metro"] .fr-srow-ask { padding: 11px 13px 13px; border-top: 1px solid var(--c-brd); }
 :root[data-fleet-look="metro"] .fr-srow-ask .fr-block--failed .fr-kicker b { color: #ff453a; }

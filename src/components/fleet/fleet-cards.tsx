@@ -21,7 +21,7 @@ import { AskQuestionCard } from "@/components/chat/ask-question-card";
 import { Spinner } from "@/components/ui/spinner";
 import { StateMark } from "@/components/ui/state-mark";
 import { useShallow } from "zustand/react/shallow";
-import { contextLevel, lineOfUse, pickView, useUsageStore } from "@/stores/usage-store";
+import { contextLevel, lineOfUse, pickView, useUsageStore, type TurnStat } from "@/stores/usage-store";
 import { useHistoryLoading } from "./dive-store";
 
 /** The cards Fleet's tree hangs: one per session and one per sub-agent. A
@@ -481,7 +481,7 @@ export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk, 
             {line ?? "Idle"}{tasks.length > 0 && <span className="fr-srow-subs" title={tasks.map(t => t.description || "Sub-agent").join("\n")}> · {atWork || tasks.length} sub-agent{(atWork || tasks.length) === 1 ? "" : "s"}{atWork ? " at work" : ""}</span>}
           </div>
         )}
-        {!asks && !broke && <CardGauges session={session} files={files} todos={todos} />}
+        {!asks && !broke && <CardGauges session={session} state={state} files={files} todos={todos} />}
       </div>
       {asks && <div className="fr-srow-ask"><Decision session={session} cs={cs} /></div>}
       {broke && (
@@ -741,20 +741,77 @@ function Arc({ pct }: { pct: number }) {
   );
 }
 
-/** A card's facts, the way the island states one: a figure, a word for what it is, and where it is a share, a
- *  small arc. How far its plan is, what it changed, how full its context is; nothing coloured unless the
- *  context is running out. */
-function CardGauges({ session, files, todos }: { session: Session; files: Touched[]; todos: Todo[] }) {
+/** A plan as the run of steps it is: one segment each, lit where it is done, the one it is on breathing.
+ *  Eight segments at most, so a twenty-step plan reads the same as a five-step one; the figure beside it
+ *  says the whole of it. */
+function PlanSegs({ done, total }: { done: number; total: number }) {
+  const n = Math.min(total, 8);
+  // never let rounding light the last segment while there is work left: the step in hand must show
+  const lit = done >= total ? n : Math.min(n - 1, Math.floor((done / total) * n));
+  return <span className="fr-cseg" aria-hidden>{Array.from({ length: n }, (_, i) => <i key={i} className={i < lit ? "ok" : i === lit ? "now" : ""} />)}</span>;
+}
+
+/** Whether the turns are still flowing: one bar a turn, newest to the right, as tall as what that turn
+ *  wrote. The flat row is the point of it — on a map of twenty cards, an agent that has gone quiet reads
+ *  at a glance, where a word for it would not. */
+function FlowBars({ bars, dead }: { bars: number[]; dead: boolean }) {
+  const top = Math.max(...bars, 1);
+  return (
+    <span className={`fr-chist${dead ? " is-dead" : ""}`} aria-hidden>
+      {bars.map((v, i) => <i key={i} className={!dead && i === bars.length - 1 ? "now" : ""} style={dead ? undefined : { height: `${Math.max(8, Math.round((v / top) * 100))}%` }} />)}
+    </span>
+  );
+}
+
+/** Which way a diff leans: two bars either side of a common middle, what went out on the left and what
+ *  came in on the right, the longer one at full length. */
+function DiffBars({ add, del }: { add: number; del: number }) {
+  const top = Math.max(add, del, 1), w = (v: number) => `${Math.max(2, Math.round((v / top) * 14))}px`;
+  return <span className="fr-cdif" aria-hidden><b className="m" style={{ width: w(del) }} /><b className="p" style={{ width: w(add) }} /></span>;
+}
+
+/** What the flow instrument has to say, or nothing where there is no flow to show: the run of turns while
+ *  the agent is moving, a flat row where it has stopped with work still open, and nothing at all once it
+ *  is done — a finished agent is not meant to be flowing. */
+function flowOf(turns: TurnStat[] | undefined, state: NodeState): { bars: number[]; dead: boolean; rate: number | null } | null {
+  if (state === "done" || !turns || turns.length < 2) return null;
+  const out = (t: TurnStat) => t.models.reduce((n, m) => n + m.output, 0);
+  // eight of the ten kept: enough to show the shape, wide enough that each bar is still a bar
+  const bars = turns.slice(-8).map(out), dead = state === "needs" || state === "failed";
+  if (dead) return { bars, dead, rate: null };
+  // a run of turns that reported no tokens would draw a flat row and read as stopped: say nothing instead
+  if (!bars.some(v => v > 0)) return null;
+  let rate: number | null = null;
+  for (let i = turns.length - 1; i >= 0 && rate === null; i--) {
+    const t = turns[i]!;
+    if (out(t) > 0 && t.apiMs && t.apiMs > 0) rate = out(t) / (t.apiMs / 1000);
+  }
+  return { bars, dead, rate };
+}
+
+/** A card's facts, each one in the instrument that shows its shape, with the figure still beside it: how far
+ *  the plan has run, whether the turns are still flowing, which way the diff leans, and a context window
+ *  about to run out. Nothing is coloured unless the card itself is, or the context is running out. */
+function CardGauges({ session, state, files, todos }: { session: Session; state: NodeState; files: Touched[]; todos: Todo[] }) {
   const done = todos.filter(t => t.status === "completed").length;
   const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
   const lv = contextLevel(useUsageStore(u => u.context[session.id]));
+  const flow = flowOf(useUsageStore(u => u.turns[session.id]), state);
   const model = modelName(session.model_name);
+  // The strip fits three instruments and clips past that, so each fact earns its place in turn: how far the
+  // plan is, whether it is moving, a context window about to run out, then what it changed. A healthy window
+  // is the same on every card of that account and the island already says it once, so it waits its turn with
+  // the others. `ord` puts the survivors back in reading order.
+  const facts: { ord: number; el: ReactNode }[] = [];
+  if (todos.length > 0) facts.push({ ord: 1, el: <span className="g" key="plan" title={`Plan: ${done} of ${todos.length} steps done`}><PlanSegs done={done} total={todos.length} /><b>{done}/{todos.length}</b></span> });
+  if (flow) facts.push({ ord: 2, el: <span className="g" key="flow" title={flow.dead ? `Its last ${flow.bars.length} turns; nothing running now` : `What its last ${flow.bars.length} turns wrote${flow.rate === null ? "" : `, at ${kfmt(Math.round(flow.rate))} tokens a second`}`}><FlowBars bars={flow.bars} dead={flow.dead} />{flow.dead ? "idle" : flow.rate === null ? null : <><b>{kfmt(Math.round(flow.rate))}</b>/s</>}</span> });
+  if (lv && lv.tone !== "ok") facts.push({ ord: 4, el: <span className={`g t-${lv.tone}`} key="ctx" title={`Context window: ${lv.pct}% used`}><b>{lv.pct}%</b>context<Arc pct={lv.pct} /></span> });
+  if (files.length > 0) facts.push({ ord: 3, el: <span className="g" key="diff" title={`${files.length} file${files.length === 1 ? "" : "s"} changed:\n${files.map(f => f.path).join("\n")}`}><DiffBars add={add} del={del} /><b>+{kfmt(add)}</b><i>−{kfmt(del)}</i></span> });
+  const shown = facts.slice(0, 3).sort((a, b) => a.ord - b.ord);
   return (
     <div className="fr-cfacts">
-      {model && <span className="m" title={session.worktree_branch ?? undefined}>{model}</span>}
-      {todos.length > 0 && <span className="g" title={`Plan: ${done} of ${todos.length} steps done`}><b>{done}/{todos.length}</b>plan<Arc pct={(done / todos.length) * 100} /></span>}
-      {files.length > 0 && <span className="g" title={`${files.length} file${files.length === 1 ? "" : "s"} changed:\n${files.map(f => f.path).join("\n")}`}><b>+{kfmt(add)}</b><i>−{kfmt(del)}</i></span>}
-      {lv && <span className={`g t-${lv.tone}`} title={`Context window: ${lv.pct}% used`}><b>{lv.pct}%</b>context<Arc pct={lv.pct} /></span>}
+      {model && shown.length < 3 && <span className="m" title={session.worktree_branch ?? undefined}>{model}</span>}
+      {shown.map(f => f.el)}
     </div>
   );
 }
