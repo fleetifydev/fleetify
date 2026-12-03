@@ -39,7 +39,7 @@ pub mod permissions;
 pub mod workspace;
 
 pub use adapter::ToolAdapter;
-pub use catalog::{catalog_v1, Tool};
+pub use catalog::{catalog_v1, RemoteTools, Tool};
 pub use context::build_system_context;
 pub use events::{AdapterHistory, TurnEvent, TurnOutcome};
 pub use executor::{execute, ToolCall, ToolResult};

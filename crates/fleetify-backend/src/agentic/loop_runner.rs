@@ -39,7 +39,7 @@ use anyhow::{anyhow, Result};
 use tokio::sync::mpsc;
 
 use super::adapter::ToolAdapter;
-use super::catalog::Tool;
+use super::catalog::{RemoteTools, Tool};
 use super::events::TurnEvent;
 use super::executor::execute;
 use super::permissions::{Mode, PermissionGate};
@@ -66,6 +66,7 @@ pub async fn drive_agentic_loop(
     catalog: &[Tool],
     sink: mpsc::Sender<TurnEvent>,
     aborted: Arc<AtomicBool>,
+    remote: Option<&RemoteTools>,
 ) -> Result<()> {
     let mut history = adapter.init_history(system_prompt, &user_message);
 
@@ -119,7 +120,7 @@ pub async fn drive_agentic_loop(
             // stops as soon as the user aborts: dropping the future kills
             // the command's process tree.
             let result = tokio::select! {
-                result = execute(call, workspace, mode, gate) => result,
+                result = execute(call, workspace, mode, gate, remote) => result,
                 () = abort_requested(&aborted) => {
                     return abort_loop(
                         &sink,
@@ -258,6 +259,7 @@ mod tests {
             &catalog_v1(),
             tx,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await
         .unwrap();
@@ -312,6 +314,7 @@ mod tests {
             &catalog_v1(),
             tx,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await
         .unwrap();
@@ -382,6 +385,7 @@ mod tests {
             &catalog_v1(),
             tx,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await
         .unwrap_err();
@@ -420,6 +424,7 @@ mod tests {
             &catalog_v1(),
             tx,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await
         .unwrap_err();
@@ -480,6 +485,7 @@ mod tests {
             &catalog_v1(),
             tx,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await
         .unwrap();
@@ -555,6 +561,7 @@ mod tests {
             &catalog_v1(),
             tx,
             aborted,
+            None,
         )
         .await
         .unwrap_err();
@@ -611,6 +618,7 @@ mod tests {
             &catalog_v1(),
             tx,
             aborted,
+            None,
         )
         .await
         .unwrap_err();

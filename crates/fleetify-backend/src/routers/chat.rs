@@ -2048,16 +2048,28 @@ async fn run_send_flow(
                     Some(&servers_block),
                 )
                 .await;
-                AnyBridge::Agentic(Arc::new(
-                    crate::bridges::agentic_runner::AgenticBridgeRunner::new(
-                        sid.clone(),
-                        model,
-                        std::sync::Arc::new(adapter),
-                        workspace,
-                        mode,
-                        system_prompt,
-                    ),
-                ))
+                let mut runner = crate::bridges::agentic_runner::AgenticBridgeRunner::new(
+                    sid.clone(),
+                    model,
+                    std::sync::Arc::new(adapter),
+                    workspace,
+                    mode,
+                    system_prompt,
+                );
+                // The attached servers' tools join this turn's catalog; the
+                // runner is built anew each turn, so a change of attachments,
+                // policy or plan mode applies on the next one.
+                if !attached_servers.is_empty() {
+                    let remote = crate::agentic::RemoteTools {
+                        mgr: st.remote.clone(),
+                        servers: attached_servers.to_vec(),
+                        plan_mode,
+                        probes: server_probes.clone(),
+                    };
+                    runner.catalog.extend(remote.catalog());
+                    runner.remote = Some(Arc::new(remote));
+                }
+                AnyBridge::Agentic(Arc::new(runner))
             } else {
                 // Legacy path — single-shot chat, no tools, identical to
                 // pre-agentic behaviour. Ollama always lands here for now

@@ -24,8 +24,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use super::catalog::RemoteTools;
 use super::permissions::{Disposition, Mode, PermissionGate};
 use super::workspace::Workspace;
+use crate::services::remote::policy::read_only_refusal;
+use crate::services::remote::server_tools::{self, ToolEnv};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCall {
@@ -51,11 +54,15 @@ pub struct ToolResult {
 ///   tool error the model sees as a normal `tool_result` and can adapt
 ///   to ("user declined — here's the code instead, apply it yourself").
 /// - `Deny`: unknown tool — error out without touching the gate.
+///
+/// A tool of a server in `remote` follows that server's policy
+/// ([`RemoteTools::disposition`]) and runs on the server.
 pub async fn execute(
     call: &ToolCall,
     workspace: &Workspace,
     mode: Mode,
     gate: &dyn PermissionGate,
+    remote: Option<&RemoteTools>,
 ) -> ToolResult {
     let make_result = |content: String, is_error: bool| ToolResult {
         tool_call_id: call.id.clone(),
@@ -63,8 +70,21 @@ pub async fn execute(
         is_error,
     };
 
-    match mode.disposition(&call.name) {
+    let server_call = remote.and_then(|r| {
+        let (server, tool) = r.resolve(&call.name)?;
+        Some((r, server, tool))
+    });
+    let disposition = remote
+        .and_then(|r| r.disposition(&call.name, mode))
+        .unwrap_or_else(|| mode.disposition(&call.name));
+    match disposition {
         Disposition::Deny => {
+            if let Some((remote, server, _)) = server_call {
+                return make_result(
+                    read_only_refusal(&server.connection.name, remote.plan_mode),
+                    true,
+                );
+            }
             return make_result(
                 format!(
                     "Tool `{}` is not in the catalog (or denied by mode {:?}).",
@@ -86,6 +106,16 @@ pub async fn execute(
                 );
             }
         }
+    }
+
+    if let Some((remote, server, tool)) = server_call {
+        let env = ToolEnv {
+            mgr: &remote.mgr,
+            server,
+            local: Some(workspace),
+        };
+        let outcome = server_tools::call(&env, tool, &call.input).await;
+        return make_result(outcome.text, outcome.is_error);
     }
 
     let outcome: Result<String> = match call.name.as_str() {
@@ -733,7 +763,7 @@ mod tests {
     /// proceed. Tests that exercise the Ask + Deny path use the explicit
     /// `execute(...)` call with their own `StaticGate(false)`.
     async fn ex(call: &ToolCall, ws: &Workspace, mode: Mode) -> ToolResult {
-        execute(call, ws, mode, &StaticGate(true)).await
+        execute(call, ws, mode, &StaticGate(true), None).await
     }
 
     #[tokio::test]
@@ -750,6 +780,7 @@ mod tests {
             &ws,
             Mode::Chat,
             &StaticGate(false),
+            None,
         )
         .await;
         assert!(r.is_error);
@@ -774,6 +805,7 @@ mod tests {
             &ws,
             Mode::Chat,
             &StaticGate(true),
+            None,
         )
         .await;
         assert!(!r.is_error, "got: {}", r.content);

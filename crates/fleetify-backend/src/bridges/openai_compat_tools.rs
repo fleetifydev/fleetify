@@ -1063,6 +1063,7 @@ mod tests {
             &catalog_v1(),
             tx,
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
         )
         .await
         .unwrap();

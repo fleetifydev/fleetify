@@ -41,8 +41,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agentic::{
-    catalog_v1, drive_agentic_loop, Mode, PermissionGate, Tool, ToolAdapter, ToolCall, ToolResult,
-    TurnEvent, Workspace,
+    catalog_v1, drive_agentic_loop, Mode, PermissionGate, RemoteTools, Tool, ToolAdapter, ToolCall,
+    ToolResult, TurnEvent, Workspace,
 };
 
 use super::BridgeEvent;
@@ -99,6 +99,9 @@ pub struct AgenticBridgeRunner {
     pub mode: Mode,
     pub system_prompt: String,
     pub catalog: Vec<Tool>,
+    /// The tools of the servers attached to the session, when any; their
+    /// entries are in `catalog` too ([`RemoteTools::catalog`]).
+    pub remote: Option<Arc<RemoteTools>>,
     /// Abort flag of the turn in flight. Each `send_message` installs a
     /// fresh one, so starting a new turn never clears the Stop of a loop
     /// that is still winding down; `abort` sets the current one.
@@ -126,6 +129,7 @@ impl AgenticBridgeRunner {
             mode,
             system_prompt: system_prompt.into(),
             catalog: catalog_v1(),
+            remote: None,
             aborted: Mutex::new(Arc::new(AtomicBool::new(false))),
             pending: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -176,6 +180,7 @@ impl AgenticBridgeRunner {
         let mode = self.mode;
         let system_prompt = self.system_prompt.clone();
         let catalog = self.catalog.clone();
+        let remote = self.remote.clone();
         let pending = self.pending.clone();
         let session_id = self.session_id.clone();
         let model = self.model.clone();
@@ -232,6 +237,7 @@ impl AgenticBridgeRunner {
                 &catalog,
                 te_tx,
                 aborted,
+                remote.as_deref(),
             )
             .await;
 
