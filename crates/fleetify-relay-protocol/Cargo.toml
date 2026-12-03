@@ -1,0 +1,12 @@
+[package]
+name = "fleetify-relay-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The relay protocol: a versioned wire schema for sessions"
+
+# Pure types and state machines: no async runtime, no server, no I/O. Both ends
+# depend on this crate, so it stays small.
+[dependencies]
+thiserror.workspace = true

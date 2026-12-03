@@ -6,6 +6,7 @@ members = [
   "crates/fleet-wipe",
   "crates/fleetify-core",
   "crates/fleetify-backend",
+  "crates/fleetify-relay-protocol",
   "crates/fleetify-session-runtime",
   "crates/memory-mcp",
   "crates/reveng-mcp",

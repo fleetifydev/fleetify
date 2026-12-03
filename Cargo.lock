@@ -1792,6 +1792,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetify-relay-protocol"
+version = "0.4.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fleetify-session-runtime"
 version = "0.4.0"
 dependencies = [
