@@ -58,13 +58,24 @@ export function scrollToFragment(id: string): void {
   if (id) document.getElementById(id)?.scrollIntoView({ block: "start" });
 }
 
+/** How many links `openExternalUrl` has opened (`externalOpenCount`). */
+let externalOpens = 0;
+
 /** Opens `url` with the system's default handler, through the app's bridge
  *  (the `shell_open_external` command). Where there is no bridge, the
  *  renderer in a plain browser, it does nothing: the app never asks its
  *  webview for a new window, which Tauri's webview refuses anyway. A rejected
  *  bridge call never reaches the caller. */
 export function openExternalUrl(url: string): void {
+  externalOpens += 1;
   void Promise.resolve(window.electronAPI?.openExternal?.(url)).catch(() => {});
+}
+
+/** How many times `openExternalUrl` has run: the link guard
+ *  (`@/lib/link-guard`) compares it before and after a click, so a link whose
+ *  own handler opened it isn't opened twice. */
+export function externalOpenCount(): number {
+  return externalOpens;
 }
 
 /** Opens `href` in the system browser when it links to another site or is a

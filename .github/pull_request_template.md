@@ -1,6 +1,8 @@
 <!--
 Thanks for contributing to Fleetify. CONTRIBUTING.md has the dev setup, the gates and the rules for pull requests:
 https://github.com/fleetifydev/fleetify/blob/main/CONTRIBUTING.md
+Code from outside the maintainers is merged only once its author has signed the contributor licence agreement (CLA), which is being prepared:
+https://github.com/fleetifydev/fleetify/blob/main/CONTRIBUTING.md#contributor-licence-agreement
 -->
 
 ## What and why

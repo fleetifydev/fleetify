@@ -172,12 +172,22 @@ pub(crate) fn oauth_client() -> reqwest::Client {
         .expect("a client with prebuilt TLS settings builds")
 }
 
+/// The largest metadata or registration answer read: the server is
+/// third-party.
+const METADATA_MAX_BYTES: usize = 64 * 1024;
+
+/// `resp`'s body as JSON, if it is at most [`METADATA_MAX_BYTES`].
+async fn json_capped(resp: reqwest::Response) -> Result<Value> {
+    let body = fleetify_core::capped::read_capped(resp, METADATA_MAX_BYTES).await?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
 async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value> {
     let resp = client.get(url).timeout(HTTP_TIMEOUT).send().await?;
     if !resp.status().is_success() {
         return Err(anyhow!("HTTP {}", resp.status().as_u16()));
     }
-    Ok(resp.json().await?)
+    json_capped(resp).await
 }
 
 /// RFC 8414: try `/.well-known/oauth-authorization-server`, then fall back to
@@ -222,8 +232,7 @@ async fn register_client(
         let txt = resp.text().await.unwrap_or_default();
         return Err(anyhow!("client registration returned {code}: {txt}"));
     }
-    let v: Value = resp
-        .json()
+    let v: Value = json_capped(resp)
         .await
         .map_err(|e| anyhow!("registration decode: {e}"))?;
     v.get("client_id")

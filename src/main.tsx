@@ -5,6 +5,7 @@ import { App } from "./App";
 import { AppErrorBoundary } from "./components/app-error-boundary";
 import { installGlobalErrorCapture, log } from "./lib/log";
 import { installDropGuard } from "./lib/drop-guard";
+import { installLinkGuard } from "./lib/link-guard";
 
 // Initialize theme from localStorage
 const saved = localStorage.getItem("fleet-theme");
@@ -39,6 +40,10 @@ window.addEventListener("contextmenu", e => e.preventDefault());
 // A link, URL or file dropped where nothing handles it would load in the
 // window in place of the app. Elements that take drops still get theirs.
 installDropGuard(window);
+
+// A click on a link to another site opens it in the system browser, never in
+// the window in place of the app.
+installLinkGuard(window);
 
 // A render error shows a recovery screen instead of a blank window.
 createRoot(document.getElementById("root")!).render(

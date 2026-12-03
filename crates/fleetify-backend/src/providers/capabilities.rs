@@ -295,6 +295,34 @@ const HTTP_MODES: &[PermMode] = &[
     },
 ];
 const HERMES_MODES: &[PermMode] = HTTP_MODES;
+/// The agents the generic ACP bridge drives (Kilo, Cline, Qwen Code, Goose,
+/// Kiro, oh-my-pi, OpenClaw): it asks through Fleet's dialog, and `plan`
+/// takes the agent's planning mode, or asks and refuses every write for an
+/// agent that has none.
+const ACP_MODES: &[PermMode] = &[
+    PermMode {
+        id: "default",
+        label: "Ask permissions",
+        rank: PermissionRank::Ask,
+    },
+    PermMode {
+        id: "acceptEdits",
+        label: "Accept edits",
+        rank: PermissionRank::AcceptEdits,
+    },
+    // Ranked with asking, as the clamps rank a plan they can't vouch for:
+    // an agent may run reads without asking, and some run more.
+    PermMode {
+        id: "plan",
+        label: "Plan mode",
+        rank: PermissionRank::Ask,
+    },
+    PermMode {
+        id: "bypassPermissions",
+        label: "Bypass permissions",
+        rank: PermissionRank::Auto,
+    },
+];
 const SANDBOX_TOGGLE: &[&str] = &["off", "on"];
 
 /// Native permission surface per provider (§9).
@@ -341,6 +369,10 @@ pub fn permission_capability(provider_id: &str) -> PermissionCapability {
             sandbox: None,
         },
         "perplexity" => PermissionCapability::None,
+        id if crate::bridges::acp_agent::profile(id).is_some() => PermissionCapability::Modes {
+            modes: ACP_MODES,
+            sandbox: None,
+        },
         // All HTTP providers → Fleetify agentic-runner tiers.
         _ => PermissionCapability::Modes {
             modes: HTTP_MODES,

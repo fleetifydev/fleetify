@@ -26,6 +26,7 @@ import type { CatalogPlugin, PluginDetail, PluginInstall } from "@/types/plugin"
 import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
 import { safeExternalUrl, usesInAppTitleBar } from "@/lib/utils";
 import { followLink } from "@/components/markdown-link";
+import { inlinePluginIcon } from "@/lib/plugin-icon";
 
 interface Props {
   source_id: string;
@@ -178,7 +179,7 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
         border: "1px solid var(--sidebar-border)",
         background: "var(--sidebar)",
       }}>
-        <IconTile icon={m.icon} size={48} />
+        <IconTile icon={inlinePluginIcon(m.icon)} size={48} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <h1 style={{

@@ -142,6 +142,15 @@ impl IntoResponse for AuthError {
 struct Jwk {
     kty: String,
     kid: Option<String>,
+    /// `sig` or `enc` (RFC 7517 4.2); absent means either.
+    #[serde(default, rename = "use")]
+    key_use: Option<String>,
+    /// The one algorithm the key is for (RFC 7517 4.4); absent means any.
+    #[serde(default)]
+    alg: Option<String>,
+    /// The curve of an EC or OKP key.
+    #[serde(default)]
+    crv: Option<String>,
     #[serde(default)]
     n: Option<String>,
     #[serde(default)]
@@ -165,10 +174,63 @@ const JWKS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// 10 s timeout, behind the refresh lock), and every token with an unknown
 /// `kid` forced a fetch of its own.
 const JWKS_RETRY_AFTER: Duration = Duration::from_secs(30);
+/// How long past [`JWKS_TTL`] a JWKS whose refreshes keep failing is still
+/// used. Past that its keys may have been rotated out for a reason, so the
+/// cache stops answering until a refresh works again.
+const JWKS_STALE_GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// The largest JWKS read. A few keys take a few kilobytes.
+const JWKS_MAX_BYTES: usize = 64 * 1024;
+
+/// A key from the JWKS, with the one algorithm it verifies.
+pub(crate) struct SigningKey {
+    key: DecodingKey,
+    alg: Algorithm,
+}
+
+impl Jwk {
+    /// The key and its algorithm, for a JWK that is for signatures (`use`
+    /// absent or `sig`) and is one of the three kinds tokens are signed with
+    /// here: RSA for RS256, EC on P-256 for ES256 and OKP on Ed25519 for
+    /// EdDSA. A JWK that names another algorithm (`alg`), another curve, or
+    /// none for an EC or OKP key, is left out.
+    fn signing_key(&self) -> Option<SigningKey> {
+        if self.key_use.as_deref().is_some_and(|u| u != "sig") {
+            return None;
+        }
+        let (alg, key) = match self.kty.as_str() {
+            "RSA" => (
+                Algorithm::RS256,
+                DecodingKey::from_rsa_components(self.n.as_deref()?, self.e.as_deref()?).ok()?,
+            ),
+            "EC" if self.crv.as_deref() == Some("P-256") => (
+                Algorithm::ES256,
+                DecodingKey::from_ec_components(self.x.as_deref()?, self.y.as_deref()?).ok()?,
+            ),
+            // OKP = Ed25519 (better-auth's default). Dropping these
+            // historically made every Bearer fail kid lookup. An Ed25519
+            // public key is 32 bytes: leave out a JWK whose x is any other
+            // size (jsonwebtoken 10 and later panic when they verify with a
+            // shorter one).
+            "OKP" if self.crv.as_deref() == Some("Ed25519") => {
+                let x = self
+                    .x
+                    .as_deref()
+                    .filter(|x| URL_SAFE_NO_PAD.decode(x).is_ok_and(|b| b.len() == 32))?;
+                (Algorithm::EdDSA, DecodingKey::from_ed_components(x).ok()?)
+            }
+            _ => return None,
+        };
+        let named = match self.alg.as_deref() {
+            None => alg,
+            Some(name) => name.parse::<Algorithm>().ok()?,
+        };
+        (named == alg).then_some(SigningKey { key, alg })
+    }
+}
 
 pub struct JwksCache {
     url: String,
-    keys: RwLock<HashMap<String, Arc<DecodingKey>>>,
+    keys: RwLock<HashMap<String, Arc<SigningKey>>>,
     fetched_at: RwLock<Option<Instant>>,
     /// When the last fetch ran, and whether it worked.
     last_attempt: RwLock<Option<(Instant, bool)>>,
@@ -195,20 +257,29 @@ impl JwksCache {
     }
 
     fn is_stale(&self) -> bool {
+        self.older_than(JWKS_TTL)
+    }
+
+    /// Whether the keys were fetched more than `age` ago, or never.
+    fn older_than(&self, age: Duration) -> bool {
         match *self.fetched_at.read().unwrap_or_else(|e| e.into_inner()) {
             None => true,
-            Some(t) => t.elapsed() > JWKS_TTL,
+            Some(t) => t.elapsed() > age,
         }
     }
 
-    pub async fn get_signing_key(&self, kid: &str) -> Result<Option<Arc<DecodingKey>>, AuthError> {
+    pub(crate) async fn get_signing_key(
+        &self,
+        kid: &str,
+    ) -> Result<Option<Arc<SigningKey>>, AuthError> {
         if self.is_stale() {
             // A day-old JWKS whose refresh fails still holds good keys: keep
             // using them. Failing here turned every API call into a 503
             // once the app had run a day without reaching the provider (a
-            // laptop gone offline). Only an empty cache is an error.
+            // laptop gone offline). An empty cache is an error, and so is
+            // one past its grace period (`JWKS_STALE_GRACE`).
             if let Err(e) = self.refresh(false, None).await {
-                if !self.has_keys() {
+                if !self.has_keys() || self.older_than(JWKS_TTL + JWKS_STALE_GRACE) {
                     return Err(e);
                 }
             }
@@ -263,31 +334,10 @@ impl JwksCache {
         }
         let doc = fetched?;
 
-        let mut new_keys: HashMap<String, Arc<DecodingKey>> = HashMap::new();
+        let mut new_keys: HashMap<String, Arc<SigningKey>> = HashMap::new();
         for jwk in doc.keys {
             let Some(kid) = jwk.kid.clone() else { continue };
-            let key = match jwk.kty.as_str() {
-                "RSA" => match (jwk.n.as_deref(), jwk.e.as_deref()) {
-                    (Some(n), Some(e)) => DecodingKey::from_rsa_components(n, e).ok(),
-                    _ => None,
-                },
-                "EC" => match (jwk.x.as_deref(), jwk.y.as_deref()) {
-                    (Some(x), Some(y)) => DecodingKey::from_ec_components(x, y).ok(),
-                    _ => None,
-                },
-                // OKP = Ed25519 (better-auth's default). Dropping these
-                // historically made every Bearer fail kid lookup. An Ed25519
-                // public key is 32 bytes: leave out a JWK whose x is any other
-                // size (jsonwebtoken 10 and later panic when they verify with
-                // a shorter one).
-                "OKP" => jwk
-                    .x
-                    .as_deref()
-                    .filter(|x| URL_SAFE_NO_PAD.decode(x).is_ok_and(|b| b.len() == 32))
-                    .and_then(|x| DecodingKey::from_ed_components(x).ok()),
-                _ => None,
-            };
-            if let Some(k) = key {
+            if let Some(k) = jwk.signing_key() {
                 new_keys.insert(kid, Arc::new(k));
             }
         }
@@ -306,7 +356,10 @@ impl JwksCache {
         if !resp.status().is_success() {
             return Err(AuthError::JwksUnreachable);
         }
-        resp.json().await.map_err(|_| AuthError::JwksUnreachable)
+        let body = fleetify_core::capped::read_capped(resp, JWKS_MAX_BYTES)
+            .await
+            .map_err(|_| AuthError::JwksUnreachable)?;
+        serde_json::from_slice(&body).map_err(|_| AuthError::JwksUnreachable)
     }
 }
 
@@ -350,8 +403,19 @@ pub async fn validate_token(
     if !matches!(alg, Algorithm::EdDSA | Algorithm::RS256 | Algorithm::ES256) {
         return Err(AuthError::Invalid(format!("Disallowed alg: {alg:?}")));
     }
+    // The kid selects a key for one algorithm: a token naming another is
+    // refused here rather than by the signature check.
+    if alg != key.alg {
+        return Err(AuthError::Invalid(format!(
+            "alg {alg:?} doesn't match the key's {:?}",
+            key.alg
+        )));
+    }
     let mut v = Validation::new(alg);
     v.leeway = 60;
+    // Off by default in jsonwebtoken: a token isn't good before its `nbf`,
+    // with the same leeway as `exp`.
+    v.validate_nbf = true;
     v.set_audience(&[cfg.expected_audience.as_str()]);
     v.set_issuer(&[cfg.auth_base.as_str()]);
     // jsonwebtoken treats a claim of the wrong JSON type as absent, and
@@ -359,7 +423,7 @@ pub async fn validate_token(
     // `iss` as well as `exp` keeps a malformed one from skipping its check.
     v.set_required_spec_claims(&["exp", "aud", "iss"]);
 
-    let data = decode::<serde_json::Value>(token, &key, &v).map_err(|e| {
+    let data = decode::<serde_json::Value>(token, &key.key, &v).map_err(|e| {
         use jsonwebtoken::errors::ErrorKind::*;
         match e.kind() {
             ExpiredSignature => AuthError::Expired,
@@ -399,31 +463,49 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
         .fetch_optional(pool)
         .await?
     {
-        let mut changed = false;
-        if let Some(e) = &principal.email {
-            if user.email.as_deref() != Some(e.as_str()) {
-                user.email = Some(e.clone());
-                changed = true;
-            }
-        }
         if let Some(n) = &principal.name {
             if user.name.as_deref() != Some(n.as_str()) {
+                sqlx::query("UPDATE users SET name = ?, updated_at = ? WHERE id = ?")
+                    .bind(n)
+                    .bind(now_rfc3339())
+                    .bind(&user.id)
+                    .execute(pool)
+                    .await?;
                 user.name = Some(n.clone());
-                changed = true;
             }
         }
-        if changed {
-            sqlx::query("UPDATE users SET email = ?, name = ?, updated_at = ? WHERE id = ?")
-                .bind(&user.email)
-                .bind(&user.name)
+        // A new email is saved only when the token doesn't call it
+        // unverified, and only when no other row holds it: emails are unique,
+        // and a sign-in must never fail on one. Either way the user keeps the
+        // email they have.
+        if let Some(e) = &principal.email {
+            if user.email.as_deref() != Some(e.as_str()) && !email_marked_unverified(principal) {
+                let saved = sqlx::query(
+                    "UPDATE users SET email = ?, updated_at = ? WHERE id = ? \
+                     AND NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND id != ?)",
+                )
+                .bind(e)
                 .bind(now_rfc3339())
                 .bind(&user.id)
+                .bind(e)
+                .bind(&user.id)
                 .execute(pool)
-                .await?;
+                .await;
+                match saved {
+                    Ok(done) if done.rows_affected() == 1 => user.email = Some(e.clone()),
+                    Ok(_) => {}
+                    Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
         }
         return Ok(user);
     }
 
+    // The email the new row gets: none when any row holds it already, since
+    // emails are unique (a legacy row this sign-in may not take over, or
+    // another signed-in user's).
+    let mut new_email = principal.email.clone();
     if let Some(email) = &principal.email {
         if let Some(mut legacy) = sqlx::query_as::<_, User>(
             "SELECT * FROM users WHERE email = ? AND external_sub IS NULL",
@@ -432,34 +514,66 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
         .fetch_optional(pool)
         .await?
         {
-            legacy.external_sub = Some(principal.sub.clone());
-            legacy.name = principal.name.clone().or(legacy.name);
-            sqlx::query("UPDATE users SET external_sub = ?, name = ?, updated_at = ? WHERE id = ?")
+            // A token that says its email isn't verified doesn't get the
+            // account that email names: an unverified address may be
+            // someone else's. Tokens without the claim link as before.
+            if email_marked_unverified(principal) {
+                new_email = None;
+            } else {
+                legacy.external_sub = Some(principal.sub.clone());
+                legacy.name = principal.name.clone().or(legacy.name);
+                sqlx::query(
+                    "UPDATE users SET external_sub = ?, name = ?, updated_at = ? WHERE id = ?",
+                )
                 .bind(&legacy.external_sub)
                 .bind(&legacy.name)
                 .bind(now_rfc3339())
                 .bind(&legacy.id)
                 .execute(pool)
                 .await?;
-            return Ok(legacy);
+                return Ok(legacy);
+            }
+        }
+        let taken: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE email = ?")
+            .bind(email)
+            .fetch_optional(pool)
+            .await?;
+        if taken.is_some() {
+            new_email = None;
         }
     }
 
     let id = uuid::Uuid::new_v4().to_string();
     let created_at = now_rfc3339();
-    let insert = sqlx::query(
-        "INSERT INTO users (id, name, email, external_sub, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, NULL)",
-    )
-    .bind(&id)
-    .bind(&principal.name)
-    .bind(&principal.email)
-    .bind(&principal.sub)
-    .bind(&created_at)
-    .execute(pool)
-    .await;
+    let insert = |email: Option<String>| {
+        sqlx::query(
+            "INSERT INTO users (id, name, email, external_sub, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, NULL)",
+        )
+        .bind(id.clone())
+        .bind(principal.name.clone())
+        .bind(email)
+        .bind(principal.sub.clone())
+        .bind(created_at.clone())
+        .execute(pool)
+    };
 
-    match insert {
+    let mut inserted = insert(new_email.clone()).await;
+    if is_unique_violation(&inserted) && new_email.is_some() {
+        // A row took the email since the check above, unless the clash is on
+        // the sub (another request created this user first): no email then,
+        // never a refused sign-in.
+        let by_sub: Option<String> =
+            sqlx::query_scalar("SELECT id FROM users WHERE external_sub = ?")
+                .bind(&principal.sub)
+                .fetch_optional(pool)
+                .await?;
+        if by_sub.is_none() {
+            inserted = insert(None).await;
+        }
+    }
+
+    match inserted {
         Ok(_) => Ok(
             sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = ?")
                 .bind(&id)
@@ -477,6 +591,20 @@ pub async fn resolve_user(principal: &Principal, pool: &SqlitePool) -> anyhow::R
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether `result` failed on a unique index.
+fn is_unique_violation<T>(result: &Result<T, sqlx::Error>) -> bool {
+    matches!(result, Err(sqlx::Error::Database(db)) if db.is_unique_violation())
+}
+
+/// Whether the token says its email isn't verified: an `email_verified`
+/// claim that isn't `true`. A token without the claim says nothing.
+fn email_marked_unverified(principal: &Principal) -> bool {
+    principal
+        .raw_claims
+        .get("email_verified")
+        .is_some_and(|v| v != &serde_json::Value::Bool(true))
 }
 
 pub async fn resolve_user_from_token(
@@ -648,6 +776,41 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_cache_stale_past_the_grace_period_stops_answering() {
+            let ok = server(200, jwks_with("k1")).await;
+            let cache = JwksCache::new(format!("{}/jwks", ok.uri()));
+            assert!(cache.get_signing_key("k1").await.unwrap().is_some());
+
+            // Over a week past its refresh, with the provider still down:
+            // the keys may have been rotated out long ago.
+            let long_ago =
+                Instant::now().checked_sub(JWKS_TTL + JWKS_STALE_GRACE + Duration::from_secs(3600));
+            *cache.fetched_at.write().unwrap() = long_ago;
+            *cache.last_attempt.write().unwrap() = long_ago.map(|t| (t, true));
+            let down = server(503, serde_json::json!({})).await;
+            let cache = JwksCache {
+                url: format!("{}/jwks", down.uri()),
+                ..cache
+            };
+            assert!(matches!(
+                cache.get_signing_key("k1").await,
+                Err(AuthError::JwksUnreachable)
+            ));
+        }
+
+        #[tokio::test]
+        async fn an_oversized_jwks_is_not_read() {
+            let mut doc = jwks_with("k1");
+            doc["padding"] = serde_json::json!("x".repeat(JWKS_MAX_BYTES));
+            let big = server(200, doc).await;
+            let cache = JwksCache::new(format!("{}/jwks", big.uri()));
+            assert!(matches!(
+                cache.get_signing_key("k1").await,
+                Err(AuthError::JwksUnreachable)
+            ));
+        }
+
+        #[tokio::test]
         async fn failures_and_unknown_kids_do_not_refetch_on_every_request() {
             let down = server(503, serde_json::json!({})).await;
             let cache = JwksCache::new(format!("{}/jwks", down.uri()));
@@ -666,6 +829,155 @@ mod tests {
             }
             assert!(cache.get_signing_key("k1").await.unwrap().is_some());
             assert_eq!(ok.received_requests().await.unwrap().len(), 1);
+        }
+    }
+
+    fn principal(sub: &str, email: &str, verified: Option<bool>) -> Principal {
+        let mut claims = serde_json::json!({ "sub": sub, "email": email });
+        if let Some(v) = verified {
+            claims["email_verified"] = serde_json::json!(v);
+        }
+        Principal {
+            sub: sub.into(),
+            email: Some(email.into()),
+            name: None,
+            raw_claims: claims,
+        }
+    }
+
+    async fn email_of(pool: &SqlitePool, id: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT email FROM users WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_user_not_linked_to_the_legacy_row_with_their_email_signs_in_again() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id,name,email,external_sub,created_at) \
+             VALUES ('legacy','Old','a@b.com',NULL,'2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let p = principal("new-sub", "a@b.com", Some(false));
+        let first = resolve_user(&p, &pool).await.unwrap();
+        // Every later request resolves the same user, without taking the
+        // email the legacy row holds.
+        for _ in 0..2 {
+            let again = resolve_user(&p, &pool).await.unwrap();
+            assert_eq!(again.id, first.id);
+        }
+        assert_eq!(email_of(&pool, &first.id).await, None);
+        assert_eq!(email_of(&pool, "legacy").await.as_deref(), Some("a@b.com"));
+    }
+
+    #[tokio::test]
+    async fn a_new_user_whose_email_a_linked_row_holds_signs_in() {
+        for verified in [Some(true), None, Some(false)] {
+            let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+            sqlx::query(
+                "INSERT INTO users (id,name,email,external_sub,created_at) \
+                 VALUES ('a','A','a@b.com','sub-A','2026-01-01T00:00:00Z')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let p = principal("sub-B", "a@b.com", verified);
+            let first = resolve_user(&p, &pool)
+                .await
+                .unwrap_or_else(|e| panic!("email_verified {verified:?}: {e}"));
+            assert_ne!(first.id, "a");
+            let again = resolve_user(&p, &pool).await.unwrap();
+            assert_eq!(again.id, first.id, "email_verified {verified:?}");
+            assert_eq!(email_of(&pool, &first.id).await, None);
+            assert_eq!(email_of(&pool, "a").await.as_deref(), Some("a@b.com"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_known_user_keeps_their_email_when_the_new_one_is_unverified_or_taken() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        for (id, email, sub) in [("u1", "one@b.com", "s1"), ("u2", "two@b.com", "s2")] {
+            sqlx::query(
+                "INSERT INTO users (id,name,email,external_sub,created_at) \
+                 VALUES (?,NULL,?,?,'2026-01-01T00:00:00Z')",
+            )
+            .bind(id)
+            .bind(email)
+            .bind(sub)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // Unverified: not saved.
+        let u = resolve_user(&principal("s1", "new@b.com", Some(false)), &pool)
+            .await
+            .unwrap();
+        assert_eq!(u.id, "u1");
+        assert_eq!(email_of(&pool, "u1").await.as_deref(), Some("one@b.com"));
+        // Another row's email: the old one stays, and the request goes on.
+        for verified in [Some(true), None] {
+            let u = resolve_user(&principal("s1", "two@b.com", verified), &pool)
+                .await
+                .unwrap();
+            assert_eq!(u.id, "u1");
+            assert_eq!(email_of(&pool, "u1").await.as_deref(), Some("one@b.com"));
+        }
+        // A verified new address is saved.
+        resolve_user(&principal("s1", "new@b.com", Some(true)), &pool)
+            .await
+            .unwrap();
+        assert_eq!(email_of(&pool, "u1").await.as_deref(), Some("new@b.com"));
+    }
+
+    #[tokio::test]
+    async fn a_legacy_user_is_linked_only_by_an_email_not_marked_unverified() {
+        for (verified, links) in [
+            (Some(serde_json::json!(false)), false),
+            (Some(serde_json::json!("true")), false),
+            (Some(serde_json::json!(true)), true),
+            // Tokens without the claim link as they did.
+            (None, true),
+        ] {
+            let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+            sqlx::query(
+                "INSERT INTO users (id,name,email,external_sub,created_at) \
+                 VALUES ('legacy','Old','a@b.com',NULL,'2026-01-01T00:00:00Z')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let mut claims = serde_json::json!({ "sub": "new-sub", "email": "a@b.com" });
+            if let Some(v) = &verified {
+                claims["email_verified"] = v.clone();
+            }
+            let principal = Principal {
+                sub: "new-sub".into(),
+                email: Some("a@b.com".into()),
+                name: None,
+                raw_claims: claims,
+            };
+            let user = resolve_user(&principal, &pool).await;
+            if links {
+                assert_eq!(user.unwrap().id, "legacy", "email_verified {verified:?}");
+            } else {
+                // Not linked: a user of its own, who can still sign in.
+                assert_ne!(
+                    user.unwrap().id,
+                    "legacy",
+                    "email_verified {verified:?} linked the legacy user"
+                );
+                let sub: Option<String> =
+                    sqlx::query_scalar("SELECT external_sub FROM users WHERE id = 'legacy'")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(sub, None, "email_verified {verified:?}");
+            }
         }
     }
 

@@ -2,6 +2,9 @@
 //! (Phase 1b: auth + auth IPC). `setup` starts the embedded backend and the
 //! main window.
 
+// Every `unsafe` block says why it is sound.
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod shell;
 
 // The app's commands, by name: its ACL manifest. build.rs compiles this file
@@ -301,20 +304,37 @@ pub fn run() {
             // already-dead X resources, not corrupt state.
             #[cfg(target_os = "linux")]
             {
+                /// Xlib calls this with the display and the error. It must not
+                /// unwind into C: `eprintln!` panics when stderr is closed, and
+                /// a panic out of an `extern "C"` function aborts the app, so
+                /// it writes with `writeln!` and drops the result.
                 unsafe extern "C" fn fleet_x_error_handler(
                     _dpy: *mut x11_dl::xlib::Display,
                     ev: *mut x11_dl::xlib::XErrorEvent,
                 ) -> std::os::raw::c_int {
                     if !ev.is_null() {
+                        // SAFETY: Xlib passes a pointer to the XErrorEvent it
+                        // reports, valid for this call; it was checked for
+                        // null, and it's only read.
                         let e = unsafe { &*ev };
-                        eprintln!(
+                        use std::io::Write as _;
+                        let _ = writeln!(
+                            std::io::stderr(),
                             "[X-ERROR] code={} request={} minor={} resource={:#x} (suppressed)",
-                            e.error_code, e.request_code, e.minor_code, e.resourceid
+                            e.error_code,
+                            e.request_code,
+                            e.minor_code,
+                            e.resourceid
                         );
                     }
                     0
                 }
                 if let Ok(xl) = x11_dl::xlib::Xlib::open() {
+                    // SAFETY: XSetErrorHandler takes a function with the C
+                    // signature Xlib calls, which fleet_x_error_handler has;
+                    // the function lives for the whole process. `xl` is
+                    // dropped after the call, but the handler is a plain
+                    // function in this binary, not in the loaded library.
                     unsafe { (xl.XSetErrorHandler)(Some(fleet_x_error_handler)) };
                 }
             }
@@ -468,7 +488,7 @@ pub fn run() {
                 app_url.clone(),
                 app_page_loaded.clone(),
             ))
-            .on_navigation(shell::startup_window::guard_main_navigation)
+            .on_navigation(shell::startup_window::guard_main_navigation(app_url.clone()))
             .title("Fleetify")
             // Open at the size of the screen the app will show: the last
             // size the window had (window_set_size keeps it), so a launch
@@ -964,7 +984,7 @@ mod tests {
                 .expect("the main window is built");
         assert!(
             source[builder..built].contains(&format!(
-                ".on_navigation(shell::startup_window::{})",
+                ".on_navigation(shell::startup_window::{}(app_url.clone()))",
                 "guard_main_navigation"
             )),
             "the main window's builder must install guard_main_navigation"

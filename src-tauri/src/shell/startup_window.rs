@@ -210,17 +210,70 @@ fn record_page_load(
 /// time a page of the app at `app_url` finishes loading, as
 /// [`AppLoadGuard`] tells it, and marks the app loaded (`APP_LOADED`). A
 /// signal sent before anyone waits is kept, so an early load is never missed.
+///
+/// It also keeps the window's top-level page on the app: once the app has
+/// loaded, a page of another origin that starts loading in the window
+/// ([`page_left_the_app`]) is replaced by the app at once, and a web link is
+/// handed to the system browser. Unlike the navigation handler, this sees the
+/// window's own page only, never the Preview pane's frames.
 pub fn signal_app_page_loaded(
     app_url: Url,
     app_page_loaded: Arc<Notify>,
 ) -> impl Fn(WebviewWindow, PageLoadPayload<'_>) + Send + Sync + 'static {
     let guard = AppLoadGuard::default();
-    move |_window, payload| {
+    move |window, payload| {
         let app_page = is_app_page(payload.url(), &app_url);
         if record_page_load(&guard, &APP_LOADED, payload.event(), app_page) {
             app_page_loaded.notify_one();
         }
+        let loaded = APP_LOADED.load(Ordering::SeqCst);
+        if let Some(left) = page_left_the_app(payload.url(), &app_url, payload.event(), loaded) {
+            tracing::warn!(
+                scheme = payload.url().scheme(),
+                "the main window left the app; loading the app again"
+            );
+            if let Err(e) = window.navigate(app_url.clone()) {
+                tracing::error!("couldn't load the app again in the main window: {e}");
+            }
+            if let LeftTheApp::ForLink(link) = left {
+                if let Err(e) = fleetify_backend::open_external::open_url(link.as_str()) {
+                    tracing::warn!("couldn't open the link the window was sent to: {e}");
+                }
+            }
+        }
     }
+}
+
+/// The main window's page left the app ([`page_left_the_app`]).
+#[derive(Debug, PartialEq)]
+pub enum LeftTheApp {
+    /// For a web link, which the system browser opens instead.
+    ForLink(Url),
+    /// For anything else, which nothing opens.
+    Elsewhere,
+}
+
+/// Whether a page-load `event` for `page` in the main window means its
+/// top-level page left the app at `app_url`: a load that started, once the
+/// app has loaded (`app_loaded`), of a page on another origin. The app's own
+/// pages, and `about:` pages, don't count; neither does anything before the
+/// app has loaded (the placeholder, a failed first load).
+pub fn page_left_the_app(
+    page: &Url,
+    app_url: &Url,
+    event: PageLoadEvent,
+    app_loaded: bool,
+) -> Option<LeftTheApp> {
+    if !app_loaded || !matches!(event, PageLoadEvent::Started) {
+        return None;
+    }
+    if is_app_page(page, app_url) || page.scheme() == "about" {
+        return None;
+    }
+    Some(match page.scheme() {
+        "http" | "https" | "mailto" => LeftTheApp::ForLink(page.clone()),
+        _ => LeftTheApp::Elsewhere,
+    })
 }
 
 /// True when `url` is the placeholder page: any URL on its scheme
@@ -238,17 +291,69 @@ pub fn is_placeholder_url(url: &Url) -> bool {
 }
 
 /// Whether the main window may navigate to `url`: anywhere but the
-/// placeholder once the app has loaded (`app_loaded`). It denies nothing
-/// else: WebKitGTK and WKWebView ask about the main webview's iframes too,
-/// and an allowlist would block the Preview pane's.
+/// placeholder once the app has loaded (`app_loaded`), and never to a local
+/// file (`file:`), which nothing in the app or its Preview pane loads.
+/// WebKitGTK and WKWebView ask about the main webview's iframes too, and a
+/// stricter allowlist would block what the Preview pane's pages frame: the
+/// window's own page is kept on the app by [`page_left_the_app`] instead.
 pub fn allow_main_navigation(url: &Url, app_loaded: bool) -> bool {
-    !(app_loaded && is_placeholder_url(url))
+    !(app_loaded && is_placeholder_url(url)) && url.scheme() != "file"
 }
 
-/// The main window's navigation handler: [`allow_main_navigation`], with
-/// whether the app has loaded in the window yet (`APP_LOADED`).
-pub fn guard_main_navigation(url: &Url) -> bool {
-    allow_main_navigation(url, APP_LOADED.load(Ordering::SeqCst))
+/// What the main window's navigation handler does with a navigation.
+#[derive(Debug, PartialEq)]
+pub enum MainNavigation {
+    Allow,
+    Deny,
+    /// Deny it, and open the link in the system browser.
+    OpenInBrowser(Url),
+}
+
+/// What the main window does with a navigation to `url`, the app being at
+/// `app_url` and loaded or not (`app_loaded`). `top_level_only` says the
+/// engine asks about the window's own page only, as WebView2 does (wry hooks
+/// NavigationStarting there). Then, once the app has loaded, the page stays
+/// on the app's origin (and `about:` pages): a web link goes to the system
+/// browser instead, anything else nowhere. Where the engine asks about the
+/// Preview pane's frames too (WebKitGTK, WKWebView), only
+/// [`allow_main_navigation`] applies, and [`page_left_the_app`] keeps the
+/// window's own page on the app.
+pub fn main_navigation(
+    url: &Url,
+    app_url: &Url,
+    app_loaded: bool,
+    top_level_only: bool,
+) -> MainNavigation {
+    if !allow_main_navigation(url, app_loaded) {
+        return MainNavigation::Deny;
+    }
+    if !top_level_only || !app_loaded || is_app_page(url, app_url) || url.scheme() == "about" {
+        return MainNavigation::Allow;
+    }
+    match url.scheme() {
+        "http" | "https" | "mailto" => MainNavigation::OpenInBrowser(url.clone()),
+        _ => MainNavigation::Deny,
+    }
+}
+
+/// The main window's navigation handler for the app at `app_url`:
+/// [`main_navigation`], with whether the app has loaded in the window yet
+/// (`APP_LOADED`), and the engine's handler seeing only the window's own page
+/// on Windows.
+pub fn guard_main_navigation(app_url: Url) -> impl Fn(&Url) -> bool + Send + 'static {
+    move |url| {
+        let loaded = APP_LOADED.load(Ordering::SeqCst);
+        match main_navigation(url, &app_url, loaded, cfg!(windows)) {
+            MainNavigation::Allow => true,
+            MainNavigation::Deny => false,
+            MainNavigation::OpenInBrowser(link) => {
+                if let Err(e) = fleetify_backend::open_external::open_url(link.as_str()) {
+                    tracing::warn!("couldn't open the link the window was sent to: {e}");
+                }
+                false
+            }
+        }
+    }
 }
 
 /// The backend's start as the startup task sees it: `reported` is the last
@@ -1324,6 +1429,102 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn where_the_handler_sees_only_the_windows_page_a_foreign_page_never_loads() {
+        // Windows: wry hooks NavigationStarting, which fires for the
+        // window's own page only.
+        let app = url("http://127.0.0.1:8765/");
+        let nav = |page: &str, loaded| main_navigation(&url(page), &app, loaded, true);
+        for own in [
+            "http://127.0.0.1:8765/settings",
+            "blob:http://127.0.0.1:8765/0b8e1c2a-1111-2222-3333-444455556666",
+            "about:blank",
+        ] {
+            assert_eq!(nav(own, true), MainNavigation::Allow, "{own}");
+        }
+        for link in [
+            "https://phish.example/login",
+            "http://localhost:5173/",
+            "mailto:a@b.com",
+        ] {
+            assert_eq!(
+                nav(link, true),
+                MainNavigation::OpenInBrowser(url(link)),
+                "{link}"
+            );
+        }
+        assert_eq!(nav("data:text/html,hi", true), MainNavigation::Deny);
+        assert_eq!(nav("file:///etc/passwd", true), MainNavigation::Deny);
+        // Before the app has loaded: the placeholder, then the app.
+        assert_eq!(nav(PLACEHOLDER_URL, false), MainNavigation::Allow);
+        assert_eq!(nav("http://127.0.0.1:8765/", false), MainNavigation::Allow);
+        assert_eq!(nav(PLACEHOLDER_URL, true), MainNavigation::Deny);
+    }
+
+    #[test]
+    fn where_the_handler_sees_frames_too_only_the_placeholder_and_files_are_refused() {
+        // WebKitGTK and WKWebView ask about the Preview pane's frames too.
+        let app = url("http://127.0.0.1:8765/");
+        let nav = |page: &str, loaded| main_navigation(&url(page), &app, loaded, false);
+        for frame in [
+            "http://localhost:5173/",
+            "https://www.youtube.com/embed/x",
+            "about:srcdoc",
+        ] {
+            assert_eq!(nav(frame, true), MainNavigation::Allow, "{frame}");
+        }
+        assert_eq!(nav(PLACEHOLDER_URL, true), MainNavigation::Deny);
+        assert_eq!(nav("file:///etc/passwd", true), MainNavigation::Deny);
+    }
+
+    #[test]
+    fn the_guard_denies_local_files() {
+        for app_loaded in [false, true] {
+            assert!(!allow_main_navigation(
+                &url("file:///etc/passwd"),
+                app_loaded
+            ));
+        }
+    }
+
+    #[test]
+    fn once_loaded_the_windows_own_page_stays_on_the_app() {
+        let app = url("http://127.0.0.1:8765/");
+        let left = |page: &str, event, loaded| page_left_the_app(&url(page), &app, event, loaded);
+        // Its own pages, a reload included, and about: pages.
+        for own in [
+            "http://127.0.0.1:8765/",
+            "http://127.0.0.1:8765/settings#privacy",
+            "about:blank",
+        ] {
+            assert_eq!(left(own, PageLoadEvent::Started, true), None, "{own}");
+        }
+        // Another origin: a web link goes to the browser, the rest nowhere.
+        assert_eq!(
+            left("https://phish.example/login", PageLoadEvent::Started, true),
+            Some(LeftTheApp::ForLink(url("https://phish.example/login")))
+        );
+        assert_eq!(
+            left("http://127.0.0.1:9999/", PageLoadEvent::Started, true),
+            Some(LeftTheApp::ForLink(url("http://127.0.0.1:9999/")))
+        );
+        assert_eq!(
+            left("data:text/html,hi", PageLoadEvent::Started, true),
+            Some(LeftTheApp::Elsewhere)
+        );
+        // Before the app has loaded (the placeholder, the first load), and
+        // on a Finished, nothing happens.
+        assert_eq!(
+            left("https://phish.example/", PageLoadEvent::Started, false),
+            None
+        );
+        assert_eq!(left(PLACEHOLDER_URL, PageLoadEvent::Started, false), None);
+        assert_eq!(
+            left("https://phish.example/", PageLoadEvent::Finished, true),
+            None
+        );
     }
 
     #[test]

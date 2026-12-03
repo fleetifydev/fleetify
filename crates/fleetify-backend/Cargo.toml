@@ -10,6 +10,10 @@ fleetify-core = { workspace = true, features = ["tokio", "tls"] }
 tokio.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 axum.workspace = true
+# `serve_connections`: axum's own `serve` sets no timer, so it has no header
+# read timeout. Both are already in the tree through axum, with these features.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

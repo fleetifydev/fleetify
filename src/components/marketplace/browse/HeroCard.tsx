@@ -16,6 +16,7 @@ import { Package } from "lucide-react";
 import type { CatalogPlugin } from "@/types/plugin";
 import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
 import { installFor, usePluginStore } from "@/stores/plugin-store";
+import { inlinePluginIcon } from "@/lib/plugin-icon";
 
 export function HeroCard({
   plugin, onOpen, onInstall,
@@ -160,9 +161,9 @@ export function HeroCard({
         position: "relative", zIndex: 1,
         boxShadow: "0 10px 30px rgba(0,0,0,0.25), 0 0 0 1px rgba(255,255,255,0.04) inset",
       }}>
-        {plugin.manifest.icon ? (
+        {inlinePluginIcon(plugin.manifest.icon) ? (
           <img
-            src={plugin.manifest.icon}
+            src={inlinePluginIcon(plugin.manifest.icon)}
             alt=""
             referrerPolicy="no-referrer"
             style={{ width: 60, height: 60, objectFit: "contain" }}

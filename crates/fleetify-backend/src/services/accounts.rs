@@ -129,6 +129,53 @@ pub async fn get(pool: &SqlitePool, account_id: &str) -> Result<Option<Account>,
     Ok(row)
 }
 
+/// The managed account `account_id`, if `user_id` may act on it: one of
+/// theirs, or an unclaimed one (`user_id` NULL), which [`list`] shows every
+/// user. Another user's account is [`AccountError::NotFound`], as is an id
+/// no row has.
+async fn owned(
+    pool: &SqlitePool,
+    account_id: &str,
+    user_id: &str,
+) -> Result<Account, AccountError> {
+    let acc = get(pool, account_id).await?.ok_or(AccountError::NotFound)?;
+    match acc.user_id.as_deref() {
+        Some(owner) if owner != user_id => Err(AccountError::NotFound),
+        _ => Ok(acc),
+    }
+}
+
+/// Whether `name` is one folder name an account dir may have: not empty, not
+/// `.` or `..`, and with no path separator or `:` (which Windows could read
+/// as a drive). Joined to the home folder or the accounts folder, it stays
+/// inside it.
+fn is_one_folder(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
+/// Whether a session of `user_id` may run on `account_id`: the System
+/// account (`None`, empty or [`SYSTEM_ACCOUNT_ID`]), a config dir in the
+/// home folder (`dir:<name>`, one folder name, with no `:` that Windows could
+/// read as a drive), or a managed account
+/// [`owned`] by the user. Anything else is [`AccountError::NotFound`].
+pub async fn usable_by(
+    pool: &SqlitePool,
+    account_id: Option<&str>,
+    user_id: &str,
+) -> Result<(), AccountError> {
+    let Some(id) = account_id.filter(|id| !is_system(Some(id))) else {
+        return Ok(());
+    };
+    if let Some(name) = id.strip_prefix(DISCOVERED_PREFIX) {
+        return if is_one_folder(name) {
+            Ok(())
+        } else {
+            Err(AccountError::NotFound)
+        };
+    }
+    owned(pool, id, user_id).await.map(|_| ())
+}
+
 /// Resolve a session's `account_id` to a CLI HOME override — used ONLY by the
 /// antigravity bridge for its in-process disk reads. `None` for System, a
 /// NULL/unknown id, an HTTP account, or a config-dir agent (which isolates via
@@ -186,6 +233,9 @@ pub async fn resolve_env(
     let id = effective.as_str();
     // Discovered on-disk config dir: `dir:.claude-2` → CLAUDE_CONFIG_DIR.
     if let Some(name) = id.strip_prefix(DISCOVERED_PREFIX) {
+        if !is_one_folder(name) {
+            return Vec::new();
+        }
         if let Some((env_var, _)) = config_dir_spec(provider_id) {
             let dir = fleetify_core::user_home().join(name);
             return vec![(env_var.to_string(), dir.to_string_lossy().into_owned())];
@@ -239,9 +289,14 @@ pub fn login_target(
     account_id: Option<&str>,
 ) -> Option<(PathBuf, Vec<(String, String)>)> {
     let id = account_id.filter(|a| !is_system(Some(a)))?;
+    // Each name joined to a folder is one folder name, so the result stays
+    // in it: the shell creates this folder for a login.
     let home = match id.strip_prefix(DISCOVERED_PREFIX) {
-        Some(name) => fleetify_core::user_home().join(name),
-        None => account_home_dir(provider_id, id),
+        Some(name) if is_one_folder(name) => fleetify_core::user_home().join(name),
+        None if is_one_folder(id) && is_one_folder(provider_id) => {
+            account_home_dir(provider_id, id)
+        }
+        _ => return None,
     };
     let env = account_dir_env(provider_id, &home);
     Some((home, env))
@@ -572,11 +627,18 @@ pub async fn create(
     })
 }
 
-/// Rename an account. The System account cannot be renamed.
-pub async fn rename(pool: &SqlitePool, account_id: &str, label: &str) -> Result<(), AccountError> {
+/// Rename `user_id`'s account ([`owned`]). The System account cannot be
+/// renamed.
+pub async fn rename(
+    pool: &SqlitePool,
+    account_id: &str,
+    label: &str,
+    user_id: &str,
+) -> Result<(), AccountError> {
     if is_system(Some(account_id)) {
         return Err(AccountError::SystemImmutable);
     }
+    owned(pool, account_id, user_id).await?;
     let res = sqlx::query("UPDATE accounts SET label = ? WHERE id = ?")
         .bind(label.trim())
         .bind(account_id)
@@ -599,15 +661,20 @@ async fn sessions_using(pool: &SqlitePool, account_id: &str) -> Result<usize, Ac
     Ok(n as usize)
 }
 
-/// Delete an account. Refuses (`InUse`) when a live session references it
-/// unless `force`, in which case those sessions fall back to System
-/// (`account_id = NULL`). Removes the CLI home dir; the HTTP keychain entry is
-/// cleared shell-side by the IPC caller.
-pub async fn delete(pool: &SqlitePool, account_id: &str, force: bool) -> Result<(), AccountError> {
+/// Delete `user_id`'s account ([`owned`]). Refuses (`InUse`) when a live
+/// session references it unless `force`, in which case those sessions fall
+/// back to System (`account_id = NULL`). Removes the CLI home dir; the HTTP
+/// keychain entry is cleared shell-side by the IPC caller.
+pub async fn delete(
+    pool: &SqlitePool,
+    account_id: &str,
+    user_id: &str,
+    force: bool,
+) -> Result<(), AccountError> {
     if is_system(Some(account_id)) {
         return Err(AccountError::SystemImmutable);
     }
-    let acc = get(pool, account_id).await?.ok_or(AccountError::NotFound)?;
+    let acc = owned(pool, account_id, user_id).await?;
 
     let in_use = sessions_using(pool, account_id).await?;
     if in_use > 0 {
@@ -643,15 +710,17 @@ pub async fn delete(pool: &SqlitePool, account_id: &str, force: bool) -> Result<
     Ok(())
 }
 
-/// Make `account_id` the provider's default. Works for ANY account — System,
-/// a discovered `dir:.claude-2`, or a managed uuid — by upserting the
-/// per-provider override row (one per user+provider).
+/// Make `account_id` the provider's default. Works for ANY account the user
+/// may use ([`usable_by`]) — System, a discovered `dir:.claude-2`, or one of
+/// their managed accounts — by upserting the per-provider override row (one
+/// per user+provider).
 pub async fn set_default(
     pool: &SqlitePool,
     provider_id: &str,
     account_id: &str,
     user_id: &str,
 ) -> Result<(), AccountError> {
+    usable_by(pool, Some(account_id), user_id).await?;
     sqlx::query(
         "INSERT INTO provider_default_account (user_id, provider_id, account_id) \
          VALUES (?, ?, ?) \
@@ -690,7 +759,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         std::fs::write(home.join(".claude/.credentials.json"), "{}").unwrap();
         insert("acc-ok", home.to_string_lossy().into_owned()).await;
-        delete(&pool, "acc-ok", false).await.unwrap();
+        delete(&pool, "acc-ok", "u1", false).await.unwrap();
         assert!(!home.exists(), "the sign-in is gone with the account");
         assert!(get(&pool, "acc-ok").await.unwrap().is_none());
 
@@ -700,7 +769,7 @@ mod tests {
             dir.path().join("never-made").to_string_lossy().into_owned(),
         )
         .await;
-        delete(&pool, "acc-gone", false).await.unwrap();
+        delete(&pool, "acc-gone", "u1", false).await.unwrap();
 
         #[cfg(unix)]
         {
@@ -712,7 +781,7 @@ mod tests {
             let removable = std::fs::create_dir(home.join("probe")).is_ok();
             if !removable {
                 insert("acc-stuck", home.to_string_lossy().into_owned()).await;
-                let err = delete(&pool, "acc-stuck", false).await.unwrap_err();
+                let err = delete(&pool, "acc-stuck", "u1", false).await.unwrap_err();
                 assert!(matches!(err, AccountError::Io(_)), "{err}");
                 assert!(
                     get(&pool, "acc-stuck").await.unwrap().is_some(),
@@ -876,5 +945,114 @@ mod tests {
             resolve_env(&pool, "claude-code", Some("acc1"), "u1").await,
             vec![("CLAUDE_CONFIG_DIR".to_string(), "/tmp/acc1".to_string())]
         );
+    }
+
+    async fn pool_with_accounts() -> sqlx::SqlitePool {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        for (id, user) in [
+            ("acc-u1", Some("u1")),
+            ("acc-u2", Some("u2")),
+            ("acc-old", None),
+        ] {
+            sqlx::query(
+                "INSERT INTO accounts (id,user_id,provider_id,label,kind,home_dir,is_default,created_at) \
+                 VALUES (?,?,'openai','L','http',NULL,0,'2026-01-01T00:00:00Z')",
+            )
+            .bind(id)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool
+    }
+
+    #[tokio::test]
+    async fn another_users_account_cant_be_renamed_deleted_or_made_main() {
+        let pool = pool_with_accounts().await;
+        assert!(matches!(
+            rename(&pool, "acc-u2", "Mine now", "u1").await,
+            Err(AccountError::NotFound)
+        ));
+        assert!(matches!(
+            delete(&pool, "acc-u2", "u1", true).await,
+            Err(AccountError::NotFound)
+        ));
+        assert!(matches!(
+            set_default(&pool, "openai", "acc-u2", "u1").await,
+            Err(AccountError::NotFound)
+        ));
+        let row = get(&pool, "acc-u2").await.unwrap().expect("still there");
+        assert_eq!(row.label, "L");
+        assert_eq!(default_account_id(&pool, "openai", "u1").await, None);
+
+        // The owner can, and so can anyone with an unclaimed one.
+        rename(&pool, "acc-u2", "Work", "u2").await.unwrap();
+        set_default(&pool, "openai", "acc-old", "u1").await.unwrap();
+        delete(&pool, "acc-u2", "u2", false).await.unwrap();
+        delete(&pool, "acc-old", "u1", false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_account_dir_is_one_folder_wherever_it_is_used() {
+        let pool = pool_with_accounts().await;
+        let bad = [
+            "dir:", "dir:.", "dir:..", "dir:../x", "dir:a/b", "dir:a\\b", "dir:C:x",
+        ];
+        for id in bad {
+            assert!(login_target("claude-code", Some(id)).is_none(), "{id}");
+            assert!(
+                resolve_env(&pool, "claude-code", Some(id), "u1")
+                    .await
+                    .is_empty(),
+                "{id}"
+            );
+        }
+        // A managed account's id is a folder name too.
+        for id in ["..", "../x", "a/b", "C:x"] {
+            assert!(login_target("opencode", Some(id)).is_none(), "{id}");
+        }
+        assert!(login_target("claude-code", Some("dir:.claude-2")).is_some());
+        assert!(
+            !resolve_env(&pool, "claude-code", Some("dir:.claude-2"), "u1")
+                .await
+                .is_empty()
+        );
+        assert!(login_target("opencode", Some("2f1c0c2e-acc0-4d1e-9a51-0e6f3c0b2a11")).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_session_can_use_only_its_users_accounts() {
+        let pool = pool_with_accounts().await;
+        for usable in [
+            None,
+            Some(""),
+            Some(SYSTEM_ACCOUNT_ID),
+            Some("acc-u1"),
+            Some("acc-old"),
+            Some("dir:.claude-2"),
+        ] {
+            assert!(usable_by(&pool, usable, "u1").await.is_ok(), "{usable:?}");
+        }
+        for refused in [
+            "acc-u2",
+            "no-such-account",
+            "dir:",
+            "dir:..",
+            "dir:.",
+            "dir:../.claude",
+            "dir:a/b",
+            "dir:a\\b",
+            "dir:C:x",
+            "dir:a:b",
+        ] {
+            assert!(
+                matches!(
+                    usable_by(&pool, Some(refused), "u1").await,
+                    Err(AccountError::NotFound)
+                ),
+                "{refused}"
+            );
+        }
     }
 }

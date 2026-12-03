@@ -19,6 +19,7 @@ import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel, totalDeclaredComponents } fro
 import { InstallDialog } from "../install/InstallDialog";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { BackupNotices, RecentBackups, UpdateReviewDialog } from "../install/InventoryReview";
+import { inlinePluginIcon } from "@/lib/plugin-icon";
 
 interface Props {
   onOpenDetail: (source_id: string, plugin_path: string) => void;
@@ -184,9 +185,9 @@ function InstalledRow({
         border: "1px solid var(--sidebar-border)",
         display: "flex", alignItems: "center", justifyContent: "center",
       }}>
-        {install.manifest.icon ? (
+        {inlinePluginIcon(install.manifest.icon) ? (
           <img
-            src={install.manifest.icon}
+            src={inlinePluginIcon(install.manifest.icon)}
             alt=""
             referrerPolicy="no-referrer"
             style={{ width: 18, height: 18, objectFit: "contain" }}
@@ -205,7 +206,7 @@ function InstalledRow({
           size={14}
           style={{
             color: "#333",
-            display: install.manifest.icon ? "none" : "flex",
+            display: inlinePluginIcon(install.manifest.icon) ? "none" : "flex",
           }}
         />
       </div>

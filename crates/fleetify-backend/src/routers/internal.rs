@@ -24,6 +24,7 @@
 //! sidecar's way to the caller session's memory (`recall` and `remember`),
 //! with the same secret and the caller's session id.
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -79,6 +80,15 @@ fn check_internal_secret(headers: &HeaderMap, secret: &str) -> Result<(), ApiErr
     Ok(())
 }
 
+/// A JSON body, parsed once the handler has checked the secret. The routes
+/// here take the raw body rather than axum's `Json`, which parsed it before
+/// the handler ran: a request without the secret is refused before anything
+/// it sent is parsed. A body that isn't the JSON the route takes is a 400.
+fn json_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice(body)
+        .map_err(|e| ApiError::BadRequest(format!("invalid JSON body: {e}")))
+}
+
 /// The caller's session, resolved as `spawn` resolves it: an empty id is a
 /// 400, an id no session has a 404.
 async fn caller_session(st: &AppState, caller_session_id: &str) -> Result<Session, ApiError> {
@@ -127,9 +137,10 @@ struct MemoryListQuery {
 async fn memory_create(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<MemoryCreateBody>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     check_internal_secret(&headers, &st.internal_secret)?;
+    let b: MemoryCreateBody = json_body(&body)?;
     let caller = caller_session(&st, &b.caller_session_id).await?;
     let note = add_session_memory(
         &st.auth.pool,
@@ -158,21 +169,45 @@ async fn memory_list(
     Ok(Json(Value::Array(notes)))
 }
 
-/// Loopback-only: list every HTTP provider account (the ones whose API key
-/// lives in the OS keychain). The Tauri shell calls this during
+/// Query for `GET /api/internal/accounts/http`: the signed-in user's OIDC
+/// `sub`, which the shell knows.
+#[derive(Deserialize)]
+struct HttpAccountsQuery {
+    #[serde(default)]
+    sub: String,
+}
+
+/// Loopback-only: list the signed-in user's HTTP provider accounts (the ones
+/// whose API key lives in the OS keychain), and the unclaimed ones every user
+/// sees (`accounts::list`). The Tauri shell calls this during
 /// `reload_backend` to learn which `(provider_id, account_id)` keychain
 /// entries to read and push back as labeled keys. Returns metadata only — no
-/// secrets (the shell already holds the keychain). Spans all users; the
-/// keychain lookup naturally scopes to what actually exists.
+/// secrets (the shell already holds the keychain). No `sub`, or one no user
+/// here has, lists nothing: another user's accounts never go into the key
+/// cache.
 async fn http_accounts(
     State(st): State<AppState>,
     headers: HeaderMap,
+    Query(q): Query<HttpAccountsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     // Shell-only: the sidecars' secret doesn't open it.
     check_internal_secret(&headers, &st.shell_secret)?;
+    let sub = q.sub.trim();
+    let user_id: Option<String> = if sub.is_empty() {
+        None
+    } else {
+        sqlx::query_scalar("SELECT id FROM users WHERE external_sub = ?")
+            .bind(sub)
+            .fetch_optional(&st.auth.pool)
+            .await?
+    };
+    let Some(user_id) = user_id else {
+        return Ok(Json(json!({ "accounts": [] })));
+    };
     let rows = sqlx::query_as::<_, crate::models::account::Account>(
-        "SELECT * FROM accounts WHERE kind = 'http'",
+        "SELECT * FROM accounts WHERE kind = 'http' AND (user_id = ? OR user_id IS NULL)",
     )
+    .bind(&user_id)
     .fetch_all(&st.auth.pool)
     .await?;
     // The default ("main") account lives in the per-provider override table, not
@@ -181,9 +216,11 @@ async fn http_accounts(
     let mut accounts: Vec<Value> = Vec::with_capacity(rows.len());
     for a in rows {
         let default_id: Option<String> = sqlx::query_scalar(
-            "SELECT account_id FROM provider_default_account WHERE provider_id = ? LIMIT 1",
+            "SELECT account_id FROM provider_default_account \
+             WHERE provider_id = ? AND user_id = ? LIMIT 1",
         )
         .bind(&a.provider_id)
+        .bind(&user_id)
         .fetch_optional(&st.auth.pool)
         .await
         .ok()
@@ -206,11 +243,17 @@ async fn http_accounts(
 async fn providers_reload(
     State(st): State<AppState>,
     headers: HeaderMap,
-    body: Option<Json<Value>>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     // Shell-only: the sidecars' secret doesn't open it.
     check_internal_secret(&headers, &st.shell_secret)?;
-    if let Some(Json(v)) = body {
+    // An empty body is a ping.
+    let body: Option<Value> = if body.is_empty() {
+        None
+    } else {
+        Some(json_body(&body)?)
+    };
+    if let Some(v) = body {
         if let Some(obj) = v.get("keys").and_then(|k| k.as_object()) {
             let map: std::collections::HashMap<String, String> = obj
                 .iter()
@@ -258,11 +301,11 @@ async fn providers_reload(
 async fn routing_reload(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(setup): Json<crate::services::routing::setup::RoutingSetup>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    // Shell-only, compared in constant time: the sidecars' secret doesn't
-    // open it.
+    // Shell-only: the sidecars' secret doesn't open it.
     check_internal_secret(&headers, &st.shell_secret)?;
+    let setup: crate::services::routing::setup::RoutingSetup = json_body(&body)?;
 
     st.routing.reload_from_setup(setup);
     Ok(Json(json!({ "ok": true })))
@@ -309,7 +352,7 @@ struct SpawnBody {
 async fn spawn(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<SpawnBody>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let presented = headers
         .get("x-fleet-internal")
@@ -318,6 +361,7 @@ async fn spawn(
     if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(ApiError::Forbidden("internal-secret mismatch".into()));
     }
+    let b: SpawnBody = json_body(&body)?;
 
     let SpawnBody {
         caller_session_id,
@@ -403,7 +447,7 @@ async fn spawn(
 async fn dispatch(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<DispatchBody>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     // Auth: only the loopback secret. Constant-time string compare so a
     // timing attack against a known-prefix can't probe the secret.
@@ -414,6 +458,7 @@ async fn dispatch(
     if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(ApiError::Forbidden("internal-secret mismatch".into()));
     }
+    let b: DispatchBody = json_body(&body)?;
 
     // Resolve + guard + spawn now live in services::dispatch_exec so the Fleet
     // Hub delegation can reuse the exact same path. This endpoint is a thin
@@ -479,7 +524,7 @@ struct PermissionPromptBody {
 async fn permission_prompt(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<PermissionPromptBody>,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let presented = headers
         .get("x-fleet-internal")
@@ -488,6 +533,7 @@ async fn permission_prompt(
     if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(ApiError::Forbidden("internal-secret mismatch".into()));
     }
+    let b: PermissionPromptBody = json_body(&body)?;
     let sid = b.caller_session_id.trim();
     let tool = b.tool_name.trim();
     if sid.is_empty() || tool.is_empty() {
@@ -543,10 +589,13 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
     // The PermissionSession is registered by chat.rs when the user's WS opens.
     // If it never opened (or already closed) we have nowhere to surface the
     // dialog, so default to deny (safer than silently allow).
+    // A turn the Fleet dispatched registers its own handler, which asks
+    // every window subscribed to the session.
     let handler = {
         let guard = st.permission_registry.lock().await;
         guard.get(sid).cloned()
-    };
+    }
+    .or_else(|| crate::services::dispatch_prompts::claude_handler(sid));
     let Some(handler) = handler else {
         tracing::warn!(
             target: "perm",
@@ -1847,5 +1896,164 @@ mod tests {
             .unwrap();
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["ok"], true);
+    }
+
+    /// The routes that take a JSON body.
+    const BODY_ROUTES: [&str; 6] = [
+        "/api/internal/dispatch",
+        "/api/internal/spawn",
+        "/api/internal/memory",
+        "/api/internal/permission_prompt",
+        "/api/internal/routing/reload",
+        "/api/internal/providers/reload",
+    ];
+
+    #[tokio::test]
+    async fn a_request_without_the_secret_is_refused_before_its_body_is_parsed() {
+        let (app, _pool, _sm) = build_app("s").await;
+        for uri in BODY_ROUTES {
+            for secret in [None, Some("wrong")] {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json");
+                if let Some(secret) = secret {
+                    req = req.header("X-Fleet-Internal", secret);
+                }
+                let resp = app
+                    .clone()
+                    .oneshot(req.body(Body::from("{not json")).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), 403, "{uri}, secret {secret:?}");
+            }
+            // With the route's secret (the shell's for the reloads), the
+            // same body is the caller's mistake.
+            let secret = if uri.ends_with("/reload") {
+                SHELL_SECRET
+            } else {
+                "s"
+            };
+            let req = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .header("X-Fleet-Internal", secret)
+                .body(Body::from("{not json"))
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), 400, "{uri} with the secret");
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_from_another_users_session_on_the_project_is_not_recalled() {
+        let (app, pool, _sm) = build_app("s").await;
+        // Another user's session on the caller's project, with a note.
+        let theirs = "dddddddd-0000-0000-0000-000000000004";
+        sqlx::query(
+            "INSERT INTO sessions \
+             (id,title,project_path,group_path,tool,command,status,\
+              use_worktree,permission_mode,session_mode,pinned,order_idx,\
+              budget_used,created_at,user_id) \
+             VALUES (?,'Theirs',?,'','claude-code','','idle',1,'default','new',0,0,0.0,?,'user-2')",
+        )
+        .bind(theirs)
+        .bind(format!("/tmp/{CALLER}"))
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let resp = app
+            .clone()
+            .oneshot(memory_post(
+                Some("s"),
+                json!({ "caller_session_id": theirs, "title": "theirs", "content": "c" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+
+        let resp = app
+            .oneshot(memory_get(Some("s"), &[("caller_session_id", CALLER)]))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(json_body(resp).await, json!([]));
+    }
+
+    async fn http_accounts_for(app: &axum::Router, query: &str) -> Value {
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/api/internal/accounts/http{query}"))
+            .header("X-Fleet-Internal", SHELL_SECRET)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        json_body(resp).await
+    }
+
+    #[tokio::test]
+    async fn the_http_account_list_is_the_signed_in_users() {
+        let (app, pool, _sm) = build_app("s").await;
+        for (id, sub) in [("user-1", "sub-1"), ("user-2", "sub-2")] {
+            sqlx::query(
+                "INSERT INTO users (id,name,email,external_sub,created_at) VALUES (?,NULL,NULL,?,?)",
+            )
+            .bind(id)
+            .bind(sub)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (id, user) in [
+            ("acc-mine", Some("user-1")),
+            ("acc-theirs", Some("user-2")),
+            ("acc-legacy", None),
+        ] {
+            sqlx::query(
+                "INSERT INTO accounts (id,user_id,provider_id,label,kind,home_dir,is_default,created_at) \
+                 VALUES (?,?,'openai','L','http',NULL,0,'2026-01-01T00:00:00Z')",
+            )
+            .bind(id)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // The other user's main account for the provider isn't the caller's.
+        sqlx::query(
+            "INSERT INTO provider_default_account (user_id,provider_id,account_id) \
+             VALUES ('user-2','openai','acc-legacy')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let listed = http_accounts_for(&app, "?sub=sub-1").await;
+        let mut ids: Vec<(&str, bool)> = listed["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                (
+                    a["account_id"].as_str().unwrap(),
+                    a["is_default"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        ids.sort();
+        assert_eq!(ids, [("acc-legacy", false), ("acc-mine", false)]);
+
+        // Nobody named, or nobody this backend knows: nothing.
+        for query in ["", "?sub=", "?sub=sub-unknown"] {
+            assert_eq!(
+                http_accounts_for(&app, query).await,
+                json!({ "accounts": [] }),
+                "{query}"
+            );
+        }
     }
 }

@@ -21,6 +21,7 @@
  */
 import { useMemo, useState } from "react";
 import { Plus, PackagePlus, X, FolderOpen, ExternalLink, Check, ArrowLeft } from "lucide-react";
+import { openExternalUrl } from "@/lib/links";
 import {
   generateScaffold,
   validateScaffoldInput,
@@ -469,7 +470,7 @@ git push -u origin main</pre>
               href="#"
               onClick={e => {
                 e.preventDefault();
-                window.electronAPI?.openExternal?.("https://github.com/fleetifydev/marketplace");
+                openExternalUrl("https://github.com/fleetifydev/marketplace");
               }}
               style={{
                 color: "var(--c-high)",

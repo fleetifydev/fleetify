@@ -15,7 +15,8 @@ installing a release.
 release build serves the UI from files embedded in the binary, on the
 same origin and under a Content-Security-Policy, so there's no CORS in
 prod and no port forwarding anywhere. A debug build loads the UI from the
-Vite dev server.
+Vite dev server, which sends it with the same policy plus what hot reload
+needs (`src/lib/dev-csp.ts`).
 
 ```
 fleetify-app (single Tauri binary)
