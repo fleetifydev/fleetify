@@ -10,11 +10,14 @@
 //! 2. **Channel** ([`channel`]): a `Noise_IK_25519_ChaChaPoly_BLAKE2s`
 //!    handshake whose prologue binds both bootstrap messages, then records
 //!    sealed with the keys it yields, rekeyed in-band and by re-handshake.
-//! 3. **Link and multiplexing**: per-hop ordered delivery, fragmentation of
-//!    messages into records, streams with credit and priority, coalescing and
+//! 3. **Link** ([`link`]): per-hop ordered, acknowledged delivery of channel
+//!    messages, with bounded queues and a reset on overflow. It sits under
+//!    the channel and carries it; the relay terminates it on each hop.
+//! 4. **Streams**: inside the records, messages cut into fragments and
+//!    multiplexed on streams with credit and priority, coalescing and
 //!    padding. Not in this crate yet; `docs/RELAY_PROTOCOL.md` marks where
 //!    they go.
-//! 4. **Schema** ([`schema`], encoded by [`codec`], driven by [`peer`]): the
+//! 5. **Schema** ([`schema`], encoded by [`codec`], driven by [`peer`]): the
 //!    versioned messages about sessions — listing, opening with a resume
 //!    position, commands, events — with capability flags and a
 //!    must-understand bit on every field.
@@ -25,6 +28,7 @@
 pub mod bootstrap;
 pub mod channel;
 pub mod codec;
+pub mod link;
 pub mod peer;
 pub mod schema;
 pub mod version;
@@ -36,6 +40,7 @@ pub use channel::{
     Transport,
 };
 pub use codec::DecodeError;
+pub use link::{ChannelId, Link, LinkConfig, LinkError, TraceId};
 pub use peer::{Incoming, Peer, PeerError};
 pub use schema::Message;
 pub use version::{ProtocolVersion, VersionPolicy};
