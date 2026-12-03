@@ -4276,6 +4276,23 @@ mod tests {
         }
     }
 
+    /// The next frame the runtime publishes to `sub`, as a window gets it but
+    /// without its position; `None` when none comes within 300 ms.
+    async fn next_published(sub: &mut fleetify_session_runtime::Subscription) -> Option<Value> {
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_millis(300), sub.next()).await {
+                Ok(Some(fleetify_session_runtime::SubEvent::Frame(mut frame))) => {
+                    if let Some(map) = frame.as_object_mut() {
+                        map.remove("seq");
+                    }
+                    return Some(frame);
+                }
+                Ok(Some(_)) => continue,
+                _ => return None,
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_refused_dispatch_is_reported_to_its_caller_and_leaves_nothing_on_its_target() {
         let pool = fresh_pool().await;
@@ -4304,14 +4321,15 @@ mod tests {
             .unwrap();
         }
         sm.set_dispatch_chain("target-2", vec!["staff-1".to_string()]);
-        let mut live = sm.subscribe_session("staff-1");
-        let mut target_live = sm.subscribe_session("target-2");
+        let rt = crate::test_support::session_rt().await;
+        let mut live = rt.subscribe("staff-1", None).await;
+        let mut target_live = rt.subscribe("target-2", None).await;
         let mut statuses = sm.subscribe_status();
 
         report_dispatch_refused(
             &pool,
             &sm,
-            &*crate::test_support::session_rt().await,
+            &*rt,
             task(&target, "do the thing"),
             &refusal(Some(true), Some("terminal")),
         )
@@ -4326,7 +4344,7 @@ mod tests {
         assert_eq!(outcome.summary, "Fix login is open in a terminal");
         // What resolves the caller's pending card.
         assert_eq!(
-            live.try_recv().expect("the live result"),
+            next_published(&mut live).await.expect("the live result"),
             json!({
                 "type": "dispatch_result",
                 "session_id": "staff-1",
@@ -4350,8 +4368,8 @@ mod tests {
         // Whoever has the target's chat open saw the task arrive and waits
         // for its reply: they are told it failed, which ends the wait.
         assert_eq!(
-            target_live
-                .try_recv()
+            next_published(&mut target_live)
+                .await
                 .expect("the target's viewers are told"),
             json!({
                 "type": "error",
@@ -4399,17 +4417,11 @@ mod tests {
                     .fetch_one(&pool)
                     .await
                     .unwrap();
-            let mut live = sm.subscribe_session("staff-1");
-            let mut target_live = sm.subscribe_session("target-2");
+            let rt = crate::test_support::session_rt().await;
+            let mut live = rt.subscribe("staff-1", None).await;
+            let mut target_live = rt.subscribe("target-2", None).await;
 
-            report_dispatch_refused(
-                &pool,
-                &sm,
-                &*crate::test_support::session_rt().await,
-                task(&target, "do the thing"),
-                &info,
-            )
-            .await;
+            report_dispatch_refused(&pool, &sm, &*rt, task(&target, "do the thing"), &info).await;
 
             let outcome =
                 crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
@@ -4417,10 +4429,13 @@ mod tests {
                     .expect("a result on the caller's transcript");
             assert!(!outcome.success, "{reason}");
             assert_eq!(outcome.summary, reason);
-            assert_eq!(live.try_recv().expect("the live result")["summary"], reason);
             assert_eq!(
-                target_live
-                    .try_recv()
+                next_published(&mut live).await.expect("the live result")["summary"],
+                reason
+            );
+            assert_eq!(
+                next_published(&mut target_live)
+                    .await
                     .expect("the target's viewers are told")["error"],
                 reason
             );
@@ -4483,17 +4498,12 @@ mod tests {
         .await
         .unwrap();
         sm.set_dispatch_chain("target-2", vec!["staff-1".to_string()]);
-        let mut live = sm.subscribe_session("staff-1");
-        let mut target_live = sm.subscribe_session("target-2");
+        let rt = crate::test_support::session_rt().await;
+        let mut live = rt.subscribe("staff-1", None).await;
+        let mut target_live = rt.subscribe("target-2", None).await;
         let mut statuses = sm.subscribe_status();
 
-        let admitted = admit_dispatch(
-            &pool,
-            &sm,
-            &*crate::test_support::session_rt().await,
-            task(&target, "reply PONG"),
-        )
-        .await;
+        let admitted = admit_dispatch(&pool, &sm, &*rt, task(&target, "reply PONG")).await;
 
         assert!(!admitted, "the dispatch got a turn");
         // The row is as it was: a dispatch is not the user sending to it.
@@ -4506,7 +4516,7 @@ mod tests {
         assert!(!outcome.success);
         assert_eq!(outcome.summary, REASON);
         assert_eq!(
-            live.try_recv().expect("the live result"),
+            next_published(&mut live).await.expect("the live result"),
             json!({
                 "type": "dispatch_result",
                 "session_id": "staff-1",
@@ -4526,8 +4536,8 @@ mod tests {
                 .unwrap();
         assert!(stored.is_empty(), "{stored:?}");
         assert_eq!(
-            target_live
-                .try_recv()
+            next_published(&mut target_live)
+                .await
                 .expect("the target's viewers are told"),
             json!({"type": "error", "session_id": "target-2", "error": REASON})
         );
@@ -4550,18 +4560,16 @@ mod tests {
 
         for id in ["adopted", "native"] {
             let target = session(&pool, id).await;
-            let mut live = sm.subscribe_session("staff-1");
+            let rt = crate::test_support::session_rt().await;
+            let mut live = rt.subscribe("staff-1", None).await;
 
-            let admitted = admit_dispatch(
-                &pool,
-                &sm,
-                &*crate::test_support::session_rt().await,
-                task(&target, "reply PONG"),
-            )
-            .await;
+            let admitted = admit_dispatch(&pool, &sm, &*rt, task(&target, "reply PONG")).await;
 
             assert!(admitted, "{id}");
-            assert!(live.try_recv().is_err(), "{id}: nothing is reported");
+            assert!(
+                next_published(&mut live).await.is_none(),
+                "{id}: nothing is reported"
+            );
         }
     }
 
