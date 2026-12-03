@@ -520,6 +520,34 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         token_required,
         refusal_log: Default::default(),
     };
+    // One-shot migrations of the MCP registry, stored sign-ins and plugin
+    // records. They run before the server takes requests and before the MCP
+    // status warm-up below, so nothing starts from the old state.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        services::mcp_registry::purge_legacy_builtin_seeds();
+        // Plugins installed before their files and MCP servers were
+        // recorded get them recorded, once.
+        services::plugins::installer::record_legacy_installs();
+        // Retry what earlier removals couldn't take out.
+        services::plugins::installer::retry_leftovers_at_startup();
+        // Sign-ins stored before secrets were bound get bound, once, to the
+        // server their name points at now, except under a name a plugin
+        // owns: those sign in again.
+        // `is_plugin_owned` fails closed when the plugin state can't be read.
+        let registry = services::mcp_registry::list_all();
+        let plugin_owned = registry
+            .keys()
+            .filter(|name| services::plugins::state::is_plugin_owned(name))
+            .cloned()
+            .collect();
+        services::mcp_secrets::bind_unbound(&registry, &plugin_owned);
+    }
+
     let router = app(state, ui, policy);
     tokio::spawn(http::serve_connections(
         listener,
@@ -572,6 +600,15 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         services::clone::sweep_stored_tokens().await;
     });
+    // Prune plugin backups older than 30 days, off the request path.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        tokio::task::spawn_blocking(services::plugins::installer::prune_old_backups);
+    }
 
     // Warm MCP server statuses at boot so Settings → Tools & MCPs and the
     // composer show real connection state on first open instead of "Unknown"
@@ -633,14 +670,6 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // strips stale `builtin: true` rows from registries written by
     // older builds so upgrades don't leave the user with phantom MCPs
     // they can't delete from the UI.
-    if std::env::var("FLEET_DB_URL")
-        .ok()
-        .as_deref()
-        .unwrap_or("")
-        .ne("sqlite::memory:")
-    {
-        services::mcp_registry::purge_legacy_builtin_seeds();
-    }
 
     tracing::info!("fleetify-backend listening on http://{local_addr}");
     Ok(ServerHandle {

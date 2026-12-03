@@ -47,22 +47,27 @@ fn unknown_status(name: &str) -> Value {
     })
 }
 
-/// One `{ name, config, status }` row. `status` comes from the boot-warmed
-/// status cache so the renderer paints real state without firing its own
-/// probe; absent entries fall back to "unknown".
+/// One `{ name, config, status, warning }` row. `status` comes from the
+/// boot-warmed status cache so the renderer paints real state without
+/// firing its own probe; absent entries fall back to "unknown". `warning`
+/// says when a session type leaves the server out because of its name.
 fn row(name: &str, config: &Value) -> Value {
     let status = mcp_status::cached(name)
         .map(|r| serde_json::to_value(r).unwrap_or_else(|_| unknown_status(name)))
         .unwrap_or_else(|| unknown_status(name));
-    json!({ "name": name, "config": config, "status": status })
+    let warning = crate::services::mcp_dispatch::name_warning(name);
+    json!({ "name": name, "config": config, "status": status, "warning": warning })
+}
+
+fn list_rows() -> Vec<Value> {
+    mcp_registry::list_all()
+        .iter()
+        .map(|(n, c)| row(n, c))
+        .collect()
 }
 
 async fn list_servers(State(_): State<AppState>) -> Json<Value> {
-    let rows: Vec<Value> = mcp_registry::list_all()
-        .iter()
-        .map(|(n, c)| row(n, c))
-        .collect();
-    Json(Value::Array(rows))
+    Json(Value::Array(list_rows()))
 }
 
 #[derive(Deserialize)]
@@ -73,7 +78,13 @@ struct AddBody {
 
 async fn add_server(Json(b): Json<AddBody>) -> impl IntoResponse {
     match mcp_registry::add(&b.name, b.config.clone()) {
-        Ok(_) => (StatusCode::CREATED, Json(row(&b.name, &b.config))).into_response(),
+        Ok(_) => {
+            // The user's now, even under a name a plugin once added.
+            if let Err(e) = crate::services::plugins::state::disown_mcp(&b.name) {
+                tracing::warn!(server = %b.name, error = %e, "couldn't take the name off a plugin's record");
+            }
+            (StatusCode::CREATED, Json(row(&b.name, &b.config))).into_response()
+        }
         Err(e) if e.contains("already exists") => {
             (StatusCode::CONFLICT, Json(json!({ "detail": e }))).into_response()
         }
@@ -103,6 +114,9 @@ async fn delete_server(Path(name): Path<String>) -> impl IntoResponse {
     match mcp_registry::remove(&name) {
         Ok(_) => {
             mcp_status::forget(&name);
+            // Its sign-in goes with it, so a later server of that name
+            // doesn't inherit it.
+            crate::services::mcp_secrets::delete(&name);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "detail": e }))).into_response(),
@@ -177,4 +191,95 @@ async fn auth_signout(Path(name): Path<String>) -> Json<Value> {
     let was = crate::services::mcp_secrets::get(&name).is_some();
     crate::services::mcp_auth::signout(&name);
     json!({ "ok": true, "was_authenticated": was }).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_home() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::remove_var("FLEETIFY_HOME");
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        tmp
+    }
+
+    /// Regression: deleting a server left its stored sign-in behind, ready
+    /// for whatever server took the name next.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn deleting_a_server_forgets_its_sign_in() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = temp_home();
+        mcp_registry::add(
+            "svc",
+            json!({"type": "http", "url": "https://svc.example/mcp"}),
+        )
+        .unwrap();
+        crate::services::mcp_secrets::set(
+            "svc",
+            &crate::services::mcp_secrets::McpSecret {
+                access_token: Some("t".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let _ = delete_server(Path("svc".to_string())).await.into_response();
+        assert!(crate::services::mcp_secrets::get("svc").is_none());
+    }
+
+    /// A server the user adds under a name a plugin once owned is the
+    /// user's: the plugin's update, disable or uninstall leaves it alone.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_server_the_user_adds_is_never_a_plugins() {
+        use crate::services::plugins::state;
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = temp_home();
+        state::set_mcp_servers("plug", vec!["svc".into(), "other".into()]).unwrap();
+        state::set_master_enabled("plug", false).unwrap();
+        let resp = add_server(Json(AddBody {
+            name: "svc".into(),
+            config: json!({"type": "http", "url": "https://mine.example/mcp"}),
+        }))
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        assert_eq!(
+            state::get("plug").mcp_servers,
+            Some(vec!["other".to_string()])
+        );
+        assert!(!state::disabled_mcp_names().contains("svc"));
+    }
+
+    /// A server whose name Codex's config can't carry shows a warning in
+    /// the MCP list, so the user knows to rename it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_name_codex_cant_carry_shows_a_warning() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = temp_home();
+        let _ = std::fs::create_dir_all(mcp_registry::fleetify_dir());
+        std::fs::write(
+            mcp_registry::registry_path(),
+            r#"{"mcpServers": {"my.server": {"type": "stdio", "command": "x"},
+                               "fine": {"type": "stdio", "command": "y"}}}"#,
+        )
+        .unwrap();
+        let rows = list_rows();
+        let warning = |name: &str| {
+            rows.iter()
+                .find(|r| r["name"] == name)
+                .and_then(|r| r["warning"].as_str().map(str::to_string))
+        };
+        assert!(warning("my.server").unwrap().contains("add it again"));
+        assert!(warning("fine").is_none());
+    }
 }

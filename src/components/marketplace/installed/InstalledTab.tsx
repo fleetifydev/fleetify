@@ -10,14 +10,15 @@
  * without uninstalling the rest. The trailing Uninstall button opens
  * the scope picker dialog (Everywhere / Global / per-project).
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Loader2, Package, Plus, Settings as SettingsIcon, Trash2, X } from "lucide-react";
 import { usePluginStore, updatesFor } from "@/stores/plugin-store";
 import type { UpdateInfo } from "@/lib/plugin-update";
 import type { PluginInstall } from "@/types/plugin";
-import { pluginLabel, totalDeclaredComponents } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel, totalDeclaredComponents } from "@/types/plugin";
 import { InstallDialog } from "../install/InstallDialog";
 import { UninstallDialog } from "../install/UninstallDialog";
+import { BackupNotices, RecentBackups, UpdateReviewDialog } from "../install/InventoryReview";
 import { inlinePluginIcon } from "@/lib/plugin-icon";
 
 interface Props {
@@ -29,8 +30,27 @@ export function InstalledTab({ onOpenDetail }: Props) {
   const loading = usePluginStore(s => s.loadingInstalls);
   const catalog = usePluginStore(s => s.catalog);
   const applyUpdate = usePluginStore(s => s.applyUpdate);
+  const refreshBackups = usePluginStore(s => s.refreshBackups);
+  useEffect(() => { void refreshBackups(); }, [refreshBackups]);
   const updates = useMemo(() => updatesFor(installs, catalog), [installs, catalog]);
   const updatableIds = useMemo(() => [...updates.keys()], [updates]);
+  // Why an update the user asked for didn't apply (a version the catalog
+  // no longer matches, a failed clone), shown on its row.
+  const [updateErrors, setUpdateErrors] = useState<Record<string, string>>({});
+
+  const runUpdate = async (id: string) => {
+    try {
+      await applyUpdate(id);
+      setUpdateErrors(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      setUpdateErrors(prev => ({ ...prev, [id]: message }));
+    }
+  };
 
   if (loading && installs.length === 0) {
     return (
@@ -39,16 +59,24 @@ export function InstalledTab({ onOpenDetail }: Props) {
   }
 
   if (installs.length === 0) {
+    // The notice still shows after the last plugin is uninstalled.
     return (
-      <CenteredHint
-        icon={<Package size={14} style={{ color: "var(--c-ghost)" }} />}
-        text="Nothing installed yet"
-        detail="Switch to the Browse tab and pick something useful — an MCP, a skill, a workflow."
-      />
+      <>
+        <BackupNotices />
+        <RecentBackups />
+        <CenteredHint
+          icon={<Package size={14} style={{ color: "var(--c-ghost)" }} />}
+          text="Nothing installed yet"
+          detail="Switch to the Browse tab and pick something useful — an MCP, a skill, a workflow."
+        />
+      </>
     );
   }
 
   return (
+    <>
+    <BackupNotices />
+    <RecentBackups />
     <div style={{
       borderRadius: 10,
       border: "1px solid var(--sidebar-border)",
@@ -64,9 +92,9 @@ export function InstalledTab({ onOpenDetail }: Props) {
           <span>{updatableIds.length} update{updatableIds.length === 1 ? "" : "s"} available</span>
           <button
             onClick={async () => {
-              for (const id of updatableIds) {
-                try { await applyUpdate(id); } catch { /* per-row failures are non-fatal */ }
-              }
+              // One at a time; a failure shows on its row, and one that
+              // ships more than listed waits in the review dialog.
+              for (const id of updatableIds) await runUpdate(id);
             }}
             style={updateAllBtn}
           >Update all</button>
@@ -79,24 +107,36 @@ export function InstalledTab({ onOpenDetail }: Props) {
           last={i === arr.length - 1}
           onOpenDetail={onOpenDetail}
           update={updates.get(p.id)}
-          onUpdate={() => applyUpdate(p.id)}
+          updateError={updateErrors[p.id]}
+          onUpdate={() => runUpdate(p.id)}
         />
       ))}
     </div>
+    <UpdateReviewDialog />
+    </>
   );
 }
 
+/** The path a detail page opens an install at: its own (empty for a
+ *  root install) when it has a source, else its name for the local view. */
+function detailPath(install: PluginInstall): string {
+  return install.source_id ? (install.plugin_path ?? "") : install.plugin_name;
+}
+
 function InstalledRow({
-  install, last, onOpenDetail, update, onUpdate,
+  install, last, onOpenDetail, update, updateError, onUpdate,
 }: {
   install: PluginInstall;
   last: boolean;
   onOpenDetail: (source_id: string, plugin_path: string) => void;
   update?: UpdateInfo;
+  updateError?: string;
   onUpdate: () => void;
 }) {
   const setMasterEnabled = usePluginStore(s => s.setMasterEnabled);
   const sources = usePluginStore(s => s.sources);
+  // Why the launch sweep left this update for the user, if it did.
+  const held = usePluginStore(s => s.heldUpdates[install.id]);
   const [hover, setHover] = useState(false);
   const [addScopeOpen, setAddScopeOpen] = useState(false);
   const [uninstallOpen, setUninstallOpen] = useState(false);
@@ -127,7 +167,7 @@ function InstalledRow({
     <div
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      onClick={() => onOpenDetail(install.source_id, install.plugin_path || install.plugin_name)}
+      onClick={() => onOpenDetail(install.source_id, detailPath(install))}
       style={{
         display: "flex", alignItems: "center", gap: 14,
         width: "100%",
@@ -199,6 +239,16 @@ function InstalledRow({
             </span>
           )}
         </div>
+        {update && held && (
+          <div style={{ fontSize: 11, color: "#facc15", marginTop: 3 }}>
+            Update waiting for you: it {held.join("; ")}
+          </div>
+        )}
+        {updateError && (
+          <div role="alert" style={{ fontSize: 11, color: "#f87171", marginTop: 3 }}>
+            Update failed: {updateError}
+          </div>
+        )}
       </div>
 
       <MasterEnableToggle
@@ -217,12 +267,12 @@ function InstalledRow({
       {update && (
         <button
           onClick={(e) => { e.stopPropagation(); void onUpdate(); }}
-          title={update.isMajor || update.addsSecret ? "Review & update" : "Update"}
+          title={update.isMajor || update.addsSecret || held ? "Review & update" : "Update"}
           style={updateRowBtn}
         >Update</button>
       )}
       <button
-        onClick={(e) => { e.stopPropagation(); onOpenDetail(install.source_id, install.plugin_path || install.plugin_name); }}
+        onClick={(e) => { e.stopPropagation(); onOpenDetail(install.source_id, detailPath(install)); }}
         title="Open detail"
         style={iconBtn}
       ><SettingsIcon size={12} /></button>
@@ -280,7 +330,7 @@ function ScopeChipsRow({
         <span style={{ fontSize: 11.5, color: "var(--c-dim)" }}>
           No active scopes
         </span>
-        <AddScopeButton onClick={onAddScope} />
+        {PER_PROJECT_SCOPES_ENFORCED && <AddScopeButton onClick={onAddScope} />}
       </div>
     );
   }
@@ -306,9 +356,9 @@ function ScopeChipsRow({
           <ScopeChip
             key={key}
             label={label}
-            tooltip={fullPath}
+            tooltip={fullPath ?? "Active in every project: per-project scopes aren't enforced yet"}
             disabled={isRemoving}
-            onRemove={async (e) => {
+            onRemove={!PER_PROJECT_SCOPES_ENFORCED ? undefined : async (e) => {
               e.stopPropagation();
               setRemoving(key);
               try {
@@ -324,7 +374,7 @@ function ScopeChipsRow({
           />
         );
       })}
-      <AddScopeButton onClick={onAddScope} />
+      {PER_PROJECT_SCOPES_ENFORCED && <AddScopeButton onClick={onAddScope} />}
     </div>
   );
 }
@@ -334,7 +384,8 @@ function ScopeChip({
 }: {
   label: string;
   tooltip?: string;
-  onRemove: (e: React.MouseEvent) => void;
+  /** Without it the chip is a plain label. */
+  onRemove?: (e: React.MouseEvent) => void;
   disabled?: boolean;
 }) {
   const [chipHover, setChipHover] = useState(false);
@@ -361,7 +412,7 @@ function ScopeChip({
         fontFamily: tooltip ? "var(--font-mono)" : undefined,
         fontSize: tooltip ? 10 : 10.5,
       }}>{label}</span>
-      <button
+      {onRemove && <button
         type="button"
         onClick={onRemove}
         disabled={disabled}
@@ -378,7 +429,7 @@ function ScopeChip({
         }}
       >
         <X size={9} strokeWidth={2.5} />
-      </button>
+      </button>}
     </span>
   );
 }
