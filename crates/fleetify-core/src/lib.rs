@@ -12,6 +12,8 @@ pub mod endpoints;
 pub mod git;
 pub mod helper_cwd;
 pub mod loopback;
+pub mod net;
+pub mod private_fs;
 pub mod process;
 pub mod text;
 #[cfg(feature = "tls")]

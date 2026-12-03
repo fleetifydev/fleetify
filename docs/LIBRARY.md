@@ -253,6 +253,9 @@ no system-prompt injection.
 | `PUT` | `/library/items/{id}` | Edit (kind + slug immutable; re-materializes from scratch). |
 | `DELETE` | `/library/items/{id}` | Delete + reverse all materialized artifacts. |
 
+`{id}` is the item's UUID, which also names its folder under
+`~/.fleetify/library/items/`; any other value is refused with 400.
+
 Session rules live on the **sessions** router (they're per-session, not Library
 items): `GET` / `PUT /api/sessions/{id}/rules` (§8.2), wrapped by
 `getSessionRules` / `setSessionRules` in `src/lib/api.ts`.

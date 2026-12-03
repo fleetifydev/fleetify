@@ -147,24 +147,28 @@ async fn transcribe_auto_local(_wav: Vec<u8>, _language: &str, _model: &str) -> 
 // ── local (on-device whisper.cpp) ─────────────────────────────────
 #[cfg(feature = "local-whisper")]
 async fn transcribe_local(wav: Vec<u8>, language: &str, model: &str) -> Value {
-    let Some(model_path) = models::resolve_model_path(model) else {
-        return fail(
+    let language = language.to_string();
+    let model = model.to_string();
+    // whisper.cpp inference is blocking + heavy → off the async runtime. So
+    // is finding the model: its file is hashed the first time it's used.
+    let run = tokio::task::spawn_blocking(move || {
+        models::resolve_model_path(&model)
+            .map(|model_path| engine_local::run(&model_path, &wav, &language))
+    })
+    .await;
+    match run {
+        Ok(None) => fail(
             "NO_MODEL",
             "No local Whisper model downloaded. Download one in Settings → Voice.",
-        );
-    };
-    let language = language.to_string();
-    // whisper.cpp inference is blocking + heavy → off the async runtime.
-    match tokio::task::spawn_blocking(move || engine_local::run(&model_path, &wav, &language)).await
-    {
-        Ok(Ok(out)) => json!({
+        ),
+        Ok(Some(Ok(out))) => json!({
             "ok": true,
             "text": out.text,
             "language": out.language,
             "duration_seconds": out.duration_seconds,
             "source": "local",
         }),
-        Ok(Err(e)) => fail("LOCAL_FAILED", &e),
+        Ok(Some(Err(e))) => fail("LOCAL_FAILED", &e),
         Err(e) => fail("LOCAL_FAILED", &e.to_string()),
     }
 }

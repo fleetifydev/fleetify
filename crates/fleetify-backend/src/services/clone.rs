@@ -516,20 +516,26 @@ fn repo_name_re() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"[^A-Za-z0-9._-]+").expect("REPO_NAME_RE"))
 }
 
+/// One folder name of a clone's path, made from a piece of a URL: any
+/// non-`[A-Za-z0-9._-]` char replaced with `-`, then leading dots and dashes
+/// and trailing dashes dropped. `None` when nothing is left. So no part of a
+/// URL becomes `.` or `..`, which would climb out of the clones root, or a
+/// dot-leading name such as `.git`, which would put a clone inside another
+/// clone's git folder.
+fn folder_name(raw: &str) -> Option<String> {
+    let safe = repo_name_re().replace_all(raw, "-");
+    let trimmed = safe.trim_start_matches(['.', '-']).trim_end_matches('-');
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// Pull a sane folder name out of a git URL — last path segment with
-/// `.git` stripped, then any non-`[A-Za-z0-9._-]` char replaced with
-/// `-`. Faithful with `_repo_name_from_url`.
+/// `.git` stripped, then made a plain folder name ([`folder_name`]), or
+/// `repo` when nothing usable is left.
 pub fn repo_name_from_url(url: &str) -> String {
     let cleaned = url.trim().trim_end_matches('/');
     let cleaned = cleaned.strip_suffix(".git").unwrap_or(cleaned);
     let last = cleaned.rsplit(['/', ':']).next().unwrap_or("");
-    let safe = repo_name_re().replace_all(last, "-");
-    let trimmed = safe.trim_matches('-');
-    if trimmed.is_empty() {
-        "repo".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    folder_name(last).unwrap_or_else(|| "repo".to_string())
 }
 
 /// Run a git command, returning `(rc, stdout, stderr)`, or rc -1 when it
@@ -559,7 +565,9 @@ async fn run(
 /// Map a git URL to a stable, collision-free relative directory key
 /// `<host>/<owner>/<repo>`. Falls back to the safe leaf name (via
 /// `repo_name_from_url`) when host/owner can't be parsed, so the result
-/// is never empty and never escapes the clones root.
+/// is never empty and never escapes the clones root: every part of it is a
+/// plain folder name ([`folder_name`]), and parts with nothing usable left,
+/// `.` and `..` among them, are dropped.
 ///
 /// Without this, `repo_name_from_url`'s bare-leaf key collides whenever
 /// two different repos share a leaf name (`team-a/api` vs `team-b/api`),
@@ -598,21 +606,15 @@ pub fn clone_dir_key(url: &str) -> String {
         None
     };
 
-    match host_and_path {
-        Some((host, path)) => {
-            let safe_host = repo_name_re().replace_all(&host, "-");
-            let safe_path: Vec<String> = path
-                .split('/')
-                .filter(|s| !s.is_empty())
-                .map(|seg| repo_name_re().replace_all(seg, "-").to_string())
-                .collect();
-            if safe_path.is_empty() {
-                repo_name_from_url(url)
-            } else {
-                format!("{}/{}", safe_host.trim_matches('-'), safe_path.join("/"))
-            }
+    let Some((host, path)) = host_and_path else {
+        return repo_name_from_url(url);
+    };
+    let safe_path: Vec<String> = path.split('/').filter_map(folder_name).collect();
+    match folder_name(&host.to_ascii_lowercase()) {
+        Some(safe_host) if !safe_path.is_empty() => {
+            format!("{safe_host}/{}", safe_path.join("/"))
         }
-        None => repo_name_from_url(url),
+        _ => repo_name_from_url(url),
     }
 }
 
@@ -650,6 +652,166 @@ fn clone_args<'a>(
     }
     args.extend(["--", url, path]);
     args
+}
+
+/// The folder for the clone keyed `key` ([`clone_dir_key`]) under `root`,
+/// with the folders above it created. Refused unless every part of `key` is
+/// a plain folder name, and unless every folder on the way that already
+/// exists is a real folder: a symlink there, one a cloned repo carries for
+/// example, could point anywhere. The clone's own folder is left for git to
+/// make; one that exists must be a real folder too.
+fn prepare_clone_path(root: &Path, key: &str) -> Result<PathBuf, CloneError> {
+    let parts: Vec<&str> = key.split('/').collect();
+    let plain =
+        |part: &&str| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']);
+    if !parts.iter().all(plain) {
+        return Err(CloneError::Failed(format!(
+            "Can't make a clone folder named {key:?}"
+        )));
+    }
+    std::fs::create_dir_all(root)
+        .map_err(|e| CloneError::Failed(format!("Can't create {}: {e}", root.to_string_lossy())))?;
+    // The clones hold their remotes' URLs and whatever the repos carry.
+    if let Err(e) =
+        fleetify_core::private_fs::restrict_dir(root, fleetify_core::private_fs::Links::Skip)
+    {
+        tracing::warn!(target: "clone", root = %root.to_string_lossy(), "can't make the clones folder private: {e}");
+    }
+    let mut path = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(CloneError::Failed(format!(
+                    "{} is a symlink, so no clone goes there",
+                    path.to_string_lossy()
+                )));
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(CloneError::Failed(format!(
+                    "{} is not a folder",
+                    path.to_string_lossy()
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if i + 1 < parts.len() {
+                    std::fs::create_dir(&path).map_err(|e| {
+                        CloneError::Failed(format!("Can't create {}: {e}", path.to_string_lossy()))
+                    })?;
+                }
+            }
+            Err(e) => {
+                return Err(CloneError::Failed(format!(
+                    "Can't check {}: {e}",
+                    path.to_string_lossy()
+                )));
+            }
+        }
+    }
+    Ok(path)
+}
+
+/// What a clone folder holds for a URL ([`folder_holds`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Holds {
+    /// Nothing: no folder, or an empty one. Clone into it.
+    Vacant,
+    /// The URL's clone. Fetch in it.
+    Clone,
+    /// Something else: another repo, or a folder that isn't a repo's top.
+    Other,
+}
+
+/// What `path` holds for `url`: nothing, its clone (the top of a repo whose
+/// `origin` is `url`, however spelled), or something else.
+async fn folder_holds(path: &Path, url: &str) -> Holds {
+    match std::fs::read_dir(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Holds::Vacant,
+        Ok(mut entries) => {
+            if entries.next().is_none() {
+                return Holds::Vacant;
+            }
+        }
+        Err(_) => {}
+    }
+    let top_args = ["rev-parse", "--show-toplevel"];
+    let (rc, top, _) = run(
+        fleetify_core::git::tokio_command(Some(path), &top_args).await,
+        30,
+    )
+    .await;
+    let same_folder = rc == 0
+        && fleetify_core::canonicalize_or_keep(Path::new(top.trim()))
+            == fleetify_core::canonicalize_or_keep(path);
+    if !same_folder {
+        return Holds::Other;
+    }
+    let url_args = ["config", "--get", "remote.origin.url"];
+    let (rc, origin, _) = run(
+        fleetify_core::git::tokio_command(Some(path), &url_args).await,
+        30,
+    )
+    .await;
+    if rc == 0 && remote_identity(&origin) == remote_identity(url) {
+        Holds::Clone
+    } else {
+        Holds::Other
+    }
+}
+
+/// A remote URL reduced to what names the repository: no credentials, no
+/// `.git` or trailing slash, the scheme and host in lower case, and the scp
+/// form (`git@host:owner/repo`) written as `ssh://host/owner/repo`.
+fn remote_identity(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/');
+    let u = u.strip_suffix(".git").unwrap_or(u).trim_end_matches('/');
+    if let Some((scheme, rest)) = u.split_once("://") {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        format!(
+            "{}://{}/{path}",
+            scheme.to_ascii_lowercase(),
+            host.to_ascii_lowercase()
+        )
+    } else if let Some((user_host, path)) = u.split_once(':') {
+        let host = user_host.rsplit('@').next().unwrap_or(user_host);
+        format!("ssh://{}/{path}", host.to_ascii_lowercase())
+    } else {
+        u.to_string()
+    }
+}
+
+/// Eight hex characters of the SHA-256 of `url`'s [`remote_identity`]:
+/// what tells apart two repos whose keys are the same folder.
+fn url_hash(url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(remote_identity(url).as_bytes())
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The folder to clone `url` into, or to fetch in when its clone is there:
+/// `root/<key>` ([`clone_dir_key`]) unless that holds another repo (two
+/// URLs can share a key, `org/.github` and `org/github` for one), then
+/// `root/<key>-<hash of the URL>`. Refused when that holds another repo too.
+async fn clone_dir_for(root: &Path, url: &str) -> Result<PathBuf, CloneError> {
+    let key = clone_dir_key(url);
+    let path = prepare_clone_path(root, &key)?;
+    if folder_holds(&path, url).await != Holds::Other {
+        return Ok(path);
+    }
+    let own = prepare_clone_path(root, &format!("{key}-{}", url_hash(url)))?;
+    if folder_holds(&own, url).await != Holds::Other {
+        return Ok(own);
+    }
+    Err(CloneError::Failed(format!(
+        "{} and {} hold other repositories; move one of them and retry",
+        path.to_string_lossy(),
+        own.to_string_lossy()
+    )))
 }
 
 /// The `git clone` of `url` into `path`, run outside any repository. An
@@ -1072,30 +1234,10 @@ async fn clone_or_pull_with(
     branch: Option<&str>,
 ) -> Result<(String, String), CloneError> {
     let url = remote_url(url)?;
-    let key = clone_dir_key(url);
-    let path = ctx.root.join(&key);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    // A folder already there is used only when it is this repo's clone.
+    let path = clone_dir_for(&ctx.root, url).await?;
 
-    if path.exists() {
-        // Verify it's a real git repo (not a half-checked-out left-over).
-        let (rc, _out, _err) = run(
-            ctx.git(
-                &["rev-parse", "--is-inside-work-tree"],
-                Some(&path),
-                Auth::Default,
-            )
-            .await,
-            30,
-        )
-        .await;
-        if rc != 0 {
-            return Err(CloneError::Failed(format!(
-                "Existing folder {} is not a git repository — delete it manually and retry",
-                path.to_string_lossy()
-            )));
-        }
+    if folder_holds(&path, url).await == Holds::Clone {
         forget_stored_token(ctx, &path).await;
         // Best-effort fetch. A failed fetch (offline, auth changed)
         // still hands the path back — the user works with whatever
@@ -1424,6 +1566,108 @@ mod tests {
         // never produce an empty or path-traversing key.
         assert_eq!(clone_dir_key("weird-name"), "weird-name");
         assert_eq!(clone_dir_key("/"), "repo");
+    }
+
+    /// Every folder of a key is a plain name: no `.` or `..`, and none that
+    /// starts with a dot, whatever the URL says.
+    fn assert_plain_key(url: &str) {
+        let key = clone_dir_key(url);
+        assert!(!key.is_empty(), "{url}: empty key");
+        for part in Path::new(&key).components() {
+            match part {
+                std::path::Component::Normal(name) => {
+                    let name = name.to_string_lossy();
+                    assert!(
+                        !name.starts_with('.'),
+                        "{url}: key {key:?} has the dot-leading folder {name:?}"
+                    );
+                }
+                other => panic!("{url}: key {key:?} has the part {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn clone_dir_key_never_climbs_out_of_the_clones_root() {
+        for url in [
+            "https://example.com/../../../.vim/pack/x/start/x",
+            "https://github.com/o/../../x",
+            "https://github.com/o/./r",
+            "https://../x/y",
+            "https://./x/y",
+            "ssh://git@host/../../.ssh/x",
+            "git@host:../../x",
+            "git@..:x/y",
+            "..",
+            ".",
+            "../..",
+            "https://github.com/o/r/.git/hooks",
+        ] {
+            assert_plain_key(url);
+        }
+        assert_eq!(
+            clone_dir_key("https://example.com/../../../.vim/pack/x/start/x"),
+            "example.com/vim/pack/x/start/x"
+        );
+        assert_eq!(clone_dir_key(".."), "repo");
+        assert_eq!(repo_name_from_url(".."), "repo");
+    }
+
+    #[test]
+    fn clone_dir_key_keeps_a_dot_leading_repo_as_its_own_folder() {
+        // `org/.github` is a real repo name. It keeps a folder of its own
+        // rather than becoming the org folder that holds its other clones.
+        assert_eq!(
+            clone_dir_key("https://github.com/org/.github"),
+            "github.com/org/github"
+        );
+        assert_eq!(
+            repo_name_from_url("https://github.com/org/.github"),
+            "github"
+        );
+    }
+
+    #[test]
+    fn clone_path_refuses_a_key_that_is_not_plain_folder_names() {
+        let root = tempfile::tempdir().unwrap();
+        for key in ["../x", "a/../../x", "/abs", "", "a/./b"] {
+            assert!(
+                prepare_clone_path(root.path(), key).is_err(),
+                "{key:?} must be refused"
+            );
+        }
+        let ok = prepare_clone_path(root.path(), "github.com/o/r").unwrap();
+        assert_eq!(ok, root.path().join("github.com/o/r"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(root.path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "the clones root is the user's alone");
+        }
+        // The folders above the clone exist; the clone's own is git's to make.
+        assert!(root.path().join("github.com/o").is_dir());
+        assert!(!ok.exists());
+    }
+
+    /// A folder on the way to a clone that is a symlink, for example one a
+    /// cloned repo carries, could point anywhere: the clone is refused.
+    #[cfg(unix)]
+    #[test]
+    fn clone_path_refuses_a_symlink_on_the_way() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("github.com/o/r")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.path().join("github.com/o/r/link"))
+            .unwrap();
+        let err = prepare_clone_path(root.path(), "github.com/o/r/link/x").unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert!(std::fs::read_dir(elsewhere.path())
+            .unwrap()
+            .next()
+            .is_none());
+
+        std::os::unix::fs::symlink(elsewhere.path(), root.path().join("gitlab.com")).unwrap();
+        assert!(prepare_clone_path(root.path(), "gitlab.com/o/r").is_err());
     }
 
     #[test]
@@ -2575,6 +2819,151 @@ mod tests {
             Some((2, 45))
         );
         assert_eq!(parse_git_version("nonsense"), None);
+    }
+
+    fn git_available() -> bool {
+        fleetify_core::process::command("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    /// A git repo at `path` whose `origin` is `url`, as a clone leaves it.
+    fn repo_with_origin(path: &Path, url: &str) {
+        std::fs::create_dir_all(path).unwrap();
+        for args in [vec!["init", "-q"], vec!["remote", "add", "origin", url]] {
+            let ok = fleetify_core::process::command("git")
+                .args(&args)
+                .current_dir(path)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+    }
+
+    /// A folder already there is reused for its own repo: same origin, the
+    /// same repo however the URL is spelled, a stored token included.
+    #[tokio::test]
+    async fn a_clone_folder_is_reused_for_its_own_repo() {
+        if !git_available() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("github.com/org/repo");
+        assert_eq!(
+            clone_dir_for(root.path(), "https://github.com/org/repo")
+                .await
+                .unwrap(),
+            folder,
+            "nothing there yet: the plain folder"
+        );
+        repo_with_origin(
+            &folder,
+            "https://x-access-token:abc@github.com/org/repo.git",
+        );
+        for url in [
+            "https://github.com/org/repo",
+            "https://github.com/org/repo.git",
+            "https://github.com/org/repo/",
+            "https://GitHub.com/org/repo",
+        ] {
+            assert_eq!(
+                clone_dir_for(root.path(), url).await.unwrap(),
+                folder,
+                "{url}"
+            );
+        }
+    }
+
+    /// Two repos whose URLs map to the same folder, `org/.github` and
+    /// `org/github` for one, don't share it: the second gets a folder of its
+    /// own, named after a hash of its URL, and keeps it.
+    #[tokio::test]
+    async fn another_repo_with_the_same_folder_name_gets_a_folder_of_its_own() {
+        if !git_available() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let taken = root.path().join("github.com/org/github");
+        repo_with_origin(&taken, "https://github.com/org/github");
+
+        let own = clone_dir_for(root.path(), "https://github.com/org/.github")
+            .await
+            .unwrap();
+
+        assert_ne!(own, taken);
+        assert_eq!(own.parent(), taken.parent());
+        let name = own.file_name().unwrap().to_string_lossy().into_owned();
+        let hash = name
+            .strip_prefix("github-")
+            .unwrap_or_else(|| panic!("{name}"));
+        assert!(
+            hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{name}"
+        );
+        assert_eq!(
+            clone_dir_for(root.path(), "https://github.com/org/.github")
+                .await
+                .unwrap(),
+            own,
+            "the same folder every time"
+        );
+        repo_with_origin(&own, "https://github.com/org/.github");
+        assert_eq!(
+            clone_dir_for(root.path(), "https://github.com/org/.github")
+                .await
+                .unwrap(),
+            own,
+            "reused once the clone is there"
+        );
+        assert_eq!(
+            clone_dir_for(root.path(), "https://github.com/org/github")
+                .await
+                .unwrap(),
+            taken
+        );
+    }
+
+    /// A folder that isn't the top of a repo of its own, one inside another
+    /// repo for example, isn't reused.
+    #[tokio::test]
+    async fn a_folder_inside_another_repo_is_not_reused() {
+        if !git_available() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        repo_with_origin(&root.path().join("github.com/o"), "https://github.com/o/r");
+        let inner = root.path().join("github.com/o/r");
+        std::fs::create_dir_all(inner.join("src")).unwrap();
+
+        let dir = clone_dir_for(root.path(), "https://github.com/o/r")
+            .await
+            .unwrap();
+
+        assert_ne!(dir, inner);
+    }
+
+    /// When the hashed folder is taken by another repo too, the clone is
+    /// refused rather than reusing someone else's folder.
+    #[tokio::test]
+    async fn a_clone_is_refused_when_both_folders_are_taken() {
+        if !git_available() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        repo_with_origin(
+            &root.path().join("github.com/org/github"),
+            "https://github.com/org/github",
+        );
+        let own = clone_dir_for(root.path(), "https://github.com/org/.github")
+            .await
+            .unwrap();
+        repo_with_origin(&own, "https://example.com/somebody/else");
+
+        assert!(clone_dir_for(root.path(), "https://github.com/org/.github")
+            .await
+            .is_err());
     }
 
     #[tokio::test]

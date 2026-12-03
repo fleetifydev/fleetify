@@ -1014,22 +1014,107 @@ async fn commit_as(profile: GitProfile, folder: &Path, message: &str) -> Value {
     }
 }
 
-/// Why the snapshot before a delete commits nothing in a folder
+/// Budget for the snapshot before a delete. Stashing a big worktree can
+/// take far longer than the 8 s local default, and a cut-off stash means the
+/// session isn't deleted.
+const SNAPSHOT_GIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// [`run`], except that a command still running at `timeout` is killed, and
+/// waited for, before this returns: nothing else touches its folder while it
+/// might still be at work there. `run` drops a timed-out command without
+/// stopping it. Git runs as Fleetify's own call, as in [`run`].
+pub async fn run_killing(
+    bin: &str,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+) -> (i32, String, String) {
+    use tokio::io::AsyncReadExt;
+    async fn read_all(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf).await;
+        }
+        buf
+    }
+    let mut cmd = if is_program(bin, "git") {
+        match fleetify_core::git::tokio_command_as(bin, GitProfile::Fleetify, Some(cwd), args).await
+        {
+            Ok(cmd) => cmd,
+            Err(e) => return (-1, String::new(), e.to_string()),
+        }
+    } else {
+        let mut cmd = tokio_command(bin);
+        cmd.args(args).current_dir(cwd);
+        cmd
+    };
+    let mut child = match cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => return (-1, String::new(), e.to_string()),
+    };
+    let stdout = tokio::spawn(read_all(child.stdout.take()));
+    let stderr = tokio::spawn(read_all(child.stderr.take()));
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => {
+            let out = stdout.await.unwrap_or_default();
+            let err = stderr.await.unwrap_or_default();
+            (
+                status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out).to_string(),
+                String::from_utf8_lossy(&err).to_string(),
+            )
+        }
+        Ok(Err(e)) => (-1, String::new(), e.to_string()),
+        Err(_) => {
+            // Kill it and wait for it to be gone before anyone goes on.
+            let _ = child.kill().await;
+            stdout.abort();
+            stderr.abort();
+            (
+                -1,
+                String::new(),
+                format!(
+                    "{bin} timed out after {} s and was stopped",
+                    timeout.as_secs()
+                ),
+            )
+        }
+    }
+}
+
+/// Why the snapshot before a delete saves nothing in a folder
 /// ([`snapshot`]).
 const LINKED_FOLDER_SNAPSHOT_REFUSAL: &str =
     "A session that runs in a terminal uses this folder. Fleetify commits nothing in it.";
 
-/// The commit the sidebar makes before it deletes a session: everything in
-/// the session's folder, as [`commit`] commits it but with none of the
-/// repo's hooks, so that what the session left uncommitted isn't lost with
-/// it.
+/// What the sidebar saves before it deletes a session: what the session left
+/// uncommitted in its own worktree, which the delete then removes. It goes
+/// into a named stash (`git stash push --include-untracked -m <message>`) on
+/// the repo's usual stash stack, so nothing is committed and no branch
+/// moves: an untracked file such as a `.env` is kept in the stash, never
+/// added to a commit that could be pushed. Ignored files and nested
+/// repositories aren't stashed. The stash lives in the repo's shared refs,
+/// so it outlives the worktree, and `git stash list` in the project shows it
+/// with the branch (or detached HEAD) it was made on. Returns the stash's
+/// commit, or null when the worktree was clean.
 ///
-/// Never in the folder of a terminal-linked session. That folder is one a
-/// session in a terminal uses, and Fleetify changes nothing in it on its own,
-/// as [`ensure_repo`] doesn't: a terminal may be at work in it right now, and
-/// `git add .` would commit the user's half-done edits and every file git
-/// doesn't ignore, on whatever branch is checked out. The renderer doesn't
-/// ask for such a session; this holds whoever asks.
+/// `{ ok: false }` when the stash can't be made, and then the sidebar
+/// doesn't delete the session. A stash still running after
+/// [`SNAPSHOT_GIT_TIMEOUT`] is stopped before this returns.
+///
+/// Only at the top of a linked worktree, never in a main checkout: a session
+/// that works in place there leaves the folder as it is when it is deleted,
+/// and the folder holds the user's own work. Never in the folder of a
+/// terminal-linked session, which Fleetify changes nothing in on its own, as
+/// [`ensure_repo`] doesn't: a terminal may be at work in it right now. The
+/// renderer doesn't ask for either; this holds whoever asks.
 ///
 /// A commit the user asks for is [`commit`]'s, which goes where it is told.
 pub async fn snapshot(folder: &Path, message: &str) -> Value {
@@ -1041,11 +1126,74 @@ pub async fn snapshot(folder: &Path, message: &str) -> Value {
             "error": LINKED_FOLDER_SNAPSHOT_REFUSAL,
         });
     }
-    // `git add .` stays inside the folder when the working tree holds it.
-    if let Some(refusal) = foreign_worktree(folder, true).await {
+    // The stash stays inside the folder only when git's working tree is the
+    // folder: a repository's `core.worktree` can point git anywhere, and
+    // `stash --include-untracked` would take (and remove) what it finds there.
+    if let Some(refusal) = foreign_worktree(folder, false).await {
         return refusal;
     }
-    commit_as(GitProfile::Fleetify, folder, message).await
+    if !is_worktree_top(folder).await {
+        return json!({
+            "ok": false,
+            "code": "NOT_A_WORKTREE",
+            "error": "Not a session worktree. Fleetify saves nothing here.",
+        });
+    }
+    let (rc, status, err) = run_killing(
+        "git",
+        &["status", "--porcelain", "--untracked-files=all"],
+        folder,
+        SNAPSHOT_GIT_TIMEOUT,
+    )
+    .await;
+    if rc != 0 {
+        return json!({ "ok": false, "error": err.trim() });
+    }
+    if status.trim().is_empty() {
+        return json!({ "ok": true, "stash": null });
+    }
+    let (rc, _, err) = run_killing(
+        "git",
+        &["stash", "push", "--include-untracked", "--message", message],
+        folder,
+        SNAPSHOT_GIT_TIMEOUT,
+    )
+    .await;
+    if rc != 0 {
+        return json!({ "ok": false, "error": err.trim() });
+    }
+    let (rc, stash, _) = git(&["rev-parse", "--verify", "--quiet", "refs/stash"], folder).await;
+    let stash = stash.trim();
+    json!({ "ok": true, "stash": if rc == 0 && !stash.is_empty() { json!(stash) } else { json!(null) } })
+}
+
+/// Whether `folder` is the top of a linked worktree (`git worktree add`), as
+/// opposed to a main checkout or a folder inside one: git says its git dir
+/// is not the repo's common git dir. Stricter than [`is_linked_worktree`],
+/// whose `.git` file is also what a submodule has.
+async fn is_worktree_top(folder: &Path) -> bool {
+    let (rc, out, _) = git(
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+        folder,
+    )
+    .await;
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    let [top, git_dir, common] = lines.as_slice() else {
+        return false;
+    };
+    if rc != 0 {
+        return false;
+    }
+    let same = |a: &Path, b: &Path| {
+        fleetify_core::canonicalize_or_keep(a) == fleetify_core::canonicalize_or_keep(b)
+    };
+    same(Path::new(top), folder) && !same(Path::new(git_dir), Path::new(common))
 }
 
 /// The push of Commit & push: the user's own, with the repo's pre-push hook
@@ -4215,52 +4363,6 @@ mod tests {
         assert_eq!(detect_default_branch(repo).await.as_deref(), Some("main"));
     }
 
-    /// The commit the sidebar makes before it deletes a session is
-    /// Fleetify's own: the repo's hooks don't run.
-    #[tokio::test]
-    async fn the_snapshot_before_a_delete_runs_no_command_the_repos_git_config_names() {
-        let _lock = BACKEND_POOL_LOCK.lock().await;
-        let tmp = tempfile::tempdir().unwrap();
-        let trap = fleetify_core::git::trap::TrapRepo::create_without_filters(tmp.path());
-        let r = snapshot(&trap.repo, "snapshot before delete").await;
-        assert_eq!(r["ok"], true, "{r}");
-        trap.assert_untouched("snapshot");
-    }
-
-    /// A repo whose config points its working tree outside the folder
-    /// (`core.worktree`) would have the snapshot's `git add` stage what's
-    /// there: the snapshot commits nothing then.
-    #[tokio::test]
-    async fn the_snapshot_commits_nothing_from_a_working_tree_outside_the_folder() {
-        let _lock = BACKEND_POOL_LOCK.lock().await;
-        let tmp = tempfile::tempdir().unwrap();
-        let proj = tmp.path().join("proj");
-        let outside = tmp.path().join("outside");
-        std::fs::create_dir_all(&proj).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("id_rsa"), "secret\n").unwrap();
-        let git = |args: &[&str]| {
-            fleetify_core::git::trap::isolated(&proj)
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.name", "t"]);
-        git(&["config", "user.email", "t@example.com"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "i"]);
-        git(&["config", "core.worktree", "../../outside"]);
-        let head = git(&["rev-parse", "HEAD"]).stdout;
-
-        let r = snapshot(&proj, "snapshot before delete").await;
-        assert_eq!(r["ok"], false, "{r}");
-        assert_eq!(
-            git(&["rev-parse", "HEAD"]).stdout,
-            head,
-            "the snapshot committed"
-        );
-    }
-
     #[test]
     fn gh_gets_the_git_settings_only_where_it_runs_git() {
         assert!(!gh_runs_git(&["--version"]));
@@ -4268,23 +4370,6 @@ mod tests {
         assert!(!gh_runs_git(&["api", "user/repos"]));
         assert!(gh_runs_git(&["pr", "create"]));
         assert!(gh_runs_git(&["repo", "create", "x", "--source", "."]));
-    }
-
-    /// The snapshot can't run a filter of the repo's own (git-crypt's, say),
-    /// and doesn't commit the files without it: it fails, and says why.
-    #[tokio::test]
-    async fn the_snapshot_commits_nothing_a_filter_of_the_repos_own_would_change() {
-        let _lock = BACKEND_POOL_LOCK.lock().await;
-        let tmp = tempfile::tempdir().unwrap();
-        let trap = fleetify_core::git::trap::TrapRepo::create(tmp.path());
-        let r = snapshot(&trap.repo, "snapshot before delete").await;
-        assert_eq!(r["ok"], false, "{r}");
-        assert!(
-            r["error"].to_string().contains("Fleetify"),
-            "no reason given: {r}"
-        );
-        trap.assert_untouched("snapshot");
-        assert_eq!(trap.staged("e.secret"), "bar\n", "the plain text went in");
     }
 
     /// Create PR's commits run the repo's hooks only when the user started
@@ -5396,43 +5481,325 @@ mod tests {
         assert_eq!(left, ["notes.txt"], "the folder was changed");
     }
 
-    /// I-1: before the sidebar deletes a session, it commits what the
-    /// session left in its folder (`snapshot`). Never in the folder of a
-    /// session that runs in a terminal: a terminal may be at work in it, and
-    /// `git add .` would commit the user's half-done edits and every file
-    /// git doesn't ignore. Any other folder is committed as before.
+    /// A repo at `repo` with one tracked file, and a linked worktree of it
+    /// on `branch` at `<repo>/.fleetify-worktrees/<name>`, as a session with
+    /// a worktree of its own has. Returns the worktree's path.
+    async fn repo_with_worktree(repo: &Path, name: &str, branch: &str) -> std::path::PathBuf {
+        std::fs::create_dir_all(repo).unwrap();
+        fresh_repo(repo).await;
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        let _ = git(&["add", "a.txt"], repo).await;
+        let _ = git(&["commit", "-m", "a"], repo).await;
+        // As `ensure_worktrees_ignored` leaves a repo.
+        std::fs::write(repo.join(".git/info/exclude"), ".fleetify-worktrees/\n").unwrap();
+        let wt = repo.join(".fleetify-worktrees").join(name);
+        let wt_arg = wt.to_string_lossy().into_owned();
+        let (rc, _, err) = git(&["worktree", "add", "-b", branch, &wt_arg], repo).await;
+        assert_eq!(rc, 0, "worktree add: {err}");
+        wt
+    }
+
+    /// I-1: before the sidebar deletes a session, it saves what the session
+    /// left in its worktree (`snapshot`). Never in the folder of a session
+    /// that runs in a terminal: a terminal may be at work in it right now.
     #[tokio::test]
-    async fn the_snapshot_before_a_delete_commits_nothing_in_a_terminal_sessions_folder() {
+    async fn the_snapshot_before_a_delete_saves_nothing_in_a_terminal_sessions_folder() {
         if !git_available() {
             return;
         }
         let _pool = BACKEND_POOL_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
-        let (linked, other) = (tmp.path().join("linked"), tmp.path().join("other"));
-        for repo in [&linked, &other] {
-            std::fs::create_dir_all(repo).unwrap();
-            fresh_repo(repo).await;
-            std::fs::write(repo.join("half-done.txt"), "work in progress\n").unwrap();
+        let repo = tmp.path().join("proj");
+        let linked = repo_with_worktree(&repo, "linked", "fleet/linked").await;
+        let other = repo.join(".fleetify-worktrees").join("other");
+        let other_arg = other.to_string_lossy().into_owned();
+        let _ = git(&["worktree", "add", "-b", "fleet/other", &other_arg], &repo).await;
+        for wt in [&linked, &other] {
+            std::fs::write(wt.join("half-done.txt"), "work in progress\n").unwrap();
         }
-        // A session surfaced from a terminal in one of the two folders.
+        // A session surfaced from a terminal in one of the two worktrees.
         let (_pool, _detach) = backend_with_a_terminal_session_in(&linked.to_string_lossy()).await;
-        let message = "chore: snapshot before delete (Say OK)";
+        let message = "Fleetify: snapshot before delete (Say OK)";
 
         let refused = snapshot(&linked, message).await;
-        let committed = snapshot(&other, message).await;
+        let saved = snapshot(&other, message).await;
 
         assert_eq!(refused["ok"], false, "{refused}");
         assert_eq!(refused["code"], "LINKED_TO_CLI", "{refused}");
-        let (_, log, _) = git(&["log", "--format=%s"], &linked).await;
-        assert_eq!(log.trim(), "init", "a commit landed in the folder");
         let (_, status, _) = git(&["status", "--porcelain"], &linked).await;
         assert_eq!(status.trim(), "?? half-done.txt", "the folder was changed");
 
-        assert_eq!(committed["ok"], true, "{committed}");
-        let (_, log, _) = git(&["log", "-1", "--format=%s"], &other).await;
-        assert_eq!(log.trim(), message);
+        assert_eq!(saved["ok"], true, "{saved}");
         let (_, status, _) = git(&["status", "--porcelain"], &other).await;
-        assert_eq!(status.trim(), "", "the work was left uncommitted");
+        assert_eq!(status.trim(), "", "the work was left in the worktree");
+        let (_, stashes, _) = git(&["stash", "list", "--format=%gs"], &repo).await;
+        assert_eq!(stashes.trim(), format!("On fleet/other: {message}"));
+    }
+
+    /// What a session left in its worktree is kept in a named stash, untracked
+    /// files included, and no commit is made: no branch moves, and a file git
+    /// doesn't ignore, such as a `.env`, is never added to a commit. The main
+    /// checkout, and what the user has there, is left alone.
+    #[tokio::test]
+    async fn the_snapshot_stashes_the_worktree_and_commits_nothing() {
+        if !git_available() {
+            return;
+        }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("proj");
+        let wt = repo_with_worktree(&repo, "s1", "fleet/s1").await;
+        std::fs::write(wt.join("a.txt"), "two\n").unwrap();
+        std::fs::write(wt.join("new.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(wt.join(".env"), "TOKEN=x\n").unwrap();
+        // The user's own work in the main checkout.
+        std::fs::write(repo.join("a.txt"), "mine\n").unwrap();
+        std::fs::write(repo.join("notes.txt"), "mine\n").unwrap();
+        let (main_before, branch_before) = (
+            head_of(&repo, "main").await,
+            head_of(&repo, "fleet/s1").await,
+        );
+        let message = "Fleetify: snapshot before delete (T)";
+
+        let v = snapshot(&wt, message).await;
+
+        assert_eq!(v["ok"], true, "{v}");
+        let stash = v["stash"].as_str().expect("the stash's id");
+        assert_eq!(stash, head_of(&repo, "refs/stash").await);
+        assert_eq!(head_of(&repo, "main").await, main_before, "main moved");
+        assert_eq!(
+            head_of(&repo, "fleet/s1").await,
+            branch_before,
+            "the branch moved"
+        );
+        let (_, files, _) = git(
+            &[
+                "stash",
+                "show",
+                "--include-untracked",
+                "--name-only",
+                "stash@{0}",
+            ],
+            &repo,
+        )
+        .await;
+        let mut files: Vec<&str> = files.lines().collect();
+        files.sort_unstable();
+        assert_eq!(files, [".env", "a.txt", "new.rs"]);
+        let (_, status, _) = git(&["status", "--porcelain"], &repo).await;
+        assert_eq!(
+            status.trim(),
+            "M a.txt\n?? notes.txt",
+            "the main checkout was changed"
+        );
+    }
+
+    /// The snapshot before a delete is Fleetify's own call: in a worktree of
+    /// a repo whose config names commands (an fsmonitor, hooks), the stash
+    /// runs none of them and still saves the work. With a filter of the
+    /// repo's own it can't run, so it refuses, and the worktree is kept as
+    /// it is (the sidebar deletes only after `ok: true`).
+    #[tokio::test]
+    async fn the_snapshot_runs_no_command_the_repos_git_config_names() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        for filters in [false, true] {
+            let dir = tmp.path().join(if filters { "f" } else { "n" });
+            let trap = if filters {
+                fleetify_core::git::trap::TrapRepo::create(&dir)
+            } else {
+                fleetify_core::git::trap::TrapRepo::create_without_filters(&dir)
+            };
+            let wt = dir.join("wt");
+            let out = fleetify_core::git::trap::isolated(&trap.repo)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                ])
+                .args(["worktree", "add", "--no-checkout", "-b", "fleet/s1"])
+                .arg(&wt)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let out = fleetify_core::git::trap::isolated(&wt)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                ])
+                .args([
+                    "-c",
+                    "filter.trap.smudge=cat",
+                    "-c",
+                    "filter.trap.clean=cat",
+                ])
+                .args([
+                    "-c",
+                    "filter.crypt.smudge=cat",
+                    "-c",
+                    "filter.crypt.clean=cat",
+                ])
+                .args(["-c", "filter.inc.smudge=cat", "-c", "filter.inc.clean=cat"])
+                .args(["reset", "--hard", "--quiet"])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            std::fs::write(wt.join("new.txt"), "work\n").unwrap();
+            std::fs::write(wt.join("a.txt"), "changed\n").unwrap();
+            trap.clear();
+
+            let v = snapshot(&wt, "Fleetify: snapshot before delete (T)").await;
+
+            trap.assert_untouched(if filters {
+                "the snapshot, filters set"
+            } else {
+                "the snapshot"
+            });
+            if filters {
+                assert_eq!(v["ok"], false, "{v}");
+                assert_eq!(
+                    std::fs::read_to_string(wt.join("new.txt")).unwrap(),
+                    "work\n",
+                    "a refused snapshot touched the worktree"
+                );
+            } else {
+                assert_eq!(v["ok"], true, "{v}");
+                assert!(v["stash"].is_string(), "{v}");
+                assert!(!wt.join("new.txt").exists(), "the work wasn't stashed");
+            }
+        }
+    }
+
+    /// A clean worktree has nothing to save: no stash is made.
+    #[tokio::test]
+    async fn the_snapshot_of_a_clean_worktree_makes_no_stash() {
+        if !git_available() {
+            return;
+        }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("proj");
+        let wt = repo_with_worktree(&repo, "s1", "fleet/s1").await;
+
+        let v = snapshot(&wt, "Fleetify: snapshot before delete (T)").await;
+
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["stash"], Value::Null, "{v}");
+        let (_, stashes, _) = git(&["stash", "list"], &repo).await;
+        assert_eq!(stashes.trim(), "");
+    }
+
+    /// The snapshot is only for a session's own worktree. A main checkout,
+    /// where a session works in place or the user works, is refused.
+    #[tokio::test]
+    async fn the_snapshot_refuses_a_main_checkout() {
+        if !git_available() {
+            return;
+        }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("proj");
+        let _wt = repo_with_worktree(&repo, "s1", "fleet/s1").await;
+        std::fs::write(repo.join("notes.txt"), "mine\n").unwrap();
+
+        let main = snapshot(&repo, "Fleetify: snapshot before delete (T)").await;
+
+        assert_eq!(main["ok"], false, "{main}");
+        assert_eq!(main["code"], "NOT_A_WORKTREE", "{main}");
+        let (_, log, _) = git(&["log", "--format=%s"], &repo).await;
+        assert_eq!(log.trim(), "a\ninit", "a commit landed");
+        let (_, status, _) = git(&["status", "--porcelain"], &repo).await;
+        assert_eq!(status.trim(), "?? notes.txt");
+        let (_, stashes, _) = git(&["stash", "list"], &repo).await;
+        assert_eq!(stashes.trim(), "");
+    }
+
+    /// A session's worktree is stashed whatever it has checked out: a branch
+    /// an agent switched to, or a detached HEAD. The stash records where it
+    /// was made.
+    #[tokio::test]
+    async fn the_snapshot_stashes_a_worktree_on_another_branch_or_a_detached_head() {
+        if !git_available() {
+            return;
+        }
+        let _pool = BACKEND_POOL_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("proj");
+        let switched = repo_with_worktree(&repo, "s1", "fleet/s1").await;
+        let _ = git(&["switch", "-c", "agent/experiment"], &switched).await;
+        std::fs::write(switched.join("wip.txt"), "wip\n").unwrap();
+        let detached = repo.join(".fleetify-worktrees").join("s2");
+        let detached_arg = detached.to_string_lossy().into_owned();
+        let _ = git(&["worktree", "add", "--detach", &detached_arg], &repo).await;
+        std::fs::write(detached.join("wip.txt"), "wip\n").unwrap();
+        let message = "Fleetify: snapshot before delete (T)";
+
+        let on_branch = snapshot(&switched, message).await;
+        let on_detached = snapshot(&detached, message).await;
+
+        assert_eq!(on_branch["ok"], true, "{on_branch}");
+        assert_eq!(on_detached["ok"], true, "{on_detached}");
+        let (_, stashes, _) = git(&["stash", "list", "--format=%gs"], &repo).await;
+        let stashes: Vec<&str> = stashes.lines().collect();
+        assert_eq!(stashes.len(), 2, "{stashes:?}");
+        assert!(
+            stashes[1].starts_with("On agent/experiment: "),
+            "{stashes:?}"
+        );
+        assert!(stashes[0].contains(message), "{stashes:?}");
+    }
+
+    /// A command still running at its timeout is killed, and gone, before
+    /// the call returns: nothing else touches its folder while it might
+    /// still be at work there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_command_is_killed_before_the_call_returns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let (rc, _, err) = run_killing(
+            "sh",
+            &["-c", "echo $$ > pid; exec sleep 30"],
+            tmp.path(),
+            Duration::from_millis(500),
+        )
+        .await;
+        assert_eq!(rc, -1);
+        assert!(err.contains("timed out"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let pid = std::fs::read_to_string(tmp.path().join("pid")).unwrap();
+        let alive = fleetify_core::process::command("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !alive,
+            "the timed-out command {} is still running",
+            pid.trim()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_command_that_finishes_in_time_reports_its_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (rc, out, _) =
+            run_killing("git", &["--version"], tmp.path(), Duration::from_secs(30)).await;
+        assert_eq!(rc, 0);
+        assert!(out.starts_with("git version"), "{out}");
     }
 
     #[tokio::test]

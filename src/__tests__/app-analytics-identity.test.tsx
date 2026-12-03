@@ -22,7 +22,6 @@ vi.mock("posthog-js", () => ({ default: ph }));
 vi.mock("@/components/layout/app-shell", () => ({ AppShell: () => null }));
 vi.mock("@/components/onboarding/splash-screen", () => ({ SplashScreen: () => null }));
 vi.mock("@/components/onboarding/welcome-screen", () => ({ WelcomeScreen: () => null }));
-vi.mock("@/components/onboarding/setup-screen", () => ({ SetupScreen: () => null }));
 vi.mock("@/components/onboarding/onboarding-chat", () => ({ OnboardingChat: () => null }));
 
 import { App } from "@/App";

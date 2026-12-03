@@ -24,7 +24,8 @@ webpki-roots = { version = "1", optional = true }
 # The `tls` store's notes, and `helper_cwd`'s when it changes a folder's mode.
 tracing.workspace = true
 
-# `helper_cwd` checks that the helper folder is the user's own (`geteuid`).
+# `helper_cwd` checks that the helper folder is the user's own, and
+# `private_fs` refuses a data folder that belongs to someone else (`geteuid`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

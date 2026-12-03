@@ -1749,9 +1749,10 @@ pub async fn git_checkout(
 pub async fn git_commit(folder: String, message: String) -> serde_json::Value {
     git::commit(&PathBuf::from(folder), &message).await
 }
-/// The commit the sidebar makes before it deletes a session
-/// (`git::snapshot`): none in the folder of a session that runs in a
-/// terminal. A commit the user asks for goes through `git_commit`.
+/// What the sidebar saves before it deletes a session (`git::snapshot`): a
+/// named stash of the session's own worktree. None in a main checkout or in
+/// the folder of a session that runs in a terminal. A commit the user asks
+/// for goes through `git_commit`.
 #[tauri::command]
 pub async fn git_snapshot(folder: String, message: String) -> serde_json::Value {
     git::snapshot(&PathBuf::from(folder), &message).await
@@ -2387,9 +2388,13 @@ pub fn voice_has_byok_key(provider: String) -> serde_json::Value {
     voice::has_byok_key(&provider)
 }
 
+/// Async, and off to a blocking thread: listing checks each downloaded
+/// model's file, which hashes it the first time.
 #[tauri::command]
-pub fn voice_list_models() -> serde_json::Value {
-    voice::list_models()
+pub async fn voice_list_models() -> serde_json::Value {
+    tokio::task::spawn_blocking(voice::list_models)
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
 }
 
 #[tauri::command]

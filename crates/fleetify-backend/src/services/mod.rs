@@ -36,6 +36,7 @@ pub mod meta_cost;
 pub mod migration;
 pub mod plugins;
 pub mod pricing;
+pub mod private_data;
 pub mod prompt_enhancer;
 pub mod prompts;
 pub mod provider_inspector;

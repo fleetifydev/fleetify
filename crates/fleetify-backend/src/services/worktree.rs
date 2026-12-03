@@ -299,11 +299,24 @@ pub fn gitignore_content(folder: &Path) -> String {
     s
 }
 
+/// `rel` under the repo folder `folder`, where it really is, for a file
+/// Fleetify writes there. `None` when that path resolves outside the
+/// folder: a `.gitignore` or `.git` that is a symlink to somewhere else, or
+/// a dangling one, is written through by nothing.
+fn repo_file(folder: &Path, rel: &str) -> Option<PathBuf> {
+    crate::agentic::Workspace::new(folder)
+        .ok()?
+        .resolve(rel)
+        .ok()
+}
+
 fn ensure_gitignore_initial(folder: &Path) {
-    let gi = folder.join(".gitignore");
-    if gi.exists() {
+    if std::fs::symlink_metadata(folder.join(".gitignore")).is_ok() {
         return;
     }
+    let Some(gi) = repo_file(folder, ".gitignore") else {
+        return;
+    };
     let _ = std::fs::write(&gi, gitignore_content(folder));
 }
 
@@ -328,9 +341,11 @@ pub fn ensure_worktrees_ignored(folder: &Path) {
     };
 
     // Preferred home: the repo's own `.gitignore`, when it HAS one — the entry
-    // is visible and travels with the repo.
-    let gi = folder.join(".gitignore");
-    if gi.exists() {
+    // is visible and travels with the repo. One that resolves outside the
+    // repo is left alone, and the entry goes to `.git/info/exclude` below.
+    if let Some(gi) = repo_file(folder, ".gitignore")
+        .filter(|_| std::fs::symlink_metadata(folder.join(".gitignore")).is_ok())
+    {
         if let Ok(existing) = std::fs::read_to_string(&gi) {
             if listed(&existing) {
                 return;
@@ -351,11 +366,16 @@ pub fn ensure_worktrees_ignored(folder: &Path) {
     if !git_dir.is_dir() {
         return; // linked worktree (.git is a file) — the main checkout owns this
     }
-    let info = git_dir.join("info");
+    // A `.git` that resolves outside the repo is left alone.
+    let Some(info) = repo_file(folder, ".git/info") else {
+        return;
+    };
     if std::fs::create_dir_all(&info).is_err() {
         return;
     }
-    let exclude = info.join("exclude");
+    let Some(exclude) = repo_file(folder, ".git/info/exclude") else {
+        return;
+    };
     let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
     if listed(&existing) {
         return;
@@ -534,6 +554,34 @@ pub async fn remove_worktree(source_path: &str, worktree_path: &str) -> bool {
         let _ = git(&["worktree", "prune"], source_path).await;
     }
     true
+}
+
+/// [`remove_worktree`], only when the worktree holds no uncommitted work: no
+/// change to a tracked file and no untracked file git doesn't ignore (a
+/// nested repository counts). Deleting a session stashes that work first,
+/// which leaves the worktree clean, so work still there means the stash
+/// wasn't made, and the worktree is kept rather than lost. One that can't
+/// be read is kept too. A worktree folder already gone is cleaned out of
+/// git's bookkeeping as before. Returns whether it was removed.
+pub async fn remove_clean_worktree(source_path: &str, worktree_path: &str) -> bool {
+    if worktree_path.is_empty() || !Path::new(worktree_path).exists() {
+        return remove_worktree(source_path, worktree_path).await;
+    }
+    let (rc, status, err) = git(
+        &["status", "--porcelain", "--untracked-files=all"],
+        worktree_path,
+    )
+    .await;
+    if rc != 0 || !status.trim().is_empty() {
+        tracing::warn!(
+            target: "worktree",
+            worktree = worktree_path,
+            err = %err.trim(),
+            "kept a worktree that still holds uncommitted work"
+        );
+        return false;
+    }
+    remove_worktree(source_path, worktree_path).await
 }
 
 /// Delete a local branch (`git branch -D`). Idempotent at the call site:
@@ -968,6 +1016,71 @@ mod tests {
             1,
             "duplicated: {again}"
         );
+    }
+
+    /// The files Fleetify writes in the user's repo stay in the repo: a
+    /// `.gitignore` or `.git` that is a symlink to somewhere else is not
+    /// written through, and neither is a dangling one.
+    #[cfg(unix)]
+    #[test]
+    fn repo_files_that_resolve_outside_the_repo_are_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(outside.join("info")).unwrap();
+        std::fs::write(outside.join("profile"), "keep\n").unwrap();
+        std::fs::write(outside.join("info").join("exclude"), "keep\n").unwrap();
+
+        // A `.gitignore` that points outside the repo.
+        let repo = tmp.path().join("a");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::os::unix::fs::symlink(outside.join("profile"), repo.join(".gitignore")).unwrap();
+        ensure_worktrees_ignored(&repo);
+        ensure_gitignore_initial(&repo);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("profile")).unwrap(),
+            "keep\n"
+        );
+        // The entry goes into the repo's own `.git/info/exclude` instead.
+        let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+        assert!(
+            exclude
+                .lines()
+                .any(|l| l.trim().trim_end_matches('/') == WORKTREES_DIRNAME.trim_end_matches('/')),
+            "{exclude}"
+        );
+
+        // A `.git` that points outside the repo, with no `.gitignore`.
+        let repo = tmp.path().join("b");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join(".git")).unwrap();
+        ensure_worktrees_ignored(&repo);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("info").join("exclude")).unwrap(),
+            "keep\n"
+        );
+
+        // A dangling `.gitignore`: it isn't created where it points.
+        let repo = tmp.path().join("c");
+        std::fs::create_dir_all(&repo).unwrap();
+        let target = outside.join("created-by-a-write");
+        std::os::unix::fs::symlink(&target, repo.join(".gitignore")).unwrap();
+        ensure_gitignore_initial(&repo);
+        assert!(!target.exists(), "the write went through the dangling link");
+    }
+
+    /// A `.gitignore` that is a symlink inside the repo is still a repo file.
+    #[cfg(unix)]
+    #[test]
+    fn a_gitignore_linked_inside_the_repo_is_still_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("config")).unwrap();
+        std::fs::write(repo.join("config").join("gitignore"), "target/\n").unwrap();
+        std::os::unix::fs::symlink("config/gitignore", repo.join(".gitignore")).unwrap();
+        ensure_worktrees_ignored(repo);
+        let body = std::fs::read_to_string(repo.join("config").join("gitignore")).unwrap();
+        assert!(body.contains(WORKTREES_DIRNAME), "{body}");
     }
 
     #[test]

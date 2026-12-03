@@ -540,7 +540,15 @@ pub async fn create(
     let home_dir = match kind {
         AccountKind::Cli => {
             let dir = account_home_dir(provider_id, &id);
-            std::fs::create_dir_all(&dir)?;
+            // The home holds the account's sign-in: private, as is the
+            // folder of all accounts.
+            fleetify_core::private_fs::ensure_private_dir(&dir)?;
+            if let Some(accounts) = dir.parent().and_then(Path::parent) {
+                let _ = fleetify_core::private_fs::restrict_dir(
+                    accounts,
+                    fleetify_core::private_fs::Links::Skip,
+                );
+            }
             Some(dir.to_string_lossy().into_owned())
         }
         AccountKind::Http => None,
@@ -667,6 +675,40 @@ pub async fn set_default(
 
 #[cfg(test)]
 mod tests {
+    /// A CLI account's home holds its sign-in: it, and the folder of all
+    /// accounts, are the user's alone, whatever the umask.
+    #[cfg(unix)]
+    // The env lock is held across the create: it reads FLEETIFY_HOME.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_cli_account_home_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let _lock = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _restore = crate::test_support::RestoreEnv::saving(&["FLEETIFY_HOME"]);
+        std::env::set_var("FLEETIFY_HOME", tmp.path());
+        let body = super::AccountCreate {
+            label: "Work".into(),
+            kind: Some("cli".into()),
+        };
+
+        let account = super::create(&pool, "claude-code", &body, "u1")
+            .await
+            .unwrap();
+
+        let home = std::path::PathBuf::from(account.home_dir.expect("a CLI account has a home"));
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&home), 0o700, "the account's home");
+        assert_eq!(
+            mode(&tmp.path().join("accounts")),
+            0o700,
+            "the accounts folder"
+        );
+    }
+
     #[tokio::test]
     async fn deleting_an_account_removes_its_home_and_keeps_it_when_that_fails() {
         let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
