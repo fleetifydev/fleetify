@@ -177,7 +177,7 @@ git push --force-with-lease
 
 AI-assisted contributions are welcome. You are responsible for every line you submit, whoever or whatever wrote it: read it, understand it, test it, and be ready to explain it in review. Your sign-off covers code an AI wrote as much as code you typed.
 
-[CLAUDE.md](CLAUDE.md) holds the working notes coding agents should read first: the workflow, the gates and the known pitfalls. [docs/AGENTS.md](docs/AGENTS.md) describes the CLI agents Fleetify runs, which is useful context when a change touches them.
+[CLAUDE.md](CLAUDE.md) holds the working notes coding agents should read first: the workflow, the current testing policy and the known pitfalls. [docs/TESTING.md](docs/TESTING.md) lists the gates in CI's order and how to run the real app for an end-to-end check. [docs/AGENTS.md](docs/AGENTS.md) describes the CLI agents Fleetify runs, which is useful context when a change touches them.
 
 ## Good first issues
 
