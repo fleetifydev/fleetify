@@ -45,6 +45,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "browser_embed_devtools",
     "browser_embed_clear_data",
     "browser_embed_close",
+    "browser_url_app_ports",
     "window_start_dragging",
     "window_minimize",
     "window_maximize",

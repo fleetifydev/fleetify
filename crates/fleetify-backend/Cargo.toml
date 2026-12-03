@@ -27,6 +27,8 @@ async-stream = "0.3"
 async-trait.workspace = true
 futures-util = "0.3"
 chromiumoxide = "0.9"
+# The shared browser's profile: a new private directory for each launch.
+tempfile = "3"
 http = "1"
 regex = "1"
 # shellexecute-on-windows: `that_detached` opens through ShellExecuteExW, not
@@ -99,7 +101,6 @@ test-util = []
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-tempfile = "3"
 rsa = { version = "0.9", features = ["pem"] }
 # ES256 and EdDSA test keys for tests/auth_jwt.rs: the ring that jsonwebtoken
 # already signs and verifies with.
