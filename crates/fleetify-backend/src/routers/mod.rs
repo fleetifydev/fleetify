@@ -23,6 +23,7 @@ pub mod prompts;
 pub mod providers;
 pub mod remote;
 mod remote_live;
+mod remote_mcp;
 pub mod routing;
 pub mod runtime;
 pub mod sessions;

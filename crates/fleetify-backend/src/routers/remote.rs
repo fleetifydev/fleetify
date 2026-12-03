@@ -28,7 +28,13 @@ use crate::services::remote::ssh_config::{config_hosts, ConfigHost};
 use crate::services::remote::state::ConnState;
 use crate::services::remote::store::{self, DeleteOutcome, LegacyHost, StoreError};
 
-pub use super::remote_live::{internal_router, ws_router};
+pub use super::remote_live::ws_router;
+
+/// Mounted under `/api/internal`: ssh's questions from the askpass program,
+/// and each attached server's tools for the session's CLI agent.
+pub fn internal_router() -> Router<AppState> {
+    super::remote_live::internal_router().merge(super::remote_mcp::router())
+}
 
 /// How long listing a folder may take.
 const LIST_DIR_LIMIT: Duration = Duration::from_secs(10);
