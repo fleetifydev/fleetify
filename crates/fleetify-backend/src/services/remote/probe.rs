@@ -131,7 +131,10 @@ fl_agent() {
 	fl_v=$( (PATH=$fl_path; export PATH; fl_lim "$fl_p" --version) 2>/dev/null | head -n 1 | fl_line)
 	[ -z "$fl_v" ] || fl_say "ver.$fl_id" "$fl_v"
 	if [ $# -gt 0 ] && fl_time; then
-		fl_say "auth.$fl_id" "$( (PATH=$fl_path; export PATH; fl_lim "$fl_p" "$@") 2>&1 | fl_line)"
+		fl_a=$( (PATH=$fl_path; export PATH; fl_lim "$fl_p" "$@") 2>&1 )
+		fl_rc=$?
+		fl_say "auth.$fl_id" "$(printf '%s\n' "$fl_a" | fl_line)"
+		fl_say "authrc.$fl_id" "$fl_rc"
 	fi
 }
 "#;
@@ -263,9 +266,13 @@ pub fn parse_probe(
             binary: bin.to_owned(),
             path: found(format!("bin.{id}")),
             version: found(format!("ver.{id}")),
-            signed_in: cli_auth::status_probe_for(id)
-                .zip(values.get(format!("auth.{id}").as_str()))
-                .and_then(|(probe, out)| cli_auth::parse_status_output(&probe, out, "")),
+            signed_in: cli_auth::status_probe_for(id).and_then(|probe| {
+                let out = values.get(format!("auth.{id}").as_str())?;
+                let code = values
+                    .get(format!("authrc.{id}").as_str())
+                    .and_then(|rc| rc.trim().parse::<i32>().ok());
+                cli_auth::parse_status_output(&probe, out, "", code)
+            }),
         })
         .collect();
     ProbeResult {
@@ -331,7 +338,10 @@ fn read_output(
 
 fn status_args(probe: &StatusProbe) -> &'static [&'static str] {
     match *probe {
-        StatusProbe::JsonBool { args, .. } | StatusProbe::Text { args, .. } => args,
+        StatusProbe::JsonBool { args, .. }
+        | StatusProbe::Text { args, .. }
+        | StatusProbe::ExitCode { args, .. }
+        | StatusProbe::JsonItems { args, .. } => args,
     }
 }
 
