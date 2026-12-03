@@ -595,9 +595,11 @@ async fn new_row_title(live: &LiveSession, transcript: PathBuf) -> Option<String
 
 /// The row for a conversation that has none: a plain row in the session's
 /// folder, under the account that listed it, marked with where it came from.
+/// Its title, from the conversation's first prompt or Claude's own title,
+/// goes in neutralised: titles go into Fleet's prompts.
 fn new_row(live: &LiveSession, title: String) -> SessionCreate {
     SessionCreate {
-        title,
+        title: crate::services::dispatch::neutralize_directives(&title),
         project_path: live.cwd.clone(),
         tool: live.tool.to_string(),
         group_path: String::new(),
@@ -1122,6 +1124,27 @@ mod tests {
 
         let row = fx.row("mine").await;
         assert_eq!(row.transcript_path.as_deref(), Some("/elsewhere/t.jsonl"));
+    }
+
+    /// A title Fleetify makes from a terminal session's first prompt can hold
+    /// double brackets (`fix [[ -f x ]]`, `[[bin]]`). The session is still
+    /// surfaced, with them neutralised, since titles go into Fleet's prompts.
+    #[tokio::test]
+    async fn a_title_with_double_brackets_is_surfaced_neutralised() {
+        let fx = Fixture::new().await;
+        let live = fx.live(CONV, Terminal, Idle, Some(SYSTEM));
+        std::fs::write(
+            live.transcript.as_deref().unwrap(),
+            prompt("u1", "fix [[ -f x ]] in deploy.sh", Some("cli")),
+        )
+        .unwrap();
+
+        let report = fx.tick(&[listing(SYSTEM, Some(vec![live]))], t0()).await;
+
+        assert_eq!(report.created, 1, "{report:?}");
+        let title = fx.only_row_for(CONV).await.title;
+        assert!(!title.contains("[[") && !title.contains("]]"), "{title}");
+        assert!(title.contains("-f x"), "{title}");
     }
 
     #[tokio::test]

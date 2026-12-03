@@ -71,7 +71,8 @@ export function PermissionDialog({
   const isQuestion = variant === "question";
   const isPlan     = variant === "plan";
   // Questions are answered once, and so is a call the backend says can't
-  // be always-allowed (canAlwaysAllow).
+  // be always-allowed (canAlwaysAllow): an "Always allow" covers the tool
+  // plus this exact command or path, never the tool alone.
   const offerAlways = !isQuestion && canAlwaysAllow(request);
 
   /* Keyboard shortcuts.
@@ -265,6 +266,7 @@ export function PermissionDialog({
                 <button
                   className="perm-btn"
                   onClick={() => onAllowAlways(request.id, request.tool_name)}
+                  title="Allow this exact command or path every time for this agent"
                   style={{
                     display: "inline-flex", alignItems: "center", gap: 6,
                     height: 26, padding: "0 11px",

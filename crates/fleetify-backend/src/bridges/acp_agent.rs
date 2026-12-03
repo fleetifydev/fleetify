@@ -1108,7 +1108,7 @@ impl AcpAgentBridge {
                         .unwrap_or("other")
                         .to_string();
                     let (name, input) = permission_tool_name(&tool_call);
-                    if let Some(forced) = super::tool_override_decision(&overrides, &name) {
+                    if let Some(forced) = super::acp_override_decision(&overrides, Some(&tool_call)) {
                         return Ok(permission_outcome(&options, forced));
                     }
                     let approve = match verdict(&mode, &kind) {

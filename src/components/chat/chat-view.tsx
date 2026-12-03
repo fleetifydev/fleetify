@@ -19,6 +19,9 @@ import { parseStoredMessage } from "@/lib/session-messages";
 import { attachToolResults } from "@/lib/tool-results";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
+import { neutralizeDirectives } from "@/lib/directives";
+import { introNameFrom, renameSession } from "@/lib/session-titles";
+import { runGoalOnFreshAgent } from "@/lib/fleet-hub";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
@@ -1118,6 +1121,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
             // and wait for "Dispatch all".
             if (auto && p.dispatches.length > 0) {
               setDelegatePhase("tracking");
+              // Fired unseen, so unapproved: the backend clamps it against
+              // the Staff Agent's mode.
               delegateFleet(p.dispatches)
                 .then(r => setActiveBatch(r.batch_id))
                 .catch(() => setDelegatePhase("preview"));
@@ -1350,12 +1355,15 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // that is open in a terminal right now, and nothing of one that was only
     // surfaced from a terminal, which the user has not brought into Fleetify.
     // Fleet picks the agents it gives work to from this block, by id.
+    // Titles and folder names are agent-chosen text (a spawned agent names
+    // itself), so they go in with their double brackets neutralised: no
+    // directive can ride in the block for Fleet to repeat.
     const rosterSessions = currentAgentSessions.filter(isRosterEligible);
     const statusLines = rosterSessions.map(s => {
       const folder = s.project_path
         ? (folderName(s.project_path) || s.project_path)
         : "none";
-      return `- ${s.title} (id: ${s.id}, project: ${folder}, status: ${s.status ?? "idle"})`;
+      return `- ${neutralizeDirectives(s.title)} (id: ${s.id}, project: ${neutralizeDirectives(folder)}, status: ${s.status ?? "idle"})`;
     }).join("\n");
     const statusSnapshot = rosterSessions.length > 0
       ? `\n\n---\n[FLEET STATUS]\n${statusLines}\n[END STATUS]`
@@ -1633,7 +1641,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // session appears in the sidebar immediately. The auto-intro-
     // response watcher below replaces it with the agent's parsed
     // name once the response lands.
-    const folderTitle = folderName(activeSession.project_path) || "Session";
+    // A title Fleetify makes goes in neutralised: the backend refuses one
+    // with double brackets, and titles go into Fleet's prompts.
+    const folderTitle = neutralizeDirectives(folderName(activeSession.project_path) || "Session");
     updateSession(activeSessionId, { title: folderTitle });
     apiUpdateSession(activeSessionId, { title: folderTitle }).catch(() => {});
 
@@ -2005,13 +2015,10 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
         ? [(b as { text: string }).text]
         : [])
       .join("\n");
-    const match = text.match(/\*\*([^*\n]{1,60})\*\*/);
-    if (match && match[1]) {
-      const name = match[1].trim();
-      if (name && name !== activeSession?.title) {
-        updateSession(activeSessionId, { title: name });
-        apiUpdateSession(activeSessionId, { title: name }).catch(() => {});
-      }
+    const name = introNameFrom(text);
+    if (name && name !== activeSession?.title) {
+      updateSession(activeSessionId, { title: name });
+      apiUpdateSession(activeSessionId, { title: name }).catch(() => {});
     }
     autoIntroTitleParsedRef.current.add(activeSessionId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2258,8 +2265,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                       return;
                     }
                     if (activeSessionId) {
-                      updateSession(activeSessionId, { title: next });
-                      apiUpdateSession(activeSessionId, { title: next }).catch(() => {});
+                      // A rename the backend refuses (a title with [[ or ]])
+                      // is undone, and the chat says why.
+                      void renameSession(activeSessionId, activeSession.title, next);
                     }
                   }}
                 />
@@ -2560,9 +2568,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
           // the pane that owns input.
           paneIdx={paneIdx}
           permissionRequest={permissionRequest && permissionRequest.tool_name !== "AskUserQuestion" ? permissionRequest : null}
-          onPermissionAllow={effectiveSessionId ? (id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false, toolName) : undefined}
-          onPermissionAllowAlways={effectiveSessionId ? (id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true, toolName) : undefined}
-          onPermissionDeny={effectiveSessionId ? (id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false, toolName) : undefined}
+          onPermissionAllow={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false) : undefined}
+          onPermissionAllowAlways={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true) : undefined}
+          onPermissionDeny={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false) : undefined}
           placeholder={
             askQuestion
               ? "Type a custom answer…  or pick an option above"
@@ -2737,9 +2745,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                 <PermissionDialog
                   request={permissionRequest}
                   paneIdx={paneIdx}
-                  onAllow={(id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false, toolName)}
-                  onAllowAlways={(id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true, toolName)}
-                  onDeny={(id, toolName) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false, toolName)}
+                  onAllow={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, false)}
+                  onAllowAlways={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true)}
+                  onDeny={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false)}
                 />
               ) : null}
               {cursorQuestion && effectiveSessionId ? (
@@ -2806,7 +2814,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                         titleFor={(id) => agentSessions.find(s => s.id === id)?.title ?? id}
                         onConfirm={(dispatches) => {
                           setDelegatePhase("tracking");
-                          delegateFleet(dispatches)
+                          // The user's own "Dispatch all": an approved plan.
+                          delegateFleet(dispatches, { approved: true })
                             .then(r => setActiveBatch(r.batch_id))
                             .catch(() => setDelegatePhase("preview"));
                         }}
@@ -2838,14 +2847,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
                                   : window.prompt("Project folder path");
                                 if (!folder) return;
                                 setDelegatePhase("planning");
-                                const agent = await createSession({
-                                  title: folderName(folder) || "Fleet Agent",
-                                  project_path: folder,
-                                  tool: "claude-code",
-                                  permission_mode: "bypassPermissions",
-                                });
-                                const r = await delegateFleet([{ target_id: agent.id, task: delegateGoal }]);
-                                setActiveBatch(r.batch_id);
+                                // The user's own click: an approved batch.
+                                setActiveBatch(await runGoalOnFreshAgent(folder, delegateGoal));
                                 setDelegatePhase("tracking");
                               } catch {
                                 setDelegatePhase("preview");

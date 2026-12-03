@@ -1,10 +1,10 @@
 //! Auto-mode planner — routes a user prompt to specific fleet agents
 //! via a single Haiku call. Faithful port of services/auto_planner.py.
 //!
-//! Returns a structured `AutoPlanResult` { dispatches[], summary }.
-//! Frontend turns the JSON into `[[DIRECT_DISPATCH:]]` tokens that
-//! flow through the deterministic dispatch path the rest of the
-//! system already uses.
+//! Returns a structured `AutoPlanResult` { dispatches[], summary }. The
+//! Fleet Hub fires the plan through `POST /api/fleet/delegate`
+//! (`services::fleet_delegate`): approved by the user's "Dispatch all", or,
+//! in auto mode, unapproved and clamped against the Staff Agent.
 
 use std::time::Duration;
 
