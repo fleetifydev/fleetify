@@ -250,6 +250,33 @@ const ANTIGRAVITY_MODES: &[PermMode] = &[
         rank: PermissionRank::Auto,
     },
 ];
+/// The Antigravity CLI runs over ACP (`agy acp`), so it asks through Fleet's
+/// dialog and takes Fleet's `acceptEdits` and `plan`. The two native ids stay,
+/// so sessions saved with them keep working.
+const ANTIGRAVITY_CLI_MODES: &[PermMode] = &[
+    PermMode {
+        id: "request-review",
+        label: "Request review",
+        rank: PermissionRank::Ask,
+    },
+    PermMode {
+        id: "acceptEdits",
+        label: "Accept edits",
+        rank: PermissionRank::AcceptEdits,
+    },
+    // agy's own planning mode; the bridge also refuses every write in it.
+    // Ranked with asking, as the clamps rank a plan they can't vouch for.
+    PermMode {
+        id: "plan",
+        label: "Plan mode",
+        rank: PermissionRank::Ask,
+    },
+    PermMode {
+        id: "always-proceed",
+        label: "Always proceed (YOLO)",
+        rank: PermissionRank::Auto,
+    },
+];
 const HTTP_MODES: &[PermMode] = &[
     PermMode {
         id: "default",
@@ -281,7 +308,11 @@ pub fn permission_capability(provider_id: &str) -> PermissionCapability {
             approvals: &["untrusted", "on-request", "never"],
             sandboxes: CODEX_SANDBOXES,
         },
-        "antigravity-cli" | "antigravity-sdk" => PermissionCapability::Modes {
+        "antigravity-cli" => PermissionCapability::Modes {
+            modes: ANTIGRAVITY_CLI_MODES,
+            sandbox: None,
+        },
+        "antigravity-sdk" => PermissionCapability::Modes {
             modes: ANTIGRAVITY_MODES,
             sandbox: Some(SANDBOX_TOGGLE),
         },
@@ -353,11 +384,11 @@ fn canonical_mode_ranks(provider_id: &str) -> &'static [(&'static str, Permissio
             ("bypassPermissions", Auto),
             ("dontAsk", Auto),
         ],
-        // The agy CLI has no plan mode.
+        // `proceed-in-sandbox` is no longer offered, but sessions saved with
+        // it run as `request-review`; as a target it keeps the rank it had.
         "antigravity-cli" => &[
             ("default", Ask),
-            ("acceptEdits", AcceptEdits),
-            ("plan", Ask),
+            ("proceed-in-sandbox", AcceptEdits),
             ("bypassPermissions", Auto),
             ("dontAsk", Auto),
         ],
@@ -1130,13 +1161,20 @@ mod tests {
             }
             _ => panic!("codex must be ApprovalSandbox"),
         }
-        // Antigravity: 3-tier Modes + sandbox toggle.
+        // Antigravity CLI: ACP modes, no sandbox toggle; the SDK keeps both.
         match permission_capability("antigravity-cli") {
+            PermissionCapability::Modes { modes, sandbox } => {
+                assert_eq!(modes.len(), 4);
+                assert!(sandbox.is_none());
+            }
+            _ => panic!("agy must be Modes"),
+        }
+        match permission_capability("antigravity-sdk") {
             PermissionCapability::Modes { modes, sandbox } => {
                 assert_eq!(modes.len(), 3);
                 assert!(sandbox.is_some());
             }
-            _ => panic!("agy must be Modes + sandbox"),
+            _ => panic!("the Antigravity SDK must be Modes + sandbox"),
         }
         // Perplexity: None.
         assert_eq!(

@@ -1,4 +1,4 @@
-# Fleetify CI — the gate set documented in CLAUDE.md ("Testing"), wired so the
+# Fleetify CI — the gate set documented in docs/TESTING.md, wired so the
 # checks stop being honor-system. Mirrors the exact local commands.
 #
 # Notes:

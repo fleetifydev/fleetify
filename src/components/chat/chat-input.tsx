@@ -77,13 +77,10 @@ const CODEX_MODELS: ModelOption[] = [
   { id: "gpt-5.4", label: "GPT-5.4", ctx: "200K" },
   { id: "gpt-5.5", label: "GPT-5.5", ctx: "200K" },
 ];
-// Antigravity print mode pins to the user's server-side model selection
-// (set via the TUI's `/model` slash command and persisted by agy's
-// backend). No local override surface exists — see `picker-groups.ts`
-// for the long list of vectors we tested. Single "Auto" entry until
-// PTY-driven dispatch lands and we can run `/model <id>` per turn.
+// The Antigravity CLI's real lineup is discovered live (ACP `session/new`);
+// this is only the placeholder for "whatever agy is set up with".
 const AGY_MODELS: ModelOption[] = [
-  { id: "agy-default", label: "Auto", ctx: "1M" },
+  { id: "default", label: "Antigravity (configured model)", ctx: "1M" },
 ];
 // Antigravity SDK exposes full per-(model × effort) selection because
 // `LocalAgentConfig(model=...)` accepts the id at construction. List
