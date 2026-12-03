@@ -464,8 +464,14 @@ impl AntigravityBridge {
         is_staff: bool,
         agent_template: Option<&str>,
     ) -> Option<McpInstall> {
-        let merged =
-            crate::services::mcp_dispatch::build_merged_map(session_id, is_staff, agent_template);
+        // No attached servers: Antigravity keeps one MCP list for every
+        // session.
+        let merged = crate::services::mcp_dispatch::build_merged_map(
+            session_id,
+            is_staff,
+            agent_template,
+            &[],
+        );
         if merged.is_empty() {
             return None;
         }

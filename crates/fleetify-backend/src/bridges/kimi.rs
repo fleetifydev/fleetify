@@ -195,6 +195,10 @@ pub struct KimiBridge {
     pub system_prompt: Option<String>,
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// Live tool-permission callback. When set AND the ACP approval mode is
     /// `"default"`, the ACP client's `on_permission_request` routes through
     /// this handler (the renderer's permission dialog). Unset → auto-deny.
@@ -223,6 +227,7 @@ impl KimiBridge {
             system_prompt: None,
             is_staff,
             agent_template,
+            servers: Vec::new(),
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
@@ -481,8 +486,14 @@ impl KimiBridge {
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),
+            &self.servers,
         );
-        let mcp_servers = ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map));
+        // The attached servers' entries go only to an agent that advertises
+        // http MCP in `initialize`; the turn runs without them otherwise.
+        let mcp_servers = crate::services::mcp_dispatch::acp_server_entries_for(
+            &crate::services::mcp_dispatch::acp_mcp_caps(&init),
+            ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map)),
+        );
         // In a container the fleet sidecars are unavailable: mcp_registry
         // resolves them to an absolute HOST path next to the running exe,
         // which does not exist inside, and mcp_dispatch's
@@ -715,6 +726,7 @@ impl KimiBridge {
         let system_prompt = self.system_prompt.clone();
         let is_staff = self.is_staff;
         let agent_template = self.agent_template.clone();
+        let servers = self.servers.clone();
         let state = self.state.clone();
         let permission_handler = self.permission_handler.clone();
         let tool_overrides = self.tool_overrides.clone();
@@ -727,6 +739,7 @@ impl KimiBridge {
                 system_prompt,
                 is_staff,
                 agent_template,
+                servers,
                 permission_handler,
                 tool_overrides,
                 aborted: Arc::new(AtomicBool::new(false)),

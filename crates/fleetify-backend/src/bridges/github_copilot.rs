@@ -625,7 +625,7 @@ impl GitHubCopilotBridge {
         .await;
 
         // ACP handshake: initialize.
-        tokio::time::timeout(
+        let init = tokio::time::timeout(
             Duration::from_secs(INIT_TIMEOUT_SECS),
             acp.initialize(serde_json::json!({
                 "fs": { "readTextFile": true, "writeTextFile": true }
@@ -645,7 +645,12 @@ impl GitHubCopilotBridge {
         // the protocol; the host path does not exist on copilot's side.
         let cwd = agent_cwd;
         let existing = self.acp_session_id.lock().await.clone();
-        let mcp = self.session_mcp_servers(in_container);
+        // The attached servers' entries go only to a Copilot that advertises
+        // http MCP in `initialize`.
+        let mcp = crate::services::mcp_dispatch::acp_server_entries_for(
+            &crate::services::mcp_dispatch::acp_mcp_caps(&init),
+            self.session_mcp_servers(in_container),
+        );
         let mut session_models: Vec<CopilotModel> = Vec::new();
         let mut current_model = self.model_name.clone().unwrap_or_default();
         let session_id = match existing {

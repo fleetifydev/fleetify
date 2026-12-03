@@ -28,6 +28,7 @@ use crate::models::session::Session;
 use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
 use crate::services::cli_sessions::{self, should_auto_compact};
+use crate::services::remote::attachments::AttachedServer;
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/ws/sessions", get(ws_entry))
@@ -1395,6 +1396,37 @@ async fn store_reported_upstream(pool: &sqlx::SqlitePool, session_id: &str, repo
     }
 }
 
+/// The servers attached to `session` that this turn's agent gets tools
+/// for, read once per turn: none for a staff session or a container turn,
+/// whose agents get no server tools. A list that can't be read counts as
+/// none.
+async fn attached_servers_for_turn(
+    pool: &sqlx::SqlitePool,
+    session: &Session,
+    in_container: bool,
+) -> Vec<AttachedServer> {
+    if in_container || session.title == "Staff Agent" {
+        return Vec::new();
+    }
+    match crate::services::remote::attachments::load_for_session(
+        pool,
+        &session.id,
+        session.user_id.as_deref(),
+    )
+    .await
+    {
+        Ok(servers) => servers,
+        Err(e) => {
+            tracing::warn!(
+                target: "fleet-backend",
+                session_id = %session.id,
+                "attached servers unreadable: {e}"
+            );
+            Vec::new()
+        }
+    }
+}
+
 async fn run_send_flow(
     st: AppState,
     sink: Sink,
@@ -1717,27 +1749,12 @@ async fn run_send_flow(
     // The servers attached to this session, read once per turn. A CLI
     // bridge's own ask about one of their tools follows the one-asker rule
     // (R48): `server_rule` wraps its permission handler. Claude's asks
-    // arrive over `fleet_permission`, which applies the rule itself.
-    let attached_servers: Arc<Vec<crate::services::remote::attachments::AttachedServer>> =
-        Arc::new(
-            match crate::services::remote::attachments::load_for_session(
-                &st.auth.pool,
-                &sid,
-                session.user_id.as_deref(),
-            )
-            .await
-            {
-                Ok(servers) => servers,
-                Err(e) => {
-                    tracing::warn!(
-                        target: "fleet-backend",
-                        session_id = %sid,
-                        "attached servers unreadable: {e}"
-                    );
-                    Vec::new()
-                }
-            },
-        );
+    // arrive over `fleet_permission`, which applies the rule itself. The
+    // bridges that take MCP get each server as a `server_<slug>` entry
+    // (Antigravity keeps one MCP list for every session, and Pi has none).
+    let attached_servers: Arc<Vec<AttachedServer>> =
+        Arc::new(attached_servers_for_turn(&st.auth.pool, &session, in_container).await);
+    let server_entries = crate::services::mcp_dispatch::server_entries(&sid, &attached_servers);
     let plan_mode =
         crate::services::remote::policy::plan_mode(Some(session.permission_mode.as_str()));
     let server_rule = |handler: crate::bridges::permission::PermissionHandler| {
@@ -1746,9 +1763,9 @@ async fn run_send_flow(
     let any_bridge: AnyBridge = match session.tool.as_str() {
         "claude-code" => {
             let mut b = claude_bridge_for(&session, agent_cwd.clone());
-            // Claude waits as long as the user takes to answer a server
-            // tool's ask (a container turn gets no server tools).
-            b.has_attached_servers = !in_container && !attached_servers.is_empty();
+            // Claude mounts each attached server and waits as long as the
+            // user takes to answer a server tool's ask.
+            b.servers = server_entries.clone();
             b.effort = session.effort.clone().unwrap_or_default();
             // Staff vs non-staff (parity with chat.py: title gates the
             // orchestrator role). Staff gets the dispatch-protocol
@@ -2048,6 +2065,7 @@ async fn run_send_flow(
             );
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(session.tool_overrides.as_deref());
+            b.servers = server_entries.clone();
             // ACP has no system-prompt slot — staff gets the orchestrator
             // prompt (roster + [[DISPATCH]] protocol), non-staff inherits its
             // template prompt; KimiBridge prepends it onto the turn. Parity
@@ -2168,6 +2186,7 @@ async fn run_send_flow(
             // approval-derived sandbox; None keeps the derived value).
             b.sandbox = session.sandbox.clone();
             b.system_prompt = system_prompt;
+            b.servers = server_entries.clone();
             // Codex V2 surfaces approvals through `on_approval_request`
             // in every mode except bypass/dontAsk/never. Wire the handler
             // for all ask-like modes (default, acceptEdits, untrusted,
@@ -2203,6 +2222,7 @@ async fn run_send_flow(
             // Resume the prior OpenCode ACP session if we persisted one
             // (our Init event stamped it into session.claude_session_id).
             b.resume_session_id = session.claude_session_id.clone();
+            b.servers = server_entries.clone();
             // OpenCode surfaces tool approvals over ACP `session/request_permission`
             // in every mode except the bypass modes — wire the dialog whenever
             // the user-facing mode could ask (mirrors the Codex gate).
@@ -2233,6 +2253,7 @@ async fn run_send_flow(
             );
             // Resume the prior Hermes ACP session if we persisted one.
             b.resume_session_id = session.claude_session_id.clone();
+            b.servers = server_entries.clone();
             // Staff gets the orchestrator prompt; non-staff inherits its
             // template prompt. Hermes prepends it as a leading ACP text block.
             if is_staff {
@@ -2280,6 +2301,7 @@ async fn run_send_flow(
             // Resume the prior Cursor ACP session if we persisted one (our Init
             // event stamped it into session.claude_session_id).
             b.resume_session_id = session.claude_session_id.clone();
+            b.servers = server_entries.clone();
             // Cursor routes tool approvals over ACP `session/request_permission`
             // in every mode except the bypass modes — wire the dialog whenever
             // the user-facing mode could ask (mirrors the OpenCode gate).
@@ -2324,6 +2346,7 @@ async fn run_send_flow(
             // Resume the prior Grok ACP session if we persisted one (our Init
             // event stamped it into session.claude_session_id).
             b.resume_session_id = session.claude_session_id.clone();
+            b.servers = server_entries.clone();
             // Grok routes tool approvals over ACP `session/request_permission`
             // in every mode except the bypass modes — wire the dialog whenever
             // the user-facing mode could ask (mirrors the Cursor gate). Grok has
@@ -2354,6 +2377,7 @@ async fn run_send_flow(
                         &sid,
                         session.title == "Staff Agent",
                         session.agent_template.as_deref(),
+                        &server_entries,
                     )
                 })),
             );
@@ -2380,6 +2404,7 @@ async fn run_send_flow(
             // Resume the agent's own session: our Init event stamped its id
             // into session.claude_session_id.
             b.resume_session_id = session.claude_session_id.clone();
+            b.servers = server_entries.clone();
             // ACP has no system-prompt slot: staff gets the orchestrator
             // prompt, anyone else their template's, as a leading text block.
             if is_staff {
@@ -3783,10 +3808,22 @@ async fn run_dispatched_task(
             return;
         }
     };
+    // The servers attached to the target, as the user's own turn gets them
+    // (`attached_servers_for_turn`). A dispatched turn has no chat to ask
+    // in, so a server tool that must ask is refused by its endpoint.
+    let target_in_container = matches!(
+        crate::services::exec_target::parse(&target_cwd),
+        crate::services::exec_target::ExecTarget::Container { .. }
+    );
+    let server_entries = crate::services::mcp_dispatch::server_entries(
+        &target_id,
+        &attached_servers_for_turn(&pool, &target, target_in_container).await,
+    );
     let any_bridge: AnyBridge = match target.tool.as_str() {
         "claude-code" => {
             let mut b = claude_bridge_for(&target, target_cwd.clone());
             b.is_staff = false; // dispatched tasks always land on non-staff agents
+            b.servers = server_entries.clone();
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
@@ -3863,6 +3900,7 @@ async fn run_dispatched_task(
             );
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
+            b.servers = server_entries.clone();
             // A dispatched Kimi agent inherits its template's system prompt
             // (e.g. reverse_engineering). Mirror the Claude dispatch arm.
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
@@ -3881,6 +3919,7 @@ async fn run_dispatched_task(
                 false, // dispatched tasks always land on non-staff agents
                 target.agent_template.clone(),
             );
+            b.servers = server_entries.clone();
             // Mirror the Claude dispatch arm: a dispatched Codex agent
             // inherits its template's system prompt (e.g. reverse_engineering).
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
@@ -3902,6 +3941,7 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            b.servers = server_entries.clone();
             AnyBridge::OpenCode(std::sync::Arc::new(b))
         }
         "hermes-agent" => {
@@ -3915,6 +3955,7 @@ async fn run_dispatched_task(
                 target.agent_template.clone(),
             );
             b.resume_session_id = target.claude_session_id.clone();
+            b.servers = server_entries.clone();
             // A dispatched Hermes agent inherits its template's system prompt.
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
@@ -3935,6 +3976,7 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            b.servers = server_entries.clone();
             AnyBridge::Cursor(std::sync::Arc::new(b))
         }
         "grok-build" => {
@@ -3950,6 +3992,7 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            b.servers = server_entries.clone();
             AnyBridge::GrokCli(std::sync::Arc::new(b))
         }
         "github-copilot" => {
@@ -3964,6 +4007,7 @@ async fn run_dispatched_task(
                         &target_id,
                         false,
                         target.agent_template.as_deref(),
+                        &server_entries,
                     )
                 })),
             );
@@ -4011,6 +4055,7 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            b.servers = server_entries.clone();
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());

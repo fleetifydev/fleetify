@@ -747,11 +747,12 @@ pub struct ClaudeBridge {
     /// (served by `fleet_permission`). Independent of `permission_handler` —
     /// staff agents ask the user too, with no per-tool approval dialog.
     pub ask_user_enabled: bool,
-    /// The session has servers attached (and isn't in a container). A
+    /// The MCP entries of the servers attached to the session (none for
+    /// staff or a container turn), mounted as `server_<slug>`. With any, a
     /// server tool under the `ask` policy waits on the user inside its MCP
     /// call, so the CLI's MCP tool timeout is raised to a day
     /// ([`SERVER_MCP_TOOL_TIMEOUT_MS`]).
-    pub has_attached_servers: bool,
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     child: Arc<Mutex<Option<Child>>>,
     aborted: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -773,7 +774,7 @@ impl ClaudeBridge {
             agent_template: None,
             permission_handler: None,
             ask_user_enabled: false,
-            has_attached_servers: false,
+            servers: Vec::new(),
             child: Arc::new(Mutex::new(None)),
             aborted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -970,6 +971,7 @@ impl ClaudeBridge {
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),
+            &self.servers,
         );
         // Splice in fleet_permission whenever a handler is wired — in
         // ALL modes. Default mode uses it for every gated tool; bypass/
@@ -1252,7 +1254,7 @@ impl ClaudeBridge {
         if let Some(ref url) = ctx.base_url_override {
             envs.push(("ANTHROPIC_BASE_URL".to_string(), url.clone()));
         }
-        if self.has_attached_servers {
+        if !in_container && !self.servers.is_empty() {
             envs.push((
                 "MCP_TOOL_TIMEOUT".to_string(),
                 SERVER_MCP_TOOL_TIMEOUT_MS.to_string(),
