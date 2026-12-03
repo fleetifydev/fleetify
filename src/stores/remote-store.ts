@@ -20,9 +20,13 @@
  */
 import { create } from "zustand";
 import {
+  getAttachments,
   importLegacyHosts,
   listConnections,
   openRemoteSocket,
+  putAttachments,
+  type AttachmentInput,
+  type AttachmentView,
   type ConnState,
   type ProbeResult,
   type PromptRequest,
@@ -49,6 +53,15 @@ export interface RemoteStore {
   focusedPromptId: string | null;
   /** The list has been read. */
   loaded: boolean;
+  /** Each session's attached servers, by session id, as the backend last
+   *  said: the Servers chip and the tool cards read them. */
+  attachments: Record<string, AttachmentView[]>;
+  /** Reads session `sessionId`'s attached servers again. Rejects with the
+   *  backend's message. */
+  loadAttachments(sessionId: string): Promise<AttachmentView[]>;
+  /** Makes `items` session `sessionId`'s attached servers and keeps the
+   *  backend's answer. Rejects with the backend's message. */
+  saveAttachments(sessionId: string, items: AttachmentInput[]): Promise<AttachmentView[]>;
   /** Reads the list, opens the socket and imports the old hosts. Safe to
    *  call again: one socket, one list read; only a failed import is
    *  tried again. */
@@ -71,7 +84,10 @@ export interface RemoteStore {
   stop(): void;
 }
 
-type Data = Pick<RemoteStore, "connections" | "states" | "probes" | "seeds" | "prompts" | "focusedPromptId" | "loaded">;
+type Data = Pick<
+  RemoteStore,
+  "connections" | "states" | "probes" | "seeds" | "prompts" | "focusedPromptId" | "loaded" | "attachments"
+>;
 
 const EMPTY: Data = {
   connections: [],
@@ -81,6 +97,7 @@ const EMPTY: Data = {
   prompts: [],
   focusedPromptId: null,
   loaded: false,
+  attachments: {},
 };
 
 // The one socket, and what it has said. Module state: the store is global.
@@ -94,6 +111,9 @@ let reads = 0;
 let importing = false;
 /** Bumped by `stop`, so nothing from before it lands after it. */
 let epoch = 0;
+/** Counts each session's attachment reads and saves: only the latest
+ *  one's answer is kept. */
+const attachmentCalls: Record<string, number> = {};
 
 /** `view` with what the socket said about it. A server the socket hasn't
  *  reported keeps its own state and probe. One with no probe shows its
@@ -125,6 +145,18 @@ function record(view: RemoteConnectionView, states: Record<string, ConnState>, p
 }
 
 export const useRemoteStore = create<RemoteStore>((set, get) => {
+  /** Keeps `call`'s answer as session `sessionId`'s attached servers, unless
+   *  a later call for the session, or a `stop`, came since. */
+  const keepAttachments = async (sessionId: string, call: Promise<AttachmentView[]>) => {
+    const n = (attachmentCalls[sessionId] = (attachmentCalls[sessionId] ?? 0) + 1);
+    const at = epoch;
+    const views = await call;
+    if (at === epoch && attachmentCalls[sessionId] === n) {
+      set((s) => ({ attachments: { ...s.attachments, [sessionId]: views } }));
+    }
+    return views;
+  };
+
   /** The list again, where nothing waits on the outcome. */
   const refreshQuietly = () => {
     get().refresh().catch(() => {});
@@ -288,6 +320,14 @@ export const useRemoteStore = create<RemoteStore>((set, get) => {
 
     focusPrompt(id) {
       set({ focusedPromptId: id });
+    },
+
+    loadAttachments(sessionId) {
+      return keepAttachments(sessionId, getAttachments(sessionId));
+    },
+
+    saveAttachments(sessionId, items) {
+      return keepAttachments(sessionId, putAttachments(sessionId, items));
     },
 
     upsert(view) {

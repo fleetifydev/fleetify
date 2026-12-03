@@ -37,6 +37,7 @@ import { decideModeCommand } from "@/lib/permission-modes";
 import type { PermMode } from "@/lib/providers-api";
 import { ToolMatrixEditor } from "./tool-matrix-editor";
 import { SandboxControl } from "./sandbox-control";
+import { ServersChip } from "@/components/remote/servers-chip";
 import { ComposerDropMenu } from "./composer-drop-menu";
 import { PromptsPicker } from "./prompts-picker";
 import { HelpDialog } from "./help-dialog";
@@ -3686,6 +3687,10 @@ export function ChatInput({
                     />
                   );
                 })()}
+                {/* Attached servers: their tools go to this agent. Here,
+                    not only in the pre-message toolbar, because they can
+                    change mid-session. */}
+                <ServersChip sessionId={sessionId ?? null} providerId={chipDispatchTool} />
                 {(() => {
                   const matrix = toolMatrixFor(providerTiles, chipDispatchTool);
                   if (!matrix) return null;

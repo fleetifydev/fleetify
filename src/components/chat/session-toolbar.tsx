@@ -42,6 +42,7 @@ import type { Session } from "@/types/session";
 import { RemoteSshPanel } from "./remote-ssh-panel";
 import { DockerContainerPanel } from "./docker-container-panel";
 import { SessionRulesChip } from "./session-rules-chip";
+import { ServersChip } from "@/components/remote/servers-chip";
 import { folderName as folderNameUtil } from "@/lib/utils";
 import { isTerminalLinked, LINKED_REFUSAL } from "@/lib/cli-sessions";
 import {
@@ -1438,6 +1439,10 @@ export function SessionToolbar({
             session's working-dir rule file. Only for a committed session;
             a draft has no row or working dir to materialize into yet. ── */}
       {!isDraft && <SessionRulesChip sessionId={sessionId} />}
+
+      {/* ── Attached servers. A draft keeps them in the composer until
+            its first message creates the session. ── */}
+      <ServersChip sessionId={isDraft ? null : sessionId} providerId={tool} variant="toolbar" />
 
       {/* ── Add slot — placeholder for future "add another worktree /
             additional folder" affordance. Visible but inert for now

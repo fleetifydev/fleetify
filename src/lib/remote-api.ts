@@ -166,6 +166,20 @@ export interface SessionRef {
   title: string;
 }
 
+/** A server attached to a session: the session's agent gets its tools.
+ *  `slug` names them (`server_<slug>__<tool>`); `workdir` is where they
+ *  start, `null` for the server's default folder, else its home. */
+export type AttachmentView = {
+  connection_id: string;
+  name: string;
+  slug: string;
+  workdir: string | null;
+  policy: Policy;
+};
+
+/** One server to attach, in `putAttachments`' list. */
+export type AttachmentInput = { connection_id: string; workdir: string | null };
+
 /** What `/ws/remote` sends. A snapshot comes on open, and again whenever the
  *  socket fell behind: it replaces everything. */
 export type RemoteFrame =
@@ -266,6 +280,27 @@ export function probeServer(id: string): Promise<ProbeResult> {
  *  folder, else its home folder. */
 export function listServerDir(id: string, path: string | null): Promise<RemoteDirListing> {
   return send("POST", `/connections/${enc(id)}/list-dir`, { path });
+}
+
+const attachmentsPath = (sessionId: string) => `/api/sessions/${enc(sessionId)}/remote-attachments`;
+
+/** The servers attached to a session. */
+export async function getAttachments(sessionId: string): Promise<AttachmentView[]> {
+  const res = await apiFetch(attachmentsPath(sessionId));
+  if (!res.ok) throw await failure(res);
+  return res.json() as Promise<AttachmentView[]>;
+}
+
+/** Makes `items` the session's attached servers, all of them: one left out
+ *  is detached. Takes effect from the session's next message. */
+export async function putAttachments(sessionId: string, items: AttachmentInput[]): Promise<AttachmentView[]> {
+  const res = await apiFetch(attachmentsPath(sessionId), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(items),
+  });
+  if (!res.ok) throw await failure(res);
+  return res.json() as Promise<AttachmentView[]>;
 }
 
 /** The user's ssh config hosts not saved yet. */
