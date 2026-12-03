@@ -4968,6 +4968,7 @@ mod tests {
     }
 
     /// Whether `result` is a recovery the app refused before running it.
+    #[cfg(unix)]
     fn refused(result: &serde_json::Value) -> bool {
         result["ok"] == false
             && result["error"]
