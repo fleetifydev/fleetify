@@ -20,7 +20,7 @@ Settings → Agents as cards driven by `/api/agents/scan`.
 | GitHub Copilot CLI | `github-copilot` | `copilot` | ACP (`copilot --acp`) | `npm i -g @github/copilot` · `copilot login` |
 | Grok Build | `grok-build` | `grok` | ACP (`grok agent stdio`) | shell installer · `grok login` |
 | Hermes Agent | `hermes-agent` | `hermes` | ACP (`hermes acp`), multi-provider | `pip install "hermes-agent[acp]"` · `hermes model` |
-| Antigravity CLI | `antigravity-cli` | `agy` | PTY `agy -p` (print mode) | shell installer · `agy` |
+| Antigravity CLI | `antigravity-cli` | `agy` | ACP (`agy acp`), generic bridge | shell installer · `agy` |
 | Antigravity SDK | `antigravity-sdk` | `python3` | Python sidecar (NDJSON) | `pip install` · set `GEMINI_API_KEY` |
 | Kilo CLI | `kilo-cli` | `kilo` | ACP (`kilo acp`), generic bridge | `npm i -g @kilocode/cli` · `kilo auth login` (optional) |
 | Cline | `cline-cli` | `cline` | ACP (`cline --acp`), generic bridge | `npm i -g cline` · `cline auth cline` |

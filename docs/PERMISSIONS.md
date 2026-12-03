@@ -30,8 +30,8 @@ A provider's permission surface is one of three shapes:
 
 Two overlays sit on top of the family:
 
-- **Sandbox axis** — an OS-sandbox control independent of the mode. Antigravity
-  carries an `off`/`on` toggle; Codex's sandbox is one of its two axes (below).
+- **Sandbox axis** — an OS-sandbox control independent of the mode. The
+  Antigravity SDK carries an `off`/`on` toggle; Codex's sandbox is one of its two axes (below).
 - **Tool matrix** — a per-tool allow/ask/deny override for the agents that support one
   (OpenCode, Cursor, Copilot, Kimi). Edited via the composer's **Tools** button → persisted to
   `session.tool_overrides`.
@@ -52,8 +52,8 @@ Two overlays sit on top of the family:
 | Kimi Code CLI (`kimi-code`) | Modes | `ask` → Ask permissions · `plan` → Plan mode · `yolo` → YOLO (bypass) | — |
 | Grok Build (`grok-build`) | Modes | `default` → Ask permissions · `acceptEdits` → Accept edits · `plan` → Plan mode · `bypassPermissions` → Bypass permissions | — |
 | Hermes Agent (`hermes-agent`) | Modes | `default` → Ask permissions · `acceptEdits` → Accept edits · `bypassPermissions` → Bypass permissions | — |
-| Antigravity CLI (`antigravity-cli`) | Modes + sandbox | `request-review` → Request review · `proceed-in-sandbox` → Proceed in sandbox · `always-proceed` → Always proceed (YOLO) | `off` / `on` |
-| Antigravity SDK (`antigravity-sdk`) | Modes + sandbox | same as `antigravity-cli` | `off` / `on` |
+| Antigravity CLI (`antigravity-cli`) | Modes | `request-review` → Request review · `acceptEdits` → Accept edits · `plan` → Plan mode · `always-proceed` → Always proceed (YOLO). Over ACP, Request review asks through the permission dialog; a session saved as `proceed-in-sandbox` asks the same way. | — |
+| Antigravity SDK (`antigravity-sdk`) | Modes + sandbox | `request-review` → Request review · `proceed-in-sandbox` → Proceed in sandbox · `always-proceed` → Always proceed (YOLO) | `off` / `on` |
 
 ### Cloud HTTP APIs
 
