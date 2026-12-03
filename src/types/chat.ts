@@ -730,7 +730,34 @@ export interface WSCursorCreatePlan {
   }>;
 }
 
+/** How the agent's account is billed and its plan's usage windows (backend `bridges/usage.rs`). */
+export interface WSUsage {
+  type: "usage";
+  session_id: string;
+  provider: string;
+  billing: "subscription" | "api" | null;
+  plan: string | null;
+  windows: { id: string; used: number | null; resets_at: number | null; status: "ok" | "warning" | "limited"; minutes: number | null; overage: boolean }[];
+}
+
+/** How full the session's context window is after the turn (backend `BridgeEvent::Context`). */
+export interface WSContext { type: "context"; session_id: string; used: number; window: number }
+
+/** What the agent is going through right now (backend `BridgeEvent::Live`). */
+export interface WSLive { type: "live"; session_id: string; kind: string; detail: Record<string, unknown> }
+
+/** How the turn went: times, model calls, stop reason, denials, tokens per model (backend `BridgeEvent::TurnStats`). */
+export interface WSTurnStats { type: "turn_stats"; session_id: string; [k: string]: unknown }
+
+/** What the session runs with (backend `BridgeEvent::Env`). */
+export interface WSEnv { type: "env"; session_id: string; env: Record<string, unknown> }
+
 export type WSServerMessage =
+  | WSEnv
+  | WSTurnStats
+  | WSLive
+  | WSContext
+  | WSUsage
   | WSInitMessage
   | WSMessageDelta
   | WSThinking
