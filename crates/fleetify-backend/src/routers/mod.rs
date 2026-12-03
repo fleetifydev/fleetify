@@ -14,6 +14,7 @@ pub mod groups;
 pub mod internal;
 pub mod library;
 pub mod marketplace;
+pub mod mcp_http;
 pub mod mcp;
 pub mod messages;
 pub mod plugins;
