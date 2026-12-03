@@ -698,6 +698,15 @@ impl Drop for McpConfigFile {
     }
 }
 
+/// What the model is told about the `ask_user` tool that replaces
+/// AskUserQuestion.
+const ASK_USER_PROMPT: &str = "When you need the user to choose between options or clarify an \
+     ambiguous decision, call the `ask_user` tool \
+     (mcp__fleet_permission__ask_user) with a `questions` array (1-4 \
+     questions, each with question/header/options[label+description]). \
+     NEVER use AskUserQuestion — it is disabled here. `ask_user` renders \
+     an interactive card in the app and returns the user's selection.";
+
 /// Claude's MCP tool timeout (`MCP_TOOL_TIMEOUT`, ms) for a session with
 /// attached servers: a day, so a server tool waiting on the user's answer
 /// isn't cut off.
@@ -753,6 +762,10 @@ pub struct ClaudeBridge {
     /// call, so the CLI's MCP tool timeout is raised to a day
     /// ([`SERVER_MCP_TOOL_TIMEOUT_MS`]).
     pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
+    /// What the model is told about the attached servers
+    /// (`services::remote::context`), appended to the system prompt with
+    /// their MCP entries; empty for none.
+    pub servers_prompt: String,
     child: Arc<Mutex<Option<Child>>>,
     aborted: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -775,6 +788,7 @@ impl ClaudeBridge {
             permission_handler: None,
             ask_user_enabled: false,
             servers: Vec::new(),
+            servers_prompt: String::new(),
             child: Arc::new(Mutex::new(None)),
             aborted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -923,19 +937,22 @@ impl ClaudeBridge {
         // and route the model to our in-process `ask_user` MCP tool, which
         // renders the interactive card in Fleetify and blocks for the answer.
         // Wired whenever fleet_permission is mounted — staff and non-staff alike.
+        //
+        // Everything appended to the system prompt rides one
+        // `--append-system-prompt`: the ask_user instruction, then the
+        // attached servers (mounted only with the MCP config).
+        let mut appended: Vec<&str> = Vec::new();
         if self.ask_user_enabled && effective_mcp_path.is_some() {
             c.push("--disallowedTools".into());
             c.push("AskUserQuestion".into());
+            appended.push(ASK_USER_PROMPT);
+        }
+        if effective_mcp_path.is_some() && !self.servers_prompt.is_empty() {
+            appended.push(&self.servers_prompt);
+        }
+        if !appended.is_empty() {
             c.push("--append-system-prompt".into());
-            c.push(
-                "When you need the user to choose between options or clarify an \
-                 ambiguous decision, call the `ask_user` tool \
-                 (mcp__fleet_permission__ask_user) with a `questions` array (1-4 \
-                 questions, each with question/header/options[label+description]). \
-                 NEVER use AskUserQuestion — it is disabled here. `ask_user` renders \
-                 an interactive card in the app and returns the user's selection."
-                    .into(),
-            );
+            c.push(appended.join("\n\n"));
         }
         if let Some(level) =
             effort_to_claude(&self.effort, self.model_name.as_deref().unwrap_or(""))

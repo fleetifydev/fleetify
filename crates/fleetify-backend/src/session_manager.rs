@@ -45,6 +45,11 @@ pub struct SessionManager {
     /// Cleared by run_dispatched_task on completion so reused sessions
     /// don't carry stale ancestry forward.
     dispatch_chains: Mutex<HashMap<String, Vec<String>>>,
+    /// Per session, a hash of the attached servers its agent was last told
+    /// about in a message ([`Self::servers_announced`]), for the
+    /// agents with no system-prompt slot. In memory only: after a restart
+    /// the agent is told again, which is harmless.
+    servers_announced: Mutex<HashMap<String, u64>>,
     /// Every status change handed to telemetry, as `(session id, status)`,
     /// for a test to read.
     #[cfg(test)]
@@ -113,6 +118,7 @@ impl SessionManager {
             status_tx,
             session_tx: Mutex::new(HashMap::new()),
             dispatch_chains: Mutex::new(HashMap::new()),
+            servers_announced: Mutex::new(HashMap::new()),
             #[cfg(test)]
             reported_status_changes: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -202,6 +208,20 @@ impl SessionManager {
 
     pub fn clear_dispatch_chain(&self, session_id: &str) {
         self.dispatch_chains.lock().remove(session_id);
+    }
+
+    /// The hash of the attached servers `session_id`'s agent was last told
+    /// about; none when it hasn't been told this run.
+    pub fn servers_announced(&self, session_id: &str) -> Option<u64> {
+        self.servers_announced.lock().get(session_id).copied()
+    }
+
+    /// Record that `session_id`'s agent has been told about the attached
+    /// servers hashing to `marker`.
+    pub fn set_servers_announced(&self, session_id: &str, marker: u64) {
+        self.servers_announced
+            .lock()
+            .insert(session_id.to_string(), marker);
     }
 
     /// Publish a JSON payload to every subscriber of `session_id`. Used by

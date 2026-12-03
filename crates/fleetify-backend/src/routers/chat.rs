@@ -29,6 +29,8 @@ use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
 use crate::services::cli_sessions::{self, should_auto_compact};
 use crate::services::remote::attachments::AttachedServer;
+use crate::services::remote::context::{announcement_marker, attached_servers_block};
+use crate::services::remote::probe::ProbeResult;
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/ws/sessions", get(ws_entry))
@@ -1427,6 +1429,61 @@ async fn attached_servers_for_turn(
     }
 }
 
+/// The last probe of each server in `servers`, by connection id, for what
+/// the agent is told about them.
+async fn last_probes(
+    remote: &crate::services::remote::RemoteManager,
+    servers: &[AttachedServer],
+) -> HashMap<String, ProbeResult> {
+    let mut probes = HashMap::new();
+    for server in servers {
+        if let Some(probe) = remote.last_probe(&server.connection.id).await {
+            probes.insert(server.connection.id.clone(), probe);
+        }
+    }
+    probes
+}
+
+/// `prompt` followed by `servers_block`, what the agent is told about the
+/// attached servers; `prompt` as it is when the block is empty.
+fn with_servers_block(prompt: Option<String>, servers_block: &str) -> Option<String> {
+    if servers_block.is_empty() {
+        return prompt;
+    }
+    Some(match prompt {
+        Some(prompt) if !prompt.is_empty() => format!("{prompt}\n\n{servers_block}"),
+        _ => servers_block.to_string(),
+    })
+}
+
+/// Whether the agent `tool` is told about the attached servers in front of
+/// a message: it takes their MCP entries but has no system-prompt slot.
+fn announces_servers_in_message(tool: &str) -> bool {
+    matches!(tool, "grok-build" | "opencode" | "cursor-cli" | "github-copilot")
+}
+
+/// `text` with `servers_block` in front when session `sid`'s agent hasn't
+/// been told about `servers` yet this run, which it then has; `text` as it
+/// is otherwise, and when there is nothing to tell.
+fn announce_servers(
+    sm: &crate::session_manager::SessionManager,
+    sid: &str,
+    servers: &[AttachedServer],
+    servers_block: &str,
+    text: String,
+) -> String {
+    let marker = announcement_marker(servers);
+    if sm.servers_announced(sid) == Some(marker) {
+        return text;
+    }
+    sm.set_servers_announced(sid, marker);
+    if servers_block.is_empty() {
+        text
+    } else {
+        format!("{servers_block}\n\n---\n\n{text}")
+    }
+}
+
 async fn run_send_flow(
     st: AppState,
     sink: Sink,
@@ -1755,6 +1812,10 @@ async fn run_send_flow(
     let attached_servers: Arc<Vec<AttachedServer>> =
         Arc::new(attached_servers_for_turn(&st.auth.pool, &session, in_container).await);
     let server_entries = crate::services::mcp_dispatch::server_entries(&sid, &attached_servers);
+    // What the agent is told about them: in its system prompt, or in front
+    // of the message for the agents with no slot for one.
+    let server_probes = last_probes(&st.remote, &attached_servers).await;
+    let servers_block = attached_servers_block(&attached_servers, &server_probes);
     let plan_mode =
         crate::services::remote::policy::plan_mode(Some(session.permission_mode.as_str()));
     let server_rule = |handler: crate::bridges::permission::PermissionHandler| {
@@ -1766,6 +1827,7 @@ async fn run_send_flow(
             // Claude mounts each attached server and waits as long as the
             // user takes to answer a server tool's ask.
             b.servers = server_entries.clone();
+            b.servers_prompt = servers_block.clone();
             b.effort = session.effort.clone().unwrap_or_default();
             // Staff vs non-staff (parity with chat.py: title gates the
             // orchestrator role). Staff gets the dispatch-protocol
@@ -1980,8 +2042,12 @@ async fn run_send_flow(
                 } else {
                     None
                 };
-                let system_prompt =
-                    crate::agentic::build_system_context(&workspace, staff.as_deref()).await;
+                let system_prompt = crate::agentic::build_system_context(
+                    &workspace,
+                    staff.as_deref(),
+                    Some(&servers_block),
+                )
+                .await;
                 AnyBridge::Agentic(Arc::new(
                     crate::bridges::agentic_runner::AgenticBridgeRunner::new(
                         sid.clone(),
@@ -2093,6 +2159,7 @@ async fn run_send_flow(
                     &sid,
                 )));
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), &servers_block);
             AnyBridge::Kimi(Arc::new(b))
         }
         "antigravity-cli" => {
@@ -2185,7 +2252,7 @@ async fn run_send_flow(
             // Wire the independent sandbox axis (session.sandbox overrides the
             // approval-derived sandbox; None keeps the derived value).
             b.sandbox = session.sandbox.clone();
-            b.system_prompt = system_prompt;
+            b.system_prompt = with_servers_block(system_prompt, &servers_block);
             b.servers = server_entries.clone();
             // Codex V2 surfaces approvals through `on_approval_request`
             // in every mode except bypass/dontAsk/never. Wire the handler
@@ -2283,6 +2350,7 @@ async fn run_send_flow(
                     &sid,
                 )));
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), &servers_block);
             AnyBridge::Hermes(Arc::new(b))
         }
         "cursor-cli" => {
@@ -2404,7 +2472,13 @@ async fn run_send_flow(
             // Resume the agent's own session: our Init event stamped its id
             // into session.claude_session_id.
             b.resume_session_id = session.claude_session_id.clone();
-            b.servers = server_entries.clone();
+            // An agent that takes no MCP servers gets no server tools either.
+            let servers_block = if profile.mcp_servers {
+                b.servers = server_entries.clone();
+                servers_block.as_str()
+            } else {
+                ""
+            };
             // ACP has no system-prompt slot: staff gets the orchestrator
             // prompt, anyone else their template's, as a leading text block.
             if is_staff {
@@ -2435,6 +2509,7 @@ async fn run_send_flow(
                     &sid,
                 )));
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), servers_block);
             AnyBridge::AcpAgent(Arc::new(b))
         }
         "pi-agent" => {
@@ -2509,6 +2584,11 @@ async fn run_send_flow(
         format!("{ctx}\n\n{text}")
     } else {
         text.clone()
+    };
+    let effective_text = if announces_servers_in_message(&session.tool) {
+        announce_servers(st.sm, &sid, &attached_servers, &servers_block, effective_text)
+    } else {
+        effective_text
     };
 
     // ── Provider routing per turn ──
@@ -3815,15 +3895,17 @@ async fn run_dispatched_task(
         crate::services::exec_target::parse(&target_cwd),
         crate::services::exec_target::ExecTarget::Container { .. }
     );
-    let server_entries = crate::services::mcp_dispatch::server_entries(
-        &target_id,
-        &attached_servers_for_turn(&pool, &target, target_in_container).await,
-    );
+    let target_servers = attached_servers_for_turn(&pool, &target, target_in_container).await;
+    let server_entries = crate::services::mcp_dispatch::server_entries(&target_id, &target_servers);
+    // Told without what the probes found: the connections' manager isn't
+    // at hand here.
+    let servers_block = attached_servers_block(&target_servers, &HashMap::new());
     let any_bridge: AnyBridge = match target.tool.as_str() {
         "claude-code" => {
             let mut b = claude_bridge_for(&target, target_cwd.clone());
             b.is_staff = false; // dispatched tasks always land on non-staff agents
             b.servers = server_entries.clone();
+            b.servers_prompt = servers_block.clone();
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
@@ -3907,6 +3989,7 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), &servers_block);
             AnyBridge::Kimi(std::sync::Arc::new(b))
         }
         "codex-cli" => {
@@ -3926,6 +4009,7 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), &servers_block);
             AnyBridge::Codex(std::sync::Arc::new(b))
         }
         "opencode" => {
@@ -3961,6 +4045,7 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), &servers_block);
             AnyBridge::Hermes(std::sync::Arc::new(b))
         }
         "cursor-cli" => {
@@ -4055,11 +4140,18 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
-            b.servers = server_entries.clone();
+            // An agent that takes no MCP servers gets no server tools either.
+            let servers_block = if profile.mcp_servers {
+                b.servers = server_entries.clone();
+                servers_block.as_str()
+            } else {
+                ""
+            };
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), servers_block);
             AnyBridge::AcpAgent(std::sync::Arc::new(b))
         }
         "pi-agent" => {
@@ -4160,7 +4252,12 @@ async fn run_dispatched_task(
         proxy_header_count = bridge_ctx.extra_headers.len(),
         "routing decision applied to dispatched bridge context"
     );
-    let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
+    let task_for_agent = if announces_servers_in_message(&target.tool) {
+        announce_servers(sm, &target_id, &target_servers, &servers_block, task.clone())
+    } else {
+        task.clone()
+    };
+    let mut rx = match any_bridge.send_message(&task_for_agent, bridge_ctx).await {
         Ok(rx) => {
             consume_reseed(&pool, &target).await;
             rx
