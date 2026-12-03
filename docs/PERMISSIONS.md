@@ -54,6 +54,7 @@ Two overlays sit on top of the family:
 | Hermes Agent (`hermes-agent`) | Modes | `default` → Ask permissions · `acceptEdits` → Accept edits · `bypassPermissions` → Bypass permissions | — |
 | Antigravity CLI (`antigravity-cli`) | Modes | `request-review` → Request review · `acceptEdits` → Accept edits · `plan` → Plan mode · `always-proceed` → Always proceed (YOLO). Over ACP, Request review asks through the permission dialog; a session saved as `proceed-in-sandbox` asks the same way. | — |
 | Antigravity SDK (`antigravity-sdk`) | Modes + sandbox | `request-review` → Request review · `proceed-in-sandbox` → Proceed in sandbox · `always-proceed` → Always proceed (YOLO) | `off` / `on` |
+| Kilo CLI, Cline, Qwen Code, Goose, Kiro CLI, oh-my-pi, OpenClaw (`kilo-cli`, `cline-cli`, `qwen-code`, `goose`, `kiro-cli`, `oh-my-pi`, `openclaw`) | Modes | `default` → Ask permissions · `acceptEdits` → Accept edits · `plan` → Plan mode · `bypassPermissions` → Bypass permissions. On the generic ACP bridge, `plan` takes the agent's planning mode, or asks and refuses every write for an agent without one. | — |
 
 > **Claude Code** gets its mode on the command line in every mode: `default` (and any mode the
 > bridge doesn't map) passes `--permission-mode default`, and `dontAsk` passes
@@ -115,6 +116,29 @@ applies mid-session:
 | **Spawn** | **Spawn** | everyone else (Claude, Codex, Kimi, Antigravity, all HTTP) |
 
 ---
+
+## Naming a mode at spawn
+
+The Staff Agent's spawn directive and the `spawn_agent` tool name the new agent's permission in
+a `perm` / `permission_mode` hint. `services::spawn::resolve_permission` maps it to a mode the
+provider offers:
+
+1. the provider's own mode id or label, case-insensitive (`always-proceed`, "Always proceed (YOLO)");
+2. else a tier in plain words, which takes the first of these ids the provider has:
+
+| Tier (words in the hint) | Mode ids, in order |
+|---|---|
+| full auto (`bypass`, `yolo`, `always`, `autopilot`, `don't ask`, `auto`, …) | `bypassPermissions` · `always-proceed` · `yolo` · `autopilot` · `agent` (Cursor) · `build` (OpenCode) · `never` (Codex) |
+| accept edits (`accept`, `edit`) | `acceptEdits` · `proceed-in-sandbox` · `on-request` (Codex) |
+| plan (`plan`, `read-only`) | `plan` |
+| ask (`ask`, `default`, `review`, `confirm`) | `default` · `request-review` · `ask` · `untrusted` (Codex) |
+
+A hint that names no tier, or a tier the provider has no mode for, starts the agent in the
+provider's default. Codex takes its approval value, the one its settings show; no approval value
+alone is read-only, so Codex has no plan tier. Cursor's `ask` is read-only, below asking, so an
+ask hint never lands on its auto-approving `agent`. The Staff Agent's prompt lists every
+provider's modes, generated from `permission_capability`, so the ids it gives exist. The mode a
+hint resolves to is then clamped like any other (below).
 
 ## Spawn and dispatch clamp
 
