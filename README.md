@@ -20,7 +20,7 @@
   <a href="https://github.com/fleetifydev/fleetify/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/fleetifydev/fleetify/total"></a>
   <a href="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/fleetifydev/fleetify"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/fleetifydev/fleetify/badge"></a>
-  <a href="docs/LICENSING.md"><img alt="License: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a>
+  <a href="docs/LICENSING.md"><img alt="License: PolyForm Noncommercial 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue"></a>
 </p>
 
 <p align="center">
@@ -134,11 +134,12 @@ Fleetify is a single Tauri v2 process. Its Rust shell embeds an axum backend on 
 | Report a bug | [Open an issue](https://github.com/fleetifydev/fleetify/issues/new/choose) |
 | Report a vulnerability | [SECURITY.md](SECURITY.md): privately, never in a public issue |
 | Talk business | [hello@fleetify.dev](mailto:hello@fleetify.dev) |
+| Buy a commercial licence | [sales@fleetify.dev](mailto:sales@fleetify.dev) |
 
 Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first and sign off every commit (`git commit -s`). Everyone in the project follows the [Code of Conduct](CODE_OF_CONDUCT.md), and [SUPPORT.md](SUPPORT.md) lists where to get help.
 
 ## Licence
 
-Fleetify is source available under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (FSL-1.1-ALv2); see [NOTICE](NOTICE). You can use it at work and at home, read and change the code, and share it, for any purpose except offering it, or a product built from it, to others as a competing commercial product or service. Each version becomes available under the Apache License 2.0 two years after it is first made available. Versions up to and including 0.4.0 were released under the Apache License 2.0 and remain available under it. [docs/LICENSING.md](docs/LICENSING.md) explains what the licence allows, in plain language.
+Fleetify is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE) (PolyForm-Noncommercial-1.0.0); see [NOTICE](NOTICE). Anyone can read the code, build it, change it and share it for a noncommercial purpose. Individuals, and businesses with fewer than 100 people (employees and contractors) and less than 1,000,000 USD in revenue in the prior year, can use the official Fleetify app free for their own internal work, under the [Terms of Service](https://fleetify.dev/legal/terms). Every other commercial use, such as use at a larger company, selling or hosting Fleetify, or building it into a product, needs a commercial licence: write to [sales@fleetify.dev](mailto:sales@fleetify.dev). Company features, such as Cloud Agents, are paid. Earlier versions keep their licences: up to and including 0.4.0, the Apache License 2.0; from 1 December 2026 until the change to PolyForm, the Functional Source License (FSL-1.1-ALv2). [docs/LICENSING.md](docs/LICENSING.md) explains what the licence allows, in plain language.
 
 The Fleetify name and logo are not covered by these licences: see [TRADEMARKS.md](TRADEMARKS.md). Claude Code, Codex and the other agents and services named here are trademarks of their owners, and Fleetify is not affiliated with them.

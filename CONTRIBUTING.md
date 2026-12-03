@@ -137,7 +137,7 @@ Mark a breaking change with `!` after the type or scope, as in `feat(api)!: drop
 
 ### Sign off your commits (DCO)
 
-Fleetify uses the [Developer Certificate of Origin](https://developercertificate.org) (DCO) 1.1, together with the licence grant in [Licensing your contributions](#licensing-your-contributions), rather than a separate contributor licence agreement. When you sign off a commit, you certify the certificate's four points, summarised here:
+Fleetify uses the [Developer Certificate of Origin](https://developercertificate.org) (DCO) 1.1, together with the licence grant in [Licensing your contributions](#licensing-your-contributions). Outside code contributions will also need a [contributor licence agreement](#contributor-licence-agreement) (CLA) before they are merged. When you sign off a commit, you certify the certificate's four points, summarised here:
 
 - you wrote the contribution, in whole or in part, and have the right to submit it under the project's licence; or
 - it builds on earlier work that, to the best of your knowledge, is under a suitable licence, which gives you the right to submit it, with your changes, under the same licence (unless you are permitted to submit it under a different one); or
@@ -194,13 +194,13 @@ They review pull requests and triage issues. Please reach them through the publi
 
 ## Licence
 
-Fleetify is source available under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (FSL-1.1-ALv2). Each version becomes available under the Apache License 2.0 on the second anniversary of the date it is made available. [docs/LICENSING.md](docs/LICENSING.md) explains the licence in plain language. The Fleetify name and logo aren't covered by the licence: see [TRADEMARKS.md](TRADEMARKS.md).
+Fleetify is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE) (PolyForm-Noncommercial-1.0.0). Its licensors, Doruk Özgen and Hakan Karapınar, also offer commercial licences: [sales@fleetify.dev](mailto:sales@fleetify.dev). [docs/LICENSING.md](docs/LICENSING.md) explains the licence in plain language. The Fleetify name and logo aren't covered by the licence: see [TRADEMARKS.md](TRADEMARKS.md).
 
 ### Licensing your contributions
 
 A contribution is anything you submit to this repository, such as a commit, a pull request or a patch. When you submit one and sign it off, you agree to these terms:
 
-1. **Under the project's licence.** You license your contribution to everyone under the licence the repository states when you submit it: today FSL-1.1-ALv2, including its grant of the Apache License 2.0 two years after a version that contains your contribution is made available.
+1. **Under the project's licence.** You license your contribution to everyone under the licence the repository states when you submit it: today the PolyForm Noncommercial License 1.0.0.
 2. **A broader licence to the maintainers.** You also grant Fleetify's maintainers, who publish Fleetify under its licence (today its two founders, listed under [Maintainers](#maintainers)), and anyone to whom they transfer the project, such as a company they form, a perpetual, worldwide, non-exclusive, royalty-free and irrevocable licence to use your contribution and works based on it in every form and medium: to reproduce, adapt and modify, distribute, publicly display and perform, and communicate to the public (including making available online), and to sublicense these rights. They may do so under the project's licence and under any other terms, including commercial and Enterprise licences and the Apache License 2.0.
 3. **Patents.** For any patent claims you can license that your contribution necessarily infringes, alone or combined with Fleetify, you grant the maintainers and everyone who receives Fleetify a patent licence on the terms of section 3 of the Apache License 2.0, which also says when that licence ends.
 4. **You keep your copyright.** This is a licence, not a transfer of ownership: you can still use your contribution however you like.
@@ -208,4 +208,8 @@ A contribution is anything you submit to this repository, such as a commit, a pu
 
 If you don't agree to these terms, please don't submit a contribution; open an issue or a discussion instead.
 
-Contributions made before 1 December 2026 came under the licence the repository carried at the time, the Apache License 2.0 from 18 November 2026, and remain available under it.
+Contributions made before 1 December 2026 came under the licence the repository carried at the time, the Apache License 2.0 from 18 November 2026, and remain available under it. Contributions made from 1 December 2026 until the change to the PolyForm Noncommercial License came under FSL-1.1-ALv2, and remain available under it.
+
+### Contributor licence agreement
+
+Fleetify's licensors sell commercial licences, so every contribution they merge must be one they can also license on commercial terms. Before a code contribution from outside the maintainers is merged, its author will need to sign a contributor licence agreement (CLA). The CLA is being prepared. Until it's ready, you can still open a pull request and have it reviewed, but outside code won't be merged.
