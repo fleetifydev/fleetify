@@ -10,6 +10,7 @@ import {
   pickToRefDetail,
   selectModeLabel,
   type ElementRef,
+  type PickPayload,
 } from "@/lib/element-ref";
 
 const enc = (v: unknown) => encodeURIComponent(JSON.stringify(v));
@@ -52,6 +53,31 @@ describe("pickToRefDetail", () => {
   it("never leaks the submit flag into the chip", () => {
     const detail = pickToRefDetail({ selector: "div.x", submit: true });
     expect(detail).toEqual({ selector: "div.x", text: "", url: "" });
+  });
+
+  it("keeps only fields of the right type: the page wrote the payload", () => {
+    const forged = JSON.parse(JSON.stringify({
+      selector: { not: "text" },
+      tag: "a",
+      text: 42,
+      url: ["x"],
+      xpath: "/html[1]",
+      component: { name: "X" },
+      componentTree: ["A", 1, null],
+      source: false,
+      rect: { x: "1", y: 2, w: 3, h: 4 },
+      attrs: { role: "button", bad: { x: 1 } },
+      styles: { display: 3 },
+      html: null,
+    })) as PickPayload;
+    expect(pickToRefDetail(forged)).toEqual({
+      selector: "a",
+      text: "",
+      url: "",
+      xpath: "/html[1]",
+      componentTree: ["A"],
+      attrs: { role: "button" },
+    });
   });
 
   it("carries rich fields only when present and non-empty", () => {
