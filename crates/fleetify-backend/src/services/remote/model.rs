@@ -24,9 +24,11 @@ pub(crate) fn user_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$").expect("user_re"))
 }
+/// No leading `-` either: a key path that reads as an option (`-F…`,
+/// `-oProxyCommand…`) is never what the user meant.
 pub(crate) fn ident_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9/_.~-]+$").expect("ident_re"))
+    R.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9/_.~][A-Za-z0-9/_.~-]*$").expect("ident_re"))
 }
 
 /// Implements `as_str` and `FromStr` for a fieldless enum from one table of
