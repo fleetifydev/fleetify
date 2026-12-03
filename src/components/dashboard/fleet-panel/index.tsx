@@ -39,12 +39,12 @@ import {
   X, ArrowRight, FileText, Check, ChevronRight, ChevronLeft, GitBranch, HelpCircle,
   ChevronDown, ChevronUp, Loader2,
   Brain, Send, AlertCircle, Sparkles, Archive,
-  StopCircle, Eye, Pencil, Terminal, Globe, Moon, Trash2, Plus,
+  StopCircle, Eye, Pencil, Terminal, TerminalSquare, Globe, Moon, Trash2, Plus,
 } from "lucide-react";
 import { memo, useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { SessionContextMenu } from "@/components/layout/session-context-menu";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
-import { countActive, countIdle } from "@/components/dashboard/fleet-panel/fleet-stats";
+import { countActive, countIdle, countWaitingElsewhere } from "@/components/dashboard/fleet-panel/fleet-stats";
 import { activeWorkingMs, formatWorkingTime } from "@/components/dashboard/fleet-panel/working-time";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -56,6 +56,7 @@ import { askFleet, stopSession, archiveSession, listUserMemory, createUserMemory
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import type { Session } from "@/types/session";
 import { folderName } from "@/lib/utils";
+import { externalStatusCell, isRosterEligible } from "@/lib/cli-sessions";
 
 interface Props {
   sessions: Session[];
@@ -387,6 +388,11 @@ function InsightsList({ insights }: { insights: Insight[] }) {
 
 /* ── Session row ───────────────────────────────────────────────── */
 
+/** The label color of each look `externalStatusCell` names: the colors the
+ *  row and the detail pane already use for a turn that runs, a session at
+ *  rest and a session that waits. */
+const TONE_COLOR = { running: C_GREEN, idle: "var(--c-dim)", waiting: C_ORANGE } as const;
+
 /** Exported for tests. */
 export const SessionRow = memo(function SessionRow({ session, detail, onOpen, onOpenChat }: {
   session: Session; detail: SessionDetail | undefined; onOpen: (id: string) => void;
@@ -425,20 +431,34 @@ export const SessionRow = memo(function SessionRow({ session, detail, onOpen, on
   const project = session.project_path ? folderName(session.project_path) : null;
   const msgCount = detail?.message_count ?? cs?.messages?.length ?? 0;
   const ago = relativeAgo(session.last_accessed ?? session.created_at);
-  const statusLabel = isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
-  const statusColor = isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
+  // While the session is open outside Fleetify, the status cell shows what
+  // it is doing there. `status` can't: it says only whether Fleetify runs a
+  // turn on the row, so it stays idle while a terminal session works.
+  // `isRunning` stays as it is for the menu's Stop, which is Fleetify's turn.
+  // AgentDetail's header does the same, from the same helper.
+  const external = externalStatusCell(session);
+  const ringStatus = external ? external.tone : isWaiting ? "waiting" : isError ? "error" : session.status;
+  const statusLabel = external ? external.label : isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
+  const statusColor = external ? TONE_COLOR[external.tone] : isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
+  // The waiting tint and the strip at the row's left edge.
+  const showsWaiting = external ? external.tone === "waiting" : isWaiting;
   return (
     <>
     <button onClick={() => onOpen(session.id)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
       onContextMenu={e => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}
-      style={{ position: "relative", display: "flex", flexDirection: "column", gap: 0, width: "100%", padding: "12px 16px", border: "none", borderBottom: "1px solid var(--c-brd)", cursor: "pointer", textAlign: "left", background: isWaiting ? "rgba(251,146,60,0.05)" : hovered ? "var(--c-srf)" : "transparent", transition: "background 0.12s", fontFamily: "inherit" }}>
-      {isWaiting && <span aria-hidden style={{ position: "absolute", left: 0, top: 12, bottom: 12, width: 2, background: C_ORANGE, borderRadius: 2 }} />}
+      style={{ position: "relative", display: "flex", flexDirection: "column", gap: 0, width: "100%", padding: "12px 16px", border: "none", borderBottom: "1px solid var(--c-brd)", cursor: "pointer", textAlign: "left", background: showsWaiting ? "rgba(251,146,60,0.05)" : hovered ? "var(--c-srf)" : "transparent", transition: "background 0.12s", fontFamily: "inherit" }}>
+      {showsWaiting && <span aria-hidden style={{ position: "absolute", left: 0, top: 12, bottom: 12, width: 2, background: C_ORANGE, borderRadius: 2 }} />}
       <div style={{ display: "flex", alignItems: "center", gap: 8, width: "100%" }}>
-        <StatusRing status={isWaiting ? "waiting" : isError ? "error" : session.status} size={11} />
+        <StatusRing status={ringStatus} size={11} />
         {session.tool && <ProviderLogo tool={session.tool} size={11} />}
         <span style={{ minWidth: 0, maxWidth: 150, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13.5, fontWeight: 600, color: "var(--c-high)" }}>{session.title || "Untitled"}</span>
         {isStaff && <span style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", padding: "2px 6px", borderRadius: 4, background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd)", color: "var(--c-med)", flexShrink: 0 }}>FLEET</span>}
-        {session.origin === "claude-bg" && (
+        {/* One badge: where the session is open now, else where the row came from. */}
+        {session.external_where === "terminal" ? (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", padding: "2px 6px", borderRadius: 4, background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd)", color: "var(--c-med)", flexShrink: 0 }}>
+            <TerminalSquare size={9} strokeWidth={2.5} />TERMINAL
+          </span>
+        ) : (session.external_where === "background" || session.origin === "claude-bg") && (
           <span title="Backgrounded Claude Code CLI session — auto-surfaced from `/background`" style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", padding: "2px 6px", borderRadius: 4, background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd)", color: "var(--c-med)", flexShrink: 0 }}>
             <Moon size={9} strokeWidth={2.5} />BG
           </span>
@@ -489,7 +509,8 @@ function Card({ label, count, span, children }: { label?: string; count?: React.
   );
 }
 
-function AgentDetail({ session, detail, activity, onBack, onOpenChat }: {
+/** Exported for tests. */
+export function AgentDetail({ session, detail, activity, onBack, onOpenChat }: {
   session: Session; detail: SessionDetail | undefined; activity: SessionActivityItem[]; onBack: () => void; onOpenChat: () => void;
 }) {
   const [stopping, setStopping] = useState(false);
@@ -498,8 +519,14 @@ function AgentDetail({ session, detail, activity, onBack, onOpenChat }: {
   const isRunning = session.status === "running" || session.status === "starting";
   const isWaiting = session.status === "waiting" || !!cs?.permissionRequest;
   const isError = session.status === "error";
-  const statusLabel = isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
-  const statusColor = isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
+  // The header's ring, label and color, as SessionRow shows them: from what
+  // the session does outside Fleetify while it is open there, else from the
+  // row's own status. `isRunning` stays as it is for Stop, which is
+  // Fleetify's turn.
+  const external = externalStatusCell(session);
+  const ringStatus = external ? external.tone : isWaiting ? "waiting" : isError ? "error" : session.status;
+  const statusLabel = external ? external.label : isError ? "ERROR" : isWaiting ? "WAITING" : isRunning ? "RUNNING" : "IDLE";
+  const statusColor = external ? TONE_COLOR[external.tone] : isError ? C_RED : isWaiting ? C_ORANGE : isRunning ? C_GREEN : "var(--c-dim)";
   const cost = detail?.total_cost_usd ?? session.budget_used ?? 0;
   const modelShort = shortModel(detail?.model ?? session.model_name);
   const project = session.project_path ? folderName(session.project_path) : null;
@@ -578,7 +605,7 @@ function AgentDetail({ session, detail, activity, onBack, onOpenChat }: {
         {/* header */}
         <Card span>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <StatusRing status={isWaiting ? "waiting" : isError ? "error" : session.status} size={12} />
+            <StatusRing status={ringStatus} size={12} />
             {session.tool && <ProviderLogo tool={session.tool} size={12} />}
             <span style={{ fontSize: 14.5, fontWeight: 600, color: "var(--c-high)" }}>{session.title || "Untitled"}</span>
             <span style={{ flex: 1 }} />
@@ -1217,9 +1244,14 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
     return map;
   }, [decisions]);
 
-  // countActive / countIdle are complements by construction — see fleet-stats.ts.
+  // Every session is in exactly one of the three — see fleet-stats.ts. A
+  // session that is open in a terminal is counted by what it does there.
   const activeCount = countActive(agents);
   const idleCount   = countIdle(agents);
+  const waitingElsewhereCount = countWaitingElsewhere(agents);
+  // What "Stop all" can stop: the turns Fleetify itself runs. A session at
+  // work in a terminal is active, and not Fleetify's to stop.
+  const canStopAll = agents.some(s => s.status === "running" || s.status === "starting");
   const idleSessions = useMemo(() => agents.filter(s => {
     const last = s.last_accessed ?? s.created_at;
     if (!last) return false;
@@ -1236,7 +1268,9 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
     () => Object.values(fleetSessions).reduce((sum, s) => sum + s.costSpent, 0),
     [fleetSessions],
   );
-  const pendingCount = decisions.length;
+  // What waits on the user: Fleet's own questions, and the sessions that
+  // wait for them in a terminal.
+  const pendingCount = decisions.length + waitingElsewhereCount;
 
   // Cross-fleet observations.
   const insights = useMemo<Insight[]>(() => {
@@ -1324,12 +1358,22 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
   // sees a (sessionId) => void signature so its callback identity
   // stays the same across parent re-renders.
   const buildSnapshot = useCallback((): string => {
+    // What Fleet's model is told about the sessions. It gets the roster the
+    // backend gives Fleet (`isRosterEligible`), not every row of the panel:
+    // nothing of a session that is open in a terminal right now, and nothing
+    // of one that was only surfaced from a terminal, which the user has not
+    // brought into Fleetify. The counts, the spend and the decisions are
+    // those of the sessions it lists.
+    const leftOut = new Set(sessions.filter(s => !isRosterEligible(s)).map(s => s.id));
+    const roster = agents.filter(s => !leftOut.has(s.id));
+    const pending = decisions.filter(d => !leftOut.has(d.sessionId));
+    const spent = roster.reduce((sum, s) => sum + (details[s.id]?.total_cost_usd ?? s.budget_used ?? 0), 0);
     const lines: string[] = [];
-    lines.push(`Fleet has ${agents.length} agents (${activeCount} active, ${pendingCount} pending).`);
-    if (spend > 0) lines.push(`Total spend so far: ${fmtCost(spend)}.`);
+    lines.push(`Fleet has ${roster.length} agents (${countActive(roster)} active, ${pending.length} pending).`);
+    if (spent > 0) lines.push(`Total spend so far: ${fmtCost(spent)}.`);
     lines.push("");
     lines.push("Sessions:");
-    for (const s of agents.slice(0, 30)) {
+    for (const s of roster.slice(0, 30)) {
       const fs = fleetSessions[s.id];
       const d = details[s.id];
       const live = s.status === "running" || s.status === "starting";
@@ -1348,18 +1392,18 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
       if (fs?.lastAction) parts.push(`· fleet's last take: ${fs.lastAction}`);
       lines.push(parts.join(" "));
     }
-    if (decisions.length > 0) {
+    if (pending.length > 0) {
       lines.push("");
       lines.push("Pending decisions:");
-      for (const d of decisions.slice(0, 6)) {
-        const s = agents.find(a => a.id === d.sessionId);
+      for (const d of pending.slice(0, 6)) {
+        const s = roster.find(a => a.id === d.sessionId);
         const tag = d.kind === "ask" ? "ASK" : d.kind === "continue" ? "CONTINUE" : "DONE";
         const txt = d.kind === "ask" ? d.question : d.kind === "continue" ? d.nextPrompt : d.summary;
         lines.push(`- [${tag}] ${s?.title ?? "session"}: ${txt ?? d.reasoning}`);
       }
     }
     return lines.join("\n");
-  }, [agents, fleetSessions, details, activityBySession, activeCount, pendingCount, spend, decisions]);
+  }, [sessions, agents, fleetSessions, details, activityBySession, decisions]);
 
   // Bulk action handlers.
   const handleCatchUp = useCallback(() => {
@@ -1464,7 +1508,7 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
               onCatchUp={handleCatchUp}
               onStopAll={handleStopAll}
               onArchiveIdle={handleArchiveIdle}
-              canStopAll={activeCount > 0}
+              canStopAll={canStopAll}
               canArchiveIdle={idleSessions.length > 0}
               showCatchUp={coPilotActive}
             />

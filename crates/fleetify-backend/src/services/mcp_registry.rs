@@ -28,44 +28,82 @@ pub struct RegistryDoc {
 }
 
 pub fn load() -> RegistryDoc {
-    match std::fs::read_to_string(registry_path()) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-        Err(_) => RegistryDoc::default(),
+    load_for_update().unwrap_or_default()
+}
+
+/// The registry, for a read-modify-write: an error (not an empty registry)
+/// when the file exists but can't be read or parsed. A hand-edited file with
+/// a trailing comma otherwise loaded as empty, and the next add or edit
+/// saved that, losing every server.
+fn load_for_update() -> Result<RegistryDoc, String> {
+    let p = registry_path();
+    match crate::services::plugins::atomic_file::read_existing(&p)
+        .map_err(|e| format!("read {}: {e}", p.display()))?
+    {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str(&s).map_err(|e| {
+            format!(
+                "{} doesn't parse ({e}); fix or remove it first",
+                p.display()
+            )
+        }),
+        _ => Ok(RegistryDoc::default()),
     }
 }
 
+/// Run one read-modify-write of the registry at a time, so two writers
+/// (a probe refreshing a server, the user editing another) can't each start
+/// from the same file and drop the other's change.
+fn modify<T>(change: impl FnOnce(&mut RegistryDoc) -> Result<T, String>) -> Result<T, String> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let mut doc = load_for_update()?;
+    let out = change(&mut doc)?;
+    save(&doc).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Write the registry. It can hold servers' `headers` and `env` values
+/// (API keys), so it is written for this user only.
 pub fn save(doc: &RegistryDoc) -> std::io::Result<()> {
     let _ = std::fs::create_dir_all(fleetify_dir());
-    let p = registry_path();
-    let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(doc).unwrap_or_default())?;
-    std::fs::rename(&tmp, &p)
+    let body = serde_json::to_string_pretty(doc).map_err(std::io::Error::other)?;
+    crate::services::plugins::atomic_file::write(
+        &registry_path(),
+        body.as_bytes(),
+        crate::services::plugins::atomic_file::Access::Private,
+    )
 }
 
 pub fn add(name: &str, config: Value) -> Result<(), String> {
-    let mut doc = load();
-    if doc.mcp_servers.contains_key(name) {
-        return Err(format!("MCP server {name:?} already exists"));
-    }
-    doc.mcp_servers.insert(name.to_string(), config);
-    save(&doc).map_err(|e| e.to_string())
+    modify(|doc| {
+        if doc.mcp_servers.contains_key(name) {
+            return Err(format!("MCP server {name:?} already exists"));
+        }
+        doc.mcp_servers.insert(name.to_string(), config);
+        Ok(())
+    })
 }
 
 pub fn update(name: &str, config: Value) -> Result<(), String> {
-    let mut doc = load();
-    if !doc.mcp_servers.contains_key(name) {
-        return Err(format!("MCP server {name:?} not found"));
-    }
-    doc.mcp_servers.insert(name.to_string(), config);
-    save(&doc).map_err(|e| e.to_string())
+    modify(|doc| {
+        if !doc.mcp_servers.contains_key(name) {
+            return Err(format!("MCP server {name:?} not found"));
+        }
+        doc.mcp_servers.insert(name.to_string(), config);
+        Ok(())
+    })
 }
 
 pub fn remove(name: &str) -> Result<(), String> {
-    let mut doc = load();
-    if doc.mcp_servers.remove(name).is_none() {
-        return Err(format!("MCP server {name:?} not found"));
-    }
-    save(&doc).map_err(|e| e.to_string())
+    modify(|doc| {
+        if doc.mcp_servers.remove(name).is_none() {
+            return Err(format!("MCP server {name:?} not found"));
+        }
+        Ok(())
+    })
 }
 
 pub fn list_all() -> BTreeMap<String, Value> {
@@ -117,6 +155,12 @@ pub fn resolve_builtin_path(basename: &str) -> String {
     } else {
         basename.to_string()
     };
+    // Unit tests run from `target/*/deps`, where no sidecar sits next to
+    // the exe: they get stand-in files that resolve like installed ones.
+    #[cfg(test)]
+    if let Some(dir) = test_sidecar_dir() {
+        return dir.join(&exe_name).to_string_lossy().into_owned();
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join(&exe_name);
@@ -129,6 +173,31 @@ pub fn resolve_builtin_path(basename: &str) -> String {
         return path.to_string_lossy().into_owned();
     }
     basename.to_string()
+}
+
+/// A directory with an empty stand-in file for each built-in sidecar,
+/// made once per unit-test process.
+#[cfg(test)]
+fn test_sidecar_dir() -> Option<&'static std::path::Path> {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("a temp dir for the stand-in sidecars");
+        for basename in [
+            "fleet-memory-mcp",
+            "fleet-dispatch-mcp",
+            "fleet-reveng-mcp",
+            "fleet-browser-mcp",
+        ] {
+            let name = if cfg!(windows) {
+                format!("{basename}.exe")
+            } else {
+                basename.to_string()
+            };
+            std::fs::write(dir.path().join(name), b"").expect("a stand-in sidecar");
+        }
+        dir
+    });
+    Some(dir.path())
 }
 
 /// True only when the builtin MCP binary actually resolves to a real
@@ -151,7 +220,9 @@ pub fn builtin_resolves(basename: &str) -> bool {
 /// (matching sdk_bridge.py), so any persisted builtin row is stale.
 /// Idempotent + no-op on a clean registry.
 pub fn purge_legacy_builtin_seeds() {
-    let mut doc = load();
+    let Ok(mut doc) = load_for_update() else {
+        return;
+    };
     let before = doc.mcp_servers.len();
     doc.mcp_servers.retain(|name, cfg| {
         // Drop rows that look like our old auto-seed AND match a known
@@ -190,6 +261,40 @@ mod tests {
         std::env::set_var("HOME", tmp);
         std::env::set_var("USERPROFILE", tmp);
         f();
+    }
+
+    /// Regression: a registry that failed to parse (a hand edit with a
+    /// trailing comma) loaded as empty, and the next add saved only the new
+    /// server, losing every other one.
+    #[test]
+    fn a_registry_that_does_not_parse_is_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            let _ = std::fs::create_dir_all(fleetify_dir());
+            let broken = r#"{"mcpServers": {"mine": {"type": "stdio"},}}"#;
+            std::fs::write(registry_path(), broken).unwrap();
+            assert!(add("new", json!({"type": "http"})).is_err());
+            assert_eq!(std::fs::read_to_string(registry_path()).unwrap(), broken);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_registry_is_readable_by_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            add(
+                "perm-check",
+                json!({"type": "http", "headers": {"Authorization": "Bearer x"}}),
+            )
+            .unwrap();
+            let mode = std::fs::metadata(registry_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        });
     }
 
     #[test]

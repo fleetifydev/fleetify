@@ -108,6 +108,33 @@ async fn run_session_cli(
     spawn_session_cli(folder, bin, args, prompt, timeout).await
 }
 
+/// Whether `bin` is the Claude Code CLI, by its name or by a path to it.
+fn is_claude(bin: &str) -> bool {
+    Path::new(bin)
+        .file_stem()
+        .is_some_and(|stem| stem == CLAUDE.0)
+}
+
+/// The command that runs `bin` once in `folder`, with the prompt to come on
+/// stdin.
+fn session_cli_command(folder: &str, bin: &str, args: &[&str]) -> tokio::process::Command {
+    let mut cmd = fleetify_core::process::tokio_command(bin);
+    cmd.args(args)
+        .current_dir(folder)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        // A run that is given up on (the timeout in `spawn_session_cli`) is
+        // ended, not left to finish unwatched.
+        .kill_on_drop(true);
+    if is_claude(bin) {
+        // A run of Fleetify's own, even when Fleetify itself runs inside a
+        // Claude Code session: see `clear_session_env`.
+        fleetify_backend::services::cli_sessions::spawned::clear_session_env(&mut cmd);
+    }
+    cmd
+}
+
 async fn spawn_session_cli(
     folder: &str,
     bin: &str,
@@ -115,16 +142,18 @@ async fn spawn_session_cli(
     prompt: &str,
     timeout: Duration,
 ) -> (bool, String, String, String) {
-    let mut cmd = fleetify_core::process::tokio_command(bin);
-    cmd.args(args)
-        .current_dir(folder)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    let mut cmd = session_cli_command(folder, bin, args);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return (false, bin.to_string(), String::new(), format!("{bin}: {e}")),
     };
+    // Claude Code lists a running `claude --print` like a session in one of
+    // the user's terminals. This one is Fleetify's own, and says so until
+    // this call returns, so the listing of sessions open elsewhere leaves it
+    // out.
+    let _own_process = is_claude(bin).then(|| {
+        fleetify_backend::services::cli_sessions::spawned::SpawnedPid::register(child.id())
+    });
     // Write the prompt and close stdin so the CLI sees EOF.
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;
@@ -954,6 +983,118 @@ mod tests {
         assert_eq!(head.len(), 29_999);
         assert!(diff.starts_with(head));
         assert_eq!(cap_diff("+kısa\n".to_string(), 30_000), "+kısa\n");
+    }
+
+    /// A stand-in CLI named `name`: it writes its process id to `pid`,
+    /// waits for the file `release`, and prints "ok".
+    #[cfg(unix)]
+    fn stand_in_cli(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join(name);
+        // It gives up after a minute, so a failed test never leaves it
+        // running.
+        let script = format!(
+            "#!/bin/sh\n\
+             echo $$ > '{dir}/pid.tmp' && mv '{dir}/pid.tmp' '{dir}/pid'\n\
+             tries=0\n\
+             while [ ! -e '{dir}/release' ] && [ $tries -lt 600 ]; do\n\
+             sleep 0.1\n\
+             tries=$((tries + 1))\n\
+             done\n\
+             echo ok\n",
+            dir = dir.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    /// Runs the stand-in through `spawn_session_cli` and says whether its
+    /// process was registered as Fleetify's own while it ran, and whether
+    /// it still is once the call has returned.
+    #[cfg(unix)]
+    async fn registered_while_and_after(name: &str) -> (bool, bool) {
+        use fleetify_backend::services::cli_sessions::spawned;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = stand_in_cli(tmp.path(), name);
+        let folder = tmp.path().to_string_lossy().into_owned();
+        let call = spawn_session_cli(
+            &folder,
+            bin.to_str().unwrap(),
+            &["--print"],
+            "hi",
+            Duration::from_secs(30),
+        );
+        let watch = async {
+            let pid: u32 = loop {
+                if let Ok(text) = std::fs::read_to_string(tmp.path().join("pid")) {
+                    break text.trim().parse().unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            let while_running = spawned::is_spawned_pid(pid);
+            std::fs::write(tmp.path().join("release"), "").unwrap();
+            (pid, while_running)
+        };
+        let ((ok, _, out, err), (pid, while_running)) = tokio::join!(call, watch);
+        assert!(ok, "{err}");
+        assert_eq!(out, "ok");
+        (while_running, spawned::is_spawned_pid(pid))
+    }
+
+    /// Claude Code lists a running `claude --print` like a session in a
+    /// terminal. The one behind a commit message or a review is Fleetify's
+    /// own process, and is registered as that for as long as it runs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_one_shot_is_registered_as_fleetifys_own_until_it_has_exited() {
+        assert_eq!(registered_while_and_after("claude").await, (true, false));
+    }
+
+    /// The registry is for `claude` processes alone: no other CLI is ever
+    /// in a listing of Claude Code sessions.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn another_clis_one_shot_is_not_registered() {
+        assert_eq!(registered_while_and_after("codex").await, (false, false));
+    }
+
+    /// The variables a command takes out of what its child inherits, besides
+    /// the internal secret, which every command Fleetify builds drops.
+    fn removed_env(cmd: &tokio::process::Command) -> Vec<String> {
+        let mut removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .filter(|key| key != fleetify_core::process::INTERNAL_SECRET_ENV)
+            .collect();
+        removed.sort();
+        removed
+    }
+
+    /// R47: the app may itself run inside a Claude Code session, whose
+    /// environment says so. The `claude` behind a commit message or a
+    /// review inherits none of that, or its transcript would read as a
+    /// terminal session's, and get a row. Another CLI's environment stays
+    /// as it is.
+    #[test]
+    fn a_claude_one_shot_inherits_nothing_of_a_claude_code_session() {
+        let folder = std::env::temp_dir();
+        let folder = folder.to_string_lossy();
+        let mut expected: Vec<String> =
+            fleetify_backend::services::cli_sessions::spawned::SESSION_ENV
+                .iter()
+                .map(|var| var.to_string())
+                .collect();
+        expected.sort();
+
+        for bin in ["claude", "/usr/local/bin/claude"] {
+            let cmd = session_cli_command(&folder, bin, &["--print"]);
+            assert_eq!(removed_env(&cmd), expected, "{bin}");
+        }
+        let codex = session_cli_command(&folder, "codex", &["exec", "--quiet"]);
+        assert!(removed_env(&codex).is_empty());
     }
 
     #[test]

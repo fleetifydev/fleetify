@@ -79,75 +79,14 @@ Override the slot explicitly when needed: `npm run dev:tauri:wt -- 17`.
 
 ## Testing
 
-### Unit + integration (gates that run in CI)
+The current priority is feature delivery. Testing is intentionally deferred unless explicitly requested.
+- Preserve all existing tests. Never delete, modify, weaken, skip, or rewrite existing tests unless explicitly instructed.
+- Do not create new tests, test cases or test files unless explicitly requested by the user.
+- Do not enter automatic test-fix-rerun loops.
+- If existing tests appear incompatible with the changes, report the issue instead of modifying them.
+- CI's hard gates (`cargo fmt`, clippy, eslint, `tsc`, the script tests) are checks, not tests, and still block a merge. Before you push, run `cargo fmt -p <crate>` and a compile check (`cargo check -p <crate>`, `npx tsc -b tsconfig.build.json --noEmit`) on what you changed, and fix what CI reports from its output.
 
-The steps of `.github/workflows/ci.yml`, in its order; CONTRIBUTING.md's "The gates" explains them for contributors:
-
-```bash
-npm run check:sidecars                                  # sidecar drift guard           (HARD gate)
-npm run build:sidecars                                  # stage the MCP sidecars        (HARD gate; clippy + tests need them)
-cargo fmt --all -- --check                              # format check                  (HARD gate)
-cargo clippy --workspace --all-targets -- -D warnings   # compile + lint, deny-warnings (HARD gate)
-cargo test --workspace --no-fail-fast                   # rust unit + integration       (advisory)
-npm run lint                                            # eslint                        (HARD gate)
-npx tsc -b tsconfig.build.json --noEmit                 # type-check                    (HARD gate)
-npm test                                                # vitest (renderer)             (advisory)
-python3 -c "import yaml"                                # PyYAML for the script tests   (HARD gate)
-node --test "scripts/ci/*.test.mjs" "scripts/release/*.test.mjs"   # script tests (HARD gate)
-node scripts/release/check-versions.mjs                 # the version sources agree     (HARD gate)
-actionlint                                              # workflow lint (+ shellcheck)  (HARD gate)
-```
-
-Run all of these locally **before pushing**. CI runs the same set on every PR,
-plus `cargo audit` and `npm audit --omit=dev`, both advisory. The Rust steps run
-on Windows in CI, and clippy runs on Linux and macOS as well, so code behind one
-OS's `cfg`, such as `cfg(windows)`, is compiled and linted even when your machine
-skips it.
-
-A PR that changes what a release build reads (the paths in
-`.github/workflows/release-dry-run.yml`) also runs the release dry run, advisory:
-it builds, assembles and smoke-tests the bundles on every platform.
-
-The script tests read YAML with Python 3 and PyYAML (`python3-yaml` on Debian and
-Ubuntu, `pip install pyyaml` elsewhere). Without PyYAML those checks skip on your
-machine; CI checks for it first, so they can't skip there.
-
-**"Advisory" means `continue-on-error: true` in CI — a red test does not block
-a merge.** That is a deliberate choice, not an invitation: failures accumulate
-silently, so treat a red test as red. Check whether it is red on `main` too
-before assuming your branch caused it, and do not leave a new one behind.
-
-**Node 22.** CI pins it and `engines` / `.nvmrc` declare it. Newer majors are
-not merely untested — Node 25 exposes a `localStorage` global whose `clear` is
-`undefined`, which shadows happy-dom inside vitest and turns the renderer suite
-into ~140 phantom failures that have nothing to do with the code.
-
-### E2E / smoke testing
-
-Always use `npm run dev:tauri:wt` (not `npm run dev:tauri`) so the test instance doesn't collide with whatever you have running for normal dev. Then drive the real app window with a browser- or desktop-automation tool for UI walkthroughs:
-
-```
-1. From the checkout being tested, run:    npm run dev:tauri:wt
-2. The boot banner prints the slot + ports.
-3. The Tauri window opens against the slot's VITE_PORT.
-4. Drive that window with the automation tool. A plain browser tab on
-   VITE_PORT is no substitute: it doesn't get past sign-in, because the UI
-   needs the Tauri bridge.
-   - Drive the golden-path scenario the PR claims to fix
-   - Capture screenshots for the PR description
-5. Tear down: Ctrl-C in the terminal kills the Tauri process; the
-   worktree's FLEETIFY_HOME is preserved across re-runs (deterministic slot).
-```
-
-**On Linux,** what works: run the real window under Xvfb (inside `dbus-run-session` with a temporary `HOME`, so it touches neither your display nor your data), drive it with `xdotool`, and take screenshots of the virtual display. Keep `RUSTUP_HOME` and `CARGO_HOME` pointing at the real `~/.rustup` and `~/.cargo`: under a temporary `HOME`, rustup otherwise looks for its toolchains there and finds none. For setup the UI would make slow, such as creating sessions, call the backend's API on `127.0.0.1:<FLEETIFY_BACKEND_PORT>` directly. That needs a plain no-auth run, not `FLEETIFY_REQUIRE_API_TOKEN=1`: the per-run API token is reachable only through the webview's IPC, so a script can't get it.
-
-For a webview-driven smoke run, start it as `FLEETIFY_REQUIRE_API_TOKEN=1 npm run dev:tauri:wt`: the run is no-auth by default, which also turns off the per-run API token check, and this keeps the check on (see `docs/RUNNING.md`).
-
-**Don't fake an E2E pass.** Type-checking + unit tests verify *code correctness*; only running the actual app verifies *feature correctness*. If you can't drive the UI (no display, no automation tool available), say so explicitly in the PR rather than claiming a green smoke test.
-
-### Tests that change behavior
-
-When you fix a bug, add the regression test first (TDD). When you change a contract (component props, IPC schema), update the tests that exercise that contract in the same commit — don't let mock drift accumulate.
+When tests are requested, or this policy is lifted, follow [docs/TESTING.md](docs/TESTING.md): the gates CI runs, in its order, an end-to-end run of the real app, and the regression-test rule.
 
 ---
 
@@ -158,6 +97,7 @@ crates/
 ├── fleetify-core/         # shared types (Session, Message, BridgeEvent), I/O-free
 │                          # also: user_home() + fleetify_home() helpers
 ├── fleetify-backend/      # embedded axum server (library, no main.rs)
+├── fleetify-session-runtime/ # one actor per session, the event log, commands (SQLite)
 ├── memory-mcp/            # stdio MCP: remember + recall
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …

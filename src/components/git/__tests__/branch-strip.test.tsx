@@ -1881,3 +1881,94 @@ describe("BranchStrip — PR switcher shows fresh status on switch, not the prev
       .toHaveAttribute("title", expect.not.stringMatching(/Failing/));
   });
 });
+
+describe("BranchStrip — a terminal-linked session", () => {
+  // R45. The folder of a session that runs in a terminal is the user's own:
+  // they work in it there, and did not pick it in Fleetify. The strip shows
+  // what the folder is, and does nothing to it by itself.
+
+  it("shows nothing for a folder that is no git repo", async () => {
+    gitContextMock.mockResolvedValue({ branch: null, baseBranch: null, plus: 0, minus: 0, remoteHttpsUrl: null });
+    const { BranchStrip } = await loadBranchStrip();
+    const { container } = render(<BranchStrip projectPath="/repo" terminalLinked />);
+    await waitFor(() => expect(gitContextMock).toHaveBeenCalledWith("/repo"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.queryByText(/No git/i)).toBeNull();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("shows the branch the folder is on, and the one it would merge into", async () => {
+    gitContextMock.mockResolvedValue({ branch: "work/login", baseBranch: "main", plus: 0, minus: 0, remoteHttpsUrl: null });
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" terminalLinked />);
+
+    await waitFor(() => expect(screen.getByText("work/login")).toBeInTheDocument());
+    expect(screen.getByText("main")).toBeInTheDocument();
+  });
+
+  it("opens no pull request by itself", async () => {
+    // A branch with changes and no pull request: for a session of
+    // Fleetify's own, the strip pushes it and opens one unasked.
+    const context = { branch: "work/login", baseBranch: "main", plus: 5, minus: 2, remoteHttpsUrl: "https://github.com/u/r" };
+    gitContextMock.mockResolvedValue(context);
+    createPRMock.mockClear();
+    createPRMock.mockResolvedValue({ ok: true, prNumber: 7, prUrl: "https://github.com/u/r/pull/7" });
+    const { BranchStrip } = await loadBranchStrip();
+
+    const own = render(<BranchStrip projectPath="/repo" />);
+    await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
+    own.unmount();
+    createPRMock.mockClear();
+    prStatusMock.mockClear();
+    usePrStore.setState({ prs: [] });
+
+    render(<BranchStrip projectPath="/repo" terminalLinked />);
+    await waitFor(() => expect(screen.getByText("work/login")).toBeInTheDocument());
+    // The pull request status has been read, which is what the strip waits
+    // for before it opens one.
+    await waitFor(() => expect(prStatusMock).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(createPRMock).not.toHaveBeenCalled();
+    // The user can still open one themselves.
+    expect(screen.getByRole("button", { name: /Create PR/i })).toBeInTheDocument();
+  });
+});
+
+describe("BranchStrip — auto-PR only for a session's own project", () => {
+  const featureCtx = {
+    branch: "fleet/x-abc12345", baseBranch: "main",
+    plus: 3, minus: 1, remoteHttpsUrl: "https://github.com/u/r",
+  };
+
+  beforeEach(() => {
+    createPRMock.mockReset();
+    createPRMock.mockResolvedValue({ ok: true, prNumber: 3, prUrl: "https://github.com/u/r/pull/3" });
+    gitContextMock.mockResolvedValue(featureCtx);
+  });
+
+  it("opens a draft PR for the session's project once it has a diff", async () => {
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" />);
+    await waitFor(() => expect(createPRMock).toHaveBeenCalledWith("/repo", expect.anything()));
+  });
+
+  // Regression: with no projectPath the strip falls back to the app's
+  // project root (the process cwd under `tauri dev`), and the auto-PR fired
+  // there, publishing a repo nobody asked for.
+  it("never opens one for the fallback root when there is no projectPath", async () => {
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip />);
+    await waitFor(() => expect(gitContextMock).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(createPRMock).not.toHaveBeenCalled();
+  });
+
+  it("never opens one from the control-center strip", async () => {
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" controlCenter />);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(createPRMock).not.toHaveBeenCalled();
+  });
+});

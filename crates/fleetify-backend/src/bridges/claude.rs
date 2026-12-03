@@ -37,6 +37,13 @@ pub struct ParseState {
     last_request_out: u64,
     /// the thinking estimate last passed on, so it is sent in steps rather than per delta
     thinking_sent: u64,
+    /// Text of a `<synthetic>` assistant message (one the CLI writes itself,
+    /// such as "API Error: …"), held until the `result` says whether the
+    /// turn failed: an error is reported once as an error, anything else is
+    /// shown as text.
+    synthetic_text: Option<String>,
+    /// This turn ended in a sign-in failure, already sent as `LoginRequired`.
+    pub login_required: bool,
 }
 
 impl ParseState {
@@ -53,8 +60,63 @@ impl ParseState {
             last_request_in: None,
             last_request_out: 0,
             thinking_sent: 0,
+            synthetic_text: None,
+            login_required: false,
         }
     }
+}
+
+/// The joined text blocks of an `assistant` event.
+fn assistant_text(event: &Value) -> String {
+    event
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_array())
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// Does this Claude Code message say "sign in" (a `/login` or a fresh
+/// `claude auth login` fixes it)? A bad *external* credential
+/// (`ANTHROPIC_API_KEY`: "Invalid API key · Fix external API key") is the
+/// same error code, but signing in doesn't fix it, so it doesn't count.
+/// Neither does a rejected key ("401 invalid x-api-key").
+fn asks_to_sign_in(text: &str) -> bool {
+    if text.contains("Fix external") {
+        return false;
+    }
+    let t = text.to_ascii_lowercase();
+    t.contains("/login")
+        || t.contains("claude auth login")
+        || t.contains("sign in again")
+        // A claude.ai login that expired or was revoked and couldn't be
+        // refreshed: "OAuth session expired and could not be refreshed"
+        // (it names no fix, but a new sign-in is the fix).
+        || (t.contains("oauth") && (t.contains("expired") || t.contains("revoked")))
+}
+
+/// The text of a Claude Code sign-in failure, or `None`. Claude Code reports
+/// it as a synthetic assistant message flagged
+/// `"error": "authentication_failed"` (with `is_api_error_message`), e.g.
+/// "Not logged in · Please run /login", "Login expired · Please run /login",
+/// "OAuth token revoked · Please run /login" (verified on Claude Code 2.1),
+/// "Failed to authenticate: OAuth session expired and could not be
+/// refreshed" (2.1.332).
+pub fn sign_in_failure(event: &Value) -> Option<String> {
+    let flagged = event.get("error").and_then(|e| e.as_str()) == Some("authentication_failed")
+        || event.get("is_api_error_message").and_then(|b| b.as_bool()) == Some(true);
+    if !flagged {
+        return None;
+    }
+    let text = assistant_text(event);
+    asks_to_sign_in(&text).then_some(text)
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -91,6 +153,94 @@ fn drop_resume(mut cmd: Vec<String>) -> Vec<String> {
         }
     }
     cmd
+}
+
+/// What the user is told when a session that has to stay on its CLI
+/// conversation finds no transcript of it ([`ResumeDecision::Fail`]).
+pub const MISSING_CONVERSATION: &str =
+    "The Claude Code conversation for this session wasn't found on this computer.";
+
+/// What a turn does about the conversation it is to resume
+/// ([`resume_decision`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeDecision {
+    /// Resume it (`--resume <id>`): its transcript is there.
+    Keep,
+    /// Continue the newest conversation in the folder instead (`--continue`).
+    Continue,
+    /// Start a new conversation: neither flag.
+    Drop,
+    /// Fail the turn with [`MISSING_CONVERSATION`], and start no CLI.
+    Fail,
+}
+
+/// What a turn does about the conversation it is to resume.
+///
+/// - `present` says the conversation's transcript was found.
+/// - `account_scoped` says the turn runs under an account with a config dir
+///   of its own, which is where the transcript was looked for. `--continue`
+///   would pick up whatever conversation that account had last in the
+///   folder, so without a transcript the turn starts a new one.
+/// - `keep_upstream` says the session has to stay on this conversation
+///   ([`ClaudeBridge::keep_upstream`]). Both ways of going on without the
+///   transcript put the session on another conversation, so such a session
+///   takes neither.
+pub fn resume_decision(present: bool, account_scoped: bool, keep_upstream: bool) -> ResumeDecision {
+    if present {
+        ResumeDecision::Keep
+    } else if keep_upstream {
+        ResumeDecision::Fail
+    } else if account_scoped {
+        ResumeDecision::Drop
+    } else {
+        ResumeDecision::Continue
+    }
+}
+
+/// The events of a turn that ends before its CLI is started: the error, then
+/// the `done` that closes every turn.
+fn failed_turn(error: &str) -> tokio::sync::mpsc::Receiver<BridgeEvent> {
+    let events = [
+        BridgeEvent::Error {
+            error: error.into(),
+        },
+        BridgeEvent::Status {
+            status: "done".into(),
+        },
+    ];
+    // The channel holds them all, so no send waits for the receiver.
+    let (tx, rx) = tokio::sync::mpsc::channel(events.len());
+    for event in events {
+        let _ = tx.try_send(event);
+    }
+    rx
+}
+
+/// Most of claude's stderr kept for the error the turn reports.
+const STDERR_KEEP: usize = 64 * 1024;
+
+/// Read the CLI's stderr to EOF so it never blocks on a full pipe, keeping
+/// the last [`STDERR_KEEP`] bytes: the line that explains a failure comes
+/// at the end.
+async fn read_stderr_capped(mut pipe: tokio::process::ChildStderr) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                kept.extend_from_slice(&chunk[..n]);
+                if kept.len() > 2 * STDERR_KEEP {
+                    kept.drain(..kept.len() - STDERR_KEEP);
+                }
+            }
+        }
+    }
+    if kept.len() > STDERR_KEEP {
+        kept.drain(..kept.len() - STDERR_KEEP);
+    }
+    String::from_utf8_lossy(&kept).into_owned()
 }
 
 /// Parse one stream-json event → normalized events (1:1 with `_parse_event`).
@@ -306,14 +456,36 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
             }
         }
         "assistant" => {
+            // Signed out: hand the user a sign-in card instead of showing
+            // Claude Code's "Please run /login" as if it were the reply.
+            if let Some(detail) = sign_in_failure(event) {
+                if !st.login_required {
+                    st.login_required = true;
+                    out.push(BridgeEvent::LoginRequired {
+                        provider: "claude-code".into(),
+                        detail: Some(detail),
+                    });
+                }
+                return out;
+            }
             let blocks = event
                 .get("message")
                 .and_then(|m| m.get("content"))
                 .and_then(|c| c.as_array())
                 .cloned()
                 .unwrap_or_default();
+            let synthetic = event
+                .get("message")
+                .and_then(|m| m.get("model"))
+                .and_then(|m| m.as_str())
+                == Some("<synthetic>");
             for block in blocks {
                 match block.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                    "text" if synthetic => {
+                        if let Some(text) = s(&block, "text").filter(|t| !t.is_empty()) {
+                            st.synthetic_text = Some(text);
+                        }
+                    }
                     "text" => {
                         if st.streamed_any_text {
                             continue;
@@ -440,6 +612,22 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
             }
         }
         "result" => {
+            if st.login_required {
+                return out; // nothing ran; there's no cost to report
+            }
+            // Builds that don't flag the assistant message still end with an
+            // error result carrying the same "Please run /login" text.
+            if event.get("is_error").and_then(|b| b.as_bool()) == Some(true) {
+                let text = s(event, "result").unwrap_or_default();
+                if asks_to_sign_in(&text) {
+                    st.login_required = true;
+                    out.push(BridgeEvent::LoginRequired {
+                        provider: "claude-code".into(),
+                        detail: Some(text),
+                    });
+                    return out;
+                }
+            }
             let usage = event.get("usage").cloned().unwrap_or(json!({}));
             let g = |k: &str| usage.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
             let input_tokens = g("input_tokens");
@@ -542,6 +730,21 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
                 cost_usd,
                 model: st.model.clone().unwrap_or_else(|| "unknown".into()),
             });
+            let synthetic = st.synthetic_text.take();
+            if event.get("is_error").and_then(|x| x.as_bool()) == Some(true) {
+                // The CLI exits 1 with an empty stderr after this, so this
+                // is the only place the reason shows up.
+                let error = s(event, "result")
+                    .filter(|r| !r.trim().is_empty())
+                    .or(synthetic)
+                    .unwrap_or_else(|| {
+                        let subtype = s(event, "subtype").unwrap_or_else(|| "error".into());
+                        format!("Claude Code ended the turn with an error ({subtype})")
+                    });
+                out.push(BridgeEvent::Error { error });
+            } else if let Some(text) = synthetic.filter(|_| !st.streamed_any_text) {
+                out.push(BridgeEvent::MessageDelta { text });
+            }
         }
         _ => {}
     }
@@ -688,6 +891,12 @@ pub struct ClaudeBridge {
     pub session_id: String,
     pub project_path: String,
     pub claude_session_id: Option<String>,
+    /// The session has to stay on the conversation `claude_session_id`
+    /// names: it mirrors a CLI session of the user's
+    /// (`cli_sessions::is_terminal_linked`). A turn then resumes that
+    /// conversation or fails ([`resume_decision`]), and leaves the name the
+    /// user gave it alone ([`ClaudeBridge::build_command`]). Off by default.
+    pub keep_upstream: bool,
     pub permission_mode: String,
     pub effort: String,
     pub model_name: Option<String>,
@@ -731,6 +940,7 @@ impl ClaudeBridge {
             session_id: session_id.into(),
             project_path: project_path.into(),
             claude_session_id: None,
+            keep_upstream: false,
             permission_mode: "default".into(),
             effort: String::new(),
             model_name: None,
@@ -762,6 +972,11 @@ impl ClaudeBridge {
     /// `--mcp-config <path>` so the agent spawns the configured MCP
     /// servers alongside its built-in tools.
     ///
+    /// The prompt is not part of the argv: `send_message` writes it to the
+    /// CLI's stdin. As the last argument, a message that starts with `-` (a
+    /// pasted bullet list) was parsed as an unknown option and failed the
+    /// turn, and a long one could pass the OS limit on argument length.
+    ///
     /// Staff path (`is_staff = true`) maps to two extra flags faithful
     /// to `sdk_bridge.py:240-265`:
     ///   • `--allowedTools <names>` — constrain claude to `Agent`,
@@ -770,7 +985,7 @@ impl ClaudeBridge {
     ///   • `--agents <json>` — register the 5 STAFF_SUBAGENTS so the
     ///     `Agent` tool can dispatch to `code-reviewer`, `bug-fixer`,
     ///     `test-writer`, `researcher`, `architect`.
-    pub fn build_command(&self, message: &str, mcp_config_path: Option<&str>) -> Vec<String> {
+    pub fn build_command(&self, mcp_config_path: Option<&str>) -> Vec<String> {
         let mut c = vec![
             "claude".into(),
             "-p".into(),
@@ -799,7 +1014,10 @@ impl ClaudeBridge {
             c.push("--model".into());
             c.push(m.clone());
         }
-        if let Some(t) = &self.session_title {
+        // `--name` renames the CLI session to the row's title. A session
+        // that mirrors one of the user's own keeps the name they gave it in
+        // their terminal.
+        if let Some(t) = self.session_title.as_ref().filter(|_| !self.keep_upstream) {
             c.push("--name".into());
             c.push(t.clone());
         }
@@ -858,7 +1076,18 @@ impl ClaudeBridge {
                     c.push("--permission-mode".into());
                     c.push("plan".into());
                 }
-                _ => {}
+                // Claude's own: deny what its permission rules don't allow.
+                "dontAsk" => {
+                    c.push("--permission-mode".into());
+                    c.push("dontAsk".into());
+                }
+                // Named rather than left out: without a flag, a `defaultMode`
+                // in the user's or the project's Claude settings picks the
+                // mode, and can pick a wider one than the session's.
+                _ => {
+                    c.push("--permission-mode".into());
+                    c.push("default".into());
+                }
             }
         }
         // Point the CLI at the fleet_permission MCP tool in EVERY mode
@@ -901,7 +1130,6 @@ impl ClaudeBridge {
             c.push("--effort".into());
             c.push(level.into());
         }
-        c.push(message.to_string());
         c
     }
 
@@ -1069,7 +1297,7 @@ impl ClaudeBridge {
         let mcp_cfg_path = mcp_config
             .as_ref()
             .map(|file| file.path().to_string_lossy().into_owned());
-        let mut cmd = self.build_command(message, mcp_cfg_path.as_deref());
+        let mut cmd = self.build_command(mcp_cfg_path.as_deref());
         // Self-heal an orphaned `--resume` target. If the stored Claude
         // conversation no longer exists on disk (cwd changed, `~/.claude`
         // cleared, or the id was persisted before its transcript was durably
@@ -1081,6 +1309,9 @@ impl ClaudeBridge {
         // conversation in this cwd (keeping context) instead of erroring. The
         // healed turn emits a valid session id via its init event, which
         // chat.rs persists over the stale one.
+        // A session that has to stay on its conversation (`keep_upstream`)
+        // is the exception: nothing is healed, and its turn fails with the
+        // reason instead (`resume_decision`).
         // Host-only. In a container the transcript lives inside the
         // container, so the `~/.claude/projects/` lookup below would
         // always report "missing" and wrongly self-heal a perfectly good
@@ -1116,8 +1347,9 @@ impl ClaudeBridge {
                     false,
                 ),
             };
-            if !present {
-                if account_scoped {
+            match resume_decision(present, account_scoped, self.keep_upstream) {
+                ResumeDecision::Keep => {}
+                ResumeDecision::Drop => {
                     tracing::warn!(
                         target: "fleetify::bridges::claude",
                         session = %self.session_id,
@@ -1126,7 +1358,8 @@ impl ClaudeBridge {
                         "claude resume target not in this account's config dir — starting fresh in the selected account"
                     );
                     cmd = drop_resume(cmd);
-                } else {
+                }
+                ResumeDecision::Continue => {
                     tracing::warn!(
                         target: "fleetify::bridges::claude",
                         session = %self.session_id,
@@ -1134,6 +1367,20 @@ impl ClaudeBridge {
                         "claude resume target missing on disk — self-healing with --continue (context preserved)"
                     );
                     cmd = swap_resume_for_continue(cmd);
+                }
+                // The session mirrors a CLI conversation of the user's, and
+                // either heal would move it to another one. The turn fails
+                // with the reason and the id stays, so the session works
+                // again once the transcript is back.
+                ResumeDecision::Fail => {
+                    tracing::warn!(
+                        target: "fleetify::bridges::claude",
+                        session = %self.session_id,
+                        claude_session_id = %id,
+                        config_dir = ?claude_config_dir,
+                        "claude resume target missing on disk, and the session stays on its conversation — failing the turn"
+                    );
+                    return Ok(failed_turn(MISSING_CONVERSATION));
                 }
             }
         }
@@ -1184,6 +1431,12 @@ impl ClaudeBridge {
         // credential strategy). Empty for a host turn, where the account env
         // above already points claude at the right `~/.claude`.
         envs.extend(preflight.envs.iter().cloned());
+        if in_container {
+            // Tags this turn's processes inside the container, so Stop kills
+            // them and nothing else (`lifecycle::kill_in_container`). Not a
+            // secret: the session id.
+            envs.push(("FLEETIFY_SESSION_ID".to_string(), self.session_id.clone()));
+        }
         if let Some(ref url) = ctx.base_url_override {
             envs.push(("ANTHROPIC_BASE_URL".to_string(), url.clone()));
         }
@@ -1230,11 +1483,16 @@ impl ClaudeBridge {
                 args: &cmd[1..],
                 envs: &envs,
                 cwd: &cwd.to_string_lossy(),
-                // claude spawns one-shot (`claude -p …`) and never reads
-                // stdin, so this stays off — the one bridge for which it does.
-                pipe_stdin: false,
+                // `claude -p` with no prompt argument reads the prompt from
+                // stdin, which is where it goes (see `build_command`).
+                pipe_stdin: true,
             },
         )?;
+        // Fleetify may itself run inside a Claude Code session (started from
+        // its terminal, say). The turn is a print-mode run of Fleetify's all
+        // the same, and must not take on that session's entrypoint. In a
+        // container this changes nothing: only the `-e` pairs reach the CLI.
+        crate::services::cli_sessions::spawned::clear_session_env(&mut command);
         // One-line dispatch log so the user can grep `claude bridge spawn`
         // in their terminal and see exactly what got fired off: which model
         // claude-code will request, whether a proxy is in front of
@@ -1251,6 +1509,14 @@ impl ClaudeBridge {
             "claude bridge spawn"
         );
         let mut child = command.spawn()?;
+        // Claude Code lists a running `claude -p` like a session in one of
+        // the user's terminals. This one is Fleetify's own, and says so
+        // until it has exited, so the listing of sessions open elsewhere
+        // leaves it out. In a container the child is the `docker exec`
+        // client, and the CLI behind it has a process id of its own.
+        let own_process = crate::services::cli_sessions::spawned::SpawnedPid::register(
+            child.id().filter(|_| !in_container),
+        );
         // Graceful instead of .expect("piped stdout"): a missing stdout pipe
         // (e.g. Windows handle/pipe exhaustion when ~100 child processes are
         // live under a heavy fleet) fails THIS turn with a surfaced error
@@ -1263,6 +1529,26 @@ impl ClaudeBridge {
             )
         })?;
         let stderr = child.stderr.take();
+        // Hand over the prompt and close stdin, which tells the CLI the
+        // prompt is complete. From a task: a prompt bigger than the pipe
+        // buffer would otherwise block here until the CLI reads it.
+        if let Some(mut stdin) = child.stdin.take() {
+            let prompt = message.to_string();
+            let session = self.session_id.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                if let Err(e) = stdin.write_all(prompt.as_bytes()).await {
+                    // The CLI exited before reading it (bad flag, no auth):
+                    // its own error is what the turn reports.
+                    tracing::warn!(
+                        target: "fleetify::bridges::claude",
+                        session = %session,
+                        error = %e,
+                        "could not write the prompt to claude's stdin"
+                    );
+                }
+            });
+        }
         *self.child.lock().await = Some(child);
 
         let (tx, rx) = tokio::sync::mpsc::channel::<BridgeEvent>(256);
@@ -1280,11 +1566,31 @@ impl ClaudeBridge {
                     status: "running".into(),
                 })
                 .await;
+            // Drain stderr while the CLI runs. Read only after it exited, a
+            // CLI that writes more than a pipe buffer there blocks on the
+            // full pipe, never closes stdout, and the turn hangs.
+            let stderr_task = stderr.map(|pipe| tokio::spawn(read_stderr_capped(pipe)));
             let mut st = ParseState::new(our_id);
             let mut lines = BufReader::new(stdout).lines();
             let mut buffer = String::new();
             let mut logged_ttf = false;
-            while let Ok(Some(raw)) = lines.next_line().await {
+            let mut reached_eof = false;
+            loop {
+                let raw = match lines.next_line().await {
+                    Ok(Some(raw)) => raw,
+                    Ok(None) => {
+                        reached_eof = true;
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            target: "fleetify::bridges::claude",
+                            error = %e,
+                            "reading claude's stdout failed"
+                        );
+                        break;
+                    }
+                };
                 if aborted.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
@@ -1322,20 +1628,37 @@ impl ClaudeBridge {
                     }
                 }
             }
-            let code = {
-                let mut guard = child_h.lock().await;
-                if let Some(c) = guard.as_mut() {
+            // Take the child out rather than waiting under the lock, which
+            // `abort` needs. If we stopped reading before EOF (Stop, a read
+            // error), nobody drains stdout any more: kill it instead of
+            // waiting on a CLI that may block on a full pipe.
+            let child = child_h.lock().await.take();
+            let code = match child {
+                Some(mut c) => {
+                    if !reached_eof {
+                        let _ = c.start_kill();
+                    }
                     c.wait().await.ok().and_then(|s| s.code())
-                } else {
-                    None
                 }
+                None => None,
             };
-            // The CLI has exited: its MCP config goes now.
+            // The CLI has exited: its MCP config goes now, and its process
+            // id is no longer Fleetify's.
             drop(mcp_config);
-            if code.unwrap_or(0) != 0 {
-                if let Some(mut e) = stderr {
-                    let mut buf = String::new();
-                    let _ = tokio::io::AsyncReadExt::read_to_string(&mut e, &mut buf).await;
+            drop(own_process);
+            // A signed-out turn exits non-zero by design; the sign-in card
+            // already explains it, so its stderr isn't an error to show.
+            if code.unwrap_or(0) != 0 && !st.login_required {
+                // A process the CLI left behind can keep stderr open; don't
+                // wait on it for long.
+                let buf = match stderr_task {
+                    Some(task) => tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                        .await
+                        .ok()
+                        .and_then(Result::ok),
+                    None => None,
+                };
+                if let Some(buf) = buf {
                     let t = buf.trim();
                     if !t.is_empty() {
                         // Surface the raw stderr to the dev terminal so
@@ -1381,7 +1704,7 @@ impl ClaudeBridge {
         if let crate::services::exec_target::ExecTarget::Container { id, .. } =
             crate::services::exec_target::parse(&self.project_path)
         {
-            crate::services::container::lifecycle::kill_in_container(&id, "claude").await;
+            crate::services::container::lifecycle::kill_in_container(&id, &self.session_id).await;
         }
         if let Some(c) = self.child.lock().await.as_mut() {
             let _ = c.start_kill();
@@ -1392,6 +1715,109 @@ impl ClaudeBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two events a signed-out Claude Code 2.1 turn prints, captured
+    /// from `claude -p hi --output-format stream-json --verbose` with an
+    /// empty CLAUDE_CONFIG_DIR (trimmed to the fields that matter).
+    fn signed_out_events() -> (Value, Value) {
+        (
+            json!({
+                "type": "assistant",
+                "message": {
+                    "model": "<synthetic>",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Not logged in \u{b7} Please run /login"}],
+                },
+                "error": "authentication_failed",
+                "is_api_error_message": true,
+            }),
+            json!({
+                "type": "result",
+                "subtype": "success",
+                "is_error": true,
+                "result": "Not logged in \u{b7} Please run /login",
+                "total_cost_usd": 0,
+                "usage": {"input_tokens": 0, "output_tokens": 0},
+            }),
+        )
+    }
+
+    #[test]
+    fn signed_out_turn_asks_for_a_sign_in_instead_of_replying() {
+        let (assistant, result) = signed_out_events();
+        let mut st = ParseState::new("s1");
+        let evs = parse_event(&assistant, &mut st);
+        assert_eq!(evs.len(), 1);
+        match &evs[0] {
+            BridgeEvent::LoginRequired { provider, detail } => {
+                assert_eq!(provider, "claude-code");
+                assert_eq!(
+                    detail.as_deref(),
+                    Some("Not logged in \u{b7} Please run /login")
+                );
+            }
+            other => panic!("expected LoginRequired, got {:?}", other.to_json()),
+        }
+        assert!(st.login_required);
+        // The error result that follows adds nothing: no second card, no cost.
+        assert!(parse_event(&result, &mut st).is_empty());
+    }
+
+    #[test]
+    fn error_result_alone_still_asks_for_a_sign_in() {
+        let (_, result) = signed_out_events();
+        let mut st = ParseState::new("s1");
+        let evs = parse_event(&result, &mut st);
+        assert!(matches!(
+            evs.as_slice(),
+            [BridgeEvent::LoginRequired { provider, .. }] if provider == "claude-code"
+        ));
+    }
+
+    #[test]
+    fn bad_external_api_key_is_not_a_sign_in_problem() {
+        let ev = json!({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "Invalid API key \u{b7} Fix external API key"}]},
+            "error": "authentication_failed",
+            "is_api_error_message": true,
+        });
+        let mut st = ParseState::new("s1");
+        let evs = parse_event(&ev, &mut st);
+        assert!(!st.login_required);
+        assert!(matches!(evs.as_slice(), [BridgeEvent::MessageDelta { .. }]));
+    }
+
+    #[test]
+    fn expired_and_revoked_logins_ask_for_a_sign_in() {
+        for text in [
+            "Login expired \u{b7} Please run /login",
+            "OAuth token revoked \u{b7} Please run /login",
+            "Authentication required \u{b7} Sign in again to continue",
+            // A claude.ai login whose refresh failed (captured 2026-11-29).
+            "Failed to authenticate: OAuth session expired and could not be refreshed",
+        ] {
+            let ev = json!({
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": text}]},
+                "error": "authentication_failed",
+            });
+            assert!(sign_in_failure(&ev).is_some(), "{text}");
+        }
+        // A rejected API key is not fixed by signing in, OAuth or not.
+        let bad_key = json!({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "Failed to authenticate. API Error: 401 invalid x-api-key"}]},
+            "error": "authentication_failed",
+        });
+        assert!(sign_in_failure(&bad_key).is_none());
+        // An ordinary reply that happens to mention /login is not flagged.
+        let reply = json!({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "Run /login to switch accounts."}]},
+        });
+        assert!(sign_in_failure(&reply).is_none());
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1416,35 +1842,6 @@ mod tests {
         assert!(path.is_file());
         drop(file);
         assert!(!path.exists(), "the MCP config outlived its turn");
-    }
-
-    /// Puts environment variables back as they were, also when the test
-    /// fails. Use it under `home_lock`.
-    #[cfg(unix)]
-    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-    #[cfg(unix)]
-    impl RestoreEnv {
-        fn saving(names: &[&'static str]) -> Self {
-            Self(
-                names
-                    .iter()
-                    .map(|name| (*name, std::env::var_os(name)))
-                    .collect(),
-            )
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (name, value) in &self.0 {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
-            }
-        }
     }
 
     /// A whole turn against a stand-in `claude` on PATH, which records the
@@ -1479,7 +1876,12 @@ mod tests {
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let restore = RestoreEnv::saving(&["PATH", "HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+        let restore = crate::test_support::RestoreEnv::saving(&[
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "FLEETIFY_HOME",
+        ]);
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs = vec![bin.clone()];
         dirs.extend(std::env::split_paths(&path));
@@ -1510,6 +1912,384 @@ mod tests {
             "{config:?}"
         );
         assert!(!config.exists(), "{config:?} outlived the turn");
+    }
+
+    /// R43: Claude Code lists a running `claude -p` like a session in a
+    /// terminal, and that is how a turn runs. The turn's process is
+    /// registered as Fleetify's own from the moment it is started until it
+    /// has exited, so the listing can leave it out: against a stand-in
+    /// `claude` on PATH that waits to be let go.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_cli_of_a_turn_is_registered_as_fleetifys_own_until_it_has_exited() {
+        use crate::services::cli_sessions::spawned;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cli = crate::test_support::StandInClaude::new(
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}\n",
+        );
+
+        let restore =
+            crate::test_support::RestoreEnv::saving(&["HOME", "USERPROFILE", "FLEETIFY_HOME"]);
+        for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+            std::env::set_var(name, &home);
+        }
+        let path = cli.on_path();
+        let bridge = ClaudeBridge::new("own-process-turn", tmp.path().to_string_lossy());
+        let mut events = bridge
+            .send_message("hi", super::super::BridgeContext::default())
+            .await
+            .expect("the turn starts");
+        let pid = cli.pid().await;
+        let while_running = spawned::is_spawned_pid(pid);
+        cli.release();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while events.recv().await.is_some() {}
+        })
+        .await
+        .expect("the turn ends");
+        drop(path);
+        drop(restore);
+
+        assert!(while_running, "the running turn's CLI was not registered");
+        assert!(
+            !spawned::is_spawned_pid(pid),
+            "the CLI stayed registered after the turn ended"
+        );
+    }
+
+    /// R47: Fleetify may itself run inside a Claude Code session, whose
+    /// environment says so. The CLI of a turn inherits none of that, or it
+    /// would stamp its transcript as a terminal session's (`"entrypoint":
+    /// "cli"`) instead of a print-mode run's. Against a stand-in `claude`
+    /// on PATH that records the names of its variables.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_cli_of_a_turn_inherits_nothing_of_a_claude_code_session() {
+        use crate::services::cli_sessions::spawned::SESSION_ENV;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cli = crate::test_support::StandInClaude::new(
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}\n",
+        );
+
+        let restore = crate::test_support::RestoreEnv::saving(&[
+            "HOME",
+            "USERPROFILE",
+            "FLEETIFY_HOME",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDECODE",
+        ]);
+        for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+            std::env::set_var(name, &home);
+        }
+        // What a Claude Code session started from a terminal sets.
+        std::env::set_var("CLAUDE_CODE_ENTRYPOINT", "cli");
+        std::env::set_var("CLAUDECODE", "1");
+        let path = cli.on_path();
+        let bridge = ClaudeBridge::new("session-env-turn", tmp.path().to_string_lossy());
+        let mut events = bridge
+            .send_message("hi", super::super::BridgeContext::default())
+            .await
+            .expect("the turn starts");
+        cli.pid().await;
+        cli.release();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while events.recv().await.is_some() {}
+        })
+        .await
+        .expect("the turn ends");
+        drop(path);
+        drop(restore);
+
+        let names = cli.env_names();
+        assert!(
+            names.iter().any(|name| name == "HOME"),
+            "the stand-in recorded its environment: {names:?}"
+        );
+        for var in SESSION_ENV {
+            assert!(
+                !names.iter().any(|name| name == var),
+                "the turn's CLI inherited {var}"
+            );
+        }
+    }
+
+    #[test]
+    fn resume_decision_never_heals_a_kept_upstream() {
+        assert_eq!(resume_decision(true, false, true), ResumeDecision::Keep);
+        assert_eq!(resume_decision(false, false, true), ResumeDecision::Fail);
+        assert_eq!(resume_decision(false, true, false), ResumeDecision::Drop);
+        assert_eq!(
+            resume_decision(false, false, false),
+            ResumeDecision::Continue
+        );
+        // Under an account of its own too: no new conversation in its place.
+        assert_eq!(resume_decision(false, true, true), ResumeDecision::Fail);
+        // A transcript that is there is resumed, whatever else holds.
+        for (account_scoped, keep_upstream) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(
+                resume_decision(true, account_scoped, keep_upstream),
+                ResumeDecision::Keep
+            );
+        }
+    }
+
+    /// Turns against a stand-in `claude` on PATH that records the arguments
+    /// it is started with, on a session whose conversation has no transcript
+    /// until the last of them.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_kept_upstream_without_a_transcript_fails_the_turn_and_starts_no_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, home, project) = (
+            tmp.path().join("bin"),
+            tmp.path().join("home"),
+            tmp.path().join("project"),
+        );
+        for dir in [&bin, &home, &project] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let started_with = tmp.path().join("started-with");
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$@\" > '{started_with}'\n\
+             printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}}'\n",
+            started_with = started_with.display()
+        );
+        let claude = bin.join("claude");
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let restore = crate::test_support::RestoreEnv::saving(&[
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "FLEETIFY_HOME",
+            "CLAUDE_CONFIG_DIR",
+        ]);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![bin.clone()];
+        dirs.extend(std::env::split_paths(&path));
+        std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+        for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+            std::env::set_var(name, &home);
+        }
+        // A session with no account of its own resumes from the System
+        // account's config dir, which is `<home>/.claude` only while
+        // `CLAUDE_CONFIG_DIR` is unset.
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        // One turn on a session whose conversation is `gone`, and what came
+        // of it: the turn's events, and the arguments the CLI was started
+        // with, if it was started.
+        let turn = |keep_upstream: bool| {
+            let mut bridge = ClaudeBridge::new("resume-turn", project.to_string_lossy());
+            bridge.claude_session_id = Some("gone".into());
+            bridge.keep_upstream = keep_upstream;
+            let started_with = started_with.clone();
+            async move {
+                let _ = std::fs::remove_file(&started_with);
+                let mut events = bridge
+                    .send_message("hi", super::super::BridgeContext::default())
+                    .await
+                    .expect("the turn starts");
+                let mut seen = Vec::new();
+                tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    while let Some(event) = events.recv().await {
+                        seen.push(event);
+                    }
+                })
+                .await
+                .expect("the turn ends");
+                let args = std::fs::read_to_string(&started_with)
+                    .ok()
+                    .map(|args| args.lines().map(String::from).collect::<Vec<_>>());
+                (seen, args)
+            }
+        };
+
+        // A session that may move on is healed: the newest conversation in
+        // its folder is continued.
+        let (_, healed) = turn(false).await;
+        // One that has to stay on its conversation gets the reason instead.
+        let (events, kept) = turn(true).await;
+        // And with the transcript there, that conversation is resumed.
+        let transcripts = home.join(".claude").join("projects").join(
+            crate::services::claude_history::encode_project_dir(&project.to_string_lossy()),
+        );
+        std::fs::create_dir_all(&transcripts).unwrap();
+        std::fs::write(transcripts.join("gone.jsonl"), "{}\n").unwrap();
+        let (_, resumed) = turn(true).await;
+        drop(restore);
+
+        let healed = healed.expect("the CLI is started for a session that may move on");
+        assert!(healed.contains(&"--continue".to_string()), "{healed:?}");
+        assert!(!healed.contains(&"--resume".to_string()), "{healed:?}");
+
+        assert_eq!(kept, None, "the CLI was started");
+        assert_eq!(
+            events,
+            vec![
+                BridgeEvent::Error {
+                    error: "The Claude Code conversation for this session wasn't found on this \
+                            computer."
+                        .into()
+                },
+                BridgeEvent::Status {
+                    status: "done".into()
+                },
+            ]
+        );
+
+        let resumed = resumed.expect("the CLI is started when the transcript is there");
+        let at = resumed.iter().position(|arg| arg == "--resume");
+        assert_eq!(
+            at.and_then(|at| resumed.get(at + 1)).map(String::as_str),
+            Some("gone"),
+            "{resumed:?}"
+        );
+    }
+
+    /// A stand-in `claude` first on PATH: a `/bin/sh` script with the given
+    /// body. HOME, USERPROFILE and FLEETIFY_HOME point into the same temp
+    /// directory, and the script can leave files in `$FLEETIFY_HOME` for the
+    /// test to read. Use it under `home_lock`; dropping it puts the
+    /// environment back.
+    #[cfg(unix)]
+    struct StandInClaude {
+        tmp: tempfile::TempDir,
+        _restore: crate::test_support::RestoreEnv,
+    }
+
+    #[cfg(unix)]
+    impl StandInClaude {
+        fn install(body: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = tempfile::tempdir().unwrap();
+            let (bin, home) = (tmp.path().join("bin"), tmp.path().join("home"));
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::create_dir_all(&home).unwrap();
+            let claude = bin.join("claude");
+            std::fs::write(&claude, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let restore = crate::test_support::RestoreEnv::saving(&[
+                "PATH",
+                "HOME",
+                "USERPROFILE",
+                "FLEETIFY_HOME",
+            ]);
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let mut dirs = vec![bin];
+            dirs.extend(std::env::split_paths(&path));
+            std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+            for name in ["HOME", "USERPROFILE", "FLEETIFY_HOME"] {
+                std::env::set_var(name, &home);
+            }
+            Self {
+                tmp,
+                _restore: restore,
+            }
+        }
+
+        /// A file the script left in `$FLEETIFY_HOME`.
+        fn left(&self, name: &str) -> String {
+            let path = self.tmp.path().join("home").join(name);
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+        }
+
+        /// One whole turn: every event up to the end of the stream.
+        async fn turn(&self, bridge: &ClaudeBridge, message: &str) -> Vec<BridgeEvent> {
+            let mut rx = bridge
+                .send_message(message, super::super::BridgeContext::default())
+                .await
+                .expect("the turn starts");
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                let mut events = Vec::new();
+                while let Some(event) = rx.recv().await {
+                    events.push(event);
+                }
+                events
+            })
+            .await
+            .expect("the turn ends")
+        }
+    }
+
+    /// Regression: the prompt was the last argument, so the CLI's option
+    /// parser took a message that starts with `-` (a pasted bullet list) for
+    /// an unknown option and the turn died with exit 1. It goes in on stdin.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_prompt_reaches_the_cli_on_stdin_and_stays_out_of_its_arguments() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let cli = StandInClaude::install(
+            "printf '%s\\n' \"$@\" > \"$FLEETIFY_HOME/args\"\n\
+             cat > \"$FLEETIFY_HOME/stdin\"\n\
+             printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}'\n",
+        );
+        let prompt = "- first bullet\n- second, with \"quotes\" and a ş";
+        let bridge = ClaudeBridge::new("stdin-turn", cli.tmp.path().to_string_lossy());
+        cli.turn(&bridge, prompt).await;
+
+        assert_eq!(cli.left("stdin"), prompt);
+        let args = cli.left("args");
+        assert!(!args.contains("first bullet"), "{args}");
+    }
+
+    /// Regression: stderr was read only after the CLI exited. A CLI that
+    /// writes more than a pipe buffer to stderr before it finishes blocked on
+    /// the full pipe, never closed stdout, and the turn hung for good.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_cli_that_floods_stderr_still_finishes_its_turn() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _logs = crate::test_support::LogCapture::start();
+        let cli = StandInClaude::install(
+            "cat > /dev/null\n\
+             head -c 200000 /dev/zero | tr '\\0' x >&2\n\
+             echo 'final: upstream refused' >&2\n\
+             exit 1\n",
+        );
+        let bridge = ClaudeBridge::new("stderr-flood", cli.tmp.path().to_string_lossy());
+        let events = cli.turn(&bridge, "hi").await;
+
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                BridgeEvent::Error { error } if error.ends_with("final: upstream refused")
+                    && error.len() <= STDERR_KEEP
+            )),
+            "the failure is reported, ending with its last line"
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::Status { status } if status == "done")));
     }
 
     /// Regression: stderr can quote Turkish text (the prompt, a path, an
@@ -1697,6 +2477,87 @@ mod tests {
         );
     }
 
+    /// Regression: on an API failure the CLI ends the turn with a synthetic
+    /// assistant message ("API Error: …", model `<synthetic>`, not streamed)
+    /// and a `result` with `is_error: true`, exits 1 and writes nothing to
+    /// stderr. After any streamed text the synthetic text was deduped away
+    /// and `is_error` ignored, so the turn just stopped. The error must
+    /// reach the user once, as an error.
+    #[test]
+    fn an_api_error_after_streamed_text_is_reported_once_as_an_error() {
+        let mut st = ParseState::new("s");
+        let mut events = parse_event(
+            &json!({"type": "stream_event", "event": {
+                "type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "Looking at it"}
+            }}),
+            &mut st,
+        );
+        events.extend(parse_event(
+            &json!({"type": "assistant", "message": {
+                "model": "<synthetic>",
+                "content": [{"type": "text", "text": "API Error: 529 overloaded"}]
+            }}),
+            &mut st,
+        ));
+        events.extend(parse_event(
+            &json!({"type": "result", "subtype": "success", "is_error": true,
+                    "result": "API Error: 529 overloaded"}),
+            &mut st,
+        ));
+
+        let errors: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                BridgeEvent::Error { error } => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, ["API Error: 529 overloaded"]);
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            BridgeEvent::MessageDelta { text } if text.contains("API Error")
+        )));
+    }
+
+    #[test]
+    fn a_synthetic_error_message_before_any_text_is_reported_as_an_error_only() {
+        let mut st = ParseState::new("s");
+        let mut events = parse_event(
+            &json!({"type": "assistant", "message": {
+                "model": "<synthetic>",
+                "content": [{"type": "text", "text": "API Error: Connection error."}]
+            }}),
+            &mut st,
+        );
+        events.extend(parse_event(
+            &json!({"type": "result", "is_error": true, "result": "API Error: Connection error."}),
+            &mut st,
+        ));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::MessageDelta { .. })));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, BridgeEvent::Error { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_successful_result_adds_no_error() {
+        let mut st = ParseState::new("s");
+        let events = parse_event(
+            &json!({"type": "result", "subtype": "success", "is_error": false, "result": "done"}),
+            &mut st,
+        );
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::Error { .. })));
+    }
+
     #[test]
     fn init_says_what_the_session_runs_with() {
         let mut st = ParseState::new("s");
@@ -1879,7 +2740,7 @@ mod tests {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.model_name = Some("claude-opus-4-7".into());
         b.permission_mode = "acceptEdits".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert_eq!(
             &c[..6],
             &[
@@ -1895,7 +2756,29 @@ mod tests {
         assert!(c
             .windows(2)
             .any(|w| w == ["--permission-mode", "acceptEdits"]));
-        assert_eq!(c.last().unwrap(), "hi");
+    }
+
+    /// `--name` renames the CLI session. On a session of Fleetify's own
+    /// that keeps the CLI's name in step with the row's title. A
+    /// terminal-linked session is the user's: the name they gave it in
+    /// their terminal stays.
+    #[test]
+    fn build_command_names_only_a_session_that_is_fleetifys_own() {
+        let mut b = ClaudeBridge::new("s", "/tmp/x");
+        b.claude_session_id = Some("c0ffee".into());
+        b.session_title = Some("Fix the login page".into());
+        let c = b.build_command(None);
+        assert!(c.windows(2).any(|w| w == ["--name", "Fix the login page"]));
+
+        b.keep_upstream = true;
+        let c = b.build_command(None);
+        assert!(!c.iter().any(|a| a == "--name"), "{c:?}");
+        assert!(
+            !c.iter().any(|a| a == "Fix the login page"),
+            "the title is passed nowhere else: {c:?}"
+        );
+        // It is still the same turn on the same conversation.
+        assert!(c.windows(2).any(|w| w == ["--resume", "c0ffee"]));
     }
 
     /// No MCP config can be mounted in a container — the stdio sidecars
@@ -1908,7 +2791,7 @@ mod tests {
         for mode in ["default", "plan", "acceptEdits"] {
             let mut b = ClaudeBridge::new("s", "docker://abc123/work");
             b.permission_mode = mode.into();
-            let c = b.build_command("hi", None);
+            let c = b.build_command(None);
             assert!(
                 c.iter().any(|a| a == "--dangerously-skip-permissions"),
                 "mode {mode} did not force bypass: {c:?}"
@@ -1924,7 +2807,7 @@ mod tests {
     fn local_session_keeps_its_permission_mode() {
         let mut b = ClaudeBridge::new("s", r"C:\proj");
         b.permission_mode = "plan".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(c.windows(2).any(|w| w == ["--permission-mode", "plan"]));
         assert!(!c.iter().any(|a| a == "--dangerously-skip-permissions"));
     }
@@ -1933,7 +2816,7 @@ mod tests {
     fn container_session_mounts_no_mcp_config() {
         let b = ClaudeBridge::new("s", "docker://abc123/work");
         // Even when a path is offered, container mode must not mount it.
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(
             !c.iter().any(|a| a.starts_with("--mcp-config")),
             "container session mounted an MCP config: {c:?}"
@@ -1949,7 +2832,7 @@ mod tests {
     fn container_session_does_not_disable_ask_user_question() {
         let mut b = ClaudeBridge::new("s", "docker://abc123/work");
         b.ask_user_enabled = true;
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(!c.iter().any(|a| a == "--disallowedTools"), "{c:?}");
         assert!(!c.iter().any(|a| a == "AskUserQuestion"), "{c:?}");
     }
@@ -1958,7 +2841,7 @@ mod tests {
     fn local_session_still_disables_ask_user_question() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.ask_user_enabled = true;
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c
             .windows(2)
             .any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
@@ -1967,7 +2850,7 @@ mod tests {
     #[test]
     fn local_session_still_mounts_the_mcp_config() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.iter().any(|a| a == "--mcp-config=/tmp/mcp.json"), "{c:?}");
     }
 
@@ -2008,7 +2891,7 @@ mod tests {
     #[test]
     fn build_command_passes_mcp_config_path_through() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         // `=` form prevents the claude CLI's variadic --mcp-config
         // <configs...> from slurping the trailing prompt as a second
         // MCP path. See the comment in build_command itself.
@@ -2017,8 +2900,6 @@ mod tests {
             !c.iter().any(|a| a == "--mcp-config"),
             "must NOT use space-separated form which slurps positional message"
         );
-        // Message is still the last arg even when --mcp-config is set.
-        assert_eq!(c.last().unwrap(), "hi");
     }
 
     #[test]
@@ -2030,7 +2911,7 @@ mod tests {
         // splices fleet_memory in for staff — and the tool names are only
         // advertised when one is actually mounted, so the path has to be
         // present for this assertion to mean anything.
-        let c = b.build_command("hi", Some("/tmp/fleetify-mcp-test.json"));
+        let c = b.build_command(Some("/tmp/fleetify-mcp-test.json"));
 
         // --system-prompt is set without the prior `--tools ""` pair.
         assert!(c
@@ -2071,7 +2952,7 @@ mod tests {
     #[test]
     fn build_command_non_staff_has_no_tool_restriction() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(!c.iter().any(|s| s == "--allowedTools"));
         assert!(!c.iter().any(|s| s == "--agents"));
     }
@@ -2085,7 +2966,7 @@ mod tests {
         let handler: super::super::permission::PermissionHandler =
             std::sync::Arc::new(|_n, _i| Box::pin(async { false }));
         let b = ClaudeBridge::new("s", "/tmp/x").with_permission_handler(handler);
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.windows(2).any(|w| w
             == [
                 "--permission-prompt-tool",
@@ -2098,7 +2979,7 @@ mod tests {
         // The flag must NOT appear when no handler is wired — claude
         // would otherwise fail with "MCP tool not found".
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(!c.iter().any(|a| a == "--permission-prompt-tool"));
     }
 
@@ -2110,7 +2991,7 @@ mod tests {
         // doesn't hit a permission gate.
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.ask_user_enabled = true;
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(
             c.windows(2)
                 .any(|w| w == ["--disallowedTools", "AskUserQuestion"]),
@@ -2130,7 +3011,7 @@ mod tests {
     #[test]
     fn no_ask_user_leaves_builtin_ask_question_untouched() {
         let b = ClaudeBridge::new("s", "/tmp/x");
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(!c.iter().any(|a| a == "AskUserQuestion"));
         assert!(!b
             .mcp_tool_names()
@@ -2147,7 +3028,7 @@ mod tests {
             std::sync::Arc::new(|_n, _i| Box::pin(async { false }));
         let mut b = ClaudeBridge::new("s", "/tmp/x").with_permission_handler(handler);
         b.permission_mode = "acceptEdits".into();
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.iter().any(|a| a == "--permission-mode"));
         assert!(c.windows(2).any(|w| w
             == [
@@ -2167,7 +3048,7 @@ mod tests {
             std::sync::Arc::new(|_n, _i| Box::pin(async { false }));
         let mut b = ClaudeBridge::new("s", "/tmp/x").with_permission_handler(handler);
         b.permission_mode = "bypassPermissions".into();
-        let c = b.build_command("hi", Some("/tmp/mcp.json"));
+        let c = b.build_command(Some("/tmp/mcp.json"));
         assert!(c.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert!(c.windows(2).any(|w| w
             == [
@@ -2253,7 +3134,7 @@ mod tests {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.model_name = Some("claude-opus-4-8".into());
         b.effort = "high".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(c.windows(2).any(|w| w == ["--effort", "high"]));
     }
 
@@ -2261,15 +3142,44 @@ mod tests {
     fn build_command_omits_effort_when_unset() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.model_name = Some("claude-opus-4-8".into());
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(!c.iter().any(|a| a == "--effort"));
+    }
+
+    #[test]
+    fn build_command_default_mode_names_default_mode() {
+        // Without a flag, a `defaultMode` in the user's or the project's
+        // Claude settings picks the mode, and can raise it. Default (and any
+        // mode the bridge doesn't map) names `default` on the command line.
+        for mode in ["default", "something-else"] {
+            let mut b = ClaudeBridge::new("s", "/tmp/x");
+            b.permission_mode = mode.into();
+            let c = b.build_command(None);
+            assert!(
+                c.windows(2).any(|w| w == ["--permission-mode", "default"]),
+                "{mode}: {c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_command_dont_ask_mode_names_dont_ask() {
+        // Claude's own `dontAsk`: deny any tool its permission rules don't
+        // allow, rather than ask.
+        let mut b = ClaudeBridge::new("s", "/tmp/x");
+        b.permission_mode = "dontAsk".into();
+        let c = b.build_command(None);
+        assert!(
+            c.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]),
+            "{c:?}"
+        );
     }
 
     #[test]
     fn build_command_plan_mode_sets_permission_mode_plan() {
         let mut b = ClaudeBridge::new("s", "/tmp/x");
         b.permission_mode = "plan".into();
-        let c = b.build_command("hi", None);
+        let c = b.build_command(None);
         assert!(c.windows(2).any(|w| w == ["--permission-mode", "plan"]));
     }
 
@@ -2284,7 +3194,7 @@ mod tests {
         b.is_staff = true;
         // Even when a config path IS handed in, the container branch drops
         // it — so the names must be dropped with it.
-        let c = b.build_command("hi", Some("/tmp/fleetify-mcp-test.json"));
+        let c = b.build_command(Some("/tmp/fleetify-mcp-test.json"));
         let idx = c
             .iter()
             .position(|s| s == "--allowedTools")

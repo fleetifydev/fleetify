@@ -24,9 +24,9 @@ dynamicModels[id]  (runtime-discovered)   ▶  highest
 - **`default_models`** — curated `ModelSpec`s in the catalog (most HTTP providers,
   GitHub Copilot, Antigravity SDK).
 - **`CLI_MODELS`** — a hardcoded fallback in `picker-groups.ts` for CLI agents
-  whose models are baked into the binary (Claude Code, Codex, Kimi, Antigravity) and as a
+  whose models are baked into the binary (Claude Code, Codex, Kimi) and as a
   cold-start placeholder for live-model agents (e.g. Hermes' `"Hermes (configured
-  model)"`).
+  model)"`, the Antigravity CLI's `"Antigravity (configured model)"`).
 - **`dynamicModels`** — discovered at runtime; **overrides** the others when
   present. Two backend endpoints feed it (below); both fall back to the remote
   catalog when their live source comes back empty.
@@ -51,8 +51,9 @@ its static fallback. TTL-cached (120 s); `?refresh=1` bypasses.
 | `grok-build` | a short ACP probe (`bridges::grok_cli::list_models`) |
 | `github-copilot` | `bridges::github_copilot::list_models` |
 | `hermes-agent` | `bridges::hermes::list_provider_models` (every authenticated provider, ids `provider:model`) → falls back to a `session/new` probe (current provider only) |
+| the generic ACP agents (`kilo-cli`, `cline-cli`, `qwen-code`, `goose`, `kiro-cli`, `oh-my-pi`, `openclaw`, `antigravity-cli`) | a short ACP `session/new` probe (`bridges::acp_agent::list_models`); for `antigravity-cli` the probe then deletes the empty conversation agy saved |
 
-Any other agent (`claude-code`, `codex-cli`, `kimi-code`, `antigravity-cli`, …),
+Any other agent (`claude-code`, `codex-cli`, `kimi-code`, …),
 or a live probe that comes back empty, falls through to the remote catalog.
 
 Hermes is special: it fans **one agent across multiple authenticated providers**.
@@ -67,6 +68,12 @@ Live for OpenRouter (`/api/v1/models`, hundreds of models), Cloudflare Workers
 AI, Grok (xAI) and Ollama Cloud. Returns `{ id, models:[{id,label,ctx?}] }`;
 longer TTL. Every other HTTP provider, or a live call that comes back empty,
 falls through to the remote catalog; empty there too → curated fallback.
+
+Local Ollama is an exception. Its installed models come from its daemon probe,
+while Settings uses `GET /providers/ollama/suggestions` for remote pull
+suggestions. That route uses the remote catalog and its last-good disk cache.
+If neither returns suggestions, Settings keeps its built-in list and still
+accepts custom tags.
 
 ### The remote catalog
 
@@ -93,10 +100,11 @@ The picker is fed from **both** paths, which must be reconciled:
 
 1. **HTTP discovery** — `src/stores/discovered-models-store.ts` keeps one
    app-wide cache. `hydrate` runs once per app run for the remote-catalog
-   agents (`claude-code`, `codex-cli`, `kimi-code`, `antigravity-cli`) and the
-   connected HTTP providers; `discoverLive` runs when a picker opens and adds the
-   live-probe agents (`opencode`, `cursor-cli`, `grok-build`, `github-copilot`,
-   `hermes-agent`), each a local CLI or ACP probe.
+   agents (`claude-code`, `codex-cli`, `kimi-code`) and the connected HTTP
+   providers; `discoverLive` runs when a picker opens and adds the live-probe
+   agents (`opencode`, `cursor-cli`, `grok-build`, `github-copilot`,
+   `hermes-agent`, and the generic ACP agents, `antigravity-cli` among them),
+   each a local CLI or ACP probe.
 2. **Startup pre-warm** — the backend warms the Hermes model cache at boot
    (`prewarm_hermes_models`, called from `lib.rs`'s startup task) so the first
    picker open is instant instead of flashing the placeholder.

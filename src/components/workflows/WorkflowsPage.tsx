@@ -45,6 +45,7 @@ import {
   Sparkles, Undo2, Info, Wand2, Pencil, Square,
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
+import { isTerminalLinked } from "@/lib/cli-sessions";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { ProviderLogo } from "@/components/ui/provider-logo";
@@ -1671,10 +1672,12 @@ function NewRoutineForm({ template, agentPreset, existing, onCancel, onSubmit, m
   // Routes through whatever live session is available — preferring the
   // staff session (always present, purpose-built for app-level AI
   // tasks) so we don't accidentally inject instruction-rewrite traffic
-  // into a chat the user is reading.
+  // into a chat the user is reading. Never a terminal-linked session: its
+  // conversation is the user's own CLI one, and the backend refuses
+  // Enhance there.
   const enhanceSessionId = useMemo(() => {
     if (staffSessionId) return staffSessionId;
-    return userSessions[0]?.id ?? null;
+    return userSessions.find(s => !isTerminalLinked(s))?.id ?? null;
   }, [staffSessionId, userSessions]);
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceUndo, setEnhanceUndo] = useState<string | null>(null);

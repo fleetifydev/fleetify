@@ -47,6 +47,10 @@ export interface UnifiedModelPickerProps {
   onPickModel: (groupId: string, modelId: string) => void;
   onPickEffort: (effort: Effort) => void;
   onClose: () => void;
+  /** Set when the session can't move to another provider: every provider
+   *  but its own is disabled, with this text as the tooltip that says why.
+   *  The models of its own provider stay pickable. */
+  providerLock?: string;
   /** Determines which edge the popover sits flush against. */
   anchor: "top" | "bottom";
   /** Horizontal edge the popover pins to within its positioned ancestor.
@@ -70,6 +74,7 @@ export function UnifiedModelPicker({
   onPickModel,
   onPickEffort,
   onClose,
+  providerLock,
   anchor,
   align = "left",
   contextPercent = 0,
@@ -88,6 +93,11 @@ export function UnifiedModelPicker({
 
   const [activeGroupId, setActiveGroupId] = useState(initialGroupId);
   const visibleGroup = groups.find((g) => g.id === activeGroupId) ?? groups[0];
+  // Under a provider lock, a group the session would have to change provider
+  // for. Its rail row can't be opened and its models can't be picked.
+  const lockedOut = (g: PickerGroup): boolean =>
+    providerLock !== undefined && (g.id === "auto" ? tool !== "auto" : resolveDispatchTool(g.id) !== tool);
+  const visibleGroupLocked = !!visibleGroup && lockedOut(visibleGroup);
   // Search query for the Models column — only surfaced for `searchable`
   // groups (e.g. OpenRouter's large live catalog). Reset on rail change.
   const [modelQuery, setModelQuery] = useState("");
@@ -271,12 +281,15 @@ export function UnifiedModelPicker({
           const isActiveProvider = isAuto
             ? model === "auto" || tool === "auto"
             : resolveDispatchTool(g.id) === tool && g.models.some((m) => m.id === model);
+          const locked = lockedOut(g);
           return (
             <button
               key={g.id}
-              onMouseEnter={() => setActiveGroupId(g.id)}
-              onFocus={() => setActiveGroupId(g.id)}
-              onClick={() => (isAuto ? onPickModel("auto", "auto") : setActiveGroupId(g.id))}
+              disabled={locked}
+              title={locked ? providerLock : undefined}
+              onMouseEnter={locked ? undefined : () => setActiveGroupId(g.id)}
+              onFocus={locked ? undefined : () => setActiveGroupId(g.id)}
+              onClick={locked ? undefined : () => (isAuto ? onPickModel("auto", "auto") : setActiveGroupId(g.id))}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -287,7 +300,8 @@ export function UnifiedModelPicker({
                 background: isHovered ? "var(--c-srf, rgba(255,255,255,0.06))" : "transparent",
                 border: "none",
                 outline: "none",
-                cursor: "pointer",
+                cursor: locked ? "not-allowed" : "pointer",
+                opacity: locked ? 0.4 : 1,
                 borderRadius: 5,
                 // `--c-fg` is never defined in globals.css — the literal
                 // fallback `#e6e6e6` made provider names invisible on
@@ -472,16 +486,20 @@ export function UnifiedModelPicker({
             // greyed + non-clickable; the picker is the one place they remain
             // visible. Dispatch is gated separately (resolveSessionModel).
             const retired = m.active === false;
+            // The picker can open on another provider's models when the
+            // session's own isn't in the catalog yet. Under a provider lock
+            // those are shown and can't be picked.
+            const off = retired || visibleGroupLocked;
             return (
               <button
                 key={m.id}
                 role="option"
                 aria-selected={active}
-                aria-disabled={retired}
-                disabled={retired}
+                aria-disabled={off}
+                disabled={off}
                 aria-label={m.label}
-                title={retired ? "Retired — no longer available" : undefined}
-                onClick={retired ? undefined : () => visibleGroup && onPickModel(visibleGroup.id, m.id)}
+                title={retired ? "Retired — no longer available" : visibleGroupLocked ? providerLock : undefined}
+                onClick={off ? undefined : () => visibleGroup && onPickModel(visibleGroup.id, m.id)}
                 onMouseDown={(e) => e.preventDefault()}
                 style={{
                   display: "flex",
@@ -491,17 +509,17 @@ export function UnifiedModelPicker({
                   padding: "4px 9px",
                   background: active ? "var(--c-srf, rgba(255,255,255,0.10))" : "transparent",
                   border: "none",
-                  cursor: retired ? "not-allowed" : "pointer",
+                  cursor: off ? "not-allowed" : "pointer",
                   textAlign: "left",
                   outline: "none",
                   borderRadius: 5,
-                  opacity: retired ? 0.4 : 1,
+                  opacity: off ? 0.4 : 1,
                 }}
                 onMouseEnter={(e) => {
-                  if (!active && !retired) e.currentTarget.style.background = "var(--c-srf, rgba(255,255,255,0.06))";
+                  if (!active && !off) e.currentTarget.style.background = "var(--c-srf, rgba(255,255,255,0.06))";
                 }}
                 onMouseLeave={(e) => {
-                  if (!active && !retired) e.currentTarget.style.background = "transparent";
+                  if (!active && !off) e.currentTarget.style.background = "transparent";
                 }}
               >
                 <span
@@ -664,9 +682,8 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
 // category grouping: all CLI agents share one block, so the divider only
 // falls between CLI and the HTTP/API rail — NOT between, say, Kimi and
 // GitHub Copilot. Must stay in sync with the CLI ProviderSpecs in the
-// backend catalog (claude, codex, kimi, opencode, cursor,
-// github-copilot, agy, antigravity-sdk); a missing id here mis-buckets that
-// agent as HTTP and splits it off below the divider.
+// backend catalog; a missing id here mis-buckets that agent as HTTP and
+// splits it off below the divider.
 const CLI_IDS = new Set([
   "claude-code",
   "codex-cli",
@@ -674,8 +691,18 @@ const CLI_IDS = new Set([
   "opencode",
   "cursor-cli",
   "github-copilot",
+  "grok-build",
+  "hermes-agent",
   "antigravity-cli",
   "antigravity-sdk",
+  "kilo-cli",
+  "cline-cli",
+  "qwen-code",
+  "goose",
+  "kiro-cli",
+  "oh-my-pi",
+  "pi-agent",
+  "openclaw",
 ]);
 function isCliId(id: string): boolean {
   return CLI_IDS.has(id);

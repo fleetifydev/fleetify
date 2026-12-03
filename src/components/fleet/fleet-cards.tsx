@@ -213,9 +213,9 @@ export function Decision({ session, cs }: { session: Session; cs: SessionChatSta
         <div className="fr-prompt">Allow this agent to {perm.tool_description ?? TOOL_VERB[perm.tool_name] ?? perm.tool_name.toLowerCase()}?</div>
         {perm.command && <pre className="fr-inset">{perm.command}</pre>}
         <div className="fr-buttons">
-          <button type="button" className="fr-btn" onClick={e => { stop(e); void wsManager.sendPermissionResponse(session.id, perm.id, false, false, perm.tool_name); }}>Deny</button>
-          <button type="button" className="fr-btn fr-btn--tint" onClick={e => { stop(e); void wsManager.sendPermissionResponse(session.id, perm.id, true, false, perm.tool_name); }}>Allow</button>
-          <button type="button" className="fr-btn fr-btn--primary" onClick={e => { stop(e); void wsManager.sendPermissionResponse(session.id, perm.id, true, true, perm.tool_name); }}>Always allow</button>
+          <button type="button" className="fr-btn" onClick={e => { stop(e); void wsManager.sendPermissionResponse(session.id, perm.id, false, false); }}>Deny</button>
+          <button type="button" className="fr-btn fr-btn--tint" onClick={e => { stop(e); void wsManager.sendPermissionResponse(session.id, perm.id, true, false); }}>Allow</button>
+          <button type="button" className="fr-btn fr-btn--primary" onClick={e => { stop(e); void wsManager.sendPermissionResponse(session.id, perm.id, true, true); }}>Always allow</button>
         </div>
       </div>
     );

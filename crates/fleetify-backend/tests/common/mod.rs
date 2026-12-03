@@ -3,9 +3,9 @@
 //! test file pulls it in with `mod common;`.
 //!
 //! It sets no environment variables: each test still sets the ones it needs
-//! (`FLEET_DB_URL`, `FLEETIFY_NOAUTH`, …) before it starts a server, and the
-//! ones `serve()` sets (`FLEETIFY_BACKEND_URL`, `FLEETIFY_INTERNAL_SECRET`)
-//! are there once a start returns.
+//! (`FLEET_DB_URL`, `FLEETIFY_NOAUTH`, …) before it starts a server. The
+//! internal secret and the bound URL come from
+//! `fleetify_backend::services::internal_auth`, not the environment.
 
 // Each test binary compiles its own copy and uses only some of it.
 #![allow(dead_code)]
@@ -64,7 +64,7 @@ impl TestServer {
         token.set_sensitive(true);
         let mut default_headers = reqwest::header::HeaderMap::new();
         default_headers.insert(API_TOKEN_HEADER, token);
-        reqwest::Client::builder()
+        fleetify_core::tls::http_client_builder()
             .default_headers(default_headers)
             .no_proxy()
             .build()
@@ -75,7 +75,7 @@ impl TestServer {
     /// one (or with a wrong one, set per request) is refused. reqwest can't
     /// drop a default header from one request, so this is a second client.
     pub fn client_without_token(&self) -> reqwest::Client {
-        reqwest::Client::builder()
+        fleetify_core::tls::http_client_builder()
             .no_proxy()
             .build()
             .expect("build the test client")

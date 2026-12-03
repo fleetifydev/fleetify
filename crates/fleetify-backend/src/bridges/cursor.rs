@@ -7,7 +7,10 @@
 //!
 //!   * **No `authenticate` call.** Cursor loads creds out-of-band from
 //!     `cursor-agent login` (or `CURSOR_API_KEY`); `session/new` + `session/prompt`
-//!     succeed without the advertised `cursor_login` ACP auth step.
+//!     succeed without the advertised `cursor_login` ACP auth step. Don't add
+//!     one: with expired tokens `authenticate(cursor_login)` opens a browser
+//!     login and blocks until it finishes. Signed out, `session/new` answers
+//!     `-32000`, which becomes the sign-in card.
 //!   * **Runtime model selection** via `session/set_config_option`
 //!     (`configId: "model"`) — `session/new` returns `models` +
 //!     `configOptions` (model/mode) just like OpenCode; model ids are opaque
@@ -44,8 +47,14 @@ const INIT_TIMEOUT_SECS: u64 = 30;
 /// on Unix. Returns an absolute path, or `None` when not installed (the caller
 /// surfaces an install hint). Shared with `routers::providers` scan detection.
 pub fn resolve_cursor_bin() -> Option<String> {
-    for name in ["cursor-agent", "agent"] {
-        if let Ok(p) = which::which(name) {
+    if let Ok(p) = which::which("cursor-agent") {
+        return Some(p.to_string_lossy().into_owned());
+    }
+    // `agent` is a generic name other CLIs claim too (Grok's installer links
+    // `~/.local/bin/agent` to the Grok binary), so it only counts when it
+    // resolves into Cursor's own install.
+    if let Ok(p) = which::which("agent") {
+        if is_cursor_install(&p) {
             return Some(p.to_string_lossy().into_owned());
         }
     }
@@ -66,11 +75,23 @@ pub fn resolve_cursor_bin() -> Option<String> {
             .join(".local")
             .join("bin")
             .join(name);
-        if p.exists() {
+        if p.exists() && (name == "cursor-agent" || is_cursor_install(&p)) {
             return Some(p.to_string_lossy().into_owned());
         }
     }
     None
+}
+
+/// Does `path` (after following symlinks) live in Cursor's install, e.g.
+/// `~/.local/share/cursor-agent/versions/<v>/cursor-agent` or
+/// `%LOCALAPPDATA%\cursor-agent\agent.cmd`?
+fn is_cursor_install(path: &std::path::Path) -> bool {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    real.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("cursor-agent")
+    })
 }
 
 /// Discover Cursor's model catalog WITHOUT starting a chat turn: spawn
@@ -108,11 +129,11 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
     cmd.current_dir(&cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
 
-    let mut proc = cmd
-        .spawn()
-        .map_err(|e| anyhow!("cursor-agent not found ({e})"))?;
+    let mut proc =
+        super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("cursor-agent not found ({e})"))?;
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -126,18 +147,18 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
     let client = Arc::new(AcpClient::new());
     client.attach(stdout, stdin).await?;
     let caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false } });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-        client.initialize(caps),
-    )
-    .await
-    .map_err(|_| anyhow!("cursor-agent timed out during model discovery"))??;
-    let resp = client
-        .call("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
-        .await?;
-    let (_current, models) = parse_session_models(&resp);
-    client.shutdown().await;
-    // `proc` drops here → the transient ACP server is killed.
+    // Hang up whatever Cursor answers (signed out, it refuses the session),
+    // then end its process tree: on Windows it runs as cmd → powershell →
+    // node (see `end_process_tree`).
+    let result = client
+        .probe_session(
+            caps,
+            &cwd,
+            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        )
+        .await;
+    super::end_process_tree(&mut proc).await;
+    let (_current, models) = parse_session_models(&result?);
     Ok(models)
 }
 
@@ -658,7 +679,7 @@ impl CursorBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "Cursor CLI not found ({e}). Install: curl https://cursor.com/install -fsS | bash"
             )
@@ -712,9 +733,10 @@ impl CursorBridge {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    // Per-tool override takes priority over mode logic.
+                    // Per-tool override takes priority over mode logic. It
+                    // matches the request's kind, not the agent's title.
                     let approve = if let Some(forced) =
-                        super::tool_override_decision(&overrides, &tool_name)
+                        super::acp_override_decision(&overrides, params.get("toolCall"))
                     {
                         forced
                     } else if bypass {
@@ -752,11 +774,10 @@ impl CursorBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
-                    }
-                    let body =
-                        std::fs::read_to_string(path).map_err(|e| anyhow!("read {path}: {e}"))?;
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    let body = tokio::fs::read_to_string(&target)
+                        .await
+                        .map_err(|e| anyhow!("read {path}: {e}"))?;
                     Ok(json!({ "content": body }))
                 })
             }))
@@ -771,13 +792,13 @@ impl CursorBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    if let Some(parent) = target.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
                     }
-                    if let Some(parent) = std::path::Path::new(path).parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    std::fs::write(path, content).map_err(|e| anyhow!("write {path}: {e}"))?;
+                    tokio::fs::write(&target, content)
+                        .await
+                        .map_err(|e| anyhow!("write {path}: {e}"))?;
                     Ok(json!({}))
                 })
             }))
@@ -974,9 +995,11 @@ impl CursorBridge {
             if let Some(fut) = cold_starter {
                 if let Err(e) = fut.await {
                     let _ = bridge_tx
-                        .send(BridgeEvent::Error {
-                            error: format!("Cursor start-up failed: {e}"),
-                        })
+                        .send(BridgeEvent::sign_in_or_error(
+                            "cursor-cli",
+                            &e.to_string(),
+                            format!("Cursor start-up failed: {e}"),
+                        ))
                         .await;
                     let _ = bridge_tx
                         .send(BridgeEvent::Status {
@@ -1080,9 +1103,11 @@ impl CursorBridge {
 
             if let Err(e) = prompt_res {
                 let _ = bridge_tx
-                    .send(BridgeEvent::Error {
-                        error: format!("Cursor prompt failed: {e}"),
-                    })
+                    .send(BridgeEvent::sign_in_or_error(
+                        "cursor-cli",
+                        &e.to_string(),
+                        format!("Cursor prompt failed: {e}"),
+                    ))
                     .await;
             }
 
@@ -1264,6 +1289,29 @@ async fn translate_session_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Grok's installer links `~/.local/bin/agent` to the Grok binary; that
+    /// must not read as Cursor being installed.
+    #[cfg(unix)]
+    #[test]
+    fn agent_alias_counts_only_inside_cursors_install() {
+        let t = tempfile::tempdir().unwrap();
+        let grok = t.path().join(".grok/downloads/grok-linux-x86_64");
+        std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
+        std::fs::write(&grok, "").unwrap();
+        let grok_alias = t.path().join("grok-agent");
+        std::os::unix::fs::symlink(&grok, &grok_alias).unwrap();
+        assert!(!is_cursor_install(&grok_alias));
+
+        let cursor = t
+            .path()
+            .join(".local/share/cursor-agent/versions/2026.05.28/cursor-agent");
+        std::fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+        std::fs::write(&cursor, "").unwrap();
+        let cursor_alias = t.path().join("cursor-alias");
+        std::os::unix::fs::symlink(&cursor, &cursor_alias).unwrap();
+        assert!(is_cursor_install(&cursor_alias));
+    }
 
     #[test]
     fn plan_maps_to_plan_mode_others_none() {

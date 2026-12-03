@@ -44,7 +44,7 @@ struct PendingState {
 }
 
 fn callback_base() -> String {
-    std::env::var("FLEETIFY_BACKEND_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".into())
+    crate::services::internal_auth::backend_url()
 }
 
 fn random_b64(bytes: usize) -> String {
@@ -213,7 +213,7 @@ pub async fn callback(code: &str, state: &str) -> Result<String> {
     if let Some(ref res) = pending.resource {
         form.push(("resource", res.as_str()));
     }
-    let r = reqwest::Client::new()
+    let r = fleetify_core::tls::http_client()
         .post(&pending.token_url)
         .form(&form)
         .timeout(Duration::from_secs(20))
@@ -311,7 +311,7 @@ pub async fn refresh(server_name: &str) -> Result<bool> {
     if let Some(ref res) = resource {
         form.push(("resource", res.as_str()));
     }
-    let r = reqwest::Client::new()
+    let r = fleetify_core::tls::http_client()
         .post(&token_url)
         .form(&form)
         .timeout(Duration::from_secs(20))

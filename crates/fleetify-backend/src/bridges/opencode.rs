@@ -522,7 +522,7 @@ impl OpenCodeBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!("OpenCode CLI not found ({e}). Install: npm install -g opencode-ai")
         })?;
 
@@ -577,9 +577,10 @@ impl OpenCodeBridge {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    // Per-tool override takes priority over mode logic.
+                    // Per-tool override takes priority over mode logic. It
+                    // matches the request's kind, not the agent's title.
                     let approve = if let Some(forced) =
-                        super::tool_override_decision(&overrides, &tool_name)
+                        super::acp_override_decision(&overrides, params.get("toolCall"))
                     {
                         forced
                     } else if bypass {
@@ -617,11 +618,10 @@ impl OpenCodeBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
-                    }
-                    let body =
-                        std::fs::read_to_string(path).map_err(|e| anyhow!("read {path}: {e}"))?;
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    let body = tokio::fs::read_to_string(&target)
+                        .await
+                        .map_err(|e| anyhow!("read {path}: {e}"))?;
                     Ok(json!({ "content": body }))
                 })
             }))
@@ -636,13 +636,13 @@ impl OpenCodeBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    if let Some(parent) = target.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
                     }
-                    if let Some(parent) = std::path::Path::new(path).parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    std::fs::write(path, content).map_err(|e| anyhow!("write {path}: {e}"))?;
+                    tokio::fs::write(&target, content)
+                        .await
+                        .map_err(|e| anyhow!("write {path}: {e}"))?;
                     Ok(json!({}))
                 })
             }))
@@ -822,9 +822,11 @@ impl OpenCodeBridge {
             if let Some(fut) = cold_starter {
                 if let Err(e) = fut.await {
                     let _ = bridge_tx
-                        .send(BridgeEvent::Error {
-                            error: format!("OpenCode start-up failed: {e}"),
-                        })
+                        .send(BridgeEvent::sign_in_or_error(
+                            "opencode",
+                            &e.to_string(),
+                            format!("OpenCode start-up failed: {e}"),
+                        ))
                         .await;
                     let _ = bridge_tx
                         .send(BridgeEvent::Status {
@@ -928,9 +930,11 @@ impl OpenCodeBridge {
 
             if let Err(e) = prompt_res {
                 let _ = bridge_tx
-                    .send(BridgeEvent::Error {
-                        error: format!("OpenCode prompt failed: {e}"),
-                    })
+                    .send(BridgeEvent::sign_in_or_error(
+                        "opencode",
+                        &e.to_string(),
+                        format!("OpenCode prompt failed: {e}"),
+                    ))
                     .await;
             }
 
@@ -1324,16 +1328,17 @@ mod tests {
         // Set an override map and confirm lookup works.
         b.tool_overrides =
             super::super::parse_tool_overrides(Some(r#"{"bash":"deny","read":"allow"}"#));
+        let call = |kind: &str| json!({"title": "x", "kind": kind});
         assert_eq!(
-            super::super::tool_override_decision(&b.tool_overrides, "bash"),
+            super::super::acp_override_decision(&b.tool_overrides, Some(&call("execute"))),
             Some(false)
         );
         assert_eq!(
-            super::super::tool_override_decision(&b.tool_overrides, "READ"),
+            super::super::acp_override_decision(&b.tool_overrides, Some(&call("read"))),
             Some(true)
         );
         assert_eq!(
-            super::super::tool_override_decision(&b.tool_overrides, "webfetch"),
+            super::super::acp_override_decision(&b.tool_overrides, Some(&call("fetch"))),
             None
         );
     }

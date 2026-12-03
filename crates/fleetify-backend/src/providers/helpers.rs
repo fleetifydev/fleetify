@@ -28,23 +28,27 @@ pub fn list_api_providers() -> Vec<&'static ProviderSpec> {
         .collect()
 }
 
-/// Resolve the model id to dispatch for an HTTP provider. Valid id ⇒ itself.
-/// Invalid id with a known model list ⇒ heal to the first baked model. Empty
-/// model list (dynamic / CLI providers) ⇒ fail-open (return as-is). `None`
-/// only when the provider has a model list but nothing to heal to.
+/// Resolve the model id to dispatch for an HTTP provider. A session with a
+/// model sends that model, as picked. A session without one heals to the
+/// first baked model, or goes out as is when the provider has no baked list
+/// (dynamic / CLI providers). `None` only when there is nothing to heal to.
 ///
-/// This is a SAFETY NET, not the authoring path: it heals to
-/// `default_models.first()` (the first baked model), NOT the `default`-flagged
-/// model — the frontend owns honouring the flagged default before send.
+/// The baked `default_models` can't validate a picked model: the picker lists
+/// the live or remote catalog, which holds far more models than the baked
+/// fallback (OpenRouter alone serves hundreds). Swapping a model it lacks
+/// for the first baked one sent every such turn to a model the user didn't
+/// pick. An id no provider serves gets the provider's own error instead, and
+/// the composer blocks catalog-retired models before they are sent.
+///
+/// The heal is a SAFETY NET for a session with no model, not the authoring
+/// path: it picks `default_models.first()`, NOT the `default`-flagged model,
+/// which the frontend honours before send.
 pub fn resolve_dispatch_model(
     model_name: Option<&str>,
     spec: &'static ProviderSpec,
 ) -> Option<String> {
-    let m = model_name.unwrap_or("");
-    if spec.default_models.is_empty() {
-        return Some(m.to_string()); // dynamic/CLI — cannot validate, fail-open
-    }
-    if !m.is_empty() && spec.default_models.iter().any(|x| x.id == m) {
+    let m = model_name.map(str::trim).unwrap_or("");
+    if !m.is_empty() || spec.default_models.is_empty() {
         return Some(m.to_string());
     }
     spec.default_models
@@ -172,14 +176,37 @@ mod tests {
         );
     }
 
+    /// The picker lists the live or remote catalog, which holds far more
+    /// models than the baked fallback. A model the user picked from it is
+    /// sent as picked, never swapped for another one.
     #[test]
-    fn resolve_dispatch_model_invalid_heals_to_first() {
+    fn resolve_dispatch_model_sends_a_picked_model_the_baked_list_lacks() {
+        let s = find_provider("openrouter").expect("openrouter in catalog");
+        let picked = "google/gemma-4-31b-it:free";
+        assert!(!s.default_models.iter().any(|m| m.id == picked));
+        assert_eq!(
+            resolve_dispatch_model(Some(picked), s),
+            Some(picked.to_string())
+        );
+    }
+
+    /// An id no provider serves goes to the provider as is, so the user sees
+    /// the provider's own error rather than a reply from a model they didn't
+    /// pick (and pay for).
+    #[test]
+    fn resolve_dispatch_model_does_not_swap_an_unknown_model() {
         let s = find_provider("openai").expect("openai in catalog");
-        let first = s.default_models.first().unwrap().id.to_string();
         assert_eq!(
             resolve_dispatch_model(Some("nonexistent-xyz"), s),
-            Some(first)
+            Some("nonexistent-xyz".to_string())
         );
+    }
+
+    #[test]
+    fn resolve_dispatch_model_blank_heals_to_first() {
+        let s = find_provider("openai").unwrap();
+        let first = s.default_models.first().unwrap().id.to_string();
+        assert_eq!(resolve_dispatch_model(Some("  "), s), Some(first));
     }
 
     #[test]
@@ -209,7 +236,7 @@ mod tests {
         assert_eq!(spec.bin, "copilot");
         assert_eq!(spec.kind, super::ProviderKind::Cli);
         assert!(matches!(spec.auth, AuthSpec::None));
-        // OAuth file + 3 env vars = 4 indicators
-        assert_eq!(spec.auth_indicators.len(), 4);
+        // config.json's users list (camelCase + legacy snake_case) + 3 env vars
+        assert_eq!(spec.auth_indicators.len(), 5);
     }
 }

@@ -3,6 +3,7 @@ name = "reveng-mcp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "fleet-reveng-mcp"
@@ -15,7 +16,10 @@ tokio = { version = "1", default-features = false, features = ["rt", "macros", "
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
-# `stream` dropped: fetch_url buffers the whole body via r.bytes().await
-# (2 MB cap), never the streaming body API.
+# `stream` dropped: fetch_url reads the body with Response::chunk() up to
+# its 2 MB cap, which doesn't need the streaming body API.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.22"
+# fetch_url's client: trusts the system's certificate store as well as the
+# bundled roots, so it works behind a company's TLS-inspecting gateway.
+fleetify-core = { workspace = true, features = ["tls"] }

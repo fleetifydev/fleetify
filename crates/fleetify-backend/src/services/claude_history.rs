@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::services::accounts;
+
 const MAX_RETURNED: usize = 120;
 const SKIP_PREFIXES: &[&str] = &[
     "<local-command-caveat>",
@@ -57,7 +59,13 @@ fn home() -> PathBuf {
 /// Returns None when the projects root doesn't exist or no candidate
 /// matches — caller treats that as "no resumable sessions".
 pub fn find_claude_project_dir(path: &str) -> Option<PathBuf> {
-    let projects_root = home().join(".claude").join("projects");
+    find_claude_project_dir_in(&home().join(".claude"), path)
+}
+
+/// [`find_claude_project_dir`] under an explicit Claude config dir
+/// (`CLAUDE_CONFIG_DIR`) instead of the default `~/.claude`.
+pub fn find_claude_project_dir_in(config_dir: &Path, path: &str) -> Option<PathBuf> {
+    let projects_root = config_dir.join("projects");
     if !projects_root.is_dir() {
         return None;
     }
@@ -133,42 +141,62 @@ pub fn resume_conversation_exists_in(
     cwd: &str,
     claude_session_id: &str,
 ) -> bool {
+    resume_conversation_path_in(config_dir, cwd, claude_session_id).is_some()
+}
+
+/// The transcript [`resume_conversation_exists_in`] finds, or `None`.
+pub fn resume_conversation_path_in(
+    config_dir: &Path,
+    cwd: &str,
+    claude_session_id: &str,
+) -> Option<PathBuf> {
     if claude_session_id.is_empty() {
-        return false;
+        return None;
     }
     let projects_root = config_dir.join("projects");
     let file = format!("{claude_session_id}.jsonl");
     // Modern encoding (every non-alphanumeric → '-') and the slash-only
     // encoding both seen in the wild.
-    let encoded_dash: String = cwd
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    if projects_root.join(&encoded_dash).join(&file).is_file() {
-        return true;
+    let modern = projects_root.join(encode_project_dir(cwd)).join(&file);
+    if modern.is_file() {
+        return Some(modern);
     }
     let encoded_slash: String = cwd.replace(['/', '\\'], "-");
-    projects_root.join(&encoded_slash).join(&file).is_file()
+    let legacy = projects_root.join(&encoded_slash).join(&file);
+    legacy.is_file().then_some(legacy)
 }
 
+/// Claude's folder name under `projects/` for a working directory: every
+/// character that is not an ASCII letter or digit becomes `-`
+/// (`C:\Users\me` → `C--Users-me`).
+pub fn encode_project_dir(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// [`resume_conversation_exists_in`] for a `claude` started with no account
+/// of its own: under the System account's config dir, which is where
+/// `CLAUDE_CONFIG_DIR` points when the environment sets it, and `~/.claude`
+/// otherwise ([`accounts::claude_system_config_dir`]). Such a `claude` inherits
+/// the variable. Besides the folder names, it also follows the project
+/// index ([`find_claude_project_dir_in`]).
 pub fn resume_conversation_exists(cwd: &str, claude_session_id: &str) -> bool {
     if claude_session_id.is_empty() {
         return false;
     }
-    let projects_root = home().join(".claude").join("projects");
+    let config_dir = accounts::claude_system_config_dir();
+    let projects_root = config_dir.join("projects");
     let file = format!("{claude_session_id}.jsonl");
 
     // Modern Claude encoding: every non-alphanumeric char → '-'.
-    let encoded: String = cwd
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
+    let encoded = encode_project_dir(cwd);
     if projects_root.join(&encoded).join(&file).is_file() {
         return true;
     }
 
     // Fallback: Fleet's existing resolver (index + legacy encodings).
-    if let Some(dir) = find_claude_project_dir(cwd) {
+    if let Some(dir) = find_claude_project_dir_in(&config_dir, cwd) {
         if dir.join(&file).is_file() {
             return true;
         }
@@ -245,6 +273,13 @@ pub fn scan_sessions(project_path: &str) -> Vec<ClaudeSessionPreview> {
 /// Capped to `MAX_RETURNED` entries (newest first) so the picker stays snappy.
 pub fn scan_sessions_all_accounts(project_path: Option<&str>) -> Vec<ClaudeSessionPreview> {
     let mut out: Vec<ClaudeSessionPreview> = Vec::new();
+    let mut found: Vec<(
+        std::time::SystemTime,
+        String,
+        PathBuf,
+        String,
+        Option<String>,
+    )> = Vec::new();
     let home = home();
 
     // Build the list of (label, config_dir) pairs we'll walk.
@@ -288,6 +323,9 @@ pub fn scan_sessions_all_accounts(project_path: Option<&str>) -> Vec<ClaudeSessi
             let Ok(rd) = std::fs::read_dir(&project_dir) else {
                 continue;
             };
+            // Once per project, not once per transcript: it may read the
+            // project's sessions-index.json.
+            let project = project_path_for_dir(&project_dir);
             for entry in rd.flatten() {
                 let p = entry.path();
                 if p.extension().and_then(|s| s.to_str()) != Some("jsonl") {
@@ -296,26 +334,36 @@ pub fn scan_sessions_all_accounts(project_path: Option<&str>) -> Vec<ClaudeSessi
                 let Some(session_id) = p.file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };
-                let mtime = match entry.metadata().and_then(|m| m.modified()) {
-                    Ok(t) => chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339(),
-                    Err(_) => chrono::Utc::now().to_rfc3339(),
-                };
-                let summary = first_user_text(&p).unwrap_or_else(|| "No preview".to_string());
-                out.push(ClaudeSessionPreview {
-                    session_id: session_id.to_string(),
-                    summary,
-                    updated_at: mtime,
-                    account_label: Some(label.clone()),
-                    project_path: project_path_for_dir(&project_dir),
-                });
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or_else(|_| std::time::SystemTime::now());
+                found.push((
+                    modified,
+                    session_id.to_string(),
+                    p,
+                    label.clone(),
+                    project.clone(),
+                ));
             }
         }
     }
     // Newest first across all accounts + cap so a user with hundreds of
     // transcripts (we've seen 100+ per account) doesn't ship a megabyte of
-    // history through the resume picker's tiny menu.
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    out.truncate(MAX_RETURNED);
+    // history through the resume picker's tiny menu. Capped BEFORE reading
+    // any transcript: the preview used to be read from every file, all of
+    // them in full, to then show the newest 120 (hundreds of MB per open).
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    found.truncate(MAX_RETURNED);
+    for (modified, session_id, path, label, project) in found {
+        out.push(ClaudeSessionPreview {
+            session_id,
+            summary: first_user_text(&path).unwrap_or_else(|| "No preview".to_string()),
+            updated_at: chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339(),
+            account_label: Some(label),
+            project_path: project,
+        });
+    }
     out
 }
 
@@ -426,10 +474,7 @@ fn find_claude_project_dirs_prefix(config_dir: &Path, path: &str) -> Vec<PathBuf
     let normalized = project_root_path(path)
         .trim_end_matches('/')
         .trim_end_matches('\\');
-    let modern: String = normalized
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
+    let modern = encode_project_dir(normalized);
     let legacy = normalized.replace(['/', '\\'], "-");
     let modern_pfx = format!("{modern}-");
     let legacy_pfx = format!("{legacy}-");
@@ -475,11 +520,42 @@ fn find_claude_project_dirs_prefix(config_dir: &Path, path: &str) -> Vec<PathBuf
     out
 }
 
+/// How far into a transcript to look for its first prompt. The prompt is
+/// almost always among the first lines; a transcript that has none there
+/// shows "No preview" instead of being read to the end.
+const PREVIEW_SCAN_BYTES: u64 = 2 * 1024 * 1024;
+
 /// First meaningful user-prompt preview from a JSONL transcript,
 /// capped at 120 chars. Skip-prefixes match Python `_SKIP_PREFIXES`.
+///
+/// An entry the CLI wrote itself is no prompt (`is_cli_authored`), as in
+/// the chat. A conversation that goes on after a compaction starts with
+/// the summary of what came before, and that would be its preview, and the
+/// title of the row that shows it.
+///
+/// The file is read a line at a time, and only up to the first prompt: a
+/// transcript runs to tens of megabytes, and its first prompt is near the
+/// start. Reading the whole file first cost as much as the transcript was
+/// long, so no more than its first `PREVIEW_SCAN_BYTES` are looked at. A
+/// line that isn't UTF-8 or isn't JSON is skipped. This reads the file:
+/// call it from a blocking task.
 pub fn first_user_text(jsonl_path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(jsonl_path).ok()?;
-    for raw in text.lines() {
+    use std::io::{BufRead, Read};
+
+    let file = std::fs::File::open(jsonl_path).ok()?;
+    let mut reader = std::io::BufReader::new(file.take(PREVIEW_SCAN_BYTES));
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match reader.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {}
+        }
+        // A line cut in the middle of a character says nothing about the
+        // lines after it.
+        let Ok(raw) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
         let line = raw.trim();
         if line.is_empty() {
             continue;
@@ -487,7 +563,7 @@ pub fn first_user_text(jsonl_path: &Path) -> Option<String> {
         let Ok(d) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if d.get("type").and_then(|x| x.as_str()) != Some("user") {
+        if d.get("type").and_then(|x| x.as_str()) != Some("user") || is_cli_authored(&d) {
             continue;
         }
         let content = d
@@ -521,7 +597,6 @@ pub fn first_user_text(jsonl_path: &Path) -> Option<String> {
             return Some(t.chars().take(120).collect());
         }
     }
-    None
 }
 
 /// Tail size read when hydrating a transcript. Comfortably holds the last
@@ -576,61 +651,8 @@ pub fn parse_jsonl(jsonl_file: &Path) -> Vec<HistoryMessage> {
         let Ok(d) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let msg_type = d.get("type").and_then(|x| x.as_str()).unwrap_or("");
-        if msg_type != "user" && msg_type != "assistant" {
-            continue;
-        }
-        let msg = d.get("message").cloned().unwrap_or(Value::Null);
-        let content_raw = msg.get("content").cloned().unwrap_or(Value::Null);
-        let timestamp = d
-            .get("timestamp")
-            .and_then(|x| x.as_str())
-            .map(String::from)
-            .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-        let id = d
-            .get("uuid")
-            .and_then(|x| x.as_str())
-            .map(String::from)
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-
-        match msg_type {
-            "user" => {
-                let blocks = user_blocks(&content_raw);
-                if !blocks.is_empty() {
-                    messages.push(HistoryMessage {
-                        id,
-                        role: "user".into(),
-                        content: blocks,
-                        timestamp,
-                        model: None,
-                        usage: None,
-                    });
-                }
-            }
-            "assistant" => {
-                let blocks = assistant_blocks(&content_raw);
-                if !blocks.is_empty() {
-                    let model = msg.get("model").and_then(|x| x.as_str()).map(String::from);
-                    let usage = msg.get("usage").filter(|v| v.is_object()).map(|u| {
-                        let g = |k: &str| u.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
-                        json!({
-                            "input_tokens": g("input_tokens"),
-                            "output_tokens": g("output_tokens"),
-                            "cache_read_tokens": g("cache_read_input_tokens"),
-                            "cache_write_tokens": g("cache_creation_input_tokens"),
-                        })
-                    });
-                    messages.push(HistoryMessage {
-                        id,
-                        role: "assistant".into(),
-                        content: blocks,
-                        timestamp,
-                        model,
-                        usage,
-                    });
-                }
-            }
-            _ => {}
+        if let Some(message) = parse_line(&d) {
+            messages.push(message);
         }
     }
     if messages.len() > MAX_RETURNED {
@@ -638,6 +660,143 @@ pub fn parse_jsonl(jsonl_file: &Path) -> Vec<HistoryMessage> {
         messages.drain(..cut);
     }
     messages
+}
+
+/// A `user` line's flags that say the CLI wrote the entry itself: a note for
+/// the model (`isMeta`), or the summary a compaction leaves in place of the
+/// conversation so far (`isCompactSummary`).
+const CLI_AUTHORED_FLAGS: [&str; 2] = ["isMeta", "isCompactSummary"];
+
+/// Whether a parsed transcript line carries one of [`CLI_AUTHORED_FLAGS`],
+/// set. On a `user` line that says nobody typed it.
+fn is_cli_authored(d: &Value) -> bool {
+    CLI_AUTHORED_FLAGS
+        .iter()
+        .any(|flag| d.get(*flag).and_then(Value::as_bool) == Some(true))
+}
+
+/// What Claude Code writes into the conversation when the user stops it, as
+/// the text of a `user` entry, each with what the chat says in its place.
+/// The second is written when a tool call is stopped: at its permission
+/// prompt, or while it runs. Nobody typed either.
+const INTERRUPTIONS: [(&str, &str); 2] = [
+    ("[Request interrupted by user]", "Interrupted by the user"),
+    (
+        "[Request interrupted by user for tool use]",
+        "Interrupted by the user during a tool call",
+    ),
+];
+
+/// What the chat says for `text` when it is, as a whole, one of the CLI's
+/// [`INTERRUPTIONS`].
+fn interruption_notice(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    INTERRUPTIONS
+        .iter()
+        .find(|(marker, _)| *marker == text)
+        .map(|(_, notice)| *notice)
+}
+
+/// [`interruption_notice`] for a block of a parsed message: a text block
+/// that is one of the CLI's interruptions.
+fn block_interruption(block: &Value) -> Option<&'static str> {
+    if block.get("type").and_then(Value::as_str) != Some("text") {
+        return None;
+    }
+    interruption_notice(block.get("text")?.as_str()?)
+}
+
+/// Map one parsed transcript line to a Fleet-shaped message. `None` for a
+/// line that is no message of the main conversation: a subagent's sidechain
+/// line, any type but `user` / `assistant`, a `user` entry the CLI wrote
+/// itself (`is_cli_authored`), or a message left with no blocks once CLI
+/// plumbing is dropped.
+///
+/// A `user` entry that is only the CLI's word that the user stopped it
+/// (`INTERRUPTIONS`) becomes a `system` notice: the chat shows that as a
+/// muted line, where a `user` message would be a bubble the user typed.
+/// Beside other blocks (the result of the tool call that was stopped), the
+/// words are dropped and the rest stays.
+///
+/// This says what is shown, and nothing else. Whether a line continues the
+/// conversation is another question, which the mirror answers from the
+/// line's content (`cli_sessions::transcript`).
+pub fn parse_line(d: &Value) -> Option<HistoryMessage> {
+    if d.get("isSidechain").and_then(|x| x.as_bool()) == Some(true) {
+        return None;
+    }
+    let msg_type = d.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    if msg_type != "user" && msg_type != "assistant" {
+        return None;
+    }
+    // Nobody typed these, so they are no bubble of the user's.
+    if msg_type == "user" && is_cli_authored(d) {
+        return None;
+    }
+    let msg = d.get("message");
+    let content_raw = msg.and_then(|m| m.get("content")).unwrap_or(&Value::Null);
+    let timestamp = d
+        .get("timestamp")
+        .and_then(|x| x.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+    let id = d
+        .get("uuid")
+        .and_then(|x| x.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    match msg_type {
+        "user" => {
+            let mut blocks = user_blocks(content_raw);
+            let interrupted = blocks.iter().find_map(block_interruption);
+            blocks.retain(|block| block_interruption(block).is_none());
+            let (role, content) = match (blocks.is_empty(), interrupted) {
+                (false, _) => ("user", blocks),
+                (true, Some(notice)) => ("system", vec![json!({"type": "text", "text": notice})]),
+                (true, None) => return None,
+            };
+            Some(HistoryMessage {
+                id,
+                role: role.into(),
+                content,
+                timestamp,
+                model: None,
+                usage: None,
+            })
+        }
+        "assistant" => {
+            let blocks = assistant_blocks(content_raw);
+            if blocks.is_empty() {
+                return None;
+            }
+            let model = msg
+                .and_then(|m| m.get("model"))
+                .and_then(|x| x.as_str())
+                .map(String::from);
+            let usage = msg
+                .and_then(|m| m.get("usage"))
+                .filter(|v| v.is_object())
+                .map(|u| {
+                    let g = |k: &str| u.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
+                    json!({
+                        "input_tokens": g("input_tokens"),
+                        "output_tokens": g("output_tokens"),
+                        "cache_read_tokens": g("cache_read_input_tokens"),
+                        "cache_write_tokens": g("cache_creation_input_tokens"),
+                    })
+                });
+            Some(HistoryMessage {
+                id,
+                role: "assistant".into(),
+                content: blocks,
+                timestamp,
+                model,
+                usage,
+            })
+        }
+        _ => None,
+    }
 }
 
 fn looks_like_skip_prefix(text: &str) -> bool {
@@ -671,7 +830,7 @@ fn user_blocks(content_raw: &Value) -> Vec<Value> {
                         }
                     }
                     "tool_result" => {
-                        let inner = obj.get("content").cloned().unwrap_or(Value::Null);
+                        let inner = obj.get("content").unwrap_or(&Value::Null);
                         let output = if let Some(arr) = inner.as_array() {
                             arr.iter()
                                 .map(|b| {
@@ -688,6 +847,14 @@ fn user_blocks(content_raw: &Value) -> Vec<Value> {
                         } else {
                             inner.to_string()
                         };
+                        // A call the user stopped did not run to its end,
+                        // whatever its entry flags: a result that is the
+                        // CLI's word for that is an error.
+                        let is_error = obj
+                            .get("is_error")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false)
+                            || interruption_notice(&output).is_some();
                         blocks.push(json!({
                             "type": "tool_result",
                             "tool_id": obj
@@ -695,10 +862,7 @@ fn user_blocks(content_raw: &Value) -> Vec<Value> {
                                 .and_then(|x| x.as_str())
                                 .unwrap_or(""),
                             "output": output,
-                            "is_error": obj
-                                .get("is_error")
-                                .and_then(|x| x.as_bool())
-                                .unwrap_or(false),
+                            "is_error": is_error,
                         }));
                     }
                     _ => {}
@@ -857,6 +1021,241 @@ mod tests {
     }
 
     #[test]
+    fn parse_line_maps_one_transcript_line() {
+        let user = json!({
+            "type": "user",
+            "uuid": "u1",
+            "parentUuid": null,
+            "isSidechain": false,
+            "timestamp": "2026-11-27T10:00:00.000Z",
+            "message": {"role": "user", "content": "hello fleet"},
+        });
+        assert_eq!(
+            parse_line(&user),
+            Some(HistoryMessage {
+                id: "u1".into(),
+                role: "user".into(),
+                content: vec![json!({"type": "text", "text": "hello fleet"})],
+                timestamp: "2026-11-27T10:00:00.000Z".into(),
+                model: None,
+                usage: None,
+            })
+        );
+
+        // Lines that carry no conversation message map to nothing.
+        let attachment = json!({
+            "type": "attachment",
+            "uuid": "x1",
+            "parentUuid": "u1",
+            "isSidechain": false,
+            "timestamp": "2026-11-27T10:00:01.000Z",
+            "attachment": {"type": "date"},
+        });
+        assert_eq!(parse_line(&attachment), None);
+    }
+
+    #[test]
+    fn parse_line_skips_sidechain_lines() {
+        let sidechain = json!({
+            "type": "assistant",
+            "uuid": "s1",
+            "parentUuid": "u1",
+            "isSidechain": true,
+            "timestamp": "2026-11-27T10:00:00.000Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "a subagent's reply"}]},
+        });
+        assert_eq!(parse_line(&sidechain), None);
+    }
+
+    #[test]
+    fn sidechain_lines_are_left_out_of_the_history() {
+        let f = tmp_jsonl(&[
+            r#"{"type":"user","timestamp":"t","uuid":"u1","isSidechain":false,"message":{"content":"main prompt"}}"#,
+            r#"{"type":"user","timestamp":"t","uuid":"s1","isSidechain":true,"message":{"content":"a subagent's prompt"}}"#,
+            r#"{"type":"assistant","timestamp":"t","uuid":"s2","isSidechain":true,"message":{"content":[{"type":"text","text":"a subagent's reply"}]}}"#,
+            r#"{"type":"assistant","timestamp":"t","uuid":"a1","isSidechain":false,"message":{"content":[{"type":"text","text":"main reply"}]}}"#,
+        ]);
+        let m = parse_jsonl(f.path());
+        let ids: Vec<&str> = m.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["u1", "a1"]);
+    }
+
+    /// A `user` line as Claude Code writes it, with one more top-level key.
+    fn user_line(uuid: &str, text: &str, flag: Option<(&str, Value)>) -> Value {
+        let mut line = json!({
+            "type": "user",
+            "uuid": uuid,
+            "parentUuid": null,
+            "isSidechain": false,
+            "timestamp": "2026-11-27T10:00:00.000Z",
+            "message": {"role": "user", "content": text},
+        });
+        if let Some((key, value)) = flag {
+            line[key] = value;
+        }
+        line
+    }
+
+    /// Claude Code writes `user` entries nobody typed: a note it makes for
+    /// the model (`isMeta`), and the summary a compaction leaves in place of
+    /// the conversation so far (`isCompactSummary`). Neither is a bubble of
+    /// the user's.
+    #[test]
+    fn parse_line_skips_user_entries_the_cli_wrote_for_itself() {
+        let meta = user_line(
+            "m1",
+            "The user opened the file src/main.rs in the IDE.",
+            Some(("isMeta", json!(true))),
+        );
+        let summary = user_line(
+            "s1",
+            "This session is being continued from a previous conversation.",
+            Some(("isCompactSummary", json!(true))),
+        );
+        assert_eq!(parse_line(&meta), None);
+        assert_eq!(parse_line(&summary), None);
+
+        // With blocks for content as well.
+        let mut blocks = meta.clone();
+        blocks["message"]["content"] = json!([{"type": "text", "text": "a note for the model"}]);
+        assert_eq!(parse_line(&blocks), None);
+
+        // Only a flag that is set hides a prompt.
+        for flag in [
+            None,
+            Some(("isMeta", json!(false))),
+            Some(("isCompactSummary", json!(false))),
+            Some(("isMeta", Value::Null)),
+            Some(("isMeta", json!("true"))),
+        ] {
+            let shown = parse_line(&user_line("u1", "a prompt the user typed", flag.clone()))
+                .unwrap_or_else(|| panic!("{flag:?}: the prompt is shown"));
+            assert_eq!(shown.id, "u1");
+            assert_eq!(shown.role, "user");
+        }
+    }
+
+    /// The flags are about `user` entries. An assistant's reply is shown
+    /// whatever else its line carries.
+    #[test]
+    fn parse_line_shows_an_assistant_reply_whatever_flags_its_line_carries() {
+        for flag in ["isMeta", "isCompactSummary"] {
+            let mut reply = json!({
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "isSidechain": false,
+                "timestamp": "2026-11-27T10:00:01.000Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "a reply"}]},
+            });
+            reply[flag] = json!(true);
+            assert_eq!(parse_line(&reply).map(|m| m.id), Some("a1".to_string()));
+        }
+    }
+
+    /// When the user stops Claude Code, it writes that into the
+    /// conversation as a `user` entry of its own words. Nobody typed them:
+    /// they are shown as a notice, not as a bubble of the user's.
+    #[test]
+    fn parse_line_shows_an_interruption_as_a_notice_not_as_a_prompt() {
+        for (marker, notice) in [
+            ("[Request interrupted by user]", "Interrupted by the user"),
+            (
+                "[Request interrupted by user for tool use]",
+                "Interrupted by the user during a tool call",
+            ),
+        ] {
+            // As blocks, which is how the CLI writes it, and as a string.
+            for content in [json!([{"type": "text", "text": marker}]), json!(marker)] {
+                let mut line = user_line("i1", "", None);
+                line["message"]["content"] = content;
+                let shown = parse_line(&line).unwrap_or_else(|| panic!("{marker}: it is shown"));
+                assert_eq!(shown.id, "i1");
+                assert_eq!(shown.timestamp, "2026-11-27T10:00:00.000Z");
+                assert_eq!(shown.role, "system", "{marker}");
+                assert_eq!(shown.content, [json!({"type": "text", "text": notice})]);
+            }
+        }
+
+        // A prompt that only quotes the words is the user's own.
+        let quoted = "what does [Request interrupted by user] mean?";
+        let shown = parse_line(&user_line("u1", quoted, None)).expect("the prompt is shown");
+        assert_eq!(shown.role, "user");
+        assert_eq!(shown.content, [json!({"type": "text", "text": quoted})]);
+    }
+
+    /// The words can come in the entry that carries the result of the tool
+    /// call they stopped. The result stays, for the tool's row, and the
+    /// words make no bubble.
+    #[test]
+    fn parse_line_drops_the_interruption_words_beside_a_tool_result() {
+        let mut line = user_line("r1", "", None);
+        line["message"]["content"] = json!([
+            {"type": "tool_result", "tool_use_id": "t-1", "content": "stopped", "is_error": true},
+            {"type": "text", "text": "[Request interrupted by user for tool use]"},
+        ]);
+
+        let shown = parse_line(&line).expect("the result is kept");
+
+        assert_eq!(shown.role, "user");
+        assert_eq!(
+            shown.content,
+            [
+                json!({"type": "tool_result", "tool_id": "t-1", "output": "stopped", "is_error": true})
+            ]
+        );
+    }
+
+    /// A tool call the user stopped did not run to its end, whatever its
+    /// result entry flags: the result that is the CLI's interruption words
+    /// counts as an error, so the tool's row doesn't read as done.
+    #[test]
+    fn a_tool_result_that_is_an_interruption_is_an_error() {
+        let result = |content: Value, is_error: Option<bool>| {
+            let mut block =
+                json!({"type": "tool_result", "tool_use_id": "t-1", "content": content});
+            if let Some(flag) = is_error {
+                block["is_error"] = json!(flag);
+            }
+            let mut line = user_line("r1", "", None);
+            line["message"]["content"] = json!([block]);
+            parse_line(&line).expect("the result is kept").content[0]["is_error"].clone()
+        };
+        let marker = "[Request interrupted by user for tool use]";
+
+        assert_eq!(result(json!(marker), None), true);
+        assert_eq!(result(json!(marker), Some(false)), true);
+        assert_eq!(
+            result(json!([{"type": "text", "text": marker}]), None),
+            true
+        );
+        assert_eq!(result(json!("[Request interrupted by user]"), None), true);
+        // What the CLI writes when the user says no to a tool call: flagged
+        // by the CLI itself.
+        let rejected = "The user doesn't want to proceed with this tool use. The tool use was \
+                        rejected (eg. if it was a file edit, the new_string was NOT written to \
+                        the file).";
+        assert_eq!(result(json!(rejected), Some(true)), true);
+        // Any other result is what its entry says it is.
+        assert_eq!(result(json!("all good"), None), false);
+        assert_eq!(result(json!("all good"), Some(false)), false);
+        assert_eq!(result(json!(format!("grep: {marker}")), None), false);
+    }
+
+    #[test]
+    fn entries_the_cli_wrote_for_itself_are_left_out_of_the_history() {
+        let f = tmp_jsonl(&[
+            r#"{"type":"user","timestamp":"t","uuid":"s1","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation."}}"#,
+            r#"{"type":"user","timestamp":"t","uuid":"m1","isMeta":true,"message":{"content":[{"type":"text","text":"a note for the model"}]}}"#,
+            r#"{"type":"user","timestamp":"t","uuid":"u1","message":{"content":"the next prompt"}}"#,
+            r#"{"type":"assistant","timestamp":"t","uuid":"a1","message":{"content":[{"type":"text","text":"the reply"}]}}"#,
+        ]);
+        let m = parse_jsonl(f.path());
+        let ids: Vec<&str> = m.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["u1", "a1"]);
+    }
+
+    #[test]
     fn first_user_text_returns_the_first_non_skipped_prompt_capped_at_120() {
         let prompt = "this is a normal user prompt that should be returned as the preview";
         let f = tmp_jsonl(&[
@@ -882,6 +1281,50 @@ mod tests {
         assert!(long.starts_with(&s2));
     }
 
+    /// The preview and the title of a conversation are its first prompt.
+    /// What the CLI wrote for itself is none, as in the chat
+    /// (`parse_line`).
+    #[test]
+    fn first_user_text_skips_what_the_cli_wrote_for_itself() {
+        let f = tmp_jsonl(&[
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation."}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":"a note for the model"}]}}"#,
+            r#"{"type":"user","isMeta":false,"message":{"content":"the first prompt the user typed"}}"#,
+            r#"{"type":"user","message":{"content":"a later prompt"}}"#,
+        ]);
+        assert_eq!(
+            first_user_text(f.path()).as_deref(),
+            Some("the first prompt the user typed")
+        );
+
+        // Nothing but the CLI's own entries: no prompt to show.
+        let f = tmp_jsonl(&[
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued."}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"a note for the model"}}"#,
+        ]);
+        assert_eq!(first_user_text(f.path()), None);
+    }
+
+    /// One line that isn't UTF-8, such as a character the CLI was cut off
+    /// in the middle of writing, says nothing about the lines after it.
+    #[test]
+    fn first_user_text_reads_past_a_line_that_is_not_utf8() {
+        let mut f = tmp_jsonl(&[]);
+        // The first byte of a two-byte character, and no second.
+        f.write_all(b"{\"type\":\"user\",\"message\":{\"content\":\"broken \xC3\"}}\n")
+            .unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"user","message":{{"content":"the first prompt"}}}}"#
+        )
+        .unwrap();
+
+        assert_eq!(
+            first_user_text(f.path()).as_deref(),
+            Some("the first prompt")
+        );
+    }
+
     #[test]
     fn first_user_text_handles_array_content_blocks() {
         let f = tmp_jsonl(&[
@@ -889,6 +1332,54 @@ mod tests {
         ]);
         let s = first_user_text(f.path()).unwrap();
         assert_eq!(s, "actual prompt");
+    }
+
+    #[test]
+    fn the_resume_picker_lists_the_newest_transcripts_across_accounts() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let total = MAX_RETURNED + 5;
+        for i in 0..total {
+            let account = if i % 2 == 0 { ".claude" } else { ".claude-2" };
+            let dir = tmp.path().join(account).join("projects").join("-work-p");
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("s{i:03}.jsonl"));
+            let line = format!(r#"{{"type":"user","message":{{"content":"prompt {i}"}}}}"#);
+            std::fs::write(&path, line).unwrap();
+            let f = std::fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(base + std::time::Duration::from_secs(i as u64))
+                .unwrap();
+        }
+        let rows = scan_sessions_all_accounts(None);
+        assert_eq!(rows.len(), MAX_RETURNED);
+        assert_eq!(rows[0].session_id, format!("s{:03}", total - 1));
+        assert_eq!(rows[0].summary, format!("prompt {}", total - 1));
+        assert_eq!(
+            rows.last().unwrap().session_id,
+            "s005",
+            "the five oldest are left out"
+        );
+        assert!(rows
+            .iter()
+            .any(|r| r.account_label.as_deref() == Some(".claude-2")));
+    }
+
+    #[test]
+    fn a_preview_is_looked_for_only_near_the_start_of_a_transcript() {
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        use std::io::Write;
+        let filler = format!(r#"{{"type":"system","text":"{}"}}"#, "x".repeat(1024));
+        for _ in 0..(PREVIEW_SCAN_BYTES / 1024 + 10) {
+            writeln!(f, "{filler}").unwrap();
+        }
+        writeln!(f, r#"{{"type":"user","message":{{"content":"too far"}}}}"#).unwrap();
+        assert_eq!(first_user_text(f.path()), None);
     }
 
     #[test]
@@ -907,12 +1398,9 @@ mod tests {
 
     #[test]
     fn resume_conversation_exists_detects_present_and_orphaned() {
-        let _g = crate::test_support::home_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("HOME", tmp.path());
-        std::env::set_var("USERPROFILE", tmp.path());
+        // The System account is `<home>/.claude`: the variable is unset.
+        let _pin = crate::test_support::PinnedHome::new(tmp.path());
 
         // Windows-style cwd encoded via the modern non-alphanumeric→'-'
         // rule: C:\Users\me → C--Users-me.
@@ -931,6 +1419,33 @@ mod tests {
         assert!(!resume_conversation_exists(cwd, "ghost-sid"));
         // Empty id → not resumable.
         assert!(!resume_conversation_exists(cwd, ""));
+    }
+
+    /// L-11: a `claude` started with no account of its own keeps its
+    /// transcripts under `$CLAUDE_CONFIG_DIR` when the environment sets it,
+    /// and under `~/.claude` otherwise. The check for a resumable id looks
+    /// where that `claude` would.
+    #[test]
+    fn resume_conversation_exists_looks_where_claude_config_dir_points() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _pin = crate::test_support::PinnedHome::new(tmp.path());
+        let cwd = "/work/app";
+        let keep = |config_dir: &Path, id: &str| {
+            let dir = config_dir.join("projects").join(encode_project_dir(cwd));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{id}.jsonl")), "{}").unwrap();
+        };
+        let elsewhere = tmp.path().join("configs").join("work");
+        keep(&tmp.path().join(".claude"), "in-home");
+        keep(&elsewhere, "in-config-dir");
+
+        // Unset, as the pin leaves it.
+        assert!(resume_conversation_exists(cwd, "in-home"));
+        assert!(!resume_conversation_exists(cwd, "in-config-dir"));
+
+        std::env::set_var("CLAUDE_CONFIG_DIR", &elsewhere);
+        assert!(resume_conversation_exists(cwd, "in-config-dir"));
+        assert!(!resume_conversation_exists(cwd, "in-home"));
     }
 
     #[test]

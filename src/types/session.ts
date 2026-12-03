@@ -33,7 +33,16 @@ export type AgentTool =
   | "openrouter"
   | "ollama"
   | "ollama-cloud"
-  | "kimi-code";
+  | "kimi-code"
+  // CLI agents added 2026-11-30 (generic ACP bridge; Pi over its RPC mode).
+  | "kilo-cli"
+  | "cline-cli"
+  | "qwen-code"
+  | "goose"
+  | "kiro-cli"
+  | "oh-my-pi"
+  | "pi-agent"
+  | "openclaw";
 
 export interface Session {
   id: string;
@@ -56,6 +65,24 @@ export interface Session {
    *  session (`/background`) by the backend poller. The Fleet panel
    *  badges these so the user knows the row mirrors an external CLI run. */
   origin?: string | null;
+  /** Who holds this session while it is open outside Fleetify: one of the
+   *  user's terminals, or the CLI's background supervisor. null/undefined ⇒
+   *  not open elsewhere. */
+  external_where?: "terminal" | "background" | null;
+  /** What it is doing there. `needs_you` ⇒ it waits for an approval or an
+   *  answer in the terminal. */
+  external_state?: "working" | "idle" | "needs_you" | null;
+  /** Last time the backend saw it open elsewhere. Never cleared, so it also
+   *  says the row was once open in a terminal (see `isTerminalLinked`). */
+  external_seen_at?: string | null;
+  /** Set when the user sends to the row from Fleetify. From then on it
+   *  counts as brought into Fleetify. */
+  adopted_at?: string | null;
+  /** Set when the user opens the row in Fleetify. */
+  viewed_at?: string | null;
+  /** Who archived the row: `auto` (the backend's clean-up, not a dismissal)
+   *  or `user`. null on a row archived before this field existed. */
+  archived_by?: "auto" | "user" | null;
   permission_mode: string;
   session_mode: string;
   order_idx: number;

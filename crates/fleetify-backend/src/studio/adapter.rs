@@ -90,8 +90,13 @@ pub async fn run_hf(args: &[&str], timeout_secs: u64) -> (i32, String, String) {
     };
     let child = match tokio_command(&bin)
         .args(args)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        // On a timeout the call is abandoned: stop `hf` too, or a timed-out
+        // `generate create` could still start the (paid) job after the UI
+        // was told it failed.
+        .kill_on_drop(true)
         .spawn()
     {
         Ok(c) => c,
@@ -221,9 +226,27 @@ pub fn asset_filename(url: &str) -> String {
         .unwrap_or(url)
         .rsplit('/')
         .next()
-        .filter(|s| !s.is_empty())
+        // Only a plain name may become a file in the project folder: a
+        // segment with `\`, `:` or `..` (a backslash path on Windows) could
+        // land outside it.
+        .filter(|s| !s.is_empty() && !s.contains(['\\', ':']) && *s != "." && !s.contains(".."))
         .unwrap_or("asset")
         .to_string()
+}
+
+/// Longest an asset download may take, and the most bytes it may hold.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const DOWNLOAD_MAX_BYTES: usize = 512 * 1024 * 1024;
+
+fn download_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        fleetify_core::tls::http_client_builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(DOWNLOAD_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| fleetify_core::tls::http_client())
+    })
 }
 
 /// Download `url` into `dir`, returning the saved path. Best-effort from the
@@ -233,16 +256,47 @@ pub async fn download_asset(
     url: &str,
     dir: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
-    let resp = reqwest::get(url).await.map_err(|e| e.to_string())?;
+    // Bounded: a stalled CDN connection used to hang the generate request
+    // forever (`reqwest::get` has no timeout), and the body had no size cap.
+    let mut resp = download_client()
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("http {}", resp.status()));
     }
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if bytes.len() + chunk.len() > DOWNLOAD_MAX_BYTES {
+            return Err(format!("asset is larger than {DOWNLOAD_MAX_BYTES} bytes"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     tokio::fs::create_dir_all(dir)
         .await
         .map_err(|e| e.to_string())?;
-    let path = dir.join(asset_filename(url));
-    tokio::fs::write(&path, &bytes)
+    // Never over an existing file (a project file that happens to share the
+    // name): pick a free one beside it.
+    let name = asset_filename(url);
+    let mut path = dir.join(&name);
+    let mut n = 1;
+    let mut file = loop {
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+        {
+            Ok(f) => break f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => {
+                path = dir.join(format!("{n}-{name}"));
+                n += 1;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
         .await
         .map_err(|e| e.to_string())?;
     Ok(path)
@@ -491,6 +545,18 @@ mod tests {
         match parse_job_id(raw).unwrap_err() {
             ApiError::BadRequest(m) => assert!(m.to_lowercase().contains("credit"), "got: {m}"),
             other => panic!("expected BadRequest, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn asset_filename_refuses_names_that_could_leave_the_folder() {
+        for url in [
+            "https://cdn/x/..%5C..%5Cevil.png",
+            "https://cdn/x/a\\..\\b.png",
+            "https://cdn/x/C:evil.png",
+            "https://cdn/x/..",
+        ] {
+            assert_eq!(asset_filename(url), "asset", "{url}");
         }
     }
 

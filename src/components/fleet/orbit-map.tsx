@@ -111,9 +111,9 @@ function AskCard({ session, cs, onOpen }: { session: Session; cs: SessionChatSta
         {perm ? (
           <>
             <button type="button" className="orbit-pill orbit-pill--primary"
-              onClick={() => wsManager.sendPermissionResponse(session.id, perm.id, true, false, perm.tool_name)}>Allow</button>
+              onClick={() => wsManager.sendPermissionResponse(session.id, perm.id, true, false)}>Allow</button>
             <button type="button" className="orbit-pill"
-              onClick={() => wsManager.sendPermissionResponse(session.id, perm.id, false, false, perm.tool_name)}>Deny</button>
+              onClick={() => wsManager.sendPermissionResponse(session.id, perm.id, false, false)}>Deny</button>
             <button type="button" className="orbit-pill" onClick={onOpen}>Open</button>
           </>
         ) : (

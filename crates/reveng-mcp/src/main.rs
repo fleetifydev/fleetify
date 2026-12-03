@@ -186,7 +186,7 @@ async fn fetch_url(args: Value) -> Result<Value, String> {
         .to_string();
     let headers = args.get("headers").and_then(|v| v.as_object()).cloned();
 
-    let client = reqwest::Client::builder()
+    let client = fleetify_core::tls::http_client_builder()
         .timeout(FETCH_TIMEOUT)
         .user_agent("Mozilla/5.0 (compatible; FleetifyReverseEngineerBot/0.1)")
         .build()
@@ -211,20 +211,32 @@ async fn fetch_url(args: Value) -> Result<Value, String> {
             hdrs.insert(k.to_string(), Value::String(s.to_string()));
         }
     }
-    let bytes = r.bytes().await.map_err(|e| format!("read body: {e}"))?;
-    let truncated = bytes.len() > MAX_BODY;
-    let body_str = if truncated {
-        String::from_utf8_lossy(&bytes[..MAX_BODY]).into_owned()
-    } else {
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
+    let content_length = r.content_length();
+    let (bytes, truncated) = read_capped(r, MAX_BODY).await?;
     Ok(json!({
         "status": status,
         "headers": Value::Object(hdrs),
-        "body": body_str,
+        "body": String::from_utf8_lossy(&bytes),
         "truncated": truncated,
-        "bytes": bytes.len(),
+        "bytes": content_length.map_or(bytes.len() as u64, |n| n.max(bytes.len() as u64)),
     }))
+}
+
+/// Read at most `cap` bytes of a response body, and whether there was more.
+/// Stops reading at the cap: reading the whole body first and cutting it
+/// afterwards held a multi-gigabyte download (or an endless stream) in
+/// memory before the 2 MB cap applied.
+async fn read_capped(mut r: reqwest::Response, cap: usize) -> Result<(Vec<u8>, bool), String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|e| format!("read body: {e}"))? {
+        let room = cap - bytes.len();
+        if chunk.len() > room {
+            bytes.extend_from_slice(&chunk[..room]);
+            return Ok((bytes, true));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((bytes, false))
 }
 
 async fn discover_assets(args: Value) -> Result<Value, String> {
@@ -620,6 +632,35 @@ fn _ensure_write_in_scope() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body far over the cap is read only up to it.
+    #[tokio::test]
+    async fn fetch_url_stops_reading_at_the_cap() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let total = MAX_BODY * 3;
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = sock.read(&mut req);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n");
+            let _ = sock.write_all(head.as_bytes());
+            let chunk = vec![b'a'; 64 * 1024];
+            for _ in 0..total / chunk.len() + 1 {
+                // Fails once the client hangs up, which is the point.
+                if sock.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        let out = fetch_url(json!({ "url": format!("http://{addr}/") }))
+            .await
+            .unwrap();
+        assert_eq!(out["truncated"], true);
+        assert_eq!(out["body"].as_str().unwrap().len(), MAX_BODY);
+        assert_eq!(out["bytes"], total);
+    }
 
     /// Regression: each hit's context window reaches 60 bytes either side
     /// of the URL, and a window edge inside a multi-byte letter panicked.

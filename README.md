@@ -11,8 +11,8 @@
 <h1 align="center">Fleetify</h1>
 
 <p align="center">
-  <b>A command center for AI agents.</b><br>
-  Run Claude Code, Codex, OpenCode and more side by side, from one desktop app.
+  <b>Every model. Every agent. One window.</b><br>
+  A command center for AI agents. Launch, steer and watch Claude Code, Codex, OpenCode and more from one screen.
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
   <a href="https://github.com/fleetifydev/fleetify/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/fleetifydev/fleetify/total"></a>
   <a href="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/fleetifydev/fleetify"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/fleetifydev/fleetify/badge"></a>
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="docs/LICENSING.md"><img alt="License: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a>
 </p>
 
 <p align="center">
@@ -43,10 +43,11 @@
 
 ## What Fleetify does
 
-Running several coding agents means juggling terminals, branches and dashboards. Fleetify puts them in one window: start sessions with CLI agents or API models, follow them all from the Fleet hub, and keep parallel work apart with git worktrees.
+Running several coding agents means juggling terminals, branches and dashboards, and routing work between them yourself. Fleetify brings all of it into one window. The Fleet hub shows every session's status and spend, and Fleet takes the routing off your hands: tell it what you need, and it picks the right session or starts a new one, briefs it, runs several in parallel and brings the results back to the same chat. Every session stays a normal session you can open, and you can give a session its own git worktree to keep parallel work apart.
 
 | Feature | What it does |
 |---|---|
+| **Fleet chat** | Runs your sessions for you: hand out work or `@mention` a session, start sessions from a sentence, fan a goal out in parallel, and get the results back. |
 | **Fleet hub** | Every session's status and spend, total tokens, recent activity, and a one-click *Stop all*. |
 | [**Agents and models**](docs/AGENTS.md) | Claude Code, Codex, OpenCode and other CLI agents, plus OpenAI, Anthropic, Gemini and Ollama models. |
 | **Git worktrees** | Give a session its own worktree and branch, and open pull requests from the app. |
@@ -138,4 +139,6 @@ Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first and sig
 
 ## Licence
 
-Fleetify is licensed under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE). The Fleetify name and logo are not licensed under it: see [TRADEMARKS.md](TRADEMARKS.md). Claude Code, Codex and the other agents and services named here are trademarks of their owners, and Fleetify is not affiliated with them.
+Fleetify is source available under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (FSL-1.1-ALv2); see [NOTICE](NOTICE). You can use it at work and at home, read and change the code, and share it, for any purpose except offering it, or a product built from it, to others as a competing commercial product or service. Each version becomes available under the Apache License 2.0 two years after it is first made available. Versions up to and including 0.4.0 were released under the Apache License 2.0 and remain available under it. [docs/LICENSING.md](docs/LICENSING.md) explains what the licence allows, in plain language.
+
+The Fleetify name and logo are not covered by these licences: see [TRADEMARKS.md](TRADEMARKS.md). Claude Code, Codex and the other agents and services named here are trademarks of their owners, and Fleetify is not affiliated with them.

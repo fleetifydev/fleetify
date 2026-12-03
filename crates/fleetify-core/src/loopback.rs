@@ -22,7 +22,12 @@
 /// A reqwest client builder for calls to a service the app runs on this
 /// machine. It never uses a proxy, whatever the environment says.
 pub fn http_client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder().no_proxy()
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "plain HTTP to this machine: the system's certificate store has nothing to do here, and reading it would cost the sidecars a keychain read on macOS"
+    )]
+    let builder = reqwest::Client::builder();
+    builder.no_proxy()
 }
 
 /// The hosts the app's own services are reached at, as no-proxy entries.
@@ -155,6 +160,10 @@ mod tests {
 
             // reqwest's default client goes through the proxy, which isn't
             // there: otherwise this test would prove nothing.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test needs reqwest's default client, which uses the proxy"
+            )]
             let default = reqwest::Client::builder().build().unwrap();
             assert!(
                 default.get(&url).send().await.is_err(),

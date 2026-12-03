@@ -164,6 +164,7 @@ pub fn run() {
             shell::ipc::browser_embed_devtools,
             shell::ipc::browser_embed_clear_data,
             shell::ipc::browser_embed_close,
+            shell::ipc::browser_url_app_ports,
             shell::ipc::window_start_dragging,
             shell::ipc::window_minimize,
             shell::ipc::window_maximize,
@@ -186,6 +187,7 @@ pub fn run() {
             shell::ipc::git_set_base_branch,
             shell::ipc::git_checkout,
             shell::ipc::git_commit,
+            shell::ipc::git_snapshot,
             shell::ipc::git_push,
             shell::ipc::pty_spawn,
             shell::ipc::pty_write,
@@ -261,8 +263,9 @@ pub fn run() {
             shell::ipc::providers_set_account_key,
             shell::ipc::providers_get_account_key_preview,
             shell::ipc::providers_delete_account_key,
-            shell::ipc::providers_open_account_login,
             shell::ipc::agent_login_default,
+            shell::ipc::agent_login_submit,
+            shell::ipc::agent_add_provider_key,
             shell::ipc::git_generate_commit_message,
             shell::ipc::git_generate_pr_summary,
             shell::ipc::git_review_diff,
@@ -568,6 +571,7 @@ pub fn run() {
             let ui_files =
                 shell::ui_files::served_ui(release, tauri::is_dev(), app.asset_resolver());
             let app_data_dir = app.path().app_data_dir().ok();
+            let app_origin = shell::startup_window::app_origin(release, backend, vite);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = grant {
                     tracing::error!(
@@ -592,7 +596,27 @@ pub fn run() {
                 };
                 let routing_setup = match app_data_dir {
                     Some(dir) => {
-                        let uid = shell::auth::get_user_id().await;
+                        // The window loads only once the backend is bound, so
+                        // don't let a slow or unreachable sign-in server hold
+                        // it: ask for the user id only when a connected router
+                        // needs it, and not for long. Without it the routers
+                        // fall back to the built-in one until their settings
+                        // are next saved.
+                        let uid = if shell::routing_setup::needs_user_id(&dir) {
+                            let fetched = tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                shell::auth::get_user_id(),
+                            )
+                            .await;
+                            if fetched.is_err() {
+                                tracing::warn!(
+                                    "the sign-in server didn't answer in time; external routers start unresolved"
+                                );
+                            }
+                            fetched.ok().flatten()
+                        } else {
+                            None
+                        };
                         shell::routing_setup::build(&dir, uid.as_deref())
                     }
                     None => {
@@ -606,6 +630,10 @@ pub fn run() {
                     ui,
                     routing_setup,
                     api_token,
+                    // The origin the main window loads the app from: the
+                    // backend's own in release, the Vite dev server's in
+                    // debug. The access guard allows it as an Origin.
+                    app_origins: vec![app_origin],
                 };
                 match fleetify_backend::serve(addr, opts).await {
                     Ok(handle) => {

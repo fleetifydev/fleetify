@@ -26,6 +26,10 @@ const SRC = resolve(__dirname, "../..");
 const NEW_WINDOW_TEXT = /^\s*_blank\s*$|\btarget\s*=\s*["']?_blank\b/i;
 /** The globals whose `open` is `window.open`. */
 const WINDOW_GLOBALS = new Set(["window", "globalThis", "self"]);
+/** How long a test that goes through every source may take. Reading several
+ *  hundred files, and parsing each, fits in vitest's default of 5 s on an
+ *  idle machine, and not always on one that runs the whole suite at once. */
+const WHOLE_TREE_TIMEOUT_MS = 30_000;
 
 /** The renderer sources this guard covers, as `src/`-relative paths. */
 function sources(): { file: string; text: string }[] {
@@ -153,7 +157,7 @@ describe("no renderer code opens a new window", () => {
     expect(files).toContain("lib/links.ts");
     expect(files).toContain("components/git/pr-dialog.tsx");
     expect(files.filter((file) => file.includes("__tests__") || /\.test\.tsx?$/.test(file))).toEqual([]);
-  });
+  }, WHOLE_TREE_TIMEOUT_MS);
 
   it("no source links to a new window or calls window.open", () => {
     const offenders = sources().flatMap(({ file, text }) => newWindowRequests(file, text));
@@ -161,5 +165,5 @@ describe("no renderer code opens a new window", () => {
       offenders,
       "open external links with followLink or openExternalUrl, and terminal links with openLink",
     ).toEqual([]);
-  });
+  }, WHOLE_TREE_TIMEOUT_MS);
 });

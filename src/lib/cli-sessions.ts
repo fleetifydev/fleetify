@@ -1,0 +1,138 @@
+import { apiFetch } from "@/lib/api";
+import type { Session } from "@/types/session";
+
+/** Is this row tied to a CLI session outside Fleetify?
+ *
+ *  True when the backend surfaced it from a terminal (`cli`) or from the
+ *  background supervisor (`claude-bg`), and for a row Fleetify already had
+ *  that was seen open elsewhere at least once.
+ *
+ *  Mirrors `is_terminal_linked` and `TERMINAL_LINKED_SQL` in
+ *  `crates/fleetify-backend/src/services/cli_sessions/mod.rs`; keep the three
+ *  equal. */
+export function isTerminalLinked(s: Pick<Session, "origin" | "external_seen_at">): boolean {
+  return s.origin === "cli" || s.origin === "claude-bg" || s.external_seen_at != null;
+}
+
+/** May Fleet pick this row as an agent to give work to?
+ *
+ *  Not while it is open elsewhere, and not a row the backend surfaced that
+ *  the user has not sent to from Fleetify. What the renderer tells Fleet
+ *  about the sessions leaves the same rows out as the backend's own roster.
+ *
+ *  Mirrors `ROSTER_ELIGIBLE_SQL` in
+ *  `crates/fleetify-backend/src/services/cli_sessions/mod.rs`; keep the two
+ *  equal. */
+export function isRosterEligible(s: Pick<Session, "origin" | "external_where" | "adopted_at">): boolean {
+  if (s.external_where) return false;
+  const surfaced = s.origin === "cli" || s.origin === "claude-bg";
+  return !(surfaced && s.adopted_at == null);
+}
+
+/** Shown in the chat when the backend refuses a send because the session is
+ *  open in a terminal. */
+export const COMPOSER_REFUSAL = "Open in a terminal. Close it there to continue here.";
+
+/** Shown instead when the background supervisor holds the session. No
+ *  terminal has it then, so there is none to close it in. */
+export const BACKGROUND_REFUSAL = "Running in the background. Stop it from `claude agents` to continue here.";
+
+/** Shown instead when the backend couldn't tell whether it is open. */
+export const UNKNOWN_REFUSAL = "Couldn't check whether this session is open in a terminal. Try again.";
+
+/** Why a terminal-linked session can't move to another provider: it stays on
+ *  its CLI conversation. The tooltip of the providers it can't pick. */
+export const PROVIDER_LOCKED = "Started in Claude Code. Start a new session to use another provider.";
+
+/** Why a terminal-linked session can't be cleared, moved to another folder or
+ *  pointed at another conversation. The backend answers those requests with
+ *  the same words (`LINKED_REFUSAL`). */
+export const LINKED_REFUSAL = "This session mirrors a CLI conversation. Start a new session instead.";
+
+/** Why a terminal-linked session has no Enhance: the rewrite would be an
+ *  exchange in the CLI conversation the session mirrors, which the terminal
+ *  shows. The tooltip of its Enhance control, which is off. The backend
+ *  refuses an Enhance there with the same words (`ENHANCE_REFUSAL`). */
+export const ENHANCE_UNAVAILABLE = "Enhance isn't available for a session from a terminal.";
+
+const EXTERNAL_WHERE_TEXT = {
+  terminal: "Open in a terminal",
+  background: "Running in the background",
+} as const;
+
+const EXTERNAL_STATE_TEXT = {
+  working: "Working",
+  idle: "Idle",
+  needs_you: "Waiting for you",
+} as const;
+
+/** The status line for a session that is open outside Fleetify: where it is
+ *  open and what it is doing there, as in "Open in a terminal · Working".
+ *  `null` when it isn't open elsewhere. A row that says where but not what
+ *  gets the first half alone. */
+export function externalStatusText(s: Pick<Session, "external_where" | "external_state">): string | null {
+  if (!s.external_where) return null;
+  const where = EXTERNAL_WHERE_TEXT[s.external_where];
+  return s.external_state ? `${where} · ${EXTERNAL_STATE_TEXT[s.external_state]}` : where;
+}
+
+/** What a status cell shows for a session that is open outside Fleetify.
+ *  `tone` names the look to reuse, one the app already has for its own
+ *  sessions: a turn that runs, a session at rest, a session that waits. */
+export interface ExternalStatusCell {
+  tone: "running" | "idle" | "waiting";
+  label: "WORKING" | "IDLE" | "WAITING";
+}
+
+const EXTERNAL_STATUS_CELL: Record<NonNullable<Session["external_state"]>, ExternalStatusCell> = {
+  working: { tone: "running", label: "WORKING" },
+  idle: { tone: "idle", label: "IDLE" },
+  needs_you: { tone: "waiting", label: "WAITING" },
+};
+
+/** The status cell for a session that is open outside Fleetify, by what it
+ *  is doing there, or `null` when it isn't open elsewhere and the row's own
+ *  `status` applies. A row that says where but not what counts as idle.
+ *
+ *  The Fleet row and its detail pane both take it from here, so the two
+ *  can't disagree about one session. The label for work is WORKING, not
+ *  RUNNING: RUNNING is a turn Fleetify runs and can stop. */
+export function externalStatusCell(s: Pick<Session, "external_where" | "external_state">): ExternalStatusCell | null {
+  if (!s.external_where) return null;
+  return EXTERNAL_STATUS_CELL[s.external_state ?? "idle"];
+}
+
+const SETTINGS_URL = "/api/cli-sessions/settings";
+
+/** The switch, from an answer of the settings route. Rejects when the request
+ *  failed or the answer doesn't say on or off. */
+async function enabledFrom(res: Response): Promise<boolean> {
+  if (!res.ok) throw new Error(`Terminal sessions setting: HTTP ${res.status}`);
+  const { enabled } = (await res.json()) as { enabled?: unknown };
+  if (typeof enabled !== "boolean") throw new Error("Terminal sessions setting: unexpected answer");
+  return enabled;
+}
+
+/** Is "Show sessions from terminals" on? Rejects when the backend can't say. */
+export async function fetchCliSessionsEnabled(): Promise<boolean> {
+  return enabledFrom(await apiFetch(SETTINGS_URL));
+}
+
+/** Turn "Show sessions from terminals" on or off. Resolves to what the
+ *  backend now holds, and rejects when it wasn't saved. */
+export async function setCliSessionsEnabled(on: boolean): Promise<boolean> {
+  const res = await apiFetch(SETTINGS_URL, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: on }),
+  });
+  return enabledFrom(res);
+}
+
+/** Tell the backend that the user opened this row in the chat view. Only the
+ *  first time is recorded there, so repeating it is harmless. An opened row
+ *  no longer counts as untouched, and the 24 h clean-up leaves it alone. */
+export async function markViewed(sessionId: string): Promise<void> {
+  const res = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/viewed`, { method: "POST" });
+  if (!res.ok) throw new Error(`Mark session viewed: HTTP ${res.status}`);
+}

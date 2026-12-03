@@ -250,11 +250,11 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
         .current_dir(&cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
 
-    let mut proc = cmd
-        .spawn()
-        .map_err(|e| anyhow!("copilot CLI not found ({e})"))?;
+    let mut proc =
+        super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("copilot CLI not found ({e})"))?;
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -267,22 +267,18 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
     let client = Arc::new(AcpClient::new());
     client.attach(stdout, stdin).await?;
     let caps = serde_json::json!({ "fs": { "readTextFile": false, "writeTextFile": false } });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-        client.initialize(caps),
-    )
-    .await
-    .map_err(|_| anyhow!("copilot timed out during model discovery"))??;
-    let resp = client
-        .call(
-            "session/new",
-            serde_json::json!({ "cwd": cwd, "mcpServers": [] }),
+    // Hang up whatever Copilot answers (signed out, it refuses the session),
+    // then end its process tree: the npm install runs it through a `.cmd`
+    // shim on Windows (see `end_process_tree`).
+    let result = client
+        .probe_session(
+            caps,
+            &cwd,
+            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
         )
-        .await?;
-    let models = parse_copilot_models(&resp);
-    client.shutdown().await;
-    // `proc` drops here → the transient ACP server is killed.
-    Ok(models)
+        .await;
+    super::end_process_tree(&mut proc).await;
+    Ok(parse_copilot_models(&result?))
 }
 
 /// Backfill an empty `env` array on every **stdio** entry (one with a
@@ -495,6 +491,23 @@ impl GitHubCopilotBridge {
         ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&map))
     }
 
+    /// The `mcpServers` a session/new or session/load sends for a turn:
+    /// none in a container, as the other ACP bridges do. The fleet sidecars
+    /// resolve to host paths that don't exist inside and their backend URL
+    /// points at the container's own loopback, and the container doesn't
+    /// get the internal secret or the user's MCP tokens.
+    fn session_mcp_servers(&self, in_container: bool) -> Value {
+        if in_container {
+            tracing::info!(
+                target: "fleetify::container",
+                session_id = %self.session_id,
+                "MCP servers dropped for this container turn"
+            );
+            return Value::Array(Vec::new());
+        }
+        self.translate_mcp_config()
+    }
+
     /// Clone-able view used by the spawned send task. Only Arc + small
     /// Copy/Clone fields — no deep clones.
     fn clone_handle(&self) -> GitHubCopilotBridge {
@@ -561,7 +574,7 @@ impl GitHubCopilotBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "GitHub Copilot CLI (`copilot`) not found ({e}). Install with \
                  `npm install -g @github/copilot`, then run `copilot login`. \
@@ -632,7 +645,7 @@ impl GitHubCopilotBridge {
         // the protocol; the host path does not exist on copilot's side.
         let cwd = agent_cwd;
         let existing = self.acp_session_id.lock().await.clone();
-        let mcp = self.translate_mcp_config();
+        let mcp = self.session_mcp_servers(in_container);
         let mut session_models: Vec<CopilotModel> = Vec::new();
         let mut current_model = self.model_name.clone().unwrap_or_default();
         let session_id = match existing {
@@ -749,10 +762,13 @@ impl GitHubCopilotBridge {
                 match bridge_self.cold_start(bridge_tx.clone(), account_env).await {
                     Ok(v) => v,
                     Err(e) => {
+                        let err = e.to_string();
                         let _ = bridge_tx
-                            .send(BridgeEvent::Error {
-                                error: e.to_string(),
-                            })
+                            .send(BridgeEvent::sign_in_or_error(
+                                "github-copilot",
+                                &err,
+                                err.clone(),
+                            ))
                             .await;
                         let _ = bridge_tx
                             .send(BridgeEvent::Status {
@@ -779,10 +795,13 @@ impl GitHubCopilotBridge {
                         .await;
                 }
                 Err(e) => {
+                    let err = e.to_string();
                     let _ = bridge_tx
-                        .send(BridgeEvent::Error {
-                            error: e.to_string(),
-                        })
+                        .send(BridgeEvent::sign_in_or_error(
+                            "github-copilot",
+                            &err,
+                            err.clone(),
+                        ))
                         .await;
                     let _ = bridge_tx
                         .send(BridgeEvent::Status {
@@ -901,6 +920,23 @@ mod tests {
         assert_eq!(env[0]["value"], "sess-1");
         // Internal `builtin` marker must never reach the ACP wire.
         assert!(e.get("builtin").is_none());
+    }
+
+    #[test]
+    fn a_container_turn_sends_no_mcp_servers() {
+        let cfg = serde_json::json!({
+            "mcpServers": {
+                "fleet_memory": crate::services::mcp_dispatch::builtin_mcp_config("fleet_memory", "s").unwrap(),
+                "notion": { "type": "http", "url": "https://x/mcp", "headers": { "Authorization": "Bearer t" } }
+            }
+        });
+        let b = GitHubCopilotBridge::new("s", "/tmp", "default", None, None, Some(cfg));
+        assert_eq!(b.session_mcp_servers(true), serde_json::json!([]));
+        assert_eq!(
+            b.session_mcp_servers(false).as_array().map(Vec::len),
+            Some(2),
+            "on the host the servers stay"
+        );
     }
 
     #[test]

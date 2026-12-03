@@ -99,19 +99,6 @@ pub fn resolve_grok_bin() -> Option<String> {
     None
 }
 
-/// True when a `cold_start` failure is grok's "not signed in" case — i.e. the
-/// renderer should run `grok login` and resume, rather than show a hard error.
-/// grok returns JSON-RPC `-32000 "Authentication required — no auth method id
-/// provided"` on `session/new` when neither `XAI_API_KEY` nor an on-disk OAuth
-/// login is present (see the module header). We key off the message text, not
-/// the bare `-32000` code, because Fleetify reuses `-32000` for its own inbound
-/// ACP handler errors — only the auth message should trigger the login flow.
-fn is_auth_required_error(err: &anyhow::Error) -> bool {
-    err.to_string()
-        .to_ascii_lowercase()
-        .contains("authentication required")
-}
-
 /// Discover Grok's model catalog WITHOUT starting a chat turn: spawn
 /// `grok agent stdio`, run the ACP handshake (with the `XAI_API_KEY` env
 /// injected so `session/new` doesn't 401), open a throwaway session, read its
@@ -138,14 +125,16 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
         .current_dir(&cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
     // Auth: grok needs XAI_API_KEY on the process env; its ACP `authenticate`
     // is non-functional and `session/new` 401s without the key.
     if let Some(key) = crate::providers::keys::get_key("grok") {
         cmd.env("XAI_API_KEY", key);
     }
 
-    let mut proc = cmd.spawn().map_err(|e| anyhow!("grok not found ({e})"))?;
+    let mut proc =
+        super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("grok not found ({e})"))?;
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -159,18 +148,17 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
     let client = Arc::new(AcpClient::new());
     client.attach(stdout, stdin).await?;
     let caps = json!({ "fs": { "readTextFile": true, "writeTextFile": true } });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-        client.initialize(caps),
-    )
-    .await
-    .map_err(|_| anyhow!("grok timed out during model discovery"))??;
-    let resp = client
-        .call("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
-        .await?;
-    let (_current, models) = parse_session_models(&resp);
-    client.shutdown().await;
-    // `proc` drops here → the transient ACP server is killed.
+    // Hang up whatever Grok answers (signed out, it refuses the session),
+    // then end its process tree (see `end_process_tree`).
+    let result = client
+        .probe_session(
+            caps,
+            &cwd,
+            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        )
+        .await;
+    super::end_process_tree(&mut proc).await;
+    let (_current, models) = parse_session_models(&result?);
     Ok(models)
 }
 
@@ -652,7 +640,7 @@ impl GrokCliBridge {
             },
         )?;
 
-        let mut proc = cmd.spawn().map_err(|e| {
+        let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "Grok CLI not found ({e}). Install: curl -fsSL https://x.ai/cli/install.sh | bash"
             )
@@ -706,9 +694,10 @@ impl GrokCliBridge {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    // Per-tool override takes priority over mode logic.
+                    // Per-tool override takes priority over mode logic. It
+                    // matches the request's kind, not the agent's title.
                     let approve = if let Some(forced) =
-                        super::tool_override_decision(&overrides, &tool_name)
+                        super::acp_override_decision(&overrides, params.get("toolCall"))
                     {
                         forced
                     } else if bypass {
@@ -746,11 +735,10 @@ impl GrokCliBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
-                    }
-                    let body =
-                        std::fs::read_to_string(path).map_err(|e| anyhow!("read {path}: {e}"))?;
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    let body = tokio::fs::read_to_string(&target)
+                        .await
+                        .map_err(|e| anyhow!("read {path}: {e}"))?;
                     Ok(json!({ "content": body }))
                 })
             }))
@@ -765,13 +753,13 @@ impl GrokCliBridge {
                     if path.is_empty() {
                         return Err(anyhow!("path is required"));
                     }
-                    if !project.is_empty() && !path.starts_with(&project) {
-                        return Err(anyhow!("path outside project: {path}"));
+                    let target = super::acp::resolve_in_project(&project, path)?;
+                    if let Some(parent) = target.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
                     }
-                    if let Some(parent) = std::path::Path::new(path).parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    std::fs::write(path, content).map_err(|e| anyhow!("write {path}: {e}"))?;
+                    tokio::fs::write(&target, content)
+                        .await
+                        .map_err(|e| anyhow!("write {path}: {e}"))?;
                     Ok(json!({}))
                 })
             }))
@@ -955,16 +943,13 @@ impl GrokCliBridge {
                     // Not signed in → ask the renderer to run `grok login` and
                     // resume, instead of surfacing a dead-end error. Any other
                     // failure stays a hard error.
-                    let ev = if is_auth_required_error(&e) {
-                        BridgeEvent::LoginRequired {
-                            provider: "grok-build".into(),
-                        }
-                    } else {
-                        BridgeEvent::Error {
-                            error: format!("Grok start-up failed: {e}"),
-                        }
-                    };
-                    let _ = bridge_tx.send(ev).await;
+                    let _ = bridge_tx
+                        .send(BridgeEvent::sign_in_or_error(
+                            "grok-build",
+                            &e.to_string(),
+                            format!("Grok start-up failed: {e}"),
+                        ))
+                        .await;
                     let _ = bridge_tx
                         .send(BridgeEvent::Status {
                             status: "done".into(),
@@ -1071,10 +1056,14 @@ impl GrokCliBridge {
                 // already logged by the ACP layer (`target: "acp"`); this gives
                 // the grok-attributed, human-readable line in the backend log.
                 tracing::error!(target: "grok", session = %session_id, "{formatted}");
+                // An expired session ("Authentication required — your session
+                // has expired") is a sign-in, not a dead end.
                 let _ = bridge_tx
-                    .send(BridgeEvent::Error {
-                        error: enrich_grok_prompt_error(&formatted),
-                    })
+                    .send(BridgeEvent::sign_in_or_error(
+                        "grok-build",
+                        &formatted,
+                        enrich_grok_prompt_error(&formatted),
+                    ))
                     .await;
             }
 
@@ -1255,28 +1244,6 @@ async fn translate_session_update(
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn auth_required_detected_from_session_new_error() {
-        // The exact chain cold_start produces: format_acp_error → session/new
-        // failed → (would be) "Grok start-up failed". Match is case-insensitive.
-        let e = anyhow!(
-            "session/new failed: ACP error -32000: Authentication required — no auth method id provided"
-        );
-        assert!(is_auth_required_error(&e));
-    }
-
-    #[test]
-    fn non_auth_errors_are_not_login_required() {
-        // A different -32000 (Fleetify's own handler error) and a plain failure
-        // must NOT trigger the login flow.
-        assert!(!is_auth_required_error(&anyhow!(
-            "session/new failed: ACP error -32000: Invalid params"
-        )));
-        assert!(!is_auth_required_error(&anyhow!(
-            "Grok CLI not found. Install: …"
-        )));
-    }
 
     #[test]
     fn enrich_adds_hint_only_for_opaque_internal_error() {

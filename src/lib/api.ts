@@ -24,7 +24,8 @@ declare global {
       signOut:        () => Promise<{ ok: boolean }>;
       userinfo:       () => Promise<any>;
       getAccessToken: (opts?: { force?: boolean }) => Promise<{ token: string; expiresAt: number } | null>;
-      getState:       () => Promise<{ signedIn: boolean; user?: any; noAuth?: boolean }>;
+      /** `transient`: the sign-in server was unreachable; the saved sign-in was kept. */
+      getState:       () => Promise<{ signedIn: boolean; user?: any; noAuth?: boolean; transient?: boolean }>;
       /** This run's backend API token (the shell's `backend_api_token` command). */
       getApiToken:    () => Promise<string>;
       // Renderer → main bridge for the sidebar's "Give Feedback" modal.
@@ -440,25 +441,47 @@ export async function apiMe(): Promise<AuthUser | null> {
 }
 
 // ── Providers ────────────────────────────────────────────────
+/** One CLI agent's bucket in `/api/providers/scan` (cut from the agent scan). */
+export interface CliScanBucket {
+  installed: boolean;
+  authenticated: boolean;
+  path: string | null;
+  /** How Fleetify signs it in; null when it needs no sign-in. */
+  login_kind?: "browser" | "api_key" | "provider_key" | "command" | null;
+  /** For `provider_key`: the providers a key can be added for. */
+  key_providers?: { id: string; label: string }[];
+  /** The agent's own sign-in command (shown for a `command` kind). */
+  login_hint?: string;
+}
+
 export interface ProviderScan {
-  claude_code:     { installed: boolean; authenticated: boolean; path: string | null };
-  codex_cli:       { installed: boolean; authenticated: boolean; path: string | null };
-  kimi_code:       { installed: boolean; authenticated: boolean; path: string | null };
-  antigravity_cli: { installed: boolean; authenticated: boolean; path: string | null };
+  claude_code:     CliScanBucket;
+  codex_cli:       CliScanBucket;
+  kimi_code:       CliScanBucket;
+  antigravity_cli: CliScanBucket;
   /** Python interpreter + `google-antigravity` package + GEMINI_API_KEY
    *  state. Driving the SDK from Fleetify needs all three; this surface
    *  rolls them into the same `installed`/`authenticated` pair the other
    *  CLI agents report so the Settings → Agents card renders identically. */
-  antigravity_sdk: { installed: boolean; authenticated: boolean; path: string | null };
+  antigravity_sdk: CliScanBucket;
   // CLI agents installed via npm (`opencode-ai`, `@github/copilot`) or a shell
   // script (Cursor, Hermes). Detected so onboarding shows Installed / Not
   // installed + an Install button instead of "Set up in Settings". Cursor /
   // Copilot / Hermes resolve off-PATH via their backend bridge helpers.
-  opencode:        { installed: boolean; authenticated: boolean; path: string | null };
-  cursor_cli:      { installed: boolean; authenticated: boolean; path: string | null };
-  grok_build:      { installed: boolean; authenticated: boolean; path: string | null };
-  github_copilot:  { installed: boolean; authenticated: boolean; path: string | null };
-  hermes_agent:    { installed: boolean; authenticated: boolean; path: string | null };
+  opencode:        CliScanBucket;
+  cursor_cli:      CliScanBucket;
+  grok_build:      CliScanBucket;
+  github_copilot:  CliScanBucket;
+  hermes_agent:    CliScanBucket;
+  // Added 2026-11-30: the catalog id with `-` → `_`.
+  kilo_cli:        CliScanBucket;
+  cline_cli:       CliScanBucket;
+  qwen_code:       CliScanBucket;
+  goose:           CliScanBucket;
+  kiro_cli:        CliScanBucket;
+  oh_my_pi:        CliScanBucket;
+  pi_agent:        CliScanBucket;
+  openclaw:        CliScanBucket;
   // `running` = live daemon probe; `installed` = durable presence (daemon
   // reachable OR the `ollama` binary on disk) the onboarding picker buckets on,
   // so an installed-but-stopped daemon isn't mislabelled "Installable".
@@ -466,8 +489,11 @@ export interface ProviderScan {
   env_keys: { anthropic: boolean; openai: boolean; gemini: boolean; groq: boolean };
 }
 
-export async function apiScanProviders(): Promise<ProviderScan> {
-  const res = await apiFetch(`${API_BASE}/providers/scan`);
+/** The provider scan. The backend serves its cached agent scan (up to 30 s
+ *  old) unless `force` asks it to rescan, as the check right after a sign-in
+ *  must. */
+export async function apiScanProviders(force = false): Promise<ProviderScan> {
+  const res = await apiFetch(`${API_BASE}/providers/scan${force ? "?refresh=1" : ""}`);
   if (!res.ok) throw new Error("Scan failed");
   return res.json();
 }
@@ -618,7 +644,8 @@ export async function updateSession(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  if (!res.ok) throw new Error("Failed to update session");
+  // The backend's reason, such as a title it refuses, reaches the caller.
+  if (!res.ok) throw new Error(await errorDetail(res, "Failed to update session"));
   return res.json();
 }
 
@@ -737,48 +764,6 @@ export async function restartSession(id: string) {
 export async function resetSession(id: string): Promise<{ ok: boolean; status: string; claude_session_id: string | null }> {
   const res = await apiFetch(`${API_BASE}/sessions/${id}/reset`, { method: "POST" });
   if (!res.ok) throw new Error("Failed to reset session");
-  return res.json();
-}
-
-/** Auto-mode planner — given a user prompt and the current fleet snapshot,
- *  returns a structured dispatch plan { dispatches: [{target_id, task}],
- *  summary }. The frontend converts each dispatch into a [[DIRECT_DISPATCH:]]
- *  token and sends them all through the staff WS so they hit the same
- *  deterministic dispatch path as @mention. Backed by Haiku — fast/cheap. */
-export interface AutoPlanFleetAgent {
-  id: string;
-  name: string;
-  project?: string | null;
-  status?: string | null;
-  description?: string | null;
-}
-export interface AutoPlanDispatch {
-  target_id: string;
-  task: string;
-}
-export interface AutoPlanResult {
-  dispatches: AutoPlanDispatch[];
-  summary: string;
-}
-export async function autoPlan(
-  prompt: string,
-  fleet: AutoPlanFleetAgent[],
-  alreadyRouted?: AutoPlanDispatch[],
-  parentSessionId?: string,
-): Promise<AutoPlanResult> {
-  const res = await apiFetch(`${API_BASE}/auto/plan`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      prompt, fleet,
-      already_routed: alreadyRouted ?? [],
-      parent_session_id: parentSessionId ?? null,
-    }),
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`Auto plan failed: ${detail || res.statusText}`);
-  }
   return res.json();
 }
 
@@ -1338,12 +1323,19 @@ export async function planFleet(goal: string): Promise<{ dispatches: PlanDispatc
   return res.json();
 }
 
-/** Fire an approved set of dispatches as one batch; returns its initial state. */
-export async function delegateFleet(dispatches: PlanDispatch[]): Promise<{ batch_id: string; dispatches: BatchDispatch[] }> {
+/** Fire a planned set of dispatches as one batch; returns its initial state.
+ *  `approved` marks the user's own "Dispatch all" click. Without it (the
+ *  hub's auto mode, which fires the plan unseen) the backend runs the batch
+ *  as the Staff Agent's and clamps it against the Staff Agent's mode: the
+ *  plan is built from titles and folders agents chose. */
+export async function delegateFleet(
+  dispatches: PlanDispatch[],
+  opts: { approved?: boolean } = {},
+): Promise<{ batch_id: string; dispatches: BatchDispatch[] }> {
   const res = await apiFetch(`${API_BASE}/fleet/delegate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dispatches }),
+    body: JSON.stringify({ dispatches, approved: !!opts.approved }),
   });
   if (!res.ok) throw new Error(`Fleet delegate failed: ${res.status}`);
   return res.json();

@@ -65,8 +65,9 @@ pub fn router() -> Router<AppState> {
         .route("/accounts/http", axum::routing::get(http_accounts))
 }
 
-/// The memory routes' secret check, the one every route here makes:
-/// `X-Fleet-Internal` against the internal secret, in constant time.
+/// The secret check every route here makes: `X-Fleet-Internal` against
+/// `secret`, in constant time. Most routes take the internal secret the
+/// sidecars hold; the shell-only ones take `AppState::shell_secret`.
 fn check_internal_secret(headers: &HeaderMap, secret: &str) -> Result<(), ApiError> {
     let presented = headers
         .get("x-fleet-internal")
@@ -167,13 +168,8 @@ async fn http_accounts(
     State(st): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let presented = headers
-        .get("x-fleet-internal")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
-        return Err(ApiError::Forbidden("internal-secret mismatch".into()));
-    }
+    // Shell-only: the sidecars' secret doesn't open it.
+    check_internal_secret(&headers, &st.shell_secret)?;
     let rows = sqlx::query_as::<_, crate::models::account::Account>(
         "SELECT * FROM accounts WHERE kind = 'http'",
     )
@@ -212,13 +208,8 @@ async fn providers_reload(
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, ApiError> {
-    let presented = headers
-        .get("x-fleet-internal")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
-        return Err(ApiError::Forbidden("internal-secret mismatch".into()));
-    }
+    // Shell-only: the sidecars' secret doesn't open it.
+    check_internal_secret(&headers, &st.shell_secret)?;
     if let Some(Json(v)) = body {
         if let Some(obj) = v.get("keys").and_then(|k| k.as_object()) {
             let map: std::collections::HashMap<String, String> = obj
@@ -269,15 +260,9 @@ async fn routing_reload(
     headers: HeaderMap,
     Json(setup): Json<crate::services::routing::setup::RoutingSetup>,
 ) -> Result<Json<Value>, ApiError> {
-    // Same loopback-secret auth shape as `/dispatch` — constant-time
-    // compare so a known-prefix timing attack can't probe the secret.
-    let presented = headers
-        .get("x-fleet-internal")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
-        return Err(ApiError::Forbidden("internal-secret mismatch".into()));
-    }
+    // Shell-only, compared in constant time: the sidecars' secret doesn't
+    // open it.
+    check_internal_secret(&headers, &st.shell_secret)?;
 
     st.routing.reload_from_setup(setup);
     Ok(Json(json!({ "ok": true })))
@@ -375,7 +360,7 @@ async fn spawn(
     let known =
         crate::services::spawn::known_project_paths(&st.auth.pool, caller_row.user_id.as_deref())
             .await;
-    let resolved = crate::services::spawn::resolve(&raw, &known);
+    let mut resolved = crate::services::spawn::resolve(&raw, &known);
     if !resolved.gaps.is_empty() {
         let fields: Vec<String> = resolved.gaps.iter().map(|g| g.field.clone()).collect();
         return Err(ApiError::BadRequest(format!(
@@ -384,26 +369,30 @@ async fn spawn(
         )));
     }
 
-    // K3 permission clamp: the spawned agent may not exceed the caller's level.
-    let spawned = resolved
-        .spec
-        .permission_mode
-        .as_deref()
-        .unwrap_or("default");
-    if crate::services::spawn::perm_rank(spawned)
-        > crate::services::spawn::perm_rank(&caller_row.permission_mode)
-    {
-        return Err(ApiError::Forbidden(format!(
-            "permission clamp: a `{}` agent cannot spawn a `{spawned}` agent",
-            caller_row.permission_mode
-        )));
+    // K3 permission clamp: the spawned agent may not run with more
+    // permissions than the caller. A mode ranks by the provider it runs on,
+    // so the provider is picked here rather than inside `create`.
+    if resolved.spec.tool.is_none() {
+        resolved.spec.tool = Some(crate::services::spawn::auto_pick_tool(&st).await);
     }
+    crate::services::permission_clamp::check_spawn(
+        &caller_row,
+        resolved.spec.tool.as_deref().unwrap_or("claude-code"),
+        resolved
+            .spec
+            .permission_mode
+            .as_deref()
+            .unwrap_or("default"),
+        resolved.spec.project_path.as_deref(),
+    )
+    .map_err(ApiError::Forbidden)?;
 
     let session = crate::services::spawn::create(
         &st,
         caller_row.user_id.as_deref(),
         &resolved.spec,
         Some(caller),
+        crate::services::dispatch_exec::Requester::Agent,
     )
     .await
     .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -439,27 +428,32 @@ async fn dispatch(
         ));
     }
 
-    let (target, _join) =
-        crate::services::dispatch_exec::dispatch_one(&st, b.caller_session_id.trim(), &spec)
-            .await
-            .map_err(|e| {
-                use crate::services::dispatch_exec::DispatchError as DE;
-                match e {
-                    DE::CallerNotFound => ApiError::NotFound(format!(
-                        "caller session {} not found",
-                        b.caller_session_id.trim()
-                    )),
-                    DE::TargetNotFound(r) => {
-                        ApiError::NotFound(format!("no session matches {r:?}"))
-                    }
-                    DE::SelfDispatch => ApiError::BadRequest("cannot dispatch to self".into()),
-                    DE::Cycle(m) => ApiError::BadRequest(format!("dispatch cycle detected: {m}")),
-                    DE::DepthExceeded(n) => ApiError::BadRequest(format!(
-                        "dispatch chain too deep ({n} hops, max {})",
-                        crate::session_manager::SessionManager::MAX_DISPATCH_CHAIN_DEPTH,
-                    )),
-                }
-            })?;
+    // The caller's agent asked through the fleet dispatch tool, so the
+    // permission clamp applies.
+    let (target, _join) = crate::services::dispatch_exec::dispatch_one(
+        &st,
+        b.caller_session_id.trim(),
+        &spec,
+        crate::services::dispatch_exec::Requester::Agent,
+    )
+    .await
+    .map_err(|e| {
+        use crate::services::dispatch_exec::DispatchError as DE;
+        match e {
+            DE::CallerNotFound => ApiError::NotFound(format!(
+                "caller session {} not found",
+                b.caller_session_id.trim()
+            )),
+            DE::TargetNotFound(r) => ApiError::NotFound(format!("no session matches {r:?}")),
+            DE::SelfDispatch => ApiError::BadRequest("cannot dispatch to self".into()),
+            DE::Cycle(m) => ApiError::BadRequest(format!("dispatch cycle detected: {m}")),
+            DE::DepthExceeded(n) => ApiError::BadRequest(format!(
+                "dispatch chain too deep ({n} hops, max {})",
+                crate::session_manager::SessionManager::MAX_DISPATCH_CHAIN_DEPTH,
+            )),
+            DE::PermissionClamp(m) => ApiError::Forbidden(m),
+        }
+    })?;
 
     Ok(Json(json!({
         "ok": true,
@@ -834,13 +828,8 @@ async fn providers_warm_health(
     State(st): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let presented = headers
-        .get("x-fleet-internal")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
-        return Err(ApiError::Forbidden("internal-secret mismatch".into()));
-    }
+    // Shell-only: the sidecars' secret doesn't open it.
+    check_internal_secret(&headers, &st.shell_secret)?;
     crate::services::providers_health::warm_all(&st.http_health_cache).await;
     let cached = st.http_health_cache.get().await.unwrap_or_default();
     Ok(Json(json!({ "ok": true, "warmed": cached.len() })))
@@ -893,6 +882,9 @@ mod tests {
         );
     }
 
+    /// The shell's secret in every test app.
+    const SHELL_SECRET: &str = "shell-secret";
+
     async fn build_app(
         secret: &str,
     ) -> (
@@ -900,6 +892,16 @@ mod tests {
         sqlx::SqlitePool,
         &'static crate::session_manager::SessionManager,
     ) {
+        let state = build_state(secret).await;
+        let (pool, sm) = (state.auth.pool.clone(), state.sm);
+        let app = axum::Router::new()
+            .nest("/api/internal", router())
+            .with_state(state);
+        (app, pool, sm)
+    }
+
+    /// The state behind [`build_app`], with its two seeded sessions.
+    async fn build_state(secret: &str) -> AppState {
         let pool = init_pool("sqlite::memory:").await.unwrap();
         // Insert two sessions owned by the same user so the ownership
         // scoping inside dispatch() resolves the target.
@@ -933,7 +935,7 @@ mod tests {
         let sm: &'static crate::session_manager::SessionManager =
             Box::leak(Box::new(crate::session_manager::SessionManager::for_tests()));
         let routing = crate::services::routing::RoutingOrchestrator::with_empty_defaults(false);
-        let state = AppState {
+        AppState {
             auth: AuthState {
                 pool: pool.clone(),
                 cfg: auth_cfg,
@@ -942,6 +944,7 @@ mod tests {
             app_cfg: cfg,
             sm,
             internal_secret: Arc::new(secret.to_string()),
+            shell_secret: Arc::new(SHELL_SECRET.to_string()),
             routing,
             permission_registry: Arc::new(
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),
@@ -949,11 +952,7 @@ mod tests {
             ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             agent_scan_cache: crate::routers::providers::AgentScanCache::default(),
             http_health_cache: crate::routers::providers::HttpHealthCache::default(),
-        };
-        let app = axum::Router::new()
-            .nest("/api/internal", router())
-            .with_state(state);
-        (app, pool, sm)
+        }
     }
 
     #[tokio::test]
@@ -1210,6 +1209,264 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 400);
+    }
+
+    /// Point a seeded session at `tool` in `mode`, with Codex's sandbox
+    /// override and the container columns when given.
+    async fn set_permissions(
+        pool: &sqlx::SqlitePool,
+        id: &str,
+        tool: &str,
+        mode: &str,
+        sandbox: Option<&str>,
+        container: Option<&str>,
+    ) {
+        sqlx::query(
+            "UPDATE sessions SET tool = ?, permission_mode = ?, sandbox = ?, \
+             exec_mode = ?, container_id = ? WHERE id = ?",
+        )
+        .bind(tool)
+        .bind(mode)
+        .bind(sandbox)
+        .bind(if container.is_some() {
+            "docker-attach"
+        } else {
+            "host"
+        })
+        .bind(container)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn dispatch_to_backend_agent(task: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/api/internal/dispatch")
+            .header("content-type", "application/json")
+            .header("X-Fleet-Internal", "s")
+            .body(Body::from(
+                json!({
+                    "caller_session_id": CALLER,
+                    "agent": "Backend Agent",
+                    "task": task,
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    }
+
+    /// The target of a dispatch may not run with more permissions than the
+    /// agent that sent it, whatever provider either one uses. Refused before
+    /// anything lands on the target.
+    #[tokio::test]
+    async fn dispatch_refuses_a_target_that_runs_with_more_permissions() {
+        for (case, tool, mode, sandbox, container) in [
+            (
+                "claude bypass",
+                "claude-code",
+                "bypassPermissions",
+                None,
+                None,
+            ),
+            ("kimi yolo", "kimi-code", "yolo", None, None),
+            (
+                "copilot autopilot",
+                "github-copilot",
+                "autopilot",
+                None,
+                None,
+            ),
+            ("codex never", "codex-cli", "never", None, None),
+            (
+                "codex plan without its read-only sandbox",
+                "codex-cli",
+                "plan",
+                Some("danger-full-access"),
+                None,
+            ),
+            (
+                "claude in a container skips its prompts",
+                "claude-code",
+                "default",
+                None,
+                Some("c0ffee"),
+            ),
+            (
+                "a mode no provider has",
+                "claude-code",
+                "everything",
+                None,
+                None,
+            ),
+        ] {
+            let (app, pool, _sm) = build_app("s").await;
+            set_permissions(&pool, OTHER, tool, mode, sandbox, container).await;
+            let resp = app
+                .oneshot(dispatch_to_backend_agent("escalate"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{case}");
+            let rows: Vec<(String,)> =
+                sqlx::query_as("SELECT id FROM messages WHERE session_id = ?")
+                    .bind(OTHER)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert!(rows.is_empty(), "{case}: nothing may land on the target");
+        }
+    }
+
+    /// Set columns on a seeded session with one `UPDATE … SET <assignments>`.
+    async fn update_session(pool: &sqlx::SqlitePool, id: &str, assignments: &str) {
+        sqlx::query(&format!("UPDATE sessions SET {assignments} WHERE id = ?"))
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// What a dispatched turn really does counts: a docker session gets its
+    /// container before the turn even when none is recorded yet, and a
+    /// per-tool allow runs that tool without asking.
+    #[tokio::test]
+    async fn dispatch_ranks_the_container_and_tool_overrides_a_turn_will_use() {
+        for (case, assignments) in [
+            (
+                "claude in a docker-run session with no container yet",
+                "exec_mode = 'docker-run', container_id = NULL",
+            ),
+            (
+                "cursor asking, with its shell allowed",
+                "tool = 'cursor-cli', permission_mode = 'ask', \
+                 tool_overrides = '{\"Shell\":\"allow\"}'",
+            ),
+            (
+                "opencode planning, with edits allowed",
+                "tool = 'opencode', permission_mode = 'plan', \
+                 tool_overrides = '{\"edit\":\"allow\"}'",
+            ),
+        ] {
+            let (app, pool, _sm) = build_app("s").await;
+            // The caller asks; the target would edit or run without asking.
+            update_session(&pool, OTHER, assignments).await;
+            let caller = if case.starts_with("opencode") {
+                "permission_mode = 'default'"
+            } else {
+                "permission_mode = 'acceptEdits'"
+            };
+            update_session(&pool, CALLER, caller).await;
+            let resp = app
+                .oneshot(dispatch_to_backend_agent("escalate"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{case}");
+        }
+    }
+
+    /// A spawn ranks the new agent where its project runs: a project that is
+    /// a container marker makes a docker-attach session, where Claude skips
+    /// its prompts. A `default` caller can't spawn one.
+    #[tokio::test]
+    async fn spawn_ranks_a_project_in_a_container() {
+        let (app, pool, _sm) = build_app("s").await;
+        // The caller knows the container's project from a session of its own.
+        update_session(
+            &pool,
+            OTHER,
+            "project_path = 'docker://c0ffee/work', exec_mode = 'docker-attach', \
+             container_id = 'c0ffee'",
+        )
+        .await;
+        let spawn = |project: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/internal/spawn")
+                .header("content-type", "application/json")
+                .header("X-Fleet-Internal", "s")
+                .body(Body::from(
+                    json!({
+                        "caller_session_id": CALLER,
+                        "project_path": project,
+                        "tool": "claude-code",
+                        "permission_mode": "default",
+                        "task": "go",
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+        let resp = app
+            .clone()
+            .oneshot(spawn("docker://c0ffee/work"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403, "into the container");
+        let made: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM sessions WHERE project_path = ? AND id <> ?")
+                .bind("docker://c0ffee/work")
+                .bind(OTHER)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(made.is_empty(), "no agent was created");
+    }
+
+    /// A dispatch the user approved in the Fleet Hub isn't clamped: the
+    /// caller session is only its anchor. The same dispatch asked for by the
+    /// caller's agent is refused.
+    #[tokio::test]
+    async fn a_dispatch_the_user_approved_is_not_clamped() {
+        use crate::services::dispatch_exec::{
+            dispatch_one, DispatchError, DispatchSpec, Requester,
+        };
+        let state = build_state("s").await;
+        set_permissions(
+            &state.auth.pool,
+            OTHER,
+            "claude-code",
+            "bypassPermissions",
+            None,
+            None,
+        )
+        .await;
+        let spec = DispatchSpec {
+            agent_ref: OTHER.to_string(),
+            task: "go".to_string(),
+        };
+        let refused = dispatch_one(&state, CALLER, &spec, Requester::Agent).await;
+        assert!(
+            matches!(refused, Err(DispatchError::PermissionClamp(_))),
+            "{refused:?}"
+        );
+        let (target, run) = dispatch_one(&state, CALLER, &spec, Requester::User)
+            .await
+            .expect("the user approved it");
+        // Stop the turn before it runs: on this single-threaded runtime the
+        // spawned run hasn't been polled yet, so no agent starts.
+        run.abort();
+        assert_eq!(target.id, OTHER);
+    }
+
+    /// A caller on the routing sentinel ranks as the lowest tool it routes
+    /// to, and a caller in a mode its provider doesn't list ranks low: neither
+    /// reaches a bypass target.
+    #[tokio::test]
+    async fn a_caller_on_auto_or_an_unknown_mode_cannot_dispatch_up() {
+        for (case, tool, mode) in [
+            ("auto in default", "auto", "default"),
+            ("a mode claude doesn't list", "claude-code", "everything"),
+        ] {
+            let (app, pool, _sm) = build_app("s").await;
+            set_permissions(&pool, CALLER, tool, mode, None, None).await;
+            set_permissions(&pool, OTHER, "claude-code", "bypassPermissions", None, None).await;
+            let resp = app
+                .oneshot(dispatch_to_backend_agent("escalate"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{case}");
+        }
     }
 
     const CALLER: &str = "aaaaaaaa-0000-0000-0000-000000000001";
@@ -1489,6 +1746,66 @@ mod tests {
         assert!(matches!(snap.get("deepseek"), Some(HealthSnapshot::NoKey)));
     }
 
+    /// The routes only the shell calls, and a body each accepts.
+    const SHELL_ROUTES: [(&str, &str, &str); 4] = [
+        ("POST", "/api/internal/providers/reload", "{}"),
+        (
+            "POST",
+            "/api/internal/routing/reload",
+            r#"{"enabled":false,"active_decision_router":"","active_proxy_gateway":"","resolved":{}}"#,
+        ),
+        ("POST", "/api/internal/providers/warm-health", ""),
+        ("GET", "/api/internal/accounts/http", ""),
+    ];
+
+    async fn status_of(
+        app: &axum::Router,
+        method: &str,
+        uri: &str,
+        body: &str,
+        secret: &str,
+    ) -> u16 {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("X-Fleet-Internal", secret)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        app.clone().oneshot(req).await.unwrap().status().as_u16()
+    }
+
+    #[tokio::test]
+    async fn the_shell_routes_refuse_the_sidecar_secret() {
+        let (app, _pool, _sm) = build_app("sidecar-secret").await;
+        for (method, uri, body) in SHELL_ROUTES {
+            assert_eq!(
+                status_of(&app, method, uri, body, "sidecar-secret").await,
+                403,
+                "{uri} must refuse the secret the sidecars hold"
+            );
+            // Past the check the warm-up would probe providers over the
+            // network, so it is only checked for refusing.
+            if uri.ends_with("/warm-health") {
+                continue;
+            }
+            assert_eq!(
+                status_of(&app, method, uri, body, SHELL_SECRET).await,
+                200,
+                "{uri} takes the shell's secret"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_sidecar_routes_refuse_the_shell_secret() {
+        let (app, _pool, _sm) = build_app("sidecar-secret").await;
+        let uri = "/api/internal/memory?caller_session_id=";
+        assert_eq!(status_of(&app, "GET", uri, "", SHELL_SECRET).await, 403);
+        // Past the check, the empty caller id is the answer.
+        assert_eq!(status_of(&app, "GET", uri, "", "sidecar-secret").await, 400);
+    }
+
     #[tokio::test]
     async fn providers_reload_rejects_missing_or_wrong_secret() {
         let (app, _pool, _sm) = build_app("correct-secret").await;
@@ -1520,7 +1837,7 @@ mod tests {
             .method("POST")
             .uri("/api/internal/providers/reload")
             .header("content-type", "application/json")
-            .header("X-Fleet-Internal", "s")
+            .header("X-Fleet-Internal", SHELL_SECRET)
             .body(Body::from("{}"))
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();

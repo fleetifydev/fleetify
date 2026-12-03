@@ -36,12 +36,15 @@ import { permissionCapabilityFor, permissionModesFor, defaultPermissionMode, isL
 import { decideModeCommand } from "@/lib/permission-modes";
 import type { PermMode } from "@/lib/providers-api";
 import { ToolMatrixEditor } from "./tool-matrix-editor";
+import { PermissionDetail } from "./permission-detail";
 import { SandboxControl } from "./sandbox-control";
 import { ComposerDropMenu } from "./composer-drop-menu";
 import { PromptsPicker } from "./prompts-picker";
 import { HelpDialog } from "./help-dialog";
 import { listPrompts, resolvePromptArg } from "@/lib/prompts-api";
 import { buildElementContextBlock, elementRefLabel, elementRefTitle, mergePromptIntoDraft, type ElementRef } from "@/lib/element-ref";
+import { isTerminalLinked, PROVIDER_LOCKED, ENHANCE_UNAVAILABLE } from "@/lib/cli-sessions";
+import { canAlwaysAllow } from "@/lib/always-allow";
 
 /* ─────────────────── source kinds (Fleet hub) ─────────────────── */
 
@@ -74,13 +77,10 @@ const CODEX_MODELS: ModelOption[] = [
   { id: "gpt-5.4", label: "GPT-5.4", ctx: "200K" },
   { id: "gpt-5.5", label: "GPT-5.5", ctx: "200K" },
 ];
-// Antigravity print mode pins to the user's server-side model selection
-// (set via the TUI's `/model` slash command and persisted by agy's
-// backend). No local override surface exists — see `picker-groups.ts`
-// for the long list of vectors we tested. Single "Auto" entry until
-// PTY-driven dispatch lands and we can run `/model <id>` per turn.
+// The Antigravity CLI's real lineup is discovered live (ACP `session/new`);
+// this is only the placeholder for "whatever agy is set up with".
 const AGY_MODELS: ModelOption[] = [
-  { id: "agy-default", label: "Auto", ctx: "1M" },
+  { id: "default", label: "Antigravity (configured model)", ctx: "1M" },
 ];
 // Antigravity SDK exposes full per-(model × effort) selection because
 // `LocalAgentConfig(model=...)` accepts the id at construction. List
@@ -579,11 +579,14 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
  *  Enhance still has its full lifecycle inside the menu row: dim/disabled
  *  when there's no prompt to enhance, vibrant + "Enhancing…" while in flight. */
 function MoreActionsMenu({
-  onEnhance, enhancing, canEnhance,
+  onEnhance, enhancing, canEnhance, enhanceLock,
 }: {
   onEnhance: () => void;
   enhancing: boolean;
   canEnhance: boolean;
+  /** Why the session has no Enhance at all, when it has none: the row is
+   *  off and says so. */
+  enhanceLock?: string;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -618,6 +621,34 @@ function MoreActionsMenu({
     { id: "summary",  label: "Summary" },
   ] as const;
 
+  // Enhance prompt — keeps its disabled state + ⌘I shortcut.
+  const enhanceRow = (
+    <button
+      onClick={() => { onEnhance(); setOpen(false); }}
+      onMouseDown={e => e.preventDefault()}
+      disabled={enhanceLock !== undefined || (!canEnhance && !enhancing)}
+      style={{
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        gap: 8, width: "100%", padding: "4px 8px",
+        background: "transparent", border: "none", outline: "none",
+        cursor: canEnhance ? "pointer" : "default",
+        color: enhancing ? "rgba(96,165,250,0.95)" : canEnhance ? "var(--c-med)" : "var(--c-dim)",
+        borderRadius: 4,
+        textAlign: "left", fontFamily: "inherit",
+        // Locked: hand hit-testing to the wrapper below so the tooltip works.
+        pointerEvents: enhanceLock !== undefined ? "none" : undefined,
+      }}
+      onMouseEnter={e => { if (canEnhance) (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.04)"; }}
+      onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
+    >
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 500 }}>
+        <Wand2 size={12} strokeWidth={1.75} />
+        {enhancing ? "Enhancing…" : "Enhance prompt"}
+      </span>
+      <span style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--c-dim)" }}>{formatShortcut(["Mod", "I"])}</span>
+    </button>
+  );
+
   return (
     <div ref={wrapRef} style={{ position: "relative", flexShrink: 0 }}>
       <ToolBtn title="More actions" onClick={() => setOpen(o => !o)}>
@@ -636,29 +667,12 @@ function MoreActionsMenu({
           fontFamily: "var(--font-sans)",
           animation: "fleet-popover-up 0.14s ease-out both",
         }}>
-          {/* Enhance prompt — keeps its disabled state + ⌘I shortcut. */}
-          <button
-            onClick={() => { onEnhance(); setOpen(false); }}
-            onMouseDown={e => e.preventDefault()}
-            disabled={!canEnhance && !enhancing}
-            style={{
-              display: "flex", alignItems: "center", justifyContent: "space-between",
-              gap: 8, width: "100%", padding: "4px 8px",
-              background: "transparent", border: "none", outline: "none",
-              cursor: canEnhance ? "pointer" : "default",
-              color: enhancing ? "rgba(96,165,250,0.95)" : canEnhance ? "var(--c-med)" : "var(--c-dim)",
-              borderRadius: 4,
-              textAlign: "left", fontFamily: "inherit",
-            }}
-            onMouseEnter={e => { if (canEnhance) (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.04)"; }}
-            onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
-          >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 500 }}>
-              <Wand2 size={12} strokeWidth={1.75} />
-              {enhancing ? "Enhancing…" : "Enhance prompt"}
-            </span>
-            <span style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--c-dim)" }}>{formatShortcut(["Mod", "I"])}</span>
-          </button>
+          {/* A disabled <button> takes no mouse events, so its own `title`
+              tooltip never shows (as in ToolBtn): the reason a session has
+              no Enhance sits on a wrapper that still hit-tests. */}
+          {enhanceLock !== undefined ? (
+            <span title={enhanceLock} style={{ display: "block", cursor: "not-allowed" }}>{enhanceRow}</span>
+          ) : enhanceRow}
 
           {/* Tiny separator before the view modes — same hairline as the
               other popovers in the chrome. */}
@@ -1206,7 +1220,9 @@ export function ChatInput({
       if (!isOnScreen(wrapperRef.current)) return;
       e.preventDefault();
       if (shortcut === "deny") onPermissionDeny?.(permissionRequest.id, permissionRequest.tool_name);
-      else if (shortcut === "allowAlways") onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
+      // A call the backend says can't be always-allowed: Mod+Shift+Enter
+      // allows it once (canAlwaysAllow).
+      else if (shortcut === "allowAlways" && canAlwaysAllow(permissionRequest)) onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name);
       else onPermissionAllow?.(permissionRequest.id, permissionRequest.tool_name);
     };
     window.addEventListener("keydown", handler);
@@ -1345,16 +1361,33 @@ export function ChatInput({
   // so its closure would otherwise go stale).
   const valueRef = useRef("");
   useEffect(() => { valueRef.current = value; }, [value]);
-  // Returns null when the turn dispatched, else a human-readable reason the
-  // send had to fall back to staging.
-  const autoSendRef = useRef<(text: string) => string | null>(() => "composer not ready");
+  // A send the backend refused comes back here (`external_open` in
+  // ws-manager): its text returns to the input, above whatever was typed
+  // since, and its files to the attachment row. Taking the draft empties its
+  // slot, so it lands once, in the composer of the session it was sent to:
+  // at once when that composer is on screen, else when it next mounts.
+  useEffect(() => {
+    if (!sessionId) return;
+    const take = () => {
+      const draft = useChatStore.getState().takeRestoreDraft(sessionId);
+      if (!draft) return;
+      setValue((typed) => [draft.text, typed].filter(Boolean).join("\n"));
+      const files = draft.attachments;
+      if (files?.length) setAttachments((added) => [...files, ...added].slice(0, 10));
+    };
+    take();
+    return useChatStore.subscribe(take);
+  }, [sessionId]);
+  // A browser pick: the element becomes a chip and its prompt is staged in
+  // the input. It never sends the turn: the page in the browser panel can
+  // write and post a pick itself, so the user always presses Send here.
   useEffect(() => {
     const handler = (e: Event) => {
-      const d = (e as CustomEvent<Omit<ElementRef, "id"> & { prompt?: string; autosend?: boolean; sessionId?: string | null }>).detail;
+      const d = (e as CustomEvent<Omit<ElementRef, "id"> & { prompt?: unknown; sessionId?: string | null }>).detail;
       if (!d) return;
-      const { prompt: promptRaw, autosend, sessionId: target, ...fields } = d;
+      const { prompt: promptRaw, sessionId: target, ...fields } = d;
       if (!takesComposerEvent(target, sessionId, paneIdx)) return;
-      const typed = (promptRaw || "").trim();
+      const typed = (typeof promptRaw === "string" ? promptRaw : "").trim();
       // Sync the ref by hand so an immediate dispatch below sees the new chip
       // without waiting for React to flush state.
       const cur = elementRefsRef.current;
@@ -1363,21 +1396,9 @@ export function ChatInput({
         : [...cur, { ...fields, id: crypto.randomUUID(), selector: fields.selector || "element", text: fields.text || "", url: fields.url || "" }];
       elementRefsRef.current = next;
       setElementRefs(next);
-      const merged = mergePromptIntoDraft(valueRef.current, typed);
-      // The browser box's Send means "run the agent now". When a guard blocks
-      // (streaming, locked, refine card up, no session…) we fall back to
-      // staging — never queue a turn — and SAY so: a silent fallback reads
-      // as "the Send button is broken".
-      if (typed && autosend) {
-        const blocked = autoSendRef.current(merged);
-        if (!blocked) return;
-        console.warn("[browser-select] box send fell back to staging:", blocked);
-        setEnhanceToast(`Not sent — ${blocked}. Staged in the composer.`);
-      }
-      // Staging path: the typed question lands in the input rather than
-      // making the user retype it; append so picking a second element keeps
-      // the first.
-      if (typed) setValue(merged);
+      // The typed question lands in the input rather than making the user
+      // retype it; append so picking a second element keeps the first.
+      if (typed) setValue(mergePromptIntoDraft(valueRef.current, typed));
       requestAnimationFrame(() => ref.current?.focus());
     };
     window.addEventListener("fleet:add-element-ref", handler);
@@ -1390,6 +1411,15 @@ export function ChatInput({
   const [pickedMentions, setPickedMentions] = useState<Set<string>>(() => new Set());
 
   const [openDrop, setOpenDrop] = useState<"model" | null>(null);
+  // A terminal-linked session stays on its CLI conversation: the backend
+  // refuses to move it to another provider, so the picker doesn't offer one.
+  // And its folder is the user's own, where Fleetify carves no branch: the
+  // strip above the input plans none (`plannedBranch`) and shows only what
+  // the folder is.
+  const terminalLinked = useAppStore((s) => {
+    const row = sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined;
+    return !!row && isTerminalLinked(row);
+  });
 
   // Refresh the discovered catalogs when the model picker opens — adds the
   // live-probe agents (opencode/cursor/github-copilot/hermes, a local CLI/ACP
@@ -2191,27 +2221,6 @@ export function ChatInput({
     if (ref.current) ref.current.style.height = "0px";
   }, [onSend, tool, sessionId, model]);
 
-  // Direct dispatch for the browser box's Send (reassigned every render so
-  // the once-registered element-ref handler always sees fresh guards).
-  // Bypasses Fleet refine on purpose — the user asked for the agent to run
-  // NOW; the refine card would turn "send" back into "stage". Session
-  // composers only: a control-center instance must never answer a
-  // browser-pane send.
-  useEffect(() => {
-    autoSendRef.current = (text: string): string | null => {
-      if (controlCenter) return "control-center composer";
-      if (!sessionId) return "no active session";
-      if (askQuestion) return "a question is waiting for an answer";
-      if (locked) return "composer is locked";
-      if (streaming) return "agent is still responding";
-      if (refining) return "refine in progress";
-      if (pendingRefine) return "refine card is open";
-      if (disabled) return "composer is disabled";
-      dispatchSend(text, attachments);
-      return null;
-    };
-  });
-
   /* ── submit ──
    * When Fleet co-pilot is active (agent session, not turned off),
    * the submit first runs the prompt through the Haiku-tier refiner.
@@ -2393,10 +2402,16 @@ export function ChatInput({
    *     with the final text
    *
    *  Fail-soft: any error path keeps the user's draft intact and
-   *  surfaces a "try again" toast. */
+   *  surfaces a "try again" toast.
+   *
+   *  None on a terminal-linked session: the rewrite would be an exchange in
+   *  the user's own CLI conversation, which the terminal shows from then on.
+   *  The menu row is off there and says why (`ENHANCE_UNAVAILABLE`), the
+   *  shortcut does nothing, and the backend refuses one that comes all the
+   *  same, in those words. */
   const handleEnhance = useCallback(async () => {
     const t = value.trim();
-    if (!t || enhancing || disabled || streaming || locked) return;
+    if (!t || enhancing || disabled || streaming || locked || terminalLinked) return;
     if (!sessionId) {
       setEnhanceToast("No active session");
       return;
@@ -2424,13 +2439,18 @@ export function ChatInput({
     } catch (err) {
       // Surface the actual failure rather than the misleading
       // "Looks good as is" — the user wants to know when the
-      // CLI couldn't be reached or the request timed out.
+      // CLI couldn't be reached or the request timed out. A refusal for a
+      // terminal-linked session, whose row this composer still showed as
+      // Fleetify's own, says why in the menu row's words: trying again
+      // won't help.
       const msg = err instanceof Error ? err.message : "Enhance failed";
-      setEnhanceToast(msg.includes("timed out") ? "Enhance timed out" : "Enhance unavailable, try again");
+      setEnhanceToast(msg === ENHANCE_UNAVAILABLE
+        ? ENHANCE_UNAVAILABLE
+        : msg.includes("timed out") ? "Enhance timed out" : "Enhance unavailable, try again");
     } finally {
       setEnhancing(false);
     }
-  }, [value, enhancing, disabled, streaming, locked, sessionId]);
+  }, [value, enhancing, disabled, streaming, locked, terminalLinked, sessionId]);
 
   /** Undo restores the pre-enhance draft. The chip auto-hides after
    *  6 s; the keyboard shortcut (⌘Z while focused on input) hits
@@ -2705,6 +2725,7 @@ export function ChatInput({
             model={model ?? null}
             effort={effort as UMEffort}
             groups={pickerGroups}
+            providerLock={terminalLinked ? PROVIDER_LOCKED : undefined}
             onPickModel={(groupId, modelId) => {
               if (groupId === "auto") {
                 // Auto is Fleet-owned: the backend routes via Fleet's own Not
@@ -2972,7 +2993,8 @@ export function ChatInput({
               controlCenter={controlCenter}
               sessionId={sessionId}
               sessionTitle={sessionTitle}
-              plannedBranch={sessionId ? computeBranchName(sessionTitle, sessionId, projectPath) : null}
+              plannedBranch={sessionId && !terminalLinked ? computeBranchName(sessionTitle, sessionId, projectPath) : null}
+              terminalLinked={terminalLinked}
               isWorktree={!!worktreePath}
               onResolveConflicts={(p) => onSend(p)}
               permissionMode={permissionMode}
@@ -3276,23 +3298,15 @@ export function ChatInput({
                     Allow this agent to <span>{permVerb}</span>?
                   </div>
 
-                  {/* Command / target preview — inset surface, mono, scroll-capped */}
-                  {permissionRequest.command && (
-                    <div style={{
-                      padding: "8px 11px",
-                      background: "rgba(var(--fg-rgb),0.04)",
-                      border: "1px solid var(--c-brd)",
-                      borderRadius: 7,
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 11.5, lineHeight: 1.55,
-                      color: "var(--c-med)",
-                      maxHeight: 168, overflowY: "auto",
-                      whiteSpace: "pre-wrap", wordBreak: "break-word",
-                      marginBottom: 9,
-                    }}>
-                      {permissionRequest.command}
-                    </div>
-                  )}
+                  {/* What the user approves — the command, path or raw
+                      input in full, with expand controls for long text and
+                      the tool's whole input. Keyed by request so a new
+                      prompt starts collapsed. */}
+                  <PermissionDetail
+                    key={permissionRequest.id}
+                    command={permissionRequest.command}
+                    input={permissionRequest.input}
+                  />
 
                   {/* Actions — compact button row (Deny / Allow / Always allow),
                       right-aligned. The composer still GROWS open; only the
@@ -3325,19 +3339,22 @@ export function ChatInput({
                       }}
                     >Allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd></button>
 
-                    <button
-                      onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
-                      onMouseDown={e => e.preventDefault()}
-                      onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
-                      onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "1"; }}
-                      style={{
-                        display: "inline-flex", alignItems: "center", gap: 6,
-                        height: 26, padding: "0 11px",
-                        background: "var(--c-high)", border: "1px solid var(--c-high)",
-                        borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
-                        cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
-                      }}
-                    >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
+                    {canAlwaysAllow(permissionRequest) && (
+                      <button
+                        onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
+                        onMouseDown={e => e.preventDefault()}
+                        onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
+                        onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "1"; }}
+                        title="Allow this exact command or path every time for this agent"
+                        style={{
+                          display: "inline-flex", alignItems: "center", gap: 6,
+                          height: 26, padding: "0 11px",
+                          background: "var(--c-high)", border: "1px solid var(--c-high)",
+                          borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
+                          cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
+                        }}
+                      >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
+                    )}
                   </div>
                   <div style={{ height: 1, background: "var(--c-brd)", margin: "9px -13px 0" }} />
                 </div>
@@ -3726,7 +3743,8 @@ export function ChatInput({
             <MoreActionsMenu
               onEnhance={() => void handleEnhance()}
               enhancing={enhancing}
-              canEnhance={!enhancing && !disabled && !locked && hasText}
+              canEnhance={!enhancing && !disabled && !locked && hasText && !terminalLinked}
+              enhanceLock={terminalLinked ? ENHANCE_UNAVAILABLE : undefined}
             />
             <MicButton onTranscript={insertVoiceText} />
           </div>

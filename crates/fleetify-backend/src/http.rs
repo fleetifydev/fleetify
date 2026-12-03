@@ -11,9 +11,9 @@ use serde_json::{json, Value};
 use crate::access::{self, AccessPolicy};
 use crate::log_budget::LogBudget;
 use crate::routers::{
-    accounts, auth as auth_router, browser, chat, docker, events, fleet, fs, groups, internal,
-    library, marketplace, mcp, messages, plugins, prompt, prompts, providers, routing, runtime,
-    sessions, ssh, usage, user, workflows, workspace, AppState,
+    accounts, auth as auth_router, browser, chat, cli_sessions, docker, events, fleet, fs, groups,
+    internal, library, marketplace, mcp, messages, plugins, prompt, prompts, providers, routing,
+    runtime, sessions, ssh, usage, user, workflows, workspace, AppState,
 };
 use crate::ui::{self, UiAssets, UiFiles};
 
@@ -29,6 +29,7 @@ pub const HEALTH_PATH: &str = "/healthz";
 /// wraps all of it, the UI files and the 404s included.
 pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Router {
     let api = sessions::router()
+        .merge(cli_sessions::router())
         .merge(messages::router())
         .merge(groups::router())
         .merge(fs::router())

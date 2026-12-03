@@ -15,24 +15,58 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
-use crate::providers::catalog::ExpiryUnit;
+use crate::providers::cli_auth;
 use crate::routers::AppState;
 
 /// In-memory cache of the most recent CLI agent scan. Backend warms it
-/// at startup, the endpoint reads it on every poll, install/refresh
-/// flows invalidate it.
+/// at startup; the endpoints rescan once it's older than
+/// [`AGENT_SCAN_MAX_AGE`]; install / login / key changes invalidate it.
+///
+/// It holds what the credentials say. Every read also applies what the
+/// agents themselves said since (`cli_auth::apply_sign_in_verdicts`), so an
+/// agent that refused to start shows as signed out at once.
 #[derive(Clone, Default)]
 pub struct AgentScanCache {
-    inner: Arc<RwLock<Option<HashMap<String, Value>>>>,
+    inner: Arc<RwLock<Option<TimedScan>>>,
+}
+
+/// A scan and when it was taken.
+struct TimedScan {
+    at: Instant,
+    scan: HashMap<String, Value>,
+}
+
+/// A scan as it should be read: with the agents' own sign-in verdicts.
+fn with_sign_in_verdicts(mut scan: HashMap<String, Value>) -> HashMap<String, Value> {
+    cli_auth::apply_sign_in_verdicts(&mut scan);
+    scan
 }
 
 impl AgentScanCache {
+    /// The last scan, however old (Auto routing and the default-agent pick
+    /// would rather use a stale scan than wait for a new one).
     pub async fn get(&self) -> Option<HashMap<String, Value>> {
-        self.inner.read().await.clone()
+        let scan = self.inner.read().await.as_ref().map(|t| t.scan.clone());
+        scan.map(with_sign_in_verdicts)
+    }
+
+    /// The last scan if it's younger than `max_age`.
+    pub async fn get_fresh(&self, max_age: Duration) -> Option<HashMap<String, Value>> {
+        let scan = self
+            .inner
+            .read()
+            .await
+            .as_ref()
+            .filter(|t| t.at.elapsed() < max_age)
+            .map(|t| t.scan.clone());
+        scan.map(with_sign_in_verdicts)
     }
 
     pub async fn set(&self, snapshot: HashMap<String, Value>) {
-        *self.inner.write().await = Some(snapshot);
+        *self.inner.write().await = Some(TimedScan {
+            at: Instant::now(),
+            scan: snapshot,
+        });
     }
 
     pub async fn invalidate(&self) {
@@ -113,8 +147,13 @@ pub fn router() -> Router<AppState> {
         .route("/providers/catalog", get(providers_catalog))
         .route("/providers/health", get(http_health))
         .route("/agents/scan", get(scan_agents_cached))
+        .route("/agents/{id}/auth", get(agent_auth_status))
         .route("/agents/{id}/models", get(list_agent_models))
         .route("/providers/{id}/models", get(list_provider_models))
+        .route(
+            "/providers/ollama/suggestions",
+            get(list_ollama_suggestions),
+        )
         .route("/providers/cloudflare/verify", post(cloudflare_verify))
         .route("/providers/catalog/revalidate", post(revalidate_catalog))
 }
@@ -279,6 +318,20 @@ fn models_json(id: &str, models: &ModelList, current: &Option<String>) -> Value 
     })
 }
 
+/// Record what a discovery probe showed about the agent's sign-in, for the
+/// scan: these probes open an ACP session, which the agent refuses while it
+/// isn't signed in, whatever its credential files say.
+fn note_probe_verdict<T>(id: &str, res: anyhow::Result<T>) -> anyhow::Result<T> {
+    match &res {
+        Ok(_) => cli_auth::note_signed_in(id),
+        Err(e) if crate::bridges::acp::is_sign_in_error(&format!("{e:#}")) => {
+            cli_auth::note_sign_in_rejected(id)
+        }
+        Err(_) => {}
+    }
+    res
+}
+
 /// Returns `(models, current)`. `current` is the agent's configured/active model
 /// id and is only populated for Hermes (from its inventory) — see
 /// [`crate::bridges::hermes::list_provider_models`].
@@ -286,22 +339,19 @@ async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Option<String
     match id {
         "opencode" => (discover_opencode_models().await, None),
         "cursor-cli" => (
-            crate::bridges::cursor::list_models(cwd)
-                .await
+            note_probe_verdict(id, crate::bridges::cursor::list_models(cwd).await)
                 .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
                 .unwrap_or_default(),
             None,
         ),
         "grok-build" => (
-            crate::bridges::grok_cli::list_models(cwd)
-                .await
+            note_probe_verdict(id, crate::bridges::grok_cli::list_models(cwd).await)
                 .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
                 .unwrap_or_default(),
             None,
         ),
         "github-copilot" => (
-            crate::bridges::github_copilot::list_models(cwd)
-                .await
+            note_probe_verdict(id, crate::bridges::github_copilot::list_models(cwd).await)
                 .unwrap_or_default(),
             None,
         ),
@@ -326,7 +376,26 @@ async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Option<String
             }
             (ms.into_iter().map(|m| (m.id, m.name)).collect(), current)
         }
-        _ => (Vec::new(), None),
+        "pi-agent" => (
+            note_probe_verdict(id, crate::bridges::pi::list_models(cwd).await)
+                .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
+                .unwrap_or_default(),
+            None,
+        ),
+        // Every agent the generic ACP bridge drives: a throwaway session's
+        // model list (refused while signed out, which the scan notes).
+        _ => match crate::bridges::acp_agent::profile(id) {
+            Some(profile) => (
+                note_probe_verdict(
+                    id,
+                    crate::bridges::acp_agent::list_models(profile, cwd).await,
+                )
+                .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
+                .unwrap_or_default(),
+                None,
+            ),
+            None => (Vec::new(), None),
+        },
     }
 }
 
@@ -358,6 +427,15 @@ const LIVE_PROBE_AGENTS: &[&str] = &[
     "grok-build",
     "github-copilot",
     "hermes-agent",
+    "kilo-cli",
+    "cline-cli",
+    "qwen-code",
+    "goose",
+    "kiro-cli",
+    "oh-my-pi",
+    "openclaw",
+    "pi-agent",
+    "antigravity-cli",
 ];
 
 /// Provider/agent ids whose model lineup is sourced from the remote catalog
@@ -404,9 +482,8 @@ pub async fn prewarm_remote_catalog() {
 /// session reports, so they're usable verbatim; the label is derived from the
 /// segment after the last `/`.
 async fn discover_opencode_models() -> ModelList {
-    let bin = cli_path("opencode")
-        .await
-        .unwrap_or_else(|| "opencode".to_string());
+    let bin =
+        cli_auth::resolve_bin("opencode", "opencode").unwrap_or_else(|| "opencode".to_string());
     // npm ships a `.cmd`/`.ps1` shim on Windows; `cmd /C` runs it (CreateProcess
     // can't exec a `.cmd` directly).
     let lower = bin.to_ascii_lowercase();
@@ -456,6 +533,14 @@ fn prettify_model_label(id: &str) -> String {
 // payload is large.
 
 #[derive(Clone, Serialize, Deserialize)]
+struct CatalogModalities {
+    #[serde(default)]
+    input: Vec<String>,
+    #[serde(default)]
+    output: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct ProviderModel {
     id: String,
     label: String,
@@ -490,6 +575,15 @@ struct ProviderModel {
     /// disk-cache files still deserialize.
     #[serde(default)]
     priority: Option<i64>,
+    // Optional so catalogs and disk caches from older versions remain readable.
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    tool_call: Option<bool>,
+    #[serde(default)]
+    reasoning: Option<bool>,
+    #[serde(default)]
+    modalities: Option<CatalogModalities>,
 }
 type ProviderModelList = Vec<ProviderModel>;
 
@@ -510,6 +604,10 @@ impl ProviderModel {
             default: false,
             active: None,
             priority: None,
+            tags: None,
+            tool_call: None,
+            reasoning: None,
+            modalities: None,
         }
     }
 }
@@ -528,6 +626,11 @@ fn provider_models_cache() -> &'static RwLock<HashMap<String, (Instant, Provider
 /// or the provider has no live catalog, and the renderer keeps its static
 /// fallback. `?refresh=1` bypasses the TTL cache.
 async fn list_provider_models(Path(id): Path<String>, Query(q): Query<ModelsQuery>) -> Json<Value> {
+    // Local installed models are discovered by the Ollama probe. The remote
+    // catalog lists pull targets, which must never enter session model discovery.
+    if id == "ollama" {
+        return Json(provider_models_json(&id, &[]));
+    }
     let refresh = q.refresh.unwrap_or(0) == 1;
     if !refresh {
         if let Some((at, models)) = provider_models_cache().read().await.get(&id).cloned() {
@@ -546,7 +649,16 @@ async fn list_provider_models(Path(id): Path<String>, Query(q): Query<ModelsQuer
     Json(provider_models_json(&id, &models))
 }
 
-fn provider_models_json(id: &str, models: &ProviderModelList) -> Value {
+async fn list_ollama_suggestions() -> Json<Value> {
+    let models: ProviderModelList = fetch_remote_catalog("ollama")
+        .await
+        .into_iter()
+        .filter(|model| model.active != Some(false))
+        .collect();
+    Json(provider_models_json("ollama", &models))
+}
+
+fn provider_models_json(id: &str, models: &[ProviderModel]) -> Value {
     json!({
         "id": id,
         "models": models.iter().map(provider_model_json).collect::<Vec<_>>(),
@@ -585,6 +697,18 @@ fn provider_model_json(m: &ProviderModel) -> Value {
     }
     if let Some(p) = m.priority {
         o.insert("priority".into(), json!(p));
+    }
+    if let Some(tags) = &m.tags {
+        o.insert("tags".into(), json!(tags));
+    }
+    if let Some(tool_call) = m.tool_call {
+        o.insert("tool_call".into(), json!(tool_call));
+    }
+    if let Some(reasoning) = m.reasoning {
+        o.insert("reasoning".into(), json!(reasoning));
+    }
+    if let Some(modalities) = &m.modalities {
+        o.insert("modalities".into(), json!(modalities));
     }
     Value::Object(o)
 }
@@ -847,7 +971,7 @@ fn parse_catalog_pointer(body: &Value) -> Option<CatalogVersion> {
 /// pointer must NEVER invalidate a good lineup, or going offline would wipe the
 /// picker down to the disk fallback for no reason.
 async fn probe_catalog_pointer() -> Option<CatalogVersion> {
-    let client = reqwest::Client::builder()
+    let client = fleetify_core::tls::http_client_builder()
         .timeout(CATALOG_PROBE_TIMEOUT)
         .build()
         .ok()?;
@@ -942,7 +1066,7 @@ async fn fetch_remote_catalog(id: &str) -> ProviderModelList {
 }
 
 async fn fetch_remote_catalog_uncached(id: &str) -> ProviderModelList {
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(3))
         .build()
     {
@@ -963,7 +1087,7 @@ async fn fetch_remote_catalog_uncached(id: &str) -> ProviderModelList {
             models_api_base().trim_end_matches('/'),
             id
         );
-        if let Some(models) = try_fetch_catalog(&client, &api_url).await {
+        if let Some(models) = try_fetch_catalog(&client, id, &api_url).await {
             return models;
         }
     }
@@ -976,14 +1100,18 @@ async fn fetch_remote_catalog_uncached(id: &str) -> ProviderModelList {
         version.tag.as_deref().unwrap_or(&models_cdn_tag()),
         id
     );
-    try_fetch_catalog(&client, &cdn_url)
+    try_fetch_catalog(&client, id, &cdn_url)
         .await
         .unwrap_or_default()
 }
 
 /// GET one catalog URL and parse it. `None` on any network/parse failure OR an
 /// empty model list, so the caller can try the next source in the chain.
-async fn try_fetch_catalog(client: &reqwest::Client, url: &str) -> Option<ProviderModelList> {
+async fn try_fetch_catalog(
+    client: &reqwest::Client,
+    provider_id: &str,
+    url: &str,
+) -> Option<ProviderModelList> {
     let body: Value = match client.get(url).send().await {
         Ok(r) if r.status().is_success() => r.json().await.ok()?,
         _ => return None,
@@ -992,6 +1120,8 @@ async fn try_fetch_catalog(client: &reqwest::Client, url: &str) -> Option<Provid
     if models.is_empty() {
         None
     } else {
+        // The same payload carries each model's price; costs follow it.
+        crate::services::pricing::record_catalog(provider_id, &body);
         Some(models)
     }
 }
@@ -1037,6 +1167,14 @@ fn parse_remote_catalog(body: &Value) -> ProviderModelList {
                 default: m.get("default").and_then(|x| x.as_bool()).unwrap_or(false),
                 active: m.get("active").and_then(|x| x.as_bool()),
                 priority: m.get("priority").and_then(|x| x.as_i64()),
+                tags: m
+                    .get("tags")
+                    .and_then(|x| serde_json::from_value(x.clone()).ok()),
+                tool_call: m.get("tool_call").and_then(|x| x.as_bool()),
+                reasoning: m.get("reasoning").and_then(|x| x.as_bool()),
+                modalities: m
+                    .get("modalities")
+                    .and_then(|x| serde_json::from_value(x.clone()).ok()),
             })
         })
         .collect()
@@ -1047,23 +1185,19 @@ fn parse_remote_catalog(body: &Value) -> ProviderModelList {
 /// availability is reflected. Network / parse failures degrade to an empty
 /// list, so the picker falls back to the curated catalog entries.
 async fn discover_openrouter_models() -> ProviderModelList {
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
-    let mut req = client
-        .get("https://openrouter.ai/api/v1/models")
-        // Same app-attribution headers we send on chat calls (OpenRouter
-        // rankings) — applied here too so every Fleetify→OpenRouter request
-        // is attributed consistently.
-        .header(
-            "HTTP-Referer",
-            crate::bridges::openai_compat::OPENROUTER_REFERER,
-        )
-        .header("X-Title", crate::bridges::openai_compat::OPENROUTER_TITLE);
+    let mut req = client.get("https://openrouter.ai/api/v1/models");
+    // Same app-attribution headers we send on chat calls (OpenRouter
+    // rankings), so every Fleetify→OpenRouter request is attributed the same.
+    for (k, v) in crate::bridges::openai_compat::attribution_headers("openrouter") {
+        req = req.header(*k, *v);
+    }
     if let Some(key) = crate::providers::keys::get_key("openrouter") {
         req = req.bearer_auth(key);
     }
@@ -1115,7 +1249,7 @@ async fn discover_grok_models() -> ProviderModelList {
     let base = crate::providers::find_provider("grok")
         .map(|s| s.default_base_url)
         .unwrap_or("https://api.x.ai/v1");
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
@@ -1166,7 +1300,7 @@ async fn discover_ollama_cloud_models() -> ProviderModelList {
     // override this still yields `https://ollama.com` (the catalog default), so
     // it's a no-op for users who never set one.
     let base = crate::routers::chat::ollama_cloud_base_url_from_cfg();
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
@@ -1221,7 +1355,7 @@ async fn discover_cloudflare_models() -> ProviderModelList {
     let Some(token) = crate::providers::keys::get_key("cloudflare-workers-ai") else {
         return Vec::new();
     };
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
@@ -1297,422 +1431,113 @@ fn humanize_context(n: u64) -> String {
     }
 }
 
-/// Per-provider scan strategy. `scan_all_agents` picks one based on
-/// provider id; the default is `BinOnly` which preserves the
-/// pre-refactor behaviour of `cli_path(spec.bin)`.
-#[derive(Debug, Clone)]
-enum ScanProbe {
-    /// Just check the binary on PATH (and Windows PATHEXT shims).
-    BinOnly { bin: &'static str },
-    /// agy CLI: PATH lookup OR `~/.gemini/antigravity-cli/installation_id`
-    /// marker. Shell installer updates PATH on next login only, so the
-    /// marker rescues the "I just installed it" UX without a restart.
-    AgyCli,
-    /// Resolve any usable Python, then run `python -c "import <module>"`
-    /// against it. Both must succeed for `installed` to be true.
-    PythonModule { module: &'static str },
-    /// Cursor CLI: PATH lookup (`cursor-agent`/`agent`) OR the off-PATH
-    /// install location the installer writes to without updating PATH
-    /// (`%LOCALAPPDATA%\cursor-agent\cursor-agent.cmd` on Windows;
-    /// `~/.local/bin/{cursor-agent,agent}` on Unix). Shares the bridge's
-    /// `resolve_cursor_bin` so detection and spawn agree.
-    CursorCli,
-    /// GitHub Copilot CLI: PATH lookup OR the off-PATH npm-global / Homebrew /
-    /// winget install dirs a GUI process's minimal PATH frequently misses.
-    /// Shares the bridge's `resolve_copilot_bin` so detection and spawn agree.
-    GitHubCopilotCli,
-    /// Hermes CLI: PATH lookup OR the off-PATH install dirs the Python
-    /// installers write to without updating a GUI's PATH. Shares the bridge's
-    /// `resolve_hermes_bin` so detection and spawn agree.
-    HermesCli,
-    /// Grok Build CLI: PATH lookup OR the off-PATH `~/.local/bin/grok` the
-    /// installer writes to without updating a GUI's PATH. Shares the bridge's
-    /// `resolve_grok_bin` so detection and spawn agree. Auth is special: the
-    /// bridge injects the keyring-stored shared xAI key (`keys::get_key("grok")`)
-    /// into the subprocess env, so the scan OR-s that keyring check on top of the
-    /// catalog's `XAI_API_KEY` env indicator.
-    GrokCli,
-}
-
-/// Map a catalog id to the probe strategy used by `scan_all_agents`.
-/// New providers default to `BinOnly { bin }`. Special cases live
-/// here so the catalog's `ProviderSpec` stays declarative.
-fn scan_probe_for(id: &'static str, bin: &'static str) -> ScanProbe {
-    match id {
-        "antigravity-cli" => ScanProbe::AgyCli,
-        "antigravity-sdk" => ScanProbe::PythonModule {
-            module: "google.antigravity",
-        },
-        "cursor-cli" => ScanProbe::CursorCli,
-        "github-copilot" => ScanProbe::GitHubCopilotCli,
-        "hermes-agent" => ScanProbe::HermesCli,
-        "grok-build" => ScanProbe::GrokCli,
-        _ => ScanProbe::BinOnly { bin },
-    }
-}
-
-/// Shared scanner used by both the HTTP endpoint and the startup
-/// warm-up. Returns a JSON-serializable map keyed by provider id.
+/// Shared scanner used by the HTTP endpoints, Auto routing and the startup
+/// warm-up. Returns a JSON-serializable map keyed by provider id. Every agent
+/// is probed at once: Claude Code and Codex answer through their own status
+/// commands (~0.2 s each), the rest from disk. `providers::cli_auth` holds
+/// the rules, so every surface gets the same answer.
 pub async fn scan_all_agents() -> HashMap<String, Value> {
-    let mut out = HashMap::new();
-    for spec in crate::providers::list_cli_agents() {
-        let probe = scan_probe_for(spec.id, spec.bin);
-        let path = match &probe {
-            ScanProbe::BinOnly { bin } => cli_path(bin).await,
-            ScanProbe::AgyCli => {
-                if let Some(p) = cli_path("antigravity-cli").await {
-                    Some(p)
-                } else if agy_installed_via_marker(&home()) {
-                    Some("<installer marker>".to_string())
-                } else {
-                    None
-                }
-            }
-            ScanProbe::PythonModule { module } => {
-                let probe = python_module_installed(module).await;
-                if probe.installed {
-                    probe.path
-                } else {
-                    None
-                }
-            }
-            ScanProbe::CursorCli => crate::bridges::cursor::resolve_cursor_bin(),
-            ScanProbe::HermesCli => crate::bridges::hermes::resolve_hermes_bin(),
-            ScanProbe::GitHubCopilotCli => crate::bridges::github_copilot::resolve_copilot_bin(),
-            ScanProbe::GrokCli => crate::bridges::grok_cli::resolve_grok_bin(),
-        };
-        let installed = path.is_some();
-        // Grok Build authenticates off the keyring-stored shared xAI key (the
-        // bridge injects it as `XAI_API_KEY`), which the catalog's env-var
-        // indicator can't see — OR it in on top of the on-disk/env indicators.
-        let keyring_authed = matches!(probe, ScanProbe::GrokCli)
-            && crate::providers::keys::get_key("grok").is_some();
-        let authenticated = installed
-            && (keyring_authed || indicators_authenticated(&home(), spec.auth_indicators));
-        crate::services::telemetry::emitters::emit_agent_detected(
-            spec.id,
-            installed,
-            authenticated,
-        )
-        .await;
-        out.insert(
-            spec.id.to_string(),
-            json!({
-                "id": spec.id,
-                "display_name": spec.display_name,
-                "installed": installed,
-                "authenticated": authenticated,
-                "path": path,
-                "install_hint": resolve_install_hint(spec),
-                "login_hint": spec.login_hint,
-            }),
-        );
-    }
-    out
+    let ctx = cli_auth::AuthCtx::system();
+    let ctx = &ctx;
+    let rows = futures_util::future::join_all(crate::providers::list_cli_agents().into_iter().map(
+        |spec| async move {
+            let path = cli_auth::detect_install(spec).await;
+            let installed = path.is_some();
+            let authenticated = cli_auth::agent_signed_in(spec, path.as_deref(), ctx).await;
+            crate::services::telemetry::emitters::emit_agent_detected(
+                spec.id,
+                installed,
+                authenticated,
+            )
+            .await;
+            let login = cli_auth::login_spec(spec.id);
+            // The providers a key-based sign-in offers (Hermes).
+            let key_providers: Vec<Value> = match login.map(|l| l.kind) {
+                Some(cli_auth::LoginKind::ProviderKey) => cli_auth::HERMES_KEY_PROVIDERS
+                    .iter()
+                    .map(|(id, label)| json!({ "id": id, "label": label }))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (
+                spec.id.to_string(),
+                json!({
+                    "id": spec.id,
+                    "display_name": spec.display_name,
+                    "installed": installed,
+                    "authenticated": authenticated,
+                    // False for agents that work without a sign-in (OpenCode's
+                    // free models): "not signed in" is then not a problem.
+                    "auth_required": cli_auth::sign_in_required(spec.id),
+                    "path": path,
+                    "install_hint": resolve_install_hint(spec),
+                    // Spelled with the full path when the binary isn't on
+                    // the PATH, so the command works as shown.
+                    "login_hint": cli_auth::terminal_login_hint(spec, path.as_deref()),
+                    // How Fleetify signs it in: "browser" | "api_key" |
+                    // "provider_key"; null when it needs no sign-in.
+                    "login_kind": login.map(|l| l.kind),
+                    "key_providers": key_providers,
+                }),
+            )
+        },
+    ))
+    .await;
+    rows.into_iter().collect()
 }
 
-/// Cache-aware CLI agent scan handler. Reads from the shared cache on
-/// every poll; `?refresh=1` invalidates first so install / manual flows
-/// can force a re-scan. Drives Settings → Agents tiles + the New Agent
-/// dialog detection chips.
+#[derive(Deserialize)]
+struct AuthQuery {
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+/// GET /agents/{id}/auth?account_id= — is this one agent installed and
+/// signed in, for that account (System when absent)? A running sign-in polls
+/// it, so it checks just this agent rather than rescanning all of them.
+async fn agent_auth_status(
+    Path(id): Path<String>,
+    Query(q): Query<AuthQuery>,
+) -> Result<Json<Value>, crate::routers::ApiError> {
+    let spec = crate::providers::find_agent(&id)
+        .ok_or_else(|| crate::routers::ApiError::NotFound(format!("unknown CLI agent {id}")))?;
+    let installed = cli_auth::detect_install(spec).await.is_some();
+    let authenticated = installed
+        && crate::services::accounts::account_signed_in(spec.id, q.account_id.as_deref()).await;
+    Ok(Json(json!({
+        "id": spec.id,
+        "installed": installed,
+        "authenticated": authenticated,
+    })))
+}
+
+/// How long a scan stays fresh. Signing in or out happens outside Fleetify
+/// too (a terminal, another app), so a stale "Sign in" must heal on its own.
+pub const AGENT_SCAN_MAX_AGE: Duration = Duration::from_secs(30);
+
+/// The agent scan: from the cache while it's fresh, else a new scan that
+/// refills it. `force` skips the cache (Refresh, a finished login).
+pub async fn agent_scan(cache: &AgentScanCache, force: bool) -> HashMap<String, Value> {
+    if !force {
+        if let Some(snapshot) = cache.get_fresh(AGENT_SCAN_MAX_AGE).await {
+            return snapshot;
+        }
+    }
+    let fresh = scan_all_agents().await;
+    cache.set(fresh.clone()).await;
+    with_sign_in_verdicts(fresh)
+}
+
+/// Cache-aware CLI agent scan handler. `?refresh=1` forces a re-scan, for
+/// install / login / manual flows. Drives Settings → Agents tiles + the New
+/// Agent dialog detection chips.
 async fn scan_agents_cached(
     State(state): State<AppState>,
     Query(q): Query<ScanQuery>,
 ) -> Json<Value> {
     let force = matches!(q.refresh, Some(n) if n != 0);
-    if force {
-        state.agent_scan_cache.invalidate().await;
-    }
-    if let Some(snapshot) = state.agent_scan_cache.get().await {
-        return Json(Value::Object(snapshot.into_iter().collect()));
-    }
-    let fresh = scan_all_agents().await;
-    state.agent_scan_cache.set(fresh.clone()).await;
-    Json(Value::Object(fresh.into_iter().collect()))
-}
-
-fn home() -> PathBuf {
-    std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
-}
-
-/// Read-only probe: does the agy installation_id marker exist under `home`?
-/// Caller passes `home()` from a real scan or a tempdir from tests.
-fn agy_installed_via_marker(home: &std::path::Path) -> bool {
-    home.join(".gemini")
-        .join("antigravity-cli")
-        .join("installation_id")
-        .exists()
-}
-
-/// True iff `path` is a readable JSON file containing `field` as a
-/// number whose value (interpreted as `unit` since the Unix epoch)
-/// is strictly greater than the current wall-clock time. All other
-/// outcomes (missing file, invalid JSON, missing field, non-numeric
-/// value, time-in-the-past, system clock unset) evaluate to false.
-///
-/// Used by `AuthIndicator::JsonExpiry` to detect expired OAuth
-/// tokens without spawning the provider's CLI.
-pub(crate) fn check_json_expiry(path: &std::path::Path, field: &str, unit: ExpiryUnit) -> bool {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    let Some(n) = value.get(field).and_then(|v| v.as_i64()) else {
-        return false;
-    };
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let expiry_ms = match unit {
-        ExpiryUnit::Millis => n,
-        ExpiryUnit::Seconds => n.saturating_mul(1000),
-    };
-    expiry_ms > now_ms
-}
-
-/// Evaluate a CLI agent's auth indicators against an arbitrary home base.
-/// Shared by the Settings → Agents scan (real HOME) and the per-account
-/// detector (`services::accounts`), which points `home` at an isolated
-/// account dir. Any single indicator firing ⇒ authenticated.
-pub(crate) fn indicators_authenticated(
-    home: &std::path::Path,
-    inds: &[crate::providers::AuthIndicator],
-) -> bool {
-    use crate::providers::AuthIndicator;
-    inds.iter().any(|ind| match ind {
-        AuthIndicator::HomeDir { path } => home.join(path).exists(),
-        AuthIndicator::EnvVar { name } => std::env::var(name).is_ok(),
-        AuthIndicator::JsonExpiry { path, field, unit } => {
-            check_json_expiry(&home.join(path), field, *unit)
-        }
-        AuthIndicator::JsonFieldPresent { path, field } => std::fs::read_to_string(home.join(path))
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get(*field).cloned())
-            .is_some_and(|f| !f.is_null()),
-    })
-}
-
-/// Shape of the python_module_installed probe result.
-pub struct PythonProbe {
-    pub installed: bool,
-    pub path: Option<String>,
-}
-
-/// Resolve the first Python interpreter on PATH that actually executes
-/// successfully (exit-success on `--version`). This filters out the
-/// Microsoft Store stub on Windows (`python3.exe` / `python.exe` in
-/// `%LOCALAPPDATA%\Microsoft\WindowsApps\`) which is on PATH and passes
-/// `which::which` but exits non-zero when run without the Store package
-/// installed behind it.
-async fn working_python_path() -> Option<String> {
-    for name in &["python3", "python", "py"] {
-        // Resolve via `which` first so we get the absolute path and
-        // honour PATHEXT shims. If `which` fails, try a bare spawn.
-        let candidate: Option<String> = if let Ok(p) = which::which(name) {
-            Some(p.to_string_lossy().into_owned())
-        } else {
-            None
-        };
-        let Some(path) = candidate else { continue };
-        // Verify the candidate actually runs — the Store stub on Windows
-        // passes `which` but exits 9009 when there is no real interpreter.
-        let ok = tokio_command(&path)
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
-            return Some(path);
-        }
-    }
-    None
-}
-
-/// Probe whether `module` is importable under the first Python we can
-/// resolve. Honours FLEETIFY_EMBEDDED_PYTHON for forward-compat with a
-/// bundled interpreter. 5-second timeout — startup + stdlib import is
-/// sub-second on real machines.
-pub async fn python_module_installed(module: &str) -> PythonProbe {
-    let python_path: Option<String> = match std::env::var("FLEETIFY_EMBEDDED_PYTHON") {
-        Ok(p) if std::path::Path::new(&p).exists() => Some(p),
-        _ => working_python_path().await,
-    };
-    let Some(py) = python_path else {
-        return PythonProbe {
-            installed: false,
-            path: None,
-        };
-    };
-    let installed = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        tokio_command(&py)
-            .args(["-c", &format!("import {module}")])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status(),
-    )
-    .await
-    .map(|r| r.map(|s| s.success()).unwrap_or(false))
-    .unwrap_or(false);
-    PythonProbe {
-        installed,
-        path: Some(py),
-    }
-}
-
-/// Resolve `<bin>` on PATH and return its absolute path. Uses the
-/// `which` crate so Windows `.cmd` / `.bat` / `.ps1` shims (which
-/// `npm install -g` creates for codex / claude) resolve via
-/// PATHEXT — `tokio::process::Command::new("codex-cli")` otherwise fails
-/// on Windows because it doesn't honour PATHEXT for bare names. This
-/// is exactly the "Not Installed" symptom users hit when the CLI is
-/// installed but the renderer claims otherwise.
-async fn cli_path(bin: &str) -> Option<String> {
-    // 1. `which` honours PATHEXT — finds codex.cmd / claude.cmd / etc.
-    if let Ok(p) = which::which(bin) {
-        // 2. Verify with `--version` against the absolute path so we
-        //    don't claim "installed" for a broken shim. Best-effort:
-        //    when `--version` fails (some pre-release builds don't
-        //    implement it) we still report the path — the user sees
-        //    "installed" instead of a misleading "not installed".
-        let _ = tokio_command(&p).arg("--version").output().await;
-        return Some(p.to_string_lossy().into_owned());
-    }
-    // 3. Last-ditch Unix fallback: bare-name spawn (which might fail
-    //    if `which` itself isn't on PATH but the binary still is).
-    let out = tokio_command(bin).arg("--version").output().await.ok()?;
-    if out.status.success() {
-        Some(bin.to_string())
-    } else {
-        None
-    }
-}
-
-async fn check_claude_cli() -> Value {
-    let Some(p) = cli_path("claude").await else {
-        return json!({ "installed": false, "authenticated": false, "path": null });
-    };
-    let cd = home().join(".claude");
-    let indicators = [
-        cd.join("projects"),
-        cd.join("sessions"),
-        cd.join("history.jsonl"),
-        home().join(".config/anthropic/credentials.json"),
-    ];
-    let mut authed = indicators.iter().any(|x| x.exists());
-    if !authed && std::env::var("ANTHROPIC_API_KEY").is_ok() {
-        authed = true;
-    }
-    json!({ "installed": true, "authenticated": authed, "path": p })
-}
-
-async fn check_codex_cli() -> Value {
-    // Binary is `codex`, not `codex-cli` — the renderer keys the scan by
-    // provider id, but the CLI resolves under its own binary name.
-    let Some(p) = cli_path("codex").await else {
-        return json!({ "installed": false, "authenticated": false, "path": null });
-    };
-    let authed =
-        home().join(".codex/auth.json").exists() || std::env::var("OPENAI_API_KEY").is_ok();
-    json!({ "installed": true, "authenticated": authed, "path": p })
-}
-
-async fn check_kimi_cli() -> Value {
-    let Some(p) = cli_path("kimi-code").await else {
-        return json!({ "installed": false, "authenticated": false, "path": null });
-    };
-    let authed = home().join(".kimi/auth.json").exists() || std::env::var("KIMI_API_KEY").is_ok();
-    json!({ "installed": true, "authenticated": authed, "path": p })
-}
-
-async fn check_agy_cli() -> Value {
-    let Some(p) = cli_path("antigravity-cli").await else {
-        return json!({ "installed": false, "authenticated": false, "path": null });
-    };
-    // Agy nests under `~/.gemini/antigravity-cli/` and writes
-    // `installation_id` on first onboarded launch. Fall back to the
-    // shared `oauth_creds.json` (also written by Gemini CLI) or a
-    // Google API key for headless setups.
-    let authed = home()
-        .join(".gemini/antigravity-cli/installation_id")
-        .exists()
-        || home().join(".gemini/oauth_creds.json").exists()
-        || std::env::var("GOOGLE_API_KEY").is_ok();
-    json!({ "installed": true, "authenticated": authed, "path": p })
-}
-
-/// Detect the Antigravity SDK installation. Two parts:
-///   1. **Installed**: Python is on PATH AND `google-antigravity` can be
-///      imported. We probe by spawning `python -c "import google.antigravity"`
-///      with a short timeout — fast when the module is present, returns
-///      non-zero when it's not.
-///   2. **Authenticated**: a Gemini API key exists in the OS keyring under
-///      `Fleetify-Provider-antigravity-sdk` OR the `GEMINI_API_KEY` env var
-///      is set. Either one satisfies the auth gate; the bridge prefers
-///      the keyring at dispatch time.
-async fn check_antigravity_sdk_cli() -> Value {
-    // Locate ANY usable Python — `FLEETIFY_EMBEDDED_PYTHON` first
-    // (manual override / future lazy-fetch slot), then system PATH.
-    // Both common executable names are tried; Windows usually resolves
-    // "python", macOS/Linux "python3". `cli_path` reuses
-    // `which::which` so it honours PATHEXT for .cmd shims on Windows.
-    let python_path: Option<String> = match std::env::var("FLEETIFY_EMBEDDED_PYTHON") {
-        Ok(p) if std::path::Path::new(&p).exists() => Some(p),
-        _ => match cli_path("python3").await {
-            Some(p) => Some(p),
-            None => cli_path("python").await,
-        },
-    };
-
-    let Some(py) = python_path else {
-        return json!({ "installed": false, "authenticated": false, "path": null });
-    };
-
-    // Module-import probe. 5s is generous — a fresh interpreter startup
-    // + import of google.antigravity is sub-second on every machine
-    // I've tested. If it spins longer than this, something is wrong
-    // (broken venv, Python repair pending) and we'd rather surface
-    // "Not installed" than block the Settings → Agents tile.
-    let installed_pkg = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        tokio_command(&py)
-            .args(["-c", "import google.antigravity"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status(),
-    )
-    .await
-    .map(|r| r.map(|s| s.success()).unwrap_or(false))
-    .unwrap_or(false);
-
-    if !installed_pkg {
-        // Python exists but the SDK package isn't installed. Surface
-        // installed=false so the Settings card shows the "pip install"
-        // button rather than masquerading as ready-to-use.
-        return json!({ "installed": false, "authenticated": false, "path": py });
-    }
-
-    // Keyring presence check. Mirrors how the bridge reads its key.
-    let key_in_keyring = keyring::Entry::new("Fleetify-Provider-antigravity-sdk", "default")
-        .ok()
-        .and_then(|e| e.get_password().ok())
-        .map(|s| !s.is_empty())
-        .unwrap_or(false);
-    let authed = key_in_keyring
-        || std::env::var("GEMINI_API_KEY")
-            .map(|s| !s.is_empty())
-            .unwrap_or(false);
-    json!({ "installed": true, "authenticated": authed, "path": py })
+    let snapshot = agent_scan(&state.agent_scan_cache, force).await;
+    Json(Value::Object(snapshot.into_iter().collect()))
 }
 
 /// Result of verifying a Cloudflare Workers AI token against an account.
@@ -1750,7 +1575,7 @@ pub(crate) async fn cf_verify_workers_ai(base: &str, token: &str, account_id: &s
             error: Some("Account ID is required.".into()),
         };
     }
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
     {
@@ -1924,7 +1749,7 @@ async fn check_ollama(base_url: Option<&str>) -> Value {
     let cli_present = ollama_cli_present();
     let down = |base: &str| json!({ "running": false, "installed": ollama_installed(false, cli_present), "models": [], "base_url": base });
     let url = format!("{}/api/tags", base.trim_end_matches('/'));
-    let client = match reqwest::Client::builder()
+    let client = match fleetify_core::tls::http_client_builder()
         .timeout(Duration::from_secs(2))
         .build()
     {
@@ -1961,89 +1786,59 @@ async fn check_ollama(base_url: Option<&str>) -> Value {
     json!({ "running": true, "installed": true, "models": models, "base_url": base })
 }
 
-/// Build a `{installed, authenticated, path}` value for a CLI agent the
-/// legacy `/providers/scan` shape didn't originally carry (OpenCode, Cursor,
-/// GitHub Copilot, Hermes). `path` is resolved by the caller — the
-/// shell-installer agents land off a GUI process's PATH, so they come in via
-/// their bridge's `resolve_*_bin` rather than a bare lookup. Auth reuses the
-/// catalog's `auth_indicators` (via `indicators_authenticated`) so the
-/// onboarding probe agrees exactly with the Settings → Agents scan.
-fn cli_agent_scan(id: &str, path: Option<String>) -> Value {
-    let Some(p) = path else {
-        return json!({ "installed": false, "authenticated": false, "path": null });
-    };
-    let authed = crate::providers::list_cli_agents()
-        .into_iter()
-        .find(|s| s.id == id)
-        .map(|spec| indicators_authenticated(&home(), spec.auth_indicators))
-        .unwrap_or(false);
-    json!({ "installed": true, "authenticated": authed, "path": p })
-}
-
-/// Grok Build's `{installed, authenticated, path}` bucket. Identical shape to
-/// `cli_agent_scan`, but auth OR-s the keyring-stored shared xAI key on top of
-/// the catalog's `auth_indicators` — mirroring `scan_all_agents`'
-/// `ScanProbe::GrokCli` branch verbatim so `/providers/scan` (onboarding) and
-/// `/agents/scan` (Settings) agree on whether grok-build is authenticated.
-fn cli_agent_scan_grok(path: Option<String>) -> Value {
-    let Some(p) = path else {
-        return json!({ "installed": false, "authenticated": false, "path": null });
-    };
-    let keyring_authed = crate::providers::keys::get_key("grok").is_some();
-    let authed = keyring_authed
-        || crate::providers::list_cli_agents()
-            .into_iter()
-            .find(|s| s.id == "grok-build")
-            .map(|spec| indicators_authenticated(&home(), spec.auth_indicators))
-            .unwrap_or(false);
-    json!({ "installed": true, "authenticated": authed, "path": p })
-}
-
-async fn scan_providers() -> Json<Value> {
-    // The legacy scan endpoint doesn't have access to ProvidersConfig
-    // (it lives in the Tauri shell's fleet.config.json, not the
-    // backend's AppState), so we fall back to the localhost default
-    // here. The new `providers_ollama_probe` IPC honours the user's
-    // configured URL for the Settings surface.
-    let (claude, codex, kimi, agy, agy_sdk, ollama, opencode_path) = tokio::join!(
-        check_claude_cli(),
-        check_codex_cli(),
-        check_kimi_cli(),
-        check_agy_cli(),
-        check_antigravity_sdk_cli(),
-        check_ollama(None),
-        cli_path("opencode"),
-    );
-    // OpenCode / Cursor / GitHub Copilot / Hermes — previously probe-less in
-    // onboarding ("Set up in Settings"). Resolve through the same bridge
-    // helpers dispatch + the Settings scan use so off-PATH installs are
-    // detected and the Install button's completion poll agrees with reality.
-    let opencode = cli_agent_scan("opencode", opencode_path);
-    let cursor = cli_agent_scan("cursor-cli", crate::bridges::cursor::resolve_cursor_bin());
-    let github_copilot = cli_agent_scan(
-        "github-copilot",
-        crate::bridges::github_copilot::resolve_copilot_bin(),
-    );
-    let hermes = cli_agent_scan("hermes-agent", crate::bridges::hermes::resolve_hermes_bin());
-    let grok = cli_agent_scan_grok(crate::bridges::grok_cli::resolve_grok_bin());
-    Json(json!({
-        "claude_code": claude,
-        "codex_cli": codex,
-        "kimi_code": kimi,
-        "antigravity_cli": agy,
-        "antigravity_sdk": agy_sdk,
-        "opencode": opencode,
-        "cursor_cli": cursor,
-        "github_copilot": github_copilot,
-        "hermes_agent": hermes,
-        "grok_build": grok,
-        "ollama": ollama,
-        "env_keys": {
+/// Onboarding's `/providers/scan` payload: one `{installed, authenticated,
+/// path}` bucket per CLI agent, keyed by the id with `-` → `_`
+/// (`claude-code` → `claude_code`), plus Ollama and the env-key inventory.
+/// The buckets are cut from the same scan Settings → Agents reads, so
+/// onboarding and Settings can't disagree.
+fn providers_scan_payload(agents: &HashMap<String, Value>, ollama: Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for spec in crate::providers::list_cli_agents() {
+        let row = agents.get(spec.id);
+        let flag = |key: &str| {
+            row.and_then(|r| r.get(key))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        let field = |key: &str| row.and_then(|r| r.get(key)).cloned().unwrap_or(Value::Null);
+        out.insert(
+            spec.id.replace('-', "_"),
+            json!({
+                "installed": flag("installed"),
+                "authenticated": flag("authenticated"),
+                "path": field("path"),
+                "login_kind": field("login_kind"),
+                "key_providers": field("key_providers"),
+                // The command a `command`-kind agent signs in with.
+                "login_hint": field("login_hint"),
+            }),
+        );
+    }
+    out.insert("ollama".into(), ollama);
+    out.insert(
+        "env_keys".into(),
+        json!({
             "anthropic": std::env::var("ANTHROPIC_API_KEY").is_ok(),
             "openai": std::env::var("OPENAI_API_KEY").is_ok(),
             "groq": std::env::var("GROQ_API_KEY").is_ok(),
-        },
-    }))
+        }),
+    );
+    Value::Object(out)
+}
+
+async fn scan_providers(State(state): State<AppState>, Query(q): Query<ScanQuery>) -> Json<Value> {
+    // The legacy scan endpoint doesn't have access to ProvidersConfig
+    // (it lives in the Tauri shell's fleet.config.json, not the
+    // backend's AppState), so Ollama falls back to the localhost default
+    // here. The new `providers_ollama_probe` IPC honours the user's
+    // configured URL for the Settings surface. `?refresh=1` rescans, for
+    // the check after a sign-in.
+    let force = matches!(q.refresh, Some(n) if n != 0);
+    let (agents, ollama) = tokio::join!(
+        agent_scan(&state.agent_scan_cache, force),
+        check_ollama(None)
+    );
+    Json(providers_scan_payload(&agents, ollama))
 }
 
 /// Faithful with `app/utils/models.py` MODEL_CATALOG_BY_PROVIDER — the
@@ -2202,17 +1997,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn http_health_endpoint_returns_cached_snapshot() {
+    /// Minimal AppState — mirrors the build_app helper in routers/internal.rs.
+    /// Everything but the caches is empty/default.
+    async fn test_app_state() -> crate::routers::AppState {
         use crate::auth::{AuthConfig, AuthState};
         use crate::routers::AppState;
-        use axum::body::Body;
-        use axum::http::Request;
         use std::sync::Arc;
-        use tower::ServiceExt;
 
-        // Minimal AppState — mirrors the build_app helper in routers/internal.rs.
-        // We only touch http_health_cache, so all other fields are empty/default.
         let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
         let cfg = Arc::new(crate::config::AppConfig::load(None).expect("config/default.toml"));
         let auth_cfg = Arc::new(AuthConfig::from_env());
@@ -2220,7 +2011,7 @@ mod tests {
         let sm: &'static crate::session_manager::SessionManager =
             Box::leak(Box::new(crate::session_manager::SessionManager::for_tests()));
         let routing = crate::services::routing::RoutingOrchestrator::with_empty_defaults(false);
-        let state = AppState {
+        AppState {
             auth: AuthState {
                 pool,
                 cfg: auth_cfg,
@@ -2229,6 +2020,7 @@ mod tests {
             app_cfg: cfg,
             sm,
             internal_secret: Arc::new("test-secret".to_string()),
+            shell_secret: Arc::new("test-shell-secret".to_string()),
             routing,
             permission_registry: Arc::new(
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),
@@ -2236,8 +2028,108 @@ mod tests {
             ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             agent_scan_cache: AgentScanCache::default(),
             http_health_cache: HttpHealthCache::default(),
-        };
+        }
+    }
 
+    async fn get_json(app: &axum::Router, uri: &str) -> Value {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "{uri}");
+        serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn providers_scan_refresh_rescans_instead_of_serving_the_cache() {
+        // The check after a sign-in must not read the scan from before it.
+        let state = test_app_state().await;
+        let mut stale = HashMap::new();
+        stale.insert(
+            "kimi-code".to_string(),
+            json!({"installed": true, "authenticated": true, "path": "/stale/kimi"}),
+        );
+        state.agent_scan_cache.set(stale).await;
+        let app = router().with_state(state);
+
+        let cached = get_json(&app, "/providers/scan").await;
+        assert_eq!(cached["kimi_code"]["path"], "/stale/kimi");
+        let fresh = get_json(&app, "/providers/scan?refresh=1").await;
+        assert_ne!(fresh["kimi_code"]["path"], "/stale/kimi");
+    }
+
+    #[tokio::test]
+    async fn scan_reads_show_an_agent_that_refused_to_start_as_signed_out() {
+        let cache = AgentScanCache::default();
+        let mut snap = HashMap::new();
+        for id in ["grok-build", "codex-cli"] {
+            snap.insert(
+                id.to_string(),
+                json!({"id": id, "installed": true, "authenticated": true}),
+            );
+        }
+        cache.set(snap).await;
+
+        crate::providers::cli_auth::note_sign_in_rejected("grok-build");
+        let got = cache.get().await.unwrap();
+        assert_eq!(got["grok-build"]["authenticated"], false);
+        assert_eq!(got["codex-cli"]["authenticated"], true);
+        let fresh = cache.get_fresh(AGENT_SCAN_MAX_AGE).await.unwrap();
+        assert_eq!(fresh["grok-build"]["authenticated"], false);
+
+        // A session that works lifts it at once, without a rescan.
+        crate::providers::cli_auth::note_signed_in("grok-build");
+        assert_eq!(
+            cache.get().await.unwrap()["grok-build"]["authenticated"],
+            true
+        );
+    }
+
+    #[test]
+    fn discovery_probes_record_the_agents_sign_in_verdict() {
+        use crate::providers::cli_auth;
+        let home = tempfile::tempdir().unwrap();
+        let ctx = cli_auth::AuthCtx {
+            home: home.path().to_path_buf(),
+            env: HashMap::new(),
+            inherit_process_env: false,
+        };
+        let grok = crate::providers::find_agent("grok-build").unwrap();
+
+        // A timeout says nothing about the sign-in.
+        let _ = note_probe_verdict::<()>(
+            "grok-build",
+            Err(anyhow::anyhow!("grok timed out during model discovery")),
+        );
+        assert!(!cli_auth::sign_in_rejected(grok, &ctx));
+
+        // Grok's answer to `session/new` when its session is gone.
+        let _ = note_probe_verdict::<()>(
+            "grok-build",
+            Err(anyhow::anyhow!(
+                "ACP error -32000: Authentication required — no auth method id provided"
+            )),
+        );
+        assert!(cli_auth::sign_in_rejected(grok, &ctx));
+
+        // A session that opens means it's signed in again.
+        let _ = note_probe_verdict("grok-build", Ok(Vec::<()>::new()));
+        assert!(!cli_auth::sign_in_rejected(grok, &ctx));
+    }
+
+    #[tokio::test]
+    async fn http_health_endpoint_returns_cached_snapshot() {
+        // We only touch http_health_cache.
+        let state = test_app_state().await;
         let mut snap = HashMap::new();
         snap.insert(
             "openai".to_string(),
@@ -2249,23 +2141,8 @@ mod tests {
         snap.insert("perplexity".to_string(), HealthSnapshot::NoKey);
         state.http_health_cache.set(snap).await;
 
-        let app = crate::routers::providers::router().with_state(state);
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/providers/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 200);
-        let body: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let app = router().with_state(state);
+        let body = get_json(&app, "/providers/health").await;
         assert_eq!(body["ok"], true);
         assert_eq!(body["providers"]["openai"]["kind"], "ok");
         assert_eq!(body["providers"]["openai"]["latency_ms"], 99);
@@ -2318,14 +2195,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cli_agent_scan_reports_not_installed_without_path() {
-        let v = cli_agent_scan("opencode", None);
-        assert_eq!(v["installed"], serde_json::json!(false));
-        assert_eq!(v["authenticated"], serde_json::json!(false));
-        assert!(v["path"].is_null());
-    }
-
     // ── Remote-catalog disk cache (offline / cold-start fallback) ──
     fn home_guard<R>(home: &std::path::Path, f: impl FnOnce() -> R) -> R {
         let _g = crate::test_support::home_lock()
@@ -2354,6 +2223,10 @@ mod tests {
             default: false,
             active: None,
             priority: None,
+            tags: None,
+            tool_call: None,
+            reasoning: None,
+            modalities: None,
         }]
     }
 
@@ -2397,16 +2270,6 @@ mod tests {
     }
 
     #[test]
-    fn cli_agent_scan_marks_installed_with_path() {
-        let v = cli_agent_scan("opencode", Some("/usr/bin/opencode".to_string()));
-        assert_eq!(v["installed"], serde_json::json!(true));
-        assert_eq!(v["path"], serde_json::json!("/usr/bin/opencode"));
-        // `authenticated` depends on the host's opencode auth file / env var,
-        // so assert the shape (a bool), not a fixed value.
-        assert!(v["authenticated"].is_boolean());
-    }
-
-    #[test]
     fn remote_catalog_prewarm_set_excludes_live_probe_agents_and_covers_remote_sources() {
         let ids = remote_catalog_prewarm_ids();
         // Live-probe CLI agents resolve their lineup from a local CLI/ACP call
@@ -2418,6 +2281,7 @@ mod tests {
             "grok-build",
             "github-copilot",
             "hermes-agent",
+            "antigravity-cli",
         ] {
             assert!(
                 !ids.contains(&a),
@@ -2431,7 +2295,6 @@ mod tests {
             "claude-code",
             "codex-cli",
             "kimi-code",
-            "antigravity-cli",
             "openai",
             "anthropic",
         ] {
@@ -2442,94 +2305,85 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn scan_providers_exposes_new_cli_buckets() {
-        let Json(v) = scan_providers().await;
-        // The four CLI agents that were probe-less in onboarding now carry a
-        // {installed, authenticated} bucket so the picker can show an Install
-        // button + completion state instead of "Set up in Settings".
-        for key in [
-            "opencode",
-            "cursor_cli",
-            "github_copilot",
-            "hermes_agent",
-            "grok_build",
-        ] {
-            let bucket = v.get(key).unwrap_or_else(|| panic!("missing bucket {key}"));
-            assert!(
-                bucket.get("installed").is_some_and(|b| b.is_boolean()),
-                "{key}.installed must be a bool"
-            );
-            assert!(
-                bucket.get("authenticated").is_some_and(|b| b.is_boolean()),
-                "{key}.authenticated must be a bool"
-            );
+    /// Onboarding's buckets are cut from the Settings scan, so the two can't
+    /// disagree (they did: onboarding probed `kimi-code` and
+    /// `antigravity-cli`, binaries that don't exist).
+    #[test]
+    fn providers_scan_payload_mirrors_the_agent_scan() {
+        let mut agents = HashMap::new();
+        agents.insert(
+            "kimi-code".to_string(),
+            json!({"installed": true, "authenticated": true, "path": "/usr/bin/kimi", "login_kind": "browser"}),
+        );
+        agents.insert(
+            "antigravity-cli".to_string(),
+            json!({"installed": true, "authenticated": false, "path": "/home/u/.local/bin/agy"}),
+        );
+        let v = providers_scan_payload(&agents, json!({"running": false}));
+        assert_eq!(v["kimi_code"]["installed"], true);
+        assert_eq!(v["kimi_code"]["authenticated"], true);
+        assert_eq!(v["kimi_code"]["path"], "/usr/bin/kimi");
+        // Onboarding signs agents in the same way Settings does.
+        assert_eq!(v["kimi_code"]["login_kind"], "browser");
+        assert_eq!(v["antigravity_cli"]["installed"], true);
+        assert_eq!(v["antigravity_cli"]["authenticated"], false);
+        // Every CLI agent has a bucket, scanned or not.
+        for spec in crate::providers::list_cli_agents() {
+            let key = spec.id.replace('-', "_");
+            let bucket = v
+                .get(&key)
+                .unwrap_or_else(|| panic!("missing bucket {key}"));
+            assert!(bucket["installed"].is_boolean());
+            assert!(bucket["authenticated"].is_boolean());
         }
-        // Legacy buckets remain intact.
-        assert!(v.get("claude_code").is_some());
+        assert_eq!(v["claude_code"]["installed"], false);
         assert!(v.get("ollama").is_some());
         assert!(v.get("env_keys").is_some());
     }
 
     #[tokio::test]
-    async fn scan_probe_for_id_returns_bin_only_for_legacy_clis() {
-        let probes: Vec<(&str, ScanProbe)> = crate::providers::list_cli_agents()
-            .iter()
-            .map(|s| (s.id, scan_probe_for(s.id, s.bin)))
-            .collect();
-        for (id, probe) in probes {
-            match (id, probe) {
-                ("claude-code", ScanProbe::BinOnly { bin }) => assert_eq!(bin, "claude"),
-                ("codex-cli", ScanProbe::BinOnly { bin }) => assert_eq!(bin, "codex"),
-                ("kimi-code", ScanProbe::BinOnly { bin }) => assert_eq!(bin, "kimi"),
-                ("opencode", ScanProbe::BinOnly { bin }) => assert_eq!(bin, "opencode"),
-                ("github-copilot", ScanProbe::GitHubCopilotCli) => {}
-                ("antigravity-cli", ScanProbe::AgyCli) => {}
-                ("antigravity-sdk", ScanProbe::PythonModule { module }) => {
-                    assert_eq!(module, "google.antigravity");
-                }
-                ("cursor-cli", ScanProbe::CursorCli) => {}
-                ("hermes-agent", ScanProbe::HermesCli) => {}
-                ("grok-build", ScanProbe::GrokCli) => {}
-                (other, _) => panic!("unmapped CLI id in scan_probe_for: {other}"),
-            }
-        }
+    async fn agent_auth_status_answers_for_one_agent() {
+        let Json(v) = agent_auth_status(
+            Path("claude-code".to_string()),
+            Query(AuthQuery { account_id: None }),
+        )
+        .await
+        .expect("known agent");
+        assert_eq!(v["id"], "claude-code");
+        assert!(v["installed"].is_boolean() && v["authenticated"].is_boolean());
+        assert!(agent_auth_status(
+            Path("not-an-agent".to_string()),
+            Query(AuthQuery { account_id: None }),
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]
-    async fn scan_probe_for_agy_uses_agy_cli_variant() {
-        let probe = scan_probe_for("antigravity-cli", "agy");
-        assert!(
-            matches!(probe, ScanProbe::AgyCli),
-            "agy must use AgyCli probe so installation_id fallback works"
-        );
+    async fn agent_scan_cache_goes_stale() {
+        let cache = AgentScanCache::default();
+        cache.set(HashMap::new()).await;
+        assert!(cache.get_fresh(Duration::from_secs(60)).await.is_some());
+        assert!(cache.get_fresh(Duration::ZERO).await.is_none());
+        // Auto routing still gets the stale scan.
+        assert!(cache.get().await.is_some());
     }
 
     #[tokio::test]
-    async fn scan_probe_for_cursor_uses_cursor_cli_variant() {
-        let probe = scan_probe_for("cursor-cli", "cursor-agent");
-        assert!(
-            matches!(probe, ScanProbe::CursorCli),
-            "cursor must use CursorCli probe (binary is off-PATH on Windows)"
+    async fn scan_rows_carry_login_kind_and_whether_sign_in_is_required() {
+        let snapshot = scan_all_agents().await;
+        assert_eq!(snapshot["opencode"]["auth_required"], false);
+        assert_eq!(snapshot["claude-code"]["auth_required"], true);
+        assert_eq!(snapshot["claude-code"]["login_kind"], "browser");
+        assert_eq!(snapshot["antigravity-cli"]["login_kind"], "browser");
+        assert_eq!(snapshot["hermes-agent"]["login_kind"], "provider_key");
+        assert_eq!(
+            snapshot["hermes-agent"]["key_providers"][0]["id"],
+            "openrouter"
         );
-    }
-
-    #[tokio::test]
-    async fn scan_probe_for_hermes_uses_hermes_cli_variant() {
-        let probe = scan_probe_for("hermes-agent", "hermes-agent");
-        assert!(
-            matches!(probe, ScanProbe::HermesCli),
-            "hermes must use HermesCli probe (binary is off-PATH on Windows)"
-        );
-    }
-
-    #[tokio::test]
-    async fn scan_probe_for_grok_uses_grok_cli_variant() {
-        let probe = scan_probe_for("grok-build", "grok");
-        assert!(
-            matches!(probe, ScanProbe::GrokCli),
-            "grok must use GrokCli probe (binary off-PATH at ~/.local/bin, keyring auth)"
-        );
+        assert_eq!(snapshot["antigravity-sdk"]["login_kind"], "api_key");
+        assert!(snapshot["opencode"]["login_kind"].is_null());
+        assert_eq!(snapshot["claude-code"]["login_hint"], "claude auth login");
     }
 
     #[test]
@@ -2550,27 +2404,6 @@ mod tests {
         let (models, current) = discover_agent_models("totally-unknown", "").await;
         assert!(models.is_empty());
         assert!(current.is_none());
-    }
-
-    #[test]
-    fn agy_cli_probe_returns_installed_when_installation_id_exists() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let marker = tmp.path().join(".gemini/antigravity-cli/installation_id");
-        std::fs::create_dir_all(marker.parent().unwrap()).expect("mkdir");
-        std::fs::write(&marker, "fake-id").expect("write marker");
-        assert!(
-            agy_installed_via_marker(tmp.path()),
-            "installation_id present => installed"
-        );
-    }
-
-    #[test]
-    fn agy_cli_probe_returns_false_when_marker_absent() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        assert!(
-            !agy_installed_via_marker(tmp.path()),
-            "no marker => not installed via marker path"
-        );
     }
 
     #[test]
@@ -2601,15 +2434,6 @@ mod tests {
         assert!(p.install_hint.contains("npm"));
     }
 
-    #[tokio::test]
-    async fn scan_probe_for_antigravity_sdk_uses_python_module() {
-        let probe = scan_probe_for("antigravity-sdk", "python3");
-        match probe {
-            ScanProbe::PythonModule { module } => assert_eq!(module, "google.antigravity"),
-            other => panic!("expected PythonModule probe, got {:?}", other),
-        }
-    }
-
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn python_module_probe_returns_installed_for_stdlib_module() {
@@ -2631,7 +2455,7 @@ mod tests {
             eprintln!("skipping: no working python on PATH");
             return;
         }
-        let result = python_module_installed("json").await;
+        let result = cli_auth::python_module_installed("json").await;
         assert!(
             result.installed,
             "json (stdlib) must import successfully when Python is present"
@@ -2659,62 +2483,12 @@ mod tests {
             eprintln!("skipping: no working python on PATH");
             return;
         }
-        let result = python_module_installed("definitely_not_a_real_module_2026").await;
+        let result = cli_auth::python_module_installed("definitely_not_a_real_module_2026").await;
         assert!(!result.installed, "bogus module must not import");
         assert!(
             result.path.is_some(),
             "python is still installed, only the module is missing"
         );
-    }
-
-    #[test]
-    fn check_json_expiry_missing_file_returns_false() {
-        let p = std::env::temp_dir().join("fleet-test-missing.json");
-        // Make sure it doesn't exist from a prior run
-        std::fs::remove_file(&p).ok();
-        assert!(!check_json_expiry(&p, "expiry_date", ExpiryUnit::Millis));
-    }
-
-    #[test]
-    fn check_json_expiry_invalid_json_returns_false() {
-        let p = std::env::temp_dir().join("fleet-test-bad-json.json");
-        std::fs::write(&p, "{ not json").unwrap();
-        assert!(!check_json_expiry(&p, "expiry_date", ExpiryUnit::Millis));
-        std::fs::remove_file(&p).ok();
-    }
-
-    #[test]
-    fn check_json_expiry_missing_field_returns_false() {
-        let p = std::env::temp_dir().join("fleet-test-missing-field.json");
-        std::fs::write(&p, r#"{"foo": 1}"#).unwrap();
-        assert!(!check_json_expiry(&p, "expiry_date", ExpiryUnit::Millis));
-        std::fs::remove_file(&p).ok();
-    }
-
-    #[test]
-    fn check_json_expiry_past_value_returns_false() {
-        let p = std::env::temp_dir().join("fleet-test-past.json");
-        std::fs::write(&p, r#"{"expiry_date": 1000}"#).unwrap();
-        assert!(!check_json_expiry(&p, "expiry_date", ExpiryUnit::Millis));
-        std::fs::remove_file(&p).ok();
-    }
-
-    #[test]
-    fn check_json_expiry_future_value_returns_true() {
-        let p = std::env::temp_dir().join("fleet-test-future.json");
-        // Year ~33658 in millis = absurdly future, won't expire during the test
-        std::fs::write(&p, r#"{"expiry_date": 1000000000000000}"#).unwrap();
-        assert!(check_json_expiry(&p, "expiry_date", ExpiryUnit::Millis));
-        std::fs::remove_file(&p).ok();
-    }
-
-    #[test]
-    fn check_json_expiry_unit_seconds_converts_correctly() {
-        let p = std::env::temp_dir().join("fleet-test-seconds.json");
-        // 1_000_000_000_000 seconds = year ~33658
-        std::fs::write(&p, r#"{"expiry_date": 1000000000000}"#).unwrap();
-        assert!(check_json_expiry(&p, "expiry_date", ExpiryUnit::Seconds));
-        std::fs::remove_file(&p).ok();
     }
 
     #[test]
@@ -2958,6 +2732,64 @@ mod tests {
         assert!(parse_remote_catalog(&json!({ "models": [{ "label": "x" }] })).is_empty());
     }
 
+    #[tokio::test]
+    async fn ollama_suggestions_are_separate_from_installed_model_discovery() {
+        let models = parse_remote_catalog(&json!({
+            "provider": { "models": [
+                {
+                    "id": "qwen3-vl",
+                    "label": "Qwen3-VL",
+                    "tags": ["2b", "4b"],
+                    "tool_call": true,
+                    "reasoning": true,
+                    "modalities": { "input": ["text", "image"], "output": ["text"] },
+                    "priority": 20
+                },
+                {
+                    "id": "nomic-embed-text",
+                    "modalities": { "input": ["text"], "output": ["embedding"] }
+                },
+                { "id": "retired", "active": false }
+            ] }
+        }));
+        let cached = serde_json::to_string(&models).unwrap();
+        let models = serde_json::from_str(&cached).unwrap();
+        let previous = remote_catalog_cache()
+            .write()
+            .await
+            .insert("ollama".into(), (Instant::now(), models));
+
+        let Json(suggestions) = list_ollama_suggestions().await;
+        let Json(discovery) = list_provider_models(
+            Path("ollama".into()),
+            Query(ModelsQuery {
+                cwd: None,
+                refresh: Some(1),
+            }),
+        )
+        .await;
+
+        let mut cache = remote_catalog_cache().write().await;
+        if let Some(previous) = previous {
+            cache.insert("ollama".into(), previous);
+        } else {
+            cache.remove("ollama");
+        }
+
+        assert_eq!(discovery, json!({ "id": "ollama", "models": [] }));
+        assert_eq!(suggestions["models"].as_array().unwrap().len(), 2);
+        let model = &suggestions["models"][0];
+        assert_eq!(model["id"], "qwen3-vl");
+        assert_eq!(model["tags"], json!(["2b", "4b"]));
+        assert_eq!(model["tool_call"], true);
+        assert_eq!(model["reasoning"], true);
+        assert_eq!(model["modalities"]["input"], json!(["text", "image"]));
+        assert_eq!(model["priority"], 20);
+        let embedding = &suggestions["models"][1];
+        assert_eq!(embedding["modalities"]["output"], json!(["embedding"]));
+        assert!(embedding.get("tags").is_none());
+    }
+
     #[test]
     fn models_api_base_defaults_to_prod() {
         // Only assert the default when the override isn't set in this process,
@@ -3065,6 +2897,10 @@ mod tests {
                 default: true,
                 active: None,
                 priority: Some(50),
+                tags: None,
+                tool_call: None,
+                reasoning: None,
+                modalities: None,
             },
             ProviderModel::basic("c/d".into(), "D".into(), None),
         ];

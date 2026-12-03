@@ -30,8 +30,8 @@ A provider's permission surface is one of three shapes:
 
 Two overlays sit on top of the family:
 
-- **Sandbox axis** — an OS-sandbox control independent of the mode. Antigravity
-  carries an `off`/`on` toggle; Codex's sandbox is one of its two axes (below).
+- **Sandbox axis** — an OS-sandbox control independent of the mode. The
+  Antigravity SDK carries an `off`/`on` toggle; Codex's sandbox is one of its two axes (below).
 - **Tool matrix** — a per-tool allow/ask/deny override for the agents that support one
   (OpenCode, Cursor, Copilot, Kimi). Edited via the composer's **Tools** button → persisted to
   `session.tool_overrides`.
@@ -52,8 +52,14 @@ Two overlays sit on top of the family:
 | Kimi Code CLI (`kimi-code`) | Modes | `ask` → Ask permissions · `plan` → Plan mode · `yolo` → YOLO (bypass) | — |
 | Grok Build (`grok-build`) | Modes | `default` → Ask permissions · `acceptEdits` → Accept edits · `plan` → Plan mode · `bypassPermissions` → Bypass permissions | — |
 | Hermes Agent (`hermes-agent`) | Modes | `default` → Ask permissions · `acceptEdits` → Accept edits · `bypassPermissions` → Bypass permissions | — |
-| Antigravity CLI (`antigravity-cli`) | Modes + sandbox | `request-review` → Request review · `proceed-in-sandbox` → Proceed in sandbox · `always-proceed` → Always proceed (YOLO) | `off` / `on` |
-| Antigravity SDK (`antigravity-sdk`) | Modes + sandbox | same as `antigravity-cli` | `off` / `on` |
+| Antigravity CLI (`antigravity-cli`) | Modes | `request-review` → Request review · `acceptEdits` → Accept edits · `plan` → Plan mode · `always-proceed` → Always proceed (YOLO). Over ACP, Request review asks through the permission dialog; a session saved as `proceed-in-sandbox` asks the same way. | — |
+| Antigravity SDK (`antigravity-sdk`) | Modes + sandbox | `request-review` → Request review · `proceed-in-sandbox` → Proceed in sandbox · `always-proceed` → Always proceed (YOLO) | `off` / `on` |
+
+> **Claude Code** gets its mode on the command line in every mode: `default` (and any mode the
+> bridge doesn't map) passes `--permission-mode default`, and `dontAsk` passes
+> `--permission-mode dontAsk` (Claude's own: deny what its permission rules don't allow). So a
+> `defaultMode` in the user's or the project's Claude settings no longer changes a `default`
+> session's mode, as it did while no flag was passed. Claude's allow rules still apply.
 
 ### Cloud HTTP APIs
 
@@ -88,8 +94,12 @@ vocabulary** (they differ per agent); a decision overrides the mode for that too
 
 ¹ Copilot has no hard `--deny-tool`; a `deny` override simply withholds the `--allow-tool`
 flag (the tool then follows Copilot's default ask/deny). `allow`/`deny` for OpenCode/Cursor/Kimi
-short-circuit the ACP permission prompt at runtime; tool-name matching is lowercased and
-best-effort against the ACP tool name the agent emits.
+short-circuit the ACP permission prompt at runtime (`bridges::acp_override_decision`). Each matrix
+tool stands for an ACP tool kind (`bash`/`Shell` → `execute`, `edit`/`Write` → `edit`, `read` →
+`read`, `glob`/`grep` → `search`, `webfetch`/`websearch` → `fetch`). An `allow` applies through
+the request's kind only, never through the title or name the agent chose, so an MCP allow (no
+kind) allows nothing. A `deny` applies through the kind or a title or name equal to the tool, and
+wins over an allow.
 
 ---
 
@@ -106,6 +116,100 @@ applies mid-session:
 
 ---
 
+## Spawn and dispatch clamp
+
+An agent can start another agent (`spawn_agent`, the Staff Agent's spawn directive) or hand one
+a task (`dispatch_to_agent`, the Staff Agent's dispatch directive). Neither may produce an agent
+that runs with more permissions than the one that asked. Each mode has a **rank**, set per
+provider in `capabilities.rs` (`PermMode::rank`, `permission_rank`), by what that provider's
+bridge does with it:
+
+| Rank | Meaning | Examples |
+|---|---|---|
+| read-only | reads, no edits or commands | Claude/Grok/Cursor `plan`, Codex `plan` (`never` + `read-only`) as the agent asking, Perplexity |
+| ask | asks before edits and commands | `default`, Cursor/Copilot/Kimi `ask`, Codex `untrusted`, Copilot/Kimi/Hermes/HTTP `plan` (run as ask), OpenCode `plan`, Antigravity `request-review`, Cursor/Kimi/Grok `acceptEdits` (their bridges ask for every tool) |
+| accept edits | edits without asking, or a middle tier | `acceptEdits` elsewhere, Codex `on-request`, Antigravity `proceed-in-sandbox` as a target (as the agent asking it ranks ask: neither bridge acts on it) |
+| auto | runs tools without asking | `bypassPermissions`, Kimi `yolo`, Copilot `autopilot`, Antigravity `always-proceed`, Cursor/Grok `agent`, OpenCode `build`, Codex `never` (and Codex `plan` as a target) |
+
+- A mode a provider doesn't list ranks **auto** for the agent being started or handed work, and
+  **read-only** for the agent asking. The bypass ids each bridge still honours
+  (`bypassPermissions`, `dontAsk`, …) are listed per provider, so they keep their rank.
+- A tool that isn't a provider (the `auto` routing sentinel) runs each turn on one of the tools
+  routing can pick (`AUTO_ROUTE_TOOLS`): as a target it takes the highest rank the mode has there,
+  as a caller the lowest.
+- Codex ranks its approval policy in the sandbox the session actually gets, so `plan` with a
+  `danger-full-access` sandbox override ranks auto. As a target, approval `never` ranks auto in any
+  sandbox: MCP tools run outside Codex's sandbox, every non-staff Codex session mounts
+  `fleet_browser` and the user's MCP servers, and under `never` Codex calls them without asking.
+- The caller ranks by what the user granted it. The target ranks by what it will do: in a
+  container (any `docker` exec mode, with or without a container recorded yet) Claude and
+  Antigravity skip their prompts and Codex runs without its own sandbox, so those count, and so
+  does a per-tool override that allows a tool (an allowed shell, MCP or unrecognised tool ranks
+  auto, an allowed edit or write ranks accept edits). A spawned agent ranks where its project
+  runs: a project that is a `docker://` marker makes a container session, ranked as one.
+- A refused spawn or dispatch comes back to the agent as an error; nothing starts. A Fleet Hub
+  batch the user approves with "Dispatch all" isn't clamped. In auto mode the hub fires the
+  planner's plan unseen, and the plan is built from titles and folders agents chose, so that batch
+  runs as the Staff Agent's and is clamped against it; a refused item fails in the hub. An agent's
+  dispatch that waits for a slot is clamped again when it is admitted, with both sessions as they
+  are then.
+- A user's message is never read for directives: it carries agent-chosen text, such as the session
+  titles in Fleet's status block. Text an agent controls goes into the Staff Agent's prompts with
+  its double brackets turned into lookalikes (`⟦ ⟧`), so no directive rides in it for the Staff
+  Agent to repeat: titles and folders in the status block and in the staff roster, recent
+  activity, and another agent's messages read with `READ_AGENT`. A title a user or an agent sets
+  can't contain `[[` or `]]`: creation, rename and every spawn path refuse one, and the spawn paths
+  reserve "Staff Agent", whose session's output is read for directives. Titles Fleetify makes
+  itself (a terminal session's, a fork's, an agent's intro name, a folder name) are neutralised
+  instead. Neutralising is best effort: an agent can still talk the Staff Agent into writing a
+  directive of its own. The boundary is the clamp, which holds every spawn and dispatch the Staff
+  Agent asks for to the Staff Agent's own rank.
+- A Staff Agent spawn that needs a folder goes to the user's folder picker only after the clamp.
+  The card shows the permission mode and names the staff session as its requester, so the spawn
+  route clamps it again (the container check included) when the user creates it. A refused card
+  offers "Create anyway in <mode>" and shows everything that approves: provider, model, template,
+  mode, folder and the whole first task. The user's click is the approval, and only a request
+  carrying that override skips the clamp. The spawn's first turn is then the staff agent's,
+  clamped again when admitted, unless the user overrode the clamp.
+- The spawn route's re-check covers the flow an agent asked for (a card that names its
+  requester). A request without `requested_by` isn't clamped either: the route serves the user's
+  own client, and the clamp isn't a boundary against it.
+
+---
+
+## Approval prompts and "Always allow"
+
+When an agent asks before running a tool, the card shows what it would run: the command, the
+path, or the tool's raw input, in full, with a control to expand long text and to show the
+whole input (`bridges/permission.rs`, `subject`). Codex names its approval methods as the tool,
+and ACP agents their own title, so the card reads the request in the shape of the bridge that
+sent it (never guessed from the input): Codex's `command` and folder or patched paths, an ACP
+tool call's `rawInput` or locations.
+
+One "Always allow" covers the tool plus the exact command or path the card showed, for the rest
+of the session: a Codex command with the same params (the command, its folder, any network access
+or extra permissions: everything but ids and fields that only describe it, so an unknown field asks
+again), a Codex permissions grant in the same folder, a Codex patch with the same paths, change
+types and renames,
+an ACP call with the same `rawInput` (less descriptions and timeouts when the call is a command:
+for an MCP tool a description is often the content), or, for a call on paths (read, edit, delete,
+move, search) with no `rawInput`, the same locations. It never covers a tool or a protocol method on its own. The backend keeps the key with
+the pending request and records that key; the reply carries no tool name.
+
+A call can be always-allowed (`can_always_allow`) only when its bridge's parser built such a
+precise key. A name that is only an ACP kind or a Codex approval method neither allows nor rules it
+out: a Codex command approval, or an ACP call without a title but with a `rawInput`, is
+always-allowed for exactly that command and folder or that `rawInput`. A prompt with no precise key
+offers no "Always allow": a request in a shape its bridge doesn't document, an ACP call with an
+empty `rawInput` and no locations or with only a title, a Codex file change (no paths), a grant over
+a whole root, or a question. The browser's `eval`, which runs any script in whatever page the
+browser is on, is never always-allowed, whatever key it would have, however the agent reports it:
+by name, by an ACP call's title or name, by a raw input (or its `arguments`) with a `script` beside a
+label that mentions `eval` or `fleet_browser`, or by a `server` and `tool` in Codex's params or
+`item` or in an ACP call's raw input.
+
+---
+
 ## Storage & dispatch (brief)
 
 - The chosen mode persists to `session.permission_mode`; the sandbox tier to
@@ -117,5 +221,6 @@ applies mid-session:
 
 ---
 
-*Keep this file in sync with `permission_capability`, `tool_matrix`, and `config_timing` in
+*Keep this file in sync with `permission_capability`, the mode ranks (`permission_rank`),
+`tool_matrix`, and `config_timing` in
 `crates/fleetify-backend/src/providers/capabilities.rs`.*

@@ -91,6 +91,11 @@ export interface SpawnSpecDraft {
   first_task?: string | null;
   /** Git worktree isolation — default off (work directly in the folder). */
   use_worktree?: boolean | null;
+  /** The session whose agent asked for this spawn (the Staff Agent). The
+   *  spawn route clamps the spawn against it when Create posts the card. */
+  requested_by?: string | null;
+  /** The user chose "Create anyway" on a card the clamp refused. */
+  override_clamp?: boolean;
 }
 
 export interface SpawnGap {
@@ -109,6 +114,9 @@ export interface SpawnFormBlock {
   status: "pending" | "creating" | "created" | "cancelled" | "failed";
   created_session_id?: string;
   error?: string;
+  /** The permission clamp refused the spawn: the agent would run with more
+   *  permissions than the one that asked. The card offers "Create anyway". */
+  clamp_refused?: boolean;
 }
 
 /** Server push that delivers a spawn form/result into the staff transcript. */
@@ -122,6 +130,7 @@ export interface WSSpawnForm {
   created_session_id?: string;
   title?: string;
   error?: string;
+  clamp_refused?: boolean;
 }
 
 /** Named output produced by an agent — file, report, code, data, or image. */
@@ -196,18 +205,29 @@ export interface AuthRequiredBlock {
 }
 
 /**
- * Surfaces when a CLI agent failed to start because it isn't signed in and
- * recovery is a `<bin> login` command (not an in-chat OOB code). The renderer's
- * GrokLoginCard runs that login in a PTY, shows its device-flow progress, and
- * re-sends the user's original prompt once login succeeds. Pushed by
- * `pushGrokLogin` on the backend's `login_required` event.
+ * Surfaces when a session's CLI agent can't answer because it isn't signed in
+ * (the backend's `login_required` event). The renderer's CliLoginCard signs
+ * it in — the agent's own browser / device login run out of sight, or a key
+ * field — and the prompt is re-sent once it is signed in. Pushed by
+ * `pushCliLogin`; the result is recorded here.
  */
-export interface GrokLoginBlock {
-  type: "grok_login";
-  /** Logical provider id (`"grok-build"`) — selects the login command + brand. */
+export interface CliLoginBlock {
+  type: "cli_login";
+  /** Catalog id of the CLI agent (`"claude-code"`, `"grok-build"`, …). */
   provider: string;
-  /** Session whose prompt resumes after login completes. */
+  /** Session whose prompt resumes after the sign-in. */
   session_id: string;
+  /** The session's account to sign in; absent ⇒ System (the real HOME). */
+  account_id?: string;
+  /** What the agent said ("Not logged in · Please run /login"). */
+  detail?: string;
+  /** How to sign it in (`cli_auth::LoginKind`); absent when Fleetify can't
+   *  sign it in in place (OpenCode's paid providers). */
+  login_kind?: "browser" | "api_key" | "provider_key" | "command";
+  /** Set once the sign-in succeeded; the card then shows a one-line result. */
+  signed_in?: boolean;
+  /** False when there was no prompt left to resume (send it again). */
+  resumed?: boolean;
 }
 
 export type ContentBlock =
@@ -224,7 +244,7 @@ export type ContentBlock =
   | ResourceCardBlock
   | CitationBlock
   | AuthRequiredBlock
-  | GrokLoginBlock
+  | CliLoginBlock
   | SpawnFormBlock;
 
 export interface ChatMessage {
@@ -349,12 +369,50 @@ export interface WSAuthRequired {
   opened_in_browser: boolean;
 }
 
-/** Agent failed to start because it isn't signed in and recovery is a CLI
- *  login command (Grok). The renderer shows GrokLoginCard, which runs the
- *  login PTY and resumes the prompt on success. */
+/** The session's CLI agent isn't signed in. The renderer shows CliLoginCard,
+ *  which signs it in and resumes the prompt on success. */
 export interface WSLoginRequired {
   type: "login_required";
   provider: string;
+  detail?: string;
+  /** The session's account, when it isn't System. */
+  account_id?: string;
+  login_kind?: "browser" | "api_key" | "provider_key" | "command";
+}
+
+/** The backend refused a send: the session is open outside Fleetify, or it
+ *  couldn't tell whether it is, or, with a `reason`, for that reason alone.
+ *  No turn started and nothing was stored. Mirrors `ExternalInfo` in the
+ *  backend's `cli_sessions/guard.rs`. */
+export interface WSExternalOpen {
+  type: "external_open";
+  session_id: string;
+  /** `true`: open elsewhere. `null`: that could not be checked, or wasn't. */
+  open: boolean | null;
+  /** Who holds it. */
+  where: "terminal" | "background" | null;
+  /** What it is doing there. */
+  state: "working" | "idle" | "needs_you" | null;
+  /** How Fleetify could make the holder let go: `auto` (it can close the
+   *  session itself), `guided` (the user has to) or `none`. */
+  release: "auto" | "guided" | "none";
+  /** Whether the conversation can be continued in a copy instead. */
+  can_copy: boolean;
+  /** Why the send was refused, when where the session is open has nothing
+   *  to do with it, in words to show as they are: an Enhance on a session
+   *  from a terminal. */
+  reason?: string;
+}
+
+/** The backend mirrored what a terminal wrote to the session's transcript
+ *  into its stored messages. */
+export interface WSTranscriptImported {
+  type: "transcript_imported";
+  session_id: string;
+  /** Messages stored. Can be 0 when the import only removed some. */
+  count: number;
+  /** Messages removed, after a rewind in the terminal. */
+  removed: number;
 }
 
 export interface WSDispatchAck {
@@ -441,8 +499,19 @@ export interface WSPermissionRequest {
   type: "tool_permission_request";
   id: string;
   tool_name: string;
-  tool_description?: string;
+  /** The card's verb, for a tool the renderer has no name for; null lets
+   *  the renderer pick its own. */
+  tool_description?: string | null;
+  /** What the user approves: the command, path or raw input, in full. */
   command: string;
+  /** The input the tool runs with, for the card's full view: Claude's tool
+   *  input, Codex's approval params, an ACP tool call's `rawInput`. */
+  input?: unknown;
+  /** Whether the card offers "Always allow", as the backend decided: false
+   *  for the browser's eval, for a name that is only a tool kind or a
+   *  protocol method, and for a prompt with nothing narrow enough to scope
+   *  one "Always allow" to. */
+  can_always_allow?: boolean;
 }
 
 /** Emitted by the agentic loop's permission gate when the session's mode
@@ -728,4 +797,6 @@ export type WSServerMessage =
   | WSCursorCreatePlan
   | WSAuthRequired
   | WSLoginRequired
+  | WSExternalOpen
+  | WSTranscriptImported
   | WSSpawnForm;

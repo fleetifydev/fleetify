@@ -17,6 +17,9 @@ fn enable_noauth() {
     std::env::set_var("FLEETIFY_ISSUER", "http://127.0.0.1:1");
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
 }
 
 fn git_available() -> bool {
@@ -57,7 +60,7 @@ async fn next_round_advances_worktree_and_branch() {
         .await
         .expect("serve");
     let base = format!("http://{}", handle.local_addr());
-    let client = reqwest::Client::new();
+    let client = fleetify_core::tls::http_client();
 
     // 1. Create a worktree-on session. The create path eagerly carves round 1
     //    via session_manager::attach_git_setup → worktree::ensure_worktree.

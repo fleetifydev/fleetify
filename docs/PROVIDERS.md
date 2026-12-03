@@ -6,7 +6,7 @@ is driven by the single static catalog in
 [`PROVIDER_ARCHITECTURE.md`](PROVIDER_ARCHITECTURE.md) for *how* it all connects,
 and [`AGENTS.md`](AGENTS.md) for the CLI-agent details.
 
-The catalog currently ships **22 providers**: **10 CLI agents**, **11 cloud HTTP
+The catalog currently ships **30 providers**: **18 CLI agents**, **11 cloud HTTP
 APIs**, and **1 local HTTP** (Ollama).
 
 ---
@@ -27,8 +27,16 @@ holds the credential. Surface in Settings → Agents via `/api/agents/scan`.
 | GitHub Copilot CLI | `github-copilot` | `copilot` | GitHub Copilot subscription (GPT-5.x, Claude, Gemini). **ACP.** | `npm i -g @github/copilot` · `copilot login` |
 | Grok Build | `grok-build` | `grok` | xAI's Grok Build coding agent; auths with your xAI key (`XAI_API_KEY`, shared with `grok`) or `grok login`. **ACP.** | shell installer · `grok login` |
 | Hermes Agent | `hermes-agent` | `hermes` | Nous Research's agent; **fans one agent across every provider you've authenticated** (Copilot, Anthropic, OpenRouter, Nous, …). **ACP.** | `pip install "hermes-agent[acp]"` · `hermes model` |
-| Antigravity CLI | `antigravity-cli` | `agy` | Google's Antigravity terminal agent (OAuth, print-mode). | shell installer · `agy` |
+| Antigravity CLI | `antigravity-cli` | `agy` | Google's Antigravity terminal agent (Google sign-in). **ACP** (`agy acp`): asks through the permission dialog, lists its models live. | shell installer · `agy` |
 | Antigravity SDK | `antigravity-sdk` | `python3` | Python SDK wrapping `google.antigravity`; uses a `GEMINI_API_KEY`. | `pip install` · set `GEMINI_API_KEY` |
+| Kilo CLI | `kilo-cli` | `kilo` | Kilo Code's terminal agent (an OpenCode fork); free models work signed out, the Kilo gateway or your own keys add the rest. **ACP.** | `npm i -g @kilocode/cli` · `kilo auth login` (optional) |
+| Cline | `cline-cli` | `cline` | Cline's terminal agent: a Cline account or a ChatGPT subscription (`cline auth`), or a Cline API key in `CLINE_API_KEY`. A key for another provider saved in Cline isn't used over ACP, so it doesn't count as signed in. **ACP.** | `npm i -g cline` · `cline auth` |
+| Qwen Code | `qwen-code` | `qwen` | Alibaba's agent (a Gemini CLI fork): Qwen subscription, ModelStudio or any OpenAI-compatible/Anthropic/Gemini key. **ACP.** | `npm i -g @qwen-code/qwen-code` · `qwen` → `/auth` |
+| Goose | `goose` | `goose` | The Agentic AI Foundation's general-purpose MCP agent, 85+ providers. **ACP.** | shell installer · `goose configure` |
+| Kiro CLI | `kiro-cli` | `kiro-cli` | AWS's agent on a Kiro subscription (Builder ID, Google, GitHub or Identity Center). **ACP.** | shell installer · `kiro-cli login` |
+| oh-my-pi | `oh-my-pi` | `omp` | Stencil Labs' Pi fork: LSP on writes, debugger support, 60+ providers. **ACP.** | shell installer · `omp login` |
+| Pi | `pi-agent` | `pi` | Mario Zechner's minimal coding agent, ~40 providers. **Its own RPC mode** (no ACP). | `npm i -g --ignore-scripts @earendil-works/pi-coding-agent` · `pi` → `/login` |
+| OpenClaw | `openclaw` | `openclaw` | A self-hosted personal assistant (chat channels, OS control); its ACP mode is a bridge to the OpenClaw Gateway daemon. **ACP.** | shell installer · `openclaw onboard --install-daemon` |
 
 > Hermes is unusual: a single agent that dispatches to whatever model provider its
 > own `hermes model` config has authenticated. The picker shows a **provider
@@ -61,7 +69,12 @@ Ollama Cloud is the exception: like a local Ollama, it is chat only.
 - **OpenRouter** is an aggregator: its full catalog (hundreds of models) is
   discovered live from `GET /api/v1/models` (proxied at
   `GET /providers/openrouter/models`, TTL-cached) and shown with a search box; the
-  static catalog ships only a small curated fallback.
+  static catalog ships only a small curated fallback. Every request to OpenRouter
+  carries its [app-attribution headers](https://openrouter.ai/docs/app-attribution)
+  (`HTTP-Referer: https://fleetify.dev`, `X-OpenRouter-Title: Fleetify`,
+  `X-OpenRouter-Categories: programming-app`), so OpenRouter credits the usage to
+  Fleetify in its public app rankings. They name the app, never the user, and no
+  other provider gets them.
 - **Cloudflare Workers AI** uses a base-URL template with `{account_id}`,
   substituted at dispatch from the saved account id.
 - **Ollama Cloud** is Ollama's hosted service, a sibling of the local Ollama

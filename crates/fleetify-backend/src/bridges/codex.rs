@@ -12,7 +12,6 @@
 //!   tagging on forwarded events.
 //! - Unified-diff parsing from item/* fileChange payloads → ToolUpdate
 //!   { old_string, new_string } pairs.
-//! - TOML inline-table emission of MCP server config via `-c` flags.
 //! - Live approval flow (Fleet permission_handler routed through
 //!   on_approval_request). The skeleton wires NO handler so any
 //!   inbound approval gets a default `-32601 Method not handled`
@@ -31,20 +30,11 @@ use super::BridgeEvent;
 
 const INIT_TIMEOUT_SECS: u64 = 30;
 
-/// Fleet permission_mode → (approvalPolicy, sandbox). Mirrors `_PERM_MAP`.
+/// Fleet permission_mode → (approvalPolicy, sandbox). The table lives in
+/// `capabilities::codex_policy`, which the spawn and dispatch clamps rank
+/// from too; an id Codex doesn't know runs as `untrusted`.
 fn permission_mode_to_codex(mode: &str) -> (&'static str, &'static str) {
-    match mode {
-        "default" => ("untrusted", "workspace-write"),
-        "acceptEdits" => ("on-request", "workspace-write"),
-        "bypassPermissions" | "dontAsk" => ("never", "danger-full-access"),
-        "plan" => ("never", "read-only"),
-        // Native Codex approval-policy passthrough (approval axis only;
-        // sandbox axis deferred to Phase 3).
-        "untrusted" => ("untrusted", "workspace-write"),
-        "on-request" => ("on-request", "workspace-write"),
-        "never" => ("never", "danger-full-access"),
-        _ => ("untrusted", "workspace-write"),
-    }
+    crate::providers::capabilities::codex_policy(mode).unwrap_or(("untrusted", "workspace-write"))
 }
 
 /// Effort picker → Codex model_reasoning_effort. `""` ⇒ don't pass the
@@ -100,7 +90,25 @@ fn is_tool_kind(kind: &str) -> bool {
             | "web_fetch"
             | "webSearch"
             | "web_search"
+            | "mcpToolCall"
+            | "dynamicToolCall"
     )
+}
+
+/// A V2 item's tool input, from the fields the app-server schema gives that
+/// kind (a `commandExecution` carries `command` and `cwd`, not `input`).
+fn v2_tool_input(kind: &str, item: &Value) -> Option<Value> {
+    let keys: &[&str] = match kind {
+        "commandExecution" => &["command", "cwd"],
+        "fileChange" => &["changes"],
+        "webSearch" => &["query"],
+        _ => return None,
+    };
+    let fields: serde_json::Map<String, Value> = keys
+        .iter()
+        .filter_map(|k| item.get(*k).map(|v| ((*k).to_string(), v.clone())))
+        .collect();
+    (!fields.is_empty()).then_some(Value::Object(fields))
 }
 
 /// Pull a human-readable message out of a codex `error` notification or the
@@ -126,6 +134,47 @@ fn extract_codex_error(obj: &Value) -> Option<String> {
     }
     Some(raw.to_string())
 }
+
+/// How long a turn may go without a single frame from the app-server (and
+/// with no approval waiting on the user) before it is treated as hung.
+/// Stop ends a turn at any time; this only frees a session whose
+/// app-server went silent.
+const CODEX_TURN_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The event for a Codex error notification or failed turn: a sign-in card
+/// when Codex says the login is missing or rejected
+/// (`codexErrorInfo: "unauthorized"`), else the error message.
+fn codex_failure_event(obj: &Value) -> Option<BridgeEvent> {
+    let msg = extract_codex_error(obj)?;
+    let unauthorized = obj
+        .get("error")
+        .and_then(|e| e.get("codexErrorInfo"))
+        .and_then(|v| v.as_str())
+        == Some("unauthorized");
+    Some(if unauthorized {
+        BridgeEvent::LoginRequired {
+            provider: "codex-cli".into(),
+            detail: Some(msg),
+        }
+    } else {
+        BridgeEvent::sign_in_or_error("codex-cli", &msg, msg.clone())
+    })
+}
+
+/// Does `account/read` say Codex has no login? `{"account": null,
+/// "requiresOpenaiAuth": true}` when signed out (verified on codex 0.137).
+/// A build without `account/read` (or any other shape) is not a "no".
+fn codex_signed_out(account_read: &Value) -> bool {
+    account_read.get("account").is_some_and(Value::is_null)
+        && account_read
+            .get("requiresOpenaiAuth")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+}
+
+/// The cold-start error for a signed-out Codex, in Codex's own words
+/// (`codex login status`); `sign_in_or_error` turns it into the sign-in card.
+const CODEX_NOT_LOGGED_IN: &str = "Not logged in";
 
 struct State {
     client: Arc<CodexClient>,
@@ -212,6 +261,112 @@ fn effective_sandbox(requested: &str, in_container: bool) -> &str {
     }
 }
 
+/// What one `codex app-server` launch is given.
+struct CodexLaunch {
+    /// Its command line.
+    args: Vec<String>,
+    /// The config `thread/start` carries: the MCP servers, as dotted-key
+    /// overrides. `None` when there are none.
+    thread_config: Option<Value>,
+}
+
+/// The argv and `thread/start` config for a launch with `effort`, the MCP
+/// servers in `mcp_map` (none in a container), and the `extra_args` a
+/// container preflight adds.
+fn codex_launch(
+    effort: &str,
+    mcp_map: &std::collections::BTreeMap<String, Value>,
+    in_container: bool,
+    extra_args: &[String],
+) -> CodexLaunch {
+    let mut args: Vec<String> = vec![
+        "app-server".to_string(),
+        "--listen".to_string(),
+        "stdio://".to_string(),
+    ];
+    let codex_effort = effort_to_codex(effort);
+    if !codex_effort.is_empty() {
+        args.push("-c".to_string());
+        args.push(format!("model_reasoning_effort={codex_effort}"));
+    }
+    args.extend(extra_args.iter().cloned());
+    // The MCP servers ride `thread/start`, over stdin: they carry the
+    // internal secret, OAuth bearers and the env and args of the user's
+    // servers, and a command line is readable by every local user. The
+    // dotted keys are the ones `-c` takes, so they merge into the user's
+    // own codex config the same way.
+    //
+    // A container turn mounts none, as the ACP bridges do: the fleet
+    // sidecars resolve to host paths that don't exist inside and the
+    // backend URL points at the container's own loopback, and the
+    // container doesn't get the secret or the user's tokens.
+    let config = if in_container {
+        Default::default()
+    } else {
+        crate::services::mcp_dispatch::to_codex_config(mcp_map)
+    };
+    CodexLaunch {
+        args,
+        thread_config: (!config.is_empty()).then_some(Value::Object(config)),
+    }
+}
+
+/// What a new thread is opened with.
+struct ThreadOpen<'a> {
+    session_id: &'a str,
+    cwd: &'a str,
+    sandbox: &'a str,
+    approval: &'a str,
+    model: Option<&'a str>,
+    /// The launch's `thread/start` config: the MCP servers.
+    config: Option<Value>,
+}
+
+/// The V2 handshake on a started app-server, up to its thread: initialize,
+/// the `initialized` notification, a signed-out check, then `thread/start`
+/// with `open.config`. Returns the thread id.
+async fn open_thread(client: &CodexClient, open: ThreadOpen<'_>) -> Result<String> {
+    let session_id = open.session_id;
+    tracing::info!(target: "codex", %session_id, "codex: initialize START");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        client.initialize("fleet", "0.1.0", Some("Fleet"), None),
+    )
+    .await
+    .map_err(|_| {
+        anyhow!(
+            "Codex initialize timed out after {INIT_TIMEOUT_SECS}s. Try again, or run `codex app-server --listen stdio://` manually to debug."
+        )
+    })??;
+    tracing::info!(target: "codex", %session_id, "codex: initialize OK");
+    client.send_initialized().await?;
+    // Ask before starting a turn: a signed-out Codex otherwise fails
+    // mid-turn with a raw 401.
+    if let Ok(Ok(account)) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.call("account/read", json!({ "refreshToken": false })),
+    )
+    .await
+    {
+        if codex_signed_out(&account) {
+            return Err(anyhow!(CODEX_NOT_LOGGED_IN));
+        }
+    }
+    tracing::info!(target: "codex", %session_id, "codex: initialized notification sent, thread/start START");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
+        client.thread_start(
+            open.cwd,
+            open.sandbox,
+            open.approval,
+            open.model,
+            open.config,
+        ),
+    )
+    .await
+    .map_err(|_| anyhow!("Codex thread/start timed out after {INIT_TIMEOUT_SECS}s."))?
+}
+
 impl CodexBridge {
     pub fn new(
         session_id: impl Into<String>,
@@ -266,9 +421,8 @@ impl CodexBridge {
         // Apply the user-selected sandbox override when it's one of the three
         // known Codex sandbox values. Unknown strings fall back to the derived
         // value so we never pass garbage to the codex CLI.
-        const KNOWN_SANDBOXES: &[&str] = &["read-only", "workspace-write", "danger-full-access"];
         let sandbox: &str = match self.sandbox.as_deref() {
-            Some(s) if KNOWN_SANDBOXES.contains(&s) => s,
+            Some(s) if crate::providers::capabilities::CODEX_SANDBOXES.contains(&s) => s,
             Some(unknown) => {
                 tracing::warn!(
                     target: "codex",
@@ -313,41 +467,32 @@ impl CodexBridge {
         // would attach it to the docker client instead of to the process
         // inside. That failure is silent — the agent just runs without its
         // key — which makes it the worst one available here.
-        let mut args: Vec<String> = vec![
-            "app-server".to_string(),
-            "--listen".to_string(),
-            "stdio://".to_string(),
-        ];
         let mut envs: Vec<(String, String)> = Vec::new();
         if let Some(ref url) = base_url_override {
             envs.push(("OPENAI_BASE_URL".to_string(), url.clone()));
         }
-        let codex_effort = effort_to_codex(&self.effort);
-        if !codex_effort.is_empty() {
-            args.push("-c".to_string());
-            args.push(format!("model_reasoning_effort={codex_effort}"));
-        }
-        // Materialize the merged MCP map (user registry + fleet
-        // builtins) into Codex `-c mcp_servers.<n>.X=<toml>` args.
-        // Logged so a missing fleet_dispatch on a non-staff session is
-        // visible without strace-ing the spawn.
+        // The merged MCP map (user registry + fleet builtins). Logged so a
+        // missing fleet_dispatch on a non-staff session is visible without
+        // strace-ing the spawn.
         let mcp_map = crate::services::mcp_dispatch::build_merged_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),
         );
-        let mcp_args = crate::services::mcp_dispatch::to_codex_cli_args(&mcp_map);
+        let launch = codex_launch(&self.effort, &mcp_map, in_container, &preflight.args);
         tracing::info!(
             target: "codex",
             session_id = %self.session_id,
             is_staff = self.is_staff,
             agent_template = self.agent_template.as_deref().unwrap_or(""),
+            in_container,
             mcp_mounted = ?mcp_map.keys().collect::<Vec<_>>(),
-            mcp_arg_count = mcp_args.len(),
-            "codex MCP args built"
+            "codex MCP servers built (none are sent to a container turn)"
         );
-        args.extend(mcp_args.iter().cloned());
-        args.extend(preflight.args.iter().cloned());
+        let CodexLaunch {
+            args,
+            thread_config,
+        } = launch;
         let cwd_raw = if self.project_path.is_empty() {
             std::env::var("USERPROFILE")
                 .or_else(|_| std::env::var("HOME"))
@@ -384,6 +529,9 @@ impl CodexBridge {
                 pipe_stdin: true,
             },
         )?;
+        // The bridge (and with it this handle) lives for one turn: without
+        // this the app-server and its MCP sidecars outlived every turn.
+        cmd.kill_on_drop(true);
 
         let mut proc = cmd.spawn().map_err(|e| {
             anyhow!(
@@ -434,39 +582,20 @@ impl CodexBridge {
                 let handler = perm_handler.clone();
                 Box::pin(async move {
                     if bypass {
-                        // Approval shape varies per method; the safest
-                        // shared shape is `{ decision: "approved" }`.
-                        return Ok(serde_json::json!({ "decision": "approved" }));
+                        return Ok(approval_response(&method, &params, true));
                     }
                     if let Some(h) = handler {
                         let approved = h(method.clone(), params.clone()).await;
-                        let decision = if approved { "approved" } else { "denied" };
-                        return Ok(serde_json::json!({ "decision": decision }));
+                        return Ok(approval_response(&method, &params, approved));
                     }
                     tracing::warn!(
                         target: "codex.approval",
                         "auto-denied approval for {method} — no permission_handler wired"
                     );
-                    Ok(serde_json::json!({ "decision": "denied" }))
+                    Ok(approval_response(&method, &params, false))
                 })
             }))
             .await;
-
-        // V2 handshake: initialize → initialized notification → thread/start.
-        tracing::info!(target: "codex", session_id = %self.session_id, "codex: initialize START");
-        tokio::time::timeout(
-            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-            client.initialize("fleet", "0.1.0", Some("Fleet"), None),
-        )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "Codex initialize timed out after {INIT_TIMEOUT_SECS}s. Try again, or run `codex app-server --listen stdio://` manually to debug."
-            )
-        })??;
-        tracing::info!(target: "codex", session_id = %self.session_id, "codex: initialize OK");
-        client.send_initialized().await?;
-        tracing::info!(target: "codex", session_id = %self.session_id, "codex: initialized notification sent, thread/start START");
 
         // What codex is TOLD about itself, which is not what we told docker.
         //
@@ -491,18 +620,18 @@ impl CodexBridge {
                 "codex: container replaces the CLI sandbox — Landlock/Seatbelt are unavailable inside"
             );
         }
-        let thread_id = tokio::time::timeout(
-            std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-            client.thread_start(
-                &agent_cwd,
-                effective_sandbox,
+        let thread_id = open_thread(
+            &client,
+            ThreadOpen {
+                session_id: &self.session_id,
+                cwd: &agent_cwd,
+                sandbox: effective_sandbox,
                 approval,
-                self.model_name.as_deref(),
-                None,
-            ),
+                model: self.model_name.as_deref(),
+                config: thread_config,
+            },
         )
-        .await
-        .map_err(|_| anyhow!("Codex thread/start timed out after {INIT_TIMEOUT_SECS}s."))??;
+        .await?;
         tracing::info!(target: "codex", session_id = %self.session_id, thread_id = %thread_id, "codex: thread/start OK — bridge READY");
 
         let model_label = self
@@ -593,9 +722,11 @@ impl CodexBridge {
             if let Some(fut) = cold_starter {
                 if let Err(e) = fut.await {
                     let _ = bridge_tx
-                        .send(BridgeEvent::Error {
-                            error: format!("Codex start-up failed: {e}"),
-                        })
+                        .send(BridgeEvent::sign_in_or_error(
+                            "codex-cli",
+                            &e.to_string(),
+                            format!("Codex start-up failed: {e}"),
+                        ))
                         .await;
                     let _ = bridge_tx
                         .send(BridgeEvent::Status {
@@ -693,9 +824,15 @@ impl CodexBridge {
                         let tx = tx_err.clone();
                         let flag = err_flag.clone();
                         Box::pin(async move {
-                            if let Some(msg) = extract_codex_error(&params) {
+                            // Codex retries this one itself; reporting it
+                            // would show a transient blip as the turn's
+                            // failure and hide the real error, if any.
+                            if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
+                                return;
+                            }
+                            if let Some(ev) = codex_failure_event(&params) {
                                 if !flag.swap(true, Ordering::SeqCst) {
-                                    let _ = tx.send(BridgeEvent::Error { error: msg }).await;
+                                    let _ = tx.send(ev).await;
                                 }
                             }
                         })
@@ -778,9 +915,9 @@ impl CodexBridge {
                             tracing::info!(target: "codex", session_id = %sid_log, "codex: turn/completed received");
                             // A failed turn carries `turn.error`; surface it if
                             // the dedicated `error` notification didn't already.
-                            if let Some(msg) = params.get("turn").and_then(extract_codex_error) {
+                            if let Some(ev) = params.get("turn").and_then(codex_failure_event) {
                                 if !flag.swap(true, Ordering::SeqCst) {
-                                    let _ = tx.send(BridgeEvent::Error { error: msg }).await;
+                                    let _ = tx.send(ev).await;
                                 }
                             }
                             accumulate_usage(&acc, &params).await;
@@ -875,24 +1012,39 @@ impl CodexBridge {
             };
             tracing::info!(target: "codex", session_id = %session_id, turn_start_ok = turn_res.is_ok(), "codex: turn/start returned — waiting for turn/completed");
 
-            // Wait for turn/completed, abort, or a 90s ceiling. The old
-            // 5-minute ceiling left back-to-back sends frozen for the
-            // entire ceiling when Codex's app-server hung mid-turn,
-            // since the queued send couldn't drain until the in-flight
-            // turn's run_send_flow returned. 90s is generous for the
-            // model's actual response time but short enough that a
-            // truly hung app-server doesn't lock the session out for
-            // five whole minutes.
-            tokio::select! {
-                _ = turn_done.notified() => {}
-                _ = tokio::time::sleep(std::time::Duration::from_secs(90)) => {
-                    tracing::warn!(
-                        target: "codex",
-                        session_id = %session_id,
-                        "codex: turn/completed never fired within 90s — emitting Status:done so the session unlocks"
-                    );
+            // Wait for turn/completed, abort, the app-server going away, or
+            // a long silence. A wall-clock ceiling (it was 90 s) declared
+            // long turns done while Codex was still running tests or
+            // waiting on an approval, and its output was then lost. The
+            // idle clock restarts with every frame Codex sends and stands
+            // still while an approval waits on the user. Nothing to wait
+            // for if turn/start itself failed.
+            if turn_res.is_ok() {
+                loop {
+                    tokio::select! {
+                        _ = turn_done.notified() => break,
+                        _ = wait_aborted(aborted.clone()) => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                            if !client.is_running().await {
+                                tracing::warn!(
+                                    target: "codex",
+                                    session_id = %session_id,
+                                    "codex: app-server exited before turn/completed"
+                                );
+                                break;
+                            }
+                            if client.idle_for() >= CODEX_TURN_IDLE_LIMIT {
+                                tracing::warn!(
+                                    target: "codex",
+                                    session_id = %session_id,
+                                    idle_secs = CODEX_TURN_IDLE_LIMIT.as_secs(),
+                                    "codex: no frame from the app-server for too long — ending the turn so the session unlocks"
+                                );
+                                break;
+                            }
+                        }
+                    }
                 }
-                _ = wait_aborted(aborted.clone()) => {}
             }
 
             // the windows after this turn's use, before `done` closes the turn's stream
@@ -937,11 +1089,15 @@ impl CodexBridge {
             }
 
             if let Err(e) = turn_res {
-                let _ = bridge_tx
-                    .send(BridgeEvent::Error {
-                        error: format!("Codex turn/start failed: {e}"),
-                    })
-                    .await;
+                if !error_emitted.swap(true, Ordering::SeqCst) {
+                    let _ = bridge_tx
+                        .send(BridgeEvent::sign_in_or_error(
+                            "codex-cli",
+                            &e.to_string(),
+                            format!("Codex turn/start failed: {e}"),
+                        ))
+                        .await;
+                }
             }
 
             let _ = bridge_tx
@@ -1037,9 +1193,6 @@ impl UsageAcc {
     }
 }
 
-/// Fold whichever shape Codex sent (V2's `tokenUsage.last` /
-/// `tokenUsage.total` or a flat `usage`/root payload) into the per-turn
-/// accumulator. Faithful with Python's `_accumulate_usage`.
 /// How full the thread's context window is, from `thread/tokenUsage/updated`: the last request's
 /// tokens (reasoning is not kept in the context) against `modelContextWindow`.
 fn context_of(params: &Value) -> Option<(u64, u64)> {
@@ -1095,52 +1248,41 @@ async fn read_usage(client: &Arc<CodexClient>, tx: &mpsc::Sender<BridgeEvent>, w
     }
 }
 
+/// Fold one usage report into the per-turn accumulator, from exactly one
+/// source: V2's `tokenUsage.last` (this request), else a flat `usage`, else
+/// the payload itself. V2 sends `last` and the running `total` together on
+/// every update; adding both (and the root) counted each request several
+/// times over.
 async fn accumulate_usage(acc: &Arc<Mutex<UsageAcc>>, params: &Value) {
+    let src = params
+        .get("tokenUsage")
+        .and_then(|t| t.get("last"))
+        .filter(|v| v.is_object())
+        .or_else(|| params.get("usage").filter(|v| v.is_object()))
+        .unwrap_or(params);
+    if !src.is_object() {
+        return;
+    }
+    let first = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| src.get(*k).and_then(Value::as_u64))
+    };
     let mut guard = acc.lock().await;
-    let candidates: Vec<&Value> = vec![
-        params,
-        params.get("usage").unwrap_or(&Value::Null),
-        params
-            .get("tokenUsage")
-            .and_then(|t| t.get("last"))
-            .unwrap_or(&Value::Null),
-        params
-            .get("tokenUsage")
-            .and_then(|t| t.get("total"))
-            .unwrap_or(&Value::Null),
-    ];
-    for src in candidates {
-        if !src.is_object() {
-            continue;
-        }
-        for key in ["inputTokens", "input_tokens"] {
-            if let Some(v) = src.get(key).and_then(|v| v.as_u64()) {
-                guard.input_tokens += v;
-                break;
-            }
-        }
-        for key in ["outputTokens", "output_tokens"] {
-            if let Some(v) = src.get(key).and_then(|v| v.as_u64()) {
-                guard.output_tokens += v;
-                break;
-            }
-        }
-        for key in [
-            "cachedInputTokens",
-            "cached_input_tokens",
-            "cache_read_tokens",
-        ] {
-            if let Some(v) = src.get(key).and_then(|v| v.as_u64()) {
-                guard.cache_read_tokens += v;
-                break;
-            }
-        }
-        for key in ["reasoningOutputTokens", "reasoning_output_tokens"] {
-            if let Some(v) = src.get(key).and_then(|v| v.as_u64()) {
-                guard.output_tokens += v;
-                break;
-            }
-        }
+    if let Some(v) = first(&["inputTokens", "input_tokens"]) {
+        guard.input_tokens += v;
+    }
+    if let Some(v) = first(&["outputTokens", "output_tokens"]) {
+        guard.output_tokens += v;
+    }
+    if let Some(v) = first(&[
+        "cachedInputTokens",
+        "cached_input_tokens",
+        "cache_read_tokens",
+    ]) {
+        guard.cache_read_tokens += v;
+    }
+    if let Some(v) = first(&["reasoningOutputTokens", "reasoning_output_tokens"]) {
+        guard.output_tokens += v;
     }
 }
 
@@ -1164,9 +1306,8 @@ fn item_to_tool_start(params: &Value) -> Option<(String, String, Value)> {
         return None;
     }
     let name = kind_to_tool_name(kind).to_string();
-    let input = item
-        .get("input")
-        .cloned()
+    let input = v2_tool_input(kind, item)
+        .or_else(|| item.get("input").cloned())
         .or_else(|| item.get("params").cloned())
         .or_else(|| item.get("arguments").cloned())
         .unwrap_or_else(|| Value::Object(Default::default()));
@@ -1313,15 +1454,29 @@ fn item_to_tool_end(params: &Value) -> Option<(String, String, bool)> {
         .get("status")
         .and_then(|v| v.as_str())
         .unwrap_or("completed");
-    let is_error = status == "failed" || status == "error";
+    let exit_failed = item
+        .get("exitCode")
+        .and_then(|v| v.as_i64())
+        .is_some_and(|code| code != 0);
+    let is_error = matches!(status, "failed" | "error" | "declined") || exit_failed;
     let output = item
-        .get("output")
+        .get("aggregatedOutput")
         .and_then(|v| v.as_str())
         .map(String::from)
         .or_else(|| {
-            item.get("result")
+            item.get("output")
                 .and_then(|v| v.as_str())
                 .map(String::from)
+        })
+        .or_else(|| {
+            // An MCP call's `result` (or `error`) is an object, not text.
+            item.get("result")
+                .or_else(|| item.get("error"))
+                .filter(|v| !v.is_null())
+                .map(|v| match v.as_str() {
+                    Some(text) => text.to_string(),
+                    None => v.to_string(),
+                })
         })
         .or_else(|| {
             item.get("content")
@@ -1332,9 +1487,215 @@ fn item_to_tool_end(params: &Value) -> Option<(String, String, bool)> {
     Some((id, output, is_error))
 }
 
+/// The reply to one of the app-server's approval requests. Each method has
+/// its own vocabulary (codex app-server protocol schema): the V2 command and
+/// file-change approvals take `accept`/`decline` and reject anything else
+/// ("unknown variant `approved`"), so the approved command never ran; the
+/// permissions approval grants a profile; only the legacy
+/// `execCommandApproval`/`applyPatchApproval` take `approved`/`denied`.
+fn approval_response(method: &str, params: &Value, approved: bool) -> Value {
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            json!({ "decision": if approved { "accept" } else { "decline" } })
+        }
+        // Grant exactly what was asked for, for this turn; deny = grant nothing.
+        "item/permissions/requestApproval" => {
+            if approved {
+                let requested = params.get("permissions").cloned().unwrap_or(json!({}));
+                json!({ "permissions": requested, "scope": "turn" })
+            } else {
+                json!({ "permissions": {} })
+            }
+        }
+        _ => json!({ "decision": if approved { "approved" } else { "denied" } }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's MCP servers as Codex gets them: a fleet sidecar (the
+    /// internal secret and session id in its env), a remote server with
+    /// an OAuth bearer, and a user's stdio server with a key in its args
+    /// and its env.
+    fn mcp_map_with_secrets() -> std::collections::BTreeMap<String, Value> {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "fleet_memory".to_string(),
+            crate::services::mcp_dispatch::builtin_mcp_config("fleet_memory", "sess-7f3a").unwrap(),
+        );
+        map.insert(
+            "notion".to_string(),
+            json!({
+                "type": "http",
+                "url": "https://mcp.notion.example/mcp",
+                "headers": { "Authorization": "Bearer oauth-tok-123" }
+            }),
+        );
+        map.insert(
+            "local".to_string(),
+            json!({
+                "type": "stdio",
+                "command": "node",
+                "args": ["server.js", "--token", "arg-secret-456"],
+                "env": { "API_KEY": "env-secret-789" }
+            }),
+        );
+        map
+    }
+
+    #[test]
+    fn no_mcp_secret_reaches_the_codex_command_line() {
+        let secret = crate::services::internal_auth::internal_secret();
+        let launch = codex_launch("high", &mcp_map_with_secrets(), false, &[]);
+        // The failure message names which value leaked, never the value.
+        for (name, needle) in [
+            ("the internal secret", secret),
+            ("the session id", "sess-7f3a"),
+            ("the OAuth bearer", "oauth-tok-123"),
+            ("a stdio arg", "arg-secret-456"),
+            ("a stdio env value", "env-secret-789"),
+        ] {
+            assert!(
+                !launch.args.iter().any(|a| a.contains(needle)),
+                "{name} is on the command line"
+            );
+        }
+        // The servers still reach codex, whole, through thread/start.
+        let cfg = launch
+            .thread_config
+            .expect("thread/start carries the servers");
+        assert_eq!(
+            cfg["mcp_servers.fleet_memory.env"]["FLEETIFY_INTERNAL_SECRET"],
+            secret
+        );
+        assert_eq!(
+            cfg["mcp_servers.fleet_memory.env"]["FLEETIFY_SESSION_ID"],
+            "sess-7f3a"
+        );
+        assert_eq!(
+            cfg["mcp_servers.notion.http_headers"]["Authorization"],
+            "Bearer oauth-tok-123"
+        );
+        assert_eq!(
+            cfg["mcp_servers.notion.url"],
+            "https://mcp.notion.example/mcp"
+        );
+        assert_eq!(
+            cfg["mcp_servers.local.args"],
+            json!(["server.js", "--token", "arg-secret-456"])
+        );
+        assert_eq!(cfg["mcp_servers.local.env"]["API_KEY"], "env-secret-789");
+        assert_eq!(cfg["mcp_servers.local.command"], "node");
+        // What stays on the command line.
+        assert_eq!(
+            launch.args,
+            [
+                "app-server",
+                "--listen",
+                "stdio://",
+                "-c",
+                "model_reasoning_effort=high"
+            ]
+        );
+    }
+
+    /// A stand-in app-server on in-memory pipes: answers initialize,
+    /// account/read (signed in) and thread/start, and hands back the
+    /// thread/start params.
+    async fn fake_app_server(client: &CodexClient) -> tokio::task::JoinHandle<Option<Value>> {
+        use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (to_agent_r, to_agent_w) = duplex(1 << 16);
+        let (mut to_client_w, to_client_r) = duplex(1 << 16);
+        client.attach(to_client_r, to_agent_w).await.unwrap();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(to_agent_r);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap() == 0 {
+                    return None;
+                }
+                let msg: Value = serde_json::from_str(line.trim()).unwrap();
+                // A notification (`initialized`) gets no reply.
+                let Some(id) = msg.get("id").cloned() else {
+                    continue;
+                };
+                let method = msg["method"].as_str().unwrap_or_default().to_string();
+                let result = match method.as_str() {
+                    "initialize" => json!({ "userAgent": "codex/0" }),
+                    "account/read" => {
+                        json!({ "account": { "type": "chatgpt" }, "requiresOpenaiAuth": true })
+                    }
+                    "thread/start" => json!({ "thread": { "id": "thread-1" } }),
+                    other => panic!("unexpected request {other}"),
+                };
+                let mut reply =
+                    serde_json::to_vec(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                        .unwrap();
+                reply.push(b'\n');
+                to_client_w.write_all(&reply).await.unwrap();
+                to_client_w.flush().await.unwrap();
+                if method == "thread/start" {
+                    return Some(msg["params"].clone());
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn startup_sends_the_mcp_servers_in_thread_start() {
+        let client = CodexClient::new();
+        let server = fake_app_server(&client).await;
+        let launch = codex_launch("high", &mcp_map_with_secrets(), false, &[]);
+        let config = launch.thread_config.clone().expect("servers to send");
+
+        let thread_id = open_thread(
+            &client,
+            ThreadOpen {
+                session_id: "s",
+                cwd: "/work",
+                sandbox: "workspace-write",
+                approval: "on-request",
+                model: None,
+                config: launch.thread_config,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(thread_id, "thread-1");
+        let params = server.await.unwrap().expect("thread/start was sent");
+        assert_eq!(params["config"], config);
+        assert_eq!(
+            params["config"]["mcp_servers.fleet_memory.env"]["FLEETIFY_INTERNAL_SECRET"],
+            crate::services::internal_auth::internal_secret()
+        );
+        assert_eq!(params["cwd"], "/work");
+        client.shutdown().await;
+    }
+
+    #[test]
+    fn a_container_launch_mounts_no_mcp_servers() {
+        let extra = vec!["-c".to_string(), "x=1".to_string()];
+        let launch = codex_launch("high", &mcp_map_with_secrets(), true, &extra);
+        assert!(
+            launch.thread_config.is_none(),
+            "a container turn gets no MCP servers: {:?}",
+            launch.thread_config
+        );
+        let secret = crate::services::internal_auth::internal_secret();
+        assert!(!launch.args.iter().any(|a| a.contains(secret)));
+        assert!(launch.args.ends_with(&extra));
+    }
+
+    #[test]
+    fn a_launch_with_no_mcp_servers_sends_no_thread_config() {
+        let launch = codex_launch("", &Default::default(), false, &[]);
+        assert!(launch.thread_config.is_none());
+        assert_eq!(launch.args, ["app-server", "--listen", "stdio://"]);
+    }
 
     #[test]
     fn token_usage_says_how_full_the_context_is() {
@@ -1392,6 +1753,51 @@ mod tests {
         // No error → None (successful turn: `turn.error` absent or null).
         assert_eq!(extract_codex_error(&json!({ "turn": {} })), None);
         assert_eq!(extract_codex_error(&json!({ "error": null })), None);
+    }
+
+    #[test]
+    fn unauthorized_codex_errors_ask_for_a_sign_in() {
+        let p = json!({
+            "error": {
+                "message": "{\"error\":{\"message\":\"Your authentication token has expired. Please try signing in again.\"}}",
+                "codexErrorInfo": "unauthorized"
+            }
+        });
+        match codex_failure_event(&p) {
+            Some(BridgeEvent::LoginRequired { provider, detail }) => {
+                assert_eq!(provider, "codex-cli");
+                assert!(detail.unwrap().contains("signing in again"));
+            }
+            other => panic!(
+                "expected LoginRequired, got {:?}",
+                other.map(|e| e.to_json())
+            ),
+        }
+        // Any other failure stays an error.
+        let p = json!({ "error": { "message": "boom", "codexErrorInfo": "other" } });
+        assert!(matches!(
+            codex_failure_event(&p),
+            Some(BridgeEvent::Error { .. })
+        ));
+        assert!(codex_failure_event(&json!({ "turn": {} })).is_none());
+    }
+
+    #[test]
+    fn account_read_reports_a_signed_out_codex() {
+        // Shapes from codex 0.137's app-server, signed out and signed in.
+        assert!(codex_signed_out(
+            &json!({ "account": null, "requiresOpenaiAuth": true })
+        ));
+        assert!(!codex_signed_out(&json!({
+            "account": { "type": "chatgpt", "planType": "free" },
+            "requiresOpenaiAuth": true
+        })));
+        // A provider that needs no OpenAI login, or an unknown shape.
+        assert!(!codex_signed_out(
+            &json!({ "account": null, "requiresOpenaiAuth": false })
+        ));
+        assert!(!codex_signed_out(&json!({})));
+        assert!(crate::bridges::acp::is_sign_in_error(CODEX_NOT_LOGGED_IN));
     }
 
     #[test]
@@ -1630,6 +2036,70 @@ mod tests {
         assert_eq!(g.cache_read_tokens, 11);
     }
 
+    /// Regression: every `thread/tokenUsage/updated` carries both `last`
+    /// (this request) and `total` (the running sum), and both were added,
+    /// so a turn's cost grew with every request in it.
+    #[tokio::test]
+    async fn a_token_usage_update_is_counted_once_from_its_last_breakdown() {
+        let acc = Arc::new(Mutex::new(UsageAcc::default()));
+        for (last_in, total_in) in [(100, 100), (40, 140)] {
+            let update = json!({
+                "threadId": "t", "turnId": "u",
+                "tokenUsage": {
+                    "last": { "inputTokens": last_in, "outputTokens": 10,
+                              "cachedInputTokens": 0, "reasoningOutputTokens": 0,
+                              "totalTokens": last_in + 10 },
+                    "total": { "inputTokens": total_in, "outputTokens": 20,
+                               "cachedInputTokens": 0, "reasoningOutputTokens": 0,
+                               "totalTokens": total_in + 20 }
+                }
+            });
+            accumulate_usage(&acc, &update).await;
+        }
+        let g = acc.lock().await.clone();
+        assert_eq!(g.input_tokens, 140);
+        assert_eq!(g.output_tokens, 20);
+    }
+
+    #[test]
+    fn a_v2_command_execution_item_fills_its_card() {
+        let started = json!({"item": {
+            "type": "commandExecution", "id": "c1", "command": "cargo test",
+            "cwd": "/repo", "commandActions": [], "status": "inProgress"
+        }});
+        let (id, name, input) = item_to_tool_start(&started).unwrap();
+        assert_eq!((id.as_str(), name.as_str()), ("c1", "Bash"));
+        assert_eq!(input, json!({"command": "cargo test", "cwd": "/repo"}));
+
+        let failed = json!({"item": {
+            "type": "commandExecution", "id": "c1", "command": "cargo test",
+            "cwd": "/repo", "commandActions": [], "status": "completed",
+            "exitCode": 101, "aggregatedOutput": "test result: FAILED"
+        }});
+        assert_eq!(
+            item_to_tool_end(&failed).unwrap(),
+            ("c1".to_string(), "test result: FAILED".to_string(), true)
+        );
+        let declined = json!({"item": {
+            "type": "commandExecution", "id": "c2", "command": "rm -rf x",
+            "cwd": "/repo", "commandActions": [], "status": "declined"
+        }});
+        assert!(item_to_tool_end(&declined).unwrap().2);
+    }
+
+    #[test]
+    fn an_mcp_tool_call_shows_as_a_card_with_its_result() {
+        let done = json!({"item": {
+            "type": "mcpToolCall", "id": "m1", "server": "fleet_memory", "tool": "recall",
+            "arguments": {"q": "x"}, "status": "completed", "result": {"content": []}
+        }});
+        let (_, input) = item_to_tool_start(&done).map(|(i, _, v)| (i, v)).unwrap();
+        assert_eq!(input, json!({"q": "x"}));
+        let (_, output, is_error) = item_to_tool_end(&done).unwrap();
+        assert_eq!(output, r#"{"content":[]}"#);
+        assert!(!is_error);
+    }
+
     #[test]
     fn item_to_tool_start_extracts_tool_kind_items() {
         let p = json!({
@@ -1739,5 +2209,49 @@ mod tests {
         });
         let (_, _, is_error) = item_to_tool_end(&p_fail).unwrap();
         assert!(is_error);
+    }
+
+    #[test]
+    fn approval_replies_use_each_methods_own_vocabulary() {
+        let none = json!({});
+        for (method, approved, want) in [
+            (
+                "item/commandExecution/requestApproval",
+                true,
+                json!({"decision": "accept"}),
+            ),
+            (
+                "item/commandExecution/requestApproval",
+                false,
+                json!({"decision": "decline"}),
+            ),
+            (
+                "item/fileChange/requestApproval",
+                true,
+                json!({"decision": "accept"}),
+            ),
+            (
+                "item/fileChange/requestApproval",
+                false,
+                json!({"decision": "decline"}),
+            ),
+            ("execCommandApproval", true, json!({"decision": "approved"})),
+            ("applyPatchApproval", false, json!({"decision": "denied"})),
+        ] {
+            assert_eq!(approval_response(method, &none, approved), want, "{method}");
+        }
+    }
+
+    #[test]
+    fn a_permissions_approval_grants_what_was_requested_for_the_turn() {
+        let params = json!({"permissions": {"network": {"enabled": true}}});
+        assert_eq!(
+            approval_response("item/permissions/requestApproval", &params, true),
+            json!({"permissions": {"network": {"enabled": true}}, "scope": "turn"})
+        );
+        assert_eq!(
+            approval_response("item/permissions/requestApproval", &params, false),
+            json!({"permissions": {}})
+        );
     }
 }

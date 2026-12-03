@@ -1,12 +1,21 @@
 import { create } from "zustand";
-import type { ChatMessage, ContentBlock } from "@/types/chat";
+import type { ChatMessage, CliLoginBlock, ContentBlock } from "@/types/chat";
+import type { Attachment } from "@/components/chat/chat-input";
 import { COMPOSER_CHAT_KEY } from "@/stores/composer-chat-key";
 
 export interface PermissionRequest {
   id: string;
   tool_name: string;
   tool_description?: string;
+  /** What the user approves: the command, path or raw input, in full. */
   command: string;
+  /** The input the tool runs with, when the backend sent it. */
+  input?: unknown;
+  /** Whether the card offers "Always allow": the backend's decision
+   *  (`can_always_allow` on `tool_permission_request`, read through
+   *  `canAlwaysAllow`). Absent means yes. An "Always allow" covers the tool
+   *  plus this exact command or path, never the tool alone. */
+  can_always_allow?: boolean;
   /** Wall-clock millis at which the request was registered. Captured
    *  ONCE in setPermissionRequest so any consumer rendering relative
    *  time ("3s ago", "1m ago") gets a stable origin. Without this,
@@ -293,6 +302,13 @@ export interface DispatchPreview {
   autoWoken?: boolean;
 }
 
+/** What a composer gets back when its send was refused: the text as it was
+ *  sent, and the files that went with it. */
+export interface RestoreDraft {
+  text: string;
+  attachments?: Attachment[];
+}
+
 interface ChatState {
   sessions: Record<string, SessionChatState>;
   /** Per-target dispatch live previews — see DispatchPreview. */
@@ -305,6 +321,10 @@ interface ChatState {
   /** Per-session runtime slash commands advertised by the agent (OpenCode),
    *  keyed by session id. Merged into the composer's slash menu. */
   dynamicCommands: Record<string, { name: string; description: string }[]>;
+  /** A message the backend refused to take, per session, on its way back
+   *  to that session's composer (see `external_open` in ws-manager). The
+   *  composer takes it when it is on screen, or the next time it is. */
+  restoreDrafts: Record<string, RestoreDraft>;
 
   ensureSession: (sessionId: string) => void;
   getSession: (sessionId: string) => SessionChatState;
@@ -347,6 +367,13 @@ interface ChatState {
     sessionId: string,
     commands: { name: string; description: string }[],
   ) => void;
+
+  /** Hold `draft` for the session's composer. A draft already held for it
+   *  is replaced. */
+  setRestoreDraft: (sessionId: string, draft: RestoreDraft) => void;
+  /** The draft held for the session, which is no longer held after this
+   *  call. `undefined` when there is none. */
+  takeRestoreDraft: (sessionId: string) => RestoreDraft | undefined;
 
   setMessages: (sessionId: string, messages: ChatMessage[]) => void;
   addMessage: (sessionId: string, message: ChatMessage) => void;
@@ -556,6 +583,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   dispatchPreviews: {},
   dynamicModels: {},
   dynamicCommands: {},
+  restoreDrafts: {},
 
   ensureSession: (sessionId) =>
     set((state) =>
@@ -572,13 +600,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // will fall through to EMPTY_SESSION — same shape, no leaked state.
       // Also evict any dispatchPreview keyed by this id (typically only
       // present when this session was a dispatch target).
-      if (!state.sessions[sessionId] && !state.dispatchPreviews[sessionId]) {
+      // A draft on its way back to this session's composer goes too: there
+      // is no composer left to take it.
+      if (!state.sessions[sessionId] && !state.dispatchPreviews[sessionId] && !state.restoreDrafts[sessionId]) {
         return state;
       }
       const { [sessionId]: _gone, ...rest } = state.sessions;
       const { [sessionId]: _alsoGone, ...restPreviews } = state.dispatchPreviews;
-      void _gone; void _alsoGone;
-      return { sessions: rest, dispatchPreviews: restPreviews };
+      const { [sessionId]: _draftGone, ...restDrafts } = state.restoreDrafts;
+      void _gone; void _alsoGone; void _draftGone;
+      return { sessions: rest, dispatchPreviews: restPreviews, restoreDrafts: restDrafts };
     }),
 
   evictInactive: (keepIds) =>
@@ -675,6 +706,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
         [sessionId]: commands,
       },
     })),
+
+  setRestoreDraft: (sessionId, draft) =>
+    set((state) => ({ restoreDrafts: { ...state.restoreDrafts, [sessionId]: draft } })),
+
+  takeRestoreDraft: (sessionId) => {
+    const draft = get().restoreDrafts[sessionId];
+    if (!draft) return undefined;
+    set((state) => {
+      const { [sessionId]: _taken, ...rest } = state.restoreDrafts;
+      void _taken;
+      return { restoreDrafts: rest };
+    });
+    return draft;
+  },
 
   setMessages: (sessionId, messages) =>
     set((state) => {
@@ -1280,6 +1325,23 @@ export const selectSession = (sessionId: string | null | undefined) =>
   (state: ChatState): SessionChatState =>
     (sessionId && state.sessions[sessionId]) || EMPTY_SESSION;
 
+/** How the id of a message that exists only in the renderer starts: an error
+ *  bubble, a sign-in card, a welcome, a folder warning and the attempt it
+ *  answers. The backend stores none of them. */
+const RENDERER_ONLY_ID_PREFIXES = ["error-", "auth-required-", "cli-login-", "welcome-", "warn-", "attempt-"];
+
+/** Does this message exist only in the renderer? No page of stored messages
+ *  can hold it then, so whoever replaces a chat's messages with fetched ones
+ *  and means to keep it has to carry it over.
+ *
+ *  A bubble drawn for a live turn is not one of these: its id is made up
+ *  here too, but a stored message stands for it and comes with the page
+ *  under another id. Nor is a `pending-` dispatch card, which `setMessages`
+ *  carries over by a rule of its own. */
+export function isRendererOnlyMessage(m: Pick<ChatMessage, "id">): boolean {
+  return RENDERER_ONLY_ID_PREFIXES.some((prefix) => m.id.startsWith(prefix));
+}
+
 /** Surface an error as a red message-bubble inside the session's chat.
  *  Replaces the retired toast/notification system for failures the user
  *  needs to see (Create PR errors, branch op errors, WS task failures,
@@ -1330,26 +1392,73 @@ export function pushChatAuthRequired(
 }
 
 /**
- * Push a CLI-login recovery card into the session's transcript. Used when the
- * bridge emits `login_required` (e.g. Grok's `session/new` `-32000
- * Authentication required`). The renderer's GrokLoginCard looks for
- * ContentBlock.type === "grok_login", runs `<bin> login` in a PTY, and resumes
- * the original prompt on success. De-dupes: a still-pending card for the same
- * session is left in place rather than stacking a second one.
+ * Push a sign-in card into the session's transcript: the session's CLI agent
+ * isn't signed in (the backend's `login_required` event). CliLoginCard looks
+ * for ContentBlock.type === "cli_login", signs the agent in and resumes the
+ * original prompt. A card for the same agent that is still waiting is left in
+ * place rather than stacking a second one; a finished one doesn't block a
+ * new card (the login can lapse again later in the session).
  */
-export function pushGrokLogin(sessionId: string, provider: string): void {
-  if (!sessionId) return;
+export function pushCliLogin(
+  sessionId: string,
+  args: {
+    provider: string;
+    detail?: string;
+    accountId?: string;
+    loginKind?: CliLoginBlock["login_kind"];
+  },
+): void {
+  if (!sessionId || !args.provider) return;
   const messages = useChatStore.getState().sessions[sessionId]?.messages;
-  const hasPending = messages?.some((m) =>
-    m.content.some((c) => c.type === "grok_login"),
+  const waiting = messages?.some((m) =>
+    m.content.some(
+      (c) => c.type === "cli_login" && c.provider === args.provider && !c.signed_in,
+    ),
   );
-  if (hasPending) return;
+  if (waiting) return;
   useChatStore.getState().addMessage(sessionId, {
-    id: `grok-login-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    id: `cli-login-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     role: "system",
-    content: [{ type: "grok_login", provider, session_id: sessionId }],
+    content: [
+      {
+        type: "cli_login",
+        provider: args.provider,
+        session_id: sessionId,
+        ...(args.accountId ? { account_id: args.accountId } : {}),
+        ...(args.detail ? { detail: args.detail } : {}),
+        ...(args.loginKind ? { login_kind: args.loginKind } : {}),
+      },
+    ],
     timestamp: new Date().toISOString(),
   });
+}
+
+/**
+ * Record a sign-in card's result on the newest `cli_login` block for
+ * `provider` in the session. (The sign-in itself lives in `cli-login-store`,
+ * which outlives the card.)
+ */
+export function updateCliLogin(
+  sessionId: string,
+  provider: string,
+  patch: Partial<Pick<CliLoginBlock, "signed_in" | "resumed">>,
+): void {
+  const state = useChatStore.getState();
+  const messages = state.sessions[sessionId]?.messages;
+  if (!messages?.length) return;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!;
+    if (!msg.content.some((c) => c.type === "cli_login" && c.provider === provider)) continue;
+    const next = messages.slice();
+    next[i] = {
+      ...msg,
+      content: msg.content.map((c) =>
+        c.type === "cli_login" && c.provider === provider ? { ...c, ...patch } : c,
+      ),
+    };
+    state.setMessages(sessionId, next);
+    return;
+  }
 }
 
 /**

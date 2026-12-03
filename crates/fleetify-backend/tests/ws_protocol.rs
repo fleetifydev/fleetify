@@ -55,6 +55,9 @@ async fn ws_sessions_subscribe_and_ping() {
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
     std::env::set_var("FLEETIFY_ISSUER", &origin);
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
+    // The terminal sessions poller stays off: it would surface the Claude
+    // Code sessions open on the machine the test runs on.
+    std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");
 
     let server = TestServer::start().await;
     let base = server.url("");
@@ -90,7 +93,7 @@ async fn ws_sessions_subscribe_and_ping() {
     let sid = s["id"].as_str().unwrap().to_string();
 
     // Connect WS with the bearer and the API token in the query.
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+    let (mut ws, _) = fleetify_backend::websocket::connect(format!(
         "{ws_base}/ws/sessions?token={token}&{API_TOKEN_QUERY}={}",
         server.token.as_str()
     ))

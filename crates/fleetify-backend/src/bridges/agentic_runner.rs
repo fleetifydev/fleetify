@@ -99,7 +99,10 @@ pub struct AgenticBridgeRunner {
     pub mode: Mode,
     pub system_prompt: String,
     pub catalog: Vec<Tool>,
-    aborted: Arc<AtomicBool>,
+    /// Abort flag of the turn in flight. Each `send_message` installs a
+    /// fresh one, so starting a new turn never clears the Stop of a loop
+    /// that is still winding down; `abort` sets the current one.
+    aborted: Mutex<Arc<AtomicBool>>,
     /// In-flight permission gates. Reused across send_message calls so
     /// the HTTP endpoint can route a click to whichever turn fired the
     /// request, even if a new turn started by then.
@@ -123,14 +126,15 @@ impl AgenticBridgeRunner {
             mode,
             system_prompt: system_prompt.into(),
             catalog: catalog_v1(),
-            aborted: Arc::new(AtomicBool::new(false)),
+            aborted: Mutex::new(Arc::new(AtomicBool::new(false))),
             pending: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub async fn abort(&self) {
-        // Cooperative flag for the loop driver between turns.
-        self.aborted.store(true, Ordering::SeqCst);
+        // Cooperative flag the loop driver checks between turns and
+        // tool calls.
+        self.aborted.lock().store(true, Ordering::SeqCst);
         // Drain in-flight permission asks with deny so any awaiting
         // executor wakes up immediately. Without this, a runner that's
         // mid-ask would block until the 5-minute timeout in the
@@ -159,9 +163,11 @@ impl AgenticBridgeRunner {
         msg: &str,
         _ctx: super::BridgeContext,
     ) -> Result<mpsc::Receiver<BridgeEvent>> {
-        // Reset abort flag at the start of every turn so a session that
-        // was aborted earlier can still send new messages.
-        self.aborted.store(false, Ordering::SeqCst);
+        // A fresh abort flag per turn: a session aborted earlier can send
+        // new messages, and an aborted loop that hasn't finished yet keeps
+        // its own (set) flag instead of being revived by this reset.
+        let aborted = Arc::new(AtomicBool::new(false));
+        *self.aborted.lock() = aborted.clone();
 
         let (be_tx, be_rx) = mpsc::channel::<BridgeEvent>(256);
 
@@ -170,7 +176,6 @@ impl AgenticBridgeRunner {
         let mode = self.mode;
         let system_prompt = self.system_prompt.clone();
         let catalog = self.catalog.clone();
-        let aborted = self.aborted.clone();
         let pending = self.pending.clone();
         let session_id = self.session_id.clone();
         let model = self.model.clone();

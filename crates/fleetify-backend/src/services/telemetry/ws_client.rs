@@ -9,6 +9,11 @@
 //! Wire shape (v=1, JSON):
 //!   client → server: `{ "v":1, "type":"event", "id":"<uuid>", "payload":{…} }`
 //!   server → client: `{ "v":1, "type":"ack",   "id":"<uuid>" }`
+//!   server → client: `{ "v":1, "type":"nack",  "id":"<uuid>", "payload":{"reason":…} }`
+//!
+//! A `duplicate` nack means the server already has the event and a
+//! `validation` nack means it never will, so both delete the row like an
+//! ack. Other nacks keep it for a later retry.
 //!
 //! Consent: nothing here runs while cloud sync is off (`cloud_gate`). The
 //! loop idles without a bearer, a ticket or a socket, and a connected
@@ -42,6 +47,8 @@ const BACKOFF_MAX_S: u64 = 30;
 const MAX_EVENTS_PER_FLUSH: i64 = 200;
 /// How long a close frame may take when sync is turned off mid-connection.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest the WebSocket upgrade may take before the attempt fails.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The realtime endpoints live on the identity provider's origin:
 /// production in release builds, `FLEETIFY_ISSUER` (default: the local
@@ -84,13 +91,21 @@ pub async fn run_ws_client_loop(bearer_source: BearerSource) {
     let mut backoff_secs = BACKOFF_INITIAL_S;
     loop {
         wait_until_cloud_enabled().await;
-        match one_connection_attempt(&bearer_source).await {
+        let mut connected = false;
+        match one_connection_attempt(&bearer_source, &mut connected).await {
             Ok(_) => {
                 // Clean disconnect (server closed, or sync turned off).
                 // Reset backoff so we reconnect quickly.
                 backoff_secs = BACKOFF_INITIAL_S;
             }
             Err(e) => {
+                // A session that got connected was a success, however it
+                // ended (a server close is an error here): start the
+                // backoff over. Otherwise every reconnect after five
+                // failures in the app's life waited the full 30 s.
+                if connected {
+                    backoff_secs = BACKOFF_INITIAL_S;
+                }
                 tracing::warn!(
                     target: "fleetify.telemetry.ws",
                     "ws connection failed: {e}; sleeping {backoff_secs}s"
@@ -116,7 +131,7 @@ async fn wait_until_cloud_enabled() {
     }
 }
 
-async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
+async fn one_connection_attempt(bearer_source: &BearerSource, connected: &mut bool) -> Result<()> {
     let bearer = match bearer_source().await {
         Some(b) => b,
         None => {
@@ -177,13 +192,16 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
             .parse()
             .map_err(|e| anyhow!("subprotocol header invalid: {e}"))?,
     );
-    let (ws_stream, handshake_resp) = match tokio_tungstenite::connect_async(req).await {
-        Ok(pair) => pair,
-        Err(e) => {
-            log_ws_error(&e);
-            return Err(anyhow!("WS upgrade failed: {e}"));
-        }
-    };
+    let (ws_stream, handshake_resp) =
+        match tokio::time::timeout(CONNECT_TIMEOUT, crate::websocket::connect(req)).await {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => {
+                log_ws_error(&e);
+                return Err(anyhow!("WS upgrade failed: {e}"));
+            }
+            Err(_) => return Err(anyhow!("WS upgrade timed out")),
+        };
+    *connected = true;
     // Header names only: a value could echo the ticket subprotocol.
     tracing::info!(
         target: "fleetify.telemetry.ws",
@@ -203,6 +221,7 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
     notify.notify_one();
 
     let mut last_ping = std::time::Instant::now();
+    let mut last_rx = std::time::Instant::now();
     let ping_interval = Duration::from_secs(30);
 
     loop {
@@ -251,6 +270,7 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
                     return Err(anyhow!("ws stream closed by server"));
                 };
                 let msg = msg.map_err(|e| anyhow!("ws read failed: {e}"))?;
+                last_rx = std::time::Instant::now();
                 match msg {
                     Message::Text(t) => {
                         tracing::info!(
@@ -284,6 +304,16 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
             }
             // Keepalive ping
             _ = tokio::time::sleep(ping_interval.saturating_sub(last_ping.elapsed())) => {
+                // Pongs and heartbeat acks arrive at least once a minute, so
+                // a socket silent for three ping rounds is gone (a half-open
+                // socket after sleep or a network switch). Without this the
+                // loss was noticed only when the OS gave up, ~15 min on Linux.
+                if connection_is_silent(last_rx.elapsed(), ping_interval) {
+                    return Err(anyhow!(
+                        "no frame from the cloud for {}s",
+                        last_rx.elapsed().as_secs()
+                    ));
+                }
                 if last_ping.elapsed() >= ping_interval {
                     let _ = write.send(Message::Ping(Bytes::new())).await;
                     last_ping = std::time::Instant::now();
@@ -291,6 +321,13 @@ async fn one_connection_attempt(bearer_source: &BearerSource) -> Result<()> {
             }
         }
     }
+}
+
+/// Whether a connection that has been silent for `silent` is dead: three
+/// ping rounds with nothing back, neither a pong nor the ack of the
+/// once-a-minute heartbeat event.
+fn connection_is_silent(silent: Duration, ping_interval: Duration) -> bool {
+    silent > ping_interval * 3 + Duration::from_secs(5)
 }
 
 /// The wire frame for one outbox row. Sends the row's cloud view: new rows
@@ -320,9 +357,25 @@ async fn handle_inbound(text: &str) {
         }
         "nack" => {
             if let Some(id) = msg.get("id").and_then(|v| v.as_str()) {
-                // Bump attempt count but keep the row — caller may want
-                // to retry or surface the failure.
-                let _ = outbox::bump_attempt(id).await;
+                match msg.pointer("/payload/reason").and_then(|v| v.as_str()) {
+                    // The server already stored this event (our copy of its
+                    // ack was lost), so it is delivered. Keeping the row
+                    // would re-send it, and draw this nack, on every flush.
+                    Some("duplicate") => {
+                        let _ = outbox::mark_acked(id).await;
+                    }
+                    // The server will never accept this payload; retrying
+                    // can only loop. Logged by id and reason, never content.
+                    Some("validation") => {
+                        tracing::warn!(id, "telemetry: dropped an event the server rejected");
+                        let _ = outbox::mark_acked(id).await;
+                    }
+                    // Anything else may succeed later: count the attempt and
+                    // keep the row.
+                    _ => {
+                        let _ = outbox::bump_attempt(id).await;
+                    }
+                }
             }
         }
         // The cloud noticed, from our own heartbeat, that we're on a catalog
@@ -364,7 +417,7 @@ async fn fetch_ticket(bearer: &str, device_id: &str) -> Result<String> {
 async fn fetch_ticket_at(url: &str, bearer: &str, device_id: &str) -> Result<String> {
     let payload = json!({ "deviceId": device_id });
     tracing::info!(target: "fleetify.telemetry.ws", "→ ticket POST url={url}");
-    let r = reqwest::Client::new()
+    let r = fleetify_core::tls::http_client()
         .post(url)
         .header("Authorization", format!("Bearer {bearer}"))
         .json(&payload)
@@ -506,6 +559,15 @@ mod tests {
     use crate::services::telemetry::set_cloud_enabled;
     use crate::test_support::LogCapture;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_connection_silent_for_three_ping_rounds_is_dead() {
+        let ping = Duration::from_secs(30);
+        // A heartbeat ack every minute keeps it alive even without pongs.
+        assert!(!connection_is_silent(Duration::from_secs(61), ping));
+        assert!(!connection_is_silent(Duration::from_secs(94), ping));
+        assert!(connection_is_silent(Duration::from_secs(96), ping));
+    }
 
     #[tokio::test]
     async fn ws_loop_stays_idle_while_the_gate_is_closed() {
@@ -725,6 +787,55 @@ mod tests {
         let raw = frame_log("not json SECRET");
         assert!(!raw.contains("SECRET"), "{raw}");
         assert!(raw.contains("15 bytes"), "{raw}");
+    }
+
+    async fn outbox_with(id: &str) {
+        outbox::tests::ensure_inited().await;
+        outbox::reset().await.unwrap();
+        outbox::enqueue(id, &json!({ "kind": "cost", "id": "s1" }))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_nack_removes_the_event_the_server_already_has() {
+        let _g = outbox::tests::TEST_LOCK.lock().await;
+        outbox_with("evt-dup").await;
+
+        handle_inbound(r#"{"v":1,"type":"nack","id":"evt-dup","payload":{"reason":"duplicate"}}"#)
+            .await;
+
+        assert_eq!(
+            outbox::count().await.unwrap(),
+            0,
+            "the server already has this event; keeping it re-sends it on every flush"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_validation_nack_drops_an_event_the_server_will_never_accept() {
+        let _g = outbox::tests::TEST_LOCK.lock().await;
+        outbox_with("evt-bad").await;
+
+        handle_inbound(
+            r#"{"v":1,"type":"nack","id":"evt-bad","payload":{"reason":"validation","detail":"x"}}"#,
+        )
+        .await;
+
+        assert_eq!(outbox::count().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn other_nacks_keep_the_event_for_a_later_retry() {
+        let _g = outbox::tests::TEST_LOCK.lock().await;
+        outbox_with("evt-keep").await;
+
+        handle_inbound(r#"{"v":1,"type":"nack","id":"evt-keep","payload":{"reason":"revoked"}}"#)
+            .await;
+        handle_inbound(r#"{"v":1,"type":"nack","id":"evt-keep"}"#).await;
+
+        assert_eq!(outbox::count().await.unwrap(), 1);
+        assert_eq!(outbox::bump_attempt("evt-keep").await.unwrap(), 3);
     }
 
     #[test]

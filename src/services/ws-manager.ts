@@ -1,10 +1,22 @@
-import { createSessionsWebSocket } from "@/lib/api";
+import { createSessionsWebSocket, fetchMessages } from "@/lib/api";
 import { awaitConfigPatch } from "@/lib/session-config-sync";
 import { errorType } from "@/lib/log";
-import { useChatStore, pushChatAuthRequired, markAuthSignedIn, pushChatError, pushGrokLogin } from "@/stores/chat-store";
+import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
+import { visibleSessionIds } from "@/lib/session-eviction";
+import { parseStoredMessages } from "@/lib/session-messages";
+import {
+  useChatStore,
+  pushChatAuthRequired,
+  markAuthSignedIn,
+  pushChatError,
+  pushCliLogin,
+  updateCliLogin,
+  isRendererOnlyMessage,
+} from "@/stores/chat-store";
+import { loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import { useAppStore } from "@/stores/app-store";
 import { providerOf, useUsageStore } from "@/stores/usage-store";
-import type { WSServerMessage, ImageBlock } from "@/types/chat";
+import type { WSServerMessage, WSExternalOpen, ImageBlock, ChatMessage } from "@/types/chat";
 import type { Attachment } from "@/components/chat/chat-input";
 import { demoAct, isDemo } from "@/components/fleet/demo-fleet";
 
@@ -23,6 +35,78 @@ export const COMPACTION_MARKER = "[fleet:compaction]";
  *  optimistics can never coexist for the same sid. */
 export const compactionOptimisticId = (sessionId: string) =>
   `optimistic-compact-${sessionId}`;
+
+/** The message `send` last put on the wire for each session, with the id of
+ *  the bubble it drew for it. The backend refuses a send to a session that
+ *  is open outside Fleetify (`external_open`); the bubble is then taken off
+ *  the chat and the message handed back to the composer.
+ *
+ *  Only `send` draws a bubble of its own, so only it records here. Any later
+ *  send for the session replaces or drops the record: a refusal always
+ *  answers the newest one. */
+const lastSends = new Map<string, { optimisticId: string; text: string; attachments?: Attachment[] }>();
+
+/** What the chat says about a refused send: what is true of the session,
+ *  and what the user can do about it.
+ *
+ *  A refusal that gives its own reason says that: where the session is open
+ *  has nothing to do with it. Otherwise, a refusal that couldn't check says
+ *  so, whatever it carries besides: its `where` is then what the row last
+ *  showed, which is not known to hold now. The backend's reason for other
+ *  senders tells those apart in the same order (`refusal_reason` in
+ *  `cli_sessions/guard.rs`). */
+function refusalText(refusal: WSExternalOpen): string {
+  if (typeof refusal.reason === "string" && refusal.reason) return refusal.reason;
+  if (refusal.open === null) return UNKNOWN_REFUSAL;
+  return refusal.where === "background" ? BACKGROUND_REFUSAL : COMPOSER_REFUSAL;
+}
+
+/** Whether something shows this session's transcript and would go stale: a
+ *  chat that has it on screen, or any surface that holds its messages. A
+ *  session that is neither is fetched afresh when it is opened. Never while
+ *  a turn streams: the stream owns the chat then. */
+function showsTranscript(sessionId: string): boolean {
+  const chat = useChatStore.getState().sessions[sessionId];
+  if (chat?.isStreaming) return false;
+  return (chat?.messages.length ?? 0) > 0
+    || visibleSessionIds(useAppStore.getState()).includes(sessionId);
+}
+
+/** A chat's messages once its latest page was fetched again.
+ *
+ *  `page` is the newest messages the backend holds. A chat the user scrolled
+ *  back in holds older ones above them, and those stay: what was loaded above
+ *  the page's first message is kept above it. From that message on the page
+ *  is taken as it is, so what a rewind removed is gone. A page that doesn't
+ *  start at a message the chat has replaces all of it. */
+function keepOlderPages(current: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+  const first = page[0];
+  if (!first) return page;
+  const at = current.findIndex((m) => m.id === first.id);
+  return at > 0 ? [...current.slice(0, at), ...page] : page;
+}
+
+/** `fetched` with the chat's renderer-only messages put back.
+ *
+ *  The backend stores no error bubble, welcome or warning, so no fetched
+ *  page holds one, and taking the page as it is would wipe them: the reason
+ *  a send was refused would be gone the next time the terminal writes. Each
+ *  one that `fetched` lacks goes back in by its time, after the last message
+ *  that isn't later than it. The fetched messages keep the order they came
+ *  in. */
+function keepRendererOnly(current: ChatMessage[], fetched: ChatMessage[]): ChatMessage[] {
+  const have = new Set(fetched.map((m) => m.id));
+  const mine = current.filter((m) => isRendererOnlyMessage(m) && !have.has(m.id));
+  if (mine.length === 0) return fetched;
+  const merged = [...fetched];
+  for (const m of mine) {
+    const time = Date.parse(m.timestamp);
+    let at = merged.length;
+    while (at > 0 && Date.parse(merged[at - 1]!.timestamp) > time) at--;
+    merged.splice(at, 0, m);
+  }
+  return merged;
+}
 
 /** Short human description for the agentic catalog's snake_case tool
  *  names — surfaced in the permission dialog so the user sees "Run a
@@ -56,6 +140,10 @@ function loadAnalytics(): Promise<typeof import("@/lib/posthog")> {
   return analyticsModule;
 }
 
+/** Prefix the backend strips from a prompt re-sent after a sign-in, so the
+ *  user's message isn't saved twice (`RESUME_MARKER` in routers/chat.rs). */
+const RESUME_MARKER = "[fleet:resume]";
+
 /**
  * Multiplexed WebSocket manager. ONE physical socket carries
  * traffic for every active session — the user sees a single
@@ -74,6 +162,7 @@ function loadAnalytics(): Promise<typeof import("@/lib/posthog")> {
  * The legacy per-session `createChatWebSocket(sid)` factory is kept
  * for any future debugging / fallback path but isn't used by the
  * manager today. */
+
 class WSManager {
   // Single shared socket. null when no live connection.
   private socket: WebSocket | null = null;
@@ -590,14 +679,19 @@ class WSManager {
           }
           return;
         case "error":
+        case "external_open":
           // Reject the pending promise so the chat-input shows a
-          // failure toast instead of hanging.
+          // failure toast instead of hanging. A refused send
+          // (`external_open`) ends the wait the same way: no turn
+          // ran, so no `enhance_done` follows it.
           {
             const p = this.enhancePending.get(sessionId);
             if (p) {
               clearTimeout(p.timeoutId);
               this.enhancePending.delete(sessionId);
-              p.reject(new Error(String((data as { error?: string }).error ?? "Enhance failed")));
+              p.reject(new Error(data.type === "external_open"
+                ? refusalText(data)
+                : String((data as { error?: string }).error ?? "Enhance failed")));
             }
           }
           return;
@@ -1144,6 +1238,7 @@ class WSManager {
             status: data.status,
             created_session_id: data.created_session_id,
             error: data.error,
+            clamp_refused: data.clamp_refused,
           }],
           timestamp: new Date().toISOString(),
         });
@@ -1431,8 +1526,10 @@ class WSManager {
         store.setPermissionRequest(sessionId, {
           id: data.id,
           tool_name: data.tool_name,
-          tool_description: data.tool_description,
+          tool_description: data.tool_description ?? undefined,
           command: data.command,
+          input: data.input,
+          can_always_allow: typeof data.can_always_allow === "boolean" ? data.can_always_allow : undefined,
         });
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
         break;
@@ -1499,6 +1596,10 @@ class WSManager {
           tool_name: data.tool_name,
           tool_description: desc,
           command,
+          input,
+          // The agentic runner answers each request once: an "Always allow"
+          // reply would record nothing.
+          can_always_allow: false,
         });
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
         break;
@@ -1670,26 +1771,69 @@ class WSManager {
       }
 
       case "login_required": {
-        // The agent isn't signed in and recovery is a CLI login (Grok).
-        // Show the in-chat login card, which runs `<bin> login` and resumes
-        // the stashed prompt on success. The backend sends `status:done`
-        // right after, which clears streaming — do it here too defensively
-        // so the composer never stays locked behind a card.
+        // The session's CLI agent isn't signed in. Show the in-chat sign-in
+        // card, which signs it in and resumes the stashed prompt. The backend
+        // sends `status:done` right after, which clears streaming — do it
+        // here too defensively so the composer never stays locked behind a
+        // card.
         this.flushDelta(sessionId);
         store.clearStreaming(sessionId);
+        const provider = String(data.provider ?? "");
         // One-shot guard: a 2nd login_required for this same turn means the
-        // login+resume didn't fix auth — surface a normal error, don't loop.
+        // sign-in + resume didn't fix it — surface a normal error, don't loop.
         if (this.loginRetried.has(sessionId)) {
           this.loginRetried.delete(sessionId);
+          const detail = typeof data.detail === "string" && data.detail ? ` (${data.detail})` : "";
           pushChatError(
             sessionId,
-            "Grok sign-in didn't resolve the authentication error. Please try again.",
+            `Signing in didn't fix it: the agent still reports it isn't signed in${detail}. ` +
+              "Check the account in Settings → Providers, then send your message again.",
           );
           break;
         }
-        pushGrokLogin(sessionId, String(data.provider ?? "grok-build"));
+        const kind = data.login_kind;
+        this.watchSignIns();
+        pushCliLogin(sessionId, {
+          provider,
+          detail: typeof data.detail === "string" ? data.detail : undefined,
+          accountId: typeof data.account_id === "string" ? data.account_id : undefined,
+          loginKind:
+            kind === "browser" || kind === "api_key" || kind === "provider_key" || kind === "command"
+              ? kind
+              : undefined,
+        });
         break;
       }
+
+      case "external_open": {
+        // The backend refused the send: the session is open outside
+        // Fleetify, or that couldn't be checked. No turn started and
+        // nothing was stored, so the message goes back to the composer
+        // and its bubble comes off the chat.
+        const refused = lastSends.get(sessionId);
+        if (refused) {
+          store.removeMessage(sessionId, refused.optimisticId);
+          store.setRestoreDraft(sessionId, {
+            // A /compact travels behind a routing marker the user never typed.
+            text: refused.text.startsWith(COMPACTION_MARKER)
+              ? refused.text.slice(COMPACTION_MARKER.length)
+              : refused.text,
+            attachments: refused.attachments,
+          });
+          lastSends.delete(sessionId);
+        }
+        // Not `setIsStreaming(false)`, which keeps the start time of the
+        // wait: the dashboard would go on counting the session as at work.
+        store.clearStreaming(sessionId);
+        pushChatError(sessionId, refusalText(data));
+        break;
+      }
+
+      case "transcript_imported":
+        // Whatever the counts say: an import that only removed messages
+        // (a rewind in the terminal) changes what the chat should show too.
+        void this.refreshMirror(sessionId);
+        break;
 
       case "error": {
         this.flushDelta(sessionId); // Commit any buffered text before clearing
@@ -1784,6 +1928,40 @@ class WSManager {
     }
   }
 
+  /** The newest refresh asked for per session, so that an answer which
+   *  arrives after a later one was asked for is dropped. */
+  private mirrorRefreshes = new Map<string, number>();
+
+  /**
+   * A terminal wrote to this session's transcript and the backend mirrored
+   * it into the stored messages: show what the backend holds now. Fetches
+   * the latest page the way chat-view does when it opens a session.
+   *
+   * Nothing is fetched for a session no chat shows, or while a turn
+   * streams. A turn that starts while the page is on its way wins too: the
+   * page would wipe the bubble of the message just sent.
+   *
+   * The page replaces the stored messages the chat shows. What the chat
+   * holds beyond them stays: older pages, and messages only the renderer has.
+   */
+  private async refreshMirror(sessionId: string): Promise<void> {
+    if (!showsTranscript(sessionId)) return;
+    const asked = (this.mirrorRefreshes.get(sessionId) ?? 0) + 1;
+    this.mirrorRefreshes.set(sessionId, asked);
+    let rows: unknown;
+    try {
+      rows = await fetchMessages(sessionId, { limit: 50 });
+    } catch {
+      return; // the chat keeps what it shows; the next import asks again
+    }
+    if (this.mirrorRefreshes.get(sessionId) !== asked || !Array.isArray(rows)) return;
+    const chat = useChatStore.getState();
+    const now = chat.sessions[sessionId];
+    if (now?.isStreaming) return;
+    const shown = now?.messages ?? [];
+    chat.setMessages(sessionId, keepRendererOnly(shown, keepOlderPages(shown, parseStoredMessages(rows))));
+  }
+
   /**
    * Wait for any in-flight turn on `sessionId` to finish before letting
    * a new "send" frame onto the wire. Backend's `chat.rs` keeps a
@@ -1810,21 +1988,58 @@ class WSManager {
     }
   }
 
-  /** Last user prompt per session, captured at send time so the in-chat Grok
-   *  login flow can re-send it verbatim once `grok login` succeeds. */
+  /** Last user prompt per session, captured at send time so the in-chat
+   *  sign-in card can re-send it verbatim once the sign-in succeeds. */
   private pendingLoginPrompt = new Map<string, { text: string; attachments?: Attachment[] }>();
   /** Sessions whose current turn already went through one login→resume cycle.
    *  Guards against an infinite login loop if login doesn't actually fix auth:
    *  a 2nd `login_required` for the same turn surfaces a normal error instead.
    *  Cleared on the next user-initiated `send`. */
   private loginRetried = new Set<string>();
+  private watchingSignIns = false;
+
+  /** Resume every session waiting on an agent's sign-in the moment it
+   *  succeeds, wherever it happened — the chat card, a provider card in
+   *  Settings or onboarding, a saved key — and whether or not the session's
+   *  card is on screen. Started with the first sign-in card. */
+  private watchSignIns() {
+    if (this.watchingSignIns) return;
+    this.watchingSignIns = true;
+    useCliLoginStore.subscribe((state, prev) => {
+      for (const login of Object.values(state.logins)) {
+        if (login.phase !== "success" || prev.logins[login.key]?.phase === "success") continue;
+        void this.resumeSignedIn(login.key);
+      }
+    });
+  }
+
+  /** Resume the sessions whose sign-in card waits on this agent and account
+   *  (`loginKey`), marking each card signed in. */
+  private async resumeSignedIn(key: string) {
+    const sessions = useChatStore.getState().sessions;
+    for (const [sessionId, session] of Object.entries(sessions)) {
+      let provider: string | null = null;
+      for (const m of session.messages) {
+        for (const c of m.content) {
+          if (c.type === "cli_login" && !c.signed_in && loginKey(c.provider, c.account_id) === key) {
+            provider = c.provider;
+          }
+        }
+      }
+      if (!provider) continue;
+      updateCliLogin(sessionId, provider, { signed_in: true });
+      if (!(await this.resumeAfterLogin(sessionId))) {
+        updateCliLogin(sessionId, provider, { resumed: false });
+      }
+    }
+  }
 
   async send(sessionId: string, text: string, attachments?: Attachment[]) {
     // a fake agent from Fleet's demo has no backend session: the demo answers for it
     if (isDemo(sessionId)) { demoAct(sessionId, "message", text); return; }
     const store = useChatStore.getState();
     store.ensureSession(sessionId);
-    // Remember this prompt for Grok login-recovery resume, and reset the
+    // Remember this prompt for the sign-in card's resume, and reset the
     // one-shot login guard — each fresh user message gets one auto-login try.
     this.pendingLoginPrompt.set(sessionId, { text, attachments });
     this.loginRetried.delete(sessionId);
@@ -1913,10 +2128,14 @@ class WSManager {
     };
     if (images.length > 0) payload.images = images;
 
+    // Recorded here, not when the bubble was drawn: this is the point from
+    // which the backend's next answer for the session is about this message.
+    lastSends.set(sessionId, { optimisticId, text, attachments });
     try {
       await this.ensureConnected(sessionId);
       this._sendOrQueue(payload);
     } catch (err) {
+      lastSends.delete(sessionId);
       useChatStore.getState().clearStreaming(sessionId);
       void loadAnalytics().then(({ capture }) => {
         // The error's class only: its message can carry paths or tokens.
@@ -2033,16 +2252,26 @@ class WSManager {
     });
   }
 
-  async sendInternal(sessionId: string, text: string, attachments?: Attachment[]) {
+  async sendInternal(
+    sessionId: string,
+    text: string,
+    attachments?: Attachment[],
+    opts?: { resume?: boolean },
+  ) {
     // Sends to WebSocket without adding a user message to the chat store.
     // Used for auto-mode synthesis — the staff agent processes it but the
     // user never sees the [AUTO MODE] payload as a chat bubble.
     //
     // Also used by the Fleet send path when we've ALREADY done an
     // optimistic user-message append upstream (so we don't want the
-    // ws-manager to add a second one).
+    // ws-manager to add a second one), and by `resumeAfterLogin`.
     const store = useChatStore.getState();
     store.ensureSession(sessionId);
+    if (!opts?.resume) {
+      // A Fleet message can hit a sign-in too: keep it for the resume.
+      this.pendingLoginPrompt.set(sessionId, { text, attachments });
+      this.loginRetried.delete(sessionId);
+    }
     // Same back-to-back guard as `send()` — the backend silently
     // drops a "send" frame when the session is already in its
     // `streaming` set, so handleStaffSend / auto-mode would orphan
@@ -2067,6 +2296,9 @@ class WSManager {
       message: text,
     };
     if (images.length > 0) payload.images = images;
+    // This send drew no bubble here. Should the backend refuse it, the
+    // message an earlier `send` recorded must not be taken back in its place.
+    lastSends.delete(sessionId);
     try {
       await this.ensureConnected(sessionId);
       this._sendOrQueue(payload);
@@ -2076,24 +2308,36 @@ class WSManager {
     }
   }
 
-  /** Re-send the prompt that failed with `login_required`, once the in-chat
-   *  `<bin> login` flow reported success. Uses `sendInternal` so no second
-   *  user bubble is added — the original optimistic bubble is still on screen.
-   *  Sets the one-shot guard so a repeat auth failure surfaces an error rather
-   *  than looping back into another login card. */
-  async resumeAfterLogin(sessionId: string): Promise<void> {
+  /** Re-send the prompt that stopped at a sign-in card (`login_required`),
+   *  once the sign-in succeeded. Uses `sendInternal` so no second user bubble
+   *  is added — the original optimistic bubble is still on screen — and the
+   *  `[fleet:resume]` marker so the backend doesn't save the user's message a
+   *  second time. Sets the one-shot guard so a repeat failure surfaces an
+   *  error rather than looping back into another card. Returns false when
+   *  there's nothing to resume (the prompt came from elsewhere, e.g. a Fleet
+   *  dispatch, or was already resumed). */
+  async resumeAfterLogin(sessionId: string): Promise<boolean> {
     const pending = this.pendingLoginPrompt.get(sessionId);
-    if (!pending) return;
+    if (!pending) return false;
+    this.pendingLoginPrompt.delete(sessionId);
     this.loginRetried.add(sessionId);
-    await this.sendInternal(sessionId, pending.text, pending.attachments);
+    await this.sendInternal(
+      sessionId,
+      `${RESUME_MARKER}\n${pending.text}`,
+      pending.attachments,
+      { resume: true },
+    );
+    return true;
   }
 
+  /** Answer a permission prompt. `always` asks the backend to record the
+   *  request's own always-allow key (the tool plus the command or path its
+   *  card showed); the reply names nothing else. */
   async sendPermissionResponse(
     sessionId: string,
     id: string,
     approved: boolean,
     always: boolean,
-    toolName?: string,
   ) {
     if (isDemo(sessionId)) { useChatStore.getState().setPermissionRequest(sessionId, null); demoAct(sessionId, approved ? "answer" : "stop"); return; }
     useChatStore.getState().setPermissionRequest(sessionId, null);
@@ -2102,7 +2346,6 @@ class WSManager {
       type: "permission_response",
       session_id: sessionId,
       id, approved, always,
-      tool_name: toolName ?? "",
     });
   }
 
@@ -2226,6 +2469,8 @@ class WSManager {
       this._sendOrQueue({ type: "unsubscribe", session_ids: [sessionId] });
     }
     this.lastActivity.delete(sessionId);
+    lastSends.delete(sessionId);
+    this.mirrorRefreshes.delete(sessionId);
 
     // Flush any pending message_delta first — losing the buffered text
     // is fine for an archived session, but we still cancel the rAF

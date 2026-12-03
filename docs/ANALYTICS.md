@@ -68,7 +68,7 @@ leaves the machine:
 
 | Event (`kind`) | When | Fields |
 |---|---|---|
-| `session_start` | A session is created | `local_session_id`, `tool`, `model`, `status`, `session_title`, `project_path`, `occurred_at` |
+| `session_start` | A session is created, or Fleetify sends its first message to a session from a terminal or from Claude's background | `local_session_id`, `tool`, `model`, `status`, `session_title`, `project_path`, `occurred_at` |
 | `session_stop` | A session is deleted | `local_session_id`, `tool`, `status` (always `stopped`), `occurred_at` |
 | `cost` | An agent turn reports its usage | `local_session_id`, `model`, `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cost_usd`, `occurred_at`, and `routing_decision_id` when Fleet routed the turn |
 | `status_change` | A session changes state | `local_session_id`, `status` (`running`, `idle`, `error` or `stopped`), `occurred_at` |
@@ -83,9 +83,11 @@ What the fields hold:
 - **`session_title`**: the session's title when it is created, at most
   200 characters: the project folder's name, a name you typed (such as a
   routine's name), or a fixed label such as "Staff Agent" for the Fleet
-  hub's own session. Renaming a session later, by hand or automatically,
-  sends nothing. For a session in your home folder, a title equal to that
-  folder's name is sent as `~`.
+  hub's own session. A session from a terminal or from Claude's
+  background is sent with its folder's name, not the title Fleetify shows
+  for it, which comes from the conversation. Renaming a session later, by
+  hand or automatically, sends nothing. For a session in your home folder,
+  a title equal to that folder's name is sent as `~`.
 - **`project_path`**: the folder name only, such as `fleetify` for
   `/home/you/code/fleetify`, never the full path. Your home folder itself
   is sent as `~` (also when you reach it through a symlink), so the Fleet
@@ -178,15 +180,19 @@ through the `enqueue_payload` fan-out, get translated by
 `posthog/mapper.rs` and queued in `~/.fleetify/posthog-outbox.sqlite`.
 The worker sends each event as soon as it is queued: it wakes and POSTs
 what is queued to PostHog's `/batch/` endpoint, oldest first, up to 100
-events at a time. Events whose send fails on the network or with a
-server error (5xx) stay queued and go again the next time it wakes:
-when another event is queued, or when its 10-second timer fires. An
-event is dropped after 10 failed tries, and a batch that PostHog
-refuses with a client error (4xx) is dropped at once.
+events at a time. Events whose send fails stay queued and go again
+later. When PostHog answers with a server error (5xx) or rate limiting
+(429), the batch goes again the next time the worker wakes (when another
+event is queued, or when its 10-second timer fires), and an event is
+dropped after 10 such tries. When PostHog can't be reached at all
+(offline, DNS, a timeout), nothing is counted against the events: the
+worker waits 10 seconds, doubling each time up to 10 minutes, before it
+tries again. A batch that PostHog refuses with any other client error
+(4xx) is dropped at once.
 
 | Event | Trigger | Properties (kept) | What is **dropped** |
 |---|---|---|---|
-| `session_started` | New chat session created | `provider` (tool id), `model`, `status`, `project_id_hash` (SHA-256, 16 chars), `session_id_hash` | `session_title`, raw `project_path` |
+| `session_started` | New chat session created, or Fleetify sends its first message to a session from a terminal or from Claude's background | `provider` (tool id), `model`, `status`, `project_id_hash` (SHA-256, 16 chars), `session_id_hash` | `session_title`, raw `project_path` |
 | `session_ended` | Session closed | `provider`, `status`, `session_id_hash` | — |
 | `tokens_used` | Cost event from a bridge | `model`, `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cost_usd`, `session_id_hash` | `routing_decision_id` (internal) |
 | `session_status_changed` | Bridge status transition | `status`, `session_id_hash` | — |

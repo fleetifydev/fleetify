@@ -6,8 +6,8 @@
  * isn't available (e.g. running the renderer in a plain browser for
  * tests / Storybook) every method returns a deterministic no-op.
  *
- * The access_token field lives in the type for completeness but
- * renderer code MUST NOT pass it around — REST calls happen in main.
+ * The link carries no tokens: the shell strips them before it crosses
+ * IPC, and REST calls happen there.
  */
 
 /** One installed account/org the user can reach through the GitHub App. */
@@ -23,8 +23,6 @@ export interface GitHubInstallation {
 }
 
 export interface GitHubLinkPayload {
-  access_token: string;
-  refresh_token: string;
   access_expires_at: string;
   refresh_expires_at: string;
   github_login: string;

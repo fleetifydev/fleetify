@@ -7,7 +7,8 @@
 //! calls use the link's access_token directly from this module.
 //!
 //! Surface (5 IPC commands + 2 events):
-//!   - `github:getLink`           → `{ ok, link, error? }`
+//!   - `github:getLink`           → `{ ok, link, error? }` (every `link`
+//!     sent over IPC goes through `public_link`: no tokens)
 //!   - `github:beginOAuth`        → `{ ok, link? , code? , error? }`
 //!   - `github:refreshLink`       → `{ ok, link? , code? , error? }`
 //!   - `github:disconnect`        → `{ ok }`
@@ -143,9 +144,24 @@ fn get_device_id(app: &AppHandle) -> String {
     id
 }
 
+/// The link as the renderer may see it: the keychain record without its
+/// access and refresh tokens. REST calls happen in this module, so nothing
+/// on the other side of IPC needs them, and none of it should hold them.
+pub fn public_link(link: &Value) -> Value {
+    let mut link = link.clone();
+    if let Some(fields) = link.as_object_mut() {
+        fields.remove("access_token");
+        fields.remove("refresh_token");
+    }
+    link
+}
+
 // ── Broadcast (Tauri emit ≡ Electron broadcastLinkChanged) ────────
 fn broadcast_link_changed(app: &AppHandle, link: Option<&Value>) {
-    let _ = app.emit("github-link-changed", json!({ "link": link }));
+    let _ = app.emit(
+        "github-link-changed",
+        json!({ "link": link.map(public_link) }),
+    );
 }
 fn broadcast_browser_fallback(app: &AppHandle, url: &str) {
     let _ = app.emit("github-link-browser-fallback", json!({ "url": url }));
@@ -195,7 +211,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
         "begin_oauth: POST /begin"
     );
 
-    let begin: Value = match reqwest::Client::new()
+    let begin: Value = match fleetify_core::tls::http_client()
         .post(&begin_url)
         .bearer_auth(&bearer)
         .json(&json!({ "device_id": device_id, "mode": mode }))
@@ -277,7 +293,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
                 target: LOG_TARGET,
                 "begin_oauth: instant relink (status=linked) — skipped browser"
             );
-            return json!({ "ok": true, "link": link });
+            return json!({ "ok": true, "link": public_link(&link) });
         }
     }
 
@@ -339,10 +355,10 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
 
     let started = Instant::now();
     let poll_timeout = Duration::from_secs(10);
-    let client = reqwest::Client::builder()
+    let client = fleetify_core::tls::http_client_builder()
         .timeout(poll_timeout)
         .build()
-        .unwrap_or_default();
+        .unwrap_or_else(|_| fleetify_core::tls::http_client());
     let poll_url_template = format!("{}/api/integrations/github/link/poll", issuer);
     tracing::info!(
         target: LOG_TARGET,
@@ -444,7 +460,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
                     elapsed_s = started.elapsed().as_secs(),
                     "begin_oauth: completed successfully"
                 );
-                break json!({ "ok": true, "link": link });
+                break json!({ "ok": true, "link": public_link(&link) });
             }
             other => {
                 tracing::debug!(target: LOG_TARGET, poll = poll_n, status = %other, "begin_oauth: unknown body.status, retrying");
@@ -513,7 +529,7 @@ pub async fn refresh_link(app: AppHandle) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let r = reqwest::Client::new()
+    let r = fleetify_core::tls::http_client()
         .post(format!(
             "{}/api/integrations/github/link/refresh",
             api_base()
@@ -582,7 +598,7 @@ pub async fn refresh_link(app: AppHandle) -> Value {
         return fail("KEYCHAIN", &e.to_string());
     }
     broadcast_link_changed(&app, Some(&updated));
-    json!({ "ok": true, "link": updated })
+    json!({ "ok": true, "link": public_link(&updated) })
 }
 
 pub async fn disconnect(app: AppHandle) {
@@ -717,7 +733,7 @@ async fn oauth_list_repos(app: &AppHandle) -> Value {
     }
 
     async fn fetch(token: &str, inst: &str) -> Result<reqwest::Response, reqwest::Error> {
-        reqwest::Client::new()
+        fleetify_core::tls::http_client()
             .get(format!(
                 "https://api.github.com/user/installations/{inst}/repositories?per_page=100"
             ))
@@ -814,7 +830,7 @@ pub async fn list_installations(app: AppHandle) -> Value {
         "{}/api/integrations/github/link/installations?sync=1",
         api_base()
     );
-    let fresh = match reqwest::Client::new()
+    let fresh = match fleetify_core::tls::http_client()
         .get(&url)
         .bearer_auth(&bearer)
         .send()
@@ -891,6 +907,18 @@ fn urlencoding_minimal(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_link_sent_to_the_renderer_carries_no_tokens() {
+        let link = serde_json::json!({
+            "access_token": "gho_x", "refresh_token": "ghr_y",
+            "github_login": "octocat", "installation_id": 7
+        });
+        assert_eq!(
+            super::public_link(&link),
+            serde_json::json!({"github_login": "octocat", "installation_id": 7})
+        );
+    }
+
     use super::*;
 
     #[test]

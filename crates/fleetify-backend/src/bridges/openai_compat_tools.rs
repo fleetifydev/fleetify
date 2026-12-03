@@ -131,7 +131,7 @@ impl OpenAICompatToolAdapter {
             extra_headers: ctx.extra_headers.clone(),
             effort: None,
             streaming: streams_tool_calls(spec.id),
-            http: reqwest::Client::new(),
+            http: fleetify_core::tls::http_client(),
         })
     }
 
@@ -161,7 +161,7 @@ impl OpenAICompatToolAdapter {
             extra_headers: http::HeaderMap::new(),
             effort: None,
             streaming: true,
-            http: reqwest::Client::new(),
+            http: fleetify_core::tls::http_client(),
         }
     }
 
@@ -245,6 +245,11 @@ impl ToolAdapter for OpenAICompatToolAdapter {
             .post(self.chat_endpoint())
             .bearer_auth(&self.api_key)
             .json(&body);
+        // App attribution (OpenRouter credits the request to Fleetify); no-op
+        // for every other provider.
+        for (k, v) in super::openai_compat::attribution_headers(self.provider_id) {
+            req = req.header(*k, *v);
+        }
         for (k, v) in self.extra_headers.iter() {
             req = req.header(k.as_str(), v.as_bytes());
         }
@@ -365,7 +370,14 @@ impl PartialToolCall {
         // The model emits a JSON-as-string. If parsing fails we surface
         // the raw payload as an error rather than swallowing — typically
         // means the model emitted invalid JSON the provider didn't catch.
-        let input: Value = serde_json::from_str(&self.arguments).map_err(|e| {
+        // Some providers send `""` for a call that takes no arguments
+        // (`list_dir`); that is an empty object, not invalid JSON.
+        let arguments = if self.arguments.trim().is_empty() {
+            "{}"
+        } else {
+            self.arguments.as_str()
+        };
+        let input: Value = serde_json::from_str(arguments).map_err(|e| {
             anyhow!(
                 "tool_call {name} (id={id}) had invalid JSON arguments `{}`: {e}",
                 self.arguments
@@ -373,10 +385,6 @@ impl PartialToolCall {
         })?;
         Ok(ToolCall { id, name, input })
     }
-}
-
-fn find_double_newline(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|w| w == b"\n\n")
 }
 
 async fn parse_sse_stream(
@@ -394,8 +402,8 @@ async fn parse_sse_stream(
         let bytes = chunk.map_err(|e| anyhow!("SSE chunk read failed: {e}"))?;
         buf.extend_from_slice(&bytes);
 
-        while let Some(pos) = find_double_newline(&buf) {
-            let raw: Vec<u8> = buf.drain(..pos + 2).collect();
+        while let Some((pos, sep)) = super::sse::next_event_end(&buf) {
+            let raw: Vec<u8> = buf.drain(..pos + sep).collect();
             let block = String::from_utf8_lossy(&raw);
             handle_sse_block(
                 &block,
@@ -453,6 +461,9 @@ async fn handle_sse_block(
     }
     let v: Value = serde_json::from_str(&data)
         .map_err(|e| anyhow!("SSE payload not JSON: {e} — payload: `{data}`"))?;
+    if let Some(error) = super::sse::inband_error(&v) {
+        return Err(anyhow!("the provider reported an error: {error}"));
+    }
 
     // Token usage (only present on the final chunk when
     // stream_options.include_usage=true).
@@ -589,6 +600,18 @@ async fn parse_json_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_call_with_blank_arguments_has_empty_input() {
+        let call = PartialToolCall {
+            id: Some("c1".into()),
+            name: Some("list_dir".into()),
+            arguments: String::new(),
+        }
+        .finalize()
+        .unwrap();
+        assert_eq!(call.input, serde_json::json!({}));
+    }
     use crate::agentic::catalog::catalog_v1;
     use crate::agentic::events::AdapterHistory;
     use crate::agentic::executor::ToolResult;
@@ -789,6 +812,85 @@ mod tests {
         assert_eq!(outcome.text, "Hello world");
         assert!(outcome.tool_calls.is_empty());
         assert_eq!(outcome.usage, Some((7, 2)));
+    }
+
+    /// A minimal successful streamed reply, for tests that only care about
+    /// what the request carried.
+    fn ok_stream() -> ResponseTemplate {
+        let body = [
+            sse_chunk(json!({"choices":[{"index":0,"delta":{"content":"ok"}}]})),
+            sse_chunk(json!({"choices":[{"index":0,"finish_reason":"stop"}]})),
+            "data: [DONE]\n\n".into(),
+        ]
+        .concat();
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(body)
+    }
+
+    // OpenRouter credits a request to an app only when it carries the
+    // app-attribution headers; without them Fleetify has no app page there.
+    // Chat turns run through this adapter, so it must send them itself.
+    #[tokio::test]
+    async fn openrouter_turn_carries_app_attribution_headers() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("http-referer", "https://fleetify.dev"))
+            .and(header("x-openrouter-title", "Fleetify"))
+            .and(header("x-openrouter-categories", "programming-app"))
+            .respond_with(ok_stream())
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let adapter = OpenAICompatToolAdapter::new_raw(
+            "openrouter",
+            "test-model".into(),
+            server.uri(),
+            "test-key".into(),
+        );
+        let history = adapter.init_history("sys", "hi");
+        let (tx, _rx) = mpsc::channel(32);
+        let outcome = adapter
+            .execute_turn(&history, &catalog_v1(), &tx)
+            .await
+            .expect("the attributed request matches the mock");
+        assert_eq!(outcome.text, "ok");
+    }
+
+    // The attribution names Fleetify to OpenRouter only: no other provider
+    // is told which app the request came from.
+    #[tokio::test]
+    async fn other_providers_get_no_attribution_headers() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ok_stream())
+            .mount(&server)
+            .await;
+
+        let adapter = adapter_for(&server);
+        let history = adapter.init_history("sys", "hi");
+        let (tx, _rx) = mpsc::channel(32);
+        adapter
+            .execute_turn(&history, &catalog_v1(), &tx)
+            .await
+            .unwrap();
+
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 1);
+        for name in [
+            "http-referer",
+            "x-title",
+            "x-openrouter-title",
+            "x-openrouter-categories",
+        ] {
+            assert!(
+                !reqs[0].headers.contains_key(name),
+                "{name} must not reach a non-OpenRouter provider"
+            );
+        }
     }
 
     #[tokio::test]

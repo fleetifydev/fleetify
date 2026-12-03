@@ -11,6 +11,7 @@ import { useAppStore } from "@/stores/app-store";
 import { usePluginStore } from "@/stores/plugin-store";
 import { useUpdateStore } from "@/stores/update-store";
 import { clearToken, type AuthUser } from "@/lib/api";
+import { readCachedUser } from "@/lib/cached-user";
 import { handleAuthEvent } from "@/lib/auth-events";
 import { identifyUser, initPostHog, pageview } from "@/lib/posthog";
 import { isIntroComplete } from "@/lib/onboarding-gate";
@@ -100,16 +101,24 @@ const ONBOARDING_SIZE = { w: 760, h: 740 };
 const ONBOARDING_CHAT_SIZE = { w: 760, h: 820 };
 const MAIN_SIZE = { w: 1500, h: 960 };
 
+/** Whether the system asks for reduced motion. The global reset in
+ *  globals.css then cancels every animation, the backdrop's exit fade
+ *  included, so that fade would never end (and never fire animationend). */
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
 export function App() {
   const [screen, setScreen] = useState<Screen>("splash");
   // Entering the main shell, the onboarding backdrop fades out over it
-  // instead of vanishing, and goes away when its fade ends. Set while
+  // instead of vanishing, and goes away when its fade ends. Under reduced
+  // motion it goes at once: no fade would run to end it. Set while
   // rendering when the screen changes (no effect, no extra paint).
   const [prevScreen, setPrevScreen] = useState<Screen>(screen);
   const [backdropExiting, setBackdropExiting] = useState(false);
   if (screen !== prevScreen) {
     setPrevScreen(screen);
-    setBackdropExiting(screen === "main" && prevScreen !== "main");
+    setBackdropExiting(screen === "main" && prevScreen !== "main" && !prefersReducedMotion());
   }
   const [introReveal, setIntroReveal] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -241,6 +250,18 @@ export function App() {
         // any port / run mode) goes straight to main.
         const introComplete = await resolveIntroComplete();
         setScreen(introComplete ? "main" : "onboarding-chat");
+      } else if (state.transient) {
+        // The shell couldn't reach the sign-in server (offline at launch,
+        // server down) and kept the saved sign-in. Carry on as the last
+        // signed-in user; requests pick up a fresh token once it's back.
+        const cached = readCachedUser(localStorage.getItem("fleet:user"));
+        if (cached) {
+          setAuthedUser(cached);
+          const introComplete = await resolveIntroComplete();
+          setScreen(introComplete ? "main" : "onboarding-chat");
+        } else {
+          setScreen("splash");
+        }
       } else {
         clearToken();
         localStorage.removeItem("fleet:onboarded");

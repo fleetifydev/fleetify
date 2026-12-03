@@ -14,6 +14,103 @@ pub fn home_lock() -> &'static std::sync::Mutex<()> {
     M.get_or_init(|| std::sync::Mutex::new(()))
 }
 
+/// Puts the environment variables it saved back as they were when it is
+/// dropped, however the test ends: the value each had, or none. Hold
+/// [`home_lock`] from before it is made until after it is dropped.
+pub struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl RestoreEnv {
+    /// Save `names` as they are now.
+    pub fn saving(names: &[&'static str]) -> Self {
+        Self(
+            names
+                .iter()
+                .map(|name| (*name, std::env::var_os(name)))
+                .collect(),
+        )
+    }
+}
+
+impl Drop for RestoreEnv {
+    fn drop(&mut self) {
+        for (name, value) in self.0.drain(..) {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+}
+
+/// The home folder pinned to a folder of the test's own, under
+/// [`home_lock`], which it holds for as long as it lives. What was there
+/// comes back when it is dropped, before the lock is released.
+///
+/// `CLAUDE_CONFIG_DIR` is unset meanwhile. Claude Code's System account is
+/// where that variable points when it is set (`accounts::system_config_dir`),
+/// so a developer who exports it would otherwise have the test read their
+/// own config dir. Without it, System is `<home>/.claude`, unless the test
+/// sets the variable itself.
+pub struct PinnedHome {
+    // Declared first, so it is dropped first: the variables come back while
+    // the lock is still held.
+    _restore: RestoreEnv,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl PinnedHome {
+    /// Pin `HOME` and `USERPROFILE` to `home`, and unset `CLAUDE_CONFIG_DIR`.
+    pub fn new(home: &std::path::Path) -> Self {
+        let lock = home_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let restore = RestoreEnv::saving(&["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"]);
+        std::env::set_var("HOME", home);
+        std::env::set_var("USERPROFILE", home);
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        Self {
+            _restore: restore,
+            _lock: lock,
+        }
+    }
+}
+
+/// The id of the user [`me`] is.
+pub const ME: &str = "user-me";
+
+/// The state the routers' handlers get, over an in-memory database of its
+/// own.
+pub async fn app_state() -> crate::routers::AppState {
+    use crate::auth::{AuthConfig, AuthState};
+    let pool = crate::db::init_pool("sqlite::memory:")
+        .await
+        .expect("open in-memory db");
+    let cfg = Arc::new(AuthConfig::from_env());
+    let jwks = crate::auth::default_jwks_cache(&cfg.jwks_url);
+    crate::routers::AppState {
+        auth: AuthState { pool, cfg, jwks },
+        app_cfg: Arc::new(crate::config::AppConfig::load(None).expect("the built-in config")),
+        sm: Box::leak(Box::new(crate::session_manager::SessionManager::for_tests())),
+        internal_secret: Arc::new("test-secret".to_string()),
+        shell_secret: Arc::new("test-shell-secret".to_string()),
+        routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
+        permission_registry: Default::default(),
+        ask_registry: Default::default(),
+        agent_scan_cache: Default::default(),
+        http_health_cache: Default::default(),
+    }
+}
+
+/// The signed-in user [`ME`], as the extractor hands it to a handler.
+pub fn me() -> crate::auth::AuthUser {
+    crate::auth::AuthUser(crate::models::user::User {
+        id: ME.to_string(),
+        name: None,
+        email: None,
+        external_sub: None,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        updated_at: None,
+    })
+}
+
 /// Everything logged on this thread while it lives, as plain text. Tests
 /// use it to pin what a log line says, and what it never says.
 ///
@@ -55,5 +152,155 @@ impl std::io::Write for CaptureWriter {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+/// A stand-in `claude` for tests of the code that starts the CLI: a shell
+/// script that says which process it is and what its environment holds,
+/// then waits until the test lets it finish. So a test can look at what
+/// holds while the CLI runs.
+///
+/// It is a file named `claude` in a folder of its own ([`Self::bin_dir`]).
+/// Put that folder first on `PATH` (under [`home_lock`]) for code that
+/// looks the CLI up by name, or start [`Self::program`] directly.
+#[cfg(unix)]
+pub struct StandInClaude {
+    dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl StandInClaude {
+    /// How long the script waits to be released before it gives up, so a
+    /// failed test never leaves it running.
+    const GIVES_UP_AFTER_SECS: u64 = 60;
+
+    /// `last_words` is what the script prints before it exits: the output
+    /// the caller under test expects of the CLI.
+    pub fn new(last_words: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("the bin folder");
+        std::fs::write(dir.path().join("last-words"), last_words).expect("the last words");
+        // The pid is written under another name first, so a reader never
+        // sees the file half-written. The names of the variables in the
+        // environment come before it, without their values, and so does
+        // where the script's stderr goes, where the system says (Linux).
+        // Each run then adds its pid to `runs`, so a test can count them.
+        // That line redirects nothing: dash would apply a redirection to
+        // the shell itself while the command runs, and so to what it reads.
+        let script = format!(
+            "#!/bin/sh\n\
+             env | sed 's/=.*//' > '{dir}/env'\n\
+             [ -e /proc/$$/fd/2 ] && readlink /proc/$$/fd/2 > '{dir}/stderr'\n\
+             echo $$ > '{dir}/pid.tmp' && mv '{dir}/pid.tmp' '{dir}/pid'\n\
+             echo $$ >> '{dir}/runs'\n\
+             tries=0\n\
+             while [ ! -e '{dir}/release' ] && [ $tries -lt {tries} ]; do\n\
+             sleep 0.1\n\
+             tries=$((tries + 1))\n\
+             done\n\
+             cat '{dir}/last-words'\n",
+            dir = dir.path().display(),
+            tries = Self::GIVES_UP_AFTER_SECS * 10,
+        );
+        let program = bin.join("claude");
+        std::fs::write(&program, script).expect("the script");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("make the script executable");
+        Self { dir }
+    }
+
+    /// The folder that holds the script, for `PATH`.
+    pub fn bin_dir(&self) -> std::path::PathBuf {
+        self.dir.path().join("bin")
+    }
+
+    /// The script itself.
+    pub fn program(&self) -> std::path::PathBuf {
+        self.bin_dir().join("claude")
+    }
+
+    /// Put the script first on `PATH`, until what this returns is dropped.
+    /// Hold [`home_lock`] from before the call until after that drop.
+    pub fn on_path(&self) -> RestorePath {
+        let before = std::env::var_os("PATH");
+        let mut dirs = vec![self.bin_dir()];
+        dirs.extend(std::env::split_paths(before.as_deref().unwrap_or_default()));
+        std::env::set_var("PATH", std::env::join_paths(dirs).expect("a PATH"));
+        RestorePath(before)
+    }
+
+    /// The process id of the script, once it runs. Panics when it hasn't
+    /// started within 30 s.
+    pub async fn pid(&self) -> u32 {
+        let file = self.dir.path().join("pid");
+        for _ in 0..1500 {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                return text.trim().parse().expect("a process id");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the stand-in claude was never started");
+    }
+
+    /// How many times the script has been started.
+    pub fn runs(&self) -> usize {
+        std::fs::read_to_string(self.dir.path().join("runs"))
+            .map(|runs| runs.lines().count())
+            .unwrap_or(0)
+    }
+
+    /// Wait until the script has been started `n` times. Panics when that
+    /// hasn't happened within 30 s.
+    pub async fn started(&self, n: usize) {
+        for _ in 0..1500 {
+            if self.runs() >= n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!(
+            "the stand-in claude was started {} times, not {n}",
+            self.runs()
+        );
+    }
+
+    /// Let the script print its last words and exit. The runs started
+    /// after this exit at once.
+    pub fn release(&self) {
+        std::fs::write(self.dir.path().join("release"), "").expect("release the stand-in");
+    }
+
+    /// Where the script's stderr went, as the system names it: a pipe,
+    /// `/dev/null`, a file. `None` where the system doesn't say, which is
+    /// everywhere but Linux. Read once it runs ([`Self::pid`]).
+    pub fn stderr_target(&self) -> Option<String> {
+        let target = std::fs::read_to_string(self.dir.path().join("stderr")).ok()?;
+        Some(target.trim().to_string()).filter(|target| !target.is_empty())
+    }
+
+    /// The names of the variables the script was started with. Read once
+    /// it runs ([`Self::pid`]).
+    pub fn env_names(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("env"))
+            .expect("the stand-in wrote its environment")
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+/// Puts `PATH` back as it was when dropped ([`StandInClaude::on_path`]).
+#[cfg(unix)]
+pub struct RestorePath(Option<std::ffi::OsString>);
+
+#[cfg(unix)]
+impl Drop for RestorePath {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
     }
 }

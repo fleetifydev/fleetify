@@ -1,10 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { fireEvent } from "@testing-library/react";
+
+// The terminal sessions card reads its switch from the backend. Answered
+// here, so rendering the section sends nothing to the network.
+const apiFetch = vi.hoisted(() => vi.fn<(url: string, init?: RequestInit) => Promise<Response>>());
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  apiFetch,
+}));
+
 import { GeneralSection } from "../general-section";
 
 beforeEach(() => {
   localStorage.clear();
+  apiFetch.mockReset();
+  apiFetch.mockImplementation(async () => new Response(JSON.stringify({ enabled: true }), { status: 200 }));
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     getConfig: vi.fn(async () => ({})),
     setConfig: vi.fn(async () => ({ ok: true })),
@@ -13,11 +24,12 @@ beforeEach(() => {
 });
 
 describe("GeneralSection (composed)", () => {
-  it("renders all five section headers", async () => {
+  it("renders all six section headers", async () => {
     render(<GeneralSection />);
     await waitFor(() => {
       expect(screen.getByText(/^Startup$/i)).toBeInTheDocument();
     });
+    expect(screen.getByText(/^Terminal sessions$/i)).toBeInTheDocument();
     expect(screen.getByText(/^Notifications$/i)).toBeInTheDocument();
     expect(screen.getByText(/^Updates$/i)).toBeInTheDocument();
     expect(screen.getByText(/^Privacy$/i)).toBeInTheDocument();
@@ -35,6 +47,30 @@ describe("GeneralSection (composed)", () => {
     expect(
       await screen.findByText(/Credit Fleetify in commits and pull requests/i),
     ).toBeInTheDocument();
+  });
+});
+
+describe("GeneralSection — terminal sessions", () => {
+  it("has the switch under its own header after the Startup card, showing what the backend holds", async () => {
+    apiFetch.mockImplementation(async () => new Response(JSON.stringify({ enabled: false }), { status: 200 }));
+    render(<GeneralSection />);
+
+    const toggle = await screen.findByRole("switch", { name: "Show sessions from terminals" });
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
+    expect(apiFetch.mock.calls.map(([url]) => url)).toEqual(["/api/cli-sessions/settings"]);
+
+    const after = (earlier: HTMLElement, later: HTMLElement) =>
+      (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    // The last Startup row, then the card's own header and switch, then the
+    // next section.
+    const header = screen.getByText(/^Terminal sessions$/);
+    expect(after(await screen.findByText("Default workspace folder"), header)).toBe(true);
+    expect(after(header, toggle)).toBe(true);
+    expect(after(toggle, screen.getByText(/^Notifications$/))).toBe(true);
+    // The same header element as the other cards' headers.
+    const startup = screen.getByText(/^Startup$/);
+    expect(header.tagName).toBe(startup.tagName);
+    expect(header.getAttribute("style")).toBe(startup.getAttribute("style"));
   });
 });
 

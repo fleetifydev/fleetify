@@ -3,9 +3,10 @@ name = "fleetify-backend"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
-fleetify-core = { workspace = true, features = ["tokio"] }
+fleetify-core = { workspace = true, features = ["tokio", "tls"] }
 tokio.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 axum.workspace = true
@@ -14,18 +15,20 @@ serde_json.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
+sqlx.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 toml = "0.8"
 jsonwebtoken = "9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-sha2 = "0.10"
+sha2.workspace = true
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 async-stream = "0.3"
-async-trait = "0.1"
+async-trait.workspace = true
 futures-util = "0.3"
 chromiumoxide = "0.9"
+# The shared browser's profile: a new private directory for each launch.
+tempfile = "3"
 http = "1"
 regex = "1"
 # shellexecute-on-windows: `that_detached` opens through ShellExecuteExW, not
@@ -66,10 +69,18 @@ dotenvy = "0.15"
 # code back is to give agy a real terminal that we own.
 portable-pty = "0.8"
 
+# agentic `run_command` kills the process group of a timed-out or stopped
+# command (`killpg`), so what the shell started doesn't outlive it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # open_external decides WSL the way the open crate does before it tries
 # wslview (open 5.3.5 unix.rs): the same crate.
 [target.'cfg(target_os = "linux")'.dependencies]
 is-wsl = "0.4"
+# Existence check for logins other CLIs keep in the Secret Service (agy's
+# go-keyring item). Already in the tree through `keyring`.
+dbus-secret-service = "4"
 
 # Windows-only: read the user's canonical (Machine + User) registry PATH so
 # spawned CLI agents get the clean PATH a fresh terminal would have — NOT the
@@ -81,9 +92,15 @@ is-wsl = "0.4"
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 
+[features]
+# Helpers for the tests of a crate that depends on this one, which turns this
+# on from its `[dev-dependencies]` (src-tauri does): `cli_sessions::detach_pool`.
+# Never part of a normal build, where nothing may take the backend's database
+# away from the folder check.
+test-util = []
+
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-tempfile = "3"
 rsa = { version = "0.9", features = ["pem"] }
 # ES256 and EdDSA test keys for tests/auth_jwt.rs: the ring that jsonwebtoken
 # already signs and verifies with.
@@ -95,3 +112,6 @@ tower = { version = "0.5", features = ["util"] }
 # Captures log lines in tests that pin what is never logged.
 tracing-subscriber.workspace = true
 wiremock = "0.6"
+# A throwaway CA and local TLS servers for tests/os_trust_store.rs.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

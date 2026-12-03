@@ -65,6 +65,15 @@ pub struct SpawnSpec {
     /// folder directly (the default); `Some(true)` → eager worktree carve.
     #[serde(default)]
     pub use_worktree: Option<bool>,
+    /// The session whose agent asked for this spawn: the Staff Agent, on a
+    /// card the user finishes with the folder picker. The spawn route clamps
+    /// the spawn against it when the user's Create posts the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
+    /// The user chose "Create anyway" on a card the clamp refused. Their
+    /// click is the approval, so the spawn route doesn't clamp it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub override_clamp: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -147,15 +156,26 @@ pub enum ModelResolution {
 /// id/label match wins outright; otherwise normalized-substring matches are
 /// collected and deduped.
 fn scan_models(providers: &[&'static crate::providers::ProviderSpec], n: &str) -> ModelResolution {
+    scan_pairs(
+        providers
+            .iter()
+            .flat_map(|p| p.default_models.iter().map(|m| (m.id, m.label))),
+        n,
+    )
+}
+
+/// [`scan_models`] over `(id, label)` pairs.
+fn scan_pairs(
+    models: impl IntoIterator<Item = (&'static str, &'static str)>,
+    n: &str,
+) -> ModelResolution {
     let mut hits: Vec<&'static str> = Vec::new();
-    for p in providers {
-        for m in p.default_models {
-            if norm(m.id) == n || norm(m.label) == n {
-                return ModelResolution::One(m.id);
-            }
-            if norm(m.id).contains(n) || norm(m.label).contains(n) {
-                hits.push(m.id);
-            }
+    for (id, label) in models {
+        if norm(id) == n || norm(label) == n {
+            return ModelResolution::One(id);
+        }
+        if norm(id).contains(n) || norm(label).contains(n) {
+            hits.push(id);
         }
     }
     hits.sort_unstable();
@@ -167,12 +187,35 @@ fn scan_models(providers: &[&'static crate::providers::ProviderSpec], n: &str) -
     }
 }
 
+/// `(id, label)` of each model the embedded catalog snapshot lists for
+/// `provider_id`.
+fn snapshot_models(provider_id: &str) -> Vec<(&'static str, &'static str)> {
+    crate::providers::catalog_snapshot::snapshot_providers()
+        .and_then(|p| p.get(provider_id))
+        .and_then(|p| p.get("models"))
+        .and_then(|m| m.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let id = m.get("id")?.as_str()?;
+                    let label = m.get("label").and_then(|l| l.as_str()).unwrap_or(id);
+                    Some((id, label))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Fuzzy-match a model hint to a catalog model id. Tries the scoped provider
 /// first, then falls back to a global scan. CLI agents (claude/codex)
 /// carry empty `default_models` in the backend catalog — their picker lists
 /// live frontend-side — but the canonical dash-form ids (exactly what the CLI
 /// dispatches, e.g. `claude-opus-4-8`) live on the API-provider consts, so the
-/// global fallback is what actually resolves a CLI agent's model.
+/// global fallback is what actually resolves a CLI agent's model. OpenRouter
+/// sits out of that scan: its `vendor/model` slugs mirror other providers'
+/// models (`anthropic/claude-opus-4.8` next to `claude-opus-4-8`), so they
+/// would turn a clear hint ambiguous, and no CLI agent dispatches them. A hint
+/// scoped to OpenRouter still matches them.
 pub fn resolve_model(provider_id: Option<&str>, hint: &str) -> ModelResolution {
     let n = norm(hint);
     if n.is_empty() {
@@ -180,12 +223,23 @@ pub fn resolve_model(provider_id: Option<&str>, hint: &str) -> ModelResolution {
     }
     if let Some(p) = provider_id.and_then(crate::providers::find_provider) {
         match scan_models(&[p], n.as_str()) {
-            ModelResolution::None => {} // fall through to global
+            ModelResolution::None => {} // fall through
             hit => return hit,
         }
+        // An ACP agent lists its models live, so the static catalog has none
+        // for it; the embedded snapshot carries the ids it reports (the
+        // Antigravity CLI's Gemini 4 Hydrogen tiers).
+        if p.default_models.is_empty() && crate::bridges::acp_agent::profile(p.id).is_some() {
+            match scan_pairs(snapshot_models(p.id), n.as_str()) {
+                ModelResolution::None => {} // fall through to global
+                hit => return hit,
+            }
+        }
     }
-    let all: Vec<&'static crate::providers::ProviderSpec> =
-        crate::providers::CATALOG.iter().collect();
+    let all: Vec<&'static crate::providers::ProviderSpec> = crate::providers::CATALOG
+        .iter()
+        .filter(|p| p.id != "openrouter")
+        .collect();
     scan_models(&all, n.as_str())
 }
 
@@ -223,17 +277,6 @@ pub fn resolve_permission(provider_id: &str, hint: &str) -> Option<&'static str>
         return None;
     };
     modes.iter().find(|m| m.id == want).map(|m| m.id)
-}
-
-/// Privilege ordering for the worker permission clamp (K3): least → most.
-pub fn perm_rank(mode: &str) -> u8 {
-    match mode {
-        "plan" => 0,
-        "default" => 1,
-        "acceptEdits" => 2,
-        "bypassPermissions" => 3,
-        _ => 1,
-    }
 }
 
 /// True if `id` is a real backend builtin template (so we never set an
@@ -422,6 +465,8 @@ pub fn resolve(raw: &RawSpawn, known_project_paths: &[String]) -> ResolvedSpawn 
             effort,
             first_task,
             use_worktree: raw.worktree,
+            requested_by: None,
+            override_clamp: false,
         },
         gaps,
     }
@@ -496,13 +541,27 @@ pub async fn known_project_paths(pool: &SqlitePool, user_id: Option<&str>) -> Ve
 /// background (reusing the dispatch run machinery). `kick_result_sid` is the
 /// session that receives the completion card — the staff session for the
 /// staff path, the caller for the MCP path; falls back to the new session
-/// itself.
+/// itself. `requester` says who asked for the spawn: the first turn of an
+/// agent's spawn is clamped again when it is admitted.
 pub async fn create(
     st: &AppState,
     user_id: Option<&str>,
     spec: &SpawnSpec,
     kick_result_sid: Option<&str>,
+    requester: crate::services::dispatch_exec::Requester,
 ) -> anyhow::Result<Session> {
+    // An agent names the sessions it spawns, and titles go into the Staff
+    // Agent's prompts: every directive is framed in double brackets, and the
+    // staff session's own output is read for directives, so a spawned title
+    // can hold neither those brackets nor the staff session's name.
+    if let Some(title) = spec.title.as_deref() {
+        if crate::services::dispatch::has_directive_brackets(title) {
+            anyhow::bail!("a session title can't contain [[ or ]]");
+        }
+        if title.trim().eq_ignore_ascii_case("Staff Agent") {
+            anyhow::bail!("\"Staff Agent\" is reserved for the Fleet hub's own session");
+        }
+    }
     // No provider named → the best active one (scan-cache preference order),
     // not a blind "claude-code" (which may not even be installed on this machine).
     let tool = match spec.tool.clone() {
@@ -570,11 +629,14 @@ pub async fn create(
 
     // First task → start the agent immediately.
     if let Some(task) = spec.first_task.as_deref().filter(|t| !t.trim().is_empty()) {
+        // The message's id goes along with the run, which takes the message
+        // back if the session gets no turn.
+        let task_message_id = uuid::Uuid::new_v4().to_string();
         let _ = sqlx::query(
             "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
              VALUES (?,?,?,?,0.0,?)",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&task_message_id)
         .bind(&session.id)
         .bind("user")
         .bind(serde_json::json!([{"type":"text","text":task}]).to_string())
@@ -602,21 +664,17 @@ pub async fn create(
 
         let pool = st.auth.pool.clone();
         let sm = st.sm;
-        let result_sid = kick_result_sid.unwrap_or(&session.id).to_string();
-        let target = session.clone();
-        let task_owned = task.to_string();
-        let task_card = task.to_string();
+        let run = crate::routers::chat::DispatchRun {
+            caller_sid: kick_result_sid.unwrap_or(&session.id).to_string(),
+            target: session.clone(),
+            task: task.to_string(),
+            task_for_card: task.to_string(),
+            task_message_id,
+            routing: routing_res,
+            requester,
+        };
         tokio::spawn(async move {
-            crate::routers::chat::run_dispatched_task_internal(
-                pool,
-                sm,
-                result_sid,
-                target,
-                task_owned,
-                task_card,
-                routing_res,
-            )
-            .await;
+            crate::routers::chat::run_dispatched_task_internal(pool, sm, run).await;
         });
     }
 
@@ -668,6 +726,16 @@ mod tests {
         }
     }
 
+    /// OpenRouter's `vendor/model` mirrors of first-party models stay out of
+    /// the global scan, but a hint scoped to OpenRouter still finds them.
+    #[test]
+    fn resolve_model_scoped_to_openrouter_finds_its_slug() {
+        match resolve_model(Some("openrouter"), "opus 4.8") {
+            ModelResolution::One(id) => assert_eq!(id, "anthropic/claude-opus-4.8"),
+            other => panic!("expected One(anthropic/claude-opus-4.8), got {other:?}"),
+        }
+    }
+
     #[test]
     fn resolve_model_unknown_is_none() {
         assert!(matches!(
@@ -693,13 +761,6 @@ mod tests {
             Some("bypassPermissions")
         );
         assert_eq!(resolve_permission("claude-code", "gibberish"), None);
-    }
-
-    #[test]
-    fn perm_rank_orders_least_to_most() {
-        assert!(perm_rank("plan") < perm_rank("default"));
-        assert!(perm_rank("default") < perm_rank("acceptEdits"));
-        assert!(perm_rank("acceptEdits") < perm_rank("bypassPermissions"));
     }
 
     #[test]

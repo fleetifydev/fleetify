@@ -22,6 +22,7 @@ pub mod studio;
 #[cfg(test)]
 pub mod test_support;
 pub mod ui;
+pub mod websocket;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -50,19 +51,60 @@ impl ServerHandle {
 }
 
 /// Lifespan parity with `_reset_stale_session_state`: error sessions →
-/// idle + cleared resume id; transient states → idle (no bridge alive at boot).
+/// idle + cleared resume id ([`reset_errored_sessions`]); transient states →
+/// idle (no bridge alive at boot).
+///
+/// A row that is still `running` had a turn of Fleetify's cut off when the
+/// app last stopped. Where the row mirrors a CLI transcript, that turn is
+/// in the transcript, after the mirror's cursor, and Fleetify stored its
+/// messages itself while it streamed. So the cursor moves to the end of the
+/// transcript first, as it does at every other end of a turn
+/// (`cli_sessions::guard::end_turn`): otherwise the mirror would take the
+/// turn for the terminal's and store it a second time. This has to come
+/// before the reset, because `running` is all that tells which rows those
+/// are.
 async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
-    let _ = sqlx::query(
-        "UPDATE sessions SET claude_session_id = NULL, status = 'idle' WHERE status = 'error'",
+    let cut_off: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM sessions WHERE status = 'running' AND transcript_path IS NOT NULL",
     )
-    .execute(pool)
-    .await;
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("could not look for the turns the last stop cut off: {e}");
+        Vec::new()
+    });
+    for id in cut_off {
+        if let Err(e) = services::cli_sessions::importer::advance_to_end(pool, &id).await {
+            tracing::warn!(session = %id, "could not move the mirror past a cut-off turn: {e:#}");
+        }
+    }
+    if let Err(e) = reset_errored_sessions(pool).await {
+        tracing::warn!("could not reset the sessions that ended in an error: {e}");
+    }
     let _ = sqlx::query(
         "UPDATE sessions SET status = 'idle' \
          WHERE status IN ('running','compacting','starting','waiting')",
     )
     .execute(pool)
     .await;
+}
+
+/// Put every session that ended in an error back to `idle`, at startup.
+///
+/// The error may have come from the CLI conversation the session was on, so
+/// the session gives that conversation up and its next turn starts a new
+/// one. A terminal-linked session can't: it mirrors a conversation of the
+/// user's CLI and has to stay on it, so it keeps its upstream id.
+pub async fn reset_errored_sessions(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "UPDATE sessions SET claude_session_id = \
+         CASE WHEN {linked} THEN claude_session_id ELSE NULL END, status = 'idle' \
+         WHERE status = 'error'",
+        linked = services::cli_sessions::TERMINAL_LINKED_SQL
+    ))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// One-shot back-fix for Windows `\\?\`-prefixed `project_path` rows
@@ -118,6 +160,12 @@ pub struct ServeOptions {
     pub routing_setup: services::routing::setup::RoutingSetup,
     /// This run's API token. The shell gives the same token to the renderer.
     pub api_token: access::ApiToken,
+    /// The origins the app's UI loads from besides the backend's own: in a
+    /// debug build, the Vite dev server's (`http://localhost:<VITE_PORT>`).
+    /// The access guard refuses a request whose `Origin` is neither one of
+    /// these nor the backend's ([`access::app_origins`]), and the
+    /// browser never opens their loopback ports ([`services::browser_url`]).
+    pub app_origins: Vec<String>,
 }
 
 impl ServeOptions {
@@ -130,6 +178,7 @@ impl ServeOptions {
             ui: None,
             routing_setup: services::routing::setup::RoutingSetup::default(),
             api_token,
+            app_origins: Vec::new(),
         }
     }
 }
@@ -182,6 +231,29 @@ fn resolve_db_path_in(configured: &str, home: &Path, noauth_on_shared_home: bool
     path.with_file_name(name)
 }
 
+/// The app's own loopback ports: the backend's, and the port of each of
+/// `app_origins` on a loopback host.
+fn app_loopback_ports(backend_port: u16, app_origins: &[String]) -> Vec<u16> {
+    let mut ports = vec![backend_port];
+    for origin in app_origins {
+        let Ok(url) = url::Url::parse(origin) else {
+            continue;
+        };
+        let loopback = match url.host() {
+            Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        };
+        if let Some(port) = url.port_or_known_default().filter(|_| loopback) {
+            if !ports.contains(&port) {
+                ports.push(port);
+            }
+        }
+    }
+    ports
+}
+
 /// Whether startup loads a `.env` file into the process environment. Only
 /// debug builds do. `dotenvy` searches the working directory and its
 /// ancestors, so a release build launched from a terminal inside some
@@ -208,6 +280,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         ui,
         routing_setup,
         api_token,
+        app_origins,
     } = opts;
     // Debug builds load the first `.env` found walking up from the working
     // directory (the workspace root's under `npm run dev:tauri`) into the
@@ -219,9 +292,16 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     if should_load_dotenv(!cfg!(debug_assertions)) {
         let _ = dotenvy::dotenv();
     }
+    // Read the system's certificate store now, off this task, so the first
+    // outbound request doesn't wait for it (slow on macOS). After the
+    // `.env` load, which may set `SSL_CERT_FILE` in a debug build.
+    fleetify_core::tls::preload_in_background();
 
     // Lifespan parity: one-shot ~/.fleet → ~/.fleetify migration.
     services::migration::migrate_fleet_to_fleetify();
+    // Agy MCP entries a previous run wrote and never removed (a crash or a
+    // kill mid-turn) carry its secret and the user's MCP tokens.
+    bridges::antigravity::sweep_stale_fleet_mcp();
 
     // The built-in config: nothing comes from the working directory, which
     // for an installed app is wherever it was launched from.
@@ -236,6 +316,10 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     };
     reset_stale_session_state(&pool).await;
     normalize_legacy_verbatim_project_paths(&pool).await;
+    // The app's shell is asked for git setup by folder alone, and must not
+    // do it in the folder of a session that runs in a terminal: it asks
+    // these rows.
+    services::cli_sessions::attach_pool(&pool);
     // One-shot rewrite of `sessions.model_name` rows whose pinned id was
     // dropped from the provider catalog by Tasks 7+8. Idempotent — once
     // every row points at a live id this becomes a no-op. Runs before
@@ -245,22 +329,10 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
 
     let auth_cfg = Arc::new(auth::AuthConfig::from_env());
     let jwks = auth::default_jwks_cache(&auth_cfg.jwks_url);
-    // One-shot loopback secret for the internal dispatch endpoint.
-    // 32 random bytes, hex-encoded — small enough to fit in an env
-    // var and large enough to make brute-force probing pointless.
-    // Stored in process memory only; child MCPs receive it through
-    // the env passthrough in ClaudeBridge::build_mcp_config.
-    let internal_secret = {
-        use rand::RngCore;
-        let mut bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut bytes);
-        let mut s = String::with_capacity(64);
-        for b in bytes {
-            use std::fmt::Write;
-            let _ = write!(&mut s, "{b:02x}");
-        }
-        Arc::new(s)
-    };
+    // The loopback secret for `/api/internal/*`, in process memory only
+    // (`services::internal_auth`): the fleet sidecars get it by name in
+    // their own env, the shell through the accessor.
+    let internal_secret = Arc::new(services::internal_auth::internal_secret().to_string());
     // Routing orchestrator: BuiltInRouter (capability-matrix backed) +
     // DirectGateway are the always-present defaults. External routers
     // (Not Diamond, Weave, LiteLLM) are hydrated below from `routing_setup`
@@ -397,39 +469,32 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         app_cfg: Arc::new(cfg),
         sm: session_manager::session_manager(),
         internal_secret: internal_secret.clone(),
+        shell_secret: Arc::new(services::internal_auth::shell_secret().to_string()),
         routing,
         permission_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         agent_scan_cache: routers::providers::AgentScanCache::default(),
         http_health_cache: routers::providers::HttpHealthCache::default(),
     };
-    // Surface the secret + backend URL through env so MCP processes
-    // spawned later (by ClaudeBridge::build_mcp_config) can read them
-    // without us having to plumb AppState all the way down.
-    std::env::set_var("FLEETIFY_INTERNAL_SECRET", internal_secret.as_str());
-
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
     // Pin the loopback URL the spawned MCP sidecars (and the in-process
     // fleet_permission MCP-over-HTTP server) resolve, to the port we ACTUALLY
-    // bound. Worktree dev runs on a non-default port (e.g. 8862), so the
-    // `http://127.0.0.1:8765` fallback in `mcp_dispatch::builtin_mcp_config`
-    // pointed ask_user / permission loopbacks at the wrong port. Only set it
-    // when the shell hasn't already provided one (CI / prod injection wins).
-    if std::env::var("FLEETIFY_BACKEND_URL").is_err() {
-        std::env::set_var(
-            "FLEETIFY_BACKEND_URL",
-            format!("http://127.0.0.1:{}", local_addr.port()),
-        );
-    }
+    // bound. Worktree dev runs on a non-default port (e.g. 8862). The URL is
+    // always this bind: an inherited FLEETIFY_BACKEND_URL could send the
+    // secret somewhere else.
+    services::internal_auth::set_bound_port(local_addr.port());
+    // The browser never opens the backend itself, nor the dev server
+    // (services::browser_url).
+    services::browser_url::set_app_ports(app_loopback_ports(local_addr.port(), &app_origins));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
     let agent_scan_cache = state.agent_scan_cache.clone();
-    // Captured before `state` is moved into `app(..)` so the background-agent
-    // poller (spawned below) can reconcile sessions off the same pool / manager.
-    let bg_pool = state.auth.pool.clone();
-    let bg_sm = state.sm;
-    let bg_cfg = state.app_cfg.clone();
+    // Captured before `state` is moved into `app(..)` so the terminal
+    // sessions poller (started below) works off the same pool / manager.
+    let poller_pool = state.auth.pool.clone();
+    let poller_sm = state.sm;
+    let poller_cfg = state.app_cfg.clone();
     let token_required = access::token_required(
         !cfg!(debug_assertions),
         auth::is_no_auth(),
@@ -442,6 +507,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     );
     let policy = access::AccessPolicy {
         port: local_addr.port(),
+        origins: access::app_origins(local_addr.port(), &app_origins),
         token: api_token,
         token_required,
         refusal_log: Default::default(),
@@ -469,38 +535,14 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         routers::providers::prewarm_hermes_models().await;
     });
 
-    // Auto-surface backgrounded Claude Code CLI sessions as Fleetify rows.
-    // When a user runs `/background` (`/bg`) in the Claude CLI, the session
-    // detaches under Claude's supervisor; `claude agents --json` lists the live
-    // roster. This poller reconciles `kind=="background"` entries into the
-    // sessions table (origin='claude-bg'), and the renderer's existing ~5 s
-    // session poll surfaces them in the Fleet panel — no broadcast needed.
-    // Opt out with FLEETIFY_CLAUDE_BG_AUTODETECT=0; tune cadence with
-    // FLEETIFY_CLAUDE_BG_POLL_MS (default 5000, floored at 2000).
-    if std::env::var("FLEETIFY_CLAUDE_BG_AUTODETECT").as_deref() != Ok("0") {
-        tokio::spawn(async move {
-            let ms: u64 = std::env::var("FLEETIFY_CLAUDE_BG_POLL_MS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(5000)
-                .max(2000);
-            let mut tick = tokio::time::interval(std::time::Duration::from_millis(ms));
-            loop {
-                tick.tick().await;
-                match crate::services::claude_agents::reconcile_once(
-                    &bg_pool,
-                    bg_sm,
-                    bg_cfg.as_ref(),
-                )
-                .await
-                {
-                    Ok(n) if n > 0 => tracing::debug!("claude bg poller: surfaced {n} session(s)"),
-                    Ok(_) => {}
-                    Err(e) => tracing::debug!("claude bg poller: reconcile error: {e}"),
-                }
-            }
-        });
-    }
+    // Show the Claude Code sessions that run in the user's terminals, or
+    // under Claude's background supervisor, as Fleet rows, and mirror their
+    // transcripts into the rows' messages. "Show sessions from terminals" in
+    // Settings turns it off; FLEETIFY_CLAUDE_BG_AUTODETECT=0 keeps it from
+    // starting at all (the rows an earlier run left open are still closed,
+    // once), and FLEETIFY_CLAUDE_BG_POLL_MS sets how often the sessions are
+    // listed (default 5000, floored at 2000).
+    services::cli_sessions::poller::spawn(poller_pool, poller_sm, poller_cfg);
 
     // Warm the remote model catalog (fleetify.dev/api → jsDelivr) at boot so the
     // composer's model picker shows the live, up-to-date lineup on first open
@@ -587,6 +629,160 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         local_addr,
         shutdown_tx: Some(shutdown_tx),
     })
+}
+
+#[cfg(test)]
+mod stale_state_tests {
+    use super::reset_stale_session_state;
+    use crate::services::cli_sessions::importer;
+    use crate::session_manager::SessionManager;
+    use serde_json::json;
+    use std::path::Path;
+
+    /// One transcript line in the key shape Claude Code writes, ended by
+    /// its newline: a prompt (`user`) or a reply in words (`assistant`).
+    fn line(uuid: &str, parent: Option<&str>, kind: &str) -> String {
+        let content = match kind {
+            "user" => json!(format!("prompt {uuid}")),
+            _ => json!([{"type": "text", "text": format!("reply {uuid}")}]),
+        };
+        let mut line = json!({
+            "type": kind,
+            "uuid": uuid,
+            "parentUuid": parent,
+            "isSidechain": false,
+            "timestamp": "2026-11-27T10:00:00.000Z",
+            "message": {"role": kind, "content": content},
+        })
+        .to_string();
+        line.push('\n');
+        line
+    }
+
+    /// A Claude Code row in `status`, linked to a transcript of its own
+    /// that holds one exchange of the terminal's, A and B.
+    async fn linked(pool: &sqlx::SqlitePool, dir: &Path, id: &str, status: &str) {
+        let transcript = dir.join(format!("{id}.jsonl"));
+        let lines = [line("A", None, "user"), line("B", Some("A"), "assistant")];
+        std::fs::write(&transcript, lines.concat()).expect("write the transcript");
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,created_at,status,transcript_path) \
+             VALUES (?,?,'claude-code','claude-code','2026-11-27T08:00:00Z',?,?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(status)
+        .bind(transcript.to_str().expect("a UTF-8 path"))
+        .execute(pool)
+        .await
+        .expect("insert session row");
+    }
+
+    async fn status_and_cursor(pool: &sqlx::SqlitePool, id: &str) -> (String, Option<i64>) {
+        sqlx::query_as("SELECT status, transcript_offset FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("the row exists")
+    }
+
+    /// The transcript entries a row holds as messages, by upstream `uuid`.
+    async fn imported(pool: &sqlx::SqlitePool, id: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT upstream_uuid FROM messages \
+             WHERE session_id = ? AND upstream_uuid IS NOT NULL ORDER BY rowid",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .expect("read the messages")
+    }
+
+    /// The app stopped in the middle of a turn it ran on a mirrored row.
+    /// Fleetify stored that turn's messages itself, and the transcript holds
+    /// them too, after the mirror's cursor.
+    #[tokio::test]
+    async fn a_turn_cut_off_by_the_last_stop_is_not_mirrored_as_the_terminals() {
+        let pool = crate::db::init_pool("sqlite::memory:")
+            .await
+            .expect("open in-memory db");
+        let sm = SessionManager::for_tests();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        linked(&pool, dir.path(), "cut-off", "idle").await;
+        importer::import_session(&pool, &sm, "cut-off")
+            .await
+            .expect("the terminal's exchange is imported");
+        // The turn: the status it left behind, and what its CLI wrote.
+        sqlx::query("UPDATE sessions SET status = 'running' WHERE id = 'cut-off'")
+            .execute(&pool)
+            .await
+            .expect("start the turn");
+        let transcript = dir.path().join("cut-off.jsonl");
+        let turn = [
+            line("C", Some("B"), "user"),
+            line("D", Some("C"), "assistant"),
+        ];
+        let mut all = std::fs::read(&transcript).expect("the transcript");
+        all.extend_from_slice(turn.concat().as_bytes());
+        std::fs::write(&transcript, &all).expect("append to the transcript");
+        // No turn of Fleetify's ran on this one: what its transcript holds
+        // and isn't imported yet is the terminal's.
+        linked(&pool, dir.path(), "terminals", "idle").await;
+        // And one that Fleetify ran a turn on without any transcript.
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,created_at,status) \
+             VALUES ('plain','plain','claude-code','claude-code','2026-11-27T08:00:00Z','running')",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert session row");
+
+        reset_stale_session_state(&pool).await;
+
+        assert_eq!(
+            status_and_cursor(&pool, "cut-off").await,
+            ("idle".to_string(), Some(all.len() as i64))
+        );
+        assert_eq!(
+            status_and_cursor(&pool, "terminals").await,
+            ("idle".to_string(), None)
+        );
+        assert_eq!(
+            status_and_cursor(&pool, "plain").await,
+            ("idle".to_string(), None)
+        );
+        // The mirror takes nothing of the turn, and all of the other row's.
+        for (id, stored, holds) in [("cut-off", 0, ["A", "B"]), ("terminals", 2, ["A", "B"])] {
+            let count = importer::import_session(&pool, &sm, id)
+                .await
+                .expect("the import succeeds");
+            assert_eq!(count, stored, "{id}");
+            assert_eq!(imported(&pool, id).await, holds, "{id}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod app_port_tests {
+    use super::app_loopback_ports;
+
+    #[test]
+    fn the_apps_loopback_ports_are_the_backends_and_its_loopback_origins() {
+        let origins = |list: &[&str]| list.iter().map(|o| o.to_string()).collect::<Vec<_>>();
+        assert_eq!(app_loopback_ports(8765, &[]), [8765]);
+        assert_eq!(
+            app_loopback_ports(8765, &origins(&["http://localhost:3000"])),
+            [8765, 3000]
+        );
+        assert_eq!(
+            app_loopback_ports(8765, &origins(&["http://127.0.0.1:8765"])),
+            [8765]
+        );
+        assert_eq!(
+            app_loopback_ports(8765, &origins(&["https://example.com", "not a url"])),
+            [8765]
+        );
+    }
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ use serde_json::Value;
 use tauri::{AppHandle, CloseRequestApi, Manager, RunEvent, Window};
 
 use crate::shell::startup_window::{self, MAIN_WINDOW};
-use crate::shell::{config, head_watcher, logging, tray};
+use crate::shell::{config, head_watcher, logging, pty, tray};
 
 /// The desktop platforms, as [`close_action`] tells them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,12 +181,38 @@ pub fn quit(app: &AppHandle, from: &str) {
 /// The shutdown every orderly quit runs, at `RunEvent::Exit`: the last
 /// window closing, Quit Fleetify, Cmd+Q, Restart to update, or any other
 /// `AppHandle::exit` or restart. It drops the HEAD watchers, so quitting
-/// doesn't leak their file handles, and marks the shutdown clean, so the
-/// next launch doesn't report a crash. A process that is killed (Task
-/// Manager, SIGKILL) skips it, which is what makes the flag a crash signal.
+/// doesn't leak their file handles, stops in-chat logins still waiting on
+/// the browser, closes the backend's headless browser, so Chrome doesn't
+/// outlive the app, and marks the shutdown clean, so the next launch doesn't
+/// report a crash. A process that is killed (Task Manager, SIGKILL) skips
+/// it, which is what makes the flag a crash signal.
 pub fn on_exit() {
     head_watcher::shutdown();
+    pty::kill_piped();
+    close_shared_browser();
     logging::mark_clean_shutdown();
+}
+
+/// How long quitting waits for the backend's headless browser to close.
+/// Its teardown bounds each step itself; this caps the whole.
+const BROWSER_CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Closes the backend's headless browser, if it is running, and removes its
+/// profile dir (`fleetify_backend::services::browser::shutdown`), waiting
+/// at most [`BROWSER_CLOSE_LIMIT`]. It runs at `RunEvent::Exit`, on the main
+/// thread, outside any Tokio runtime: the timer is made inside the future
+/// `block_on` runs, since making one outside a runtime panics.
+fn close_shared_browser() {
+    let closed = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(
+            BROWSER_CLOSE_LIMIT,
+            fleetify_backend::services::browser::shutdown(),
+        )
+        .await
+    });
+    if closed.is_err() {
+        tracing::warn!("the headless browser didn't close in time at exit");
+    }
 }
 
 /// The app's run-event handler (lib.rs): the shutdown at exit, and on macOS
@@ -361,6 +387,15 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_shared_browser_at_exit_works_without_a_runtime() {
+        // RunEvent::Exit runs on the main thread, which has no Tokio runtime
+        // context: a plain thread is the same. With no browser running, the
+        // close returns at once.
+        let closed = std::thread::spawn(close_shared_browser).join();
+        assert!(closed.is_ok(), "closing the shared browser panicked");
+    }
+
+    #[test]
     fn every_exit_runs_the_shutdown() {
         let code = code_of(include_str!("lifecycle.rs"));
         assert!(
@@ -378,6 +413,10 @@ mod tests {
         assert!(
             body.contains(&format!("logging::{}();", "mark_clean_shutdown")),
             "on_exit must mark the shutdown clean"
+        );
+        assert!(
+            body.contains(&format!("{}();", "close_shared_browser")),
+            "on_exit must close the shared headless browser"
         );
     }
 

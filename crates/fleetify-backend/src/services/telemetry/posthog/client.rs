@@ -16,8 +16,14 @@ use serde_json::{json, Value};
 #[derive(Debug)]
 pub enum BatchOutcome {
     Acked,
+    /// PostHog refused the batch (4xx): drop it.
     Poison(String),
+    /// PostHog answered but couldn't take it now (5xx, 429): try again,
+    /// and count the try.
     Retry(String),
+    /// No answer at all (offline, DNS, timeout): try again later without
+    /// counting it against the events, which did nothing wrong.
+    Unreachable(String),
 }
 
 pub struct Client {
@@ -28,7 +34,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(api_key: &str, host: &str) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = fleetify_core::tls::http_client_builder()
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| anyhow!("posthog client build failed: {e}"))?;
@@ -56,6 +62,10 @@ impl Client {
                 let status = resp.status();
                 if status.is_success() {
                     BatchOutcome::Acked
+                } else if status.as_u16() == 429 {
+                    // Rate limited: a 4xx, but the batch is fine. Dropping
+                    // it like a refused one lost every event in it.
+                    BatchOutcome::Retry("HTTP 429 from PostHog (rate limited)".into())
                 } else if status.is_client_error() {
                     let body = resp.text().await.unwrap_or_default();
                     BatchOutcome::Poison(format!(
@@ -72,7 +82,7 @@ impl Client {
                     ))
                 }
             }
-            Err(e) => BatchOutcome::Retry(format!("posthog POST failed: {e}")),
+            Err(e) => BatchOutcome::Unreachable(format!("posthog POST failed: {e}")),
         }
     }
 }
@@ -172,5 +182,27 @@ mod tests {
             .send_batch(vec![json!({ "event": "x", "distinct_id": "y" })])
             .await;
         assert!(matches!(outcome, BatchOutcome::Acked));
+    }
+
+    #[tokio::test]
+    async fn rate_limiting_is_retried_and_no_answer_is_not_counted() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        let client = Client::new("phc_test", &server.uri()).unwrap();
+        let outcome = client.send_batch(vec![json!({ "event": "x" })]).await;
+        assert!(matches!(outcome, BatchOutcome::Retry(_)), "{outcome:?}");
+
+        // Nothing listens on this port.
+        let client = Client::new("phc_test", "http://127.0.0.1:9").unwrap();
+        let outcome = client.send_batch(vec![json!({ "event": "x" })]).await;
+        assert!(
+            matches!(outcome, BatchOutcome::Unreachable(_)),
+            "{outcome:?}"
+        );
     }
 }

@@ -197,7 +197,9 @@ pub struct RunSpec {
     pub host_workdir: String,
     /// Extra `-v host:container` specs (Tier B credential mounts).
     pub mounts: Vec<String>,
-    pub envs: Vec<(String, String)>,
+    // No env field on purpose: values passed to `docker run` would sit on
+    // its command line. Turns get theirs per `docker exec`, by name (see
+    // `services::exec_target::build_argv`).
     /// Linux does not resolve `host.docker.internal` without an explicit
     /// mapping; Docker Desktop provides it automatically.
     pub add_host_gateway: bool,
@@ -205,6 +207,11 @@ pub struct RunSpec {
     /// container instead of orphaning it and provisioning a second.
     pub name: String,
 }
+
+/// Longest a Dockerfile build may run before setup gives up on it. Generous:
+/// a cold build of a large image can take many minutes; this only frees a
+/// session whose build is stuck.
+const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45 * 60);
 
 /// Build the `docker run` argv. Pure — the daemon is not involved.
 pub fn run_argv(spec: &RunSpec) -> Vec<String> {
@@ -236,10 +243,6 @@ pub fn run_argv(spec: &RunSpec) -> Vec<String> {
     for m in &spec.mounts {
         v.push("-v".into());
         v.push(m.clone());
-    }
-    for (k, val) in &spec.envs {
-        v.push("-e".into());
-        v.push(format!("{k}={val}"));
     }
     if spec.add_host_gateway {
         v.push("--add-host".into());
@@ -443,30 +446,62 @@ async fn build_image(
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        // A build abandoned at the timeout below stops instead of running on.
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| anyhow::anyhow!("couldn't run docker build: {e}"))?;
 
-    // Keep a bounded tail of stderr for the failure message while streaming
-    // the step headers out of it.
+    // Read stdout and stderr together, keeping a bounded tail for the failure
+    // message while streaming the step headers out of it. BuildKit writes its
+    // progress to stderr, but the legacy builder (and podman's docker shim)
+    // writes every step to stdout: left unread, a large `RUN` filled that pipe,
+    // docker blocked, stderr never ended, and setup hung for good.
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("docker build: no stdout"))?;
     let stderr = child
         .stderr
         .take()
         .ok_or_else(|| anyhow::anyhow!("docker build: no stderr"))?;
-    let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        if tail.len() >= 30 {
-            tail.pop_front();
+    let stream = async {
+        let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        let mut out_lines = BufReader::new(stdout).lines();
+        let mut err_lines = BufReader::new(stderr).lines();
+        let (mut out_open, mut err_open) = (true, true);
+        while out_open || err_open {
+            // `next_line` is cancel-safe, so the branch that loses the race
+            // loses no data.
+            let line = tokio::select! {
+                l = out_lines.next_line(), if out_open => match l {
+                    Ok(Some(line)) => line,
+                    _ => { out_open = false; continue; }
+                },
+                l = err_lines.next_line(), if err_open => match l {
+                    Ok(Some(line)) => line,
+                    _ => { err_open = false; continue; }
+                },
+            };
+            if tail.len() >= 30 {
+                tail.pop_front();
+            }
+            tail.push_back(line.clone());
+            if let Some(step) = build_step_header(&line) {
+                report(tx, "build", step, None);
+            }
         }
-        tail.push_back(line.clone());
-        if let Some(step) = build_step_header(&line) {
-            report(tx, "build", step, None);
-        }
-    }
-    let status = child
-        .wait()
+        let status = child.wait().await;
+        (tail, status)
+    };
+    let (tail, status) = tokio::time::timeout(BUILD_TIMEOUT, stream)
         .await
-        .map_err(|e| anyhow::anyhow!("docker build: {e}"))?;
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Building the Dockerfile took longer than {} minutes and was stopped",
+                BUILD_TIMEOUT.as_secs() / 60
+            )
+        })?;
+    let status = status.map_err(|e| anyhow::anyhow!("docker build: {e}"))?;
     if !status.success() {
         let detail = tail
             .iter()
@@ -793,7 +828,6 @@ pub async fn ensure_ready(
         image: image.to_string(),
         host_workdir: host_workdir.to_string(),
         mounts: creds.mounts,
-        envs: Vec::new(),
         // Docker Desktop resolves host.docker.internal on its own; Linux
         // needs the explicit mapping, and adding it where it already works is
         // harmless.
@@ -975,54 +1009,51 @@ async fn ensure_compose(
     Ok(format!("{DOCKER_MARKER}{id}{workdir}"))
 }
 
-/// Wrap the first character in a bracket expression: `claude` → `[c]laude`.
-///
-/// The regex still matches `claude`, but the literal string in the pkill
-/// command line does not — which is the whole point. `pkill -f` matches
-/// against full command lines, and the wrapper's own line
-/// (`sh -c pkill -TERM -f claude`) contains `claude`, so an unbracketed
-/// pattern makes pkill SIGTERM its own parent shell. Verified against a live
-/// BusyBox container: the unbracketed form exits 143 (128+SIGTERM) even when
-/// there is nothing to kill; the bracketed form exits 0 and still kills a
-/// real match. Same trick as `ps | grep "[s]leep"`.
-fn self_excluding_pattern(binary: &str) -> String {
-    let mut chars = binary.chars();
-    match chars.next() {
-        Some(first) => format!("[{first}]{}", chars.as_str()),
-        None => String::new(),
-    }
-}
-
-/// Argv that kills the agent process INSIDE the container.
+/// Argv that stops one session's agent INSIDE the container.
 ///
 /// Killing the host `docker exec` client does not stop the process on the
-/// other side — `docker exec` does not propagate client death — so Stop left
+/// other side (`docker exec` does not propagate client death), so Stop left
 /// the agent running and billing.
 ///
-/// `-f` (full command line) rather than `-x` (exact process name) because the
-/// node-based CLIs run as `node` with the agent as an argument, so the
-/// process *name* is not the binary name. That makes the self-match above
-/// unavoidable without the bracket.
-pub fn kill_in_container_argv(container_id: &str, binary: &str) -> Vec<String> {
-    let pattern = self_excluding_pattern(binary);
+/// It kills the processes whose environment carries this session's
+/// `FLEETIFY_SESSION_ID` (the bridge sets it on the exec), the agent and
+/// everything it started, and nothing else. Matching the agent's name
+/// (`pkill -f claude`) also killed another session's turn in the same
+/// container, the user's own `claude` there, and anything with `claude` in
+/// its command line, such as an editor open on `.claude/settings.json`. The
+/// shell running this script has no such variable, so it never matches.
+pub fn kill_in_container_argv(container_id: &str, session_id: &str) -> Vec<String> {
     vec![
         "docker".into(),
         "exec".into(),
         container_id.to_string(),
         "sh".into(),
         "-c".into(),
-        // `|| true` so a turn that already finished does not surface a
+        // `; true` so a turn that already finished does not surface a
         // non-zero exit as an abort failure.
-        format!("pkill -TERM -f \"{pattern}\" || true"),
+        format!(
+            "for p in /proc/[0-9]*; do \
+             tr '\\0' '\\n' < \"$p/environ\" 2>/dev/null \
+             | grep -qx 'FLEETIFY_SESSION_ID={session_id}' && kill -TERM \"${{p#/proc/}}\"; \
+             done; true"
+        ),
     ]
 }
 
-/// Stop the agent inside a container, best-effort.
-pub async fn kill_in_container(container_id: &str, binary: &str) {
-    if !container_id_re().is_match(container_id) {
+/// A session id safe to place in the kill script: Fleetify's ids are UUIDs.
+fn is_plain_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Stop one session's agent inside a container, best-effort.
+pub async fn kill_in_container(container_id: &str, session_id: &str) {
+    if !container_id_re().is_match(container_id) || !is_plain_session_id(session_id) {
         return;
     }
-    let argv = kill_in_container_argv(container_id, binary);
+    let argv = kill_in_container_argv(container_id, session_id);
     let refs: Vec<&str> = argv[1..].iter().map(|s| s.as_str()).collect();
     let (rc, _, err) = run_docker(&refs, 6).await;
     if rc != 0 {
@@ -1066,7 +1097,6 @@ mod tests {
             image: "node:22".into(),
             host_workdir: "/home/me/repo/.claude/worktrees/feat-x".into(),
             mounts: vec![],
-            envs: vec![],
             add_host_gateway: true,
             name: "fleetify-abc123".into(),
         }
@@ -1131,18 +1161,9 @@ mod tests {
     fn every_flag_precedes_the_image() {
         let mut s = spec();
         s.mounts = vec!["/home/me/.codex:/root/.codex".into()];
-        s.envs = vec![("OPENAI_API_KEY".into(), "sk-x".into())];
         let argv = run_argv(&s);
         let image_at = argv.iter().position(|a| a == "node:22").unwrap();
-        for flag in [
-            "-v",
-            "-e",
-            "--add-host",
-            "-w",
-            "--name",
-            "-d",
-            "--entrypoint",
-        ] {
+        for flag in ["-v", "--add-host", "-w", "--name", "-d", "--entrypoint"] {
             if let Some(at) = argv.iter().rposition(|a| a == flag) {
                 assert!(at < image_at, "{flag} must precede the image: {argv:?}");
             }
@@ -1161,61 +1182,76 @@ mod tests {
         }
     }
 
-    /// Killing the host docker client leaves the agent running — docker exec
-    /// does not propagate client death. The kill has to happen inside.
+    /// Killing the host docker client leaves the agent running (docker exec
+    /// does not propagate client death): the kill has to happen inside.
     #[test]
-    fn abort_kills_the_process_inside_the_container() {
-        let argv = kill_in_container_argv("c1", "claude");
+    fn abort_kills_the_sessions_processes_inside_the_container() {
+        let argv = kill_in_container_argv("c1", "3f2a-sess");
         assert_eq!(&argv[..3], &["docker", "exec", "c1"]);
+        let script = argv.last().unwrap();
+        assert!(script.contains("FLEETIFY_SESSION_ID=3f2a-sess"), "{script}");
+        assert!(script.contains("kill -TERM"), "{script}");
         assert!(
-            argv.last().unwrap().contains("pkill"),
-            "must kill inside: {argv:?}"
-        );
-        assert!(
-            argv.last().unwrap().contains("]laude"),
-            "must name the agent binary (bracketed, see self_excluding_pattern): {argv:?}"
-        );
-    }
-
-    /// A finished turn has nothing to kill; that must not read as a failure.
-    #[test]
-    fn abort_tolerates_an_already_finished_turn() {
-        assert!(kill_in_container_argv("c1", "codex")
-            .last()
-            .unwrap()
-            .contains("|| true"));
-    }
-
-    /// The pattern must NOT appear literally in the command line it is part
-    /// of. `pkill -f` matches full command lines, so an unbracketed pattern
-    /// makes pkill SIGTERM the very shell running it — verified against a
-    /// live BusyBox container, where the unbracketed form exits 143 even
-    /// with nothing to kill.
-    #[test]
-    fn the_kill_pattern_does_not_match_its_own_command_line() {
-        let script = kill_in_container_argv("c1", "claude").pop().unwrap();
-        assert!(script.contains("[c]laude"), "script: {script}");
-        assert!(
-            !script.contains("f \"claude\"") && !script.contains("-f claude"),
-            "an unbracketed pattern kills the wrapper shell: {script}"
+            script.ends_with("true"),
+            "a finished turn is not a failure: {script}"
         );
     }
 
+    /// Regression: `pkill -f "[c]laude"` killed every process whose command
+    /// line mentioned claude: other sessions' turns in the same container,
+    /// the user's own `claude`, an editor on `.claude/settings.json`.
     #[test]
-    fn the_kill_pattern_still_matches_the_real_binary() {
-        // `[c]laude` as a regex matches the literal `claude`.
-        for (binary, expected) in [
-            ("claude", "[c]laude"),
-            ("codex", "[c]odex"),
-            ("agent", "[a]gent"),
-        ] {
-            assert_eq!(self_excluding_pattern(binary), expected);
+    fn abort_no_longer_matches_processes_by_name() {
+        let script = kill_in_container_argv("c1", "s1").pop().unwrap();
+        assert!(!script.contains("pkill"), "{script}");
+        assert!(!script.contains("laude"), "{script}");
+    }
+
+    #[test]
+    fn only_plain_session_ids_reach_the_kill_script() {
+        assert!(is_plain_session_id("2b7c0e9a-1d4f-4c5e-9a8b-0c1d2e3f4a5b"));
+        for bad in ["", "x'; reboot; '", "a b", "$(id)"] {
+            assert!(!is_plain_session_id(bad), "{bad:?}");
         }
     }
 
-    #[test]
-    fn an_empty_binary_name_produces_an_empty_pattern_not_a_panic() {
-        assert_eq!(self_excluding_pattern(""), "");
+    /// The script, run by a real `sh`, kills a process tagged with the
+    /// session and spares one tagged with another session.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_kill_script_stops_only_the_tagged_session() {
+        let spawn_tagged = |sid: &str| {
+            fleetify_core::process::command("sleep")
+                .arg("30")
+                .env("FLEETIFY_SESSION_ID", sid)
+                .spawn()
+                .unwrap()
+        };
+        let mut mine = spawn_tagged("sess-mine");
+        let mut other = spawn_tagged("sess-other");
+        let script = kill_in_container_argv("c1", "sess-mine").pop().unwrap();
+        let ok = fleetify_core::process::command("sh")
+            .args(["-c", &script])
+            .env_remove("FLEETIFY_SESSION_ID")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let mut stopped = false;
+        for _ in 0..50 {
+            if mine.try_wait().unwrap().is_some() {
+                stopped = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(stopped, "the tagged session's process was not stopped");
+        assert!(
+            other.try_wait().unwrap().is_none(),
+            "another session's process was killed"
+        );
+        let _ = other.kill();
+        let _ = other.wait();
     }
 
     #[test]

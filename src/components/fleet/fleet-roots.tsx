@@ -739,7 +739,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
   const answer = (id: string, allow: boolean, always = false) => {
     const pr = useChatStore.getState().sessions[id]?.permissionRequest;
     if (!pr) return;
-    void wsManager.sendPermissionResponse(id, pr.id, allow, always, pr.tool_name);
+    void wsManager.sendPermissionResponse(id, pr.id, allow, always);
     say(allow ? (always ? `Always allowed ${pr.tool_name}` : `Allowed ${pr.tool_name}`) : `Denied ${pr.tool_name}`);
     advanceFrom(id);
   };
