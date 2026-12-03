@@ -173,7 +173,7 @@ export function layoutBranches(input: BranchInput): BranchOutput {
   // choice and who goes where read each project's closed size (by its rows), never a card that opened or grew,
   // so opening a card never sends a project to another column.
   const { colGap } = TREE;
-  const CARD_H = 124, COL_W = 370;
+  const CARD_H = 82, COL_W = 370;
   const est = (c: BranchInput["columns"][number]) => c.head.h + headGap + c.rows.length * (CARD_H + rowGap) + (c.fold ? 34 : 0);
   const pack = (limit: number) => {
     const cs: Record<Side, { items: { c: BranchInput["columns"][number]; h: number }[]; w: number; h: number; e: number }[]> = { left: [], right: [] };

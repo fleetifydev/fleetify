@@ -466,8 +466,8 @@ export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk, 
   return (
     <div className={`fr-srow fr-srow--${state}${open ? " is-open" : ""}${asks || broke ? " has-ask" : ""}`}>
       <div className="fr-srow-main" role="button" tabIndex={-1} title={from ? `Started by ${from}` : undefined} onClick={e => { if (e.shiftKey || e.metaKey) return; stop(e); onToggle(); }}>
+        <CardRing state={state} tool={session.tool} done={todos.filter(t => t.status === "completed").length} total={todos.length} />
         <div className="fr-srow-top">
-          <AgentStatusIcon status={ringOf(state)} size={14} />
           <span className="fr-srow-title" title={session.title}>{session.title || "Untitled"}</span>
           <CardUse session={session} />
           <span className="fr-srow-time">{state === "working" ? clock(now - started) : state === "needs" ? (ago === "now" ? "waiting" : `waiting ${ago}`) : ago === "now" ? "now" : `${ago} ago`}</span>
@@ -481,7 +481,7 @@ export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk, 
             {line ?? "Idle"}{tasks.length > 0 && <span className="fr-srow-subs" title={tasks.map(t => t.description || "Sub-agent").join("\n")}> · {atWork || tasks.length} sub-agent{(atWork || tasks.length) === 1 ? "" : "s"}{atWork ? " at work" : ""}</span>}
           </div>
         )}
-        {!asks && !broke && <CardStrip session={session} files={files} todos={todos} steps={log.length} />}
+        {!asks && !broke && <CardGauges session={session} files={files} todos={todos} />}
       </div>
       {asks && <div className="fr-srow-ask"><Decision session={session} cs={cs} /></div>}
       {broke && (
@@ -714,53 +714,47 @@ function StepNode({ step, task, now }: { step: TStep; task: SubagentTask | undef
 
 /** A closed card's facts, on one quiet line under what it is doing: the model, the branch, how far its plan
  *  is, the files it changed, its sub-agents at work, how full its context is, and its plan window. */
-/** A card's facts, as a strip of labelled cells: the model, how far its plan is (or, with no plan, how many steps
- *  it has taken), what it changed, and how full its context is (or, before it reports that, how many files it
- *  touched). A session that has done nothing yet has one quiet row: its model and branch. */
-function CardStrip({ session, files, todos, steps }: { session: Session; files: Touched[]; todos: Todo[]; steps: number }) {
-  const model = modelName(session.model_name);
+/** A card's mark, in the island's own form: a ring round the agent's logo. The ring says the card's state the way
+ *  the island's ring says the fleet's: bright while it works (as far round as its plan has come, or a turning arc
+ *  when it has no plan), amber all round while it waits on you, red when it failed, a faint track at rest. */
+function CardRing({ state, tool, done, total }: { state: NodeState; tool: string | null | undefined; done: number; total: number }) {
+  const R = 13, C = 2 * Math.PI * R;
+  return (
+    <span className={`fr-cring s-${state}${state === "working" && !total ? " is-turning" : ""}`}>
+      <svg width="32" height="32" viewBox="-16 -16 32 32" aria-hidden>
+        <circle r={R} className="track" />
+        {state === "working" && <circle r={R} className="arc" transform="rotate(-90)" strokeDasharray={`${(total ? Math.max(0.06, done / total) : 0.26) * C} ${C}`} />}
+        {(state === "needs" || state === "failed") && <circle r={R} className="arc" />}
+      </svg>
+      {tool && <ProviderLogo tool={tool} size={15} />}
+    </span>
+  );
+}
+
+/** A share as the island draws one: a small track with as much of it filled. */
+function Arc({ pct }: { pct: number }) {
+  const R = 5, C = 2 * Math.PI * R;
+  return (
+    <svg className="fr-carc" width="13" height="13" viewBox="-6.5 -6.5 13 13" aria-hidden>
+      <circle r={R} className="track" /><circle r={R} className="fill" transform="rotate(-90)" strokeDasharray={`${(Math.min(100, Math.max(0, pct)) / 100) * C} ${C}`} />
+    </svg>
+  );
+}
+
+/** A card's facts, the way the island states one: a figure, a word for what it is, and where it is a share, a
+ *  small arc. How far its plan is, what it changed, how full its context is; nothing coloured unless the
+ *  context is running out. */
+function CardGauges({ session, files, todos }: { session: Session; files: Touched[]; todos: Todo[] }) {
   const done = todos.filter(t => t.status === "completed").length;
   const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
-  const ctx = useUsageStore(u => u.context[session.id]);
-  const lv = contextLevel(ctx);
-  if (!steps && !todos.length && !files.length && !lv) {
-    return (
-      <div className="fr-strip2 is-bare">
-        {session.tool && <ProviderLogo tool={session.tool} size={12} />}<span className="md">{model || "—"}</span>
-        {session.worktree_branch && <span className="br" title={session.worktree_branch}>{session.worktree_branch.replace(/^fleet\//, "")}</span>}
-      </div>
-    );
-  }
+  const lv = contextLevel(useUsageStore(u => u.context[session.id]));
+  const model = modelName(session.model_name);
   return (
-    <div className="fr-strip2">
-      <div className="fr-cell" title={session.worktree_branch ?? undefined}>
-        <span className="lb">Model</span>
-        <span className="vl md">{session.tool && <ProviderLogo tool={session.tool} size={12} />}<span>{model || "—"}</span></span>
-        <i className="mtr" />
-      </div>
-      <div className="fr-cell" title={todos.length ? `Plan: ${done} of ${todos.length} steps done` : `${steps} step${steps === 1 ? "" : "s"} taken; no plan written`}>
-        <span className="lb">{todos.length ? "Plan" : "Steps"}</span>
-        <span className={`vl${todos.length || steps ? "" : " is-none"}`}>{todos.length ? `${done}/${todos.length}` : steps || "—"}</span>
-        <i className="mtr sg">{todos.slice(0, 12).map((t, i) => <b key={i} className={t.status === "completed" ? "d" : t.status === "in_progress" ? "w" : ""} />)}</i>
-      </div>
-      <div className="fr-cell" title={files.length ? `${files.length} file${files.length === 1 ? "" : "s"} changed:\n${files.map(f => f.path).join("\n")}` : "No files changed yet"}>
-        <span className="lb">Changes</span>
-        <span className={`vl${files.length ? "" : " is-none"}`}>{files.length ? <><em className="add">+{kfmt(add)}</em><em className="del">−{kfmt(del)}</em></> : "—"}</span>
-        <i className="mtr" />
-      </div>
-      {lv ? (
-        <div className={`fr-cell t-${lv.tone}`} title={`Context window: ${lv.pct}% used`}>
-          <span className="lb">Context</span>
-          <span className="vl">{lv.pct}%</span>
-          <i className="mtr bar"><b style={{ width: `${Math.min(100, lv.pct)}%` }} /></i>
-        </div>
-      ) : (
-        <div className="fr-cell" title={files.map(f => f.path).join("\n") || undefined}>
-          <span className="lb">Files</span>
-          <span className={`vl${files.length ? "" : " is-none"}`}>{files.length || "—"}</span>
-          <i className="mtr" />
-        </div>
-      )}
+    <div className="fr-cfacts">
+      {model && <span className="m" title={session.worktree_branch ?? undefined}>{model}</span>}
+      {todos.length > 0 && <span className="g" title={`Plan: ${done} of ${todos.length} steps done`}><b>{done}/{todos.length}</b>plan<Arc pct={(done / todos.length) * 100} /></span>}
+      {files.length > 0 && <span className="g" title={`${files.length} file${files.length === 1 ? "" : "s"} changed:\n${files.map(f => f.path).join("\n")}`}><b>+{kfmt(add)}</b><i>−{kfmt(del)}</i></span>}
+      {lv && <span className={`g t-${lv.tone}`} title={`Context window: ${lv.pct}% used`}><b>{lv.pct}%</b>context<Arc pct={lv.pct} /></span>}
     </div>
   );
 }

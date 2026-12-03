@@ -3124,13 +3124,14 @@ button.fr-is-fx:hover { background: var(--c-srf2); }
 /* ── the card, redrawn (Metro). A thin edge all round, in amber while it waits on you and red when it failed; a
    header (mark, title, how long); then either what it is doing over a labelled strip of its facts, or, closed
    and waiting or failed, the question, permission or failure itself with its answers, in the chat's own blocks. ── */
-:root[data-fleet-look="metro"] .fr-srow { --fr-row-w: 340px; border-radius: 12px; box-shadow: 0 0 0 1px var(--c-brd2); }
-:root[data-fleet-look="metro"] .fr-srow--needs, :root[data-fleet-look="metro"] .fr-srow--needs.is-open,
-:root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow--needs { box-shadow: 0 0 0 1px color-mix(in srgb, #fb923c 48%, var(--c-brd2)); }
-:root[data-fleet-look="metro"] .fr-srow--failed, :root[data-fleet-look="metro"] .fr-srow--failed.is-open,
-:root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow--failed { box-shadow: 0 0 0 1px color-mix(in srgb, #f87171 46%, var(--c-brd2)); }
-:root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow:not(.fr-srow--needs):not(.fr-srow--failed) { box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-high) 30%, var(--c-brd2)); }
-:root[data-fleet-look="metro"] .fr-node.is-picked .fr-srow { box-shadow: 0 0 0 1.5px var(--c-high); }
+:root[data-fleet-look="metro"] .fr-srow, :root[data-fleet-look="metro"] .fr-srow.is-open,
+:root[data-fleet-look="metro"] .fr-srow--needs, :root[data-fleet-look="metro"] .fr-srow--needs.is-open, :root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow--needs,
+:root[data-fleet-look="metro"] .fr-srow--failed, :root[data-fleet-look="metro"] .fr-srow--failed.is-open, :root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow--failed {
+  --fr-row-w: 340px; border-radius: 12px; background: var(--chat-input-bg);
+  /* the island's own frame: a hairline inside the edge and a breath of light on top. No colour on the frame */
+  box-shadow: inset 0 0 0 1px var(--c-brd2), inset 0 1px 0 rgba(var(--fg-rgb), .04); }
+:root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-high) 30%, var(--c-brd2)), inset 0 1px 0 rgba(var(--fg-rgb), .05); }
+:root[data-fleet-look="metro"] .fr-node.is-picked .fr-srow { box-shadow: inset 0 0 0 1.5px var(--c-high); }
 :root[data-fleet-look="metro"] .fr-srow-main { gap: 3px; padding: 11px 13px 0; border-radius: 12px; overflow: hidden; }
 :root[data-fleet-look="metro"] .fr-srow.has-ask .fr-srow-main { padding-bottom: 9px; border-radius: 12px 12px 0 0; }
 :root[data-fleet-look="metro"] .fr-srow.is-open .fr-srow-main { border-radius: 12px 12px 0 0; }
@@ -3170,3 +3171,46 @@ button.fr-is-fx:hover { background: var(--c-srf2); }
 .fr-srow-ask .fr-embed > div > div > div:first-child { padding: 0 !important; }
 /* the keyboard number sits on the card's corner, clear of what is inside it */
 :root[data-fleet-look="metro"] .fr-kbadge { left: -7px; top: -7px; background: var(--background, #0c0c0c); }
+
+/* ── the card as a small island (Metro): the island's ring round the agent's logo, the island's two lines beside
+   it, and its facts as the island states one, a figure with a small arc. The frame carries no colour: the ring
+   alone turns amber while the card waits on you and red when it failed. ── */
+:root[data-fleet-look="metro"] .fr-srow-main { display: grid; grid-template-columns: 32px minmax(0, 1fr); column-gap: 11px; row-gap: 1px; align-items: center; padding: 12px 13px; }
+:root[data-fleet-look="metro"] .fr-srow.has-ask .fr-srow-main { padding-bottom: 11px; }
+:root[data-fleet-look="metro"] .fr-srow-top, :root[data-fleet-look="metro"] .fr-srow-line, .fr-cfacts { grid-column: 2; min-width: 0; }
+:root[data-fleet-look="metro"] .fr-srow-title { font-size: 13.5px; line-height: 18px; font-weight: 600; letter-spacing: -.01em; color: var(--c-high); }
+:root[data-fleet-look="metro"] .fr-srow--done .fr-srow-title { color: var(--c-low); font-weight: 550; }
+:root[data-fleet-look="metro"] .fr-srow-line { padding-left: 0; font-size: 11.5px; line-height: 16px; color: var(--c-dim); }
+:root[data-fleet-look="metro"] .fr-srow--needs .fr-srow-line { color: var(--c-med); }
+:root[data-fleet-look="metro"] .fr-srow--failed .fr-srow-line { color: var(--c-med); }
+:root[data-fleet-look="metro"] .fr-srow-time { font-size: 11px; color: var(--c-ghost); }
+.fr-cring { grid-row: 1 / span 2; position: relative; display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; }
+.fr-cring svg { position: absolute; inset: 0; }
+.fr-cring circle { fill: none; stroke-width: 2; }
+.fr-cring .track { stroke: rgba(var(--fg-rgb), .14); }
+.fr-cring .arc { stroke: rgba(var(--fg-rgb), .88); stroke-linecap: round; transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1), stroke .4s ease; }
+.fr-cring.s-needs .arc { stroke: #ff9f0a; animation: fr-cring-wait 2.6s ease-in-out infinite; }
+.fr-cring.s-failed .arc { stroke: #ff453a; }
+.fr-cring.is-turning .arc { transform-origin: 0 0; animation: fr-cring-turn 1.7s linear infinite; }
+@keyframes fr-cring-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+@keyframes fr-cring-wait { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .5; } }
+@media (prefers-reduced-motion: reduce) { .fr-cring .arc { animation: none !important; } }
+/* the logo in the ring takes the card's tone, like the mark in the island's ring */
+.fr-cring > img, .fr-cring > svg:not(:first-child), .fr-cring > span { position: relative; filter: grayscale(1) brightness(1.5); }
+.fr-srow--done .fr-cring > :not(:first-child) { opacity: .55; }
+.fr-cfacts { display: flex; align-items: center; gap: 13px; margin-top: 7px; min-width: 0; overflow: hidden; font-size: 11px; line-height: 14px; color: var(--c-ghost); white-space: nowrap; }
+.fr-cfacts .m { color: var(--c-dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fr-cfacts .g { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.fr-cfacts b { font-weight: 550; color: var(--c-med); font-variant-numeric: tabular-nums; }
+.fr-cfacts i { font-style: normal; color: var(--c-dim); font-variant-numeric: tabular-nums; }
+.fr-srow--done .fr-cfacts b { color: var(--c-low); }
+.fr-carc { flex: none; } .fr-carc circle { fill: none; stroke-width: 1.6; stroke-linecap: round; }
+.fr-carc .track { stroke: rgba(var(--fg-rgb), .16); } .fr-carc .fill { stroke: rgba(var(--fg-rgb), .8); transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1); }
+.fr-cfacts .t-warning b { color: #ff9f0a; } .fr-cfacts .t-warning .fill { stroke: #ff9f0a; }
+.fr-cfacts .t-limited b { color: #ff453a; } .fr-cfacts .t-limited .fill { stroke: #ff453a; }
+/* what it asks or what broke, under the head, in the chat's own blocks and their own colours */
+:root[data-fleet-look="metro"] .fr-srow-ask { padding: 11px 13px 13px; border-top: 1px solid var(--c-brd); }
+:root[data-fleet-look="metro"] .fr-srow-ask .fr-block--failed .fr-kicker b { color: #ff453a; }
+/* a waiting ring breathes a little, never down to a muddy tone; a head with no second line centres on its ring */
+@keyframes fr-cring-wait { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .74; } }
+:root[data-fleet-look="metro"] .fr-srow.has-ask .fr-srow-top { grid-row: 1 / span 2; }

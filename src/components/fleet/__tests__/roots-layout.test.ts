@@ -185,7 +185,7 @@ describe("layoutBranches, wrapping into columns", () => {
 
 describe("layoutBranches, balanced on the hub", () => {
   const box = (w: number, h: number) => ({ w, h });
-  const proj = (p: string, n: number) => ({ project: p, head: box(90, 26), rows: Array.from({ length: n }, (_, j) => ({ id: `${p}${j}`, depth: 0, box: box(340, 124) })) }); // 124: a closed card's height
+  const proj = (p: string, n: number) => ({ project: p, head: box(90, 26), rows: Array.from({ length: n }, (_, j) => ({ id: `${p}${j}`, depth: 0, box: box(340, 82) })) }); // 82: a closed card's height
   // a tall project and a short one: they go to opposite sides
   const input: BranchInput = { W: 1600, H: 2000, hub: box(170, 60), columns: [proj("tall", 6), proj("short", 1)] };
   const out = layoutBranches(input);
