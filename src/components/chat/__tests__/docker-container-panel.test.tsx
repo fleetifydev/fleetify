@@ -228,7 +228,11 @@ describe("DockerContainerPanel run-from-image", () => {
     // default and visible, so the user can see what they are trading away.
     expect(screen.getByRole("radio", { name: /sign in inside the container/i }))
       .toHaveAttribute("aria-checked", "true");
-    fireEvent.click(screen.getByRole("radio", { name: /mount my .* login/i }));
+    // It copies the sign-in file in; it does not share the folder around it.
+    const copy = screen.getByRole("radio", { name: /copy of my .* login/i });
+    expect(copy).toHaveTextContent(/only this agent's sign-in file/i);
+    expect(copy).not.toHaveTextContent(/mount|folder/i);
+    fireEvent.click(copy);
     fireEvent.click(screen.getByRole("button", { name: /run in this image/i }));
     expect(onRun).toHaveBeenCalledWith(
       expect.objectContaining({ source: "image", image: "node:22", mountCredentials: true }),
@@ -250,7 +254,7 @@ describe("DockerContainerPanel run-from-image", () => {
     render(<Panel sourcePath="/home/me/proj" />);
     await openRunMode();
     const safe = screen.getByRole("radio", { name: /sign in inside the container/i });
-    const mount = screen.getByRole("radio", { name: /mount my .* login/i });
+    const mount = screen.getByRole("radio", { name: /copy of my .* login/i });
     expect(safe).toHaveAttribute("aria-checked", "true");
     expect(mount).toHaveAttribute("aria-checked", "false");
 
@@ -307,10 +311,10 @@ describe("DockerContainerPanel run-from-image", () => {
     render(<Panel onRun={onRun} onPickFile={onPickFile} />);
     await openRunMode();
     fireEvent.click(screen.getByRole("radio", { name: "Compose" }));
-    // Compose owns the service's mounts — the credential cards must be
-    // replaced by the explanation, not just disabled.
-    expect(screen.queryByRole("radio", { name: /mount my .* login/i })).not.toBeInTheDocument();
-    expect(screen.getByText(/owns the service/i)).toBeInTheDocument();
+    // Compose starts the service itself, so no sign-in copy is made — the
+    // credential cards must be replaced by the explanation, not just disabled.
+    expect(screen.queryByRole("radio", { name: /copy of my .* login/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/copy your sign-in into it/i)).toBeInTheDocument();
     // …and there is no separate folder row: the compose file's own
     // directory IS the project directory, so a second control could only
     // agree with the file or contradict it.
