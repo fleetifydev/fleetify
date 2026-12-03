@@ -13,10 +13,10 @@
 //! 3. **Link** ([`link`]): per-hop ordered, acknowledged delivery of channel
 //!    messages, with bounded queues and a reset on overflow. It sits under
 //!    the channel and carries it; the relay terminates it on each hop.
-//! 4. **Streams** ([`mux`]): inside the records, messages cut into fragments
-//!    and multiplexed on streams with credit and priority classes, and record
-//!    data padded to size buckets. The tick that sends them and the move to a
-//!    new channel are not in this crate yet.
+//! 4. **Streams** ([`mux`], driven by [`endpoint`]): inside the records,
+//!    messages cut into fragments and multiplexed on streams with credit and
+//!    priority classes, sent on a fixed tick and padded to size buckets, and
+//!    moved to a new channel when the old one is due for a re-handshake.
 //! 5. **Schema** ([`schema`], encoded by [`codec`], driven by [`peer`]): the
 //!    versioned messages about sessions — listing, opening with a resume
 //!    position, commands, events — with capability flags and a
@@ -28,6 +28,7 @@
 pub mod bootstrap;
 pub mod channel;
 pub mod codec;
+pub mod endpoint;
 pub mod link;
 pub mod mux;
 pub mod peer;
@@ -41,6 +42,7 @@ pub use channel::{
     Transport,
 };
 pub use codec::DecodeError;
+pub use endpoint::{Endpoint, EndpointConfig, EndpointError, EndpointEvent, OutRecord};
 pub use link::{ChannelId, Link, LinkConfig, LinkError, TraceId};
 pub use mux::{Class, Mux, MuxError, MuxEvent, Padding, StreamId};
 pub use peer::{Incoming, Peer, PeerError};
