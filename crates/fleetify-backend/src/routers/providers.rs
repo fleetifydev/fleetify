@@ -435,6 +435,7 @@ const LIVE_PROBE_AGENTS: &[&str] = &[
     "oh-my-pi",
     "openclaw",
     "pi-agent",
+    "antigravity-cli",
 ];
 
 /// Provider/agent ids whose model lineup is sourced from the remote catalog
@@ -2292,6 +2293,7 @@ mod tests {
             "grok-build",
             "github-copilot",
             "hermes-agent",
+            "antigravity-cli",
         ] {
             assert!(
                 !ids.contains(&a),
@@ -2305,7 +2307,6 @@ mod tests {
             "claude-code",
             "codex-cli",
             "kimi-code",
-            "antigravity-cli",
             "openai",
             "anthropic",
         ] {

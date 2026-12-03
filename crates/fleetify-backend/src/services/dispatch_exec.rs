@@ -44,6 +44,20 @@ pub enum DispatchError {
     SelfDispatch,
     Cycle(String),
     DepthExceeded(usize),
+    /// The target runs with more permissions than the caller's agent.
+    PermissionClamp(String),
+}
+
+/// Who asked for a dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requester {
+    /// The caller session's agent, through the fleet dispatch tool. The
+    /// target may not run with more permissions than the caller
+    /// (`services::permission_clamp`).
+    Agent,
+    /// The user, who approved it in the Fleet Hub. The caller session is only
+    /// the anchor for ownership, the chain and the result.
+    User,
 }
 
 /// Resolve + guard + spawn a single dispatch. Returns the resolved target and
@@ -53,6 +67,7 @@ pub async fn dispatch_one(
     st: &AppState,
     caller_session_id: &str,
     spec: &DispatchSpec,
+    requester: Requester,
 ) -> Result<(Session, JoinHandle<()>), DispatchError> {
     let caller = caller_session_id.trim();
     let agent_ref = spec.agent_ref.trim();
@@ -76,6 +91,10 @@ pub async fn dispatch_one(
     };
     if target.id == caller {
         return Err(DispatchError::SelfDispatch);
+    }
+    if requester == Requester::Agent {
+        crate::services::permission_clamp::check_dispatch(&caller_row, &target)
+            .map_err(DispatchError::PermissionClamp)?;
     }
 
     // ── Cycle + depth guard ── (verbatim from internal::dispatch)
@@ -133,6 +152,7 @@ pub async fn dispatch_one(
         task_for_card: task.to_string(),
         task_message_id,
         routing: routing_res,
+        requester,
     };
     sm.set_dispatch_chain(&target.id, target_chain);
     let join = tokio::spawn(async move {

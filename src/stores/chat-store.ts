@@ -7,9 +7,14 @@ export interface PermissionRequest {
   id: string;
   tool_name: string;
   tool_description?: string;
+  /** What the user approves: the command, path or raw input, in full. */
   command: string;
+  /** The input the tool runs with, when the backend sent it. */
+  input?: unknown;
   /** Whether the card offers "Always allow": the backend's decision
-   *  (`can_always_allow` on `tool_permission_request`). Absent means yes. */
+   *  (`can_always_allow` on `tool_permission_request`, read through
+   *  `canAlwaysAllow`). Absent means yes. An "Always allow" covers the tool
+   *  plus this exact command or path, never the tool alone. */
   can_always_allow?: boolean;
   /** Wall-clock millis at which the request was registered. Captured
    *  ONCE in setPermissionRequest so any consumer rendering relative

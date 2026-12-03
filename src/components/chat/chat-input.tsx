@@ -36,6 +36,7 @@ import { permissionCapabilityFor, permissionModesFor, defaultPermissionMode, isL
 import { decideModeCommand } from "@/lib/permission-modes";
 import type { PermMode } from "@/lib/providers-api";
 import { ToolMatrixEditor } from "./tool-matrix-editor";
+import { PermissionDetail } from "./permission-detail";
 import { SandboxControl } from "./sandbox-control";
 import { ComposerDropMenu } from "./composer-drop-menu";
 import { PromptsPicker } from "./prompts-picker";
@@ -76,13 +77,10 @@ const CODEX_MODELS: ModelOption[] = [
   { id: "gpt-5.4", label: "GPT-5.4", ctx: "200K" },
   { id: "gpt-5.5", label: "GPT-5.5", ctx: "200K" },
 ];
-// Antigravity print mode pins to the user's server-side model selection
-// (set via the TUI's `/model` slash command and persisted by agy's
-// backend). No local override surface exists — see `picker-groups.ts`
-// for the long list of vectors we tested. Single "Auto" entry until
-// PTY-driven dispatch lands and we can run `/model <id>` per turn.
+// The Antigravity CLI's real lineup is discovered live (ACP `session/new`);
+// this is only the placeholder for "whatever agy is set up with".
 const AGY_MODELS: ModelOption[] = [
-  { id: "agy-default", label: "Auto", ctx: "1M" },
+  { id: "default", label: "Antigravity (configured model)", ctx: "1M" },
 ];
 // Antigravity SDK exposes full per-(model × effort) selection because
 // `LocalAgentConfig(model=...)` accepts the id at construction. List
@@ -3293,23 +3291,15 @@ export function ChatInput({
                     Allow this agent to <span>{permVerb}</span>?
                   </div>
 
-                  {/* Command / target preview — inset surface, mono, scroll-capped */}
-                  {permissionRequest.command && (
-                    <div style={{
-                      padding: "8px 11px",
-                      background: "rgba(var(--fg-rgb),0.04)",
-                      border: "1px solid var(--c-brd)",
-                      borderRadius: 7,
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 11.5, lineHeight: 1.55,
-                      color: "var(--c-med)",
-                      maxHeight: 168, overflowY: "auto",
-                      whiteSpace: "pre-wrap", wordBreak: "break-word",
-                      marginBottom: 9,
-                    }}>
-                      {permissionRequest.command}
-                    </div>
-                  )}
+                  {/* What the user approves — the command, path or raw
+                      input in full, with expand controls for long text and
+                      the tool's whole input. Keyed by request so a new
+                      prompt starts collapsed. */}
+                  <PermissionDetail
+                    key={permissionRequest.id}
+                    command={permissionRequest.command}
+                    input={permissionRequest.input}
+                  />
 
                   {/* Actions — compact button row (Deny / Allow / Always allow),
                       right-aligned. The composer still GROWS open; only the
@@ -3342,19 +3332,22 @@ export function ChatInput({
                       }}
                     >Allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd></button>
 
-                    {canAlwaysAllow(permissionRequest) && <button
-                      onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
-                      onMouseDown={e => e.preventDefault()}
-                      onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
-                      onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "1"; }}
-                      style={{
-                        display: "inline-flex", alignItems: "center", gap: 6,
-                        height: 26, padding: "0 11px",
-                        background: "var(--c-high)", border: "1px solid var(--c-high)",
-                        borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
-                        cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
-                      }}
-                    >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>}
+                    {canAlwaysAllow(permissionRequest) && (
+                      <button
+                        onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
+                        onMouseDown={e => e.preventDefault()}
+                        onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
+                        onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "1"; }}
+                        title="Allow this exact command or path every time for this agent"
+                        style={{
+                          display: "inline-flex", alignItems: "center", gap: 6,
+                          height: 26, padding: "0 11px",
+                          background: "var(--c-high)", border: "1px solid var(--c-high)",
+                          borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
+                          cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
+                        }}
+                      >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
+                    )}
                   </div>
                   <div style={{ height: 1, background: "var(--c-brd)", margin: "9px -13px 0" }} />
                 </div>

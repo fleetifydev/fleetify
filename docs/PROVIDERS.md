@@ -27,7 +27,7 @@ holds the credential. Surface in Settings → Agents via `/api/agents/scan`.
 | GitHub Copilot CLI | `github-copilot` | `copilot` | GitHub Copilot subscription (GPT-5.x, Claude, Gemini). **ACP.** | `npm i -g @github/copilot` · `copilot login` |
 | Grok Build | `grok-build` | `grok` | xAI's Grok Build coding agent; auths with your xAI key (`XAI_API_KEY`, shared with `grok`) or `grok login`. **ACP.** | shell installer · `grok login` |
 | Hermes Agent | `hermes-agent` | `hermes` | Nous Research's agent; **fans one agent across every provider you've authenticated** (Copilot, Anthropic, OpenRouter, Nous, …). **ACP.** | `pip install "hermes-agent[acp]"` · `hermes model` |
-| Antigravity CLI | `antigravity-cli` | `agy` | Google's Antigravity terminal agent (OAuth, print-mode). | shell installer · `agy` |
+| Antigravity CLI | `antigravity-cli` | `agy` | Google's Antigravity terminal agent (Google sign-in). **ACP** (`agy acp`): asks through the permission dialog, lists its models live. | shell installer · `agy` |
 | Antigravity SDK | `antigravity-sdk` | `python3` | Python SDK wrapping `google.antigravity`; uses a `GEMINI_API_KEY`. | `pip install` · set `GEMINI_API_KEY` |
 | Kilo CLI | `kilo-cli` | `kilo` | Kilo Code's terminal agent (an OpenCode fork); free models work signed out, the Kilo gateway or your own keys add the rest. **ACP.** | `npm i -g @kilocode/cli` · `kilo auth login` (optional) |
 | Cline | `cline-cli` | `cline` | Cline's terminal agent: a Cline account or a ChatGPT subscription (`cline auth`), or a Cline API key in `CLINE_API_KEY`. A key for another provider saved in Cline isn't used over ACP, so it doesn't count as signed in. **ACP.** | `npm i -g cline` · `cline auth` |

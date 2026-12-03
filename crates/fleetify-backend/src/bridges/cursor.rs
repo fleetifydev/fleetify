@@ -728,9 +728,10 @@ impl CursorBridge {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    // Per-tool override takes priority over mode logic.
+                    // Per-tool override takes priority over mode logic. It
+                    // matches the request's kind, not the agent's title.
                     let approve = if let Some(forced) =
-                        super::tool_override_decision(&overrides, &tool_name)
+                        super::acp_override_decision(&overrides, params.get("toolCall"))
                     {
                         forced
                     } else if bypass {
