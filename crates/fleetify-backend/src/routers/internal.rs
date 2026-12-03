@@ -543,10 +543,13 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
     // The PermissionSession is registered by chat.rs when the user's WS opens.
     // If it never opened (or already closed) we have nowhere to surface the
     // dialog, so default to deny (safer than silently allow).
+    // A turn the Fleet dispatched registers its own handler, which asks
+    // every window subscribed to the session.
     let handler = {
         let guard = st.permission_registry.lock().await;
         guard.get(sid).cloned()
-    };
+    }
+    .or_else(|| crate::services::dispatch_prompts::claude_handler(sid));
     let Some(handler) = handler else {
         tracing::warn!(
             target: "perm",
