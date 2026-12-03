@@ -198,7 +198,13 @@ impl OpenAICompatBridge {
                 "stream": true,
                 "stream_options": {"include_usage": true},
             });
-            let mut req = fleetify_core::tls::http_client().post(&url).json(&body);
+            // Credentials ride custom headers too (`extra_headers`): no redirect
+            // to another origin. A local server (Ollama) is reached with no
+            // proxy, so the prompt and its key never cross one.
+            let client = fleetify_core::tls::client_builder_for(&url)
+                .build()
+                .unwrap_or_else(|_| fleetify_core::tls::credential_client());
+            let mut req = client.post(&url).json(&body);
             if let Some(k) = &api_key {
                 req = req.bearer_auth(k);
             }

@@ -47,6 +47,7 @@ import { openDocs } from "./layout/sidebar";
 import { FeedbackModal } from "./feedback-modal";
 import { SidebarShell, SideRow } from "./layout/sidebar-shell";
 import { AccountFooter } from "./layout/account-footer";
+import { inlinePluginIcon } from "@/lib/plugin-icon";
 
 interface Props {
   /** Called when the user closes the Library (X button or Esc). */
@@ -482,9 +483,9 @@ function ContributorRow({
         border: "1px solid var(--sidebar-border)",
         display: "flex", alignItems: "center", justifyContent: "center",
       }}>
-        {m.icon ? (
+        {inlinePluginIcon(m.icon) ? (
           <img
-            src={m.icon}
+            src={inlinePluginIcon(m.icon)}
             alt=""
             referrerPolicy="no-referrer"
             style={{ width: 18, height: 18, objectFit: "contain" }}

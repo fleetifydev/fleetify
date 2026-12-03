@@ -3,6 +3,9 @@
 //! then binds an axum server on a background tokio task; the Tauri shell
 //! calls it from its setup hook.
 
+// Every `unsafe` block says why it is sound.
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod http;
 mod log_budget;
 
@@ -536,17 +539,17 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         refusal_log: Default::default(),
     };
     let router = app(state, ui, policy);
-    tokio::spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+    tokio::spawn(http::serve_connections(
+        listener,
+        router,
+        async move {
             let _ = shutdown_rx.await;
             // Writes what every session holds. A turn in flight is left as
             // the log shows it, for the next start to reconcile.
             session_rt.shutdown().await;
-        });
-        if let Err(e) = server.await {
-            tracing::error!("fleet-backend server error: {e}");
-        }
-    });
+        },
+        http::HEADER_READ_TIMEOUT,
+    ));
 
     // Warm the CLI agent scan cache so Settings → Agents renders
     // instantly on first open. Best-effort: any failure logs and the

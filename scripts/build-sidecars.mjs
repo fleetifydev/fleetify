@@ -138,12 +138,25 @@ function main(argv, env) {
   return buildAndStage(plan);
 }
 
+/**
+ * The `cargo` arguments that compile every sidecar crate as `plan` says. A
+ * release build is `--locked`: it builds exactly the dependency versions
+ * Cargo.lock names, and fails rather than pick others.
+ *
+ * @param {{ release: boolean, cargoTarget: string|null }} plan
+ * @returns {string[]}
+ */
+export function cargoArgsFor(plan) {
+  const cargoArgs = ['build', ...SIDECARS.flatMap((s) => ['-p', s.pkg])];
+  if (plan.release) cargoArgs.push('--release', '--locked');
+  if (plan.cargoTarget) cargoArgs.push('--target', plan.cargoTarget);
+  return cargoArgs;
+}
+
 /** Compile the sidecars as `plan` says, then stage them. Returns the exit code. */
 function buildAndStage(plan) {
   // 1) Compile every sidecar crate into plan.outDir.
-  const cargoArgs = ['build', ...SIDECARS.flatMap((s) => ['-p', s.pkg])];
-  if (plan.release) cargoArgs.push('--release');
-  if (plan.cargoTarget) cargoArgs.push('--target', plan.cargoTarget);
+  const cargoArgs = cargoArgsFor(plan);
   console.log(`[build-sidecars] ${plan.profile} for ${plan.triple}: cargo ${cargoArgs.join(' ')}`);
 
   // No shell: rustup's cargo is a real executable on every OS, which Node

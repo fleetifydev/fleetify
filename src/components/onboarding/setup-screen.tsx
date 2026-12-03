@@ -3,6 +3,7 @@ import { ArrowRight, Check, Loader2, AlertCircle, X } from "lucide-react";
 import { apiScanProviders, type ProviderScan } from "@/lib/api";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { ProviderLogo } from "@/components/ui/provider-logo";
+import { openExternalUrl } from "@/lib/links";
 
 interface Props { onDone: () => void }
 type ScanState = "scanning" | "done" | "error";
@@ -213,7 +214,7 @@ function ProvidersStep({ onDone }: { onDone: () => void }) {
     } else if (p.action === "key") {
       setRowState(p.key, "expanded");
     } else if (p.action === "open" && p.externalUrl) {
-      window.electronAPI?.openExternal(p.externalUrl);
+      openExternalUrl(p.externalUrl);
     }
   };
 

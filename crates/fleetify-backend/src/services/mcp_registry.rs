@@ -134,45 +134,69 @@ pub const FLEET_BUILTIN_NAMES: &[&str] = &[
 // the bridges still rely on them.
 
 /// Resolve a builtin MCP binary to an absolute path so claude/gemini/
-/// codex CLIs can spawn it without depending on PATH. Resolution order:
-///
-///   1. Same directory as the running executable (Tauri-bundled prod
-///      layout: `fleetify-app.exe` + `fleet-*-mcp.exe` side-by-side).
-///   2. `target/debug` / `target/release` next to the running exe
-///      (covered by step 1 in practice since Cargo emits all
-///      workspace binaries to the same target dir).
-///   3. `which::which()` — picks up `cargo install` placements and
-///      PATH-globally-installed copies. Honors PATHEXT on Windows so
-///      `.exe` shims resolve correctly (the same fix providers.rs
-///      uses for the gemini/codex node `.cmd` shims).
-///
-/// Returns the bare basename as a last-resort fallback so a missing
-/// binary still surfaces in logs as a spawn failure (rather than
-/// silently being elided from the registry).
+/// codex CLIs can spawn it without depending on PATH: what
+/// [`resolve_builtin_sidecar`] finds, else the bare basename.
 pub fn resolve_builtin_path(basename: &str) -> String {
+    resolve_builtin_sidecar(basename).unwrap_or_else(|| basename.to_string())
+}
+
+/// Where a builtin MCP sidecar's binary is:
+///
+///   1. In the same directory as the running executable: the bundled
+///      layout (`fleetify-app.exe` + `fleet-*-mcp.exe` side by side), and
+///      `target/<profile>`, where Cargo puts every workspace binary.
+///   2. A debug build only: `which::which()`, for `cargo install`
+///      placements, then the bare basename, which `builtin_sidecar_config`
+///      refuses as not absolute: the server is left out, as in a release.
+///
+/// A release build looks next to its executable and nowhere else: `None`
+/// there, and the caller leaves the server out. A bare name would be looked
+/// up by the agent CLI on its own PATH, and on Windows in the project folder
+/// before it.
+pub fn resolve_builtin_sidecar(basename: &str) -> Option<String> {
+    // Unit tests run from `target/*/deps`, where no sidecar sits next to
+    // the exe: they get stand-in files that resolve like installed ones.
+    #[cfg(test)]
+    if let Some(dir) = test_sidecar_dir() {
+        let exe_name = if cfg!(windows) {
+            format!("{basename}.exe")
+        } else {
+            basename.to_string()
+        };
+        return Some(dir.join(exe_name).to_string_lossy().into_owned());
+    }
+    let exe = std::env::current_exe().ok();
+    sidecar_path(
+        basename,
+        exe.as_deref().and_then(std::path::Path::parent),
+        !cfg!(debug_assertions),
+    )
+}
+
+/// [`resolve_builtin_sidecar`] with the running executable's directory
+/// (`exe_dir`) and the build kind (`release`) given.
+fn sidecar_path(
+    basename: &str,
+    exe_dir: Option<&std::path::Path>,
+    release: bool,
+) -> Option<String> {
     let exe_name = if cfg!(windows) {
         format!("{basename}.exe")
     } else {
         basename.to_string()
     };
-    // Unit tests run from `target/*/deps`, where no sidecar sits next to
-    // the exe: they get stand-in files that resolve like installed ones.
-    #[cfg(test)]
-    if let Some(dir) = test_sidecar_dir() {
-        return dir.join(&exe_name).to_string_lossy().into_owned();
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join(&exe_name);
-            if candidate.exists() {
-                return candidate.to_string_lossy().into_owned();
-            }
+    if let Some(candidate) = exe_dir.map(|dir| dir.join(&exe_name)) {
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
         }
     }
-    if let Ok(path) = which::which(basename) {
-        return path.to_string_lossy().into_owned();
+    if release {
+        return None;
     }
-    basename.to_string()
+    if let Ok(path) = which::which(basename) {
+        return Some(path.to_string_lossy().into_owned());
+    }
+    Some(basename.to_string())
 }
 
 /// A directory with an empty stand-in file for each built-in sidecar,
@@ -198,18 +222,6 @@ fn test_sidecar_dir() -> Option<&'static std::path::Path> {
         dir
     });
     Some(dir.path())
-}
-
-/// True only when the builtin MCP binary actually resolves to a real
-/// file (next to the running exe or on PATH) — i.e. `resolve_builtin_path`
-/// found it rather than returning the bare-name fallback. Callers that
-/// MUST have the server running (e.g. `--permission-prompt-tool`, which
-/// hard-fails the whole turn when its tool is missing) gate on this so a
-/// dev build that hasn't compiled the sidecar binaries degrades gracefully
-/// instead of erroring out every turn.
-pub fn builtin_resolves(basename: &str) -> bool {
-    let resolved = resolve_builtin_path(basename);
-    resolved != basename && std::path::Path::new(&resolved).exists()
 }
 
 /// One-shot migration: strip any `"builtin": true` rows from a
@@ -249,6 +261,40 @@ pub fn purge_legacy_builtin_seeds() {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_release_build_finds_a_sidecar_next_to_its_executable_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) {
+            "fleet-memory-mcp.exe"
+        } else {
+            "fleet-memory-mcp"
+        };
+        // Not bundled: a release build leaves the server out; a debug build
+        // falls back to a PATH lookup or the bare name.
+        assert_eq!(
+            sidecar_path("fleet-memory-mcp", Some(dir.path()), true),
+            None
+        );
+        assert_eq!(sidecar_path("fleet-memory-mcp", None, true), None);
+        assert!(sidecar_path("fleet-memory-mcp", Some(dir.path()), false).is_some());
+
+        std::fs::write(dir.path().join(name), b"").unwrap();
+        let bundled = dir.path().join(name).to_string_lossy().into_owned();
+        for release in [true, false] {
+            assert_eq!(
+                sidecar_path("fleet-memory-mcp", Some(dir.path()), release).as_deref(),
+                Some(bundled.as_str())
+            );
+        }
+        // A directory of that name isn't the binary.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(other.path().join(name)).unwrap();
+        assert_eq!(
+            sidecar_path("fleet-memory-mcp", Some(other.path()), true),
+            None
+        );
+    }
 
     fn with_home<F: FnOnce()>(tmp: &std::path::Path, f: F) {
         // HOME / USERPROFILE are process-wide env vars; multiple

@@ -1745,6 +1745,8 @@ dependencies = [
  "futures-util",
  "glob",
  "http",
+ "hyper",
+ "hyper-util",
  "is-wsl",
  "jsonwebtoken",
  "keyring",

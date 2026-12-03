@@ -299,6 +299,9 @@ async fn create_session(
     if is_studio {
         data.use_worktree = false;
     }
+    // Only the user's own accounts (or the shared System ones).
+    crate::services::accounts::usable_by(&st.auth.pool, data.account_id.as_deref(), &user.id)
+        .await?;
     let s = st
         .sm
         .create_session(&st.auth.pool, st.app_cfg.as_ref(), &data, Some(&user.id))
@@ -405,6 +408,9 @@ async fn update_session(
         LinkedPatch::Refuse => return Err(linked_refusal()),
         LinkedPatch::IgnoreUpstream => p.claude_session_id = None,
     }
+    // Only the user's own accounts (or the shared System ones), once a
+    // terminal-linked row has had its say.
+    crate::services::accounts::usable_by(&st.auth.pool, p.account_id.as_deref(), &user.id).await?;
     macro_rules! set {
         ($col:literal, $val:expr) => {
             if let Some(v) = $val {
@@ -1387,8 +1393,9 @@ async fn get_memory_files(
 pub(crate) const MEMORY_LIST_MAX: i64 = 200;
 
 /// The memory session `s` sees, newest first: its own notes, and those any
-/// session on the same project saved (`from_other_session`). At most
-/// `limit` notes, `limit` held to 1..=[`MEMORY_LIST_MAX`].
+/// session of the same user on the same project saved
+/// (`from_other_session`). Another user's sessions on that folder share
+/// nothing. At most `limit` notes, `limit` held to 1..=[`MEMORY_LIST_MAX`].
 ///
 /// The window reads it here (`GET /api/sessions/{id}/memory`), the memory
 /// sidecar's `recall` through `GET /api/internal/memory`.
@@ -1400,11 +1407,13 @@ pub(crate) async fn list_session_memory(
     let rows: Vec<(String, String, String, String, String, String, String)> = sqlx::query_as(
         "SELECT id,session_id,title,content,kind,created_at,created_by \
              FROM session_memory WHERE session_id = ? \
-             OR (project_path IS NOT NULL AND project_path = ?) \
+             OR (project_path IS NOT NULL AND project_path = ? \
+                 AND session_id IN (SELECT id FROM sessions WHERE user_id IS ?)) \
              ORDER BY created_at DESC LIMIT ?",
     )
     .bind(&s.id)
     .bind(&s.project_path)
+    .bind(&s.user_id)
     .bind(limit.clamp(1, MEMORY_LIST_MAX))
     .fetch_all(pool)
     .await?;

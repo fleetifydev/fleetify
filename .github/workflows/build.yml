@@ -275,7 +275,7 @@ jobs:
           POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
           VITE_POSTHOG_KEY: ${{ vars.VITE_POSTHOG_KEY }}
           VITE_POSTHOG_HOST: ${{ vars.VITE_POSTHOG_HOST }}
-        run: npx --no -- tauri build --ci --target "$TRIPLE" --no-bundle --config src-tauri/tauri.release.conf.json
+        run: npx --no -- tauri build --ci --target "$TRIPLE" --no-bundle --config src-tauri/tauri.release.conf.json -- --locked
       - name: Compile the app (dry run)
         if: inputs.environment == 'dry-run'
         env:
@@ -286,6 +286,7 @@ jobs:
         run: >-
           npx --no -- tauri build --ci --target "$TRIPLE" --no-bundle
           --config src-tauri/tauri.release.conf.json --config "$RUNNER_TEMP/dry-run-config/dry-run.json"
+          -- --locked
       # A private key or token that got into the build would ship in the UI
       # bundle or a binary. The bundles themselves are compressed, which a
       # text scan can't read, so it reads what goes into them.
