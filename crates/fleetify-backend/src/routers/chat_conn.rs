@@ -16,7 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::response::Response;
-use fleetify_session_runtime::{Command, CommandOutcome, ControlOp, LogPos, Op, Subscription};
+use fleetify_session_runtime::{
+    Command, CommandOutcome, ControlOp, LogPos, Op, RejectReason, Subscription,
+};
 use futures_util::stream::{SplitSink, StreamExt};
 use futures_util::SinkExt;
 use serde::Deserialize;
@@ -32,10 +34,6 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a command is good for when its frame names no expiry.
 const DEFAULT_EXPIRY_MS: i64 = 600_000;
-
-/// The most prompt digests a connection remembers for answers that carry
-/// none.
-const MAX_DIGESTS: usize = 1_024;
 
 #[derive(Deserialize)]
 pub(crate) struct TokenQ {
@@ -89,7 +87,6 @@ pub(crate) async fn run_connection(socket: WebSocket, st: AppState, user_id: Str
         user_id,
         writer: writer.clone(),
         followed: HashMap::new(),
-        digests: Arc::default(),
     };
     loop {
         let msg = tokio::select! {
@@ -170,32 +167,6 @@ where
     }
 }
 
-/// The digest of each prompt a connection forwarded, by session and prompt
-/// ID, for an answer frame that carries none.
-type Digests = Arc<std::sync::Mutex<HashMap<(String, String), String>>>;
-
-fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Remembers the digest of a prompt `frame` of `session_id`, and forgets it
-/// once the prompt is resolved.
-fn note_digest(digests: &Digests, session_id: &str, frame: &Value) {
-    let Some(id) = frame.get("id").and_then(Value::as_str) else {
-        return;
-    };
-    let key = (session_id.to_owned(), id.to_owned());
-    if frame.get("type").and_then(Value::as_str) == Some("prompt_resolved") {
-        lock(digests).remove(&key);
-    } else if let Some(digest) = frame.get("digest").and_then(Value::as_str) {
-        let mut digests = lock(digests);
-        if digests.len() >= MAX_DIGESTS {
-            digests.clear();
-        }
-        digests.insert(key, digest.to_owned());
-    }
-}
-
 /// What a connection runs for one session it follows. Dropping it stops
 /// both.
 struct Followed {
@@ -218,7 +189,6 @@ struct Conn {
     writer: Writer,
     /// The sessions this connection follows, and so may command.
     followed: HashMap<String, Followed>,
-    digests: Digests,
 }
 
 fn str_field<'a>(frame: &'a Value, key: &str) -> &'a str {
@@ -394,10 +364,7 @@ impl Conn {
         // follows is seen by it.
         let sub = self.st.session_rt.subscribe(sid, resume).await;
         let writer = self.writer.clone();
-        let digests = Arc::clone(&self.digests);
-        let id = sid.to_owned();
         let events = tokio::spawn(forward(sub, sid.to_owned(), move |frame| {
-            note_digest(&digests, &id, &frame);
             let writer = writer.clone();
             async move { writer.send(frame).await }
         }));
@@ -434,10 +401,7 @@ impl Conn {
     /// now; so only a sender that never retries may leave them out, as the
     /// renderer, which always sends both, never does.
     fn command_of(frame: &Value, op: Op) -> Command {
-        let id = match str_field(frame, "command_id") {
-            "" => uuid::Uuid::new_v4().to_string(),
-            id => id.to_owned(),
-        };
+        let id = Self::command_id_of(frame);
         let expires_at_ms = frame
             .get("expires_at")
             .and_then(|at| at.as_i64().or_else(|| at.as_f64().map(|ms| ms as i64)))
@@ -450,6 +414,14 @@ impl Conn {
         }
     }
 
+    /// The frame's `command_id`, or a fresh one when it has none.
+    fn command_id_of(frame: &Value) -> String {
+        match str_field(frame, "command_id") {
+            "" => uuid::Uuid::new_v4().to_string(),
+            id => id.to_owned(),
+        }
+    }
+
     /// Carries out the command `op` that `frame` carries on `sid`, awaited,
     /// so the commands of a connection apply in the order they came.
     async fn command(&self, sid: &str, frame: &Value, op: Op) {
@@ -459,24 +431,25 @@ impl Conn {
         report(&self.writer, sid, &id, outcome).await;
     }
 
-    /// Answers the prompt the frame names, with the digest it carries, else
-    /// the one this connection forwarded with the prompt.
+    /// Answers the prompt the frame names, with the digest it carries: the
+    /// digest of the request the answer was given for. An answer without
+    /// one is refused as a mismatch before the runtime sees it, since it
+    /// can't show which request it answers.
     async fn answer(&self, sid: &str, frame: &Value, answer: Value, always_tool: Option<String>) {
         let prompt_id = str_field(frame, "id");
         if prompt_id.is_empty() {
             tracing::warn!(target: "perm", session = %sid, "an answer with no prompt id — ignored");
             return;
         }
-        let digest = match frame.get("digest").and_then(Value::as_str) {
-            Some(digest) => digest.to_owned(),
-            None => lock(&self.digests)
-                .get(&(sid.to_owned(), prompt_id.to_owned()))
-                .cloned()
-                .unwrap_or_default(),
+        let Some(digest) = frame.get("digest").and_then(Value::as_str) else {
+            let id = Self::command_id_of(frame);
+            let refused = CommandOutcome::Rejected(RejectReason::DigestMismatch);
+            report(&self.writer, sid, &id, refused).await;
+            return;
         };
         let op = Op::Answer {
             prompt_id: prompt_id.to_owned(),
-            digest,
+            digest: digest.to_owned(),
             answer,
             always_tool,
         };
