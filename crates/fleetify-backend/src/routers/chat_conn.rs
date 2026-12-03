@@ -176,6 +176,18 @@ struct Followed {
     notices: JoinHandle<()>,
 }
 
+impl Followed {
+    /// Stops both forwarders, and returns once they have: `abort` only asks,
+    /// and a forwarder still writing could put a frame of its own after the
+    /// first frame of the subscription that replaces it.
+    async fn stop(mut self) {
+        self.events.abort();
+        self.notices.abort();
+        let _ = (&mut self.events).await;
+        let _ = (&mut self.notices).await;
+    }
+}
+
 impl Drop for Followed {
     fn drop(&mut self) {
         self.events.abort();
@@ -219,7 +231,7 @@ impl Conn {
             }
             "unsubscribe" => {
                 for sid in sid_list(&frame) {
-                    self.followed.remove(&sid);
+                    self.unfollow(&sid).await;
                 }
             }
             "send" => {
@@ -236,6 +248,15 @@ impl Conn {
                 }
                 let text = str_field(&frame, "message").trim().to_owned();
                 if text.is_empty() {
+                    // Nothing an agent takes: a send's images don't reach
+                    // it. Refused, so the window isn't left waiting.
+                    let frame = json!({
+                        "type": "command_rejected",
+                        "session_id": sid,
+                        "command_id": Self::command_id_of(&frame),
+                        "reason": "empty",
+                    });
+                    self.writer.send(frame).await;
                     return;
                 }
                 self.command(&sid, &frame, Op::Send { text }).await;
@@ -360,10 +381,19 @@ impl Conn {
             .await;
     }
 
+    /// Stops following `sid`, and returns once nothing more of it is written.
+    async fn unfollow(&mut self, sid: &str) {
+        if let Some(followed) = self.followed.remove(sid) {
+            followed.stop().await;
+        }
+    }
+
     /// Follows `sid` from `resume`: its events from the runtime and its
     /// notices are written to this connection. Following it again starts
-    /// over.
+    /// over: the earlier subscription has stopped writing before the new one
+    /// starts, so its frames never come after the new one's first.
     async fn follow(&mut self, sid: &str, resume: Option<LogPos>) {
+        self.unfollow(sid).await;
         // Attached here, before the next frame is read, so a command that
         // follows is seen by it.
         let sub = self.st.session_rt.subscribe(sid, resume).await;
@@ -393,7 +423,6 @@ impl Conn {
                 }
             }
         });
-        // Replacing an earlier one stops it.
         self.followed
             .insert(sid.to_owned(), Followed { events, notices });
     }
@@ -463,7 +492,9 @@ impl Conn {
     /// Ends `sid`'s turn, in a task of its own: an Interrupt can take the
     /// whole grace, and the read loop never waits on a turn. Its outcome is
     /// written from there, and the status goes back to idle once it is
-    /// carried out, as before.
+    /// carried out, as before. Only then: a refused Interrupt ended nothing,
+    /// and a retried one was carried out already, maybe before a later turn
+    /// started, whose status it must not overwrite.
     fn interrupt(&self, sid: &str, frame: &Value) {
         let st = self.st.clone();
         let writer = self.writer.clone();
@@ -472,8 +503,11 @@ impl Conn {
         tokio::spawn(async move {
             let id = cmd.id.clone();
             let outcome = st.session_rt.command(&sid, cmd).await;
+            let carried_out = matches!(outcome, CommandOutcome::Accepted { .. });
             report(&writer, &sid, &id, outcome).await;
-            let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+            if carried_out {
+                let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
+            }
         });
     }
 }
