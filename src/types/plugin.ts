@@ -16,6 +16,12 @@ export type Provider =
   | "antigravity-sdk";
 export type ScopeType = "user" | "project" | "agent";
 
+/** Per-project scopes are recorded but don't confine anything yet: an
+ *  enabled plugin is active in every project. Until they do, the UI offers
+ *  no per-project install, no add- or remove-scope controls, and no
+ *  per-scope uninstall (the backend uninstalls everywhere). */
+export const PER_PROJECT_SCOPES_ENFORCED = false;
+
 export interface Author { name: string; url?: string; }
 
 export interface SecretRequirement {
