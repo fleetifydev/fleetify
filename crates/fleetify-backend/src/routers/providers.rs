@@ -376,7 +376,26 @@ async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Option<String
             }
             (ms.into_iter().map(|m| (m.id, m.name)).collect(), current)
         }
-        _ => (Vec::new(), None),
+        "pi-agent" => (
+            note_probe_verdict(id, crate::bridges::pi::list_models(cwd).await)
+                .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
+                .unwrap_or_default(),
+            None,
+        ),
+        // Every agent the generic ACP bridge drives: a throwaway session's
+        // model list (refused while signed out, which the scan notes).
+        _ => match crate::bridges::acp_agent::profile(id) {
+            Some(profile) => (
+                note_probe_verdict(
+                    id,
+                    crate::bridges::acp_agent::list_models(profile, cwd).await,
+                )
+                .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
+                .unwrap_or_default(),
+                None,
+            ),
+            None => (Vec::new(), None),
+        },
     }
 }
 
@@ -408,6 +427,14 @@ const LIVE_PROBE_AGENTS: &[&str] = &[
     "grok-build",
     "github-copilot",
     "hermes-agent",
+    "kilo-cli",
+    "cline-cli",
+    "qwen-code",
+    "goose",
+    "kiro-cli",
+    "oh-my-pi",
+    "openclaw",
+    "pi-agent",
 ];
 
 /// Provider/agent ids whose model lineup is sourced from the remote catalog
@@ -1443,7 +1470,9 @@ pub async fn scan_all_agents() -> HashMap<String, Value> {
                     "auth_required": cli_auth::sign_in_required(spec.id),
                     "path": path,
                     "install_hint": resolve_install_hint(spec),
-                    "login_hint": spec.login_hint,
+                    // Spelled with the full path when the binary isn't on
+                    // the PATH, so the command works as shown.
+                    "login_hint": cli_auth::terminal_login_hint(spec, path.as_deref()),
                     // How Fleetify signs it in: "browser" | "api_key" |
                     // "provider_key"; null when it needs no sign-in.
                     "login_kind": login.map(|l| l.kind),
@@ -1779,6 +1808,8 @@ fn providers_scan_payload(agents: &HashMap<String, Value>, ollama: Value) -> Val
                 "path": field("path"),
                 "login_kind": field("login_kind"),
                 "key_providers": field("key_providers"),
+                // The command a `command`-kind agent signs in with.
+                "login_hint": field("login_hint"),
             }),
         );
     }

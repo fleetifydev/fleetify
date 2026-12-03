@@ -256,7 +256,59 @@ describe("CliLoginCard — keys and commands", () => {
     mount({ provider: "opencode" });
     expect(screen.getByText("opencode auth login")).toBeInTheDocument();
     expect(mocks.startLogin).not.toHaveBeenCalled();
+    signedIn = true;
     fireEvent.click(screen.getByRole("button", { name: /signed in — send it again/ }));
-    expect(useCliLoginStore.getState().logins[loginKey("opencode")]?.phase).toBe("success");
+    await waitFor(() =>
+      expect(useCliLoginStore.getState().logins[loginKey("opencode")]?.phase).toBe("success"),
+    );
+  });
+
+  it("quotes what the agent said without its generic error wrapping", () => {
+    // Goose with no provider set (captured 2026-11-30): the JSON-RPC error
+    // is a bare "Internal error" with the reason in its data.
+    mount({
+      provider: "goose",
+      login_kind: "command",
+      detail:
+        "ACP error -32603: Internal error — Failed to resolve provider and model: " +
+        "Configuration value not found: GOOSE_PROVIDER",
+    });
+    expect(
+      screen.getByText(
+        /Goose said: “Failed to resolve provider and model: Configuration value not found: GOOSE_PROVIDER”/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the terminal command for an agent that signs in in its own UI, and resends only once it is signed in", async () => {
+    useAgentScanStore.setState({
+      status: "ready",
+      scan: {
+        "qwen-code": {
+          id: "qwen-code",
+          display_name: "Qwen Code",
+          installed: true,
+          authenticated: false,
+          path: "/x",
+          install_hint: "",
+          login_hint: "qwen",
+          login_kind: "command",
+        },
+      },
+    });
+    mount({ provider: "qwen-code", login_kind: "command" });
+    expect(screen.getByText("qwen")).toBeInTheDocument();
+    expect(screen.getByText("/auth")).toBeInTheDocument();
+    expect(mocks.startLogin).not.toHaveBeenCalled();
+    // Still signed out: say so, don't resend.
+    fireEvent.click(screen.getByRole("button", { name: /signed in — send it again/ }));
+    expect(await screen.findByText(/still isn’t signed in/)).toBeInTheDocument();
+    expect(useCliLoginStore.getState().logins[loginKey("qwen-code")]).toBeUndefined();
+    // Signed in from the terminal: resend.
+    signedIn = true;
+    fireEvent.click(screen.getByRole("button", { name: /signed in — send it again/ }));
+    await waitFor(() =>
+      expect(useCliLoginStore.getState().logins[loginKey("qwen-code")]?.phase).toBe("success"),
+    );
   });
 });

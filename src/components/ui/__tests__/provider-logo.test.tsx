@@ -77,6 +77,21 @@ describe("ProviderLogo — model-provider brand icons", () => {
   });
 
   it.each([
+    ["kilo-cli", "Kilo CLI"],
+    ["cline-cli", "Cline"],
+    ["goose", "Goose"],
+    ["ollama", "Ollama"],
+  ])("quotes %s's mask URL so an inlined data: URI stays valid CSS", (tool, label) => {
+    const { getByRole } = render(<ProviderLogo tool={tool} size={20} />);
+    const el = getByRole("img", { name: label });
+    expect(el.tagName).toBe("SPAN");
+    // Vite inlines a small SVG as a data: URI holding single quotes, which an
+    // unquoted url(...) can't carry: the browser drops the whole mask and the
+    // slot paints as a solid square (seen in WebKitGTK, 2026-11-30).
+    expect(el.getAttribute("style") ?? "").toMatch(/url\("[^"]+"\)/);
+  });
+
+  it.each([
     ["openai", "OpenAI"],
     ["antigravity-cli", "Antigravity CLI"],
     ["antigravity", "Antigravity CLI"],
