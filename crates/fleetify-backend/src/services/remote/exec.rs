@@ -567,7 +567,7 @@ impl Drop for Readers {
 /// `n` bytes in words: whole MiB as such.
 fn size_text(n: usize) -> String {
     const MIB: usize = 1024 * 1024;
-    if n >= MIB && n % MIB == 0 {
+    if n >= MIB && n.is_multiple_of(MIB) {
         format!("{} MiB", n / MIB)
     } else {
         format!("{n} bytes")

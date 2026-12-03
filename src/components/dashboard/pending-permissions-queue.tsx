@@ -15,6 +15,7 @@
  *   - Solid colors only. Never rgba on dark surfaces.
  */
 import { Check, X, ChevronRight } from "lucide-react";
+import { canAlwaysAllow } from "@/lib/always-allow";
 import { wsManager } from "@/services/ws-manager";
 import type { Session } from "@/types/session";
 import type { SessionChatState } from "@/stores/chat-store";
@@ -220,7 +221,7 @@ export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Prop
                   {isQuestion ? "Reply" : "Allow"}
                 </button>
                 {/* None for a server under the `ask` policy: it asks every call. */}
-                {req.can_always_allow !== false && <button
+                {canAlwaysAllow(req) && <button
                   onClick={() =>
                     wsManager.sendPermissionResponse(session.id, req.id, true, true, req.tool_name)
                   }
