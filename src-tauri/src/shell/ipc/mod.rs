@@ -2786,7 +2786,50 @@ const NPM_PROVIDER_PKG: &[(&str, &str)] = &[
     // `npm install -g` is the documented all-OS install for each.
     ("opencode", "opencode-ai"),
     ("github-copilot", "@github/copilot"),
+    ("kilo-cli", "@kilocode/cli"),
+    ("cline-cli", "cline"),
+    ("qwen-code", "@qwen-code/qwen-code"),
+    ("pi-agent", "@earendil-works/pi-coding-agent"),
 ];
+
+/// npm packages whose documented install skips their lifecycle scripts
+/// (Pi: `npm install -g --ignore-scripts …`).
+const NPM_IGNORE_SCRIPTS: &[&str] = &["pi-agent"];
+
+/// Agents that ship their own installer script: `(id, Windows PowerShell,
+/// macOS/Linux sh)`. Each runs unattended — Goose's `CONFIGURE=false` and
+/// OpenClaw's `-NoOnboard` skip the setup wizards they'd otherwise open in a
+/// terminal nobody sees, and OpenClaw's rootless `install-cli.sh` brings its
+/// own Node under `~/.openclaw` instead of upgrading the system's through
+/// sudo — and matches the catalog's `install_hints`.
+const SCRIPT_PROVIDER_INSTALLERS: &[(&str, &str, &str)] = &[
+    (
+        "goose",
+        "$env:CONFIGURE='false'; irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex",
+        "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash",
+    ),
+    (
+        "kiro-cli",
+        "irm 'https://cli.kiro.dev/install.ps1' | iex",
+        "curl -fsSL https://cli.kiro.dev/install | bash",
+    ),
+    (
+        "oh-my-pi",
+        "irm https://omp.sh/install.ps1 | iex",
+        "curl -fsSL https://omp.sh/install | sh",
+    ),
+    (
+        "openclaw",
+        "& ([scriptblock]::Create((iwr -useb https://openclaw.ai/install.ps1))) -NoOnboard",
+        "curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash",
+    ),
+];
+
+/// `script` run so a failed download fails the install: in `curl … | sh`,
+/// a `curl` error leaves the shell an empty script, which exits 0.
+fn with_pipefail(script: &str) -> String {
+    format!("set -o pipefail; {script}")
+}
 
 /// Map a spawned shell-installer's `Output` into the renderer's
 /// `{success, ...}` envelope. Shared by the script-based CLI installers
@@ -2976,6 +3019,29 @@ pub async fn shell_install_provider(tool_key: String) -> serde_json::Value {
         };
         return shell_installer_result(res, "grok-build");
     }
+    if let Some((_, windows, unix)) = SCRIPT_PROVIDER_INSTALLERS
+        .iter()
+        .find(|(id, _, _)| *id == tool_key)
+    {
+        let res = if cfg!(windows) {
+            fleetify_core::process::tokio_command("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    windows,
+                ])
+                .output()
+                .await
+        } else {
+            fleetify_core::process::tokio_command("bash")
+                .args(["-c", &with_pipefail(unix)])
+                .output()
+                .await
+        };
+        return shell_installer_result(res, &tool_key);
+    }
     let pkg = NPM_PROVIDER_PKG
         .iter()
         .find(|(k, _)| *k == tool_key)
@@ -2989,8 +3055,13 @@ pub async fn shell_install_provider(tool_key: String) -> serde_json::Value {
     // Windows resolves `npm.cmd`; Unix resolves `npm` (no shell needed —
     // tokio::process honors PATHEXT on Windows for explicit `.cmd`).
     let bin = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let mut args = vec!["install", "--global"];
+    if NPM_IGNORE_SCRIPTS.contains(&tool_key.as_str()) {
+        args.push("--ignore-scripts");
+    }
+    args.push(pkg);
     let res = fleetify_core::process::tokio_command(bin)
-        .args(["install", "--global", pkg])
+        .args(&args)
         .output()
         .await;
     match res {
@@ -4919,6 +4990,23 @@ pub async fn providers_set_cloudflare_account_id(
 
 #[cfg(test)]
 mod tests {
+    /// A download that fails must fail the install, not leave the shell an
+    /// empty script that "succeeds".
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_download_fails_the_script_install() {
+        let run = |script: &str| {
+            fleetify_core::process::command("bash")
+                .args(["-c", script])
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(run("false | sh"), "without pipefail the empty script wins");
+        assert!(!run(&with_pipefail("false | sh")));
+        assert!(run(&with_pipefail("echo true | sh")));
+    }
+
     use super::*;
 
     /// The body of `fn <name>` in this file, whitespace removed: from its

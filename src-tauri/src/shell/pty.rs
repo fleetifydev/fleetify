@@ -108,6 +108,7 @@ pub fn spawn_piped(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    own_process_group(&mut cmd);
     if let Some(c) = cwd {
         cmd.current_dir(c);
     }
@@ -541,7 +542,7 @@ pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
 pub fn kill_piped() {
     let mut registry = proc_registry().lock().unwrap_or_else(|p| p.into_inner());
     for (_, mut entry) in registry.drain() {
-        let _ = entry.child.kill();
+        kill_tree(&mut entry.child);
     }
 }
 
@@ -551,14 +552,106 @@ pub fn kill(id: &str) -> Result<(), String> {
         return Ok(());
     }
     if let Some(mut entry) = proc_registry().lock().unwrap().remove(id) {
-        let _ = entry.child.kill();
+        kill_tree(&mut entry.child);
     }
     Ok(())
+}
+
+/// Make a piped login lead a process group of its own (Unix), so
+/// [`kill_tree`] reaches what it starts.
+fn own_process_group(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// End a piped login and everything it started. npm installs some CLIs as a
+/// Node launcher that runs the real binary as its child (Cline's `.cline`,
+/// Codex's and Kilo's native builds): killing the launcher alone leaves that
+/// binary waiting for its browser callback. Windows' `.cmd` shims chain
+/// cmd → node → binary the same way, which `taskkill /T` walks.
+fn kill_tree(child: &mut std::process::Child) {
+    // Only while the leader is unreaped does its pid still name its group:
+    // the exit watch reaps it and keeps the entry a moment longer to drain
+    // the output, and a group id freed by then could be someone else's.
+    // Both callers hold the registry lock, so the watch can't reap it
+    // between this check and the signal.
+    #[cfg(unix)]
+    if let (Ok(group), Ok(None)) = (libc::pid_t::try_from(child.id()), child.try_wait()) {
+        // SAFETY: `killpg` takes plain integers and touches none of our
+        // memory. The child leads its own group (`own_process_group`) and
+        // `try_wait` found it unreaped under the registry lock, so `group`
+        // still names its group.
+        unsafe {
+            libc::killpg(group, libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let _ = fleetify_core::process::command(format!(r"{root}\System32\taskkill.exe"))
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a CLI's npm launcher does (Cline's `bin/cline` runs `.cline`):
+    /// cancelling the login must end the binary it started, not just it.
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_login_ends_what_its_launcher_started() {
+        use std::io::BufRead;
+        let mut cmd = fleetify_core::process::command("sh");
+        cmd.args(["-c", "sleep 60 & echo $!; wait"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped());
+        own_process_group(&mut cmd);
+        let mut launcher = cmd.spawn().expect("sh runs");
+        let mut line = String::new();
+        std::io::BufReader::new(launcher.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let started: libc::pid_t = line.trim().parse().expect("the child's pid");
+
+        kill_tree(&mut launcher);
+        let _ = launcher.wait();
+        // Gone once whoever adopted it reaps it: poll briefly.
+        // SAFETY: signal 0 only checks that the pid exists.
+        let alive = |pid: libc::pid_t| unsafe { libc::kill(pid, 0) == 0 };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while alive(started) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!alive(started), "the launcher's child outlived the cancel");
+    }
+
+    /// A launcher that has already exited and been reaped: its pid no
+    /// longer names a group of ours, so no group signal goes out.
+    #[cfg(unix)]
+    #[test]
+    fn a_reaped_launcher_gets_no_group_signal() {
+        let mut cmd = fleetify_core::process::command("sh");
+        cmd.args(["-c", "exit 0"]);
+        own_process_group(&mut cmd);
+        let mut launcher = cmd.spawn().expect("sh runs");
+        let _ = launcher.wait();
+        // Reaped: `try_wait` answers from the stored status, so the
+        // `killpg` branch is skipped; `kill` on a reaped child is a no-op.
+        assert!(matches!(launcher.try_wait(), Ok(Some(_))));
+        kill_tree(&mut launcher);
+    }
 
     #[test]
     fn the_terminal_starts_only_a_shell() {

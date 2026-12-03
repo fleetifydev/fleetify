@@ -214,7 +214,7 @@ export interface CliLoginBlock {
   detail?: string;
   /** How to sign it in (`cli_auth::LoginKind`); absent when Fleetify can't
    *  sign it in in place (OpenCode's paid providers). */
-  login_kind?: "browser" | "api_key" | "provider_key";
+  login_kind?: "browser" | "api_key" | "provider_key" | "command";
   /** Set once the sign-in succeeded; the card then shows a one-line result. */
   signed_in?: boolean;
   /** False when there was no prompt left to resume (send it again). */
@@ -368,7 +368,7 @@ export interface WSLoginRequired {
   detail?: string;
   /** The session's account, when it isn't System. */
   account_id?: string;
-  login_kind?: "browser" | "api_key" | "provider_key";
+  login_kind?: "browser" | "api_key" | "provider_key" | "command";
 }
 
 /** The backend refused a send: the session is open outside Fleetify, or it

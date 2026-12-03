@@ -5,6 +5,7 @@
 
 pub mod account_env;
 pub mod acp;
+pub mod acp_agent;
 pub mod agentic_runner;
 pub mod antigravity;
 pub mod antigravity_sdk;
@@ -23,7 +24,9 @@ pub mod openai_compat_tools;
 pub mod opencode;
 pub mod permission;
 pub mod perplexity;
+pub mod pi;
 pub mod sse;
+pub mod stderr_tail;
 
 use std::sync::Arc;
 
@@ -131,6 +134,12 @@ pub enum AnyBridge {
     /// GitHub Copilot CLI — ACP bridge (mirrors the other ACP agents).
     /// Spawns `copilot --acp --stdio` and drives the shared AcpClient.
     GitHubCopilot(Arc<github_copilot::GitHubCopilotBridge>),
+    /// Every agent that speaks ACP the standard way (Kilo, Cline, Qwen Code,
+    /// Goose, Kiro, oh-my-pi, OpenClaw): one bridge, configured per agent by
+    /// an `acp_agent::AcpProfile`.
+    AcpAgent(Arc<acp_agent::AcpAgentBridge>),
+    /// Pi over its own JSONL RPC mode (`pi --mode rpc`): it has no ACP.
+    Pi(Arc<pi::PiBridge>),
 }
 
 impl AnyBridge {
@@ -154,6 +163,8 @@ impl AnyBridge {
             AnyBridge::AntigravitySdk(b) => b.send_message(msg, ctx).await,
             AnyBridge::Agentic(b) => b.send_message(msg, ctx).await,
             AnyBridge::GitHubCopilot(b) => b.send_message(msg, ctx).await,
+            AnyBridge::AcpAgent(b) => b.send_message(msg, ctx).await,
+            AnyBridge::Pi(b) => b.send_message(msg, ctx).await,
         }
     }
     pub async fn abort(&self) {
@@ -172,6 +183,8 @@ impl AnyBridge {
             AnyBridge::AntigravitySdk(b) => b.abort().await,
             AnyBridge::Agentic(b) => b.abort().await,
             AnyBridge::GitHubCopilot(b) => b.abort().await,
+            AnyBridge::AcpAgent(b) => b.abort().await,
+            AnyBridge::Pi(b) => b.abort().await,
         }
     }
     /// Feed an out-of-band auth code into a bridge that's mid-sign-in.
@@ -218,6 +231,14 @@ impl AnyBridge {
                 let models = b.set_model(model_id).await?;
                 Ok(hermes::models_to_json(&models))
             }
+            AnyBridge::AcpAgent(b) => {
+                let models = b.set_model(model_id).await?;
+                Ok(acp_agent::models_to_json(&models))
+            }
+            AnyBridge::Pi(b) => {
+                let models = b.set_model(model_id).await?;
+                Ok(pi::models_to_json(&models))
+            }
             _ => Err(anyhow::anyhow!(
                 "mid-session model switching is not supported for this agent"
             )),
@@ -243,6 +264,10 @@ impl AnyBridge {
             AnyBridge::Hermes(b) => {
                 let models = b.set_config(config_id, value).await?;
                 Ok(hermes::models_to_json(&models))
+            }
+            AnyBridge::AcpAgent(b) => {
+                let models = b.set_config(config_id, value).await?;
+                Ok(acp_agent::models_to_json(&models))
             }
             _ => Err(anyhow::anyhow!(
                 "live config switching is not supported for this agent"

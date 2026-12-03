@@ -1,4 +1,5 @@
 import { useEffect, useRef, useCallback, useState, useMemo, memo, type RefObject } from "react";
+import { providerName } from "@/components/ui/provider-logo";
 import Lenis from "lenis";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError } from "@/stores/chat-store";
@@ -25,7 +26,7 @@ import { useMarkViewed } from "@/hooks/use-mark-viewed";
 import { isTerminalLinked, isRosterEligible } from "@/lib/cli-sessions";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
 import { providers } from "@/lib/providers-api";
-import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
+import { lineupUnverified, useDiscoveredModelsStore } from "@/stores/discovered-models-store";
 import { resolveSessionModel, sendBlockMessage } from "@/lib/model-resolution";
 import { isSessionEstablished, markSessionEstablished } from "@/lib/session-established";
 import { FleetDecisionCard } from "./fleet-decision-card";
@@ -967,20 +968,25 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
       const session = useAppStore.getState().sessions.find((s) => s.id === sessionId);
       if (session && session.tool !== "auto") {
         const tiles = (await providers.listCatalog()).tiles ?? [];
+        const discovered = useDiscoveredModelsStore.getState().models;
         const groups = buildPickerGroups(
           tiles,
           tiles.filter((t) => t.spec.kind === "cli" && t.connected).map((t) => t.spec.id),
-          useDiscoveredModelsStore.getState().models,
+          discovered,
         );
         const dispatchTool = resolveDispatchTool(session.tool);
-        const provModels = groups.find((g) => g.id === dispatchTool)?.models ?? [];
+        // An agent whose live lineup isn't known yet (no picker opened since
+        // launch) has only its static fallback to heal against: proceed with
+        // the session's own pick ("unverified") rather than undo it.
+        const unverified = lineupUnverified(dispatchTool, discovered);
+        const provModels = unverified ? [] : (groups.find((g) => g.id === dispatchTool)?.models ?? []);
         // providerKnownEmpty: only assert when the provider tile EXISTS and is
         // connected but the resolved group has no models — i.e. we genuinely
         // know the provider yet have nothing to heal to. Otherwise leave false
         // so resolveSessionModel reports "unverified" (fail-open) on an empty
         // list (cold-start race / transient discovery miss) and we never block.
         const tile = tiles.find((t) => t.spec.id === dispatchTool);
-        const providerKnownEmpty = !!tile && tile.connected && provModels.length === 0;
+        const providerKnownEmpty = !unverified && !!tile && tile.connected && provModels.length === 0;
         const r = resolveSessionModel(session.model_name ?? null, provModels, { providerKnownEmpty });
         if (r.status === "healed") {
           // Persist the corrected model the same way the toolbar picker does
@@ -1652,9 +1658,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     // them. They use the typewriter helper → land char-by-char.
     const sid = activeSessionId;
     const provider = activeSession.tool || "claude-code";
-    const modelLabel = activeSession.model_name
-      ? (WELCOME_MODEL_LABELS[activeSession.model_name] || activeSession.model_name)
-      : "default model";
+    const modelId = activeSession.model_name;
+    const modelLabel = modelId ? (WELCOME_MODEL_LABELS[modelId] || modelId) : "default model";
     const permLabelMap: Record<string, string> = {
       default: "Ask permission",
       acceptEdits: "Auto-accept edits",
@@ -1662,7 +1667,13 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
       plan: "Plan only",
     };
     const permLabel = permLabelMap[activeSession.permission_mode] || activeSession.permission_mode;
-    const providerCap = provider.charAt(0).toUpperCase() + provider.slice(1);
+    const known = providerName(provider);
+    const providerCap = known !== "Custom" ? known : provider.charAt(0).toUpperCase() + provider.slice(1);
+    // `default` is the picker's "whatever the agent is set up with", not an id.
+    const agentLabel =
+      modelId === "default"
+        ? `**${providerCap}** on its configured model`
+        : `**${providerCap} ${modelLabel}**`;
 
     const ctxId = `welcome-ctx-${sid}`;
     const peekId = `welcome-peek-${sid}`;
@@ -1674,7 +1685,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
     });
     typeOutAssistantMessage(
       sid, ctxId,
-      `Working in **${folderTitle}** with **${providerCap} ${modelLabel}** · ${permLabel}.`,
+      `Working in **${folderTitle}** with ${agentLabel} · ${permLabel}.`,
       14,
     );
 
@@ -1956,11 +1967,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane }: {
         timestamp: new Date().toISOString(),
       });
       const projectName = folderName(fresh.project_path) || "your project";
+      const known = providerName(fresh.tool);
       const providerLabel =
-        fresh.tool === "claude-code" ? "Claude Code"
-        : fresh.tool === "codex-cli" ? "Codex"
-        : fresh.tool === "kimi-code" ? "Kimi Code"
-        : fresh.tool.charAt(0).toUpperCase() + fresh.tool.slice(1);
+        known !== "Custom" ? known : fresh.tool.charAt(0).toUpperCase() + fresh.tool.slice(1);
       const text = `Ready when you are — I'll be working in **${projectName}** with **${providerLabel}**. What would you like to do?`;
       typeOutAssistantMessage(did, welcomeId, text, 14);
     }, 10_000);

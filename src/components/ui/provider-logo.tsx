@@ -35,6 +35,21 @@ import grokDarkIcon from "./agent-icons/grok-dark.png";
 import nvidiaIcon from "./agent-icons/nvidia.svg";
 import ollamaIcon from "./agent-icons/ollama.svg";
 import cloudflareIcon from "./agent-icons/cloudflare.svg";
+// Agents added 2026-11-30. Cline, Kilo Code and Goose are lobehub's
+// single-colour marks (`currentColor`), so they go through <MaskIcon> to
+// follow the theme; Qwen, Kiro and OpenClaw are lobehub's colour marks.
+// Pi's is its official app-icon mark (earendil-works/pi, MIT); oh-my-pi's is
+// its repo's `assets/icon.svg`, white on transparent — the `-light` copy
+// darkens the white for light backgrounds.
+import clineIcon from "./agent-icons/cline.svg";
+import kiloIcon from "./agent-icons/kilocode.svg";
+import qwenIcon from "./agent-icons/qwen-color.svg";
+import gooseIcon from "./agent-icons/goose.svg";
+import kiroIcon from "./agent-icons/kiro-color.svg";
+import openclawIcon from "./agent-icons/openclaw-color.svg";
+import piIcon from "./agent-icons/pi.svg";
+import ohMyPiIcon from "./agent-icons/oh-my-pi.svg";
+import ohMyPiLightIcon from "./agent-icons/oh-my-pi-light.svg";
 
 /** Render a bundled brand SVG as an <img>. objectFit keeps a non-square
  *  mark (e.g. OpenCode's 4:5) from stretching into the square slot. */
@@ -76,7 +91,10 @@ function ThemedImgIcon({
  *  vanishing on one of them. Masks on the alpha channel, so the asset's own
  *  colour is irrelevant — works for both SVG and PNG sources. */
 function MaskIcon({ src, size, label }: { src: string; size: number; label: string }) {
-  const mask = `url(${src}) center / contain no-repeat`;
+  // Quoted: Vite inlines a small SVG as a data: URI with single quotes in
+  // it, which an unquoted url(...) can't hold — the browser drops the whole
+  // mask and paints a solid square.
+  const mask = `url("${src}") center / contain no-repeat`;
   return (
     <span
       role="img"
@@ -439,6 +457,14 @@ export function ProviderLogo({ tool, size = 18 }: { tool: string; size?: number 
     case "github-copilot": return <GitHubCopilotLogo size={size} />;
     case "opencode":   return <ThemedImgIcon light={opencodeLightIcon} dark={opencodeIcon} size={size} label="OpenCode" />;
     case "hermes-agent": return <HermesLogo size={size} />;
+    case "kilo-cli":   return <MaskIcon src={kiloIcon} size={size} label="Kilo CLI" />;
+    case "cline-cli":  return <MaskIcon src={clineIcon} size={size} label="Cline" />;
+    case "qwen-code":  return <ImgIcon src={qwenIcon} size={size} label="Qwen Code" />;
+    case "goose":      return <MaskIcon src={gooseIcon} size={size} label="Goose" />;
+    case "kiro-cli":   return <ImgIcon src={kiroIcon} size={size} label="Kiro CLI" />;
+    case "oh-my-pi":   return <ThemedImgIcon light={ohMyPiLightIcon} dark={ohMyPiIcon} size={size} label="oh-my-pi" />;
+    case "pi-agent":   return <ImgIcon src={piIcon} size={size} label="Pi" />;
+    case "openclaw":   return <ImgIcon src={openclawIcon} size={size} label="OpenClaw" />;
     case "aider":      return <AiderLogo size={size} />;
     default:           return <CustomAgentLogo size={size} />;
   }
@@ -453,6 +479,8 @@ export function providerName(tool: string): string {
     "antigravity-sdk": "Antigravity SDK",
     opencode: "OpenCode", "github-copilot": "GitHub Copilot", aider: "Aider",
     openrouter: "OpenRouter", "hermes-agent": "Hermes Agent", higgsfield: "Higgsfield",
+    "kilo-cli": "Kilo CLI", "cline-cli": "Cline", "qwen-code": "Qwen Code", goose: "Goose",
+    "kiro-cli": "Kiro CLI", "oh-my-pi": "oh-my-pi", "pi-agent": "Pi", openclaw: "OpenClaw",
   };
   return names[tool] ?? "Custom";
 }
