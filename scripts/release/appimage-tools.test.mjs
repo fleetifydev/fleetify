@@ -86,7 +86,14 @@ describe("appimage-tools.json", () => {
     for (const { file, url, sha256: hash } of MANIFEST.tools) {
       assert.match(hash, /^[0-9a-f]{64}$/, file);
       assert.ok(url.startsWith("https://"), `${file}: ${url}`);
-      const expected = PREPARE_TOOLS[file].replace("<commit>", "[0-9a-f]{40}").replaceAll(".", "\\.");
+      // The plugin's 'continuous' release is rebuilt every month, so the pin
+      // takes one of its tagged releases from the same repository instead
+      // (appimage-tools.json's note).
+      const expected = PREPARE_TOOLS[file]
+        .replace("/continuous/", "/<tag>/")
+        .replace("<commit>", "[0-9a-f]{40}")
+        .replaceAll(".", "\\.")
+        .replace("<tag>", "1-alpha-[0-9]{8}-[0-9]+");
       assert.match(url.slice("https://".length), new RegExp(`^${expected}$`), `${file}: ${url}`);
     }
   });

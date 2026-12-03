@@ -373,8 +373,11 @@ impl KimiBridge {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    // Per-tool override takes priority over mode logic.
-                    if let Some(forced) = super::tool_override_decision(&overrides, &tool_name) {
+                    // Per-tool override takes priority over mode logic. It
+                    // matches the request's kind, not the agent's title.
+                    if let Some(forced) =
+                        super::acp_override_decision(&overrides, params.get("toolCall"))
+                    {
                         let option_id = if forced { "allow_once" } else { "deny" };
                         return Ok(json!({
                             "outcome": { "outcome": "selected", "optionId": option_id }

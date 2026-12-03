@@ -35,6 +35,7 @@ pub mod mcp_secrets;
 pub mod mcp_status;
 pub mod meta_cost;
 pub mod migration;
+pub mod permission_clamp;
 pub mod plugins;
 pub mod pricing;
 pub mod private_data;
