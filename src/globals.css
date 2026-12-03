@@ -3223,8 +3223,9 @@ button.fr-is-fx:hover { background: var(--c-srf2); }
 .fr-srow--failed .fr-cseg i.now { background: #ff453a; animation: none; }
 .fr-srow--done .fr-cseg i.ok { background: rgba(var(--fg-rgb), .3); }
 @keyframes fr-cseg-now { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
-.fr-chist { display: inline-flex; align-items: flex-end; gap: 1.5px; width: 40px; height: 11px; flex: none; }
-.fr-chist i { flex: 1; min-height: 1px; border-radius: .5px; background: rgba(var(--fg-rgb), .3); }
+/* a bar keeps its width however few there are, so a short run draws a short histogram and not two slabs */
+.fr-chist { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 11px; flex: none; }
+.fr-chist i { width: 3.5px; min-height: 1px; border-radius: .5px; background: rgba(var(--fg-rgb), .3); }
 .fr-chist i.now { background: rgba(var(--fg-rgb), .8); }
 /* nothing running: the row goes flat on its own, since a dead bar is given no height to stand on */
 .fr-chist.is-dead i { background: rgba(var(--fg-rgb), .14); }

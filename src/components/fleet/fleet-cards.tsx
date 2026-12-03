@@ -15,13 +15,13 @@ import type { ContentBlock } from "@/types/chat";
 import type { Session } from "@/types/session";
 import { UseText } from "@/components/usage/use-text";
 import type { NodeState } from "./roots-layout";
-import { turnsOf, type TStep } from "./card-timeline";
+import { turnsOf, type TStep, type Turn } from "./card-timeline";
 import { gist, modelName, plain } from "./fleet-text";
 import { AskQuestionCard } from "@/components/chat/ask-question-card";
 import { Spinner } from "@/components/ui/spinner";
 import { StateMark } from "@/components/ui/state-mark";
 import { useShallow } from "zustand/react/shallow";
-import { contextLevel, lineOfUse, pickView, useUsageStore, type TurnStat } from "@/stores/usage-store";
+import { contextLevel, lineOfUse, pickView, useUsageStore } from "@/stores/usage-store";
 import { useHistoryLoading } from "./dive-store";
 
 /** The cards Fleet's tree hangs: one per session and one per sub-agent. A
@@ -481,7 +481,7 @@ export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk, 
             {line ?? "Idle"}{tasks.length > 0 && <span className="fr-srow-subs" title={tasks.map(t => t.description || "Sub-agent").join("\n")}> · {atWork || tasks.length} sub-agent{(atWork || tasks.length) === 1 ? "" : "s"}{atWork ? " at work" : ""}</span>}
           </div>
         )}
-        {!asks && !broke && <CardGauges session={session} state={state} files={files} todos={todos} />}
+        {!asks && !broke && <CardGauges session={session} cs={cs} state={state} files={files} todos={todos} />}
       </div>
       {asks && <div className="fr-srow-ask"><Decision session={session} cs={cs} /></div>}
       {broke && (
@@ -754,11 +754,11 @@ function PlanSegs({ done, total }: { done: number; total: number }) {
 /** Whether the turns are still flowing: one bar a turn, newest to the right, as tall as what that turn
  *  wrote. The flat row is the point of it — on a map of twenty cards, an agent that has gone quiet reads
  *  at a glance, where a word for it would not. */
-function FlowBars({ bars, dead }: { bars: number[]; dead: boolean }) {
+function FlowBars({ bars, dead, live }: { bars: number[]; dead: boolean; live: boolean }) {
   const top = Math.max(...bars, 1);
   return (
     <span className={`fr-chist${dead ? " is-dead" : ""}`} aria-hidden>
-      {bars.map((v, i) => <i key={i} className={!dead && i === bars.length - 1 ? "now" : ""} style={dead ? undefined : { height: `${Math.max(8, Math.round((v / top) * 100))}%` }} />)}
+      {bars.map((v, i) => <i key={i} className={live && i === bars.length - 1 ? "now" : ""} style={dead ? undefined : { height: `${Math.max(8, Math.round((v / top) * 100))}%` }} />)}
     </span>
   );
 }
@@ -770,38 +770,34 @@ function DiffBars({ add, del }: { add: number; del: number }) {
   return <span className="fr-cdif" aria-hidden><b className="m" style={{ width: w(del) }} /><b className="p" style={{ width: w(add) }} /></span>;
 }
 
-/** What the flow instrument has to say, or nothing where there is no flow to show.
+/** The shape of a run, in the work it actually did: one bar a turn — one thing the user asked — as tall as
+ *  the steps that turn took, newest to the right. A turn the agent answered without lifting a finger is no
+ *  part of that shape and leaves no bar, and a run of one such turn has no shape to draw at all.
  *
- *  A card that has stopped with work still open gets the flat row whether or not its turns are to hand: that
- *  it is not moving is a statement about now, not about its history, and it is the reading the map is for —
- *  a session the app has only just picked up has no turns at all, and is exactly the one worth marking.
- *  A card that is working draws what its turns wrote, once there are two to compare. A card that is done
- *  draws nothing: a finished agent is not meant to be flowing. */
+ *  This is the session's own record, so a card the app picked up at launch draws it as readily as one
+ *  running now. It was built on live turn telemetry first, which only ever fills over the socket while an
+ *  agent runs — so on a map at rest, the instrument this is the point of drew nothing.
+ *
+ *  A card that has stopped with work still open gets the flat row instead, whatever its record: that it is
+ *  not moving is a statement about now, not about its history. */
 const FLOW_BARS = 8;
-function flowOf(turns: TurnStat[] | undefined, state: NodeState): { bars: number[]; dead: boolean; rate: number | null } | null {
-  if (state === "needs" || state === "failed") return { bars: Array<number>(FLOW_BARS).fill(0), dead: true, rate: null };
-  if (state === "done" || !turns || turns.length < 2) return null;
-  const out = (t: TurnStat) => t.models.reduce((n, m) => n + m.output, 0);
-  // eight of the ten kept: enough to show the shape, wide enough that each bar is still a bar
-  const bars = turns.slice(-FLOW_BARS).map(out);
-  // a run of turns that reported no tokens would draw a flat row and read as stopped: say nothing instead
-  if (!bars.some(v => v > 0)) return null;
-  let rate: number | null = null;
-  for (let i = turns.length - 1; i >= 0 && rate === null; i--) {
-    const t = turns[i]!;
-    if (out(t) > 0 && t.apiMs && t.apiMs > 0) rate = out(t) / (t.apiMs / 1000);
-  }
-  return { bars, dead: false, rate };
+function flowOf(turns: Turn[], state: NodeState): { bars: number[]; dead: boolean; live: boolean; steps: number } | null {
+  const worked = turns.map(t => t.steps.length).filter(n => n > 0);
+  const steps = worked.reduce((n, v) => n + v, 0);
+  if (state === "needs" || state === "failed") return { bars: Array<number>(FLOW_BARS).fill(0), dead: true, live: false, steps };
+  if (worked.length < 2) return null;
+  return { bars: worked.slice(-FLOW_BARS), dead: false, live: state === "working", steps };
 }
 
 /** A card's facts, each one in the instrument that shows its shape, with the figure still beside it: how far
  *  the plan has run, whether the turns are still flowing, which way the diff leans, and a context window
  *  about to run out. Nothing is coloured unless the card itself is, or the context is running out. */
-function CardGauges({ session, state, files, todos }: { session: Session; state: NodeState; files: Touched[]; todos: Todo[] }) {
+function CardGauges({ session, cs, state, files, todos }: { session: Session; cs: SessionChatState | undefined; state: NodeState; files: Touched[]; todos: Todo[] }) {
   const done = todos.filter(t => t.status === "completed").length;
   const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
   const lv = contextLevel(useUsageStore(u => u.context[session.id]));
-  const flow = flowOf(useUsageStore(u => u.turns[session.id]), state);
+  const turns = useMemo(() => turnsOf(cs?.messages ?? [], cs?.processLog ?? []), [cs?.messages, cs?.processLog]);
+  const flow = flowOf(turns, state);
   const model = modelName(session.model_name);
   // The strip fits three instruments and clips past that, so each fact earns its place in turn: how far the
   // plan is, whether it is moving, a context window about to run out, then what it changed. A healthy window
@@ -809,7 +805,7 @@ function CardGauges({ session, state, files, todos }: { session: Session; state:
   // the others. `ord` puts the survivors back in reading order.
   const facts: { ord: number; el: ReactNode }[] = [];
   if (todos.length > 0) facts.push({ ord: 1, el: <span className="g" key="plan" title={`Plan: ${done} of ${todos.length} steps done`}><PlanSegs done={done} total={todos.length} /><b>{done}/{todos.length}</b></span> });
-  if (flow) facts.push({ ord: 2, el: <span className="g" key="flow" title={flow.dead ? "Nothing running: this agent has stopped" : `What its last ${flow.bars.length} turns wrote${flow.rate === null ? "" : `, at ${kfmt(Math.round(flow.rate))} tokens a second`}`}><FlowBars bars={flow.bars} dead={flow.dead} />{flow.dead ? "idle" : flow.rate === null ? null : <><b>{kfmt(Math.round(flow.rate))}</b>/s</>}</span> });
+  if (flow) facts.push({ ord: 2, el: <span className="g" key="flow" title={flow.dead ? "Nothing running: this agent has stopped" : `${flow.steps} step${flow.steps === 1 ? "" : "s"} over ${flow.bars.length} turn${flow.bars.length === 1 ? "" : "s"}`}><FlowBars bars={flow.bars} dead={flow.dead} live={flow.live} />{flow.dead ? "idle" : <b>{flow.steps}</b>}</span> });
   if (lv && lv.tone !== "ok") facts.push({ ord: 4, el: <span className={`g t-${lv.tone}`} key="ctx" title={`Context window: ${lv.pct}% used`}><b>{lv.pct}%</b>context<Arc pct={lv.pct} /></span> });
   if (files.length > 0) facts.push({ ord: 3, el: <span className="g" key="diff" title={`${files.length} file${files.length === 1 ? "" : "s"} changed:\n${files.map(f => f.path).join("\n")}`}><DiffBars add={add} del={del} /><b>+{kfmt(add)}</b><i>−{kfmt(del)}</i></span> });
   const shown = facts.slice(0, 3).sort((a, b) => a.ord - b.ord);
