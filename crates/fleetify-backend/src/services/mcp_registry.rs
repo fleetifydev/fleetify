@@ -146,8 +146,8 @@ pub fn resolve_builtin_path(basename: &str) -> String {
 ///      layout (`fleetify-app.exe` + `fleet-*-mcp.exe` side by side), and
 ///      `target/<profile>`, where Cargo puts every workspace binary.
 ///   2. A debug build only: `which::which()`, for `cargo install`
-///      placements, then the bare basename, so a dev build without the
-///      sidecars still shows the server, failing to start.
+///      placements, then the bare basename, which `builtin_sidecar_config`
+///      refuses as not absolute: the server is left out, as in a release.
 ///
 /// A release build looks next to its executable and nowhere else: `None`
 /// there, and the caller leaves the server out. A bare name would be looked

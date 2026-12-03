@@ -165,12 +165,12 @@ at runtime, in order:
    layout, where `fleetify-app(.exe)` and the `fleet-*-mcp(.exe)` ship together).
 2. Debug builds only: **`which::which(basename)`** — PATH (honors `PATHEXT` on
    Windows).
-3. Debug builds only: **bare basename** — last-resort fallback (errors at spawn
-   if not on PATH).
+3. Debug builds only: **bare basename** — the resolver's last answer, which
+   `builtin_sidecar_config` refuses because it isn't an absolute path.
 
-A release build looks beside its executable and nowhere else. A sidecar that
-isn't there is left out of the session's MCP servers rather than started by bare
-name, which the agent CLI would look up on its own PATH.
+A release build looks beside its executable and nowhere else. In any build, a
+sidecar that isn't found is left out of the session's MCP servers rather than
+started by bare name, which the agent CLI would look up on its own PATH.
 
 Because each worktree builds its own `target/`, every dev instance resolves its
 own copy of the sidecars — no cross-instance conflict. The release sidecar set is

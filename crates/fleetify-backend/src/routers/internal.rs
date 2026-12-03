@@ -1924,12 +1924,14 @@ mod tests {
                     .unwrap();
                 assert_eq!(resp.status(), 403, "{uri}, secret {secret:?}");
             }
-            // With the secret, the same body is the caller's mistake.
+            // With the route's secret (the shell's for the reloads), the
+            // same body is the caller's mistake.
+            let secret = if uri.ends_with("/reload") { SHELL_SECRET } else { "s" };
             let req = Request::builder()
                 .method("POST")
                 .uri(uri)
                 .header("content-type", "application/json")
-                .header("X-Fleet-Internal", "s")
+                .header("X-Fleet-Internal", secret)
                 .body(Body::from("{not json"))
                 .unwrap();
             let resp = app.clone().oneshot(req).await.unwrap();
@@ -1977,7 +1979,7 @@ mod tests {
         let req = Request::builder()
             .method("GET")
             .uri(format!("/api/internal/accounts/http{query}"))
-            .header("X-Fleet-Internal", "s")
+            .header("X-Fleet-Internal", SHELL_SECRET)
             .body(Body::empty())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
