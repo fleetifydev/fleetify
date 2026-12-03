@@ -2669,15 +2669,6 @@ async fn run_dispatched_task(
         }
     }
 
-    // Admission control: cap how many dispatched / spawned / delegated agent
-    // CLI turns run at once, on every dispatch path (staff `[[DISPATCH]]`
-    // tokens call this directly, so a permit taken only in the MCP/spawn
-    // wrapper let one staff reply start any number of CLIs). The
-    // dispatch card already shows the agent as live; an over-cap one simply
-    // WAITS here for a slot instead of launching its 150-400 MB CLI at once
-    // and OOM-ing a low-RAM box. Held across the whole turn. The user's own
-    // foreground turn (run_send_flow) is intentionally NOT gated.
-    let _permit = crate::services::admission::acquire_agent_permit().await;
     // The session's turn: the run waits here for a send's turn to end, and
     // no send's turn starts while it runs. It is taken before the run reads
     // the target to get ready, so what a send changed meanwhile (a
@@ -2721,6 +2712,23 @@ async fn run_dispatched_task(
         ext.finish(TurnEnd::Completed).await;
         return;
     }
+    // Admission control: cap how many dispatched / spawned / delegated agent
+    // CLI turns run at once, on every dispatch path (staff `[[DISPATCH]]`
+    // tokens call this directly, so a permit taken only in the MCP/spawn
+    // wrapper let one staff reply start any number of CLIs). The
+    // dispatch card already shows the agent as live; an over-cap one simply
+    // WAITS here for a slot instead of launching its 150-400 MB CLI at once
+    // and OOM-ing a low-RAM box. Held across the whole turn. The user's own
+    // foreground turn (run_send_flow) is intentionally NOT gated.
+    //
+    // It is taken once the run holds its session's turn, so runs waiting for
+    // a busy session hold no slot and can't keep a run to an idle one
+    // waiting. A Stop meanwhile ends the wait, and the run then sees
+    // `halted` and starts nothing.
+    let _permit = tokio::select! {
+        permit = crate::services::admission::acquire_agent_permit() => permit,
+        () = halt.notified() => None,
+    };
     // The guard admitted the run before those waits, which can be long ones:
     // it is asked again, and the turn goes on with the row as it is now.
     let dispatched = DispatchedTask {

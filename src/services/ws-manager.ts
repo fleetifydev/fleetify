@@ -925,7 +925,9 @@ class WSManager {
   /** The socket stayed away for the whole grace. Each subscribed session's
    *  streaming view is cleared, so no "Thinking" stays on screen with
    *  nothing behind it, and its position is forgotten, so the next attach
-   *  is a fresh one and shows the session as it is by then. */
+   *  is a fresh one and shows the session as it is by then. A session that
+   *  had a position is reloaded then even if it was idle: another window
+   *  may have run a whole turn on it meanwhile. */
   private endStreamingViews() {
     for (const sid of this.subscribed) {
       this.dropStreamBuffers(sid);
@@ -933,6 +935,7 @@ class WSManager {
         useChatStore.getState().clearStreaming(sid);
         this.staleViews.add(sid);
       }
+      if (this.tracker.get(sid) !== undefined) this.staleViews.add(sid);
       this.tracker.forget(sid);
     }
   }

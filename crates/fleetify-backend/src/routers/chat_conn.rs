@@ -146,8 +146,11 @@ impl Writer {
             return true;
         }
         self.dead.store(true, Ordering::SeqCst);
-        let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+        // The read loop is told first: this write's task can be aborted
+        // during the close (an unsubscribe stops its forwarder), and the
+        // connection must end all the same. Dropping it closes the socket.
         self.closed.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
         false
     }
 }
