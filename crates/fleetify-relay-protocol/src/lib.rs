@@ -22,6 +22,9 @@
 //!    position, commands, events — with capability flags and a
 //!    must-understand bit on every field.
 //!
+//! [`memory`] is an in-memory transport for tests that loses, repeats,
+//! reorders and stalls frames from a seed.
+//!
 //! The crate is pure: no async runtime, no sockets, no clock. Callers move
 //! bytes and pass the time in. `docs/RELAY_PROTOCOL.md` describes every byte.
 
@@ -30,6 +33,7 @@ pub mod channel;
 pub mod codec;
 pub mod endpoint;
 pub mod link;
+pub mod memory;
 pub mod mux;
 pub mod peer;
 pub mod schema;
