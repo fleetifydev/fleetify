@@ -5,6 +5,7 @@ pub mod activity_logger;
 pub mod admission;
 pub mod auto_planner;
 pub mod browser;
+pub mod browser_url;
 pub mod builtin_templates;
 pub mod claude_history;
 pub mod cli_sessions;

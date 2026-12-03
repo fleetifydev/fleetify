@@ -28,6 +28,14 @@ export type ScanCliKey = keyof Pick<
   | "grok_build"
   | "github_copilot"
   | "hermes_agent"
+  | "kilo_cli"
+  | "cline_cli"
+  | "qwen_code"
+  | "goose"
+  | "kiro_cli"
+  | "oh_my_pi"
+  | "pi_agent"
+  | "openclaw"
 >;
 
 /** The provider-row fields that determine install detection. */

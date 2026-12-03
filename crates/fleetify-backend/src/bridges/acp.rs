@@ -514,6 +514,28 @@ fn format_acp_error(err: &Value) -> String {
     }
 }
 
+/// A `session/update` that belongs to a conversation's transcript. One that
+/// arrives before any turn's handler is history an agent replays while
+/// answering `session/load` (Kilo streams every past message, thought and
+/// tool call): Fleet already holds that transcript, so it's dropped rather
+/// than handed to the next turn, where it would show the old turns again.
+fn is_transcript_update(params: &Value) -> bool {
+    matches!(
+        params
+            .get("update")
+            .and_then(|u| u.get("sessionUpdate"))
+            .and_then(|k| k.as_str()),
+        Some(
+            "user_message_chunk"
+                | "agent_message_chunk"
+                | "agent_thought_chunk"
+                | "tool_call"
+                | "tool_call_update"
+                | "plan"
+        )
+    )
+}
+
 async fn dispatch(
     msg: Value,
     pending: &Arc<Mutex<PendingMap>>,
@@ -615,9 +637,10 @@ async fn handle_inbound_notification(method: String, msg: Value, handlers: Arc<M
             // turn's `session/prompt` answer, handled inline, could overtake
             // queued updates, which were then dropped with the turn.
             h(params).await;
-        } else if g.session_update_pending.len() < 128 {
+        } else if !is_transcript_update(&params) && g.session_update_pending.len() < 128 {
             // No handler yet (cold_start) — buffer so `on_session_update` can
-            // replay it, instead of dropping the initial advertisement.
+            // replay it, instead of dropping the initial advertisement. Not
+            // the transcript: see `is_transcript_update`.
             g.session_update_pending.push(params);
         }
         return;
@@ -843,6 +866,69 @@ mod tests {
         .await
         .expect("all 50 updates handled");
         assert_eq!(*seen.lock().await, (0..50).collect::<Vec<_>>());
+    }
+
+    /// What `session/load` replays (Kilo streams every past message, thought
+    /// and tool call, captured 2026-11-30) is history Fleet already holds:
+    /// none of it may reach the next turn's handler. The state updates around
+    /// it still do.
+    #[tokio::test]
+    async fn a_replayed_transcript_is_not_handed_to_the_next_turn() {
+        let (_client_to_agent_r, client_to_agent_w) = duplex(64 * 1024);
+        let (mut agent_to_client_w, agent_to_client_r) = duplex(64 * 1024);
+        let client = Arc::new(AcpClient::new());
+        client
+            .attach(agent_to_client_r, client_to_agent_w)
+            .await
+            .unwrap();
+
+        // More history than the buffer holds, then the commands advertisement.
+        let mut kinds: Vec<&str> = Vec::new();
+        for _ in 0..40 {
+            kinds.extend([
+                "user_message_chunk",
+                "agent_thought_chunk",
+                "tool_call",
+                "tool_call_update",
+                "agent_message_chunk",
+            ]);
+        }
+        kinds.push("available_commands_update");
+        for kind in kinds {
+            let notif = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "update": { "sessionUpdate": kind } }
+            });
+            let mut bytes = serde_json::to_vec(&notif).unwrap();
+            bytes.push(b'\n');
+            agent_to_client_w.write_all(&bytes).await.unwrap();
+        }
+        agent_to_client_w.flush().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Value>(512);
+        client
+            .on_session_update(Arc::new(move |params: Value| {
+                let tx = tx.clone();
+                Box::pin(async move {
+                    let _ = tx.send(params).await;
+                })
+            }))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        let mut delivered = Vec::new();
+        while let Ok(params) = rx.try_recv() {
+            delivered.push(
+                params["update"]["sessionUpdate"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            );
+        }
+        assert_eq!(delivered, vec!["available_commands_update".to_string()]);
+        client.shutdown().await;
     }
 
     /// EOF before a response arrives must fail the future, not hang.

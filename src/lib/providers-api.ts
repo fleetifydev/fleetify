@@ -113,7 +113,10 @@ export type AuthIndicator =
 /** How Fleetify signs a CLI agent in (`cli_auth::LoginKind`), never in a
  *  visible terminal: the agent's own browser / device login running out of
  *  sight, an API key, or one of the agent's providers plus its key. */
-export type AgentLoginKind = "browser" | "api_key" | "provider_key";
+/** How Fleetify signs an agent in (`cli_auth::LoginKind`): its own login
+ *  out of sight, a key, a provider + key, or — for agents that sign in only
+ *  in their own terminal UI — a command for the user to run. */
+export type AgentLoginKind = "browser" | "api_key" | "provider_key" | "command";
 
 /** One row of `GET /api/agents/scan`. */
 export interface AgentScanEntry {

@@ -158,6 +158,7 @@ crates/
 ├── fleetify-core/         # shared types (Session, Message, BridgeEvent), I/O-free
 │                          # also: user_home() + fleetify_home() helpers
 ├── fleetify-backend/      # embedded axum server (library, no main.rs)
+├── fleetify-session-runtime/ # one actor per session, the event log, commands (SQLite)
 ├── memory-mcp/            # stdio MCP: remember + recall
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …

@@ -1692,6 +1692,7 @@ dependencies = [
  "fleetify-core",
  "hound",
  "keyring",
+ "libc",
  "notify",
  "notify-debouncer-mini",
  "objc2-app-kit",
@@ -1788,6 +1789,22 @@ dependencies = [
  "tokio",
  "tracing",
  "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "fleetify-session-runtime"
+version = "0.4.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

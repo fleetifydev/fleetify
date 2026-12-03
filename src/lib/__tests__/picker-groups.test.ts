@@ -531,6 +531,30 @@ describe("resolveModelChip", () => {
     expect(chip.label).toBe("Opus 4.8");
   });
 
+  it("gives an agent's `default` placeholder that agent's face, not the first group's", () => {
+    // Every agent that runs its own configured model lists `default`; Cline's
+    // group coming first must not put a Cline face on a Kilo session.
+    const tiles = [
+      baseTile("cline-cli", "Cline", "cli"),
+      baseTile("kilo-cli", "Kilo CLI", "cli"),
+    ];
+    const groups = buildPickerGroups(tiles, ["cline-cli", "kilo-cli"]);
+    const chip = resolveModelChip(groups, "kilo-cli", "default");
+    expect(chip.dispatchTool).toBe("kilo-cli");
+    expect(chip.label).toBe("Kilo (configured model)");
+    // Before the tiles load, too.
+    expect(resolveModelChip([], "kilo-cli", "default").label).toBe("Kilo (configured model)");
+    // And once Kilo's live models replace its placeholder in its group, while
+    // Cline still lists its own `default`.
+    const discovered = buildPickerGroups(tiles, ["cline-cli", "kilo-cli"], {
+      "kilo-cli": [{ id: "kilo/openrouter/free", label: "OpenRouter Free", supports_effort: false }],
+    });
+    const live = resolveModelChip(discovered, "kilo-cli", "default");
+    expect(live.dispatchTool).toBe("kilo-cli");
+    expect(live.label).toBe("Kilo (configured model)");
+    expect(resolveModelChip([], "kiro-cli", "default").label).toBe("Kiro (Auto)");
+  });
+
   it("maps a perplexity brand-split group back to the 'perplexity' dispatch tool", () => {
     const groups = buildPickerGroups(
       [baseTile("perplexity", "Perplexity", "api", ["openai/gpt-5.5"])],

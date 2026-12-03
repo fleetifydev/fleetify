@@ -65,7 +65,8 @@ export type PickPayload = {
   value?: string;
   /** error: what went wrong inside the content script. */
   message?: string;
-  /** True when the box's Send fired — the turn should dispatch immediately. */
+  /** Sent by earlier content scripts, and ignored: a pick never sends a
+   *  turn, it only stages the element and its prompt in the composer. */
   submit?: boolean;
   selector?: string;
   xpath?: string;
@@ -112,26 +113,57 @@ export function parsePickPayload(raw: string): PickPayload | null {
   }
 }
 
+/** `v` when it is a non-empty string. */
+function text(v: unknown): string | undefined {
+  return typeof v === "string" && v ? v : undefined;
+}
+
+/** The string-valued entries of `v`, or undefined when it has none. */
+function stringRecord(v: unknown): Record<string, string> | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v)) if (typeof val === "string") out[k] = val;
+  return Object.keys(out).length ? out : undefined;
+}
+
+function rectOf(v: unknown): ElementRef["rect"] {
+  if (!v || typeof v !== "object") return undefined;
+  const r = v as Record<string, unknown>;
+  const ok = ["x", "y", "w", "h"].every((k) => typeof r[k] === "number" && Number.isFinite(r[k]));
+  return ok ? { x: r.x as number, y: r.y as number, w: r.w as number, h: r.h as number } : undefined;
+}
+
 /**
  * Shape a pick payload into the composer's element-ref (id added by the
  * composer). Action messages (copy/dismiss) return null — they must never
- * become chips.
+ * become chips. The page wrote the payload, so each field is kept only when
+ * it has the type it should.
  */
 export function pickToRefDetail(p: PickPayload): Omit<ElementRef, "id"> | null {
   if (p.action) return null;
   const detail: Omit<ElementRef, "id"> = {
-    selector: p.selector || p.tag || "element",
-    text: p.text || "",
-    url: p.url || "",
+    selector: text(p.selector) || text(p.tag) || "element",
+    text: text(p.text) || "",
+    url: text(p.url) || "",
   };
-  if (p.xpath) detail.xpath = p.xpath;
-  if (p.component) detail.component = p.component;
-  if (p.componentTree?.length) detail.componentTree = p.componentTree;
-  if (p.source) detail.source = p.source;
-  if (p.rect) detail.rect = p.rect;
-  if (p.attrs && Object.keys(p.attrs).length) detail.attrs = p.attrs;
-  if (p.styles && Object.keys(p.styles).length) detail.styles = p.styles;
-  if (p.html) detail.html = p.html;
+  const xpath = text(p.xpath);
+  if (xpath) detail.xpath = xpath;
+  const component = text(p.component);
+  if (component) detail.component = component;
+  const tree = Array.isArray(p.componentTree)
+    ? p.componentTree.filter((n): n is string => typeof n === "string" && n !== "")
+    : [];
+  if (tree.length) detail.componentTree = tree;
+  const source = text(p.source);
+  if (source) detail.source = source;
+  const rect = rectOf(p.rect);
+  if (rect) detail.rect = rect;
+  const attrs = stringRecord(p.attrs);
+  if (attrs) detail.attrs = attrs;
+  const styles = stringRecord(p.styles);
+  if (styles) detail.styles = styles;
+  const html = text(p.html);
+  if (html) detail.html = html;
   return detail;
 }
 

@@ -98,6 +98,17 @@ describe("AccountsManager (CLI)", () => {
     expect(screen.queryByText("1234-5678")).toBeNull();
   });
 
+  it("offers no second login for an agent that signs in in its own terminal", async () => {
+    render(
+      <AccountsManager providerId="qwen-code" providerName="Qwen Code" kind="cli" loginKind="command" />,
+    );
+    await screen.findByText("System");
+    // No way to add a login it couldn't sign in, and no hidden-login button.
+    expect(screen.queryByPlaceholderText(/Add another login/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Sign in/ })).toBeNull();
+    expect(screen.getByText(/Qwen Code signs in inside its own terminal/)).toBeInTheDocument();
+  });
+
   it("offers no Sign in for an agent Fleetify can't sign in", async () => {
     render(<AccountsManager providerId="opencode" kind="cli" loginKind={null} />);
     await screen.findByText("System");

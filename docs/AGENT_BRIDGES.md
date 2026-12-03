@@ -31,6 +31,8 @@ each one to the renderer over WebSocket. Every concrete bridge is a variant of
 | `GitHubCopilot` | github-copilot | **ACP** (`copilot --acp`) |
 | `Kimi` | kimi-code | **ACP** (`kimi acp`) |
 | `GrokCli` | grok-build | **ACP** (`grok agent stdio`); http/sse MCP only |
+| `AcpAgent` | kilo-cli / cline-cli / qwen-code / goose / kiro-cli / oh-my-pi / openclaw | **ACP**, one generic bridge configured per agent (`acp_agent::AcpProfile`) |
+| `Pi` | pi-agent | Pi's JSONL RPC mode (`pi --mode rpc`) |
 | `Antigravity` | antigravity-cli | PTY `agy -p` (headless one-shot) |
 | `AntigravitySdk` | antigravity-sdk | Python sidecar (NDJSON over stdout) |
 | `OpenAICompat` | ollama / ollama-cloud | HTTP `/chat/completions` SSE (single-shot, no tools) |
@@ -118,6 +120,65 @@ line-delimited stdio. `AcpClient` is transport-agnostic:
 
 Cursor adds blocking extension requests (`cursor/ask_question`,
 `cursor/create_plan`) handled via the generic-request mechanism.
+
+### The generic ACP bridge (`bridges/acp_agent.rs`)
+
+Kilo, Cline, Qwen Code, Goose, Kiro, oh-my-pi and OpenClaw share one bridge. Each
+`AcpProfile` says only what the protocol can't: how to start the agent, the env it
+needs (Cline's `CLINE_SESSION_BACKEND_MODE=local`, Kilo's per-spawn
+`KILO_SERVER_PASSWORD`), whether it takes Fleet's MCP servers at all (Cline and
+OpenClaw take none), how to make it ask before acting (Goose's default mode
+approves everything, so sessions switch to `approve`; Kilo runs commands and
+writes files unasked unless spawned with `KILO_PERMISSION` set to `ask`) or
+plan, and its own "sign in first" phrases. It is made to ask in every mode
+but the bypass ones; a request nobody can answer (no dialog: a dispatched
+task, the staff agent) is refused, as OpenCode's bridge refuses it, so the
+session's mode is never quietly widened. A mode switch that doesn't take ends
+the start instead of running the agent wider, `plan` uses the agent's asking
+mode when it has no planning one, and `fs/write_text_file` is refused in
+`plan` whatever the agent asked. Setup calls after `initialize` have
+deadlines, and Stop is honoured even when it comes before the prompt went
+out. Everything else is read from the agent:
+
+- **Resume:** `session/load` only when `initialize` advertises `loadSession`.
+  The history an agent replays while answering it (Kilo streams every past
+  message and tool call) is dropped in `AcpClient`, which buffers only state
+  updates (commands, modes, config, usage) until a turn's handler is set:
+  Fleet already holds the transcript.
+- **MCP servers:** stdio always; http and sse entries only when
+  `mcpCapabilities` advertises them (Goose takes http but refuses a session
+  with an sse entry; Kiro takes stdio only).
+- **Models:** `session/new`'s `models`, else its `configOptions` model entry;
+  switched with `session/set_config_option` when the agent files the model there
+  (Kilo, Goose, Kiro, omp), else `session/set_model`.
+- **Modes:** `session/set_mode` for a listed mode, else the `mode` config option.
+- **Permissions:** answered by Fleet's mode (bypass allows all, `acceptEdits`
+  reads and edits, `plan` only reads; the rest ask the user), with the option
+  picked by its ACP `kind`, never a guessed id.
+- **Cost:** `usage_update`'s running total, as the growth since the last turn;
+  otherwise priced from the turn's tokens.
+
+### Pi (`bridges/pi.rs`)
+
+Pi has no ACP server, by its maintainer's choice; its documented integration is
+`pi --mode rpc`: strict JSONL (split on LF only), commands with an optional `id`
+that their `response` repeats, and session events without one. A turn sends
+`prompt`, streams `message_update` text/thinking deltas and `tool_execution_*`,
+and ends on `agent_settled`; `abort` cancels; `get_available_models` / `set_model`
+handle models (`provider/model`); `--session <id>` resumes. Pi reads MCP
+servers only from its own `mcp.json`.
+
+Pi has no permission system of its own; its documented way to add one is an
+extension. In every mode but the bypass ones Fleetify loads a small one
+(`--extension`, written to `$FLEETIFY_HOME/agents/pi/fleet-permissions.js`)
+whose `tool_call` handler calls `ctx.ui.confirm`, which reaches the bridge as an
+`extension_ui_request`. The bridge answers by the session's mode: Pi's
+read-only tools pass, edits pass in `acceptEdits`, `plan` refuses the rest
+(and runs Pi with `--tools read,grep,find,ls`), and every other call asks the
+user — refused when no dialog is wired. Other extensions' dialogs are
+answered `cancelled`. One deadline covers each command's write and answer, a
+write that times out marks the connection broken, and a connection whose Pi
+exited is dropped so the next turn starts it again.
 
 ### Other transports
 

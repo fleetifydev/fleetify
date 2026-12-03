@@ -39,7 +39,19 @@ export const REMOTE_CATALOG_AGENTS = ["claude-code", "codex-cli", "kimi-code", "
  *  lazily (picker open) to avoid spawning processes at app mount. Their
  *  running sessions also push `available_models_update`, which heals the
  *  per-session list independently of this store. */
-export const LIVE_PROBE_AGENTS = ["opencode", "cursor-cli", "grok-build", "github-copilot", "hermes-agent"] as const;
+export const LIVE_PROBE_AGENTS = [
+  "opencode", "cursor-cli", "grok-build", "github-copilot", "hermes-agent",
+  "kilo-cli", "cline-cli", "qwen-code", "goose", "kiro-cli", "oh-my-pi", "pi-agent", "openclaw",
+] as const;
+
+/** A live-probe agent whose lineup this run hasn't discovered yet: its picker
+ *  group is only the static fallback (for most, just a `default` placeholder),
+ *  which can't vouch for a pick from the live list, nor against it. Healing a
+ *  session's model against it would quietly undo that pick, so callers fail
+ *  open instead, as `planModelHeal` does for an undiscovered lineup. */
+export function lineupUnverified(tool: string, models: Record<string, PickerModel[]>): boolean {
+  return (LIVE_PROBE_AGENTS as readonly string[]).includes(tool) && !models[tool]?.length;
+}
 
 function toPickerModels(
   providerId: string,
