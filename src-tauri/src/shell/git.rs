@@ -3868,6 +3868,7 @@ mod tests {
     }
 
     /// The header the token travels in.
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn token_header() -> String {
         CloneAuth::for_tests(TOKEN, "https://github.com/acme/app.git")
             .env()
