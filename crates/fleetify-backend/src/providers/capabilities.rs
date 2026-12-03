@@ -257,18 +257,24 @@ const ANTIGRAVITY_CLI_MODES: &[PermMode] = &[
     PermMode {
         id: "request-review",
         label: "Request review",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "acceptEdits",
         label: "Accept edits",
+        rank: PermissionRank::AcceptEdits,
     },
+    // agy's own planning mode; the bridge also refuses every write in it.
+    // Ranked with asking, as the clamps rank a plan they can't vouch for.
     PermMode {
         id: "plan",
         label: "Plan mode",
+        rank: PermissionRank::Ask,
     },
     PermMode {
         id: "always-proceed",
         label: "Always proceed (YOLO)",
+        rank: PermissionRank::Auto,
     },
 ];
 const HTTP_MODES: &[PermMode] = &[
@@ -378,11 +384,11 @@ fn canonical_mode_ranks(provider_id: &str) -> &'static [(&'static str, Permissio
             ("bypassPermissions", Auto),
             ("dontAsk", Auto),
         ],
-        // The agy CLI has no plan mode.
+        // `proceed-in-sandbox` is no longer offered, but sessions saved with
+        // it run as `request-review`; as a target it keeps the rank it had.
         "antigravity-cli" => &[
             ("default", Ask),
-            ("acceptEdits", AcceptEdits),
-            ("plan", Ask),
+            ("proceed-in-sandbox", AcceptEdits),
             ("bypassPermissions", Auto),
             ("dontAsk", Auto),
         ],
