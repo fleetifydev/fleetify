@@ -53,6 +53,7 @@ const claudeTile: ProviderTile = {
     tool_matrix: null,
     timing: { permission: "spawn", effort: "spawn" },
     model_efforts: [],
+    server_tools: { kind: "none", reason: "" },
   },
 };
 
