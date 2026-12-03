@@ -486,15 +486,25 @@ export interface WSDispatchProgress {
   auto_woken?: boolean;
 }
 
+/** The attached server a permission request is for (a `server_*` tool). */
+export interface PermissionServer {
+  connection_id: string;
+  name: string;
+  policy: "read_only" | "ask" | "full";
+}
+
 export interface WSPermissionRequest {
   type: "tool_permission_request";
   id: string;
   tool_name: string;
-  tool_description?: string;
+  tool_description?: string | null;
   command: string;
+  /** Set for an attached server's tool, asked by its MCP endpoint. */
+  server?: PermissionServer;
   /** Whether the call can be always-allowed, as the backend decided from
    *  the call itself (never for the browser's eval, nor for a name that is
-   *  only a tool kind or a protocol method). */
+   *  only a tool kind or a protocol method, nor for a server under the `ask`
+   *  policy, which asks every call). */
   can_always_allow?: boolean;
 }
 
@@ -507,6 +517,8 @@ export interface WSAgenticPermissionRequest {
   id: string;
   tool_name: string;
   input: Record<string, unknown>;
+  server?: PermissionServer;
+  can_always_allow?: boolean;
 }
 
 export interface WSDispatchPermissionRequest {

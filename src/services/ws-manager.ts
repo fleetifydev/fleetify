@@ -15,6 +15,8 @@ import {
 } from "@/stores/chat-store";
 import { loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import { useAppStore } from "@/stores/app-store";
+import { useRemoteStore } from "@/stores/remote-store";
+import { parseServerTool, serverNameFor, serverToolAction } from "@/lib/tool-names";
 import type { WSServerMessage, WSExternalOpen, ImageBlock, ChatMessage } from "@/types/chat";
 import type { Attachment } from "@/components/chat/chat-input";
 
@@ -108,9 +110,16 @@ function keepRendererOnly(current: ChatMessage[], fetched: ChatMessage[]): ChatM
 
 /** Short human description for the agentic catalog's snake_case tool
  *  names — surfaced in the permission dialog so the user sees "Run a
- *  shell command" rather than the bare identifier. Names that aren't
- *  in this map fall back to a generic placeholder. */
-function agenticToolDescription(toolName: string): string {
+ *  shell command" rather than the bare identifier. An attached server's
+ *  tool (`server_<slug>__<tool>`) says which server, by `serverName` (else
+ *  its slug). Names that aren't in this map fall back to a generic
+ *  placeholder. */
+export function agenticToolDescription(toolName: string, serverName?: (slug: string) => string): string {
+  const server = parseServerTool(toolName);
+  if (server) {
+    const action = serverToolAction(server.tool, serverName ? serverName(server.slug) : server.slug);
+    return `${action.charAt(0).toUpperCase()}${action.slice(1)}.`;
+  }
   switch (toolName) {
     case "edit_file":   return "Replace text inside a file in your workspace.";
     case "write_file":  return "Create or overwrite a file in your workspace.";
@@ -1499,8 +1508,9 @@ class WSManager {
         store.setPermissionRequest(sessionId, {
           id: data.id,
           tool_name: data.tool_name,
-          tool_description: data.tool_description,
+          tool_description: data.tool_description ?? undefined,
           command: data.command,
+          server: data.server,
           can_always_allow: typeof data.can_always_allow === "boolean" ? data.can_always_allow : undefined,
         });
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
@@ -1552,22 +1562,41 @@ class WSManager {
         // routes it to `AgenticBridgeRunner::resolve_permission` first
         // before falling through to the CLI PermissionSession.
         const input = (data.input ?? {}) as Record<string, unknown>;
+        // An attached server's tool (`server_<slug>__<tool>`) reads as its
+        // local counterpart; the server is told apart by the card.
+        const serverTool = parseServerTool(data.tool_name);
+        const tool = serverTool?.tool ?? data.tool_name;
         const command =
-          data.tool_name === "run_command"
+          tool === "run_command"
             ? (typeof input.command === "string" ? input.command : "")
-            : data.tool_name === "edit_file"
+            : tool === "edit_file"
               ? `edit ${input.path ?? "?"}`
-              : data.tool_name === "write_file"
+              : tool === "write_file"
                 ? `write ${input.path ?? "?"} (${
                     typeof input.content === "string" ? (input.content as string).length : 0
                   } bytes)`
                 : `${data.tool_name}(${JSON.stringify(input)})`;
-        const desc = agenticToolDescription(data.tool_name as string);
+        // The request carries only the tool's name: the server is the one
+        // this session attached under the slug.
+        const { attachments } = useRemoteStore.getState();
+        const attached = serverTool
+          ? attachments[sessionId]?.find((a) => a.slug === serverTool.slug)
+          : undefined;
+        const server = data.server
+          ?? (attached ? { connection_id: attached.connection_id, name: attached.name, policy: attached.policy } : undefined);
+        const desc = agenticToolDescription(
+          data.tool_name as string,
+          (slug) => server?.name ?? serverNameFor(attachments, slug, sessionId),
+        );
         store.setPermissionRequest(sessionId, {
           id: data.id,
           tool_name: data.tool_name,
           tool_description: desc,
           command,
+          server,
+          // A server under `ask` asks every call, so it offers no "Always
+          // allow"; neither does one whose policy isn't known here.
+          can_always_allow: data.can_always_allow ?? (serverTool ? !!server && server.policy !== "ask" : undefined),
         });
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
         break;

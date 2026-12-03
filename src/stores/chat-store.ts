@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ChatMessage, CliLoginBlock, ContentBlock } from "@/types/chat";
+import type { ChatMessage, CliLoginBlock, ContentBlock, PermissionServer } from "@/types/chat";
 import type { Attachment } from "@/components/chat/chat-input";
 import { COMPOSER_CHAT_KEY } from "@/stores/composer-chat-key";
 
@@ -8,6 +8,8 @@ export interface PermissionRequest {
   tool_name: string;
   tool_description?: string;
   command: string;
+  /** The attached server the tool runs on, for a `server_*` tool. */
+  server?: PermissionServer;
   /** Whether the card offers "Always allow": the backend's decision
    *  (`can_always_allow` on `tool_permission_request`). Absent means yes. */
   can_always_allow?: boolean;

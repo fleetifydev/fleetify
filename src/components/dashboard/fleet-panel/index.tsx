@@ -39,7 +39,7 @@ import {
   X, ArrowRight, FileText, Check, ChevronRight, ChevronLeft, GitBranch, HelpCircle,
   ChevronDown, ChevronUp, Loader2,
   Brain, Send, AlertCircle, Sparkles, Archive,
-  StopCircle, Eye, Pencil, Terminal, TerminalSquare, Globe, Moon, Trash2, Plus,
+  StopCircle, Eye, Pencil, Terminal, TerminalSquare, Globe, Moon, Trash2, Plus, Server,
 } from "lucide-react";
 import { memo, useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { SessionContextMenu } from "@/components/layout/session-context-menu";
@@ -56,6 +56,8 @@ import { askFleet, stopSession, archiveSession, listUserMemory, createUserMemory
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import type { Session } from "@/types/session";
 import { folderName } from "@/lib/utils";
+import { humanizeToolName, parseServerTool, serverNameFor } from "@/lib/tool-names";
+import { useRemoteStore } from "@/stores/remote-store";
 import { externalStatusCell, isRosterEligible } from "@/lib/cli-sessions";
 
 interface Props {
@@ -732,8 +734,23 @@ export function AgentDetail({ session, detail, activity, onBack, onOpenChat }: {
   );
 }
 
+/** An MCP tool id without its server's namespace (mcp__server__tool →
+ *  tool), so the feed never shows the raw "mcp__fleet_permission__ask_user". */
+const bareTool = (tool: string) => tool.replace(/^mcp__[a-z0-9_]+?__/i, "");
+
+/** An attached server's tool as "staging · run_command", the server named
+ *  by session `sessionId`'s attachments (else any session's, else its
+ *  slug); null for any other tool. Stripping its namespace would hide which
+ *  server it ran on. */
+function serverToolLabel(tool: string, sessionId?: string): string | null {
+  if (!parseServerTool(tool)) return null;
+  const { attachments } = useRemoteStore.getState();
+  return humanizeToolName(tool, (slug) => serverNameFor(attachments, slug, sessionId));
+}
+
 function logIcon(row: SessionActivityItem): typeof Pencil {
-  const t = (row.payload?.tool ?? "").replace(/^mcp__[a-z0-9_]+?__/i, "");
+  if (parseServerTool(row.payload?.tool ?? "")) return Server;
+  const t = bareTool(row.payload?.tool ?? "");
   if (row.kind === "file_edit") return Pencil;
   if (row.kind === "file_read") return Eye;
   if (row.kind === "command") return Terminal;
@@ -747,11 +764,16 @@ function clockTime(ts: string): string {
   if (Number.isNaN(d.getTime())) return "";
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
-function logText(row: SessionActivityItem): string {
-  const t = (row.payload?.tool ?? "").replace(/^mcp__[a-z0-9_]+?__/i, "");
+function logText(row: SessionActivityItem, sessionId?: string): string {
+  const raw = row.payload?.tool ?? "";
+  const t = bareTool(raw);
   if (t === "ask_user" || t === "AskUserQuestion") return "asked you a question";
   const clean = (s: string) => s.replace(/select:/gi, "").replace(/mcp__[a-z0-9_]+?__/gi, "").trim();
-  return clean(humanActivity(row)) || clean(row.summary || "") || row.kind;
+  const text = clean(humanActivity(row)) || clean(row.summary || "") || row.kind;
+  const server = serverToolLabel(raw, sessionId);
+  if (!server) return text;
+  // The summary may be just the tool's id again.
+  return text === t || text === raw ? server : `${server} ${text}`;
 }
 function ActivityRow({ row }: { row: SessionActivityItem }) {
   const [open, setOpen] = useState(false);
@@ -1057,8 +1079,10 @@ function ActivityFeedRow({ row }: { row: FleetActivityRow }) {
   const isError = row.kind === "error";
   // De-namespace MCP tool ids (mcp__server__tool → tool) so the feed never
   // shows the raw "mcp__fleet_permission__ask_user" twice.
-  const rawTool = (row.payload?.tool ?? "").replace(/^mcp__[a-z0-9_]+?__/i, "");
+  const rawTool = bareTool(row.payload?.tool ?? "");
+  const server = serverToolLabel(row.payload?.tool ?? "", row.session_id);
   const verb = (() => {
+    if (server) return server;
     if (row.kind === "file_edit") return "Edit";
     if (row.kind === "file_read") return "Read";
     if (row.kind === "command")   return "Run";

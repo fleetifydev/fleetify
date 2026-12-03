@@ -18,6 +18,8 @@ import { Check, X, ChevronRight } from "lucide-react";
 import { wsManager } from "@/services/ws-manager";
 import type { Session } from "@/types/session";
 import type { SessionChatState } from "@/stores/chat-store";
+import { useRemoteStore } from "@/stores/remote-store";
+import { humanizeToolName, parseServerTool, serverNameFor } from "@/lib/tool-names";
 
 interface Props {
   sessions: Session[];
@@ -30,6 +32,8 @@ interface Props {
 }
 
 export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Props) {
+  // Names the server of an attached server's tool, as the permission card does.
+  const attachments = useRemoteStore((s) => s.attachments);
   const pending = sessions
     .map(s => ({ session: s, req: chatSessions[s.id]?.permissionRequest }))
     .filter((x): x is { session: Session; req: NonNullable<SessionChatState["permissionRequest"]> } => !!x.req);
@@ -77,6 +81,9 @@ export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Prop
       <div style={{ display: "flex", flexDirection: "column" }}>
         {pending.map(({ session, req }) => {
           const isQuestion = req.tool_name?.toLowerCase().includes("question");
+          const toolLabel = parseServerTool(req.tool_name)
+            ? humanizeToolName(req.tool_name, (slug) => req.server?.name ?? serverNameFor(attachments, slug, session.id))
+            : req.tool_name;
           return (
             <div
               key={`${session.id}:${req.id}`}
@@ -144,7 +151,7 @@ export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Prop
                     background: "var(--c-srf)",
                   }}
                 >
-                  {req.tool_name}
+                  {toolLabel}
                 </span>
                 {onJump && (
                   <ChevronRight
@@ -212,7 +219,8 @@ export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Prop
                   <Check size={10} strokeWidth={2.5} />
                   {isQuestion ? "Reply" : "Allow"}
                 </button>
-                <button
+                {/* None for a server under the `ask` policy: it asks every call. */}
+                {req.can_always_allow !== false && <button
                   onClick={() =>
                     wsManager.sendPermissionResponse(session.id, req.id, true, true, req.tool_name)
                   }
@@ -239,7 +247,7 @@ export function PendingPermissionsQueue({ sessions, chatSessions, onJump }: Prop
                   }}
                 >
                   Always
-                </button>
+                </button>}
                 <button
                   onClick={() =>
                     wsManager.sendPermissionResponse(session.id, req.id, false, false, req.tool_name)

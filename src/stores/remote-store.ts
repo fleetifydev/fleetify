@@ -19,6 +19,7 @@
  * connect, so it has none yet.
  */
 import { create } from "zustand";
+import { serverNameFor } from "@/lib/tool-names";
 import {
   getAttachments,
   importLegacyHosts,
@@ -380,3 +381,11 @@ export const useRemoteStore = create<RemoteStore>((set, get) => {
     },
   };
 });
+
+/** Names an attached server's slug: by session `sessionId`'s servers first,
+ *  then any session's, else the slug itself. For tool cards and permission
+ *  cards, which carry only the tool's name. */
+export function useServerNames(sessionId?: string | null): (slug: string) => string {
+  const attachments = useRemoteStore((s) => s.attachments);
+  return (slug) => serverNameFor(attachments, slug, sessionId);
+}

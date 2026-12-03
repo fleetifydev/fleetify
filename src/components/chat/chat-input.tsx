@@ -9,7 +9,8 @@ import {
 } from "lucide-react";
 import { folderName, getPlatform } from "@/lib/utils";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
-import { humanizeToolName } from "@/lib/tool-names";
+import { humanizeToolName, parseServerTool, serverToolAction } from "@/lib/tool-names";
+import { useServerNames } from "@/stores/remote-store";
 import { searchProjectFiles, apiFetch, type FileSearchEntry, updateSession as apiUpdateSession, enhancePrompt } from "@/lib/api";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -1192,8 +1193,18 @@ export function ChatInput({
     TodoWrite: "update the task list", NotebookEdit: "edit a notebook", NotebookRead: "read a notebook",
     EnterPlanMode: "switch to planning mode", ExitPlanMode: "exit planning mode and begin execution",
   }), []);
+  // An attached server's tool names its server: the request's own name for
+  // it, else this session's attachment's, else the slug.
+  const serverName = useServerNames(sessionId);
+  const permServer = permissionRequest ? parseServerTool(permTool) : null;
+  const permServerName = permServer ? (permissionRequest?.server?.name ?? serverName(permServer.slug)) : null;
+  const permLabel = permissionRequest
+    ? humanizeToolName(permTool, permServerName ? () => permServerName : undefined)
+    : "";
   const permVerb = permissionRequest
-    ? (permissionRequest.tool_description ?? PERM_VERB[permTool] ?? humanizeToolName(permTool).toLowerCase())
+    ? (permServer && permServerName
+        ? serverToolAction(permServer.tool, permServerName)
+        : (permissionRequest.tool_description ?? PERM_VERB[permTool] ?? humanizeToolName(permTool).toLowerCase()))
     : "";
   // Keyboard: Esc → deny, Mod+Enter → allow, Mod+Shift+Enter → always
   // allow, with Mod as the labels show it: ⌘ on macOS, Ctrl elsewhere
@@ -1212,6 +1223,7 @@ export function ChatInput({
       // Other keys return first, so typing never pays for the style walk.
       const shortcut = cardShortcut(e, platform);
       if (!shortcut) return;
+      if (shortcut === "allowAlways" && permissionRequest.can_always_allow === false) return;
       if (cardShortcutOwnedElsewhere(e, shortcut, wrapperRef.current)) return;
       if (!paneOwnsInput(paneIdx, useAppStore.getState().focusedPaneIdx)) return;
       if (!isOnScreen(wrapperRef.current)) return;
@@ -3283,7 +3295,7 @@ export function ChatInput({
                     <span style={{
                       fontSize: 10, fontWeight: 600, letterSpacing: "0.3px", textTransform: "uppercase",
                       color: "var(--c-low)",
-                    }}>{humanizeToolName(permissionRequest.tool_name)}</span>
+                    }}>{permLabel}</span>
                   </div>
 
                   {/* Prompt line */}

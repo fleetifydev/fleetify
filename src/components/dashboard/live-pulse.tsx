@@ -27,6 +27,8 @@ import {
   ClipboardList, ListTodo, Cpu, DollarSign,
 } from "lucide-react";
 import { useChatStore } from "@/stores/chat-store";
+import { useRemoteStore } from "@/stores/remote-store";
+import { humanizeToolName, parseServerTool, serverNameFor } from "@/lib/tool-names";
 import { usePinnedSessions } from "@/lib/session-pins";
 import { useShallow } from "zustand/react/shallow";
 import type { Session } from "@/types/session";
@@ -185,6 +187,8 @@ export function LivePulse({ sessions, onJump, cap = 50 }: Props) {
     for (const id in s.sessions) out[id] = s.sessions[id]!.permissionRequest;
     return out;
   }));
+  // Names the server of an attached server's tool in a permission row.
+  const attachments = useRemoteStore((s) => s.attachments);
   // Recombine into the shape the rest of LivePulse expects. This
   // memo's identity changes when ANY of the 3 slices change — same as
   // before, but at least no infinite loop.
@@ -222,11 +226,19 @@ export function LivePulse({ sessions, onJump, cap = 50 }: Props) {
       if (!cs) continue;
       const project = folderName(s.project_path) || null;
 
+      // An attached server's tool reads "staging · run_command", as on
+      // the tool and permission cards; any other tool by its name.
+      const label = (tool: string, serverName?: string) =>
+        parseServerTool(tool)
+          ? humanizeToolName(tool, (slug) => serverName ?? serverNameFor(attachments, slug, s.id))
+          : tool;
+
       // Process-log events (tool runs).
       for (const e of cs.processLog) {
         const ts = e.endedAt ?? e.startedAt;
         if (!ts) continue;
         const detail = toolDetail(e.name, e.input);
+        const name = label(e.name);
         const durationMs = e.endedAt && e.startedAt ? e.endedAt - e.startedAt : undefined;
 
         if (e.status === "errored") {
@@ -234,30 +246,30 @@ export function LivePulse({ sessions, onJump, cap = 50 }: Props) {
             id: `err:${e.tool_id}`,
             ts, sessionId: s.id, agentName: s.title, project,
             kind: "error",
-            toolName: e.name,
+            toolName: name,
             detail: e.output ? e.output.slice(0, 140) : detail,
             durationMs,
             isError: true,
-            text: `${e.name} failed`,
+            text: `${name} failed`,
           });
         } else if (e.status === "completed") {
           out.push({
             id: `tool:${e.tool_id}`,
             ts, sessionId: s.id, agentName: s.title, project,
             kind: "tool",
-            toolName: e.name,
+            toolName: name,
             detail,
             durationMs,
-            text: e.name,
+            text: name,
           });
         } else if (e.status === "running") {
           out.push({
             id: `toolrun:${e.tool_id}`,
             ts: e.startedAt, sessionId: s.id, agentName: s.title, project,
             kind: "tool",
-            toolName: e.name,
+            toolName: name,
             detail,
-            text: `${e.name}…`,
+            text: `${name}…`,
           });
         }
       }
@@ -270,14 +282,16 @@ export function LivePulse({ sessions, onJump, cap = 50 }: Props) {
         // permission row on every recompute (sessions/chatSessions
         // change), so its relative-time label kept resetting to "now"
         // and the row kept jumping to the top of the time-sorted list.
+        const req = cs.permissionRequest;
+        const toolLabel = label(req.tool_name, req.server?.name);
         out.push({
-          id: `perm:${cs.permissionRequest.id}`,
-          ts: cs.permissionRequest.requestedAt ?? Date.now(),
+          id: `perm:${req.id}`,
+          ts: req.requestedAt ?? Date.now(),
           sessionId: s.id, agentName: s.title, project,
           kind: "permission",
-          toolName: cs.permissionRequest.tool_name,
-          detail: cs.permissionRequest.command,
-          text: `awaits approval — ${cs.permissionRequest.tool_name}`,
+          toolName: req.tool_name,
+          detail: req.command,
+          text: `awaits approval — ${toolLabel}`,
         });
       }
 
@@ -307,7 +321,7 @@ export function LivePulse({ sessions, onJump, cap = 50 }: Props) {
       }
     }
     return out.sort((a, b) => b.ts - a.ts).slice(0, cap);
-  }, [sessions, chatSessions, cap]);
+  }, [sessions, chatSessions, cap, attachments]);
 
   // Per-kind counters for the filter pills (always over the unfiltered set).
   const counts = useMemo(() => {

@@ -16,7 +16,7 @@ import { CliLoginCard } from "./cli-login-card";
 import { SpawnFormCard } from "./spawn-form-card";
 import { ChatError } from "./chat-error";
 import { LogoMark } from "@/components/brand/logo-mark";
-import { ChevronRight, Copy, Check, ArrowRightLeft, CheckCircle2, AlertCircle, Terminal, FileText, Globe, Search, Cpu, CheckSquare, FolderSearch, Pencil, Wrench, Brain, MoveHorizontal, Trash2, FolderOpen, Download, Code2, BarChart2, BookOpen, Image, CornerDownLeft, Send, Bookmark, BookmarkCheck, RotateCcw, X, Clock, ArrowUp, Database } from "lucide-react";
+import { ChevronRight, Copy, Check, ArrowRightLeft, CheckCircle2, AlertCircle, Terminal, FileText, Globe, Search, Cpu, CheckSquare, FolderSearch, Pencil, Wrench, Brain, MoveHorizontal, Trash2, FolderOpen, Download, Code2, BarChart2, BookOpen, Image, CornerDownLeft, Send, Bookmark, BookmarkCheck, RotateCcw, X, Clock, ArrowUp, Database, Server } from "lucide-react";
 import { createSessionMemory, backendFetch } from "@/lib/api";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
@@ -28,7 +28,8 @@ import { AskImage, markdownUrlTransform } from "@/components/marketplace/detail/
 import { useTypewriter } from "@/hooks/use-typewriter";
 import { highlightToHtml, highlightLines, langFromPath } from "@/lib/shiki";
 import { folderName } from "@/lib/utils";
-import { humanizeToolName } from "@/lib/tool-names";
+import { humanizeToolName, parseServerTool } from "@/lib/tool-names";
+import { useServerNames } from "@/stores/remote-store";
 
 /* ── Shiki-backed highlighter hook ──
    Streams plain text through Shiki on mount → returns HTML string the
@@ -304,7 +305,23 @@ function prettyFilePath(full: string): { dir: string; name: string } {
  *    TodoWrite  → "Updated todos"
  *    Agent      → "Dispatched: refactor auth flow"
  */
-export function rowSummary(toolName: string, input: Record<string, unknown>): string {
+export function rowSummary(
+  toolName: string,
+  input: Record<string, unknown>,
+  serverName?: (slug: string) => string,
+): string {
+  // An attached server's tool: "staging · run_command" and its key
+  // argument. Before the MCP branch, which would read it as a plain MCP
+  // server, and the "command" one, which would drop the server.
+  if (parseServerTool(toolName)) {
+    const label = humanizeToolName(toolName, serverName);
+    const arg = [input?.command, input?.path, input?.pattern, input?.remote_path].find(
+      (v): v is string => typeof v === "string" && v.length > 0,
+    );
+    if (!arg) return label;
+    const firstLine = (arg.split("\n")[0] ?? "").slice(0, 80);
+    return `${label} ${firstLine}`;
+  }
   // MCP tools (e.g. mcp__fleet_browser__read_page) get a friendly label —
   // "Browser read page" — plus a key arg, instead of the raw id. Handled
   // first so a browser-navigate's `url` doesn't fall into the "Fetched …" path.
@@ -401,6 +418,16 @@ function getToolMeta(toolName: string, toolKind?: string): { icon: React.ReactNo
     run_command: { icon: <Terminal size={11} />,     color: "var(--c-med)",          verb: "Run"    },
   };
   if (agenticTools[toolName]) return agenticTools[toolName];
+  // An attached server's tools read as their local counterparts, so a
+  // group says "ran 2 commands"; a transfer moves a file.
+  const server = parseServerTool(toolName);
+  if (server) {
+    if (server.tool === "upload" || server.tool === "download") {
+      return { icon: <MoveHorizontal size={11} />, color: "var(--c-ghost)", verb: "Move" };
+    }
+    const meta = agenticTools[server.tool];
+    if (meta) return meta;
+  }
 
   // Gemini tools — keyed by ACP `kind`
   const kindMap: Record<string, { icon: React.ReactNode; color: string; verb: string }> = {
@@ -1287,7 +1314,10 @@ function ToolCallRow({ toolName, toolKind, input, output, isError, forceOpen }: 
   const [openLocal, setOpen] = useState(false);
   const open = forceOpen || openLocal;
   void toolKind; // legacy plumbing — kept on the prop for ToolGroup callers
-  const summary = rowSummary(toolName, input);
+  const activeSessionId = useAppStore(s => s.activeSessionId);
+  const serverName = useServerNames(activeSessionId);
+  const summary = rowSummary(toolName, input, serverName);
+  const server = parseServerTool(toolName);
 
   // Claude Code Desktop pattern: each tool action is a single line of
   // body-color text with the chevron at the END (not the start) and no
@@ -1307,6 +1337,23 @@ function ToolCallRow({ toolName, toolKind, input, output, isError, forceOpen }: 
           color: "inherit",
         }}
       >
+        {/* An attached server's tool: a small badge says the call ran
+            on a server, not here. */}
+        {server && (
+          <span
+            role="img"
+            aria-label={`Server ${serverName(server.slug)}`}
+            title={serverName(server.slug)}
+            style={{
+              display: "inline-flex", alignItems: "center", justifyContent: "center",
+              width: 16, height: 16, borderRadius: 4, flexShrink: 0,
+              background: "var(--c-srf)", border: "1px solid var(--c-brd)",
+              color: "var(--c-dim)",
+            }}
+          >
+            <Server size={9} aria-hidden />
+          </span>
+        )}
         <span style={{
           fontSize: 13, fontWeight: 400,
           color: "var(--c-low)",
@@ -3369,7 +3416,13 @@ export const MessageContent = React.memo(MessageContentInner, (prev, next) => {
 /* Present-tense verb for the live activity line — "editing products.py",
  * "reading config", "running command"… Mirrors the tool-name → action
  * mapping used elsewhere; falls back to a generic verb for unknown tools. */
-function liveVerb(name: string, input: Record<string, unknown> | undefined): string {
+function liveVerb(
+  name: string,
+  input: Record<string, unknown> | undefined,
+  serverName?: (slug: string) => string,
+): string {
+  // An attached server's tool, first: its name may hold "test" or "build".
+  if (parseServerTool(name)) return `using ${humanizeToolName(name, serverName)}`;
   const n = (name || "").toLowerCase();
   const base = (p: unknown) =>
     typeof p === "string" && p ? p.split(/[\\/]/).pop() || "" : "";
@@ -3422,6 +3475,7 @@ export function StreamingMessage({ text, thinking }: { text: string; thinking: s
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const staffSessionId = useAppStore(s => s.staffSessionId);
   const sid = activeSessionId || staffSessionId;
+  const serverName = useServerNames(sid);
   const { activeToolCalls, streamStartTime, isStreaming, contentSoFar } = useChatStore(selectSession(sid));
   const toolCallList = Object.entries(activeToolCalls);
   // Smoothly reveal the trailing (still-streaming) text block so the live
@@ -3480,7 +3534,7 @@ export function StreamingMessage({ text, thinking }: { text: string; thinking: s
   // label is where the user sees what's happening ("creating 3 agents").
   const spawnCount = countSpawnTokens(text);
   const liveLabel = activeTool
-    ? liveVerb(activeTool.name, activeTool.input)
+    ? liveVerb(activeTool.name, activeTool.input, serverName)
     : spawnCount > 1 ? `creating ${spawnCount} agents`
     : spawnCount === 1 ? "creating agent"
     : showLiveThinking ? "thinking"
