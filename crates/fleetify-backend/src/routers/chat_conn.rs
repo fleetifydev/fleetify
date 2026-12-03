@@ -8,18 +8,20 @@
 //! the session up where it is.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::response::Response;
-use fleetify_session_runtime::{Command, ControlOp, Op};
+use fleetify_session_runtime::{Command, CommandOutcome, ControlOp, LogPos, Op, Subscription};
 use futures_util::stream::{SplitSink, StreamExt};
 use futures_util::SinkExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 
 use crate::models::session::Session;
@@ -77,16 +79,27 @@ pub(crate) async fn ws_entry(
 /// turn is interrupted and no prompt is failed.
 pub(crate) async fn run_connection(socket: WebSocket, st: AppState, user_id: String) {
     let (sink, mut stream) = socket.split();
+    let writer = Writer {
+        sink: Arc::new(Mutex::new(sink)),
+        dead: Arc::new(AtomicBool::new(false)),
+        closed: Arc::new(Notify::new()),
+    };
     let mut conn = Conn {
         st,
         user_id,
-        writer: Writer {
-            sink: Arc::new(Mutex::new(sink)),
-        },
+        writer: writer.clone(),
         followed: HashMap::new(),
         digests: Arc::default(),
     };
-    while let Some(Ok(msg)) = stream.next().await {
+    loop {
+        let msg = tokio::select! {
+            msg = stream.next() => msg,
+            // A write failed: the socket is closed, and so is this.
+            () = writer.closed.notified() => break,
+        };
+        let Some(Ok(msg)) = msg else {
+            break;
+        };
         let text = match msg {
             Message::Text(t) => t.to_string(),
             Message::Close(_) => break,
@@ -104,22 +117,56 @@ pub(crate) async fn run_connection(socket: WebSocket, st: AppState, user_id: Str
 #[derive(Clone)]
 struct Writer {
     sink: Arc<Mutex<SplitSink<WebSocket, Message>>>,
+    /// Set once a write failed: nothing more is written.
+    dead: Arc<AtomicBool>,
+    /// Tells the read loop a write failed.
+    closed: Arc<Notify>,
 }
 
 impl Writer {
-    /// Writes `frame`. Bounded: a wedged socket (a paused window, a dead
-    /// network service) must not park the writer, and every session
-    /// multiplexed over it, indefinitely. Returns whether it was written.
+    /// Writes `frame`, and returns whether it was written.
+    ///
+    /// Bounded: a wedged socket (a paused window, a dead network service)
+    /// must not park the writer, and every session multiplexed over it,
+    /// indefinitely. A write that times out or fails closes the socket,
+    /// which ends the connection and every forwarder of it, rather than
+    /// skip a frame: the window reconnects and resumes from the last frame
+    /// it has.
     async fn send(&self, frame: Value) -> bool {
+        if self.dead.load(Ordering::SeqCst) {
+            return false;
+        }
         let mut sink = self.sink.lock().await;
-        matches!(
-            tokio::time::timeout(
-                WRITE_TIMEOUT,
-                sink.send(Message::Text(frame.to_string().into()))
-            )
-            .await,
-            Ok(Ok(()))
+        if self.dead.load(Ordering::SeqCst) {
+            return false;
+        }
+        let written = tokio::time::timeout(
+            WRITE_TIMEOUT,
+            sink.send(Message::Text(frame.to_string().into())),
         )
+        .await;
+        if matches!(written, Ok(Ok(()))) {
+            return true;
+        }
+        self.dead.store(true, Ordering::SeqCst);
+        let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+        self.closed.notify_one();
+        false
+    }
+}
+
+/// Writes each of `sub`'s events with `write`, as its frame for
+/// `session_id`, until `write` reports a frame it couldn't write: it returns
+/// there, so no frame after one that failed is ever written.
+pub(crate) async fn forward<W, Fut>(mut sub: Subscription, session_id: String, mut write: W)
+where
+    W: FnMut(Value) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    while let Some(event) = sub.next().await {
+        if !write(event.to_wire(&session_id)).await {
+            return;
+        }
     }
 }
 
@@ -193,7 +240,8 @@ impl Conn {
             "subscribe" => {
                 for sid in sid_list(&frame) {
                     if self.owns(&sid).await {
-                        self.follow(&sid).await;
+                        let resume = resume_of(&frame, &sid);
+                        self.follow(&sid, resume).await;
                     } else {
                         self.refuse(&sid).await;
                     }
@@ -214,13 +262,13 @@ impl Conn {
                         self.refuse(&sid).await;
                         return;
                     }
-                    self.follow(&sid).await;
+                    self.follow(&sid, None).await;
                 }
                 let text = str_field(&frame, "message").trim().to_owned();
                 if text.is_empty() {
                     return;
                 }
-                self.command(&sid, Op::Send { text }).await;
+                self.command(&sid, &frame, Op::Send { text }).await;
             }
             kind @ ("abort"
             | "permission_response"
@@ -249,7 +297,7 @@ impl Conn {
     /// follows.
     async fn steer(&mut self, kind: &str, sid: &str, frame: &Value) {
         match kind {
-            "abort" => self.interrupt(sid),
+            "abort" => self.interrupt(sid, frame),
             "permission_response" => {
                 let approved = frame
                     .get("approved")
@@ -298,7 +346,7 @@ impl Conn {
                 let model = str_field(frame, "model");
                 if !model.is_empty() {
                     let op = Op::Control(ControlOp::SetModel(model.to_owned()));
-                    self.command(sid, op).await;
+                    self.command(sid, frame, op).await;
                 }
             }
             // Live session config option (effort, mode, …) for runtime-config
@@ -310,7 +358,7 @@ impl Conn {
                         id: id.to_owned(),
                         value: str_field(frame, "value").to_owned(),
                     });
-                    self.command(sid, op).await;
+                    self.command(sid, frame, op).await;
                 }
             }
             // The OOB OAuth code the user pasted from the provider's sign-in
@@ -319,7 +367,7 @@ impl Conn {
                 let code = str_field(frame, "code");
                 if !code.is_empty() {
                     let op = Op::Control(ControlOp::AuthCode(code.to_owned()));
-                    self.command(sid, op).await;
+                    self.command(sid, frame, op).await;
                 }
             }
             _ => {}
@@ -338,22 +386,21 @@ impl Conn {
             .await;
     }
 
-    /// Follows `sid`: its events from the runtime and its notices are
-    /// written to this connection. Following it again starts over.
-    async fn follow(&mut self, sid: &str) {
+    /// Follows `sid` from `resume`: its events from the runtime and its
+    /// notices are written to this connection. Following it again starts
+    /// over.
+    async fn follow(&mut self, sid: &str, resume: Option<LogPos>) {
         // Attached here, before the next frame is read, so a command that
         // follows is seen by it.
-        let mut sub = self.st.session_rt.subscribe(sid, None).await;
+        let sub = self.st.session_rt.subscribe(sid, resume).await;
         let writer = self.writer.clone();
         let digests = Arc::clone(&self.digests);
         let id = sid.to_owned();
-        let events = tokio::spawn(async move {
-            while let Some(event) = sub.next().await {
-                let frame = event.to_wire(&id);
-                note_digest(&digests, &id, &frame);
-                writer.send(frame).await;
-            }
-        });
+        let events = tokio::spawn(forward(sub, sid.to_owned(), move |frame| {
+            note_digest(&digests, &id, &frame);
+            let writer = writer.clone();
+            async move { writer.send(frame).await }
+        }));
         let mut notices_rx = self.st.sm.subscribe_session(sid);
         let writer = self.writer.clone();
         let id = sid.to_owned();
@@ -366,7 +413,9 @@ impl Conn {
                                 .entry("session_id".to_string())
                                 .or_insert_with(|| json!(id));
                         }
-                        writer.send(notice).await;
+                        if !writer.send(notice).await {
+                            break;
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -378,22 +427,36 @@ impl Conn {
             .insert(sid.to_owned(), Followed { events, notices });
     }
 
-    /// The command `op` to `sid`, with an ID of its own.
-    fn new_command(op: Op) -> Command {
+    /// The command `op` that `frame` carries. Its `command_id` and
+    /// `expires_at` (Unix ms) are the frame's when it has them: a retry
+    /// sends the same ID, and the runtime carries the command out once. A
+    /// frame without them gets an ID of its own, and an expiry 600 s from
+    /// now; so only a sender that never retries may leave them out, as the
+    /// renderer, which always sends both, never does.
+    fn command_of(frame: &Value, op: Op) -> Command {
+        let id = match str_field(frame, "command_id") {
+            "" => uuid::Uuid::new_v4().to_string(),
+            id => id.to_owned(),
+        };
+        let expires_at_ms = frame
+            .get("expires_at")
+            .and_then(|at| at.as_i64().or_else(|| at.as_f64().map(|ms| ms as i64)))
+            .unwrap_or_else(|| now_ms() + DEFAULT_EXPIRY_MS);
         Command {
-            id: uuid::Uuid::new_v4().to_string(),
+            id,
             owner_epoch: None,
-            expires_at_ms: now_ms() + DEFAULT_EXPIRY_MS,
+            expires_at_ms,
             op,
         }
     }
 
-    /// Carries out `op` on `sid`, awaited, so the commands of a connection
-    /// apply in the order they came.
-    async fn command(&self, sid: &str, op: Op) {
-        let cmd = Self::new_command(op);
+    /// Carries out the command `op` that `frame` carries on `sid`, awaited,
+    /// so the commands of a connection apply in the order they came.
+    async fn command(&self, sid: &str, frame: &Value, op: Op) {
+        let cmd = Self::command_of(frame, op);
+        let id = cmd.id.clone();
         let outcome = self.st.session_rt.command(sid, cmd).await;
-        tracing::debug!(target: "chat", session = %sid, ?outcome, "command");
+        report(&self.writer, sid, &id, outcome).await;
     }
 
     /// Answers the prompt the frame names, with the digest it carries, else
@@ -417,22 +480,59 @@ impl Conn {
             answer,
             always_tool,
         };
-        self.command(sid, op).await;
+        self.command(sid, frame, op).await;
     }
 
     /// Ends `sid`'s turn, in a task of its own: an Interrupt can take the
-    /// whole grace, and the read loop never waits on a turn. The status goes
-    /// back to idle once it is carried out, as before.
-    fn interrupt(&self, sid: &str) {
+    /// whole grace, and the read loop never waits on a turn. Its outcome is
+    /// written from there, and the status goes back to idle once it is
+    /// carried out, as before.
+    fn interrupt(&self, sid: &str, frame: &Value) {
         let st = self.st.clone();
+        let writer = self.writer.clone();
         let sid = sid.to_owned();
-        let cmd = Self::new_command(Op::Interrupt);
+        let cmd = Self::command_of(frame, Op::Interrupt);
         tokio::spawn(async move {
+            let id = cmd.id.clone();
             let outcome = st.session_rt.command(&sid, cmd).await;
-            tracing::debug!(target: "chat", session = %sid, ?outcome, "interrupt");
+            report(&writer, &sid, &id, outcome).await;
             let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
         });
     }
+}
+
+/// Tells the connection what became of a command that the log doesn't show
+/// it: a retry already carried out, or a refusal. Written straight to the
+/// connection, with no `seq`. An accepted command shows in the session's
+/// events as its `command_accepted`.
+async fn report(writer: &Writer, sid: &str, command_id: &str, outcome: CommandOutcome) {
+    let frame = match outcome {
+        CommandOutcome::Accepted { .. } => return,
+        CommandOutcome::Duplicate { .. } => json!({
+            "type": "command_accepted",
+            "session_id": sid,
+            "command_id": command_id,
+            "duplicate": true,
+        }),
+        CommandOutcome::Rejected(reason) => json!({
+            "type": "command_rejected",
+            "session_id": sid,
+            "command_id": command_id,
+            "reason": reason.as_str(),
+        }),
+    };
+    writer.send(frame).await;
+}
+
+/// The position a `subscribe` frame asks `sid` to resume from:
+/// `resume[sid]`, as `{"epoch": n, "seq": n}`. A malformed entry counts as
+/// none.
+fn resume_of(frame: &Value, sid: &str) -> Option<LogPos> {
+    let pos = frame.get("resume")?.get(sid)?;
+    Some(LogPos {
+        epoch: pos.get("epoch")?.as_u64()?,
+        seq: pos.get("seq")?.as_u64()?,
+    })
 }
 
 async fn owned_session(st: &AppState, sid: &str, user_id: &str) -> Option<Session> {
