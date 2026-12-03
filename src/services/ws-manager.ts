@@ -15,6 +15,7 @@ import {
 } from "@/stores/chat-store";
 import { loginKey, useCliLoginStore } from "@/stores/cli-login-store";
 import { useAppStore } from "@/stores/app-store";
+import { providerOf, useUsageStore } from "@/stores/usage-store";
 import {
   CONTROL_TTL_MS,
   PendingCommands,
@@ -31,6 +32,7 @@ import type {
   WSAttachFields,
 } from "@/types/chat";
 import type { Attachment } from "@/components/chat/chat-input";
+import { demoAct, isDemo } from "@/components/fleet/demo-fleet";
 
 // Inline routing marker the chat-input prepends to /compact submits.
 // Mirrored here so the send path and the staff-chat optimistic-add path
@@ -223,8 +225,9 @@ class WSManager {
   private pending = new PendingCommands();
   /** The digest of each prompt on screen, by prompt ID: its answer echoes
    *  it, so the backend applies the answer only to the request it was
-   *  shown for. */
-  private digests = new Map<string, { sessionId: string; digest: string }>();
+   *  shown for. A permission prompt that can be always-allowed also keeps
+   *  its always-allow key, which an "Always allow" answer names. */
+  private digests = new Map<string, { sessionId: string; digest: string; alwaysKey?: string }>();
   /** Per session, the send whose turn the streaming view waits for. A send
    *  refused, expired or cancelled ends that wait. */
   private awaitedSends = new Map<string, string>();
@@ -961,9 +964,15 @@ class WSManager {
     }
   }
 
-  /** Keeps the digest of a prompt on screen, for its answer. */
-  private noteDigest(sid: string, promptId: string, digest: string | undefined) {
-    if (typeof digest === "string") this.digests.set(promptId, { sessionId: sid, digest });
+  /** Keeps the digest of a prompt on screen, and its always-allow key when
+   *  it has one, for its answer. */
+  private noteDigest(sid: string, promptId: string, digest: string | undefined, alwaysKey?: string) {
+    if (typeof digest !== "string") return;
+    this.digests.set(promptId, {
+      sessionId: sid,
+      digest,
+      ...(typeof alwaysKey === "string" && alwaysKey ? { alwaysKey } : {}),
+    });
   }
 
   /** The digest the answer to `promptId` echoes, as a frame field. */
@@ -971,6 +980,19 @@ class WSManager {
     const entry = this.digests.get(promptId);
     this.digests.delete(promptId);
     return entry ? { digest: entry.digest } : {};
+  }
+
+  /** The fields a permission answer echoes: the prompt's digest, and with
+   *  `always` the always-allow key its frame carried. The backend records an
+   *  "Always allow" only under the prompt's own key, so the answer names
+   *  nothing the card didn't show. */
+  private takeAnswerFields(promptId: string, always: boolean): { digest?: string; always_key?: string } {
+    const entry = this.digests.get(promptId);
+    this.digests.delete(promptId);
+    if (!entry) return {};
+    return always && entry.alwaysKey
+      ? { digest: entry.digest, always_key: entry.alwaysKey }
+      : { digest: entry.digest };
   }
 
   private handleEvent(sessionId: string, evt: MessageEvent) {
@@ -1142,6 +1164,7 @@ class WSManager {
 
       case "message_delta": {
         this.touch(sessionId);
+        useUsageStore.getState().clearLive(sessionId, "thinking"); // it is writing now
         const text = data.delta?.text ?? "";
         if (!text) break;
         // Route to sub-agent buffer when the event is tagged.
@@ -1213,6 +1236,7 @@ class WSManager {
         break;
       }
       case "tool_start": {
+        useUsageStore.getState().clearLive(sessionId, "thinking"); // it acts now
         // Commit any text that streamed BEFORE the tool fired so the
         // tool_use block lands in chronological order. Without this
         // flush, buffered tokens land after the tool block (the delta
@@ -1356,6 +1380,7 @@ class WSManager {
       }
       case "status":
         if ("status" in data && data.status === "done") {
+          useUsageStore.getState().clearLive(sessionId); // the turn is over: nothing is going on
           this.flushDelta(sessionId); // Commit any buffered text before finalizing
           // Flush trailing thinking that never got a follow-up tool — keeps
           // the reasoning visible on the persisted message instead of
@@ -1379,6 +1404,27 @@ class WSManager {
           store.clearStreaming(sessionId);
         }
         break;
+      case "env":
+        if (data.env && typeof data.env === "object") useUsageStore.getState().setEnv(sessionId, data.env as Record<string, unknown>);
+        break;
+      case "turn_stats":
+        useUsageStore.getState().addTurn(sessionId, data as Record<string, unknown>);
+        break;
+      case "live":
+        useUsageStore.getState().setLive(sessionId, data.kind, (data.detail ?? {}) as Record<string, unknown>);
+        break;
+      case "context":
+        if (typeof data.used === "number" && typeof data.window === "number") useUsageStore.getState().setContext(sessionId, data.used, data.window);
+        break;
+      case "usage": {
+        // how the agent is billed and its plan's windows (bridges/usage.rs): kept per account,
+        // shown instead of an API-priced cost when it runs on a subscription
+        const sess = useAppStore.getState().sessions.find(x => x.id === sessionId);
+        const provider = typeof data.provider === "string" ? data.provider : providerOf(sess?.tool);
+        const account = sess?.account_id || useUsageStore.getState().defaults[provider] || "system";
+        useUsageStore.getState().ingest(sessionId, { provider, account }, data as { billing?: unknown; plan?: unknown; windows?: unknown });
+        break;
+      }
       case "cost": {
         this.flushDelta(sessionId); // Commit any buffered text before finalizing
         this.flushThinking(sessionId);
@@ -1548,6 +1594,7 @@ class WSManager {
             status: data.status,
             created_session_id: data.created_session_id,
             error: data.error,
+            clamp_refused: data.clamp_refused,
           }],
           timestamp: new Date().toISOString(),
         });
@@ -1832,12 +1879,13 @@ class WSManager {
         break;
       }
       case "tool_permission_request": {
-        this.noteDigest(sessionId, data.id, data.digest);
+        this.noteDigest(sessionId, data.id, data.digest, data.always_key);
         store.setPermissionRequest(sessionId, {
           id: data.id,
           tool_name: data.tool_name,
-          tool_description: data.tool_description,
+          tool_description: data.tool_description ?? undefined,
           command: data.command,
+          input: data.input,
           can_always_allow: typeof data.can_always_allow === "boolean" ? data.can_always_allow : undefined,
         });
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
@@ -1909,6 +1957,10 @@ class WSManager {
           tool_name: data.tool_name,
           tool_description: desc,
           command,
+          input,
+          // The agentic runner answers each request once: an "Always allow"
+          // reply would record nothing.
+          can_always_allow: false,
         });
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
         break;
@@ -2341,6 +2393,8 @@ class WSManager {
   }
 
   async send(sessionId: string, text: string, attachments?: Attachment[]) {
+    // a fake agent from Fleet's demo has no backend session: the demo answers for it
+    if (isDemo(sessionId)) { demoAct(sessionId, "message", text); return; }
     const store = useChatStore.getState();
     store.ensureSession(sessionId);
     // Remember this prompt for the sign-in card's resume, and reset the
@@ -2640,21 +2694,26 @@ class WSManager {
     return true;
   }
 
+  /** Answer a permission prompt, from any card that shows it (the chat, the
+   *  dashboard queue, a Fleet card). The answer names the prompt's ID and
+   *  digest. `always` asks the backend to record the request's own
+   *  always-allow key (the tool plus the command or path its card showed):
+   *  the answer echoes the key its frame carried, and the backend records
+   *  it only when it is that prompt's own. */
   async sendPermissionResponse(
     sessionId: string,
     id: string,
     approved: boolean,
     always: boolean,
-    toolName?: string,
   ) {
+    if (isDemo(sessionId)) { useChatStore.getState().setPermissionRequest(sessionId, null); demoAct(sessionId, approved ? "answer" : "stop"); return; }
     useChatStore.getState().setPermissionRequest(sessionId, null);
     useAppStore.getState().updateSession(sessionId, { status: "running" });
     this.command({
       type: "permission_response",
       session_id: sessionId,
       id, approved, always,
-      tool_name: toolName ?? "",
-      ...this.takeDigest(id),
+      ...this.takeAnswerFields(id, approved && always),
     }, CONTROL_TTL_MS);
   }
 
@@ -2687,6 +2746,7 @@ class WSManager {
     answered: boolean,
     answers: { header?: string; question: string; selected: string[] }[],
   ) {
+    if (isDemo(sessionId)) { useChatStore.getState().setAskQuestion(sessionId, null); demoAct(sessionId, "answer"); return; }
     useChatStore.getState().setAskQuestion(sessionId, null);
     useAppStore.getState().updateSession(sessionId, { status: "running" });
     this.command({
@@ -2746,6 +2806,7 @@ class WSManager {
   }
 
   async abort(sessionId: string) {
+    if (isDemo(sessionId)) { demoAct(sessionId, "stop"); return; }
     this.command({ type: "abort", session_id: sessionId }, CONTROL_TTL_MS);
     // PRESERVE partial output before clearing the streaming
     // buffer. The user said hitting Esc mid-stream lost the

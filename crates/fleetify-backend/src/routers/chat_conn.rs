@@ -277,8 +277,12 @@ impl Conn {
                     .get("always")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let tool = str_field(frame, "tool_name");
-                let always_tool = (always && approved && !tool.is_empty()).then(|| tool.to_owned());
+                // "Always allow" names the prompt's own always-allow key,
+                // which its `tool_permission_request` frame carries as
+                // `always_key`: the runtime records it only when it is that
+                // prompt's key, so an answer can't widen what it covers.
+                let key = str_field(frame, "always_key");
+                let always_tool = (always && approved && !key.is_empty()).then(|| key.to_owned());
                 self.answer(sid, frame, json!({ "approved": approved }), always_tool)
                     .await;
             }

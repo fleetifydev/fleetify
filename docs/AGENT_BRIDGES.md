@@ -31,9 +31,8 @@ each one to the renderer over WebSocket. Every concrete bridge is a variant of
 | `GitHubCopilot` | github-copilot | **ACP** (`copilot --acp`) |
 | `Kimi` | kimi-code | **ACP** (`kimi acp`) |
 | `GrokCli` | grok-build | **ACP** (`grok agent stdio`); http/sse MCP only |
-| `AcpAgent` | kilo-cli / cline-cli / qwen-code / goose / kiro-cli / oh-my-pi / openclaw | **ACP**, one generic bridge configured per agent (`acp_agent::AcpProfile`) |
+| `AcpAgent` | kilo-cli / cline-cli / qwen-code / goose / kiro-cli / oh-my-pi / openclaw / antigravity-cli | **ACP**, one generic bridge configured per agent (`acp_agent::AcpProfile`) |
 | `Pi` | pi-agent | Pi's JSONL RPC mode (`pi --mode rpc`) |
-| `Antigravity` | antigravity-cli | PTY `agy -p` (headless one-shot) |
 | `AntigravitySdk` | antigravity-sdk | Python sidecar (NDJSON over stdout) |
 | `OpenAICompat` | ollama / ollama-cloud | HTTP `/chat/completions` SSE (single-shot, no tools) |
 | `Agentic` | openai / anthropic / deepseek / grok / nvidia-nim / kimi-api / gemini-api / openrouter / cloudflare-workers-ai | HTTP-compat wrapped in a tool-use loop |
@@ -86,7 +85,7 @@ reconnects or reloads picks the turn up where it is.
 |---|---|
 | `send` | `{ session_id, message, images? }` |
 | `enhance_prompt` | `send` with `[fleet:enhance-prompt]` prefix |
-| `permission_response` | `{ session_id, id, approved, always, tool_name, digest }` |
+| `permission_response` | `{ session_id, id, approved, always, digest, always_key? }` — `always` records the request's own key: its tool plus the command or path its card showed. The answer echoes it as `always_key`, from its prompt's frame, and the runtime records it only when it is that prompt's key |
 | `ask_user_question_response` | `{ session_id, id, answered, answers, digest }` |
 | `model_switch` | `{ session_id, model }` |
 | `config_switch` | `{ session_id, config_id, value }` (effort/mode for ACP agents) |
@@ -103,7 +102,14 @@ seconds, and writes each again after a reconnect until the backend accepts or
 refuses it. An answer's `digest` is the one its prompt came with; an answer
 without one is refused.
 
-**Inbound (backend → renderer):** the `BridgeEvent` set above, plus the
+**Inbound (backend → renderer):** the `BridgeEvent` set above, plus
+`tool_permission_request` (`{ id, digest, tool_name, tool_description, command,
+input, can_always_allow, always_key? }`: `command` is the command, path or raw
+input in full, `input` the input the tool runs with (Claude's tool input, Codex's
+approval params, an ACP tool call's `rawInput`), read by the bridge that sent the
+prompt, `can_always_allow` false when nothing on the card is narrow enough to
+scope an "Always allow" to, and `always_key`, when it is true, what one "Always
+allow" covers), plus the
 **dispatch** family for Fleet's agent-to-agent protocol (`dispatch_ack`,
 `dispatch_incoming`, `dispatch_stream`, `dispatch_progress`, `dispatch_result`),
 the **subagent** family (`subagent_start/progress/end`), and Cursor's
@@ -229,8 +235,12 @@ exited is dropped so the next turn starts it again.
   in a real tool-use loop (`drive_agentic_loop`), translating `TurnEvent`s to
   `BridgeEvent`s and gating tool use through an interactive permission prompt.
   This is why HTTP API providers can use tools, not just chat.
-- **Antigravity CLI** (`bridges/antigravity.rs`) — drives `agy -p` over a PTY
-  (`portable_pty`), one-shot per turn; resumes via `--conversation <uuid>`.
+- **Antigravity CLI** — a profile of the generic ACP bridge (`agy acp`). Its ACP
+  session id is agy's conversation id. `bridges/antigravity.rs` keeps what is
+  agy-specific: finding the binary, trusting the session's folder in agy's
+  settings before the spawn, deleting the conversation a model-list probe saves,
+  and the startup sweep of MCP config entries the earlier `agy -p` bridge left
+  behind.
 - **Antigravity SDK** (`bridges/antigravity_sdk.rs`) — spawns a Python sidecar
   that emits NDJSON events; one process per turn; model set via
   `LocalAgentConfig(model=…)`.
@@ -252,12 +262,16 @@ ends first, the prompt is cancelled.
   held by the session runtime, awaits the user's answer and replies.
 - **ACP bridges** — `session/request_permission` is answered by the bridge's
   permission handler (matched by option `kind`: `allow_once` / `reject_once` /
-  …).
+  …). A JSON-RPC id may be a number or a string (agy sends strings); the answer
+  carries it back as it came.
 - **Agentic runner** — an in-loop `InteractiveGate` awaits
   `/api/chat/permission_response` (5-minute timeout).
 
-Bypass modes (`bypassPermissions` / `dontAsk`) auto-allow; staff sessions skip
-the dialog (they only call read-only tools).
+Bypass modes (`bypassPermissions` / `dontAsk`, and the native `yolo` /
+`always-proceed`) auto-allow; staff sessions skip the dialog (they only call
+read-only tools). A task the Fleet sends has no dialog yet either: on the generic
+ACP bridge its approval requests are refused, and the turn ends with an error
+that names the step and how to get past it.
 
 ---
 
@@ -265,8 +279,8 @@ the dialog (they only call read-only tools).
 
 The previous ACP/Claude session id is persisted as `session.claude_session_id`
 (populated from the prior turn's `Init`). On the next turn the bridge resumes:
-Claude `--resume`, ACP `session/load` (falling back to `session/new`), Antigravity
-`--conversation`.
+Claude `--resume`, ACP `session/load` (falling back to `session/new`; for the
+Antigravity CLI the session id is agy's conversation id).
 
 ---
 

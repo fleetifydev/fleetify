@@ -21,7 +21,7 @@ use fleetify_session_runtime::{
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
-use crate::bridges::permission::{can_always_allow, format_command, PermissionHandler};
+use crate::bridges::permission::{subject, PermissionHandler, PromptSource, Subject};
 use crate::bridges::AnyBridge;
 use crate::models::session::Session;
 use crate::routers::AppState;
@@ -238,36 +238,51 @@ pub(crate) async fn stop_turn_then_session(
 /// each request becomes a `tool_permission_request` prompt of the session,
 /// shown to every window that follows it and answered from any of them. It
 /// returns whether the person approved; a prompt cancelled with its turn
-/// (Interrupt, Stop, or the turn's end) denies. "Always allow" keeps the
-/// tool's name, so the same tool is approved without asking for the rest of
-/// the session.
-pub fn permission_handler(prompts: &PromptBook) -> PermissionHandler {
+/// (Interrupt, Stop, or the turn's end) denies.
+///
+/// The request is read in the shape of the bridge that sent it (`source`):
+/// the card gets the tool, the command or path, and the whole input. "Always
+/// allow" covers the request's own always-allow key (the tool plus exactly
+/// the command, path or raw input the card showed), and only a request with
+/// one offers it. The key is the prompt's `auto_key`, and the frame carries
+/// it as `always_key`, for the answer to name: the runtime records an
+/// "Always allow" answer only when it names the prompt's own key, so a
+/// window can't widen what it covers.
+pub fn permission_handler(source: PromptSource, prompts: &PromptBook) -> PermissionHandler {
     let prompts = prompts.clone();
     Arc::new(move |tool_name: String, input: Value| {
         let prompts = prompts.clone();
         Box::pin(async move {
+            let Subject {
+                tool,
+                description,
+                summary,
+                input: shown_input,
+                always_key,
+            } = subject(source, &tool_name, &input);
             let mut fields = Map::new();
             // Today's frame always carries the tool's name, even an empty one.
-            fields.insert("tool_name".into(), Value::String(tool_name.clone()));
-            fields.insert("tool_description".into(), Value::Null);
+            fields.insert("tool_name".into(), Value::String(tool.clone()));
             fields.insert(
-                "command".into(),
-                Value::String(format_command(&tool_name, &input)),
+                "tool_description".into(),
+                description.map_or(Value::Null, Value::from),
             );
-            // "Always allow" only for a call that may be always-allowed (never
-            // the browser's eval, an untitled call, an ACP kind or a Codex
-            // method); the card offers it only then, and the runtime records
-            // an always answer only under this key.
-            let always_ok = can_always_allow(&tool_name, &input);
-            fields.insert("can_always_allow".into(), Value::Bool(always_ok));
-            let auto_key = always_ok.then(|| tool_name.clone());
+            fields.insert("command".into(), Value::String(summary));
+            fields.insert("input".into(), shown_input);
+            // Never for the browser's eval, nor for a request with nothing
+            // precise to scope one "Always allow" to: the card offers it
+            // only then.
+            fields.insert("can_always_allow".into(), Value::Bool(always_key.is_some()));
+            if let Some(key) = &always_key {
+                fields.insert("always_key".into(), Value::String(key.clone()));
+            }
             let spec = PromptSpec {
                 wire_type: "tool_permission_request".into(),
                 id: None,
-                tool_name,
+                tool_name: tool,
                 fields,
                 subject: input,
-                auto_key,
+                auto_key: always_key,
             };
             prompts
                 .ask(spec)
@@ -528,14 +543,17 @@ impl TurnDriver for ChatTurnDriver {
                 .or_default(),
         );
         let _in_order = in_order.lock().await;
+        if matches!(op, ControlOp::AuthCode(_)) {
+            // No bridge takes a pasted sign-in code any more: the Antigravity
+            // CLI runs over ACP, which signs in on its own.
+            tracing::warn!(
+                target: "chat",
+                session = %session_id,
+                "auth_code: no agent takes a pasted sign-in code — ignored"
+            );
+            return Ok(None);
+        }
         let Some(bridge) = self.bridge(session_id).await else {
-            if matches!(op, ControlOp::AuthCode(_)) {
-                tracing::warn!(
-                    target: "chat",
-                    session = %session_id,
-                    "auth_code for a session with no live bridge — ignored"
-                );
-            }
             return Ok(None);
         };
         match op {
@@ -552,10 +570,7 @@ impl TurnDriver for ChatTurnDriver {
                 .await
                 .map(|_| None)
                 .map_err(|e| format!("Config switch failed: {e}")),
-            ControlOp::AuthCode(code) => {
-                bridge.send_auth_code(&code).await;
-                Ok(None)
-            }
+            ControlOp::AuthCode(_) => Ok(None),
         }
     }
 }

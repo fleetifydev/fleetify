@@ -52,8 +52,8 @@ const DOCS = [
   { file: "docs/RELEASE.md" },
 ];
 
-/** The only email addresses the docs may show: security reports, the code of conduct, business. */
-const CONTACTS = ["security@fleetify.dev", "conduct@fleetify.dev", "hello@fleetify.dev"];
+/** The only email addresses the docs may show: security reports, the code of conduct, business, commercial licences. */
+const CONTACTS = ["security@fleetify.dev", "conduct@fleetify.dev", "hello@fleetify.dev", "sales@fleetify.dev"];
 
 /** fleetify.dev's legal pages, which both READMEs link: the Terms of Service and the Privacy Policy. */
 const LEGAL_PAGES = ["https://fleetify.dev/legal/terms", "https://fleetify.dev/legal/privacy"];

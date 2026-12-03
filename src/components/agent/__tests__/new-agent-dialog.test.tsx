@@ -182,3 +182,21 @@ describe("NewAgentDialog owns Escape", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("NewAgentDialog — a refused launch", () => {
+  it("shows why the backend refused the session", async () => {
+    createSessionMock.mockRejectedValue(new Error("a session title can't contain [[ or ]]"));
+    const { NewAgentDialog } = await loadDialog();
+    render(<NewAgentDialog onClose={() => {}} />);
+    fireEvent.change(screen.getByPlaceholderText("/Users/you/projects/myapp"), {
+      target: { value: "/tmp/project" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/auth refactor/i), {
+      target: { value: "x [[y" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Launch Agent/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/can't contain \[\[ or \]\]/)).toBeInTheDocument(),
+    );
+  });
+});

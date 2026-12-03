@@ -65,6 +65,15 @@ pub struct SpawnSpec {
     /// folder directly (the default); `Some(true)` → eager worktree carve.
     #[serde(default)]
     pub use_worktree: Option<bool>,
+    /// The session whose agent asked for this spawn: the Staff Agent, on a
+    /// card the user finishes with the folder picker. The spawn route clamps
+    /// the spawn against it when the user's Create posts the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
+    /// The user chose "Create anyway" on a card the clamp refused. Their
+    /// click is the approval, so the spawn route doesn't clamp it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub override_clamp: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -147,15 +156,26 @@ pub enum ModelResolution {
 /// id/label match wins outright; otherwise normalized-substring matches are
 /// collected and deduped.
 fn scan_models(providers: &[&'static crate::providers::ProviderSpec], n: &str) -> ModelResolution {
+    scan_pairs(
+        providers
+            .iter()
+            .flat_map(|p| p.default_models.iter().map(|m| (m.id, m.label))),
+        n,
+    )
+}
+
+/// [`scan_models`] over `(id, label)` pairs.
+fn scan_pairs(
+    models: impl IntoIterator<Item = (&'static str, &'static str)>,
+    n: &str,
+) -> ModelResolution {
     let mut hits: Vec<&'static str> = Vec::new();
-    for p in providers {
-        for m in p.default_models {
-            if norm(m.id) == n || norm(m.label) == n {
-                return ModelResolution::One(m.id);
-            }
-            if norm(m.id).contains(n) || norm(m.label).contains(n) {
-                hits.push(m.id);
-            }
+    for (id, label) in models {
+        if norm(id) == n || norm(label) == n {
+            return ModelResolution::One(id);
+        }
+        if norm(id).contains(n) || norm(label).contains(n) {
+            hits.push(id);
         }
     }
     hits.sort_unstable();
@@ -165,6 +185,25 @@ fn scan_models(providers: &[&'static crate::providers::ProviderSpec], n: &str) -
         1 => ModelResolution::One(hits[0]),
         _ => ModelResolution::Many(hits),
     }
+}
+
+/// `(id, label)` of each model the embedded catalog snapshot lists for
+/// `provider_id`.
+fn snapshot_models(provider_id: &str) -> Vec<(&'static str, &'static str)> {
+    crate::providers::catalog_snapshot::snapshot_providers()
+        .and_then(|p| p.get(provider_id))
+        .and_then(|p| p.get("models"))
+        .and_then(|m| m.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let id = m.get("id")?.as_str()?;
+                    let label = m.get("label").and_then(|l| l.as_str()).unwrap_or(id);
+                    Some((id, label))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Fuzzy-match a model hint to a catalog model id. Tries the scoped provider
@@ -184,8 +223,17 @@ pub fn resolve_model(provider_id: Option<&str>, hint: &str) -> ModelResolution {
     }
     if let Some(p) = provider_id.and_then(crate::providers::find_provider) {
         match scan_models(&[p], n.as_str()) {
-            ModelResolution::None => {} // fall through to global
+            ModelResolution::None => {} // fall through
             hit => return hit,
+        }
+        // An ACP agent lists its models live, so the static catalog has none
+        // for it; the embedded snapshot carries the ids it reports (the
+        // Antigravity CLI's Gemini 4 Hydrogen tiers).
+        if p.default_models.is_empty() && crate::bridges::acp_agent::profile(p.id).is_some() {
+            match scan_pairs(snapshot_models(p.id), n.as_str()) {
+                ModelResolution::None => {} // fall through to global
+                hit => return hit,
+            }
         }
     }
     let all: Vec<&'static crate::providers::ProviderSpec> = crate::providers::CATALOG
@@ -195,51 +243,118 @@ pub fn resolve_model(provider_id: Option<&str>, hint: &str) -> ModelResolution {
     scan_models(&all, n.as_str())
 }
 
-/// Map a free-text permission hint to a canonical mode id valid for the
-/// given provider. Validates against `permission_capability`. Returns
-/// `None` when the provider has no modes axis or the hint is unrecognised.
-pub fn resolve_permission(provider_id: &str, hint: &str) -> Option<&'static str> {
+/// How much an agent may do without asking, the scale every provider's
+/// modes sit on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PermTier {
+    Plan,
+    Ask,
+    AcceptEdits,
+    Auto,
+}
+
+/// The tier a free-text hint names: "full auto", "always proceed",
+/// "accept edits", "plan only", "ask first", … `None` when it names none.
+fn hint_tier(h: &str) -> Option<PermTier> {
+    let has = |words: &[&str]| words.iter().any(|w| h.contains(w));
+    // Before "ask": "don't ask" and "never ask" mean the opposite. A bare
+    // "auto" comes after "edit": "auto-accept edits" means accepting edits.
+    if has(&[
+        "bypass",
+        "full auto",
+        "autopilot",
+        "yolo",
+        "danger",
+        "always",
+        "skip",
+        "don't ask",
+        "dont ask",
+        "never ask",
+        "no prompt",
+        "trust",
+    ]) {
+        Some(PermTier::Auto)
+    } else if has(&["accept", "edit"]) {
+        Some(PermTier::AcceptEdits)
+    } else if has(&["auto"]) {
+        Some(PermTier::Auto)
+    } else if has(&["plan", "read-only", "read only", "readonly"]) {
+        Some(PermTier::Plan)
+    } else if has(&["ask", "default", "review", "request", "confirm", "approv"]) {
+        Some(PermTier::Ask)
+    } else {
+        None
+    }
+}
+
+/// Each tier's mode ids across providers, the provider's own word first
+/// found in its list: Antigravity's `always-proceed`, Kimi's `yolo`,
+/// Copilot's `autopilot`, Cursor's `agent` and OpenCode's `build` all run
+/// without asking. Cursor has no mode that asks before acting; its `ask` is
+/// read-only, below asking, so an ask hint never lands on its `agent`.
+fn tier_ids(tier: PermTier) -> &'static [&'static str] {
+    match tier {
+        PermTier::Auto => &[
+            "bypassPermissions",
+            "always-proceed",
+            "yolo",
+            "autopilot",
+            "agent",
+            "build",
+            "never",
+        ],
+        PermTier::AcceptEdits => &["acceptEdits", "proceed-in-sandbox", "on-request"],
+        PermTier::Plan => &["plan"],
+        PermTier::Ask => &["default", "request-review", "ask", "untrusted"],
+    }
+}
+
+/// Codex has an approval and a sandbox axis, not a mode list. A spawn sets
+/// its approval policy, the values its settings show, and its bridge picks
+/// the sandbox from it. No approval alone is read-only, so Codex has no plan.
+const CODEX_SPAWN_MODES: &[(&str, &str)] = &[
+    ("untrusted", "Ask before commands"),
+    ("on-request", "Ask when it decides to"),
+    ("never", "Never ask, full access"),
+];
+
+/// `(id, label)` of every permission mode `provider_id` offers, its default
+/// first. Empty when the provider has no modes axis.
+pub fn spawn_modes(provider_id: &str) -> Vec<(&'static str, &'static str)> {
     use crate::providers::capabilities::{permission_capability, PermissionCapability};
+    match permission_capability(provider_id) {
+        PermissionCapability::Modes { modes, .. } => {
+            modes.iter().map(|m| (m.id, m.label)).collect()
+        }
+        PermissionCapability::ApprovalSandbox { .. } => CODEX_SPAWN_MODES.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// Map a permission hint to a mode id `provider_id` offers. The hint may be
+/// the provider's own id or label, or plain words for a tier ("full auto",
+/// "plan"), which take the provider's mode for that tier: a Fleet asking for
+/// "bypassPermissions" gets Antigravity's `always-proceed`. `None` when the
+/// provider has no modes axis, the hint names no tier, or the provider has
+/// no mode for it; the session then starts in the provider's default.
+pub fn resolve_permission(provider_id: &str, hint: &str) -> Option<&'static str> {
     let h = hint.trim().to_lowercase();
     if h.is_empty() {
         return None;
     }
-    let modes = match permission_capability(provider_id) {
-        PermissionCapability::Modes { modes, .. } => modes,
-        _ => return None,
-    };
-    // 1. exact id (case-insensitive)
-    if let Some(m) = modes.iter().find(|m| m.id.to_lowercase() == h) {
-        return Some(m.id);
-    }
-    // 2. phrase → canonical id
-    let want = if h.contains("bypass")
-        || h.contains("full auto")
-        || h.contains("yolo")
-        || h.contains("danger")
+    let modes = spawn_modes(provider_id);
+    // 1. the provider's own id or label (case-insensitive)
+    if let Some((id, _)) = modes
+        .iter()
+        .find(|(id, label)| id.to_lowercase() == h || label.to_lowercase() == h)
     {
-        "bypassPermissions"
-    } else if h.contains("accept") {
-        "acceptEdits"
-    } else if h.contains("plan") {
-        "plan"
-    } else if h.contains("ask") || h.contains("default") {
-        "default"
-    } else {
-        return None;
-    };
-    modes.iter().find(|m| m.id == want).map(|m| m.id)
-}
-
-/// Privilege ordering for the worker permission clamp (K3): least → most.
-pub fn perm_rank(mode: &str) -> u8 {
-    match mode {
-        "plan" => 0,
-        "default" => 1,
-        "acceptEdits" => 2,
-        "bypassPermissions" => 3,
-        _ => 1,
+        return Some(id);
     }
+    // 2. a tier → the provider's mode for it
+    let tier = hint_tier(&h)?;
+    tier_ids(tier)
+        .iter()
+        .find_map(|want| modes.iter().find(|(id, _)| id == want).map(|(id, _)| *id))
 }
 
 /// True if `id` is a real backend builtin template (so we never set an
@@ -428,6 +543,8 @@ pub fn resolve(raw: &RawSpawn, known_project_paths: &[String]) -> ResolvedSpawn 
             effort,
             first_task,
             use_worktree: raw.worktree,
+            requested_by: None,
+            override_clamp: false,
         },
         gaps,
     }
@@ -502,13 +619,27 @@ pub async fn known_project_paths(pool: &SqlitePool, user_id: Option<&str>) -> Ve
 /// background (reusing the dispatch run machinery). `kick_result_sid` is the
 /// session that receives the completion card — the staff session for the
 /// staff path, the caller for the MCP path; falls back to the new session
-/// itself.
+/// itself. `requester` says who asked for the spawn: the first turn of an
+/// agent's spawn is clamped again when it is admitted.
 pub async fn create(
     st: &AppState,
     user_id: Option<&str>,
     spec: &SpawnSpec,
     kick_result_sid: Option<&str>,
+    requester: crate::services::dispatch_exec::Requester,
 ) -> anyhow::Result<Session> {
+    // An agent names the sessions it spawns, and titles go into the Staff
+    // Agent's prompts: every directive is framed in double brackets, and the
+    // staff session's own output is read for directives, so a spawned title
+    // can hold neither those brackets nor the staff session's name.
+    if let Some(title) = spec.title.as_deref() {
+        if crate::services::dispatch::has_directive_brackets(title) {
+            anyhow::bail!("a session title can't contain [[ or ]]");
+        }
+        if title.trim().eq_ignore_ascii_case("Staff Agent") {
+            anyhow::bail!("\"Staff Agent\" is reserved for the Fleet hub's own session");
+        }
+    }
     // No provider named → the best active one (scan-cache preference order),
     // not a blind "claude-code" (which may not even be installed on this machine).
     let tool = match spec.tool.clone() {
@@ -619,6 +750,7 @@ pub async fn create(
             task_for_card: task.to_string(),
             task_message_id,
             routing: routing_res,
+            requester,
         };
         tokio::spawn(async move {
             crate::routers::chat::run_dispatched_task_internal(pool, sm, rt, run).await;
@@ -708,13 +840,6 @@ mod tests {
             Some("bypassPermissions")
         );
         assert_eq!(resolve_permission("claude-code", "gibberish"), None);
-    }
-
-    #[test]
-    fn perm_rank_orders_least_to_most() {
-        assert!(perm_rank("plan") < perm_rank("default"));
-        assert!(perm_rank("default") < perm_rank("acceptEdits"));
-        assert!(perm_rank("acceptEdits") < perm_rank("bypassPermissions"));
     }
 
     #[test]
