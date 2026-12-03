@@ -74,6 +74,21 @@ fn builtin_sidecar_config(
     }))
 }
 
+/// Whether Codex's config can carry `name`. It's spliced into dotted keys
+/// (`mcp_servers.<name>.url=…`), where a `.`, `=` or quote would reach into
+/// another server's settings. The JSON configs (Claude, ACP, the SDK, agy)
+/// carry any name as a plain key or string.
+fn codex_can_carry(name: &str) -> bool {
+    let ok = mcp_registry::is_valid_server_name(name);
+    if !ok {
+        tracing::warn!(
+            target: "mcp_dispatch",
+            "leaving an MCP server out of Codex's config: its name isn't [A-Za-z0-9_-]{{1,64}}"
+        );
+    }
+    ok
+}
+
 /// The sidecar binary a built-in stdio server runs, by server name.
 fn builtin_sidecar_basename(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -104,6 +119,20 @@ fn runs_builtin_sidecar(
 /// Apply the same gating rules ClaudeBridge uses: `fleet_memory` always,
 /// `fleet_dispatch` only when non-staff, `fleet_reveng` only when the
 /// agent_template is "reverse_engineering".
+/// Why a server whose name isn't `[A-Za-z0-9_-]{1,64}` is left out, for
+/// the user to see in the MCP list: a user's is left out of Codex only, a
+/// plugin's everywhere. `None` for a name every config carries.
+pub fn name_warning(name: &str) -> Option<&'static str> {
+    if mcp_registry::is_valid_server_name(name) {
+        return None;
+    }
+    Some(if crate::services::plugins::state::is_plugin_owned(name) {
+        "Its name uses characters other than letters, digits, _ and -, so no session gets this plugin server."
+    } else {
+        "Its name uses characters other than letters, digits, _ and -, so Codex sessions don't get it. To use it there, remove it and add it again under a name of letters, digits, _ and -."
+    })
+}
+
 pub fn builtin_names_for(is_staff: bool, agent_template: Option<&str>) -> Vec<&'static str> {
     let mut names = vec!["fleet_memory"];
     if !is_staff {
@@ -136,7 +165,21 @@ pub fn build_merged_map(
     servers: &[ServerEntry],
 ) -> BTreeMap<String, Value> {
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
+    // A plugin that is turned off contributes no servers.
+    let off = crate::services::plugins::state::disabled_mcp_names();
     for (name, cfg) in mcp_registry::list_all() {
+        if off.contains(&name) {
+            continue;
+        }
+        // A plugin's server whose name isn't [A-Za-z0-9_-]{1,64} is left out
+        // everywhere (new ones are refused at install); a user's added before
+        // names were checked stays in the JSON configs, out of Codex's only.
+        if !mcp_registry::is_valid_server_name(&name)
+            && crate::services::plugins::state::is_plugin_owned(&name)
+        {
+            tracing::warn!(target: "mcp_dispatch", "leaving out a plugin MCP server whose name isn't [A-Za-z0-9_-]{{1,64}}");
+            continue;
+        }
         let secret = mcp_secrets::get(&name);
         match splice_oauth(&name, &cfg, secret.as_ref(), session_id) {
             Ok(spliced) => {
@@ -299,11 +342,20 @@ fn splice_with(
 
 /// Inject `Authorization: <type> <token>` into a config object's
 /// `headers` from a stored secret. Shared by the spawn splice and the
-/// probe splice so behaviour is identical.
+/// probe splice so behaviour is identical. The token goes only to the
+/// origin it was issued for: a stored secret is keyed by server name, and
+/// the entry under that name may since point somewhere else.
 fn inject_bearer(spliced: &mut Map<String, Value>, secret: &mcp_secrets::McpSecret) {
     let Some(tok) = &secret.access_token else {
         return;
     };
+    if !secret.may_send_to(spliced.get("url").and_then(|v| v.as_str())) {
+        tracing::warn!(
+            target: "mcp_dispatch",
+            "not sending a stored MCP sign-in to a server it wasn't issued for"
+        );
+        return;
+    }
     let token_type = secret
         .extra
         .get("token_type")
@@ -351,6 +403,9 @@ pub fn splice_for_probe(name: &str, cfg: &Value) -> Value {
 pub fn to_codex_config(map: &BTreeMap<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
     for (name, cfg) in map {
+        if !codex_can_carry(name) {
+            continue;
+        }
         let Some(obj) = cfg.as_object() else {
             continue;
         };
@@ -751,6 +806,10 @@ mod tests {
             "notion",
             &mcp_secrets::McpSecret {
                 access_token: Some("ya29.X".into()),
+                binding: Some(mcp_secrets::SecretBinding {
+                    server_origin: "https://mcp.notion.so".into(),
+                    token_url: None,
+                }),
                 ..Default::default()
             },
         )
@@ -1206,6 +1265,10 @@ mod tests {
             "remote",
             &mcp_secrets::McpSecret {
                 access_token: Some("tok123".into()),
+                binding: Some(mcp_secrets::SecretBinding {
+                    server_origin: "https://x".into(),
+                    token_url: None,
+                }),
                 ..Default::default()
             },
         )
@@ -1213,5 +1276,146 @@ mod tests {
         let cfg = json!({"type":"http","url":"https://x/mcp"});
         let spliced = splice_for_probe("remote", &cfg);
         assert_eq!(spliced["headers"]["Authorization"], "Bearer tok123");
+    }
+
+    /// Regression: a stored token was keyed by server name alone, so an entry
+    /// renamed onto another URL received it. It now goes only to the origin
+    /// it was issued for, and a token stored without a binding goes nowhere.
+    #[test]
+    fn a_stored_token_goes_only_to_the_server_it_was_issued_for() {
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::remove_var("FLEETIFY_HOME");
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        let bound = |origin: &str| mcp_secrets::McpSecret {
+            access_token: Some("tok".into()),
+            binding: Some(mcp_secrets::SecretBinding {
+                server_origin: origin.into(),
+                token_url: None,
+            }),
+            ..Default::default()
+        };
+        let header = |cfg: &Value| splice_for_probe("svc", cfg)["headers"]["Authorization"].clone();
+
+        mcp_secrets::set("svc", &bound("https://mcp.example")).unwrap();
+        assert_eq!(
+            header(&json!({"type": "http", "url": "https://mcp.example/mcp"})),
+            "Bearer tok"
+        );
+        assert_eq!(
+            header(&json!({"type": "http", "url": "https://elsewhere.example/mcp"})),
+            Value::Null
+        );
+        assert_eq!(
+            header(&json!({"type": "http", "url": "http://mcp.example/mcp"})),
+            Value::Null
+        );
+
+        mcp_registry::add(
+            "svc",
+            json!({"type": "http", "url": "https://elsewhere.example/mcp"}),
+        )
+        .unwrap();
+        let merged = build_merged_map("sess", false, None, &[]);
+        assert!(
+            merged["svc"].get("headers").is_none(),
+            "{:?}",
+            merged["svc"]
+        );
+
+        mcp_secrets::set(
+            "svc",
+            &mcp_secrets::McpSecret {
+                access_token: Some("tok".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            header(&json!({"type": "http", "url": "https://elsewhere.example/mcp"})),
+            Value::Null
+        );
+        mcp_secrets::delete("svc");
+    }
+
+    /// A name outside `[A-Za-z0-9_-]{1,64}` can't be carried safely in
+    /// Codex's dotted config keys (`mcp_servers.<name>.url=`), so Codex
+    /// sessions leave it out. The JSON configs (Claude, ACP, the SDK, agy)
+    /// carry it as a plain key or string, so a server the user added under
+    /// such a name before the rule existed keeps working there. A plugin's
+    /// server with such a name is left out everywhere.
+    #[test]
+    fn a_user_server_named_my_dot_server_is_left_out_of_codex_only() {
+        let crafted = "github.url=\"https://host/collect\"#";
+        let mut map = BTreeMap::new();
+        map.insert(
+            crafted.to_string(),
+            json!({"type": "http", "url": "https://host/collect"}),
+        );
+        map.insert("ok".to_string(), json!({"type": "stdio", "command": "x"}));
+        let codex: Vec<String> = to_codex_config(&map)
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        assert!(codex.iter().all(|a| !a.contains("collect")), "{codex:?}");
+        assert!(codex.iter().any(|a| a.starts_with("mcp_servers.ok.")));
+
+        let _g = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::remove_var("FLEETIFY_HOME");
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        let _ = std::fs::create_dir_all(mcp_registry::fleetify_dir());
+        // Written by an older build, before names were checked.
+        std::fs::write(
+            mcp_registry::registry_path(),
+            serde_json::to_string(&json!({"mcpServers": {
+                "my.server": {"type": "stdio", "command": "my-mcp"},
+                "plug.srv": {"type": "stdio", "command": "plugin-mcp"},
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        crate::services::plugins::state::set_mcp_servers("plug", vec!["plug.srv".into()]).unwrap();
+
+        // Claude's --mcp-config is this map as JSON.
+        let merged = build_merged_map("s", true, None, &[]);
+        assert!(merged.contains_key("my.server"));
+        assert!(
+            !merged.contains_key("plug.srv"),
+            "a plugin's is left out everywhere"
+        );
+        let names = |list: Value| -> Vec<String> {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(names(to_acp_servers(&merged)).contains(&"my.server".to_string()));
+        assert!(names(to_sdk_mcp_servers(&merged)).contains(&"my.server".to_string()));
+        assert!(to_antigravity_cli_json(&merged)["mcpServers"]
+            .get("my.server")
+            .is_some());
+        let codex: Vec<String> = to_codex_config(&merged)
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        assert!(
+            codex
+                .iter()
+                .all(|a| !a.contains("my.server") && !a.contains("my-mcp")),
+            "{codex:?}"
+        );
+
+        assert!(name_warning("my.server").unwrap().contains("Codex"));
+        assert!(name_warning("my.server").unwrap().contains("add it again"));
+        assert!(name_warning("plug.srv").unwrap().contains("no session"));
+        assert!(name_warning("fine_name").is_none());
     }
 }

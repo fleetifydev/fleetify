@@ -28,6 +28,11 @@
 //!   (`edit_file`, `write_file`); shell still denied. Middle ground for
 //!   "I trust the model with my files, not my shell".
 //!
+//! Below `Autonomous`, the executor refuses writes into `.git/`, the agent
+//! CLIs' project config (`workspace::PROTECTED_NAMES`) and the repo's hooks
+//! folder before any of this: they hold the config git and agent CLIs run
+//! commands from.
+//!
 //! - `Autonomous` ← `"bypassPermissions"` — every tool auto-allowed
 //!   including shell. The user takes responsibility; the renderer
 //!   surfaces a Stop button so they can abort runaway loops.

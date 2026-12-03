@@ -773,7 +773,7 @@ impl GrokCliBridge {
         // Handshake. Grok needs NO `authenticate` — the injected XAI_API_KEY on
         // the process env authenticates `session/new` (verified against grok
         // v0.2.56; protocolVersion 1 matches `AcpClient::initialize`).
-        let client_caps = json!({ "fs": { "readTextFile": true, "writeTextFile": true } });
+        let client_caps = super::acp::fs_capabilities(&project);
         let init = tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),

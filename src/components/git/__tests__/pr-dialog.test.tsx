@@ -375,6 +375,13 @@ describe("PRDialog feature-branch carve", () => {
     const opts = await submitWith(undefined);
     expect("featureBranch" in opts).toBe(false);
   });
+
+  // The dialog's Create PR is the user's: its commits and push run with the
+  // repo's hooks and their git settings.
+  it("marks the PR as one the user started", async () => {
+    const opts = await submitWith(undefined);
+    expect(opts.userInitiated).toBe(true);
+  });
 });
 
 // Escape-to-stop leaves alone an Escape that an overlay owns, whichever window

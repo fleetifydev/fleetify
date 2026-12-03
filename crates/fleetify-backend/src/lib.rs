@@ -3,6 +3,9 @@
 //! then binds an axum server on a background tokio task; the Tauri shell
 //! calls it from its setup hook.
 
+// Every `unsafe` block says why it is sound.
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod http;
 mod log_budget;
 
@@ -310,9 +313,14 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // under the Fleetify home (`~/.fleetify/fleet.db`, or `$FLEETIFY_HOME`),
     // with its own name for a no-auth run on the shared home (see
     // `resolve_db_path_in`).
+    let db_path = resolve_db_path(&cfg.database.path);
+    // The home holds every transcript, clones' remotes, sign-ins and logs:
+    // make it, and what an earlier version left with the default umask,
+    // private before anything else is written.
+    services::private_data::secure_data_home(&fleetify_core::fleetify_home(), &db_path);
     let pool = match std::env::var("FLEET_DB_URL") {
         Ok(url) => db::init_pool(&url).await?,
-        Err(_) => db::init_pool_at(&resolve_db_path(&cfg.database.path)).await?,
+        Err(_) => db::init_pool_at(&db_path).await?,
     };
     reset_stale_session_state(&pool).await;
     normalize_legacy_verbatim_project_paths(&pool).await;
@@ -518,15 +526,43 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         token_required,
         refusal_log: Default::default(),
     };
+    // One-shot migrations of the MCP registry, stored sign-ins and plugin
+    // records. They run before the server takes requests and before the MCP
+    // status warm-up below, so nothing starts from the old state.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        services::mcp_registry::purge_legacy_builtin_seeds();
+        // Plugins installed before their files and MCP servers were
+        // recorded get them recorded, once.
+        services::plugins::installer::record_legacy_installs();
+        // Retry what earlier removals couldn't take out.
+        services::plugins::installer::retry_leftovers_at_startup();
+        // Sign-ins stored before secrets were bound get bound, once, to the
+        // server their name points at now, except under a name a plugin
+        // owns: those sign in again.
+        // `is_plugin_owned` fails closed when the plugin state can't be read.
+        let registry = services::mcp_registry::list_all();
+        let plugin_owned = registry
+            .keys()
+            .filter(|name| services::plugins::state::is_plugin_owned(name))
+            .cloned()
+            .collect();
+        services::mcp_secrets::bind_unbound(&registry, &plugin_owned);
+    }
+
     let router = app(state, ui, policy);
-    tokio::spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async {
+    tokio::spawn(http::serve_connections(
+        listener,
+        router,
+        async {
             let _ = shutdown_rx.await;
-        });
-        if let Err(e) = server.await {
-            tracing::error!("fleet-backend server error: {e}");
-        }
-    });
+        },
+        http::HEADER_READ_TIMEOUT,
+    ));
 
     // Warm the CLI agent scan cache so Settings → Agents renders
     // instantly on first open. Best-effort: any failure logs and the
@@ -560,6 +596,25 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         routers::providers::prewarm_remote_catalog().await;
         tracing::debug!("remote_catalog_cache: warmed at startup");
     });
+
+    // Take the GitHub token out of the origin URL of clones earlier versions
+    // made (`clone::sweep_stored_tokens`), once, in the background and a
+    // little after startup: the shell pushes the token in by then, which
+    // turning a partial clone of a private repository into a full one needs.
+    // Best-effort: a clone it can't fix gets fixed the next time it's used.
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        services::clone::sweep_stored_tokens().await;
+    });
+    // Prune plugin backups older than 30 days, off the request path.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        tokio::task::spawn_blocking(services::plugins::installer::prune_old_backups);
+    }
 
     // Warm MCP server statuses at boot so Settings → Tools & MCPs and the
     // composer show real connection state on first open instead of "Unknown"
@@ -621,14 +676,6 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // strips stale `builtin: true` rows from registries written by
     // older builds so upgrades don't leave the user with phantom MCPs
     // they can't delete from the UI.
-    if std::env::var("FLEET_DB_URL")
-        .ok()
-        .as_deref()
-        .unwrap_or("")
-        .ne("sqlite::memory:")
-    {
-        services::mcp_registry::purge_legacy_builtin_seeds();
-    }
 
     tracing::info!("fleetify-backend listening on http://{local_addr}");
     Ok(ServerHandle {

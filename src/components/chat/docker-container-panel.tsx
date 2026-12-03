@@ -670,9 +670,9 @@ function RunFromImage({
         </div>
       )}
 
-      {/* Credentials — compose owns the service's mounts, so the scoped
-          credential mount cannot be applied there and offering it would
-          claim a bridge that never happens. */}
+      {/* Credentials — the sign-in copy goes into a container Fleetify
+          starts. Compose starts its own services, so offering it there would
+          claim a copy that never happens. */}
       {runSource !== "compose" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
           <span style={labelStyle}>Credentials</span>
@@ -685,15 +685,15 @@ function RunFromImage({
           <CredentialOption
             selected={mountCredentials}
             onSelect={() => setMountCredentials(true)}
-            title={`Mount my ${providerId} login`}
-            detail="Shares only this agent's own credential folder — never your home or SSH keys."
+            title={`Use a copy of my ${providerId} login`}
+            detail="Copies only this agent's sign-in file in, never your home or SSH keys. The container can't change the original."
             warn
           />
         </div>
       ) : (
         <span style={{ fontSize: 11, color: "var(--c-dim)", lineHeight: 1.45 }}>
-          Your compose file owns the service&rsquo;s mounts, so credentials can&rsquo;t be
-          mounted here — set the agent&rsquo;s API key in Fleetify, or sign in inside the
+          Compose starts this service itself, so Fleetify can&rsquo;t copy your sign-in
+          into it — set the agent&rsquo;s API key in Fleetify, or sign in inside the
           service.
         </span>
       )}

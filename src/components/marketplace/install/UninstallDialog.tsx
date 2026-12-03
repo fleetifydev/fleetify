@@ -23,7 +23,7 @@ import { useMemo, useState } from "react";
 import { Check, X } from "lucide-react";
 import { usePluginStore } from "@/stores/plugin-store";
 import * as pluginApi from "@/lib/plugin-api";
-import type { PluginInstall, ScopeType } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, type PluginInstall, type ScopeType } from "@/types/plugin";
 import { pluginLabel } from "@/types/plugin";
 
 interface Props {
@@ -192,7 +192,7 @@ export function UninstallDialog({ install, onClose, onSuccess }: Props) {
             checked={kind === "everywhere"}
             onSelect={() => setKind("everywhere")}
           />
-          {hasUserScope && (
+          {PER_PROJECT_SCOPES_ENFORCED && hasUserScope && (
             <ChoiceRadio
               label="From global (all my projects)"
               hint="Removes the user-scope enablement; project scopes stay"
@@ -200,7 +200,7 @@ export function UninstallDialog({ install, onClose, onSuccess }: Props) {
               onSelect={() => setKind("user")}
             />
           )}
-          {activeProjects.length > 0 && (
+          {PER_PROJECT_SCOPES_ENFORCED && activeProjects.length > 0 && (
             <ChoiceRadio
               label="From specific projects…"
               hint={

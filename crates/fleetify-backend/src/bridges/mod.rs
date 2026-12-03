@@ -67,7 +67,7 @@ pub struct BridgeContext {
     /// this (they isolate via `home_override`).
     pub account_id: Option<String>,
     /// Tier B of the container credential strategy: the session opted in to
-    /// mounting this provider's own credential directory into the container.
+    /// copying this provider's sign-in file into the container.
     /// Ignored for host sessions. Defaults to false — it carries a host login
     /// across the boundary, so it is never implicit.
     pub container_mount_credentials: bool,

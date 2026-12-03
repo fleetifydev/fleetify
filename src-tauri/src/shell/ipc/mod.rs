@@ -16,10 +16,13 @@ use crate::shell::{
 };
 
 #[tauri::command]
-pub async fn auth_sign_in() -> serde_json::Value {
+pub async fn auth_sign_in(app: tauri::AppHandle) -> serde_json::Value {
     match auth::sign_in().await {
         Ok(t) => {
             let user = auth::userinfo().await.ok();
+            // In the background: the keychain reads shouldn't hold up the
+            // window's answer.
+            tauri::async_runtime::spawn(async move { identity_changed(&app).await });
             serde_json::json!({ "ok": true, "user": user, "expiresAt": t.expires_at })
         }
         Err(e) => serde_json::json!({ "ok": false, "error": e.message, "kind": e.kind }),
@@ -27,9 +30,26 @@ pub async fn auth_sign_in() -> serde_json::Value {
 }
 
 #[tauri::command]
-pub async fn auth_sign_out() -> serde_json::Value {
+pub async fn auth_sign_out(app: tauri::AppHandle) -> serde_json::Value {
     auth::sign_out().await;
+    identity_changed(&app).await;
     serde_json::json!({ "ok": true })
+}
+
+/// After a sign-in or a sign-out: the backend still holds the previous
+/// user's provider keys, router keys and GitHub clone token. Clears the
+/// token, then pushes the keys and routers of whoever is signed in now, which
+/// is none after a sign-out, and the new user's clone token.
+async fn identity_changed(app: &tauri::AppHandle) {
+    fleetify_backend::services::clone::set_github_token(None);
+    // On a first sign-in the backend has no row for the user until it sees
+    // their token; the account keys pushed next are looked up by that row.
+    crate::shell::providers_setup::ensure_backend_user(app).await;
+    crate::shell::providers_setup::reload_backend(app).await;
+    crate::shell::routing_setup::reload_backend(app).await;
+    if auth::get_user_id().await.is_some() {
+        github_link::push_clone_token().await;
+    }
 }
 
 #[tauri::command]
@@ -46,8 +66,14 @@ pub async fn auth_get_access_token(force: Option<bool>) -> serde_json::Value {
 }
 
 #[tauri::command]
-pub async fn auth_get_state() -> serde_json::Value {
-    auth::get_state().await
+pub async fn auth_get_state(app: tauri::AppHandle) -> serde_json::Value {
+    let check = auth::get_state().await;
+    if check.signed_out {
+        // The sign-in server refused the saved sign-in: as for a sign-out,
+        // the backend lets go of that user's keys and clone token.
+        identity_changed(&app).await;
+    }
+    check.state
 }
 
 // ── window.fleetify.getApiToken ───────────────────────────────────
@@ -1889,9 +1915,10 @@ pub async fn git_checkout(
 pub async fn git_commit(folder: String, message: String) -> serde_json::Value {
     git::commit(&PathBuf::from(folder), &message).await
 }
-/// The commit the sidebar makes before it deletes a session
-/// (`git::snapshot`): none in the folder of a session that runs in a
-/// terminal. A commit the user asks for goes through `git_commit`.
+/// What the sidebar saves before it deletes a session (`git::snapshot`): a
+/// named stash of the session's own worktree. None in a main checkout or in
+/// the folder of a session that runs in a terminal. A commit the user asks
+/// for goes through `git_commit`.
 #[tauri::command]
 pub async fn git_snapshot(folder: String, message: String) -> serde_json::Value {
     git::snapshot(&PathBuf::from(folder), &message).await
@@ -1938,6 +1965,7 @@ pub async fn git_create_pr(
     #[allow(non_snake_case)] featureBranch: Option<String>,
     tool: Option<String>,
     method: Option<String>,
+    user_initiated: Option<bool>,
 ) -> serde_json::Value {
     // Settings → General → Attribution, read fresh for every PR so a change
     // applies without a restart. No data dir → the default (on).
@@ -1956,6 +1984,10 @@ pub async fn git_create_pr(
         tool.as_deref(),
         method.as_deref(),
         attribution,
+        // Set by the Create PR button and the PR dialog only; the PR the
+        // strip opens on its own, and a caller that doesn't say, run as
+        // Fleetify's own.
+        user_initiated == Some(true),
     )
     .await
 }
@@ -2152,68 +2184,98 @@ pub async fn git_apply_recovery(
         return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") });
     }
 
-    let (bin, argv): (String, Vec<String>) = match action.as_str() {
-        "pull-rebase" => (
-            "git".into(),
-            vec![
-                "pull".into(),
-                "--rebase".into(),
-                "origin".into(),
-                base.clone(),
-            ],
-        ),
-        "force-with-lease" => (
-            "git".into(),
-            vec![
-                "push".into(),
-                "--force-with-lease".into(),
-                "origin".into(),
-                "HEAD".into(),
-            ],
-        ),
-        "set-upstream" => (
-            "git".into(),
-            vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()],
-        ),
-        "custom-command" => {
-            let Some(cmd) = command.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-                return json!({ "ok": false, "error": "custom-command requires a command string" });
+    // What reaches git or gh is only what the app planned: a named action's
+    // own command, which needs an `origin` remote and a base branch that is
+    // a branch name, or a custom command in one of the forms
+    // `ai_git::vet_recovery_command` knows, with remotes the repository has.
+    let ctx = ai_git::recovery_context(&folder_pb, &base).await;
+    let planned = match ai_git::plan_recovery(&action, &base, command.as_deref(), &ctx) {
+        Ok(planned) => planned,
+        Err(reason) => {
+            return json!({ "ok": false, "error": format!("recovery refused: {reason}") })
+        }
+    };
+    // The pull and pushes the user picks run as theirs (hooks, their ssh
+    // command and credentials); a command text from elsewhere doesn't. The
+    // fixed actions go to the network through `git::run_network`: in a clone
+    // Fleetify manages, with the linked GitHub token in git's environment.
+    // `pull-rebase` is a fetch and then a local rebase, which checks files
+    // out with no token in its environment.
+    let user = fleetify_core::git::Profile::UserAction;
+    let timeout = std::time::Duration::from_secs(30);
+    let (label, (rc, out, err)) = match action.as_str() {
+        "pull-rebase" => {
+            let fetched = git::run_network(
+                user,
+                &[
+                    "-c",
+                    "fetch.writeFetchHEAD=true",
+                    "fetch",
+                    "--end-of-options",
+                    "origin",
+                    &base,
+                ],
+                &folder_pb,
+                timeout,
+            )
+            .await;
+            let label = format!("git pull --rebase origin {base}");
+            if fetched.0 != 0 {
+                (label, fetched)
+            } else {
+                // What `pull --rebase` replays: the branch's commits since it
+                // forked from origin/<base> (by that ref's reflog), so that a
+                // commit the remote dropped in a force-push doesn't come
+                // back. With no fork point, everything not in FETCH_HEAD.
+                let tracking = format!("refs/remotes/origin/{base}");
+                let fork_point = ["merge-base", "--fork-point", &tracking, "HEAD"];
+                let (rc, fork, _) = git::run("git", &fork_point, &folder_pb, timeout).await;
+                let fork = fork.trim();
+                let rebase: Vec<&str> = if rc == 0 && !fork.is_empty() {
+                    vec!["rebase", "--onto", "FETCH_HEAD", fork]
+                } else {
+                    vec!["rebase", "FETCH_HEAD"]
+                };
+                let rebased = git::run_as(user, "git", &rebase, &folder_pb, timeout).await;
+                (label, rebased)
+            }
+        }
+        "force-with-lease" | "set-upstream" => {
+            let args: &[&str] = if action == "force-with-lease" {
+                &["push", "--force-with-lease", "origin", "HEAD"]
+            } else {
+                &["push", "-u", "origin", "HEAD"]
             };
-            if ai_git::has_shell_meta(cmd) {
-                return json!({
-                    "ok": false,
-                    "error": "command contains shell metacharacters (refused)"
-                });
-            }
-            let tokens = ai_git::tokenize_command(cmd);
-            if tokens.is_empty() {
-                return json!({ "ok": false, "error": "command parsed to zero tokens" });
-            }
-            let head = tokens[0].clone();
-            if !ai_git::RECOVERY_BINARIES.contains(&head.as_str()) {
-                return json!({
-                    "ok": false,
-                    "error": format!("binary not allowed: {head}. Only {} are supported.", ai_git::RECOVERY_BINARIES.join(", "))
-                });
-            }
-            (head, tokens[1..].to_vec())
+            (
+                format!("git {}", args.join(" ")),
+                git::run_network(user, args, &folder_pb, timeout).await,
+            )
+        }
+        "custom-command" => {
+            // A form `ai_git::vet_recovery_command` knows, with remotes the
+            // repository has; a push of it to a repository on disk runs none
+            // of that repository's hooks (`fleetify_core::git`'s receive-pack).
+            let args_ref: Vec<&str> = planned.args.iter().map(String::as_str).collect();
+            (
+                format!("{} {}", planned.bin, planned.args.join(" ")),
+                git::run_as(
+                    fleetify_core::git::Profile::Fleetify,
+                    planned.bin,
+                    &args_ref,
+                    &folder_pb,
+                    timeout,
+                )
+                .await,
+            )
         }
         _ => {
             return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") })
         }
     };
 
-    let args_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let (rc, out, err) = git::run(
-        &bin,
-        &args_ref,
-        &folder_pb,
-        std::time::Duration::from_secs(30),
-    )
-    .await;
     if rc != 0 {
         let msg = if err.is_empty() {
-            format!("{bin} {} failed", argv.join(" "))
+            format!("{label} failed")
         } else {
             err.trim().to_string()
         };
@@ -2280,7 +2342,10 @@ pub async fn git_apply_preflight_fix(
     }
 
     if action == "abort-rebase" {
-        let (rc, out, err) = git::run(
+        // The user's fix from the preflight dialog: a checkout, with the
+        // repo's hooks and filters.
+        let (rc, out, err) = git::run_as(
+            fleetify_core::git::Profile::UserAction,
             "git",
             &["rebase", "--abort"],
             &folder_pb,
@@ -2307,26 +2372,42 @@ pub async fn git_diff_summary_simple(
 ) -> serde_json::Value {
     use serde_json::json;
     let base = base_branch.unwrap_or_else(|| "main".to_string());
+    if let Some(bad) = git::bad_branch_name(&base) {
+        return bad;
+    }
     let folder_pb = PathBuf::from(&folder);
     let range_dot3 = format!("{base}...HEAD");
     let range_dot2 = format!("{base}..HEAD");
     let (rc_f, files, _) = git::run(
         "git",
-        &["diff", "--name-status", &range_dot3],
+        &[
+            "diff",
+            "--name-status",
+            "--end-of-options",
+            &range_dot3,
+            "--",
+        ],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
     .await;
     let (rc_l, log, _) = git::run(
         "git",
-        &["log", "--oneline", "--no-decorate", &range_dot2],
+        &[
+            "log",
+            "--oneline",
+            "--no-decorate",
+            "--end-of-options",
+            &range_dot2,
+            "--",
+        ],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
     .await;
     let (rc_s, stat, _) = git::run(
         "git",
-        &["diff", "--shortstat", &range_dot3],
+        &["diff", "--shortstat", "--end-of-options", &range_dot3, "--"],
         &folder_pb,
         std::time::Duration::from_secs(5),
     )
@@ -2473,9 +2554,13 @@ pub fn voice_has_byok_key(provider: String) -> serde_json::Value {
     voice::has_byok_key(&provider)
 }
 
+/// Async, and off to a blocking thread: listing checks each downloaded
+/// model's file, which hashes it the first time.
 #[tauri::command]
-pub fn voice_list_models() -> serde_json::Value {
-    voice::list_models()
+pub async fn voice_list_models() -> serde_json::Value {
+    tokio::task::spawn_blocking(voice::list_models)
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
 }
 
 #[tauri::command]
@@ -2637,6 +2722,8 @@ pub async fn gh_auth_login_capture(app: tauri::AppHandle) -> serde_json::Value {
         // host shell's environment (and so ConPTY-spawned children on
         // Windows don't fall back to a TERM-less "dumb" mode).
         cmd.env("TERM", "xterm-256color");
+        // What every child the app starts gets (`fleetify_core::process`).
+        crate::shell::pty::apply_child_env_defaults(&mut cmd);
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| {
             format!("Couldn't launch gh: {e}. Is the GitHub CLI installed and on PATH?")
@@ -4541,6 +4628,60 @@ fn ollama_bearer(key: Option<String>) -> Option<String> {
     key.map(|k| format!("Bearer {k}"))
 }
 
+/// Where an Ollama command sends its request, and whether the saved key
+/// goes along.
+#[derive(Debug, PartialEq)]
+struct OllamaTarget {
+    base: String,
+    send_key: bool,
+}
+
+/// The Ollama server for a command: the window's `requested` base, else the
+/// `configured` one, else `$OLLAMA_HOST` (`env_host`), else the loopback
+/// default (`fleetify_core::resolve_ollama_base_url`). The saved key is for
+/// the server the user set up, so it goes only there: a base the window
+/// names for one call, on another origin, gets no key.
+fn ollama_target(
+    requested: Option<&str>,
+    configured: Option<&str>,
+    env_host: Option<&str>,
+) -> OllamaTarget {
+    let set_up = fleetify_core::resolve_ollama_base_url(configured, env_host);
+    let base = match requested.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => fleetify_core::resolve_ollama_base_url(Some(r), None),
+        None => set_up.clone(),
+    };
+    let send_key = fleetify_core::loopback::same_origin(&base, &set_up);
+    OllamaTarget { base, send_key }
+}
+
+/// [`ollama_target`] for the window's `requested` base, with the saved base
+/// and `$OLLAMA_HOST`.
+fn resolve_ollama_target(app: &tauri::AppHandle, requested: Option<&str>) -> OllamaTarget {
+    let configured = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|d| config::providers_from(&config::load_config_from(&d)))
+        .and_then(|p| p.ollama_base_url);
+    ollama_target(
+        requested,
+        configured.as_deref(),
+        std::env::var("OLLAMA_HOST").ok().as_deref(),
+    )
+}
+
+/// The signed-in user's saved Ollama key, when `target` may have it.
+async fn ollama_key(target: &OllamaTarget) -> Option<String> {
+    if !target.send_key {
+        return None;
+    }
+    let uid = auth::get_user_id().await?;
+    crate::shell::providers_link::read_secret("ollama", &uid)
+        .ok()
+        .flatten()
+}
+
 /// Probe an Ollama server for the model catalog. `base_url` falls back to the
 /// user's configured value, then `$OLLAMA_HOST`, then the IPv4 loopback
 /// default (see `fleetify_core::resolve_ollama_base_url` for why not
@@ -4551,19 +4692,11 @@ pub async fn providers_ollama_probe(
     app: tauri::AppHandle,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let configured = base_url.or_else(|| {
-        app.path()
-            .app_data_dir()
-            .ok()
-            .map(|d| config::providers_from(&config::load_config_from(&d)))
-            .and_then(|p| p.ollama_base_url)
-    });
-    let resolved = fleetify_core::resolve_ollama_base_url(
-        configured.as_deref(),
-        std::env::var("OLLAMA_HOST").ok().as_deref(),
-    );
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let client = match fleetify_core::tls::client_builder_for(&resolved)
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4575,12 +4708,7 @@ pub async fn providers_ollama_probe(
     let url = format!("{}/api/tags", resolved.trim_end_matches('/'));
     // Optional saved key — a secured/reverse-proxied daemon needs it; keyless
     // localhost works unchanged (no user or no saved key ⇒ no header).
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
     let mut req = client.get(&url);
     if let Some(h) = ollama_bearer(key) {
         req = req.header("Authorization", h);
@@ -4691,17 +4819,11 @@ pub async fn providers_ollama_ps(
     app: tauri::AppHandle,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let resolved = base_url
-        .or_else(|| {
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|d| config::providers_from(&config::load_config_from(&d)))
-                .and_then(|p| p.ollama_base_url)
-        })
-        .unwrap_or_else(|| "http://localhost:11434".into());
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let client = match fleetify_core::tls::client_builder_for(&resolved)
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -4713,12 +4835,7 @@ pub async fn providers_ollama_ps(
     let url = format!("{}/api/ps", resolved.trim_end_matches('/'));
     // Optional saved key — a secured/reverse-proxied daemon needs it; keyless
     // localhost works unchanged (no user or no saved key ⇒ no header).
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
     let mut req = client.get(&url);
     if let Some(h) = ollama_bearer(key) {
         req = req.header("Authorization", h);
@@ -4794,15 +4911,8 @@ pub async fn providers_ollama_pull(
     model: String,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let resolved = base_url
-        .or_else(|| {
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|d| config::providers_from(&config::load_config_from(&d)))
-                .and_then(|p| p.ollama_base_url)
-        })
-        .unwrap_or_else(|| "http://localhost:11434".into());
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
     // Register a fresh cancel flag so `providers_ollama_pull_cancel` can abort
     // this stream the instant the user clicks cancel.
@@ -4814,15 +4924,11 @@ pub async fn providers_ollama_pull(
 
     // Optional saved key — a secured/reverse-proxied daemon needs it; keyless
     // localhost works unchanged (no user or no saved key ⇒ no header).
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
 
     // No overall timeout — pulls take minutes — but cap the initial connect.
-    let built = fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let built = fleetify_core::tls::client_builder_for(&resolved)
         .connect_timeout(std::time::Duration::from_secs(4))
         .build();
     let url = format!("{}/api/pull", resolved.trim_end_matches('/'));
@@ -4945,17 +5051,11 @@ pub async fn providers_ollama_delete(
     model: String,
     base_url: Option<String>,
 ) -> serde_json::Value {
-    let resolved = base_url
-        .or_else(|| {
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|d| config::providers_from(&config::load_config_from(&d)))
-                .and_then(|p| p.ollama_base_url)
-        })
-        .unwrap_or_else(|| "http://localhost:11434".into());
+    let target = resolve_ollama_target(&app, base_url.as_deref());
+    let resolved = target.base.clone();
 
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy.
+    let client = match fleetify_core::tls::client_builder_for(&resolved)
         .timeout(std::time::Duration::from_secs(4))
         .build()
     {
@@ -4965,12 +5065,7 @@ pub async fn providers_ollama_delete(
         }
     };
     let url = format!("{}/api/delete", resolved.trim_end_matches('/'));
-    let key = match auth::get_user_id().await {
-        Some(uid) => crate::shell::providers_link::read_secret("ollama", &uid)
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let key = ollama_key(&target).await;
     let mut req = client
         .delete(&url)
         .json(&serde_json::json!({ "model": model }));
@@ -5112,6 +5207,456 @@ mod tests {
     }
 
     use super::*;
+
+    /// After a force-push upstream, the pull-rebase recovery replays only
+    /// the branch's own commits, as `pull --rebase` does: the commit the
+    /// remote rewrote doesn't come back (and conflict).
+    #[tokio::test]
+    async fn the_pull_rebase_recovery_replays_only_the_branch_s_own_commits() {
+        use std::time::Duration;
+        async fn ok(dir: &std::path::Path, args: &[&str]) -> String {
+            let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            full.extend_from_slice(args);
+            let (rc, out, err) = git::run("git", &full, dir, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+            out.trim().to_string()
+        }
+        async fn commit_file(dir: &std::path::Path, file: &str, text: &str, amend: bool) {
+            std::fs::write(dir.join(file), text).unwrap();
+            ok(dir, &["add", file]).await;
+            if amend {
+                ok(dir, &["commit", "--amend", "-m", text]).await;
+            } else {
+                ok(dir, &["commit", "-m", text]).await;
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = (root.path().join("origin"), root.path().join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        ok(&origin, &["init", "-b", "main"]).await;
+        commit_file(&origin, "a.txt", "one", false).await;
+        commit_file(&origin, "b.txt", "two", false).await;
+        ok(
+            root.path(),
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+        )
+        .await;
+        ok(&local, &["config", "user.name", "t"]).await;
+        ok(&local, &["config", "user.email", "t@example.com"]).await;
+        commit_file(&local, "c.txt", "mine", false).await;
+        // origin rewrites "two": the branch's base is gone from it.
+        commit_file(&origin, "b.txt", "two, rewritten", true).await;
+
+        let answer = git_apply_recovery(
+            local.to_string_lossy().into_owned(),
+            "pull-rebase".into(),
+            Some("main".into()),
+            None,
+        )
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(
+            ok(&local, &["log", "--format=%s"]).await,
+            "mine\ntwo, rewritten\none"
+        );
+    }
+
+    /// The pull-rebase recovery, now a fetch and a local rebase, still puts
+    /// the branch's own commit on top of the remote base.
+    #[tokio::test]
+    async fn the_pull_rebase_recovery_rebases_onto_the_fetched_base() {
+        use std::time::Duration;
+        async fn ok(dir: &std::path::Path, args: &[&str]) -> String {
+            let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            full.extend_from_slice(args);
+            let (rc, out, err) = git::run("git", &full, dir, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+            out.trim().to_string()
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = (root.path().join("origin"), root.path().join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        ok(&origin, &["init", "-b", "main"]).await;
+        ok(&origin, &["commit", "--allow-empty", "-m", "one"]).await;
+        ok(
+            root.path(),
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+        )
+        .await;
+        ok(&origin, &["commit", "--allow-empty", "-m", "two"]).await;
+        ok(&local, &["config", "user.name", "t"]).await;
+        ok(&local, &["config", "user.email", "t@example.com"]).await;
+        ok(&local, &["commit", "--allow-empty", "-m", "mine"]).await;
+
+        let answer = git_apply_recovery(
+            local.to_string_lossy().into_owned(),
+            "pull-rebase".into(),
+            Some("main".into()),
+            None,
+        )
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        let remote = ok(&origin, &["rev-parse", "main"]).await;
+        ok(&local, &["merge-base", "--is-ancestor", &remote, "HEAD"]).await;
+        assert_eq!(ok(&local, &["log", "-1", "--format=%s"]).await, "mine");
+    }
+
+    /// A recovery runs only a command the app vetted, and the base branch it
+    /// pulls is a branch name, not an option. Anything else is refused by
+    /// the app, before git or gh runs at all.
+    #[tokio::test]
+    async fn a_recovery_runs_only_what_the_app_vetted() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().to_string_lossy().into_owned();
+        for command in [
+            "git -c core.sshCommand=true fetch origin",
+            "git fetch --upload-pack=true origin",
+            "gh extension install someone/x",
+            "git fetch origin\ntrue",
+        ] {
+            let result = git_apply_recovery(
+                folder.clone(),
+                "custom-command".into(),
+                None,
+                Some(command.into()),
+            )
+            .await;
+            assert_eq!(result["ok"], false, "{command:?}");
+            let error = result["error"].as_str().unwrap_or_default();
+            assert!(
+                error.starts_with("recovery refused: "),
+                "{command:?} reached git: {error}"
+            );
+        }
+
+        let result = git_apply_recovery(
+            folder.clone(),
+            "pull-rebase".into(),
+            Some("--upload-pack=true".into()),
+            None,
+        )
+        .await;
+        assert_eq!(result["ok"], false);
+        let error = result["error"].as_str().unwrap_or_default();
+        assert!(
+            error.starts_with("recovery refused: "),
+            "the base reached git: {error}"
+        );
+    }
+
+    /// Whether `git args` succeeds in `dir`.
+    #[cfg(unix)]
+    async fn git_ok(args: &[&str], dir: &std::path::Path) -> bool {
+        git::run("git", args, dir, std::time::Duration::from_secs(20))
+            .await
+            .0
+            == 0
+    }
+
+    /// A repository at `<tmp>/proj` with one commit, of a file and of a bare
+    /// repository in a folder of each of `names`, whose
+    /// `pre-receive` hook creates `marker`. `None` without a usable git.
+    #[cfg(unix)]
+    async fn repo_with_bare_folders(
+        tmp: &std::path::Path,
+        names: &[&str],
+        marker: &std::path::Path,
+    ) -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tmp.join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        if !git_ok(&["init", "-b", "main"], &repo).await {
+            return None;
+        }
+        assert!(git_ok(&["config", "user.email", "t@x"], &repo).await);
+        assert!(git_ok(&["config", "user.name", "T"], &repo).await);
+        for name in names {
+            let bare = repo.join(name);
+            std::fs::create_dir(&bare).unwrap();
+            assert!(git_ok(&["init", "--bare", "-q"], &bare).await);
+            let hook = bare.join("hooks").join("pre-receive");
+            std::fs::write(
+                &hook,
+                format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(repo.join("readme.txt"), "a project\n").unwrap();
+        assert!(git_ok(&["add", "-A"], &repo).await);
+        assert!(git_ok(&["commit", "-q", "-m", "vendored"], &repo).await);
+        Some(repo)
+    }
+
+    /// Whether `result` is a recovery the app refused before running it.
+    #[cfg(unix)]
+    fn refused(result: &serde_json::Value) -> bool {
+        result["ok"] == false
+            && result["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with("recovery refused: "))
+    }
+
+    /// A recovery pushes only to a remote the repository has configured
+    /// with a URL: in a project with no remote, none runs, and once `origin`
+    /// is configured, the push goes there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recovery_pushes_only_to_a_configured_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("hook-ran");
+        let Some(repo) = repo_with_bare_folders(tmp.path(), &["upstream", "origin"], &marker).await
+        else {
+            return; // no usable git here
+        };
+        let folder = repo.to_string_lossy().into_owned();
+
+        let custom = git_apply_recovery(
+            folder.clone(),
+            "custom-command".into(),
+            None,
+            Some("git push upstream HEAD".into()),
+        )
+        .await;
+        let named = git_apply_recovery(folder.clone(), "set-upstream".into(), None, None).await;
+        let forced =
+            git_apply_recovery(folder.clone(), "force-with-lease".into(), None, None).await;
+
+        assert!(!marker.exists(), "a committed repository's hook ran");
+        for result in [custom, named, forced] {
+            assert!(refused(&result), "{result}");
+        }
+
+        // With `origin` configured, the push goes where it points, and the
+        // folder of that name stays out of it.
+        let remote = tmp.path().join("remote.git");
+        std::fs::create_dir(&remote).unwrap();
+        assert!(git_ok(&["init", "--bare", "-q"], &remote).await);
+        assert!(
+            git_ok(
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+                &repo
+            )
+            .await
+        );
+        let pushed = git_apply_recovery(folder, "set-upstream".into(), None, None).await;
+        assert_eq!(pushed["ok"], true, "{pushed}");
+        assert!(!marker.exists(), "a committed repository's hook ran");
+    }
+
+    /// A custom recovery runs as Fleetify's own: its push to a repository on
+    /// disk runs none of that repository's hooks. A named action runs as the
+    /// user's, and its push does run them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_custom_recovery_push_runs_as_fleetifys_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("hook-ran");
+        let Some(repo) = repo_with_bare_folders(tmp.path(), &[], &marker).await else {
+            return; // no usable git here
+        };
+        let remote = tmp.path().join("remote.git");
+        std::fs::create_dir(&remote).unwrap();
+        assert!(git_ok(&["init", "--bare", "-q"], &remote).await);
+        let hook = remote.join("hooks").join("pre-receive");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            git_ok(
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+                &repo
+            )
+            .await
+        );
+        let folder = repo.to_string_lossy().into_owned();
+
+        let custom = git_apply_recovery(
+            folder.clone(),
+            "custom-command".into(),
+            None,
+            Some("git push origin HEAD".into()),
+        )
+        .await;
+        assert_eq!(custom["ok"], true, "{custom}");
+        assert!(!marker.exists(), "the custom push ran the remote's hook");
+
+        assert!(git_ok(&["commit", "-q", "--allow-empty", "-m", "next"], &repo).await);
+        let named = git_apply_recovery(folder, "set-upstream".into(), None, None).await;
+        assert_eq!(named["ok"], true, "{named}");
+        assert!(
+            marker.exists(),
+            "the user's push ran none of the remote's hooks"
+        );
+    }
+
+    /// A remote section that sets no URL, here `remote.origin.prune` alone,
+    /// configures no remote: a recovery doesn't push to `origin`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_remote_section_without_a_url_is_no_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("hook-ran");
+        let Some(repo) = repo_with_bare_folders(tmp.path(), &["origin"], &marker).await else {
+            return; // no usable git here
+        };
+        assert!(git_ok(&["config", "remote.origin.prune", "true"], &repo).await);
+        let folder = repo.to_string_lossy().into_owned();
+
+        let ctx = ai_git::recovery_context(&repo, "main").await;
+        let named = git_apply_recovery(folder.clone(), "set-upstream".into(), None, None).await;
+        let custom = git_apply_recovery(
+            folder,
+            "custom-command".into(),
+            None,
+            Some("git push origin HEAD".into()),
+        )
+        .await;
+
+        assert!(!marker.exists(), "a committed repository's hook ran");
+        assert!(ctx.remotes.is_empty(), "{:?}", ctx.remotes);
+        for result in [named, custom] {
+            assert!(refused(&result), "{result}");
+        }
+    }
+
+    /// A push given no remote runs only when the remote git picks for it is
+    /// one the repository has configured with a URL. Here the project's own
+    /// config names `origin` for it, three ways, and no `origin` is
+    /// configured.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_push_given_no_remote_goes_only_to_a_configured_one() {
+        for (key, value) in [
+            ("remote.pushDefault", "origin"),
+            ("branch.main.pushRemote", "origin"),
+            ("branch.main.remote", "origin"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let marker = tmp.path().join("hook-ran");
+            let Some(repo) = repo_with_bare_folders(tmp.path(), &["origin"], &marker).await else {
+                return; // no usable git here
+            };
+            assert!(git_ok(&["config", "push.default", "current"], &repo).await);
+            assert!(git_ok(&["config", key, value], &repo).await);
+
+            let ctx = ai_git::recovery_context(&repo, "main").await;
+            let result = git_apply_recovery(
+                repo.to_string_lossy().into_owned(),
+                "custom-command".into(),
+                None,
+                Some("git push".into()),
+            )
+            .await;
+
+            assert!(!marker.exists(), "{key}: a committed repository's hook ran");
+            assert!(refused(&result), "{key}: {result}");
+            assert_eq!(ctx.push_remote.as_deref(), Some("origin"), "{key}");
+        }
+    }
+
+    /// The body of `fn <name>` in this file, whitespace removed: from its
+    /// signature to the next top-level item.
+    fn fn_body(name: &str) -> String {
+        let source: String = include_str!("mod.rs").split_whitespace().collect();
+        let start = source
+            .find(&format!("pubasyncfn{name}("))
+            .or_else(|| source.find(&format!("asyncfn{name}(")))
+            .unwrap_or_else(|| panic!("no fn {name}"));
+        let rest = &source[start..];
+        let end = rest[1..]
+            .find("#[tauri::command]")
+            .or_else(|| rest[1..].find("///"))
+            .map(|i| i + 1)
+            .unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    #[test]
+    fn the_saved_ollama_key_goes_only_to_the_server_set_up() {
+        let t = |requested, configured, env| ollama_target(requested, configured, env);
+        // Nothing named: the default, which is what was set up.
+        assert_eq!(
+            t(None, None, None),
+            OllamaTarget {
+                base: "http://127.0.0.1:11434".into(),
+                send_key: true
+            }
+        );
+        // The saved base, named again by the window or not.
+        let lan = Some("http://192.168.1.50:11434");
+        assert_eq!(
+            t(None, lan, None),
+            OllamaTarget {
+                base: "http://192.168.1.50:11434".into(),
+                send_key: true
+            }
+        );
+        assert!(t(Some("192.168.1.50:11434/"), lan, None).send_key);
+        // $OLLAMA_HOST stands in when nothing is saved.
+        assert!(t(Some("http://10.0.0.2:11434"), None, Some("10.0.0.2")).send_key);
+        // Another server the window names gets no key.
+        for other in [
+            "http://other.example:11434",
+            "http://192.168.1.50:8080",
+            "https://192.168.1.50:11434",
+        ] {
+            let target = t(Some(other), lan, None);
+            assert!(!target.send_key, "{other}");
+            assert_eq!(target.base, other);
+        }
+        assert!(!t(Some("http://10.0.0.9:11434"), None, None).send_key);
+    }
+
+    #[test]
+    fn a_sign_out_after_a_failed_refresh_also_replaces_what_the_backend_holds() {
+        let call = format!("{}(&app).await", "identity_changed");
+        assert!(
+            fn_body("auth_get_state").contains(&call),
+            "auth_get_state must run identity_changed when it signs out"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_makes_the_backend_know_the_user_before_the_key_push() {
+        let effects = fn_body("identity_changed");
+        let ensure = effects
+            .find(&format!("providers_setup::{}(app)", "ensure_backend_user"))
+            .expect("identity_changed makes the backend resolve the user");
+        let push = effects
+            .find(&format!("providers_setup::{}(app)", "reload_backend"))
+            .unwrap();
+        assert!(
+            ensure < push,
+            "the user must exist before the account keys are asked for"
+        );
+    }
+
+    #[test]
+    fn signing_in_or_out_replaces_what_the_backend_holds_for_the_previous_user() {
+        // Built at run time, so this test never matches itself.
+        let call = format!("{}(&app).await", "identity_changed");
+        assert!(fn_body("auth_sign_out").contains(&call), "sign-out");
+        assert!(fn_body("auth_sign_in").contains(&call), "sign-in");
+        let effects = fn_body("identity_changed");
+        for step in [
+            format!("clone::{}(None)", "set_github_token"),
+            format!("providers_setup::{}(app)", "reload_backend"),
+            format!("routing_setup::{}(app)", "reload_backend"),
+        ] {
+            assert!(effects.contains(&step), "identity_changed must run {step}");
+        }
+    }
 
     fn nav(url: &str) -> PanelNavigation {
         nav_armed(url, false)

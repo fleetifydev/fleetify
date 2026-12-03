@@ -10,6 +10,10 @@ fleetify-core = { workspace = true, features = ["tokio", "tls"] }
 tokio.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 axum.workspace = true
+# `serve_connections`: axum's own `serve` sets no timer, so it has no header
+# read timeout. Both are already in the tree through axum, with these features.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -101,6 +105,10 @@ winreg = "0.55"
 test-util = []
 
 [dev-dependencies]
+# The same crate, plus `git::trap` for the tests that check the backend's git
+# calls, and the guard that keeps the tests' helper runs out of the
+# developer's own Fleetify home (`fleetify_core::helper_cwd`).
+fleetify-core = { workspace = true, features = ["tokio", "tls", "test-support", "test-pinned-home"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rsa = { version = "0.9", features = ["pem"] }
 # ES256 and EdDSA test keys for tests/auth_jwt.rs: the ring that jsonwebtoken

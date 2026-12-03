@@ -22,7 +22,6 @@ vi.mock("@/components/onboarding/splash-screen", async () => {
   };
 });
 vi.mock("@/components/onboarding/welcome-screen", () => ({ WelcomeScreen: () => <p>welcome</p> }));
-vi.mock("@/components/onboarding/setup-screen", () => ({ SetupScreen: () => null }));
 vi.mock("@/components/onboarding/onboarding-chat", () => ({
   OnboardingChat: () => <p>onboarding</p>,
 }));

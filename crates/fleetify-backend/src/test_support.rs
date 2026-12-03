@@ -73,6 +73,36 @@ impl PinnedHome {
     }
 }
 
+/// `FLEETIFY_HOME` pinned to a temp folder of the test's own while it lives,
+/// for a test that runs code which makes something in Fleetify's home (the
+/// helper folder a helper CLI run starts in): never the developer's own.
+/// Hold [`home_lock`] from before it is made until after it is dropped.
+pub struct PinnedFleetifyHome {
+    // Declared first, so it is dropped first: the variable comes back before
+    // the folder goes.
+    _restore: RestoreEnv,
+    dir: tempfile::TempDir,
+}
+
+impl PinnedFleetifyHome {
+    // Made on purpose, for the test's own lifetime: no `Default`.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let restore = RestoreEnv::saving(&["FLEETIFY_HOME"]);
+        std::env::set_var("FLEETIFY_HOME", dir.path());
+        Self {
+            _restore: restore,
+            dir,
+        }
+    }
+
+    /// The folder `FLEETIFY_HOME` names meanwhile.
+    pub fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+}
+
 /// The id of the user [`me`] is.
 pub const ME: &str = "user-me";
 
@@ -162,8 +192,9 @@ impl std::io::Write for CaptureWriter {
 }
 
 /// A stand-in `claude` for tests of the code that starts the CLI: a shell
-/// script that says which process it is and what its environment holds,
-/// then waits until the test lets it finish. So a test can look at what
+/// script that says which process it is, what its environment holds, which
+/// folder it started in and what arguments it got, then waits until the test
+/// lets it finish. So a test can look at what
 /// holds while the CLI runs.
 ///
 /// It is a file named `claude` in a folder of its own ([`Self::bin_dir`]).
@@ -190,14 +221,17 @@ impl StandInClaude {
         std::fs::write(dir.path().join("last-words"), last_words).expect("the last words");
         // The pid is written under another name first, so a reader never
         // sees the file half-written. The names of the variables in the
-        // environment come before it, without their values, and so does
-        // where the script's stderr goes, where the system says (Linux).
+        // environment come before it, without their values, and so do the
+        // folder it started in, its arguments, one a line, and where the
+        // script's stderr goes, where the system says (Linux).
         // Each run then adds its pid to `runs`, so a test can count them.
         // That line redirects nothing: dash would apply a redirection to
         // the shell itself while the command runs, and so to what it reads.
         let script = format!(
             "#!/bin/sh\n\
              env | sed 's/=.*//' > '{dir}/env'\n\
+             pwd -P > '{dir}/cwd'\n\
+             for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > '{dir}/args'\n\
              [ -e /proc/$$/fd/2 ] && readlink /proc/$$/fd/2 > '{dir}/stderr'\n\
              echo $$ > '{dir}/pid.tmp' && mv '{dir}/pid.tmp' '{dir}/pid'\n\
              echo $$ >> '{dir}/runs'\n\
@@ -227,14 +261,25 @@ impl StandInClaude {
         self.bin_dir().join("claude")
     }
 
+    /// The folder [`Self::on_path`] pins `FLEETIFY_HOME` to.
+    pub fn fleetify_home(&self) -> std::path::PathBuf {
+        self.dir.path().join("fleetify-home")
+    }
+
     /// Put the script first on `PATH`, until what this returns is dropped.
     /// Hold [`home_lock`] from before the call until after that drop.
+    ///
+    /// `FLEETIFY_HOME` names [`Self::fleetify_home`] meanwhile: the code
+    /// that starts the CLI may make things in Fleetify's home (a helper run
+    /// makes the folder it starts in), and never in the developer's.
     pub fn on_path(&self) -> RestorePath {
+        let restore = RestoreEnv::saving(&["PATH", "FLEETIFY_HOME"]);
         let before = std::env::var_os("PATH");
         let mut dirs = vec![self.bin_dir()];
         dirs.extend(std::env::split_paths(before.as_deref().unwrap_or_default()));
         std::env::set_var("PATH", std::env::join_paths(dirs).expect("a PATH"));
-        RestorePath(before)
+        std::env::set_var("FLEETIFY_HOME", self.fleetify_home());
+        RestorePath { _restore: restore }
     }
 
     /// The process id of the script, once it runs. Panics when it hasn't
@@ -286,6 +331,24 @@ impl StandInClaude {
         Some(target.trim().to_string()).filter(|target| !target.is_empty())
     }
 
+    /// The folder the script was started in, links resolved. Read once it
+    /// runs ([`Self::pid`]).
+    pub fn cwd(&self) -> std::path::PathBuf {
+        let cwd = std::fs::read_to_string(self.dir.path().join("cwd"))
+            .expect("the stand-in wrote its folder");
+        std::path::PathBuf::from(cwd.trim_end_matches('\n'))
+    }
+
+    /// The arguments the script was started with, one a line. Read once it
+    /// runs ([`Self::pid`]).
+    pub fn args(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("args"))
+            .expect("the stand-in wrote its arguments")
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
     /// The names of the variables the script was started with. Read once
     /// it runs ([`Self::pid`]).
     pub fn env_names(&self) -> Vec<String> {
@@ -297,16 +360,36 @@ impl StandInClaude {
     }
 }
 
-/// Puts `PATH` back as it was when dropped ([`StandInClaude::on_path`]).
+/// Puts `PATH` and `FLEETIFY_HOME` back as they were when dropped
+/// ([`StandInClaude::on_path`]).
 #[cfg(unix)]
-pub struct RestorePath(Option<std::ffi::OsString>);
+pub struct RestorePath {
+    _restore: RestoreEnv,
+}
 
-#[cfg(unix)]
-impl Drop for RestorePath {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Code that starts a stand-in `claude` may make things in Fleetify's
+    /// home: a helper run makes the folder it starts in. So while the
+    /// stand-in is on PATH, `FLEETIFY_HOME` names a folder of its own, never
+    /// the developer's home, and both come back as they were after.
+    #[test]
+    fn the_stand_in_on_path_pins_fleetify_home_too() {
+        let _env = home_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let before = (std::env::var_os("PATH"), std::env::var_os("FLEETIFY_HOME"));
+        let cli = StandInClaude::new("");
+
+        let path = cli.on_path();
+        let pinned = std::env::var_os("FLEETIFY_HOME").map(std::path::PathBuf::from);
+        drop(path);
+
+        assert_eq!(pinned, Some(cli.fleetify_home()));
+        assert!(cli.fleetify_home().starts_with(cli.dir.path()));
+        assert_eq!(
+            (std::env::var_os("PATH"), std::env::var_os("FLEETIFY_HOME")),
+            before
+        );
     }
 }

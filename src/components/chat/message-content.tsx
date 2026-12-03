@@ -31,6 +31,7 @@ import { highlightToHtml, highlightLines, langFromPath } from "@/lib/shiki";
 import { folderName } from "@/lib/utils";
 import { humanizeToolName, parseServerTool } from "@/lib/tool-names";
 import { useServerNames } from "@/stores/remote-store";
+import { resolveInsideFolders } from "@/lib/path-scope";
 
 /* ── Shiki-backed highlighter hook ──
    Streams plain text through Shiki on mount → returns HTML string the
@@ -634,12 +635,33 @@ function DiffView({ fpath, oldText, newText }: {
   );
 }
 
+/** The folders of the session a message belongs to: the split pane's own
+ *  session, else the active one. Its worktree first, then its project
+ *  folder. Empty without a session. */
+function useSessionFolders(): string[] {
+  const paneSid = usePaneSessionId();
+  const worktree = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.worktree_path ?? "");
+  const project = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.project_path ?? "");
+  return useMemo(() => [worktree, project].filter(Boolean), [worktree, project]);
+}
+
 /** Lazily read + preview a file's content inside a Read tool card when the
  *  agent didn't surface the read output itself (e.g. Claude Code, which shows
  *  "Read main.py" but doesn't echo the file body in its stream). Fetches via
  *  the backend `/api/fs/file` endpoint and renders a Shiki-highlighted preview
- *  matching the card style. Silent (renders nothing) if the file can't be read. */
+ *  matching the card style. Silent (renders nothing) if the file can't be read.
+ *
+ *  Only for a file inside the session's folders: the agent can name any
+ *  path, and this read is the app's, not the agent's. The caller mounts it
+ *  only once the agent's read has succeeded. */
 function ReadFilePreview({ filePath }: { filePath: string }) {
+  const folders = useSessionFolders();
+  const target = resolveInsideFolders(filePath, folders);
+  if (target == null) return null;
+  return <ScopedReadFilePreview filePath={target} />;
+}
+
+function ScopedReadFilePreview({ filePath }: { filePath: string }) {
   const [content, setContent] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -748,9 +770,11 @@ function renderToolDetail(
   toolName: string,
   input: Record<string, unknown>,
   output?: string,
-  _isError?: boolean,
+  isError?: boolean,
+  done?: boolean,
 ) {
-  void _isError; // surfaced via the row's "failed" badge — body stays neutral
+  // isError is surfaced via the row's "failed" badge; the body stays neutral,
+  // except that a failed read gets no preview of the file.
 
   // Bash: Claude-Desktop-style card — "Bash" header, `$ <command>`
   // and optional `<stdout>` below a hairline. Shell wrapper is
@@ -841,7 +865,9 @@ function renderToolDetail(
       }
       return withOutput(pathHead);
     }
-    if (toolName === "Read" || toolName === "View") {
+    // The agent's read succeeded but its output carried no file body: the
+    // app reads the file itself, for a preview.
+    if ((toolName === "Read" || toolName === "View") && done && !isError) {
       return (
         <>
           {pathHead}
@@ -1322,7 +1348,7 @@ export const MarkdownBody = React.memo(MarkdownBodyInner, (prev, next) => prev.t
    with a small chevron. Click to expand into the detail card
    (`renderToolDetail` paints the actual Bash/Edit/etc. card body)
    plus the tool's output (stdout / stderr / file contents). */
-function ToolCallRow({ toolName, toolKind, input, output, isError, forceOpen }: {
+function ToolCallRow({ toolName, toolKind, input, output, isError, done, forceOpen }: {
   toolName: string;
   toolKind?: string;
   input: Record<string, unknown>;
@@ -1330,6 +1356,8 @@ function ToolCallRow({ toolName, toolKind, input, output, isError, forceOpen }: 
    *  while the tool is still running, populated once it returns. */
   output?: string;
   isError?: boolean;
+  /** Whether the matching tool_result block has arrived. */
+  done?: boolean;
   /** When true, the row's expandable detail section is locked
    *  open. Driven by Verbose transcript view — the user wants
    *  to see every tool's raw payload without clicking each row. */
@@ -1422,7 +1450,7 @@ function ToolCallRow({ toolName, toolKind, input, output, isError, forceOpen }: 
             background: "var(--sidebar)",
             overflow: "hidden",
           }}>
-            {renderToolDetail(toolName, input, output, isError)}
+            {renderToolDetail(toolName, input, output, isError, done)}
           </div>
         </div>
       </div>
@@ -1564,6 +1592,7 @@ function ToolGroup({ tools, results, forceOpen, dropTools }: {
         input={t.input || {}}
         output={result?.output}
         isError={result?.is_error}
+        done={result !== undefined}
         forceOpen={forceOpen}
       />
     );
@@ -1680,6 +1709,7 @@ function ToolGroup({ tools, results, forceOpen, dropTools }: {
                   input={t.input || {}}
                   output={result?.output}
                   isError={result?.is_error}
+                  done={result !== undefined}
                   forceOpen={forceOpen}
                 />
               );
@@ -3621,6 +3651,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
                 input={tb.input}
                 output={completedResults[tb.tool_id]?.output}
                 isError={completedResults[tb.tool_id]?.is_error}
+                done={completedResults[tb.tool_id] !== undefined}
                 forceOpen={forceToolOpen}
               />
             );

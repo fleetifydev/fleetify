@@ -194,10 +194,13 @@ pub fn init(app: &AppHandle) -> Option<WorkerGuard> {
 
 /// The non-blocking writer into today's log file in `log_dir`, and the
 /// guard that keeps its flush thread alive. `None` when the folder can't be
-/// created or written: the log then goes to stderr only.
+/// created, made private (mode 0700 on Unix: the logs name projects,
+/// sessions and errors) or written: the log then goes to stderr only. A
+/// folder that belongs to someone else, such as one squatted in the shared
+/// temp folder this falls back to, can't be made private.
 fn file_writer(log_dir: &Path) -> Option<(NonBlocking, WorkerGuard)> {
-    if let Err(e) = fs::create_dir_all(log_dir) {
-        eprintln!("[logging] mkdir {log_dir:?} failed: {e} — file logging disabled");
+    if let Err(e) = fleetify_core::private_fs::ensure_private_dir(log_dir) {
+        eprintln!("[logging] preparing {log_dir:?} failed: {e} — file logging disabled");
         return None;
     }
     match file_appender(log_dir) {
@@ -687,6 +690,41 @@ mod tests {
         assert!(
             file_writer(&log_dir).is_none(),
             "no log file can be opened, so the log goes to stderr only"
+        );
+    }
+
+    /// The log folder is the user's alone: made 0700, or tightened to it.
+    #[cfg(unix)]
+    #[test]
+    fn the_log_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let fresh = parent.path().join("fresh");
+        let (_writer, _guard) = file_writer(&fresh).expect("a writable folder gets a file");
+        assert_eq!(mode(&fresh), 0o700);
+        let open = parent.path().join("open");
+        fs::create_dir(&open).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+        let (_writer, _guard) = file_writer(&open).expect("a writable folder gets a file");
+        assert_eq!(mode(&open), 0o700);
+    }
+
+    /// A log folder kept elsewhere behind a symlink is tightened where it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_log_folder_is_tightened_where_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::tempdir().unwrap();
+        let elsewhere = parent.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = parent.path().join("logs");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let (_writer, _guard) = file_writer(&link).expect("a writable folder gets a file");
+        assert_eq!(
+            fs::metadata(&elsewhere).unwrap().permissions().mode() & 0o777,
+            0o700
         );
     }
 

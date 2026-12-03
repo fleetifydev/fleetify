@@ -39,7 +39,7 @@ Four stdio JSON-RPC 2.0 MCP servers, each a workspace crate emitting a
 |---|---|---|---|
 | `crates/memory-mcp` | `fleet-memory-mcp` | `remember(title, content, kind?)`, `recall(query?, limit?)` | Project-scoped long-term memory that survives across sessions. Reads and writes its session's memory through `GET`/`POST /api/internal/memory`, with the internal secret and its session id (the window's `/api/sessions/{id}/memory` needs the per-run API token, which a sidecar never holds). |
 | `crates/dispatch-mcp` | `fleet-dispatch-mcp` | `dispatch_to_agent(agent, task)` | Agent-to-agent task routing without returning to the user. Rate-limited (5 / 60 s / session); self-dispatch refused. POSTs `/api/internal/dispatch`. |
-| `crates/reveng-mcp` | `fleet-reveng-mcp` | `fetch_url`, `discover_assets`, `find_endpoints`, `save_asset` | Reverse-engineering toolkit (scrape + asset/endpoint discovery). Pure-local; writes under `<project>/.fleetify/reveng-assets/`. |
+| `crates/reveng-mcp` | `fleet-reveng-mcp` | `fetch_url`, `discover_assets`, `find_endpoints`, `save_asset` | Reverse-engineering toolkit (scrape + asset/endpoint discovery). Fetches reach public addresses only (see below); writes under `<project>/.fleetify/reveng-assets/`. |
 | `crates/browser-mcp` | `fleet-browser-mcp` | `navigate`, `read_page`, `click`, `fill`, `inspect`, `back`, `forward`, `reload`, `screenshot`, `eval` | Browser automation. Owns no browser: it forwards each call to the backend's shared browser service (`POST /api/internal/browser/action`), so the agent and the user's Browser panel drive the same page. Headless Chromium starts on the first call. |
 | _(in-process, no binary)_ | HTTP `/api/internal/mcp/permission/{sid}` | `permission_prompt(tool_name, input)` | Claude-CLI permission gate (`--permission-prompt-tool`), served **in-process over HTTP** by the backend — not a sidecar binary. Claude connects with the session id in the URL + an `Authorization: Bearer <internal-secret>`. Wired only by the Claude bridge. |
 
@@ -62,6 +62,19 @@ Fleetify's own sidecars.
 
 Exposed to the model as `mcp__<server>__<tool>`, e.g.
 `mcp__fleet_memory__remember`, `mcp__fleet_dispatch__dispatch_to_agent`.
+
+**`fleet-reveng-mcp`'s fetches** (`fetch_url`, `discover_assets`) go to http
+and https URLs on public addresses only. A name must resolve to public
+addresses alone; the check runs in the sidecar's own DNS resolver, for the
+addresses it then dials, and again on every redirect. No proxy is used.
+`FLEETIFY_REVENG_ALLOW_LOCAL=1` in the sidecar's environment also allows
+loopback and private addresses, for a site on your machine or network.
+Link-local addresses (`169.254.0.0/16`, `fe80::/10`) and the cloud metadata
+addresses outside that range (`fd00:ec2::254`, `100.100.100.200`,
+`192.0.0.192`) are refused either way. A refused fetch tells the model only that
+the address isn't public; the setting is for you to choose, not for the model
+to ask about. The address rules live in
+`fleetify_core::net`, shared with the plugin icon fetcher.
 
 **Known issues:**
 
@@ -158,13 +171,19 @@ REST endpoint (`bridges/openai_compat.rs`), a different provider with no MCP pat
 
 ## 5. Resolving the sidecar binaries
 
-`mcp_registry::resolve_builtin_path(basename)` resolves a `fleet-*-mcp` binary at
-runtime, in order:
+`mcp_registry::resolve_builtin_sidecar(basename)` resolves a `fleet-*-mcp` binary
+at runtime, in order:
 
 1. **Beside the running executable** — `current_exe()`'s dir (the Tauri bundle
    layout, where `fleetify-app(.exe)` and the `fleet-*-mcp(.exe)` ship together).
-2. **`which::which(basename)`** — PATH (honors `PATHEXT` on Windows).
-3. **Bare basename** — last-resort fallback (errors at spawn if not on PATH).
+2. Debug builds only: **`which::which(basename)`** — PATH (honors `PATHEXT` on
+   Windows).
+3. Debug builds only: **bare basename** — the resolver's last answer, which
+   `builtin_sidecar_config` refuses because it isn't an absolute path.
+
+A release build looks beside its executable and nowhere else. In any build, a
+sidecar that isn't found is left out of the session's MCP servers rather than
+started by bare name, which the agent CLI would look up on its own PATH.
 
 Because each worktree builds its own `target/`, every dev instance resolves its
 own copy of the sidecars — no cross-instance conflict. The release sidecar set is
@@ -177,10 +196,34 @@ asserted by `npm run check:sidecars` (the drift guard CI runs), which compares
 ## 6. Secrets for remote (OAuth) MCP servers
 
 `services/mcp_secrets.rs` holds per-server OAuth tokens
-(`access_token`/`refresh_token`/`expires_at`/`extra`). `build_merged_map` calls
-`mcp_secrets::get(name)` and `splice_oauth` injects `Authorization: Bearer <token>`
+(`access_token`/`refresh_token`/`expires_at`/`binding`/`extra`). `build_merged_map`
+calls `mcp_secrets::get(name)` and `splice_oauth` injects `Authorization: Bearer <token>`
 into that server's `headers`. The OAuth (PKCE) flow + signout live behind
 `/api/mcp/servers/{name}/auth/*`.
+
+A token is **bound** to where it was issued: `binding.server_origin` (the
+server URL's origin) and `binding.token_url`. It is sent only to a server whose
+URL has that origin, and refreshed only at that token endpoint; otherwise the
+server shows as needing sign-in. Tokens stored before bindings existed are bound
+once at startup to the server their name points at then; one whose server is
+gone, or whose name a plugin owns, stays unbound and is never sent. Deleting a
+server deletes its token.
+
+Discovery (`mcp_oauth_discovery.rs`) checks that the protected-resource
+metadata's `resource` names the server (RFC 9728 §3.3) and that the
+authorization-server metadata's `issuer` is that server (RFC 8414 §3.3). Every
+URL it uses must be https; plain http is allowed only to this computer, and only
+for a server the user added rather than a plugin. Its client, and the token
+client, follow no redirect. A plugin's server always signs in through discovery,
+never through an `oauth` block.
+
+Server names must match `[A-Za-z0-9_-]{1,64}`: Codex's config splices them into
+dotted keys. The registry refuses other names for new entries (an existing
+entry can still be updated), and a plugin's are refused at install. A user's
+entry stored under another name by an older build stays in the JSON configs
+(Claude, ACP, the SDK, agy), where the name is a plain key, but is left out of
+Codex's; the MCP list shows a warning to remove it and add it again under a
+valid name. A plugin's entry with such a name is left out everywhere.
 
 ---
 

@@ -15,7 +15,8 @@ installing a release.
 release build serves the UI from files embedded in the binary, on the
 same origin and under a Content-Security-Policy, so there's no CORS in
 prod and no port forwarding anywhere. A debug build loads the UI from the
-Vite dev server.
+Vite dev server, which sends it with the same policy plus what hot reload
+needs (`src/lib/dev-csp.ts`).
 
 ```
 fleetify-app (single Tauri binary)
@@ -163,6 +164,15 @@ clients may send an `Origin`.
 
 [INSTALL.md](INSTALL.md#remove-your-data) gives the exact folders on each OS,
 logs included.
+
+On macOS and Linux the data folder, its `clones/` and `accounts/` folders and
+the log folder are private to your user (mode 0700), and the databases and
+their `-wal`/`-shm` files are 0600. Startup tightens a folder or database an
+older version created with wider permissions. The data folder and the sessions
+database are tightened where they are when you keep them elsewhere behind a
+symlink; any other symlink inside the data folder is left as it is. A
+filesystem that refuses the change keeps its modes, and a folder owned by
+another user isn't used for logs.
 
 ## Troubleshooting
 

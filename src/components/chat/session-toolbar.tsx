@@ -1556,7 +1556,7 @@ function ContainerChip({
   return (
     <Chip
       onClick={onOpenPicker}
-      title={mountsCredentials ? `${title} Your credentials are mounted into it.` : title}
+      title={mountsCredentials ? `${title} A copy of your sign-in is inside it.` : title}
     >
       <span
         data-testid="container-chip"

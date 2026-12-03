@@ -53,6 +53,7 @@ async fn ws_sessions_subscribe_and_ping() {
 
     let origin = format!("http://127.0.0.1:{}", jaddr.port());
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    common::pin_fleetify_home();
     std::env::set_var("FLEETIFY_ISSUER", &origin);
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
     // The terminal sessions poller stays off: it would surface the Claude

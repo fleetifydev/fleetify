@@ -21,11 +21,28 @@ tokio = { version = "1", default-features = false, features = ["process"], optio
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 webpki-roots = { version = "1", optional = true }
-tracing = { workspace = true, optional = true }
+# The `tls` store's notes, and `helper_cwd`'s when it changes a folder's mode.
+tracing.workspace = true
+
+# `helper_cwd` checks that the helper folder is the user's own, and
+# `private_fs` refuses a data folder that belongs to someone else (`geteuid`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 tokio = ["dep:tokio"]
-tls = ["dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots", "dep:tracing", "reqwest/rustls-tls"]
+# For the tests of crates that depend on this one, which turn it on from
+# their `[dev-dependencies]`: `helper_cwd::helper_cwd` refuses to run while
+# FLEETIFY_HOME is unset or empty, so no test makes the helper folder in the
+# developer's own Fleetify home. Never part of a normal build.
+test-pinned-home = []
+# `git::trap`, a repository whose config names commands, for the git tests of
+# the crates that run git.
+test-support = []
+tls = ["dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots", "reqwest/rustls-tls"]
 
 [dev-dependencies]
+tempfile = "3"
+# Captures what `helper_cwd` logs.
+tracing-subscriber.workspace = true
 tokio.workspace = true
