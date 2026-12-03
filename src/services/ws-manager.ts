@@ -162,6 +162,14 @@ const RESUME_MARKER = "[fleet:resume]";
 const SEND_EXPIRED = "Not sent: the connection was down for too long. Send it again.";
 const SEND_REFUSED = "Not sent: Fleetify wasn't ready. Send it again.";
 const SEND_CANCELLED = "Not sent: the session was stopped first.";
+const SEND_EMPTY = "Not sent: the agent can't take images yet. Send it as text.";
+
+/** What the chat says about a Stop that never reached the session. */
+const STOP_EXPIRED = "Not stopped: the connection was down for too long. Stop it again.";
+const STOP_REFUSED = "Not stopped: Fleetify wasn't ready. Stop it again.";
+
+/** How long Enhance waits for its rewrite. */
+const ENHANCE_TIMEOUT_MS = 30_000;
 
 /** The commands that answer a prompt. */
 const ANSWER_TYPES = new Set([
@@ -231,6 +239,15 @@ class WSManager {
   /** Per session, the send whose turn the streaming view waits for. A send
    *  refused, expired or cancelled ends that wait. */
   private awaitedSends = new Map<string, string>();
+  /** Per session, the send of this window whose outcome the backend hasn't
+   *  told yet. Set before the session is subscribed, so the attach that
+   *  subscribing brings knows a send is on its way and keeps its bubble and
+   *  its streaming view. */
+  private unconfirmedSends = new Map<string, string>();
+  /** Commands past their expiry, written once more when a socket opened so
+   *  the backend says whether they landed: a command it recorded is a
+   *  duplicate even past its expiry, one it didn't is refused as expired. */
+  private probes = new Set<string>();
   /** Started when the socket closes, cancelled when one opens: how long a
    *  streaming turn stays on screen without a socket. */
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -238,8 +255,10 @@ class WSManager {
    *  reloads their transcript, which holds what the turn wrote since. */
   private staleViews = new Set<string>();
   /** The newest transcript reload asked for per session, so that an older
-   *  answer is dropped. */
+   *  answer is dropped. Numbered from one count for every session, so a
+   *  number is never used twice, also after a session's entry is dropped. */
   private transcriptReloads = new Map<string, number>();
+  private reloadCount = 0;
   // Last-touched timestamp per session. We bump it on every send,
   // delta arrival, and ensureConnected call. The idle reaper
   // (below) closes sockets that haven't seen activity for
@@ -620,20 +639,23 @@ class WSManager {
           clearTimeout(this.graceTimer);
           this.graceTimer = null;
         }
-        // Commands held up past their expiry are dropped first: an answer
-        // among them makes its session start afresh, so the subscribe
-        // below brings its prompt back.
+        // Commands held up past their expiry run no more (`commandExpired`).
+        // An expired send or Stop is written once more all the same, to ask
+        // whether it landed before the socket went; an answer among them
+        // makes its session start afresh, so the subscribe below brings its
+        // prompt back.
         const { resend, expired } = this.pending.due(Date.now());
-        for (const frame of expired) this.commandExpired(frame);
+        const asked = expired.filter((frame) => this.commandExpired(frame));
         // Re-subscribe everything (covers fresh open + reconnect).
         if (this.subscribed.size > 0) {
           try {
             ws.send(JSON.stringify(this.subscribeFrame(Array.from(this.subscribed))));
           } catch { /* ignored — onerror will fire if truly broken */ }
         }
-        // The commands not yet confirmed, in the order they were sent. One
-        // the backend already has is reported as a duplicate, not run again.
-        for (const frame of resend) {
+        // The commands not yet confirmed, in the order they were sent, after
+        // the expired ones, which run nothing wherever they go. One the
+        // backend already has is reported as a duplicate, not run again.
+        for (const frame of [...asked, ...resend]) {
           try { ws.send(JSON.stringify(frame)); } catch { break; }
         }
         resolve(ws);
@@ -720,8 +742,13 @@ class WSManager {
     }
     const sid = typeof data.session_id === "string" ? data.session_id : undefined;
     if (!sid) {
-      // Connection-level events (pong, broadcast errors) — ignore
-      // for now; could surface to UI later.
+      // The backend refuses the connection's token with an error that names
+      // no session, then closes the socket: the reconnect gets a fresh one.
+      if (data.type === "error" && typeof data.error === "string"
+        && data.error.startsWith("Unauthorized")) {
+        this.retryAuth();
+      }
+      // Other connection-level events (pong) — ignored.
       return;
     }
     // A frame from the session's log carries its `seq`. The `init` or
@@ -757,6 +784,11 @@ class WSManager {
    *    cards are cleared, the transcript is reloaded without the row the turn
    *    writes to, and the turn's frames, replayed from its first one, build
    *    the view again through the ordinary handlers.
+   *  - Otherwise, while a send of this window waits for its outcome (the
+   *    attach that subscribing for it brings comes before it): its bubble
+   *    and its streaming view stay. When the window had a position, the
+   *    turn it showed has ended meanwhile: its prompt cards go and the
+   *    transcript is reloaded, keeping the bubble.
    *  - Otherwise, when the window had a position, or shows the session as
    *    streaming: the turn it showed has ended meanwhile. The view is
    *    cleared and the transcript reloaded.
@@ -772,18 +804,53 @@ class WSManager {
       this.resetView(sid);
       void this.reloadTranscript(sid, at.turn.meta?.assistant_message_id);
       useChatStore.getState().setIsStreaming(sid, true);
+    } else if (this.unconfirmedSends.has(sid)) {
+      if (had) {
+        this.clearPromptCards(sid);
+        void this.reloadTranscript(sid);
+      }
     } else if (had || streaming) {
       this.resetView(sid);
       void this.reloadTranscript(sid);
     }
   }
 
+  /** Follows `sid` afresh: the attach shows the session as it is now, with
+   *  its turn and its open prompts if it has them. */
+  private reattach(sid: string) {
+    if (!this.subscribed.has(sid)) return;
+    this.tracker.forget(sid);
+    this._sendOrQueue(this.subscribeFrame([sid]));
+  }
+
+  /** The backend refused the connection's token. At most once in 30 s, a
+   *  fresh token is fetched, which the next socket reads by itself, and this
+   *  returns true; otherwise false: the user probably needs to sign in. */
+  private retryAuth(): boolean {
+    const now = Date.now();
+    if (now - (this.lastAuthRetryAt ?? 0) <= 30_000) return false;
+    this.lastAuthRetryAt = now;
+    // Not awaited: the backend is already closing the socket.
+    void (async () => {
+      try {
+        await window.fleetify?.getAccessToken?.({ force: true });
+      } catch { /* refresh failed; next attempt will surface
+                    the error through the normal path */ }
+    })();
+    return true;
+  }
+
   /** Clears the session's streaming view and its prompt cards, dropping
    *  what was buffered for them. */
   private resetView(sid: string) {
     this.dropStreamBuffers(sid);
+    useChatStore.getState().clearStreaming(sid);
+    this.clearPromptCards(sid);
+  }
+
+  /** Closes the session's prompt cards and forgets their digests. */
+  private clearPromptCards(sid: string) {
     const store = useChatStore.getState();
-    store.clearStreaming(sid);
     store.setPermissionRequest(sid, null);
     store.setCursorQuestion(sid, null);
     store.setCursorPlan(sid, null);
@@ -824,13 +891,17 @@ class WSManager {
    *
    *  What the chat holds beyond the page stays: older pages, messages only
    *  the renderer has, and messages added while the page was on its way (a
-   *  reply the turn finished meanwhile, a message just sent). */
+   *  reply the turn finished meanwhile, a message just sent), and the bubble
+   *  of a send still on its way, until the page holds the message, which the
+   *  backend stores under the send's ID. */
   private async reloadTranscript(sid: string, inFlightRowId?: string): Promise<void> {
-    const asked = (this.transcriptReloads.get(sid) ?? 0) + 1;
+    const asked = ++this.reloadCount;
     this.transcriptReloads.set(sid, asked);
     const before = new Set(
       (useChatStore.getState().sessions[sid]?.messages ?? []).map((m) => m.id),
     );
+    const sending = this.unconfirmedSends.get(sid);
+    const bubble = sending !== undefined ? lastSends.get(sid)?.optimisticId : undefined;
     let rows: unknown;
     try {
       rows = await fetchMessages(sid, { limit: 50 });
@@ -842,8 +913,11 @@ class WSManager {
     const chat = useChatStore.getState();
     const shown = chat.sessions[sid]?.messages ?? [];
     const onPage = new Set(page.map((m) => m.id));
+    const keep = bubble !== undefined && sending !== undefined && !onPage.has(sending)
+      ? bubble
+      : undefined;
     const since = shown.filter(
-      (m) => !before.has(m.id) && !onPage.has(m.id) && !isRendererOnlyMessage(m),
+      (m) => (!before.has(m.id) || m.id === keep) && !onPage.has(m.id) && !isRendererOnlyMessage(m),
     );
     chat.setMessages(sid, [...keepRendererOnly(shown, keepOlderPages(shown, page)), ...since]);
   }
@@ -863,16 +937,43 @@ class WSManager {
     }
   }
 
-  /** A command that was never confirmed and is past its expiry. A send says
-   *  so in the chat. Any other is dropped quietly: an answer to a prompt
-   *  makes its session start afresh at the next subscribe, so the prompt
-   *  comes back with the turn's replay and nothing is lost. */
-  private commandExpired(frame: CommandFrame) {
-    if (frame.type === "send") {
-      this.sendNotRun(frame.session_id, frame.command_id, SEND_EXPIRED);
-    } else if (ANSWER_TYPES.has(frame.type)) {
-      this.tracker.forget(frame.session_id);
+  /** A command that was never confirmed and is past its expiry, as a socket
+   *  opens. Returns whether to write it once more.
+   *
+   *  - A send or a Stop is kept, with its expiry, and written once more: it
+   *    may have landed before the socket went, with only its confirmation
+   *    lost. The backend answers that it is a duplicate, or refuses it as
+   *    expired, and the chat says so then (`command_rejected`). The session
+   *    of a Stop starts afresh at the next subscribe, so a turn the Stop
+   *    didn't end shows again, for the user to stop.
+   *  - An answer to a prompt makes its session start afresh at the next
+   *    subscribe, so the prompt comes back with the turn's replay and nothing
+   *    is lost.
+   *  - Any other is dropped quietly. */
+  private commandExpired(frame: CommandFrame): boolean {
+    if (frame.type === "send" || frame.type === "abort") {
+      if (frame.type === "abort") this.tracker.forget(frame.session_id);
+      this.pending.keep(frame);
+      this.probes.add(frame.command_id);
+      return true;
     }
+    if (ANSWER_TYPES.has(frame.type)) this.tracker.forget(frame.session_id);
+    return false;
+  }
+
+  /** Gives the send `payload` its command ID now, and notes it as on its way
+   *  until the backend tells what became of it. */
+  private sendOnItsWay(sid: string, payload: Record<string, unknown>): string {
+    const commandId = crypto.randomUUID();
+    payload.command_id = commandId;
+    this.unconfirmedSends.set(sid, commandId);
+    return commandId;
+  }
+
+  /** The backend told what became of command `commandId` of session `sid`. */
+  private confirmed(sid: string, commandId: string) {
+    this.probes.delete(commandId);
+    if (this.unconfirmedSends.get(sid) === commandId) this.unconfirmedSends.delete(sid);
   }
 
   /** A send of this window that will never run. An enhance waiting on it
@@ -919,11 +1020,27 @@ class WSManager {
       case "command_accepted":
         // Also for another window's command, which this one doesn't hold.
         this.pending.settle(data.command_id);
+        this.confirmed(sid, data.command_id);
         return true;
       case "command_rejected": {
         const frame = this.pending.settle(data.command_id);
+        const probe = this.probes.has(data.command_id);
+        this.confirmed(sid, data.command_id);
         if (frame?.type === "send") {
-          this.sendNotRun(sid, data.command_id, data.reason === "expired" ? SEND_EXPIRED : SEND_REFUSED);
+          const text = data.reason === "expired" ? SEND_EXPIRED
+            : data.reason === "empty" ? SEND_EMPTY
+            : SEND_REFUSED;
+          this.sendNotRun(sid, data.command_id, text);
+        } else if (frame?.type === "abort") {
+          // The turn wasn't stopped, and its view was cleared here: a fresh
+          // attach shows it again if it still runs (a probe's session started
+          // afresh already).
+          addNotice(sid, data.reason === "expired" ? STOP_EXPIRED : STOP_REFUSED);
+          if (!probe) this.reattach(sid);
+        } else if (frame && ANSWER_TYPES.has(frame.type) && data.reason !== "unknown_prompt") {
+          // The prompt may still wait, its card closed here: a fresh attach
+          // shows it again, unless another window answered it meanwhile.
+          this.reattach(sid);
         }
         return true;
       }
@@ -2210,32 +2327,17 @@ class WSManager {
         // genuinely revoked refresh-token doesn't loop forever.
         const isAuthError = typeof data.error === "string"
           && data.error.startsWith("Unauthorized");
-        if (isAuthError) {
-          const now = Date.now();
-          const last = this.lastAuthRetryAt ?? 0;
-          if (now - last > 30_000) {
-            this.lastAuthRetryAt = now;
-            store.clearStreaming(sessionId);
-            // Force-refresh the access token. Don't wait — the
-            // backend is already closing the socket; the next
-            // openSharedSocket call will read the freshly cached
-            // token on its own.
-            void (async () => {
-              try {
-                await window.fleetify?.getAccessToken?.({ force: true });
-              } catch { /* refresh failed; next attempt will surface
-                            the error through the normal path */ }
-            })();
-            // Drop the socket on our side so the auto-reconnect in
-            // onclose runs with the new token. Don't add a chat
-            // message — this whole event is invisible to the user
-            // when recovery succeeds.
-            try { this.socket?.close(); } catch { /* defensive */ }
-            break;
-          }
-          // Already retried recently — fall through and surface
-          // the error normally; the user probably needs to sign in.
+        if (isAuthError && this.retryAuth()) {
+          store.clearStreaming(sessionId);
+          // Drop the socket on our side so the auto-reconnect in
+          // onclose runs with the new token. Don't add a chat
+          // message — this whole event is invisible to the user
+          // when recovery succeeds.
+          try { this.socket?.close(); } catch { /* defensive */ }
+          break;
         }
+        // Already retried recently — fall through and surface
+        // the error normally; the user probably needs to sign in.
 
         if (current && current.contentSoFar.length > 0) {
           store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), current.contentSoFar);
@@ -2489,12 +2591,16 @@ class WSManager {
     // Recorded here, not when the bubble was drawn: this is the point from
     // which the backend's next answer for the session is about this message.
     lastSends.set(sessionId, { optimisticId, text, attachments });
+    // Known as on its way before the session is subscribed: the attach that
+    // subscribing brings then keeps the bubble and the streaming view.
+    const commandId = this.sendOnItsWay(sessionId, payload);
     try {
       await this.ensureConnected(sessionId);
       const cmd = this.command(payload, SEND_TTL_MS);
       this.awaitedSends.set(sessionId, cmd.command_id);
     } catch (err) {
       lastSends.delete(sessionId);
+      this.confirmed(sessionId, commandId);
       useChatStore.getState().clearStreaming(sessionId);
       void loadAnalytics().then(({ capture }) => {
         // The error's class only: its message can carry paths or tokens.
@@ -2563,13 +2669,17 @@ class WSManager {
         reject(new Error("Enhance already in flight"));
         return;
       }
+      // Its send is good only until then: never written again after it, and
+      // refused by the backend if it gets there later.
+      const deadline = Date.now() + ENHANCE_TIMEOUT_MS;
       const timeoutId = setTimeout(() => {
         const p = this.enhancePending.get(sessionId);
         if (p) {
           this.enhancePending.delete(sessionId);
+          if (p.commandId) this.pending.settle(p.commandId);
           p.reject(new Error("Enhance timed out"));
         }
-      }, 30_000);
+      }, ENHANCE_TIMEOUT_MS);
       this.enhancePending.set(sessionId, {
         buffer: "", resolve, reject, timeoutId,
       });
@@ -2601,12 +2711,14 @@ class WSManager {
         message: `[fleet:enhance-prompt]\n${SYSTEM}\n${text}`,
       };
       this.ensureConnected(sessionId).then(() => {
-        const cmd = this.command(payload, SEND_TTL_MS);
+        // Not when it timed out or failed while the socket opened.
         const p = this.enhancePending.get(sessionId);
-        if (p) p.commandId = cmd.command_id;
+        if (!p || p.resolve !== resolve) return;
+        const cmd = this.command(payload, deadline - Date.now());
+        p.commandId = cmd.command_id;
       }).catch(err => {
         const p = this.enhancePending.get(sessionId);
-        if (p) {
+        if (p && p.resolve === resolve) {
           clearTimeout(p.timeoutId);
           this.enhancePending.delete(sessionId);
           p.reject(err instanceof Error ? err : new Error(String(err)));
@@ -2662,11 +2774,13 @@ class WSManager {
     // This send drew no bubble here. Should the backend refuse it, the
     // message an earlier `send` recorded must not be taken back in its place.
     lastSends.delete(sessionId);
+    const commandId = this.sendOnItsWay(sessionId, payload);
     try {
       await this.ensureConnected(sessionId);
       const cmd = this.command(payload, SEND_TTL_MS);
       this.awaitedSends.set(sessionId, cmd.command_id);
     } catch (err) {
+      this.confirmed(sessionId, commandId);
       useChatStore.getState().clearStreaming(sessionId);
       throw err;
     }
@@ -2851,6 +2965,7 @@ class WSManager {
     this.staleViews.delete(sessionId);
     this.pending.drop(sessionId);
     this.awaitedSends.delete(sessionId);
+    this.unconfirmedSends.delete(sessionId);
     for (const [id, entry] of Array.from(this.digests)) {
       if (entry.sessionId === sessionId) this.digests.delete(id);
     }

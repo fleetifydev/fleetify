@@ -102,6 +102,13 @@ export class PendingCommands {
     return stamped;
   }
 
+  /** Keeps `frame` as it is, with its own ID and expiry: one past its expiry
+   *  that is written again runs no more, and the backend's answer says
+   *  whether it landed before. */
+  keep(frame: CommandFrame): void {
+    this.frames.set(frame.command_id, frame);
+  }
+
   /** The frame is done: accepted, a duplicate, or rejected. */
   settle(commandId: string): CommandFrame | undefined {
     const frame = this.frames.get(commandId);
