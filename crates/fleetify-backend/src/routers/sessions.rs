@@ -602,11 +602,12 @@ async fn remove_session_row(pool: &sqlx::SqlitePool, s: &Session) -> Result<(), 
 /// gets `false` and is left alone. Fleetify never ran a turn on it, so there
 /// is nothing to stop, and telemetry never heard of it: no session start was
 /// sent, so a status change or a stop now would be a stop without a start.
-/// `stop_session` does nothing else that such a row needs. It writes the
-/// status `stopped`, which nothing reads on a row that is archived next, and
-/// tells the renderer and telemetry about it.
+/// `stop_session` does nothing else that such a row needs. It ends the
+/// session's turn, writes the status `stopped`, which nothing reads on a row
+/// that is archived next, and tells the renderer and telemetry about it.
 async fn stop_before_removal(
     sm: &SessionManager,
+    rt: &fleetify_session_runtime::Supervisor,
     pool: &sqlx::SqlitePool,
     id: &str,
 ) -> Result<bool, ApiError> {
@@ -617,7 +618,7 @@ async fn stop_before_removal(
     if row.as_ref().is_some_and(cli_sessions::is_unadopted) {
         return Ok(false);
     }
-    sm.stop_session(pool, id).await?;
+    crate::services::session_runtime::stop_turn_then_session(rt, sm, pool, id).await?;
     Ok(true)
 }
 
@@ -655,8 +656,9 @@ async fn delete_session(
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let reported = stop_before_removal(st.sm, &st.auth.pool, &id).await?;
+    // Nothing is stopped before the owner check has passed.
     let s = owned(&st, &id, &user.id).await?;
+    let reported = stop_before_removal(st.sm, &st.session_rt, &st.auth.pool, &id).await?;
     // A row whose session is open elsewhere right now stays as a dismissal
     // (`remove_session_row`), and the session goes on where it runs: in the
     // row's worktree, with what it hasn't committed, and in its container.
@@ -665,6 +667,17 @@ async fn delete_session(
         tear_down_workspace(&s).await;
     }
     remove_session_row(&st.auth.pool, &s).await?;
+    // A row that is gone takes its log with it, and nothing brings that back.
+    // A row kept as a dismissal was emptied: its log starts over.
+    let kept: Option<i64> = sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&st.auth.pool)
+        .await?;
+    if kept.is_some() {
+        st.session_rt.reset_log(&id).await;
+    } else {
+        st.session_rt.forget(&id).await;
+    }
     if reported {
         // Cloud telemetry — record the session stop.
         let sid_owned = s.id.clone();
@@ -697,6 +710,7 @@ async fn delete_empty_drafts(
         // children" — a draft that was started once can still own
         // session_activity / cost_events rows, and those block the bare DELETE.
         hard_delete_session(&st.auth.pool, sid).await?;
+        st.session_rt.forget(sid).await;
     }
     Ok(Json(json!({"deleted": ids.len(), "ids": ids})))
 }
@@ -717,7 +731,7 @@ async fn stop_session(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     owned(&st, &id, &user.id).await?;
-    st.sm.stop_session(&st.auth.pool, &id).await?;
+    crate::services::session_runtime::stop_session(&st, &id).await?;
     Ok(Json(json!({"ok": true, "status": "stopped"})))
 }
 
@@ -727,7 +741,7 @@ async fn restart_session(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     owned(&st, &id, &user.id).await?;
-    st.sm.stop_session(&st.auth.pool, &id).await?;
+    crate::services::session_runtime::stop_session(&st, &id).await?;
     st.sm.update_status(&st.auth.pool, &id, "idle").await?;
     Ok(Json(json!({"ok": true, "status": "idle"})))
 }
@@ -738,7 +752,7 @@ async fn reset_session(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     owned(&st, &id, &user.id).await?;
-    st.sm.stop_session(&st.auth.pool, &id).await?;
+    crate::services::session_runtime::stop_session(&st, &id).await?;
     let upstream = reset_row(&st.auth.pool, &id).await?;
     Ok(Json(
         json!({"ok": true, "status": "idle", "claude_session_id": upstream}),
@@ -780,7 +794,7 @@ async fn archive_session(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     owned(&st, &id, &user.id).await?;
-    stop_before_removal(st.sm, &st.auth.pool, &id).await?;
+    stop_before_removal(st.sm, &st.session_rt, &st.auth.pool, &id).await?;
     // The user's archive is a dismissal: the poller that surfaces sessions
     // from terminals never brings this conversation back on its own.
     let now = chrono::Utc::now();
@@ -812,7 +826,16 @@ async fn clear_messages(
     // Clear empties a session and takes it off its CLI conversation. A
     // terminal-linked row mirrors that conversation, so it can do neither.
     match clear_unlinked(&st.auth.pool, &id).await? {
-        Cleared::Yes => Ok(Json(json!({"ok": true}))),
+        Cleared::Yes => {
+            // A turn still running on it stops, and the session's log starts
+            // over, so a window that reconnects doesn't replay what was
+            // cleared.
+            if st.session_rt.state(&id).await.has_live_turn() {
+                crate::services::session_runtime::stop_session(&st, &id).await?;
+            }
+            st.session_rt.reset_log(&id).await;
+            Ok(Json(json!({"ok": true})))
+        }
         Cleared::Linked => Err(linked_refusal()),
         Cleared::Gone => Err(ApiError::NotFound("Session not found".into())),
     }
@@ -2174,7 +2197,10 @@ mod tests {
             .await
             .unwrap();
 
-            let reported = stop_before_removal(&sm, &pool, id).await.unwrap();
+            let reported =
+                stop_before_removal(&sm, &*crate::test_support::session_rt().await, &pool, id)
+                    .await
+                    .unwrap();
 
             assert!(!reported, "{id}: its end is not reported");
             let (status,): (String,) = sqlx::query_as("SELECT status FROM sessions WHERE id = ?")

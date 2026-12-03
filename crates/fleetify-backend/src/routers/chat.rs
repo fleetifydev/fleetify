@@ -8,13 +8,16 @@
 //! the runtime (`services::session_runtime`), not to that connection.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use axum::routing::get;
 use axum::Router;
-use fleetify_session_runtime::{Emitter, FailStage, PromptSpec, Supervisor, TurnContext, TurnEnd};
+use fleetify_session_runtime::{
+    Emitter, FailStage, InterruptFn, PromptSpec, Supervisor, TurnContext, TurnEnd,
+};
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use crate::bridges::claude::ClaudeBridge;
 use crate::bridges::codex::CodexBridge;
@@ -2525,6 +2528,18 @@ async fn handle_staff_dispatch_tokens(
     }
 
     // ── STOP / RESTART ──
+    // Untrusted model output names the target, so the owner rule of the
+    // dispatches applies: only a session of the staff session's own user (or
+    // an unowned one) is stopped, and any other is skipped without a word.
+    // The staff session itself is skipped too: its own turn is the one
+    // running this, and would wait on its own end.
+    let may_stop = |target: &Session| {
+        target.id != staff_sid
+            && match staff_user_id {
+                Some(uid) => target.user_id.as_deref().is_none_or(|tu| tu == uid),
+                None => true,
+            }
+    };
     for stop_id in parse_stops(text) {
         if let Ok(Some(target)) =
             sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
@@ -2532,7 +2547,10 @@ async fn handle_staff_dispatch_tokens(
                 .fetch_optional(&st.auth.pool)
                 .await
         {
-            let _ = st.sm.stop_session(&st.auth.pool, &stop_id).await;
+            if !may_stop(&target) {
+                continue;
+            }
+            let _ = crate::services::session_runtime::stop_session(st, &stop_id).await;
             emitter
                 .emit(json!({
                     "type": "agent_stopped",
@@ -2549,7 +2567,10 @@ async fn handle_staff_dispatch_tokens(
                 .fetch_optional(&st.auth.pool)
                 .await
         {
-            let _ = st.sm.stop_session(&st.auth.pool, &restart_id).await;
+            if !may_stop(&target) {
+                continue;
+            }
+            let _ = crate::services::session_runtime::stop_session(st, &restart_id).await;
             let _ = st
                 .sm
                 .update_status(&st.auth.pool, &restart_id, "idle")
@@ -3190,6 +3211,49 @@ async fn run_dispatched_task(
         proxy_header_count = bridge_ctx.extra_headers.len(),
         "routing decision applied to dispatched bridge context"
     );
+    // The session's turn: the run waits here for a send's turn to end, and
+    // no send's turn starts while it runs. Interrupt and Stop end it by
+    // aborting its bridge, and the stream loop below stops at once.
+    let halted = Arc::new(AtomicBool::new(false));
+    let halt = Arc::new(Notify::new());
+    let interrupt: InterruptFn = {
+        let bridge = any_bridge.clone();
+        let halted = Arc::clone(&halted);
+        let halt = Arc::clone(&halt);
+        Arc::new(move || {
+            let bridge = bridge.clone();
+            let halted = Arc::clone(&halted);
+            let halt = Arc::clone(&halt);
+            Box::pin(async move {
+                halted.store(true, Ordering::SeqCst);
+                halt.notify_one();
+                bridge.abort().await;
+            })
+        })
+    };
+    let ext = rt.begin_external_turn(&target_id, interrupt).await;
+    if ext.is_ended() {
+        // Stopped while it waited, or the session takes no turn any more
+        // (archived or deleted): nothing runs, and whoever stopped it set
+        // the status.
+        let dispatched = DispatchedTask {
+            caller_sid: &staff_sid,
+            target: &target,
+            task_for_card: &task_for_card,
+            task_message_id: &task_message_id,
+        };
+        report_dispatch_without_a_turn(
+            &pool,
+            sm,
+            &rt,
+            dispatched,
+            "The agent was stopped before the task started.",
+        )
+        .await;
+        return;
+    }
+    // A send's turn that ran while this waited set the status it ended with.
+    let _ = sm.update_status(&pool, &target_id, "running").await;
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
         Ok(rx) => {
             consume_reseed(&pool, &target).await;
@@ -3222,6 +3286,11 @@ async fn run_dispatched_task(
                     "project_path": target.project_path,
                 }),
             )
+            .await;
+            ext.finish(TurnEnd::Failed {
+                stage: FailStage::Agent,
+                reason: summary,
+            })
             .await;
             return;
         }
@@ -3272,7 +3341,16 @@ async fn run_dispatched_task(
     let stream_result = tokio::time::timeout(
         std::time::Duration::from_secs(DISPATCH_TIMEOUT_SECS),
         async {
-            while let Some(ev) = rx.recv().await {
+            loop {
+                // An Interrupt or a Stop ends the run here, whether or not
+                // the aborted bridge still has something to say.
+                let ev = tokio::select! {
+                    ev = rx.recv() => ev,
+                    () = halt.notified() => None,
+                };
+                let Some(ev) = ev else {
+                    break;
+                };
                 // First real event from the bridge → flip the pending
                 // card's phase badge to "running" so the user knows
                 // the agent is actively producing output.
@@ -3665,20 +3743,35 @@ async fn run_dispatched_task(
             .await;
         });
     }
-    let final_status = if timed_out || bridge_error.is_some() {
-        "error"
+    let halted = halted.load(Ordering::SeqCst);
+    if halted {
+        // Whoever ended the turn sets the status: `stopped` after a Stop,
+        // `idle` after an Interrupt. Writing one here could put `idle` over
+        // `stopped`. The mirror still moves past the turn.
+        if let Err(e) = cli_sessions::importer::advance_to_end(&pool, &target_id).await {
+            tracing::warn!(
+                session = %target_id,
+                "could not move the mirror past a stopped dispatched turn: {e:#}"
+            );
+        }
     } else {
-        "idle"
-    };
-    guard::end_turn(&pool, sm, &target_id, final_status).await;
+        let final_status = if timed_out || bridge_error.is_some() {
+            "error"
+        } else {
+            "idle"
+        };
+        guard::end_turn(&pool, sm, &target_id, final_status).await;
+    }
 
     // Result card on staff side: trim the summary so it fits the
     // inline card. Long agent runs get a "…" cutoff. Timeout and
     // bridge-error paths emit failure summaries so the staff card
     // resolves with the real reason instead of a hollow success —
     // a start-up failure must never read as "✓ done".
-    let success = !timed_out && bridge_error.is_none();
-    let preview = if timed_out {
+    let success = !halted && !timed_out && bridge_error.is_none();
+    let preview = if halted {
+        "The task was stopped before it finished.".to_string()
+    } else if timed_out {
         format!(
             "Task timed out after {} minutes — bridge aborted.",
             DISPATCH_TIMEOUT_SECS / 60
@@ -3733,6 +3826,7 @@ async fn run_dispatched_task(
         }),
     )
     .await;
+    ext.finish(TurnEnd::Completed).await;
 }
 
 /// Whether a dispatched turn may start on `target`, whichever sender this

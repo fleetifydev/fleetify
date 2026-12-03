@@ -26,6 +26,7 @@ use crate::bridges::AnyBridge;
 use crate::models::session::Session;
 use crate::routers::AppState;
 use crate::services::exec_target::ExecTarget;
+use crate::session_manager::SessionManager;
 
 /// Written into the transcript of a session whose turn was cut off because
 /// the app closed while it ran.
@@ -213,6 +214,24 @@ pub async fn reconcile_at_boot(pool: &SqlitePool, rt: &Supervisor) {
     ))
     .execute(pool)
     .await;
+}
+
+/// Stops session `session_id`: ends its turn, sends or dispatched, and
+/// cancels the sends that wait for one, then sets the status `stopped`. The
+/// status is written last, so the ended turn can't write `idle` over it.
+pub async fn stop_session(st: &AppState, session_id: &str) -> anyhow::Result<()> {
+    stop_turn_then_session(&st.session_rt, st.sm, &st.auth.pool, session_id).await
+}
+
+/// [`stop_session`] with its parts given one by one.
+pub(crate) async fn stop_turn_then_session(
+    rt: &Supervisor,
+    sm: &SessionManager,
+    pool: &SqlitePool,
+    session_id: &str,
+) -> anyhow::Result<()> {
+    rt.stop(session_id).await;
+    sm.stop_session(pool, session_id).await
 }
 
 /// The permission callback a bridge asks the person through, for one turn:
