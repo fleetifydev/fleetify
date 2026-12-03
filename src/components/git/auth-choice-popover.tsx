@@ -21,6 +21,7 @@
 import { useEffect, useRef, useState } from "react";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { Github, Terminal, Loader2, ExternalLink, X } from "lucide-react";
+import { openExternalUrl } from "@/lib/links";
 
 export type AuthChoiceMethod = "oauth" | "cli";
 
@@ -133,7 +134,7 @@ export function AuthChoicePopover({ onChoose, onDismiss }: Props) {
         setDeviceCode(ev.code);
       } else if (ev.phase === "url") {
         setVerifyUrl(ev.url);
-        try { window.electronAPI?.openExternal?.(ev.url); } catch { /* best effort */ }
+        openExternalUrl(ev.url);
       } else if (ev.phase === "done") {
         if (ev.ok && ev.login) {
           setCliState({ kind: "ready", login: ev.login });
@@ -294,7 +295,7 @@ export function AuthChoicePopover({ onChoose, onDismiss }: Props) {
               {verifyUrl && (
                 <button
                   onClick={() => {
-                    try { window.electronAPI?.openExternal?.(verifyUrl); } catch { /* best effort */ }
+                    openExternalUrl(verifyUrl);
                   }}
                   style={{ ...popoverGhostBtn, display: "inline-flex", alignItems: "center", gap: 4 }}
                 >

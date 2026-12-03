@@ -2355,6 +2355,7 @@ async fn run_send_flow(
             &text,
             &sid,
             project_for_recall,
+            session.user_id.as_deref(),
         )
         .await
     {

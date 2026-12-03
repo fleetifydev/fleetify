@@ -3839,6 +3839,11 @@ fn handle_user_message<T: UserEvent>(
             {
               use gtk::prelude::WidgetExtManual;
               use wry::WebViewExtUnix;
+              // SAFETY: runs on the GTK main thread, where this message is
+              // handled. destroy() is unsafe because other references to the
+              // widget may outlive it; the webview was taken out of its
+              // window's list just above, and a clone still held elsewhere
+              // only ever sees a destroyed widget, which GTK allows.
               unsafe { webview.webview().destroy() };
             }
           }

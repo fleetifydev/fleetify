@@ -79,18 +79,18 @@ struct DeleteQ {
 
 async fn delete_account(
     State(st): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AuthUser(user): AuthUser,
     Path((_id, account_id)): Path<(String, String)>,
     Query(q): Query<DeleteQ>,
 ) -> Result<Json<Value>, ApiError> {
     let force = matches!(q.force, Some(n) if n != 0);
-    accounts::delete(&st.auth.pool, &account_id, force).await?;
+    accounts::delete(&st.auth.pool, &account_id, &user.id, force).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn patch_account(
     State(st): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AuthUser(user): AuthUser,
     Path((_id, account_id)): Path<(String, String)>,
     Json(body): Json<AccountUpdate>,
 ) -> Result<Json<Value>, ApiError> {
@@ -98,7 +98,7 @@ async fn patch_account(
         if label.trim().is_empty() {
             return Err(ApiError::BadRequest("label cannot be empty".into()));
         }
-        accounts::rename(&st.auth.pool, &account_id, label).await?;
+        accounts::rename(&st.auth.pool, &account_id, label, &user.id).await?;
     }
     Ok(Json(json!({ "ok": true })))
 }

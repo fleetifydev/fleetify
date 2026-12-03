@@ -1,9 +1,10 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
+import { devContentSecurityPolicy, posthogOrigin } from "./src/lib/dev-csp";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -87,9 +88,18 @@ export default defineConfig({
     // checkout we're editing). Used to anchor the worktree watch-ignores
     // below so they only match NESTED worktrees, never the checkout itself.
     const root = process.cwd().replace(/\\/g, "/");
+    // `.env` as well as the shell, as the renderer reads VITE_POSTHOG_HOST.
+    const posthogHost =
+      process.env.VITE_POSTHOG_HOST || loadEnv(mode, process.cwd(), "VITE_").VITE_POSTHOG_HOST;
     return {
       port: vitePort,
       strictPort: true,
+      // The release build's policy, as the backend serves it, plus what the
+      // dev server needs (src/lib/dev-csp.ts). Without it the dev window ran
+      // with full IPC and no policy.
+      headers: {
+        "Content-Security-Policy": devContentSecurityPolicy(vitePort, posthogOrigin(posthogHost)),
+      },
       // changeOrigin on every entry: the backend answers only requests
       // whose Host is its own (127.0.0.1:<backend port>), WebSockets too.
       proxy: {
@@ -143,4 +153,4 @@ export default defineConfig({
       },
     };
   })(),
-});
+}));

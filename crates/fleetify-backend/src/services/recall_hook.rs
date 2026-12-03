@@ -138,8 +138,8 @@ fn push_token(t: String, out: &mut Vec<String>, seen: &mut std::collections::Has
     out.push(t);
 }
 
-/// Same-project search across session_memory + session_activity, with
-/// keyword filtering applied client-side. Bounded by
+/// Same-project search across session_memory + session_activity, among the
+/// sessions of `user_id`, with keyword filtering applied client-side. Bounded by
 /// `RECALL_QUERY_TIMEOUT`. Returns the rendered `[RECALL CONTEXT]`
 /// block ready to splice into the user message, or None if nothing
 /// useful surfaced.
@@ -148,6 +148,7 @@ pub async fn maybe_build_recall_context(
     user_text: &str,
     session_id: &str,
     project_path: Option<&str>,
+    user_id: Option<&str>,
 ) -> Option<String> {
     let pp = project_path.filter(|s| !s.is_empty())?;
     if user_text.trim().is_empty() {
@@ -161,26 +162,31 @@ pub async fn maybe_build_recall_context(
         return None;
     }
 
-    // Same-project OR same-session OR fall-through to the broader project
-    // hit — matches the Python OR'd WHERE clause.
+    // This session, or any session of the same user (`user_id`, the
+    // session's owner) on the same project. Another user's sessions on that
+    // folder share nothing.
     let mem_fut = sqlx::query_as::<_, MemRow>(
         "SELECT title, content, kind, created_at, session_id, project_path \
          FROM session_memory \
-         WHERE session_id = ? OR (project_path IS NOT NULL AND project_path = ?) \
+         WHERE session_id = ? OR (project_path IS NOT NULL AND project_path = ? \
+               AND session_id IN (SELECT id FROM sessions WHERE user_id IS ?)) \
          ORDER BY created_at DESC LIMIT 60",
     )
     .bind(session_id)
     .bind(pp)
+    .bind(user_id)
     .fetch_all(pool);
 
     let act_fut = sqlx::query_as::<_, ActRow>(
         "SELECT summary, kind, ts \
          FROM session_activity \
-         WHERE session_id = ? OR (project_path IS NOT NULL AND project_path = ?) \
+         WHERE session_id = ? OR (project_path IS NOT NULL AND project_path = ? \
+               AND session_id IN (SELECT id FROM sessions WHERE user_id IS ?)) \
          ORDER BY ts DESC LIMIT 120",
     )
     .bind(session_id)
     .bind(pp)
+    .bind(user_id)
     .fetch_all(pool);
 
     let res = tokio::time::timeout(RECALL_QUERY_TIMEOUT, async move {
@@ -331,6 +337,70 @@ mod tests {
     fn extract_keywords_caps_at_8() {
         let k = extract_keywords("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda");
         assert!(k.len() <= 8);
+    }
+
+    #[tokio::test]
+    async fn recall_shares_a_folder_only_between_one_users_sessions() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        for (id, user) in [
+            ("mine", "user-1"),
+            ("mine-too", "user-1"),
+            ("theirs", "user-2"),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions \
+                 (id,title,project_path,group_path,tool,command,status,\
+                  use_worktree,permission_mode,session_mode,pinned,order_idx,\
+                  budget_used,created_at,user_id) \
+                 VALUES (?,'S','/proj','','claude-code','','idle',1,'default','new',0,0,0.0,?,?)",
+            )
+            .bind(id)
+            .bind(&now)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (sid, title) in [
+            ("theirs", "Their worktree note"),
+            ("mine-too", "My worktree note"),
+        ] {
+            sqlx::query(
+                "INSERT INTO session_memory \
+                 (id,session_id,project_path,title,content,kind,created_at,created_by) \
+                 VALUES (?,?,'/proj',?,'about the worktree config','note',?,'user')",
+            )
+            .bind(format!("m-{sid}"))
+            .bind(sid)
+            .bind(title)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO session_activity (id,session_id,project_path,kind,summary,ts) \
+                 VALUES (?,?,'/proj','edit',?,?)",
+            )
+            .bind(format!("a-{sid}"))
+            .bind(sid)
+            .bind(format!("{title}: changed the worktree config"))
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let ctx = maybe_build_recall_context(
+            &pool,
+            "do you remember the worktree config?",
+            "mine",
+            Some("/proj"),
+            Some("user-1"),
+        )
+        .await
+        .expect("the user's own other session is recalled");
+        assert!(ctx.contains("My worktree note"), "{ctx}");
+        assert!(!ctx.contains("Their worktree note"), "{ctx}");
     }
 
     #[test]
