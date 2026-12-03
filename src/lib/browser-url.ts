@@ -116,7 +116,9 @@ export function browserUrlAllowed(
     const app = new URL(appOrigin);
     if (app.protocol === "http:" || app.protocol === "https:") {
       if (url.origin === app.origin) return false;
-      ports.add(portOf(app));
+      // Tauri's synthetic origin (`http(s)://tauri.localhost`) is no
+      // listener of ours, so its default port isn't one either.
+      if (bareName(app.hostname) !== "tauri.localhost") ports.add(portOf(app));
     }
   } catch { /* no app origin to compare with */ }
   return !(isLoopback(url.hostname) && ports.has(portOf(url)));

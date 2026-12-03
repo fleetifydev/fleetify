@@ -298,6 +298,13 @@ fn sweep_stale_profiles(root: &Path, keep: &Path, ages: SweepAges) {
             continue;
         }
         if profile_is_stale(&path, &meta, ages) {
+            // Held while the dir goes, so a launcher that takes its lock
+            // after the probe above finds the dir gone, not half removed.
+            let _held = match std::fs::File::open(path.join(PROFILE_LOCK)) {
+                Ok(lock) if lock.try_lock().is_ok() => Some(lock),
+                Ok(_) => continue,
+                Err(_) => None,
+            };
             if let Err(e) = std::fs::remove_dir_all(&path) {
                 tracing::debug!(target: "browser", "couldn't remove a stale profile dir: {e}");
             }
@@ -545,13 +552,19 @@ async fn ensure() -> Result<()> {
 /// the state lock.
 async fn teardown(inner: Inner) {
     let Inner {
-        mut browser,
+        browser,
         profile,
         page,
         handler,
         frames,
         urls,
     } = inner;
+    // Dropped in reverse order if this future is cancelled while Chrome
+    // stops: the handler's task is aborted, then the browser goes, and the
+    // profile dir is removed last.
+    let profile = profile;
+    let _handler = AbortOnDrop(handler.abort_handle());
+    let mut browser = browser;
     frames.abort();
     urls.abort();
     drop(page);
@@ -559,6 +572,15 @@ async fn teardown(inner: Inner) {
     handler.abort();
     drop(browser);
     drop(profile);
+}
+
+/// Aborts its task when dropped.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// What [`stop_chrome`] does to the Chrome process: chromiumoxide's
