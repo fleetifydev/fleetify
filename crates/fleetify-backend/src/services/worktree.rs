@@ -70,13 +70,23 @@ pub fn compute_round_branch(label: Option<&str>, session_id: &str, round: u32) -
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 async fn git(args: &[&str], cwd: &str) -> (i32, String, String) {
+    git_with(args, cwd, None).await
+}
+
+/// [`git`], and with `auth`, git gets the linked GitHub token through its
+/// environment (`clone::clone_auth`) and the output loses it.
+async fn git_with(
+    args: &[&str],
+    cwd: &str,
+    auth: Option<&crate::services::clone::CloneAuth>,
+) -> (i32, String, String) {
     let run = async {
-        fleetify_core::git::tokio_command(Some(Path::new(cwd)), args)
-            .await?
-            // Nothing can answer a prompt here: fail at once instead.
-            .stdin(std::process::Stdio::null())
-            .output()
-            .await
+        let mut cmd = fleetify_core::git::tokio_command(Some(Path::new(cwd)), args).await?;
+        if let Some(auth) = auth {
+            cmd.envs(auth.env());
+        }
+        // Nothing can answer a prompt here: fail at once instead.
+        cmd.stdin(std::process::Stdio::null()).output().await
     };
     let out = match tokio::time::timeout(GIT_TIMEOUT, run).await {
         Ok(out) => out,
@@ -88,17 +98,20 @@ async fn git(args: &[&str], cwd: &str) -> (i32, String, String) {
             )
         }
     };
+    let redact = |text: &[u8]| {
+        let text = String::from_utf8_lossy(text).trim().to_string();
+        match auth {
+            Some(auth) => auth.redact(&text),
+            None => text,
+        }
+    };
     match out {
         Ok(o) => {
-            let mut stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            let mut stderr = redact(&o.stderr);
             if let Some(why) = fleetify_core::git::explain_failure(&stderr) {
                 stderr = format!("{stderr}\n{why}");
             }
-            (
-                o.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&o.stdout).trim().to_string(),
-                stderr,
-            )
+            (o.status.code().unwrap_or(-1), redact(&o.stdout), stderr)
         }
         Err(e) => (-1, String::new(), e.to_string()),
     }
@@ -573,8 +586,16 @@ pub async fn carve_next_round_worktree(
         None => resolve_base(project_path).await?,
     };
     // Refresh origin/<base> so the new round starts current; failure is
-    // non-fatal (offline / no remote) — we fall back to the local base.
-    let _ = git(&["fetch", "--end-of-options", "origin", &base], &cwd).await;
+    // non-fatal (offline / no remote) — we fall back to the local base. In a
+    // clone Fleetify manages, the fetch takes the linked GitHub token.
+    let auth = crate::services::clone::clone_auth(&repo_root).await;
+    let auth = auth.ok().flatten();
+    let _ = git_with(
+        &["fetch", "--end-of-options", "origin", &base],
+        &cwd,
+        auth.as_ref(),
+    )
+    .await;
     let from = {
         let (rc_ref, _, _) = git(
             &[

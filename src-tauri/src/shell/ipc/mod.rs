@@ -2022,30 +2022,62 @@ pub async fn git_apply_recovery(
             return bad;
         }
     }
-    let (bin, argv): (String, Vec<String>) = match action.as_str() {
-        "pull-rebase" => (
-            "git".into(),
-            vec![
-                "pull".into(),
-                "--rebase".into(),
-                "--end-of-options".into(),
-                "origin".into(),
-                base.clone(),
-            ],
-        ),
-        "force-with-lease" => (
-            "git".into(),
-            vec![
-                "push".into(),
-                "--force-with-lease".into(),
-                "origin".into(),
-                "HEAD".into(),
-            ],
-        ),
-        "set-upstream" => (
-            "git".into(),
-            vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()],
-        ),
+    // The pull and pushes the user picks run as theirs (hooks, their ssh
+    // command and credentials); a command text from elsewhere doesn't. The
+    // fixed actions go to the network through `git::run_network`: in a clone
+    // Fleetify manages, with the linked GitHub token in git's environment.
+    // `pull-rebase` is a fetch and then a local rebase, which checks files
+    // out with no token in its environment.
+    let user = fleetify_core::git::Profile::UserAction;
+    let timeout = std::time::Duration::from_secs(30);
+    let (label, (rc, out, err)) = match action.as_str() {
+        "pull-rebase" => {
+            let fetched = git::run_network(
+                user,
+                &[
+                    "-c",
+                    "fetch.writeFetchHEAD=true",
+                    "fetch",
+                    "--end-of-options",
+                    "origin",
+                    &base,
+                ],
+                &folder_pb,
+                timeout,
+            )
+            .await;
+            let label = format!("git pull --rebase origin {base}");
+            if fetched.0 != 0 {
+                (label, fetched)
+            } else {
+                // What `pull --rebase` replays: the branch's commits since it
+                // forked from origin/<base> (by that ref's reflog), so that a
+                // commit the remote dropped in a force-push doesn't come
+                // back. With no fork point, everything not in FETCH_HEAD.
+                let tracking = format!("refs/remotes/origin/{base}");
+                let fork_point = ["merge-base", "--fork-point", &tracking, "HEAD"];
+                let (rc, fork, _) = git::run("git", &fork_point, &folder_pb, timeout).await;
+                let fork = fork.trim();
+                let rebase: Vec<&str> = if rc == 0 && !fork.is_empty() {
+                    vec!["rebase", "--onto", "FETCH_HEAD", fork]
+                } else {
+                    vec!["rebase", "FETCH_HEAD"]
+                };
+                let rebased = git::run_as(user, "git", &rebase, &folder_pb, timeout).await;
+                (label, rebased)
+            }
+        }
+        "force-with-lease" | "set-upstream" => {
+            let args: &[&str] = if action == "force-with-lease" {
+                &["push", "--force-with-lease", "origin", "HEAD"]
+            } else {
+                &["push", "-u", "origin", "HEAD"]
+            };
+            (
+                format!("git {}", args.join(" ")),
+                git::run_network(user, args, &folder_pb, timeout).await,
+            )
+        }
         "custom-command" => {
             let Some(cmd) = command.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
                 return json!({ "ok": false, "error": "custom-command requires a command string" });
@@ -2067,32 +2099,20 @@ pub async fn git_apply_recovery(
                     "error": format!("binary not allowed: {head}. Only {} are supported.", ai_git::RECOVERY_BINARIES.join(", "))
                 });
             }
-            (head, tokens[1..].to_vec())
+            let args_ref: Vec<&str> = tokens[1..].iter().map(String::as_str).collect();
+            (
+                tokens.join(" "),
+                git::run(&head, &args_ref, &folder_pb, timeout).await,
+            )
         }
         _ => {
             return json!({ "ok": false, "error": format!("unsupported recovery action: {action}") })
         }
     };
 
-    let args_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
-    // The pull and pushes the user picks run as theirs (hooks, their ssh
-    // command and credentials); a command text from elsewhere doesn't.
-    let profile = if action == "custom-command" {
-        fleetify_core::git::Profile::Fleetify
-    } else {
-        fleetify_core::git::Profile::UserAction
-    };
-    let (rc, out, err) = git::run_as(
-        profile,
-        &bin,
-        &args_ref,
-        &folder_pb,
-        std::time::Duration::from_secs(30),
-    )
-    .await;
     if rc != 0 {
         let msg = if err.is_empty() {
-            format!("{bin} {} failed", argv.join(" "))
+            format!("{label} failed")
         } else {
             err.trim().to_string()
         };
@@ -4922,6 +4942,109 @@ pub async fn providers_set_cloudflare_account_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After a force-push upstream, the pull-rebase recovery replays only
+    /// the branch's own commits, as `pull --rebase` does: the commit the
+    /// remote rewrote doesn't come back (and conflict).
+    #[tokio::test]
+    async fn the_pull_rebase_recovery_replays_only_the_branch_s_own_commits() {
+        use std::time::Duration;
+        async fn ok(dir: &std::path::Path, args: &[&str]) -> String {
+            let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            full.extend_from_slice(args);
+            let (rc, out, err) = git::run("git", &full, dir, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+            out.trim().to_string()
+        }
+        async fn commit_file(dir: &std::path::Path, file: &str, text: &str, amend: bool) {
+            std::fs::write(dir.join(file), text).unwrap();
+            ok(dir, &["add", file]).await;
+            if amend {
+                ok(dir, &["commit", "--amend", "-m", text]).await;
+            } else {
+                ok(dir, &["commit", "-m", text]).await;
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = (root.path().join("origin"), root.path().join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        ok(&origin, &["init", "-b", "main"]).await;
+        commit_file(&origin, "a.txt", "one", false).await;
+        commit_file(&origin, "b.txt", "two", false).await;
+        ok(
+            root.path(),
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+        )
+        .await;
+        ok(&local, &["config", "user.name", "t"]).await;
+        ok(&local, &["config", "user.email", "t@example.com"]).await;
+        commit_file(&local, "c.txt", "mine", false).await;
+        // origin rewrites "two": the branch's base is gone from it.
+        commit_file(&origin, "b.txt", "two, rewritten", true).await;
+
+        let answer = git_apply_recovery(
+            local.to_string_lossy().into_owned(),
+            "pull-rebase".into(),
+            Some("main".into()),
+            None,
+        )
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(
+            ok(&local, &["log", "--format=%s"]).await,
+            "mine\ntwo, rewritten\none"
+        );
+    }
+
+    /// The pull-rebase recovery, now a fetch and a local rebase, still puts
+    /// the branch's own commit on top of the remote base.
+    #[tokio::test]
+    async fn the_pull_rebase_recovery_rebases_onto_the_fetched_base() {
+        use std::time::Duration;
+        async fn ok(dir: &std::path::Path, args: &[&str]) -> String {
+            let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            full.extend_from_slice(args);
+            let (rc, out, err) = git::run("git", &full, dir, Duration::from_secs(15)).await;
+            assert_eq!(rc, 0, "git {args:?}: {err}");
+            out.trim().to_string()
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (origin, local) = (root.path().join("origin"), root.path().join("local"));
+        std::fs::create_dir(&origin).unwrap();
+        ok(&origin, &["init", "-b", "main"]).await;
+        ok(&origin, &["commit", "--allow-empty", "-m", "one"]).await;
+        ok(
+            root.path(),
+            &[
+                "clone",
+                "--",
+                &origin.to_string_lossy(),
+                &local.to_string_lossy(),
+            ],
+        )
+        .await;
+        ok(&origin, &["commit", "--allow-empty", "-m", "two"]).await;
+        ok(&local, &["config", "user.name", "t"]).await;
+        ok(&local, &["config", "user.email", "t@example.com"]).await;
+        ok(&local, &["commit", "--allow-empty", "-m", "mine"]).await;
+
+        let answer = git_apply_recovery(
+            local.to_string_lossy().into_owned(),
+            "pull-rebase".into(),
+            Some("main".into()),
+            None,
+        )
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        let remote = ok(&origin, &["rev-parse", "main"]).await;
+        ok(&local, &["merge-base", "--is-ancestor", &remote, "HEAD"]).await;
+        assert_eq!(ok(&local, &["log", "-1", "--format=%s"]).await, "mine");
+    }
 
     #[test]
     fn only_a_zero_exit_counts_as_a_finished_login() {
