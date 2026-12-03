@@ -52,12 +52,16 @@ pub async fn call_haiku(
     // past the 8 s analyze budget (measured ~14 s from a project dir vs
     // ~7 s isolated), so every analyze timed out and tripped the breaker.
     // `--strict-mcp-config` drops MCP servers, `--setting-sources
-    // project,local` skips the user's settings/hooks, and a neutral cwd
-    // (set below) avoids project CLAUDE.md auto-discovery. OAuth still
-    // works — only `--bare` disables keychain auth, which we don't pass.
+    // project,local` skips the user's settings/hooks, and the cwd (set
+    // below) is the user's private helper folder, which holds no project or
+    // local settings and no CLAUDE.md. OAuth still works — only `--bare`
+    // disables keychain auth, which we don't pass.
     let mut args: Vec<String> = vec![
         "--print".into(),
         "--strict-mcp-config".into(),
+        // No built-in tools either: a helper answers from its prompt.
+        "--tools".into(),
+        "".into(),
         "--setting-sources".into(),
         "project,local".into(),
         "--model".into(),
@@ -68,9 +72,10 @@ pub async fn call_haiku(
         args.push(s.to_string());
     }
 
+    let cwd = helper_cwd()?;
     let mut cmd = fleetify_core::process::tokio_command(&bin);
     cmd.args(&args)
-        .current_dir(std::env::temp_dir())
+        .current_dir(cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -158,7 +163,8 @@ pub async fn call_haiku_with_meta_cost(
 /// `--strict-mcp-config` drops MCP servers, `--setting-sources project,local`
 /// skips the user's settings/hooks (otherwise the superpowers SessionStart hook
 /// injects ~19k tokens and makes the model deliberate about skills before
-/// summarising), and a neutral cwd avoids project CLAUDE.md auto-discovery.
+/// summarising), and the private helper folder as cwd leaves no project
+/// settings or CLAUDE.md to discover (see `call_haiku`).
 /// OAuth still works — only `--bare` disables keychain auth, so we don't use it.
 pub async fn call_model_streaming<F>(
     model: &str,
@@ -184,6 +190,8 @@ where
         "--verbose".into(),
         "--include-partial-messages".into(),
         "--strict-mcp-config".into(),
+        "--tools".into(),
+        "".into(),
         "--setting-sources".into(),
         "project,local".into(),
         "--model".into(),
@@ -194,9 +202,10 @@ where
         args.push(s.to_string());
     }
 
+    let cwd = helper_cwd()?;
     let mut cmd = fleetify_core::process::tokio_command(&bin);
     cmd.args(&args)
-        .current_dir(std::env::temp_dir())
+        .current_dir(cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -270,6 +279,16 @@ where
             Err(anyhow!("claude CLI wait failed: {e}"))
         }
     }
+}
+
+/// The folder a helper run starts in: the user's private helper folder
+/// ([`fleetify_core::helper_cwd`]). When it can't be had, the run fails as a
+/// spawn failure does.
+fn helper_cwd() -> Result<std::path::PathBuf> {
+    fleetify_core::helper_cwd::helper_cwd().map_err(|e| {
+        haiku_breaker::record_haiku_failure();
+        anyhow!("claude CLI helper folder: {e}")
+    })
 }
 
 /// One delta extracted from a claude stream-json line.
@@ -416,6 +435,25 @@ mod tests {
         assert!(parse_stream_delta("not json").is_none());
     }
 
+    /// In a test build the helper folder is never made in the developer's
+    /// own Fleetify home: `helper_cwd` refuses while `FLEETIFY_HOME` isn't
+    /// pinned, whichever test reaches it.
+    #[test]
+    fn the_helper_folder_needs_a_pinned_home_in_tests() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let restore = crate::test_support::RestoreEnv::saving(&["FLEETIFY_HOME"]);
+        std::env::remove_var("FLEETIFY_HOME");
+        let unpinned = fleetify_core::helper_cwd::helper_cwd();
+        std::env::set_var("FLEETIFY_HOME", "");
+        let empty = fleetify_core::helper_cwd::helper_cwd();
+        drop(restore);
+
+        assert!(unpinned.is_err(), "{unpinned:?}");
+        assert!(empty.is_err(), "{empty:?}");
+    }
+
     /// R43: Claude Code lists a running `claude --print` like a session in
     /// a terminal. A helper run is Fleetify's own process, and is
     /// registered as that for as long as it runs: both ways of running one,
@@ -463,6 +501,69 @@ mod tests {
             assert!(
                 !spawned::is_spawned_pid(pid),
                 "streaming={streaming}: the helper stayed registered after it exited"
+            );
+        }
+    }
+
+    /// A helper run starts in the user's private helper folder under
+    /// Fleetify's home. It keeps the flags that load no MCP server and no
+    /// settings of the user's, and offers the model no tools. Both ways of running one, against a stand-in
+    /// `claude` on PATH that records its folder and its arguments.
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_helper_run_starts_in_the_private_helper_folder() {
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _breaker = haiku_breaker::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        haiku_breaker::record_haiku_success();
+        let budget = Some(Duration::from_secs(30));
+
+        let mut seen = Vec::new();
+        for streaming in [false, true] {
+            let cli = crate::test_support::StandInClaude::new("ok\n");
+            let path = cli.on_path();
+            let call = async {
+                if streaming {
+                    call_model_streaming("claude-haiku-4-5", "hi", None, budget, |_| {}).await
+                } else {
+                    call_haiku("hi", None, budget).await
+                }
+            };
+            let release = async {
+                cli.pid().await;
+                cli.release();
+            };
+            let (answer, ()) = tokio::join!(call, release);
+            drop(path);
+            // The stand-in pins FLEETIFY_HOME while it is on PATH.
+            let expected = cli
+                .fleetify_home()
+                .canonicalize()
+                .unwrap()
+                .join(fleetify_core::helper_cwd::DIR_NAME);
+            seen.push((streaming, answer.is_ok(), cli.cwd(), expected, cli.args()));
+        }
+
+        for (streaming, answered, cwd, expected, args) in seen {
+            assert!(answered, "streaming={streaming}: the helper run failed");
+            assert_eq!(cwd, expected, "streaming={streaming}");
+            assert!(
+                args.iter().any(|a| a == "--strict-mcp-config"),
+                "streaming={streaming}: {args:?}"
+            );
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["--setting-sources", "project,local"]),
+                "streaming={streaming}: {args:?}"
+            );
+            // No tools: a helper answers from its prompt alone.
+            assert!(
+                args.windows(2).any(|w| w == ["--tools", ""]),
+                "streaming={streaming}: {args:?}"
             );
         }
     }

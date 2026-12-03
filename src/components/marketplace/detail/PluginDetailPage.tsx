@@ -14,15 +14,16 @@ import remarkGfm from "remark-gfm";
 import { markdownComponents, markdownUrlTransform } from "./markdown-image";
 import { getPluginDetail } from "@/lib/plugin-api";
 import { useAppStore } from "@/stores/app-store";
-import { usePluginStore } from "@/stores/plugin-store";
+import { installFor, usePluginStore } from "@/stores/plugin-store";
 import { InstallDialog } from "../install/InstallDialog";
+import { BackupNotices, UpdateReviewDialog } from "../install/InventoryReview";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { SecretsEditor } from "./SecretsEditor";
 import { ChangelogBody } from "./ChangelogBody";
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import { computeUpdateInfo } from "@/lib/plugin-update";
 import type { CatalogPlugin, PluginDetail, PluginInstall } from "@/types/plugin";
-import { pluginLabel } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
 import { safeExternalUrl, usesInAppTitleBar } from "@/lib/utils";
 import { followLink } from "@/components/markdown-link";
 import { inlinePluginIcon } from "@/lib/plugin-icon";
@@ -45,7 +46,8 @@ function localDetailFromInstall(install: PluginInstall, plugin_path: string): Pl
     source_id: install.source_id ?? "",
     source_name: "Installed",
     source_is_official: false,
-    path: install.plugin_path || plugin_path,
+    // An install with a source is at its own path (empty for a root install).
+    path: install.source_id ? (install.plugin_path ?? "") : (install.plugin_path || plugin_path),
     manifest: install.manifest,
     readme_md: null,
     changelog_md: null,
@@ -62,6 +64,7 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   const [subTab, setSubTab] = useState<SubTab>("overview");
   const [installOpen, setInstallOpen] = useState(false);
   const [uninstallOpen, setUninstallOpen] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -71,12 +74,15 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
     // source that was removed). Render those from the local install record
     // instead of fetching — and fall back to it if a marketplace fetch
     // fails for any other reason (offline, deleted source).
-    const local = installs.find(
-      i => i.plugin_path === plugin_path
-        || i.plugin_name === plugin_path
-        || i.manifest?.name === plugin_path,
-    );
     const noSource = !source_id || source_id === "undefined";
+    // With a source, only an install from that source counts; its path may
+    // come as its own (empty for a root install) or as its name.
+    const local = installs.find(i => (!noSource && i.source_id)
+      ? i.source_id === source_id
+        && ((i.plugin_path ?? "") === plugin_path || i.plugin_name === plugin_path)
+      : i.plugin_path === plugin_path
+        || i.plugin_name === plugin_path
+        || i.manifest?.name === plugin_path);
     if (noSource) {
       if (local) setDetail(localDetailFromInstall(local, plugin_path));
       else setError("Plugin not found");
@@ -123,7 +129,6 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   }
 
   const m = detail.manifest;
-  const installed = installs.find(i => i.plugin_name === m.name);
   const safeHomepage = m.homepage ? (safeExternalUrl(m.homepage) ?? null) : null;
   const safeRepo = safeExternalUrl(detail.repo_url) ?? null;
 
@@ -140,6 +145,9 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
     featured: false,
     manifest: m,
   };
+  // The install of this very source and path: another source's plugin of
+  // the same name is a different plugin.
+  const installed = installFor(installs, catalogFromDetail);
   const update = installed ? computeUpdateInfo(installed, catalogFromDetail) : null;
 
   // Uninstall now opens a scope picker — choose to remove everything,
@@ -221,21 +229,33 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
             <>
               {update?.updateAvailable && (
                 <button
-                  onClick={async () => { await applyUpdate(installed.id); }}
+                  onClick={async () => {
+                    setUpdateError(null);
+                    try {
+                      await applyUpdate(installed.id);
+                    } catch (e: unknown) {
+                      setUpdateError(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
                   style={primaryBtn}
                 >
                   Update to v{update.newVersion}
                 </button>
               )}
+              {updateError && (
+                <div role="alert" style={{ maxWidth: 260, fontSize: 11.5, color: "#f87171", textAlign: "right" }}>
+                  {updateError}
+                </div>
+              )}
               {/* Open the same install dialog in add-scope mode so the
                   user can layer additional scopes (project / global)
                   without going back to the marketplace cards. */}
-              <button
+              {PER_PROJECT_SCOPES_ENFORCED && <button
                 onClick={() => setInstallOpen(true)}
                 style={update?.updateAvailable ? ghostBtn : primaryBtn}
               >
                 Add scope
-              </button>
+              </button>}
               <button
                 onClick={onUninstall}
                 style={ghostBtn}
@@ -313,6 +333,8 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
         />
       </div>
 
+      <UpdateReviewDialog />
+      <BackupNotices />
       {installOpen && (
         <InstallDialog
           source_id={detail.source_id}
@@ -524,10 +546,11 @@ function ScopesBody({
         display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 10,
       }}>
         <div style={{ fontSize: 12.5, color: "var(--c-med)", lineHeight: 1.55 }}>
-          No active scopes. The plugin is installed but isn't bound to
-          any project or user-wide. Add a scope to materialise it.
+          {PER_PROJECT_SCOPES_ENFORCED
+            ? "No active scopes. The plugin is installed but isn't bound to any project or user-wide. Add a scope to materialise it."
+            : "No scopes recorded. An enabled plugin is active in every project: per-project scopes aren't enforced yet."}
         </div>
-        <button
+        {PER_PROJECT_SCOPES_ENFORCED && <button
           onClick={onAddScope}
           style={{
             display: "inline-flex", alignItems: "center", gap: 5,
@@ -541,7 +564,7 @@ function ScopesBody({
           }}
         >
           <Plus size={11} strokeWidth={2.5} /> Add scope
-        </button>
+        </button>}
       </div>
     );
   }
@@ -610,7 +633,7 @@ function ScopesBody({
                 </div>
               )}
             </div>
-            <button
+            {PER_PROJECT_SCOPES_ENFORCED && <button
               onClick={async () => {
                 setRemoving(key);
                 try {
@@ -647,7 +670,7 @@ function ScopesBody({
               }}
             >
               <X size={12} />
-            </button>
+            </button>}
           </div>
         );
       })}
@@ -655,8 +678,10 @@ function ScopesBody({
         padding: "10px 14px",
         borderTop: "1px solid var(--c-brd)",
         background: "var(--c-srf)",
+        fontSize: 11.5, color: "var(--c-dim)",
       }}>
-        <button
+        {!PER_PROJECT_SCOPES_ENFORCED && "Active in every project: per-project scopes are recorded but not enforced yet."}
+        {PER_PROJECT_SCOPES_ENFORCED && <button
           onClick={onAddScope}
           style={{
             display: "inline-flex", alignItems: "center", gap: 5,
@@ -679,7 +704,7 @@ function ScopesBody({
           }}
         >
           <Plus size={11} strokeWidth={2.5} /> Add scope
-        </button>
+        </button>}
       </div>
     </div>
   );

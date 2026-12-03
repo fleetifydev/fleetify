@@ -36,6 +36,25 @@ pub fn forget(name: &str) {
 /// auth_needed instantly (no network round trip); otherwise refresh a
 /// near-expiry token, splice the bearer, and probe.
 pub async fn status_for(name: &str) -> ProbeResult {
+    // A turned-off plugin's server isn't started, not even to probe it; nor
+    // is a plugin's server that no session mounts because of its name.
+    let unmounted = !mcp_registry::is_valid_server_name(name)
+        && crate::services::plugins::state::is_plugin_owned(name);
+    if unmounted || crate::services::plugins::state::disabled_mcp_names().contains(name) {
+        return ProbeResult {
+            name: name.to_string(),
+            status: McpStatus::Unknown,
+            tool_count: 0,
+            tools: vec![],
+            error: Some(if unmounted {
+                "no session gets this plugin server: its name uses characters other than letters, digits, _ and -".to_string()
+            } else {
+                "turned off with its plugin".to_string()
+            }),
+            auth_hint: None,
+            probed_at: chrono::Utc::now().to_rfc3339(),
+        };
+    }
     let Some(cfg) = mcp_registry::get(name) else {
         return ProbeResult {
             name: name.to_string(),
@@ -51,6 +70,7 @@ pub async fn status_for(name: &str) -> ProbeResult {
     let is_remote = matches!(kind, "http" | "sse");
     let has_oauth = cfg.get("oauth").is_some();
     let has_token = mcp_secrets::get(name)
+        .filter(|s| s.may_send_to(cfg.get("url").and_then(|v| v.as_str())))
         .and_then(|s| s.access_token)
         .is_some();
     if is_remote && has_oauth && !has_token {

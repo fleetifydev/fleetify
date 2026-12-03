@@ -16,7 +16,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crate::routers::docker::{container_id_re, run_docker};
+use super::recipe::{ComposeService, ContainerFile, ContainerImage};
+use crate::routers::docker::{container_id_re, run_docker, run_docker_with_input};
 use crate::services::exec_target::DOCKER_SCHEME as DOCKER_MARKER;
 
 /// Last non-blank line of a docker error, which is where its actual message
@@ -39,11 +40,6 @@ const PROBE_TTL: Duration = Duration::from_secs(60);
 /// than mirroring the host path: host paths are frequently Windows
 /// (`C:\Users\…`), which is not a legal container path at all.
 pub const WORKSPACE_MOUNT: &str = "/workspace";
-
-/// Home to assume when `echo $HOME` gives nothing useful. A plain `docker
-/// run` container is root, so this is right far more often than not — and
-/// the alternative (refusing to mount) is worse than a wrong guess we log.
-const DEFAULT_CONTAINER_HOME: &str = "/root";
 
 type Cache<V> = std::sync::Mutex<HashMap<String, (V, Instant)>>;
 
@@ -155,19 +151,6 @@ async fn container_fact(container_id: &str, what: &str, script: &str, fallback: 
     value
 }
 
-/// `$HOME` inside the container. Needed for the Tier B credential mount
-/// target, which is not knowable statically: a `node`-style image is
-/// `/home/node`, a plain one is `/root`.
-pub async fn container_home(container_id: &str) -> String {
-    container_fact(
-        container_id,
-        "home",
-        "printf %s \"$HOME\"",
-        DEFAULT_CONTAINER_HOME,
-    )
-    .await
-}
-
 /// The user the container runs as.
 ///
 /// claude-code refuses `--dangerously-skip-permissions` when it is root, so
@@ -189,14 +172,16 @@ pub async fn is_alive(container_id: &str) -> bool {
 }
 
 /// What to provision.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSpec {
-    pub image: String,
+    pub image: ContainerImage,
     /// Host directory to bind-mount as the workspace — the git worktree when
     /// the session has one, so the agent edits the user's real checkout.
     pub host_workdir: String,
-    /// Extra `-v host:container` specs (Tier B credential mounts).
-    pub mounts: Vec<String>,
+    /// Workspace-relative paths (`/`-separated) mounted read-only on top of
+    /// the workspace: what host git reads or runs from
+    /// ([`super::git_paths::readonly_paths`]).
+    pub readonly_paths: Vec<String>,
     // No env field on purpose: values passed to `docker run` would sit on
     // its command line. Turns get theirs per `docker exec`, by name (see
     // `services::exec_target::build_argv`).
@@ -238,21 +223,232 @@ pub fn run_argv(spec: &RunSpec) -> Vec<String> {
     ];
     v.push("-v".into());
     v.push(format!("{}:{}", spec.host_workdir, WORKSPACE_MOUNT));
+    // Read-only on top of the read-write workspace: what host git reads or
+    // runs from (`.git`, hooks, other `.git` files, included config). The
+    // container may read them but not change them; git writes from inside
+    // fail and belong on the host.
+    for rel in &spec.readonly_paths {
+        let host = rel
+            .split('/')
+            .fold(std::path::PathBuf::from(&spec.host_workdir), |p, part| {
+                p.join(part)
+            });
+        v.push("-v".into());
+        v.push(format!(
+            "{}:{}/{rel}:ro",
+            host.to_string_lossy(),
+            WORKSPACE_MOUNT
+        ));
+    }
     v.push("-w".into());
     v.push(WORKSPACE_MOUNT.to_string());
-    for m in &spec.mounts {
-        v.push("-v".into());
-        v.push(m.clone());
-    }
     if spec.add_host_gateway {
         v.push("--add-host".into());
         v.push(format!("{}:host-gateway", super::credentials::HOST_GATEWAY));
     }
-    v.push(spec.image.clone());
+    // `--` ends docker's options: the image is never read as one.
+    v.push("--".into());
+    v.push(spec.image.as_str().to_string());
     // The overridden entrypoint's argument: sleep forever, so the container
     // outlives the turn and every turn is a plain `docker exec`.
     v.push("infinity".into());
     v
+}
+
+/// `docker pull` for an image (argv after `docker`). `--` ends docker's
+/// options before the image, here and in the builders below.
+pub fn pull_argv(image: &ContainerImage) -> Vec<String> {
+    vec!["pull".into(), "--".into(), image.as_str().into()]
+}
+
+/// `docker image inspect` for an image (argv after `docker`).
+pub fn image_inspect_argv(image: &ContainerImage) -> Vec<String> {
+    vec![
+        "image".into(),
+        "inspect".into(),
+        "--".into(),
+        image.as_str().into(),
+    ]
+}
+
+/// `docker compose ps -q` for one service (argv after `docker`).
+pub fn compose_ps_argv(file: &std::path::Path, service: &ComposeService) -> Vec<String> {
+    vec![
+        "compose".into(),
+        "-f".into(),
+        file.to_string_lossy().into_owned(),
+        "ps".into(),
+        "-q".into(),
+        "--".into(),
+        service.as_str().into(),
+    ]
+}
+
+/// The stored container id, when it is one docker would take as a name.
+/// It reaches `docker start` as an argument, and PATCH can write it, so
+/// anything else (`-x`) is not reused and a fresh container is provisioned.
+pub fn reusable_container_id(stored: Option<&str>) -> Option<&str> {
+    stored.filter(|id| !id.is_empty() && container_id_re().is_match(id))
+}
+
+/// Writes stdin to `$HOME/$1/$2` inside the container, making the folders on
+/// the way (`$HOME` too, when it doesn't exist yet), readable by the
+/// container's user alone. The path rides the positional arguments, never
+/// the script text.
+///
+/// `$3` is the workspace mount. A `$HOME`, or a target folder reached
+/// through a link, that resolves inside it is refused: the workspace is the
+/// user's project on the host, and a sign-in has no place there. A missing
+/// `$HOME` is judged by the nearest folder above it that exists, before
+/// anything is made. A relative `$HOME` is refused too, since it would land
+/// under the exec's working folder, which is the workspace. A link already
+/// at the target is removed first, not written through.
+pub const CREDENTIAL_COPY_SCRIPT: &str = r#"umask 077
+case "$HOME" in
+  "") echo "the container's HOME isn't set" >&2; exit 1;;
+  /*) ;;
+  *) echo "the container's HOME isn't an absolute path" >&2; exit 1;;
+esac
+ws=$(cd -- "$3" && pwd -P) || exit 1
+p=$HOME
+while [ ! -e "$p" ]; do p=$(dirname -- "$p"); done
+above=$(cd -- "$p" && pwd -P) || exit 1
+case "$above/" in "$ws"/*) echo "the home folder is inside the workspace" >&2; exit 1;; esac
+mkdir -p -- "$HOME" || exit 1
+home=$(cd -- "$HOME" && pwd -P) || exit 1
+case "$home/" in "$ws"/*) echo "the home folder is inside the workspace" >&2; exit 1;; esac
+mkdir -p -- "$home/$1" || exit 1
+dir=$(cd -- "$home/$1" && pwd -P) || exit 1
+case "$dir/" in "$ws"/*) echo "the sign-in folder is inside the workspace" >&2; exit 1;; esac
+rm -f -- "$dir/$2" && cat > "$dir/$2" && chmod 600 -- "$dir/$2""#;
+
+/// The `docker exec` argv that copies one sign-in file into the container.
+/// Pure, so the shape is testable with no daemon.
+///
+/// The file's contents go over stdin (`-i`), never the argv. It runs as the
+/// container's own user, so the file lands in the home the agent reads and
+/// belongs to the user the agent runs as. `target` is relative to that home.
+pub fn credential_copy_argv(container_id: &str, target: &str) -> Vec<String> {
+    let (dir, file) = target.rsplit_once('/').unwrap_or(("", target));
+    vec![
+        "docker".into(),
+        "exec".into(),
+        "-i".into(),
+        container_id.to_string(),
+        "sh".into(),
+        "-c".into(),
+        CREDENTIAL_COPY_SCRIPT.into(),
+        // `$0` for the script, then its `$1`, `$2` and `$3`.
+        "sh".into(),
+        dir.to_string(),
+        file.to_string(),
+        WORKSPACE_MOUNT.into(),
+    ]
+}
+
+/// Largest sign-in file copied in. Sign-in files are a few kilobytes; a file
+/// far larger than that is not one.
+const MAX_CREDENTIAL_BYTES: u64 = 1024 * 1024;
+
+/// Read one sign-in file to copy. `Ok(None)` when this machine doesn't have
+/// it, which is a normal answer: a provider may list a file per sign-in kind.
+async fn read_credential_file(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    let meta = match tokio::fs::metadata(path).await {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !meta.is_file() {
+        return Err("it isn't a file".into());
+    }
+    if meta.len() > MAX_CREDENTIAL_BYTES {
+        return Err(format!(
+            "it's larger than {} KiB",
+            MAX_CREDENTIAL_BYTES / 1024
+        ));
+    }
+    tokio::fs::read(path)
+        .await
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// Copy Tier B's sign-in files into a container Fleetify just started.
+///
+/// Once, at provisioning: a copy on every turn would overwrite a token the
+/// container has refreshed since. Best-effort, like the auto-install: a file
+/// this machine doesn't have, or a copy that fails, is reported as a setup
+/// step and provisioning goes on; the agent then says it isn't signed in, and
+/// the step said why.
+async fn copy_credentials(
+    container_id: &str,
+    copies: &[super::credentials::CredentialCopy],
+    tx: Option<&SetupTx>,
+) {
+    if copies.is_empty() || !container_id_re().is_match(container_id) {
+        return;
+    }
+    let mut copied = 0usize;
+    let mut not_found: Vec<String> = Vec::new();
+    for c in copies {
+        let bytes = match read_credential_file(&c.source).await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                not_found.push(c.source.display().to_string());
+                continue;
+            }
+            Err(why) => {
+                tracing::warn!(
+                    target: "fleetify::container",
+                    container = container_id,
+                    file = %c.source.display(),
+                    "couldn't read a sign-in file to copy in: {why}"
+                );
+                report(
+                    tx,
+                    "start",
+                    format!("Couldn't copy {} in: {why}", c.source.display()),
+                    None,
+                );
+                continue;
+            }
+        };
+        let argv = credential_copy_argv(container_id, c.target);
+        let refs: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+        let (rc, _, err) = run_docker_with_input(&refs, &bytes, 20).await;
+        if rc == 0 {
+            copied += 1;
+        } else {
+            let why = last_line(&err).unwrap_or_else(|| format!("exit code {rc}"));
+            tracing::warn!(
+                target: "fleetify::container",
+                container = container_id,
+                target_file = c.target,
+                rc,
+                "couldn't copy a sign-in file in: {why}"
+            );
+            report(
+                tx,
+                "start",
+                format!("Couldn't copy your sign-in into the container: {why}"),
+                None,
+            );
+        }
+    }
+    if copied > 0 {
+        report(tx, "start", "Copied your sign-in into the container", None);
+    } else if !not_found.is_empty() {
+        report(
+            tx,
+            "start",
+            format!(
+                "No sign-in to copy in: {} isn't on this machine. Sign the agent in inside the \
+                 container, or set its API key in Fleetify.",
+                not_found.join(", ")
+            ),
+            None,
+        );
+    }
 }
 
 /// A deterministic container name for a session. Prefixed so a stray one is
@@ -301,8 +497,10 @@ fn report(tx: Option<&SetupTx>, step: &'static str, detail: impl Into<String>, p
 }
 
 /// Is the image already on this machine?
-async fn image_present(image: &str) -> bool {
-    let (rc, _, _) = run_docker(&["image", "inspect", image], 15).await;
+async fn image_present(image: &ContainerImage) -> bool {
+    let argv = image_inspect_argv(image);
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let (rc, _, _) = run_docker(&refs, 15).await;
     rc == 0
 }
 
@@ -313,12 +511,12 @@ async fn image_present(image: &str) -> bool {
 /// looks identical to a hang. Without a TTY docker emits discrete lines, so
 /// counting `Pull complete` against the number of layers it announced gives
 /// an honest progress fraction.
-async fn pull_image(image: &str, tx: Option<&SetupTx>) -> anyhow::Result<()> {
+async fn pull_image(image: &ContainerImage, tx: Option<&SetupTx>) -> anyhow::Result<()> {
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     report(tx, "pull", format!("Downloading {image}…"), Some(0.0));
     let mut child = fleetify_core::process::tokio_command("docker")
-        .args(["pull", image])
+        .args(pull_argv(image))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -371,7 +569,7 @@ async fn pull_image(image: &str, tx: Option<&SetupTx>) -> anyhow::Result<()> {
             let _ = e.read_to_string(&mut err).await;
         }
         let reason = last_line(&err).unwrap_or_else(|| "docker pull failed".into());
-        match pull_error_hint(image, &reason) {
+        match pull_error_hint(image.as_str(), &reason) {
             Some(hint) => anyhow::bail!("Couldn't pull '{image}': {reason}. {hint}"),
             None => anyhow::bail!("Couldn't pull '{image}': {reason}"),
         }
@@ -587,19 +785,13 @@ async fn compose_services(file: &std::path::Path) -> Vec<String> {
 }
 
 /// The running container id of one compose service, if it is up.
-async fn compose_service_container(file: &std::path::Path, service: &str) -> Option<String> {
-    let (rc, out, _) = run_docker(
-        &[
-            "compose",
-            "-f",
-            &file.to_string_lossy(),
-            "ps",
-            "-q",
-            service,
-        ],
-        30,
-    )
-    .await;
+async fn compose_service_container(
+    file: &std::path::Path,
+    service: &ComposeService,
+) -> Option<String> {
+    let argv = compose_ps_argv(file, service);
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let (rc, out, _) = run_docker(&refs, 30).await;
     if rc != 0 {
         return None;
     }
@@ -739,7 +931,15 @@ pub async fn ensure_ready(
     // Reuse what we already provisioned, restarting it if the user (or a
     // reboot) stopped it. Recreating instead would orphan the old container
     // and lose whatever the agent had installed inside.
-    if let Some(id) = session.container_id.as_deref().filter(|i| !i.is_empty()) {
+    let stored = session.container_id.as_deref().filter(|i| !i.is_empty());
+    if stored.is_some() && reusable_container_id(stored).is_none() {
+        tracing::warn!(
+            target: "fleetify::container",
+            session_id = %session.id,
+            "the stored container id isn't a docker name; provisioning a fresh container"
+        );
+    }
+    if let Some(id) = reusable_container_id(stored) {
         if is_alive(id).await {
             // The reuse shortcut must still ensure the agent. Skipping it
             // here made the install a one-shot: a container provisioned
@@ -774,23 +974,26 @@ pub async fn ensure_ready(
     // Dockerfile. A build happens only when provisioning a fresh container
     // (this code path); rebuilding after an edited Dockerfile is what the
     // user expects, and layer caching keeps the unchanged case fast.
-    let built_tag;
-    let image: &str = if session.container_source == "dockerfile" {
-        let file = session
+    let image = if session.container_source == "dockerfile" {
+        let file = match session
             .container_file
-            .clone()
+            .as_deref()
             .filter(|f| !f.trim().is_empty())
-            .unwrap_or_else(|| "Dockerfile".to_string());
-        let resolved = resolve_project_file(host_workdir, &file);
+        {
+            Some(f) => ContainerFile::parse(f).map_err(anyhow::Error::msg)?,
+            None => ContainerFile::parse("Dockerfile").map_err(anyhow::Error::msg)?,
+        };
+        let resolved = resolve_project_file(host_workdir, file.as_str());
         if !resolved.is_file() {
             anyhow::bail!(
                 "Couldn't find the Dockerfile at {} — check the path in the container settings.",
                 resolved.display()
             );
         }
-        built_tag = image_name_for(&session.id);
-        build_image(&built_tag, &resolved, host_workdir, tx).await?;
-        &built_tag
+        let tag =
+            ContainerImage::parse(&image_name_for(&session.id)).map_err(anyhow::Error::msg)?;
+        build_image(tag.as_str(), &resolved, host_workdir, tx).await?;
+        tag
     } else {
         let Some(image) = session.container_image.as_deref().filter(|i| !i.is_empty()) else {
             anyhow::bail!(
@@ -798,23 +1001,26 @@ pub async fn ensure_ready(
                  Pick one from the container settings, or switch it back to this machine."
             );
         };
-        image
+        // Checked again here, not only when it was stored: a row written
+        // before the check existed reaches this point unchecked.
+        ContainerImage::parse(image).map_err(anyhow::Error::msg)?
     };
 
-    // Tier B credential mounts have to be decided HERE: mounts are fixed when
-    // a container starts and cannot be added to a running one.
+    // Tier B's sign-in files are copied in once the container is up (below).
     let creds = super::credentials::resolve(
         &session.tool,
         session.container_mount_credentials,
         Some(fleetify_core::user_home().as_path()),
-        DEFAULT_CONTAINER_HOME,
     );
+    if let Some(note) = &creds.note {
+        report(tx, "start", note.clone(), None);
+    }
 
     // Pull explicitly so a slow download reports progress instead of
     // hiding inside `docker run`, where it is indistinguishable from a hang.
     // A tag we just built exists only locally — pulling it would 404.
-    if session.container_source != "dockerfile" && !image_present(image).await {
-        pull_image(image, tx).await?;
+    if session.container_source != "dockerfile" && !image_present(&image).await {
+        pull_image(&image, tx).await?;
     }
 
     report(tx, "start", format!("Starting {image}…"), None);
@@ -824,10 +1030,17 @@ pub async fn ensure_ready(
     // `docker run --name` does not collide.
     let _ = run_docker(&["rm", "-f", &name], 20).await;
 
+    let workdir_path = std::path::Path::new(host_workdir);
+    let facts = super::git_paths::read_config_facts(workdir_path).await;
+    super::git_paths::prepare(workdir_path, &facts);
+    let readonly = super::git_paths::readonly_paths(workdir_path, &facts);
+    for note in &readonly.notes {
+        report(tx, "start", note.clone(), None);
+    }
     let spec = RunSpec {
-        image: image.to_string(),
+        image: image.clone(),
         host_workdir: host_workdir.to_string(),
-        mounts: creds.mounts,
+        readonly_paths: readonly.paths,
         // Docker Desktop resolves host.docker.internal on its own; Linux
         // needs the explicit mapping, and adding it where it already works is
         // harmless.
@@ -854,6 +1067,7 @@ pub async fn ensure_ready(
         .bind(&session.id)
         .execute(pool)
         .await?;
+    copy_credentials(&id, &creds.copies, tx).await;
     // This container is Fleetify's own (image or Dockerfile), so installing
     // the missing CLI into it is fair game — an attached container never
     // reaches this code path.
@@ -881,8 +1095,8 @@ pub async fn ensure_ready(
 
     tracing::info!(
         target: "fleetify::container",
-        session_id = %session.id, container = %id, image,
-        credential_mounts = spec.mounts.len(),
+        session_id = %session.id, container = %id, image = %image,
+        credential_files = creds.copies.len(),
         "provisioned a container for this session"
     );
     Ok(Some(format!("{DOCKER_MARKER}{id}{workdir}")))
@@ -913,12 +1127,15 @@ async fn ensure_compose(
              Install the compose plugin, or start the session from an image instead."
         );
     }
-    let file = session
+    let file = match session
         .container_file
-        .clone()
+        .as_deref()
         .filter(|f| !f.trim().is_empty())
-        .unwrap_or_else(|| "docker-compose.yml".to_string());
-    let resolved = resolve_project_file(host_workdir, &file);
+    {
+        Some(f) => ContainerFile::parse(f).map_err(anyhow::Error::msg)?,
+        None => ContainerFile::parse("docker-compose.yml").map_err(anyhow::Error::msg)?,
+    };
+    let resolved = resolve_project_file(host_workdir, file.as_str());
     if !resolved.is_file() {
         anyhow::bail!(
             "Couldn't find the compose file at {} — check the path in the container settings.",
@@ -940,14 +1157,14 @@ async fn ensure_compose(
     // is obvious; with several, refuse by NAME so the fix is a copy-paste.
     let service = match session
         .container_service
-        .clone()
+        .as_deref()
         .filter(|v| !v.trim().is_empty())
     {
-        Some(s) => s,
+        Some(s) => ComposeService::parse(s).map_err(anyhow::Error::msg)?,
         None => {
             let services = compose_services(&resolved).await;
             match services.as_slice() {
-                [only] => only.clone(),
+                [only] => ComposeService::parse(only).map_err(anyhow::Error::msg)?,
                 [] => anyhow::bail!("The compose file defines no services Fleetify can see."),
                 many => anyhow::bail!(
                     "The compose file defines several services ({}). Name the one the agent \
@@ -1094,9 +1311,9 @@ mod tests {
 
     fn spec() -> RunSpec {
         RunSpec {
-            image: "node:22".into(),
+            image: ContainerImage::parse("node:22").unwrap(),
             host_workdir: "/home/me/repo/.claude/worktrees/feat-x".into(),
-            mounts: vec![],
+            readonly_paths: vec![],
             add_host_gateway: true,
             name: "fleetify-abc123".into(),
         }
@@ -1120,6 +1337,61 @@ mod tests {
         );
     }
 
+    /// The project's `.git` goes in read-only, on top of the read-write
+    /// workspace. Git on the host runs the commands `.git`'s config and
+    /// hooks name, and a worktree's `.git` file says where its repository
+    /// is, so the container must not be able to change either.
+    #[test]
+    fn run_argv_mounts_the_projects_git_read_only_over_the_workspace() {
+        let mut s = spec();
+        s.readonly_paths = vec![".git".into()];
+        let argv = run_argv(&s);
+        let git = std::path::Path::new(&s.host_workdir).join(".git");
+        let want = format!("{}:/workspace/.git:ro", git.to_string_lossy());
+        let git_at = argv
+            .windows(2)
+            .position(|w| w[0] == "-v" && w[1] == want)
+            .unwrap_or_else(|| panic!("no read-only .git mount: {argv:?}"));
+        let ws_at = argv
+            .windows(2)
+            .position(|w| w[0] == "-v" && w[1].ends_with(":/workspace"))
+            .unwrap();
+        assert!(ws_at < git_at, "{argv:?}");
+        let image_at = argv.iter().position(|a| a == "node:22").unwrap();
+        assert!(git_at < image_at, "{argv:?}");
+    }
+
+    #[test]
+    fn a_workdir_without_git_gets_no_git_mount() {
+        let argv = run_argv(&spec());
+        assert!(
+            !argv.iter().any(|a| a.contains("/workspace/.git")),
+            "{argv:?}"
+        );
+    }
+
+    /// Every read-only path goes on top of the workspace at the same place
+    /// under `/workspace`: Husky's hooks folder, say, next to `.git`.
+    #[test]
+    fn run_argv_mounts_each_readonly_path_over_the_workspace() {
+        let mut s = spec();
+        s.readonly_paths = vec![".git".into(), ".husky/_".into(), "libs/a/.git".into()];
+        let argv = run_argv(&s);
+        let host = |rel: &str| {
+            rel.split('/')
+                .fold(std::path::PathBuf::from(&s.host_workdir), |p, c| p.join(c))
+                .to_string_lossy()
+                .into_owned()
+        };
+        for rel in [".git", ".husky/_", "libs/a/.git"] {
+            let want = format!("{}:/workspace/{rel}:ro", host(rel));
+            assert!(
+                argv.windows(2).any(|w| w[0] == "-v" && w[1] == want),
+                "no read-only mount for {rel}: {argv:?}"
+            );
+        }
+    }
+
     /// Detached and kept alive via an ENTRYPOINT OVERRIDE, not a trailing
     /// command. A trailing `sleep infinity` is passed as arguments to any
     /// entrypoint the image defines — verified live on an ENTRYPOINT image:
@@ -1137,6 +1409,20 @@ mod tests {
         // And the image comes right before its single argument.
         let image_at = argv.iter().position(|a| a == "node:22").unwrap();
         assert_eq!(image_at + 2, argv.len());
+    }
+
+    /// `--` ends docker's options right before the image, so the image is
+    /// never read as one, whatever it is called.
+    #[test]
+    fn run_argv_ends_the_options_before_the_image() {
+        let argv = run_argv(&spec());
+        let image_at = argv.iter().position(|a| a == "node:22").unwrap();
+        assert_eq!(argv[image_at - 1], "--", "{argv:?}");
+        assert_eq!(
+            argv.iter().filter(|a| *a == "--").count(),
+            1,
+            "only one end-of-options marker: {argv:?}"
+        );
     }
 
     /// Linux does not resolve host.docker.internal without this, so a
@@ -1160,7 +1446,7 @@ mod tests {
     #[test]
     fn every_flag_precedes_the_image() {
         let mut s = spec();
-        s.mounts = vec!["/home/me/.codex:/root/.codex".into()];
+        s.readonly_paths = vec![".git".into()];
         let argv = run_argv(&s);
         let image_at = argv.iter().position(|a| a == "node:22").unwrap();
         for flag in ["-v", "--add-host", "-w", "--name", "-d", "--entrypoint"] {
@@ -1170,16 +1456,327 @@ mod tests {
         }
     }
 
-    /// The credential mount is scoped. The whole home and ~/.ssh are never
-    /// mounted, whatever else changes.
+    /// The workspace and its `.git` are the only mounts. Sign-in files are
+    /// copied in instead (`credential_copy_argv`): a mounted credential
+    /// folder would let the container rewrite the settings, hooks and MCP
+    /// config the CLI on this machine runs commands from.
     #[test]
-    fn run_argv_never_mounts_the_whole_home_or_ssh() {
+    fn run_argv_mounts_nothing_but_the_workspace_and_its_git() {
         let mut s = spec();
-        s.mounts = vec!["/home/me/.codex:/root/.codex".into()];
-        for a in run_argv(&s) {
-            assert!(!a.starts_with("/home/me:"), "whole-home mount: {a}");
-            assert!(!a.contains(".ssh"), "ssh mount: {a}");
+        s.readonly_paths = vec![".git".into()];
+        let argv = run_argv(&s);
+        let mounts: Vec<&String> = argv
+            .windows(2)
+            .filter(|w| w[0] == "-v" || w[0] == "--mount")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(mounts.len(), 2, "{mounts:?}");
+        assert!(mounts[0].ends_with(":/workspace"), "{mounts:?}");
+        assert!(mounts[1].ends_with(":/workspace/.git:ro"), "{mounts:?}");
+    }
+
+    /// A sign-in file goes in over stdin, as the container's own user, into
+    /// that user's home. Its contents never ride the argv, and its path
+    /// rides positional arguments rather than the script text.
+    #[test]
+    fn credential_copy_argv_pipes_the_file_into_the_containers_home() {
+        let argv = credential_copy_argv("c1", ".kimi-code/credentials/kimi-code.json");
+        assert_eq!(&argv[..4], ["docker", "exec", "-i", "c1"], "{argv:?}");
+        assert_eq!(
+            &argv[4..],
+            [
+                "sh",
+                "-c",
+                CREDENTIAL_COPY_SCRIPT,
+                "sh",
+                ".kimi-code/credentials",
+                "kimi-code.json",
+                WORKSPACE_MOUNT,
+            ],
+            "{argv:?}"
+        );
+        assert!(!CREDENTIAL_COPY_SCRIPT.contains("kimi"));
+        // No `-u`: the file must belong to the user the agent runs as.
+        assert!(!argv.iter().any(|a| a == "-u" || a == "--user"), "{argv:?}");
+    }
+
+    /// Run the copy script with a real `sh`: `$HOME` and the workspace path
+    /// stand in for the container's, `input` is the file. Whether it
+    /// succeeded.
+    #[cfg(unix)]
+    fn run_copy_script(
+        home: &std::path::Path,
+        workspace: &std::path::Path,
+        target: &str,
+        input: &[u8],
+    ) -> bool {
+        run_copy_script_in(Some(home.as_os_str()), workspace, workspace, target, input).0
+    }
+
+    /// The copy script with `$HOME` set to `home` (unset when `None`), run
+    /// from `cwd`. Whether it succeeded, and what it said on stderr.
+    #[cfg(unix)]
+    fn run_copy_script_in(
+        home: Option<&std::ffi::OsStr>,
+        workspace: &std::path::Path,
+        cwd: &std::path::Path,
+        target: &str,
+        input: &[u8],
+    ) -> (bool, String) {
+        use std::io::Write;
+        let mut argv = credential_copy_argv("c1", target);
+        *argv.last_mut().unwrap() = workspace.to_string_lossy().into_owned();
+        let mut cmd = fleetify_core::process::command("sh");
+        cmd.args(&argv[5..])
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        match home {
+            Some(home) => cmd.env("HOME", home),
+            None => cmd.env_remove("HOME"),
+        };
+        let mut child = cmd.spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input);
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// An unset `$HOME` is refused, saying so.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_says_when_home_is_unset() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (ok, err) = run_copy_script_in(
+            None,
+            workspace.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"t",
+        );
+        assert!(!ok);
+        assert!(err.contains("HOME isn't set"), "{err}");
+        let (ok, err) = run_copy_script_in(
+            Some(std::ffi::OsStr::new("")),
+            workspace.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"t",
+        );
+        assert!(!ok);
+        assert!(err.contains("HOME isn't set"), "{err}");
+    }
+
+    /// A relative `$HOME` would land under the exec's working folder, the
+    /// workspace, so it is refused and nothing is made.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_refuses_a_relative_home() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (ok, err) = run_copy_script_in(
+            Some(std::ffi::OsStr::new("rel")),
+            workspace.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"t",
+        );
+        assert!(!ok);
+        assert!(err.contains("absolute"), "{err}");
+        assert!(!workspace.path().join("rel").exists());
+    }
+
+    /// A `$HOME` that doesn't exist yet is made, as before, and the copy
+    /// lands there; but not one that would sit inside the workspace.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_makes_a_missing_home_outside_the_workspace_only() {
+        let workspace = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let home = base.path().join("users/agent");
+        assert!(run_copy_script(
+            &home,
+            workspace.path(),
+            ".codex/auth.json",
+            b"t"
+        ));
+        assert_eq!(
+            std::fs::read_to_string(home.join(".codex/auth.json")).unwrap(),
+            "t"
+        );
+
+        let inside = workspace.path().join("users/agent");
+        let (ok, err) = run_copy_script_in(
+            Some(inside.as_os_str()),
+            workspace.path(),
+            base.path(),
+            ".codex/auth.json",
+            b"t",
+        );
+        assert!(!ok);
+        assert!(err.contains("inside the workspace"), "{err}");
+        assert!(!workspace.path().join("users").exists());
+    }
+
+    /// The script writes its stdin to the named file, readable by the owner
+    /// alone, creating the folders on the way.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_writes_stdin_to_a_private_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        assert!(run_copy_script(
+            home.path(),
+            workspace.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            br#"{"access_token":"t"}"#,
+        ));
+        let file = home.path().join(".kimi-code/credentials/kimi-code.json");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            r#"{"access_token":"t"}"#
+        );
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        let dir = std::fs::metadata(file.parent().unwrap()).unwrap();
+        assert_eq!(dir.permissions().mode() & 0o077, 0, "folder open to others");
+    }
+
+    /// An image whose `$HOME` is inside the workspace would put the copy in
+    /// the user's project, on the host. The script refuses, and so it does
+    /// when the target folder resolves there through a link.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_refuses_a_home_inside_the_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = workspace.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        assert!(!run_copy_script(
+            &home,
+            workspace.path(),
+            ".codex/auth.json",
+            b"t"
+        ));
+        assert!(!home.join(".codex/auth.json").exists());
+
+        let home = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(workspace.path(), home.path().join(".codex")).unwrap();
+        assert!(!run_copy_script(
+            home.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"t"
+        ));
+        assert!(!workspace.path().join("auth.json").exists());
+    }
+
+    /// A link already sitting at the target is replaced, not written
+    /// through: whatever it pointed at stays as it was.
+    #[cfg(unix)]
+    #[test]
+    fn the_credential_copy_script_replaces_a_link_at_the_target() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let victim = elsewhere.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        std::fs::create_dir(home.path().join(".codex")).unwrap();
+        let target = home.path().join(".codex/auth.json");
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+
+        assert!(run_copy_script(
+            home.path(),
+            workspace.path(),
+            ".codex/auth.json",
+            b"new"
+        ));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
+
+    /// A file that sits right in the home folder needs no folder made.
+    #[test]
+    fn credential_copy_argv_handles_a_file_in_the_home_itself() {
+        let argv = credential_copy_argv("c1", ".netrc");
+        assert_eq!(
+            &argv[argv.len() - 3..argv.len() - 1],
+            ["", ".netrc"],
+            "{argv:?}"
+        );
+    }
+
+    /// `--` ends docker's options before every user-chosen value: the image
+    /// in `pull` and `image inspect`, the service in `compose ps`.
+    #[test]
+    fn pull_inspect_and_compose_ps_end_the_options_before_the_value() {
+        let image = ContainerImage::parse("node:22").unwrap();
+        assert_eq!(pull_argv(&image), ["pull", "--", "node:22"]);
+        assert_eq!(
+            image_inspect_argv(&image),
+            ["image", "inspect", "--", "node:22"]
+        );
+        let service = ComposeService::parse("web").unwrap();
+        let ps = compose_ps_argv(std::path::Path::new("/p/compose.yml"), &service);
+        assert_eq!(&ps[ps.len() - 2..], ["--", "web"], "{ps:?}");
+        assert_eq!(&ps[..3], ["compose", "-f", "/p/compose.yml"], "{ps:?}");
+    }
+
+    /// The stored id reaches `docker start` as an argument, and PATCH can
+    /// write it. One docker wouldn't accept as a name is not reused.
+    #[test]
+    fn only_a_valid_stored_container_id_is_reused() {
+        assert_eq!(reusable_container_id(Some("abc123")), Some("abc123"));
+        assert_eq!(
+            reusable_container_id(Some("fleetify-abc.1_x")),
+            Some("fleetify-abc.1_x")
+        );
+        for bad in ["", "-x", "--privileged", "a b", "a;b"] {
+            assert_eq!(reusable_container_id(Some(bad)), None, "{bad:?}");
         }
+        assert_eq!(reusable_container_id(None), None);
+    }
+
+    /// A row written before the image check existed is checked again where
+    /// provisioning uses it, before any docker command runs.
+    #[tokio::test]
+    async fn ensure_ready_refuses_a_stored_bad_image_before_docker() {
+        let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (id,title,tool,command,created_at,exec_mode,\
+             container_source,container_image) \
+             VALUES ('s1','t','claude-code','claude-code','2026-12-01T00:00:00Z',\
+             'docker-run','image','--privileged')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let session = sqlx::query_as::<_, crate::models::session::Session>(
+            "SELECT * FROM sessions WHERE id = 's1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(session.container_id.is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let err = ensure_ready(&pool, &session, &dir.path().to_string_lossy(), None)
+            .await
+            .expect_err("a bad stored image must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("--privileged") && msg.contains("image"),
+            "{msg}"
+        );
     }
 
     /// Killing the host docker client leaves the agent running (docker exec

@@ -1122,7 +1122,10 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             console.warn("[auto-PR] failed", r.error);
             const err = (r.error || "").toLowerCase();
             const stickyExisting = err.includes("already exists") || err.includes("pull request for branch");
-            if (!stickyExisting) {
+            // The repo runs its own hooks or keeps files in LFS: its PR
+            // waits for the user's Create PR, so this one isn't retried.
+            const needsUser = (r as { code?: string }).code === "NEEDS_USER_PR";
+            if (!stickyExisting && !needsUser) {
               autoPrFiredRef.current.delete(folder);
             }
           }
@@ -1875,6 +1878,8 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
         ...(featureBranch ? { featureBranch } : {}),
         tool: tool ?? undefined,
         ...(method ? { method } : {}),
+        // The user's click: the strip's own draft PR (above) never sets it.
+        userInitiated: true,
       });
       glog("ui", "executeCreatePR.result", { ok: r.ok, code: r.ok ? undefined : r.code, prNumber: r.ok ? r.prNumber : null, existed: r.ok ? !!r.existed : null });
       if (r.ok) {

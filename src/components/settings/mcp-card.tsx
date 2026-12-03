@@ -139,6 +139,11 @@ export function MCPCard({ row, onEdit, onDelete, onProbe, onAuth, onSignOut }: P
         }}>
           {summary(row)}
         </div>
+        {row.warning && (
+          <div role="note" style={{ fontSize: 11.5, color: "#eab308", marginTop: 4 }}>
+            {row.warning}
+          </div>
+        )}
       </div>
 
       {needsAuth && (

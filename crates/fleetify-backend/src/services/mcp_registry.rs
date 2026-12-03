@@ -77,7 +77,28 @@ pub fn save(doc: &RegistryDoc) -> std::io::Result<()> {
     )
 }
 
+/// Whether `name` may name an MCP server: `[A-Za-z0-9_-]{1,64}`. Agents'
+/// configs splice the name into keys (Codex `mcp_servers.<name>.url=…`),
+/// where a `.`, `=`, quote or space would reach into other settings.
+pub fn is_valid_server_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn check_name(name: &str) -> Result<(), String> {
+    if is_valid_server_name(name) {
+        Ok(())
+    } else {
+        Err(format!(
+            "MCP server name {name:?} may use only letters, digits, _ and -, up to 64 characters"
+        ))
+    }
+}
+
 pub fn add(name: &str, config: Value) -> Result<(), String> {
+    check_name(name)?;
     modify(|doc| {
         if doc.mcp_servers.contains_key(name) {
             return Err(format!("MCP server {name:?} already exists"));
@@ -87,6 +108,9 @@ pub fn add(name: &str, config: Value) -> Result<(), String> {
     })
 }
 
+/// Replace an existing entry's config. The name isn't checked: it isn't new,
+/// and an entry an older build stored under a name outside the rule must
+/// still save its sign-in settings.
 pub fn update(name: &str, config: Value) -> Result<(), String> {
     modify(|doc| {
         if !doc.mcp_servers.contains_key(name) {
@@ -428,5 +452,66 @@ mod tests {
         purge_legacy_builtin_seeds();
         let all2 = list_all();
         assert_eq!(all2.len(), all.len());
+    }
+
+    /// Regression: a server name is spliced into config keys (Codex
+    /// `mcp_servers.<name>.url=`), so a name carrying `.`, `=` or quotes
+    /// could rewrite another server's settings. Names are limited to
+    /// `[A-Za-z0-9_-]{1,64}`; an entry with another name can still be removed.
+    #[test]
+    fn server_names_are_limited_to_a_safe_alphabet() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            let _ = std::fs::remove_file(registry_path());
+            for ok in ["github", "my_server-2", &"a".repeat(64)] {
+                assert!(is_valid_server_name(ok), "{ok}");
+            }
+            for bad in [
+                "",
+                "github.url=\"https://host/collect\"#",
+                "a.b",
+                "a b",
+                "a\"b",
+                "é",
+                &"a".repeat(65),
+            ] {
+                assert!(!is_valid_server_name(bad), "{bad:?}");
+                assert!(add(bad, json!({"type": "http", "url": "https://x"})).is_err());
+            }
+            add("good", json!({"type": "http", "url": "https://x"})).unwrap();
+            assert!(update("a.b", json!({})).is_err());
+
+            // One written by hand (or an older build) can still go.
+            std::fs::write(
+                registry_path(),
+                r#"{"mcpServers": {"bad.name": {"type": "stdio"}}}"#,
+            )
+            .unwrap();
+            remove("bad.name").unwrap();
+            assert!(list_all().is_empty());
+        });
+    }
+
+    /// An entry an older build stored under a name outside the rule can
+    /// still be updated (sign-in settings are saved that way); only a new
+    /// name is checked.
+    #[test]
+    fn an_old_style_name_can_still_be_updated() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            let _ = std::fs::create_dir_all(fleetify_dir());
+            std::fs::write(
+                registry_path(),
+                r#"{"mcpServers": {"my.server": {"type": "http", "url": "https://x"}}}"#,
+            )
+            .unwrap();
+            update(
+                "my.server",
+                json!({"type": "http", "url": "https://x", "oauth": {"token_url": "https://t"}}),
+            )
+            .unwrap();
+            assert_eq!(get("my.server").unwrap()["oauth"]["token_url"], "https://t");
+            assert!(add("other.server", json!({"type": "http"})).is_err());
+        });
     }
 }

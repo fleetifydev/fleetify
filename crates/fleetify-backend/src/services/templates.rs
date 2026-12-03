@@ -115,8 +115,13 @@ fn dynamic_specs() -> Vec<TemplateSpec> {
     // Plugin templates: each installed plugin's `templates/*.json` is a full
     // `TemplateSpec` (parsed as-is; malformed files are skipped).
     let plugins = fleetify_core::fleetify_home().join("plugins");
+    let state = crate::services::plugins::state::toggles();
     if let Ok(rd) = std::fs::read_dir(&plugins) {
         for ent in rd.flatten() {
+            // A plugin that is turned off offers no templates.
+            if !state.is_enabled(&ent.file_name().to_string_lossy()) {
+                continue;
+            }
             let tdir = ent.path().join("templates");
             let Ok(trd) = std::fs::read_dir(&tdir) else {
                 continue;

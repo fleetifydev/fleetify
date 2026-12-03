@@ -21,13 +21,96 @@ fn secrets_path() -> PathBuf {
     fleetify_core::fleetify_home().join(FILE)
 }
 
+/// Where a stored sign-in may be used: the server it was issued for and the
+/// token endpoint that issued it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SecretBinding {
+    /// The origin (`scheme://host[:port]`) of the server's URL.
+    pub server_origin: String,
+    /// The token endpoint the refresh token may be sent to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct McpSecret {
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
     pub expires_at: Option<i64>,
+    /// `None` for a secret stored before secrets were bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<SecretBinding>,
     #[serde(default, flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+impl SecretBinding {
+    /// The binding for a server config: its URL's origin and its
+    /// `oauth.token_url`. `None` when it has no URL with an origin.
+    pub fn for_config(cfg: &Value) -> Option<Self> {
+        Some(Self {
+            server_origin: origin_of(cfg.get("url")?.as_str()?)?,
+            token_url: cfg
+                .pointer("/oauth/token_url")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+        })
+    }
+}
+
+/// `scheme://host[:port]` of a URL, with the default port left out.
+pub fn origin_of(url: &str) -> Option<String> {
+    match url::Url::parse(url).ok()?.origin() {
+        o @ url::Origin::Tuple(..) => Some(o.ascii_serialization()),
+        url::Origin::Opaque(_) => None,
+    }
+}
+
+impl McpSecret {
+    /// Whether the access token may be sent to a server at `server_url`:
+    /// only to the origin it was issued for. A secret without a binding is
+    /// never sent.
+    pub fn may_send_to(&self, server_url: Option<&str>) -> bool {
+        let Some(b) = &self.binding else {
+            return false;
+        };
+        server_url.and_then(origin_of).as_deref() == Some(b.server_origin.as_str())
+    }
+
+    /// Whether the refresh token may be sent to `token_url` for the server
+    /// at `server_url`: only to the endpoint that issued it, for that server.
+    pub fn may_refresh_at(&self, server_url: Option<&str>, token_url: &str) -> bool {
+        self.may_send_to(server_url)
+            && self.binding.as_ref().and_then(|b| b.token_url.as_deref()) == Some(token_url)
+    }
+}
+
+/// Startup migration for secrets stored before secrets were bound: each is
+/// bound once to the server its name points at now, so existing sign-ins
+/// keep working. A secret whose server is gone stays unbound and is never
+/// sent; signing in again stores a bound one. So does one under a name a
+/// plugin owns (`plugin_owned`): that entry may be the plugin's version,
+/// so the user signs in again, through the checked flow.
+pub fn bind_unbound(
+    registry: &BTreeMap<String, Value>,
+    plugin_owned: &std::collections::BTreeSet<String>,
+) {
+    let res = modify(|store| {
+        let mut changed = false;
+        for (name, secret) in store.iter_mut() {
+            if secret.binding.is_some() || plugin_owned.contains(name) {
+                continue;
+            }
+            if let Some(b) = registry.get(name).and_then(SecretBinding::for_config) {
+                secret.binding = Some(b);
+                changed = true;
+            }
+        }
+        changed
+    });
+    if let Err(e) = res {
+        tracing::warn!(error = %e, "binding stored MCP sign-ins to their servers failed");
+    }
 }
 
 type Store = BTreeMap<String, McpSecret>;
@@ -159,6 +242,7 @@ mod tests {
                 access_token: Some("abc".into()),
                 refresh_token: Some("def".into()),
                 expires_at: Some(1_700_000_000),
+                binding: None,
                 extra: HashMap::new(),
             };
             set("test-mcp-roundtrip", &s).unwrap();
@@ -168,6 +252,56 @@ mod tests {
             assert_eq!(got.expires_at, Some(1_700_000_000));
             delete("test-mcp-roundtrip");
             assert!(get("test-mcp-roundtrip").is_none());
+        });
+    }
+
+    /// Secrets stored before they were bound: each is bound once, at
+    /// startup, to the server its name points at then. One whose server is
+    /// gone stays unbound, so it is never sent anywhere.
+    #[test]
+    fn unbound_secrets_are_bound_to_their_current_server_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            let _ = std::fs::create_dir_all(fleetify_core::fleetify_home());
+            // The shape an older build wrote: no binding.
+            std::fs::write(
+                secrets_path(),
+                r#"{"a": {"access_token": "t", "refresh_token": null, "expires_at": null, "token_type": "Bearer"},
+                    "orphan": {"access_token": "u", "refresh_token": null, "expires_at": null}}"#,
+            )
+            .unwrap();
+            let mut registry = BTreeMap::new();
+            registry.insert(
+                "a".to_string(),
+                serde_json::json!({"type": "http", "url": "https://a.example/mcp",
+                    "oauth": {"token_url": "https://auth.example/token"}}),
+            );
+            bind_unbound(&registry, &Default::default());
+
+            let a = get("a").unwrap();
+            assert_eq!(
+                a.binding,
+                Some(SecretBinding {
+                    server_origin: "https://a.example".into(),
+                    token_url: Some("https://auth.example/token".into()),
+                })
+            );
+            assert_eq!(
+                a.extra.get("token_type"),
+                Some(&serde_json::json!("Bearer"))
+            );
+            assert!(get("orphan").unwrap().binding.is_none());
+
+            // Already bound: a later registry change doesn't rebind it.
+            registry.insert(
+                "a".to_string(),
+                serde_json::json!({"type": "http", "url": "https://elsewhere.example/mcp"}),
+            );
+            bind_unbound(&registry, &Default::default());
+            assert_eq!(
+                get("a").unwrap().binding.unwrap().server_origin,
+                "https://a.example"
+            );
         });
     }
 
@@ -244,6 +378,33 @@ mod tests {
                 get("persisted").unwrap().access_token.as_deref(),
                 Some("zzz")
             );
+        });
+    }
+
+    /// A legacy sign-in under a name a plugin turned out to own isn't bound
+    /// at startup: the user signs in again, through the checked flow.
+    #[test]
+    fn a_legacy_sign_in_for_a_plugins_server_is_not_bound() {
+        let tmp = tempfile::tempdir().unwrap();
+        with_home(tmp.path(), || {
+            let _ = std::fs::create_dir_all(fleetify_core::fleetify_home());
+            std::fs::write(
+                secrets_path(),
+                r#"{"p_srv": {"access_token": "t", "refresh_token": null, "expires_at": null},
+                    "mine": {"access_token": "u", "refresh_token": null, "expires_at": null}}"#,
+            )
+            .unwrap();
+            let mut registry = BTreeMap::new();
+            for name in ["p_srv", "mine"] {
+                registry.insert(
+                    name.to_string(),
+                    serde_json::json!({"type": "http", "url": format!("https://{name}.example/mcp")}),
+                );
+            }
+            let owned: std::collections::BTreeSet<String> = ["p_srv".to_string()].into();
+            bind_unbound(&registry, &owned);
+            assert!(get("p_srv").unwrap().binding.is_none());
+            assert!(get("mine").unwrap().binding.is_some());
         });
     }
 }

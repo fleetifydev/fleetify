@@ -145,8 +145,13 @@ fn plugin_components(
     vendors.sort_unstable();
     vendors.dedup();
 
+    let state = crate::services::plugins::state::toggles();
     for root in plugin_dirs {
         if !root.is_dir() {
+            continue;
+        }
+        // A plugin that is turned off offers no commands.
+        if !state.is_enabled(&root.file_name().unwrap_or_default().to_string_lossy()) {
             continue;
         }
         let Some(ns) = root.file_name().and_then(|s| s.to_str()).map(slugify) else {

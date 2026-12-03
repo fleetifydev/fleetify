@@ -497,10 +497,10 @@ impl SessionManager {
         .bind(&exec.container_id)
         .bind(&exec.container_workdir)
         .bind(&data.container_image)
-        // Compose owns the service's mounts, so a credential mount cannot be
-        // applied there. Forcing the flag off at the source of truth keeps
-        // the pre-flight from later reporting "credentials bridged" for a
-        // mount that never happened.
+        // Compose starts its own services, so no sign-in copy is made there.
+        // Forcing the flag off at the source of truth keeps the pre-flight
+        // from later reporting "credentials bridged" for a copy that never
+        // happened.
         .bind(data.container_mount_credentials.unwrap_or(false) && container_source != "compose")
         .bind(&container_source)
         .bind(&data.container_file)

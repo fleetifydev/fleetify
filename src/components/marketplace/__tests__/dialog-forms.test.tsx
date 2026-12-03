@@ -96,4 +96,23 @@ describe("marketplace dialog forms", () => {
     );
     expect((await submit(container)).defaultPrevented).toBe(true);
   });
+
+  it("Uninstall offers only a full uninstall while scopes aren't enforced", () => {
+    const { getByText, queryByText } = render(
+      <UninstallDialog
+        install={{
+          ...installed,
+          enablements: [
+            { scope_type: "user", scope_id: null, enabled: true },
+            { scope_type: "project", scope_id: "/home/me/proj", enabled: true },
+          ],
+        }}
+        onClose={() => {}}
+        onSuccess={() => {}}
+      />,
+    );
+    expect(getByText("Everywhere")).toBeInTheDocument();
+    expect(queryByText("From global (all my projects)")).toBeNull();
+    expect(queryByText("From specific projects…")).toBeNull();
+  });
 });

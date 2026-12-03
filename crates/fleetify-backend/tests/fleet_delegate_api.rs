@@ -9,6 +9,8 @@
 //! non-deterministic LLM call on a dev machine that has the CLI installed. The
 //! planner's own degradation + parsing is unit-tested in `services::auto_planner`.
 
+mod common;
+
 use std::net::SocketAddr;
 
 use fleetify_backend::access::ApiToken;
@@ -19,6 +21,7 @@ fn enable_noauth() {
     std::env::set_var("FLEETIFY_ISSUER", "http://127.0.0.1:1");
     std::env::set_var("FLEETIFY_AUDIENCE", "http://127.0.0.1:8765");
     std::env::set_var("FLEET_DB_URL", "sqlite::memory:");
+    common::pin_fleetify_home();
     // The terminal sessions poller stays off: it would surface the Claude
     // Code sessions open on the machine the test runs on.
     std::env::set_var("FLEETIFY_CLAUDE_BG_AUTODETECT", "0");

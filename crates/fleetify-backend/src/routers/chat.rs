@@ -1547,7 +1547,7 @@ pub(crate) async fn run_send_flow(
         account_env,
         account_id: session.account_id.clone(),
         // Written out, not `..Default::default()`: that left this `false` on
-        // the user's own turns, so "Mount my credentials" never took effect
+        // the user's own turns, so the credential opt-in never took effect
         // and every turn failed the credential pre-flight.
         container_mount_credentials: mounts_credentials(&session),
         base_url_override: None,
@@ -4005,13 +4005,15 @@ async fn report_dispatch_without_a_turn(
 /// session's transcript. Used in early-exit paths where the target's
 /// project_path isn't readily available — see
 /// [`persist_dispatch_result_with_path`] for the regular path.
-/// Whether a turn in `session` mounts the provider's own credential
-/// directory into its container. Compose owns the service's mounts, so a
-/// credential mount can never actually be applied there; claiming it was
-/// would make the pre-flight report credentials as bridged when nothing
-/// crossed.
+/// Whether a turn in `session` has the provider's sign-in copied into its
+/// container. The copy is made only in a container Fleetify provisions
+/// (`docker-run`): an attached container is the user's own, and compose
+/// starts its own services, so none is made there. Claiming one was would
+/// skip the pre-flight's refusal for credentials that never crossed.
 fn mounts_credentials(session: &Session) -> bool {
-    session.container_mount_credentials && session.container_source != "compose"
+    session.container_mount_credentials
+        && session.exec_mode == "docker-run"
+        && session.container_source != "compose"
 }
 
 /// End a dispatch that can't run: the target goes back to idle, and the
@@ -4192,6 +4194,38 @@ mod tests {
 
     async fn fresh_pool() -> sqlx::SqlitePool {
         init_pool("sqlite::memory:").await.expect("init_pool")
+    }
+
+    /// The sign-in copy happens only in a container Fleetify provisions.
+    /// An attached container or a compose service gets none, so the opt-in
+    /// must not count there: it would skip the pre-flight's refusal for a
+    /// copy that never happened.
+    #[tokio::test]
+    async fn only_a_provisioned_container_counts_the_sign_in_copy() {
+        let pool = fresh_pool().await;
+        insert_minimal_session(&pool, "s1", "t").await;
+        for (mode, source, counts) in [
+            ("docker-run", "image", true),
+            ("docker-run", "dockerfile", true),
+            ("docker-run", "compose", false),
+            ("docker-attach", "image", false),
+            ("host", "image", false),
+        ] {
+            sqlx::query(
+                "UPDATE sessions SET exec_mode = ?, container_source = ?, \
+                 container_mount_credentials = 1 WHERE id = 's1'",
+            )
+            .bind(mode)
+            .bind(source)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let s: Session = sqlx::query_as("SELECT * FROM sessions WHERE id = 's1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(mounts_credentials(&s), counts, "{mode} / {source}");
+        }
     }
 
     async fn insert_minimal_session(pool: &sqlx::SqlitePool, id: &str, title: &str) {

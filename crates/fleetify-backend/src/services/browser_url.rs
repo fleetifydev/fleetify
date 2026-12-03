@@ -29,7 +29,7 @@ use std::sync::RwLock;
 
 use url::{Host, Url};
 
-use crate::services::plugins::icons::embedded_ipv4;
+use fleetify_core::net::embedded_ipv4;
 
 /// Why a URL is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

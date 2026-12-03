@@ -13,6 +13,7 @@ export function ConfirmDialog({
   message,
   confirmLabel,
   cancelLabel = "Cancel",
+  hideCancel,
   destructive,
   onConfirm,
   onCancel,
@@ -21,6 +22,8 @@ export function ConfirmDialog({
   message?: string;
   confirmLabel: string;
   cancelLabel?: string;
+  /** A notice: only the confirm button. Escape and the scrim still close it. */
+  hideCancel?: boolean;
   destructive?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -92,7 +95,7 @@ export function ConfirmDialog({
           display: "flex", justifyContent: "flex-end", gap: 6,
           marginTop: 18,
         }}>
-          <button onClick={onCancel} style={secondaryBtnStyle}>{cancelLabel}</button>
+          {!hideCancel && <button onClick={onCancel} style={secondaryBtnStyle}>{cancelLabel}</button>}
           <button
             ref={confirmRef}
             onClick={onConfirm}

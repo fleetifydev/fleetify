@@ -622,9 +622,7 @@ impl GitHubCopilotBridge {
         // ACP handshake: initialize.
         tokio::time::timeout(
             Duration::from_secs(INIT_TIMEOUT_SECS),
-            acp.initialize(serde_json::json!({
-                "fs": { "readTextFile": true, "writeTextFile": true }
-            })),
+            acp.initialize(super::acp::fs_capabilities(&self.project_path)),
         )
         .await
         .map_err(|_| anyhow!("ACP initialize timed out after {INIT_TIMEOUT_SECS}s"))?
