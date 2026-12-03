@@ -321,8 +321,8 @@ impl Endpoint {
             return Ok(Vec::new());
         }
         let tick = self.config.tick_ms;
-        if tick > 0 {
-            self.next_tick_ms = (now_ms / tick).saturating_add(1).saturating_mul(tick);
+        if let Some(ticks) = now_ms.checked_div(tick) {
+            self.next_tick_ms = ticks.saturating_add(1).saturating_mul(tick);
         }
         let result = self.build_records(room);
         if result.is_err() {
