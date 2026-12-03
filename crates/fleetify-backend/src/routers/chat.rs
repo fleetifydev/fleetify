@@ -2329,6 +2329,8 @@ async fn run_send_flow(
                     &permission_session,
                     &sink,
                     &sid,
+                    // Its prompts are translated to Claude Code's tool shapes.
+                    crate::bridges::permission::PromptSource::Claude,
                 ));
             }
             AnyBridge::AcpAgent(Arc::new(b))
@@ -2349,8 +2351,13 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b.permission_handler =
-                    Some(build_permission_handler(&permission_session, &sink, &sid));
+                b.permission_handler = Some(build_permission_handler(
+                    &permission_session,
+                    &sink,
+                    &sid,
+                    // Pi's own tool names: an unknown shape always asks.
+                    crate::bridges::permission::PromptSource::Claude,
+                ));
             }
             if is_staff {
                 b.system_prompt = Some(
