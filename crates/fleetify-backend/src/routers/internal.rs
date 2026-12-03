@@ -541,12 +541,15 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
     }
 
     // A running turn registers its permission handler here and removes it
-    // when the turn ends. With no turn running there is nowhere to surface
-    // the dialog, so default to deny (safer than silently allow).
+    // when the turn ends; a turn the Fleet dispatched registers its own with
+    // `dispatch_prompts`. Either asks every window subscribed to the session.
+    // With no turn running there is nowhere to surface the dialog, so default
+    // to deny (safer than silently allow).
     let handler = {
         let guard = st.permission_registry.lock().await;
         guard.get(sid).cloned()
-    };
+    }
+    .or_else(|| crate::services::dispatch_prompts::claude_handler(sid));
     let Some(handler) = handler else {
         tracing::warn!(
             target: "perm",

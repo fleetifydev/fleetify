@@ -253,43 +253,48 @@ pub fn permission_handler(source: PromptSource, prompts: &PromptBook) -> Permiss
     Arc::new(move |tool_name: String, input: Value| {
         let prompts = prompts.clone();
         Box::pin(async move {
-            let Subject {
-                tool,
-                description,
-                summary,
-                input: shown_input,
-                always_key,
-            } = subject(source, &tool_name, &input);
-            let mut fields = Map::new();
-            // Today's frame always carries the tool's name, even an empty one.
-            fields.insert("tool_name".into(), Value::String(tool.clone()));
-            fields.insert(
-                "tool_description".into(),
-                description.map_or(Value::Null, Value::from),
-            );
-            fields.insert("command".into(), Value::String(summary));
-            fields.insert("input".into(), shown_input);
-            // Never for the browser's eval, nor for a request with nothing
-            // precise to scope one "Always allow" to: the card offers it
-            // only then.
-            fields.insert("can_always_allow".into(), Value::Bool(always_key.is_some()));
-            if let Some(key) = &always_key {
-                fields.insert("always_key".into(), Value::String(key.clone()));
-            }
-            let spec = PromptSpec {
-                wire_type: "tool_permission_request".into(),
-                id: None,
-                tool_name: tool,
-                fields,
-                subject: input,
-                auto_key: always_key,
-            };
             prompts
-                .ask(spec)
+                .ask(permission_prompt(source, &tool_name, input))
                 .await
                 .is_some_and(|answer| answer["approved"] == true)
         })
     })
+}
+
+/// The `tool_permission_request` prompt for a bridge's request to run
+/// `tool_name` with `input`, read in the shape of the bridge that sent it
+/// ([`permission_handler`]). It opens under a new ID.
+pub(crate) fn permission_prompt(source: PromptSource, tool_name: &str, input: Value) -> PromptSpec {
+    let Subject {
+        tool,
+        description,
+        summary,
+        input: shown_input,
+        always_key,
+    } = subject(source, tool_name, &input);
+    let mut fields = Map::new();
+    // Today's frame always carries the tool's name, even an empty one.
+    fields.insert("tool_name".into(), Value::String(tool.clone()));
+    fields.insert(
+        "tool_description".into(),
+        description.map_or(Value::Null, Value::from),
+    );
+    fields.insert("command".into(), Value::String(summary));
+    fields.insert("input".into(), shown_input);
+    // Never for the browser's eval, nor for a request with nothing precise
+    // to scope one "Always allow" to: the card offers it only then.
+    fields.insert("can_always_allow".into(), Value::Bool(always_key.is_some()));
+    if let Some(key) = &always_key {
+        fields.insert("always_key".into(), Value::String(key.clone()));
+    }
+    PromptSpec {
+        wire_type: "tool_permission_request".into(),
+        id: None,
+        tool_name: tool,
+        fields,
+        subject: input,
+        auto_key: always_key,
+    }
 }
 
 /// The handler for an agent's blocking request to the person (a question, a

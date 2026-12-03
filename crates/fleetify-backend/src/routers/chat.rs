@@ -2733,6 +2733,17 @@ async fn run_dispatched_task(
             return;
         }
     };
+    // A dispatched turn's prompts are the target session's, as a window
+    // turn's are: they reach every window subscribed to it (its own view and
+    // the Fleet map), under the same conditions as in a window. The turn's
+    // prompt book is known once it holds the session, below.
+    let turn_prompts = crate::services::dispatch_prompts::TurnPrompts::default();
+    let ask = |source| {
+        crate::services::dispatch_prompts::handler(rt.clone(), &target_id, &turn_prompts, source)
+    };
+    // The permission endpoint finds a dispatched Claude turn's handler while
+    // this lives: until the run ends.
+    let mut _claude_prompts = None;
     let any_bridge: AnyBridge = match target.tool.as_str() {
         "claude-code" => {
             let mut b = claude_bridge_for(&target, target_cwd.clone());
@@ -2741,6 +2752,12 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            // A dispatched turn asks the windows subscribed to the session.
+            let handler = ask(PromptSource::Claude);
+            _claude_prompts = Some(crate::services::dispatch_prompts::register_claude(
+                &target_id, &handler,
+            ));
+            b = b.with_permission_handler(handler);
             AnyBridge::Claude(std::sync::Arc::new(b))
         }
         "openai"
@@ -2828,6 +2845,9 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            if target.permission_mode == "default" {
+                b = b.with_permission_handler(ask(PromptSource::Acp));
+            }
             AnyBridge::Kimi(std::sync::Arc::new(b))
         }
         "codex-cli" => {
@@ -2838,6 +2858,12 @@ async fn run_dispatched_task(
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
+            }
+            if !matches!(
+                target.permission_mode.as_str(),
+                "never" | "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(ask(PromptSource::Codex));
             }
             AnyBridge::Codex(std::sync::Arc::new(b))
         }
@@ -2854,6 +2880,12 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            if !matches!(
+                target.permission_mode.as_str(),
+                "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(ask(PromptSource::Acp));
+            }
             AnyBridge::OpenCode(std::sync::Arc::new(b))
         }
         "hermes-agent" => {
@@ -2872,6 +2904,12 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            if !matches!(
+                target.permission_mode.as_str(),
+                "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(ask(PromptSource::Acp));
+            }
             AnyBridge::Hermes(std::sync::Arc::new(b))
         }
         "cursor-cli" => {
@@ -2887,6 +2925,12 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            if !matches!(
+                target.permission_mode.as_str(),
+                "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(ask(PromptSource::Acp));
+            }
             AnyBridge::Cursor(std::sync::Arc::new(b))
         }
         "grok-build" => {
@@ -2902,6 +2946,12 @@ async fn run_dispatched_task(
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
             b.resume_session_id = target.claude_session_id.clone();
+            if !matches!(
+                target.permission_mode.as_str(),
+                "bypassPermissions" | "dontAsk"
+            ) {
+                b = b.with_permission_handler(ask(PromptSource::Acp));
+            }
             AnyBridge::GrokCli(std::sync::Arc::new(b))
         }
         "github-copilot" => {
@@ -2956,6 +3006,11 @@ async fn run_dispatched_task(
             if let Some(tpl) = crate::services::templates::resolve(target.agent_template.as_deref())
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
+            }
+            if !crate::bridges::acp_agent::is_bypass(&target.permission_mode) {
+                // Its prompts are translated to Claude Code's tool shapes, as
+                // in a window.
+                b = b.with_permission_handler(ask(PromptSource::Claude));
             }
             AnyBridge::AcpAgent(std::sync::Arc::new(b))
         }
@@ -3101,6 +3156,8 @@ async fn run_dispatched_task(
         .await;
         return;
     }
+    // The bridge's prompts go to the session from here on.
+    let _ = turn_prompts.set(ext.prompts());
     // A send's turn that ran while this waited set the status it ended with.
     let _ = sm.update_status(&pool, &target_id, "running").await;
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
