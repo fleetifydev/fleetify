@@ -264,6 +264,16 @@ fn new_profile_dir() -> std::io::Result<Profile> {
             "the new profile dir's lock is taken",
         ),
     })?;
+    // A launch that stalled between creating the lock file and locking it can
+    // find that a sweep took the directory as stale and removed it; the lock
+    // then holds an unlinked file. Refuse the launch rather than start Chrome
+    // in a directory that is gone.
+    if !dir.path().join(PROFILE_LOCK).is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the new profile dir was removed before it was locked",
+        ));
+    }
     Ok(Profile { _lock: lock, dir })
 }
 
