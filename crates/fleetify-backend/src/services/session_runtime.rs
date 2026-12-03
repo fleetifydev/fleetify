@@ -230,8 +230,29 @@ pub(crate) async fn stop_turn_then_session(
     pool: &SqlitePool,
     session_id: &str,
 ) -> anyhow::Result<()> {
+    // Counted first: a dispatched run that gets the session's turn after
+    // this Stop began, and so isn't ended by it, sees the count change.
+    *lock(stop_counts())
+        .entry(session_id.to_owned())
+        .or_default() += 1;
     rt.stop(session_id).await;
     sm.stop_session(pool, session_id).await
+}
+
+/// session id → how many Stops it has had in this process.
+fn stop_counts() -> &'static std::sync::Mutex<HashMap<String, u64>> {
+    static COUNTS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u64>>> =
+        std::sync::OnceLock::new();
+    COUNTS.get_or_init(Default::default)
+}
+
+/// How many Stops session `session_id` has had in this process. A run the
+/// Fleet dispatched reads it when it is accepted and again once it holds the
+/// session's turn: the runtime cancels only what waits in the session's own
+/// queue, and the run waits for an agent slot before it joins that queue, so a
+/// Stop that came in between shows only here.
+pub(crate) fn stops_of(session_id: &str) -> u64 {
+    lock(stop_counts()).get(session_id).copied().unwrap_or(0)
 }
 
 /// The permission callback a bridge asks the person through, for one turn:

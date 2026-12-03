@@ -2587,12 +2587,19 @@ pub(crate) async fn run_dispatched_task_internal(
 /// hung subprocess) and the user is better served by a clean failure.
 const DISPATCH_TIMEOUT_SECS: u64 = 12 * 60;
 
+/// What a dispatch's caller is told when a Stop ended the run before its
+/// agent started.
+const STOPPED_BEFORE_START: &str = "The agent was stopped before the task started.";
+
 async fn run_dispatched_task(
     pool: sqlx::SqlitePool,
     sm: &'static crate::session_manager::SessionManager,
     rt: Arc<Supervisor>,
     run: DispatchRun,
 ) {
+    // A Stop of the target from here on ends the run, also one that comes
+    // before the run joins the session's queue.
+    let stops_at_accept = crate::services::session_runtime::stops_of(&run.target.id);
     if !admit_dispatch(&pool, sm, &rt, run.dispatched()).await {
         return;
     }
@@ -2670,7 +2677,50 @@ async fn run_dispatched_task(
     // and OOM-ing a low-RAM box. Held across the whole turn. The user's own
     // foreground turn (run_send_flow) is intentionally NOT gated.
     let _permit = crate::services::admission::acquire_agent_permit().await;
-    // The guard admitted the run before that wait, which can be a long one:
+    // The session's turn: the run waits here for a send's turn to end, and
+    // no send's turn starts while it runs. It is taken before the run reads
+    // the target to get ready, so what a send changed meanwhile (a
+    // compaction, the agent's mode or model) is what the run sees. Interrupt
+    // and Stop end it by aborting its bridge once it has one, and the stream
+    // loop below stops at once; before that, the run sees `halted` and starts
+    // nothing.
+    let halted = Arc::new(AtomicBool::new(false));
+    let halt = Arc::new(Notify::new());
+    let started: Arc<std::sync::OnceLock<AnyBridge>> = Arc::default();
+    let interrupt: InterruptFn = {
+        let started = Arc::clone(&started);
+        let halted = Arc::clone(&halted);
+        let halt = Arc::clone(&halt);
+        Arc::new(move || {
+            let started = Arc::clone(&started);
+            let halted = Arc::clone(&halted);
+            let halt = Arc::clone(&halt);
+            Box::pin(async move {
+                halted.store(true, Ordering::SeqCst);
+                halt.notify_one();
+                if let Some(bridge) = started.get() {
+                    bridge.abort().await;
+                }
+            })
+        })
+    };
+    let ext = rt.begin_external_turn(&target_id, interrupt).await;
+    if ext.is_ended() || crate::services::session_runtime::stops_of(&target_id) != stops_at_accept {
+        // Stopped while it waited, or before it joined the session's queue,
+        // or the session takes no turn any more (archived or deleted):
+        // nothing runs, and whoever stopped it set the status.
+        let dispatched = DispatchedTask {
+            caller_sid: &staff_sid,
+            target: &target,
+            task_for_card: &task_for_card,
+            task_message_id: &task_message_id,
+            requester,
+        };
+        report_dispatch_without_a_turn(&pool, sm, &rt, dispatched, STOPPED_BEFORE_START).await;
+        ext.finish(TurnEnd::Completed).await;
+        return;
+    }
+    // The guard admitted the run before those waits, which can be long ones:
     // it is asked again, and the turn goes on with the row as it is now.
     let dispatched = DispatchedTask {
         caller_sid: &staff_sid,
@@ -2682,6 +2732,7 @@ async fn run_dispatched_task(
     let Some(target) =
         admit_after_the_wait(&pool, sm, &rt, dispatched, guard::shared_listing(&pool)).await
     else {
+        ext.finish(TurnEnd::Completed).await;
         return;
     };
 
@@ -2730,20 +2781,27 @@ async fn run_dispatched_task(
                 &summary,
             )
             .await;
+            ext.finish(TurnEnd::Failed {
+                stage: FailStage::Container,
+                reason: summary,
+            })
+            .await;
             return;
         }
     };
     // A dispatched turn's prompts are the target session's, as a window
     // turn's are: they reach every window subscribed to it (its own view and
-    // the Fleet map), under the same conditions as in a window. The turn's
-    // prompt book is known once it holds the session, below.
+    // the Fleet map), under the same conditions as in a window.
     let turn_prompts = crate::services::dispatch_prompts::TurnPrompts::default();
+    let _ = turn_prompts.set(ext.prompts());
     let ask = |source| {
         crate::services::dispatch_prompts::handler(rt.clone(), &target_id, &turn_prompts, source)
     };
     // The permission endpoint finds a dispatched Claude turn's handler while
-    // this lives: until the run ends.
-    let mut _claude_prompts = None;
+    // this lives: from here, where the run holds the session's turn, until
+    // just before it lets go of it, so it never takes the place of another
+    // turn's handler.
+    let mut claude_prompts = None;
     let any_bridge: AnyBridge = match target.tool.as_str() {
         "claude-code" => {
             let mut b = claude_bridge_for(&target, target_cwd.clone());
@@ -2754,7 +2812,7 @@ async fn run_dispatched_task(
             }
             // A dispatched turn asks the windows subscribed to the session.
             let handler = ask(PromptSource::Claude);
-            _claude_prompts = Some(crate::services::dispatch_prompts::register_claude(
+            claude_prompts = Some(crate::services::dispatch_prompts::register_claude(
                 &target_id, &handler,
             ));
             b = b.with_permission_handler(handler);
@@ -2784,6 +2842,11 @@ async fn run_dispatched_task(
                     &summary,
                 )
                 .await;
+                ext.finish(TurnEnd::Failed {
+                    stage: FailStage::Preparing,
+                    reason: summary,
+                })
+                .await;
                 return;
             };
             let model = target.model_name.clone().unwrap_or_else(|| {
@@ -2806,6 +2869,11 @@ async fn run_dispatched_task(
                             "Cannot dispatch: Cloudflare Workers AI has no account ID set.";
                         fail_dispatch(&pool, sm, &rt, &staff_sid, &target, &task_for_card, summary)
                             .await;
+                        ext.finish(TurnEnd::Failed {
+                            stage: FailStage::Preparing,
+                            reason: summary.to_owned(),
+                        })
+                        .await;
                         return;
                     }
                 }
@@ -3056,6 +3124,11 @@ async fn run_dispatched_task(
                 }),
             )
             .await;
+            ext.finish(TurnEnd::Failed {
+                stage: FailStage::Preparing,
+                reason: summary,
+            })
+            .await;
             return;
         }
     };
@@ -3114,31 +3187,10 @@ async fn run_dispatched_task(
         proxy_header_count = bridge_ctx.extra_headers.len(),
         "routing decision applied to dispatched bridge context"
     );
-    // The session's turn: the run waits here for a send's turn to end, and
-    // no send's turn starts while it runs. Interrupt and Stop end it by
-    // aborting its bridge, and the stream loop below stops at once.
-    let halted = Arc::new(AtomicBool::new(false));
-    let halt = Arc::new(Notify::new());
-    let interrupt: InterruptFn = {
-        let bridge = any_bridge.clone();
-        let halted = Arc::clone(&halted);
-        let halt = Arc::clone(&halt);
-        Arc::new(move || {
-            let bridge = bridge.clone();
-            let halted = Arc::clone(&halted);
-            let halt = Arc::clone(&halt);
-            Box::pin(async move {
-                halted.store(true, Ordering::SeqCst);
-                halt.notify_one();
-                bridge.abort().await;
-            })
-        })
-    };
-    let ext = rt.begin_external_turn(&target_id, interrupt).await;
-    if ext.is_ended() {
-        // Stopped while it waited, or the session takes no turn any more
-        // (archived or deleted): nothing runs, and whoever stopped it set
-        // the status.
+    // Interrupt and Stop abort this bridge from here on. One that came while
+    // the run got ready ends it before the agent starts.
+    let _ = started.set(any_bridge.clone());
+    if halted.load(Ordering::SeqCst) {
         let dispatched = DispatchedTask {
             caller_sid: &staff_sid,
             target: &target,
@@ -3146,22 +3198,18 @@ async fn run_dispatched_task(
             task_message_id: &task_message_id,
             requester,
         };
-        report_dispatch_without_a_turn(
-            &pool,
-            sm,
-            &rt,
-            dispatched,
-            "The agent was stopped before the task started.",
-        )
-        .await;
+        report_dispatch_without_a_turn(&pool, sm, &rt, dispatched, STOPPED_BEFORE_START).await;
+        drop(claude_prompts);
+        ext.finish(TurnEnd::Completed).await;
         return;
     }
-    // The bridge's prompts go to the session from here on.
-    let _ = turn_prompts.set(ext.prompts());
-    // A send's turn that ran while this waited set the status it ended with.
-    let _ = sm.update_status(&pool, &target_id, "running").await;
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
         Ok(rx) => {
+            // One that came while the agent started may have found nothing
+            // to abort yet.
+            if halted.load(Ordering::SeqCst) {
+                any_bridge.abort().await;
+            }
             consume_reseed(&pool, &target).await;
             rx
         }
@@ -3193,6 +3241,7 @@ async fn run_dispatched_task(
                 }),
             )
             .await;
+            drop(claude_prompts);
             ext.finish(TurnEnd::Failed {
                 stage: FailStage::Agent,
                 reason: summary,
@@ -3732,6 +3781,7 @@ async fn run_dispatched_task(
         }),
     )
     .await;
+    drop(claude_prompts);
     ext.finish(TurnEnd::Completed).await;
 }
 
@@ -3774,8 +3824,8 @@ async fn admit_dispatch(
 }
 
 /// Whether a dispatched turn that [`admit_dispatch`] admitted still gets it
-/// once it has a slot (`admission::acquire_agent_permit`), and its target as
-/// it is then when it does.
+/// once it has a slot (`admission::acquire_agent_permit`) and holds the
+/// session's turn, and its target as it is then when it does.
 ///
 /// The wait for a slot takes minutes while other agents hold every one, and
 /// the guard's answer is from before it. The user can open the target's

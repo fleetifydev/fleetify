@@ -33,9 +33,9 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// how long the turn then waits to hear it.
 const REFUSAL_WAIT: Duration = Duration::from_secs(60);
 
-/// The prompts of a dispatched turn, known once the turn holds its session.
-/// The bridge is built before that, so its handler reads them from here; a
-/// request made before they are set (the bridge runs only after) is refused.
+/// The prompts of a dispatched turn, known once the turn holds its session,
+/// which is before its bridge is built. Its handler reads them from here; a
+/// request made while they aren't set is refused.
 pub type TurnPrompts = Arc<OnceLock<PromptBook>>;
 
 /// session id → the handler of its dispatched Claude turn.
@@ -108,7 +108,9 @@ async fn refuse(rt: &Supervisor, session_id: &str, prompt_id: &str, digest: &str
 }
 
 /// Makes `handler` the one the permission endpoint finds for `session_id`'s
-/// dispatched Claude turn, until the returned registration is dropped.
+/// dispatched Claude turn, until the returned registration is dropped. Only a
+/// turn that holds the session registers, so it never takes the place of the
+/// handler of a turn still running.
 pub fn register_claude(session_id: &str, handler: &PermissionHandler) -> ClaudeRegistration {
     claude_handlers()
         .lock()
