@@ -42,6 +42,7 @@ pub mod python_runtime;
 pub mod recall_hook;
 pub mod routing;
 pub mod session_migrations;
+pub mod session_runtime;
 pub mod session_summarizer;
 pub mod spawn;
 pub mod staff_prompt;

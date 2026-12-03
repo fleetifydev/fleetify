@@ -933,6 +933,7 @@ mod tests {
             ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             agent_scan_cache: crate::routers::providers::AgentScanCache::default(),
             http_health_cache: crate::routers::providers::HttpHealthCache::default(),
+            session_rt: crate::test_support::session_rt().await,
         };
         let app = axum::Router::new()
             .nest("/api/internal", router())

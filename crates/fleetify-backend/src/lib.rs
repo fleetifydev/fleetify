@@ -51,8 +51,9 @@ impl ServerHandle {
 }
 
 /// Lifespan parity with `_reset_stale_session_state`: error sessions →
-/// idle + cleared resume id ([`reset_errored_sessions`]); transient states →
-/// idle (no bridge alive at boot).
+/// idle + cleared resume id ([`reset_errored_sessions`]). The sessions left in
+/// a transient state are the session runtime's to settle, right after this
+/// ([`services::session_runtime::reconcile_at_boot`]).
 ///
 /// A row that is still `running` had a turn of Fleetify's cut off when the
 /// app last stopped. Where the row mirrors a CLI transcript, that turn is
@@ -63,7 +64,7 @@ impl ServerHandle {
 /// turn for the terminal's and store it a second time. This has to come
 /// before the reset, because `running` is all that tells which rows those
 /// are.
-async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
+pub(crate) async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
     let cut_off: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM sessions WHERE status = 'running' AND transcript_path IS NOT NULL",
     )
@@ -81,12 +82,6 @@ async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
     if let Err(e) = reset_errored_sessions(pool).await {
         tracing::warn!("could not reset the sessions that ended in an error: {e}");
     }
-    let _ = sqlx::query(
-        "UPDATE sessions SET status = 'idle' \
-         WHERE status IN ('running','compacting','starting','waiting')",
-    )
-    .execute(pool)
-    .await;
 }
 
 /// Put every session that ended in an error back to `idle`, at startup.
@@ -283,7 +278,26 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         Ok(url) => db::init_pool(&url).await?,
         Err(_) => db::init_pool_at(&resolve_db_path(&cfg.database.path)).await?,
     };
+    // The session runtime's log: a file beside the sessions DB, or in memory
+    // when `FLEET_DB_URL` pins the DB. A file that can't be opened is set
+    // aside inside `open_log_store`; this fails only when not even an
+    // in-memory log opens.
+    let log_store = if std::env::var("FLEET_DB_URL").is_ok() {
+        services::session_runtime::open_log_store(None).await?
+    } else {
+        let log = services::session_runtime::runtime_db_path(&resolve_db_path(&cfg.database.path));
+        services::session_runtime::open_log_store(Some(log.as_path())).await?
+    };
+    let session_rt = fleetify_session_runtime::Supervisor::new(
+        log_store,
+        fleetify_session_runtime::RuntimeConfig::default(),
+        Arc::new(fleetify_session_runtime::SystemClock),
+    );
     reset_stale_session_state(&pool).await;
+    // Before the first command reaches the runtime, and before its driver is
+    // installed: the turns the last run left in flight are marked
+    // interrupted, and their sessions told.
+    services::session_runtime::reconcile_at_boot(&pool, &session_rt).await;
     normalize_legacy_verbatim_project_paths(&pool).await;
     // The app's shell is asked for git setup by folder alone, and must not
     // do it in the folder of a session that runs in a terminal: it asks
@@ -444,6 +458,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         agent_scan_cache: routers::providers::AgentScanCache::default(),
         http_health_cache: routers::providers::HttpHealthCache::default(),
+        session_rt: session_rt.clone(),
     };
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
@@ -479,8 +494,11 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     };
     let router = app(state, ui, policy);
     tokio::spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async {
+        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
+            // Writes what every session holds. A turn in flight is left as
+            // the log shows it, for the next start to reconcile.
+            session_rt.shutdown().await;
         });
         if let Err(e) = server.await {
             tracing::error!("fleet-backend server error: {e}");
@@ -703,6 +721,8 @@ mod stale_state_tests {
         .expect("insert session row");
 
         reset_stale_session_state(&pool).await;
+        let rt = crate::test_support::session_rt().await;
+        crate::services::session_runtime::reconcile_at_boot(&pool, &rt).await;
 
         assert_eq!(
             status_and_cursor(&pool, "cut-off").await,

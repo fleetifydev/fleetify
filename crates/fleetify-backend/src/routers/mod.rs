@@ -91,6 +91,10 @@ pub struct AppState {
     /// by `providers_test_connection` IPC after a manual Test. See
     /// routers::providers::HttpHealthCache.
     pub http_health_cache: crate::routers::providers::HttpHealthCache,
+    /// Every session's turn, queue of sends and prompts, with their event
+    /// log. A turn belongs to it, not to the connection that started it:
+    /// connections subscribe to a session and send it commands.
+    pub session_rt: std::sync::Arc<fleetify_session_runtime::Supervisor>,
 }
 
 impl FromRef<AppState> for AuthState {
