@@ -511,18 +511,37 @@ fn mode_request(result: &Value, session_id: &str, mode: &str) -> Option<(&'stati
 /// offer nothing else), else the `session/set_model` method.
 fn model_request(result: &Value, session_id: &str, model: &str) -> (&'static str, Value) {
     match config_option(result, "model") {
-        Some(opt) => {
+        // An agent that lists its models in the `models` field takes those
+        // ids through `session/set_model`, unless its config option offers
+        // the same id: agy's offers only the base model, its effort tiers
+        // being separate entries in `models`.
+        Some(opt)
+            if !reports_models_field(result) || option_values(opt).iter().any(|v| v == model) =>
+        {
             let config_id = opt.get("id").and_then(|v| v.as_str()).unwrap_or("model");
             (
                 "session/set_config_option",
                 json!({ "sessionId": session_id, "configId": config_id, "value": model }),
             )
         }
-        None => (
+        _ => (
             "session/set_model",
             json!({ "sessionId": session_id, "modelId": model }),
         ),
     }
+}
+
+/// Whether a setup result reports its models in the `models` field, the
+/// source [`parse_session_models`] prefers over `configOptions`.
+fn reports_models_field(result: &Value) -> bool {
+    result.get("models").is_some_and(|m| {
+        m.get("currentModelId")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty())
+            || m.get("availableModels")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty())
+    })
 }
 
 /// `(currentModelId, availableModels)` from a setup or switch result:
@@ -1222,13 +1241,14 @@ impl AcpAgentBridge {
                     return;
                 }
             }
-            let Some((client, acp_sid, model_id, models)) =
+            let Some((client, acp_sid, model_id, models, config_models)) =
                 state_mu.lock().await.as_ref().map(|s| {
                     (
                         s.client.clone(),
                         s.acp_session_id.clone(),
                         s.current_model_id.clone(),
                         s.available_models.clone(),
+                        !reports_models_field(&s.setup),
                     )
                 })
             else {
@@ -1288,6 +1308,7 @@ impl AcpAgentBridge {
                                 &cost_seen,
                                 &aborted,
                                 &model_seen,
+                                config_models,
                             )
                             .await;
                         })
@@ -1548,6 +1569,10 @@ async fn translate_session_update(
     cost_total: &Arc<Mutex<Option<f64>>>,
     aborted: &Arc<AtomicBool>,
     model_seen: &ModelSeen,
+    // The session's models come from `configOptions`, so a config update
+    // can change them. When they come from the `models` field, the config
+    // entry may be coarser (agy's lists one base model) and is ignored.
+    config_models: bool,
 ) {
     if aborted.load(Ordering::SeqCst) {
         return;
@@ -1684,7 +1709,7 @@ async fn translate_session_update(
                 .unwrap_or_else(|| json!([]));
             let _ = tx.send(BridgeEvent::SlashCommands { commands }).await;
         }
-        "config_option_update" => {
+        "config_option_update" if config_models => {
             // The agent changed its model by itself (a fallback, a `/model`
             // command): keep the picker in step.
             let (current, list) = parse_session_models(&update);
@@ -2042,6 +2067,7 @@ mod tests {
                 &cost,
                 &aborted,
                 &Arc::new(Mutex::new(None)),
+                true,
             )
             .await;
         }
