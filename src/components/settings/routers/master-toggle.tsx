@@ -37,7 +37,7 @@ export function MasterToggle({ enabled, onChange }: Props) {
             lineHeight: 1.3,
           }}
         >
-          Use intelligent routing for Fleet Hub
+          Smart routing
         </div>
         <div
           style={{
@@ -47,8 +47,9 @@ export function MasterToggle({ enabled, onChange }: Props) {
             lineHeight: 1.5,
           }}
         >
-          When enabled, Fleetify picks the best agent and model for each new
-          session/task.
+          {enabled
+            ? "Your router picks the agent and model for Fleet's tasks."
+            : "Off: each session runs on the agent you pick. You can still set routers up below."}
         </div>
       </div>
       <button
@@ -56,7 +57,7 @@ export function MasterToggle({ enabled, onChange }: Props) {
         onClick={handleToggle}
         role="switch"
         aria-checked={enabled}
-        aria-label="Use intelligent routing for Fleet Hub"
+        aria-label="Smart routing"
         style={{
           width: 36,
           height: 21,

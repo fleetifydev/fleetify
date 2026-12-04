@@ -53,7 +53,7 @@ import ohMyPiLightIcon from "./agent-icons/oh-my-pi-light.svg";
 
 /** Render a bundled brand SVG as an <img>. objectFit keeps a non-square
  *  mark (e.g. OpenCode's 4:5) from stretching into the square slot. */
-function ImgIcon({ src, size, label }: { src: string; size: number; label: string }) {
+export function ImgIcon({ src, size, label }: { src: string; size: number; label: string }) {
   return (
     <img
       src={src}
@@ -90,7 +90,7 @@ function ThemedImgIcon({
  *  "for dark background" white-only asset adapts to light/dark instead of
  *  vanishing on one of them. Masks on the alpha channel, so the asset's own
  *  colour is irrelevant — works for both SVG and PNG sources. */
-function MaskIcon({ src, size, label }: { src: string; size: number; label: string }) {
+export function MaskIcon({ src, size, label }: { src: string; size: number; label: string }) {
   // Quoted: Vite inlines a small SVG as a data: URI with single quotes in
   // it, which an unquoted url(...) can't hold — the browser drops the whole
   // mask and paints a solid square.
