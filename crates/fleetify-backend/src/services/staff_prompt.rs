@@ -236,7 +236,8 @@ shows the user an inline folder picker. Field guide:
   them: "full auto" is `always-proceed` on antigravity-cli and `yolo` on
   kimi-code. A provider without a mode for the words starts in its default,
   so check its line before promising a mode. Omit when not stated: the
-  agent starts in its provider's default.
+  agent starts in the mode the user picked for your agents, which is now
+  {agent_mode}.
 - `template`: optional, e.g. "reverse_engineering".
 - `worktree`: git worktree isolation, default false (the agent works
   directly in the project folder). Set true ONLY when the user explicitly
@@ -309,6 +310,7 @@ The fleet has a per-project memory layer that survives across sessions.
         active = active,
         running = running,
         idle = idle,
+        agent_mode = crate::services::fleet_agent_mode::prompt_line(),
         agent_list = agent_list,
         perm_guide = perm_guide(),
         max_reads = crate::routers::chat::MAX_HISTORY_ROUNDS,

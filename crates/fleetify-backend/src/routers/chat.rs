@@ -3325,6 +3325,15 @@ async fn handle_staff_dispatch_tokens(
         if resolved.spec.tool.is_none() {
             resolved.spec.tool = Some(crate::services::spawn::auto_pick_tool(st).await);
         }
+        // Fleet named no mode: the agent starts in the one the user picked
+        // for Fleet's agents (`fleet_agent_mode`), as its provider names it.
+        if resolved.spec.permission_mode.is_none() {
+            resolved.spec.permission_mode = resolved
+                .spec
+                .tool
+                .as_deref()
+                .and_then(crate::services::fleet_agent_mode::spawn_mode);
+        }
         if resolved.spec.first_task.is_none() {
             resolved.spec.first_task =
                 Some(crate::services::spawn::DEFAULT_KICKOFF_TASK.to_string());

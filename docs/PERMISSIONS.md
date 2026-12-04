@@ -187,7 +187,15 @@ bridge does with it:
   itself (a terminal session's, a fork's, an agent's intro name, a folder name) are neutralised
   instead. Neutralising is best effort: an agent can still talk the Staff Agent into writing a
   directive of its own. The boundary is the clamp, which holds every spawn and dispatch the Staff
-  Agent asks for to the Staff Agent's own rank.
+  Agent asks for to the Staff Agent's own rank, or to full access when the user picked that for
+  Fleet's agents (below).
+- **Fleet's agent mode** (`fleet_agent_mode`, picked under "Agents Fleet starts" in the Fleet mode
+  menu, kept in `fleet-settings.json` beside FLEET.md). *Ask first*, the default, keeps the clamp as
+  above, and an agent the Staff Agent spawns without naming a mode starts in its provider's ask
+  tier. *Full access* starts such an agent in its provider's full-auto tier, and ranks the Staff
+  Agent **auto** as the agent asking, so it may start and hand work to agents that run with full
+  access. The user granted it, as they grant any session its mode. The Staff Agent's own tools keep
+  its session's mode either way, and an agent the user started keeps the mode the user gave it.
 - A Staff Agent spawn that needs a folder goes to the user's folder picker only after the clamp.
   The card shows the permission mode and names the staff session as its requester, so the spawn
   route clamps it again (the container check included) when the user creates it. A refused card
