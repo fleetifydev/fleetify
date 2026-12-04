@@ -82,6 +82,61 @@ struct ModelSelectResponse {
 }
 
 impl NotDiamondRouter {
+    /// Not Diamond's pick for `prompt` among `pairs` of (provider, model),
+    /// in its own provider names (`anthropic`, `openai`, `google`, …). For
+    /// `routing::fleet_pick`, whose candidates aren't [`AgentKind`]s.
+    pub async fn select(
+        &self,
+        prompt: &str,
+        pairs: &[(String, String)],
+    ) -> Result<(String, String), RouterError> {
+        if pairs.is_empty() {
+            return Err(RouterError::NotConfigured);
+        }
+        let req = ModelSelectRequest {
+            messages: vec![MessageRef {
+                role: "user",
+                content: prompt,
+            }],
+            llm_providers: pairs
+                .iter()
+                .map(|(provider, model)| LlmProvider {
+                    provider: provider.as_str(),
+                    model: model.as_str(),
+                })
+                .collect(),
+            tradeoff: Some("cost"),
+        };
+        let resp = self
+            .client
+            .post(format!("{}/modelSelect", self.base_url))
+            .bearer_auth(&self.api_key)
+            .json(&req)
+            .send()
+            .await
+            .map_err(|e| RouterError::Network(e.to_string()))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                return Err(RouterError::Auth);
+            }
+            return Err(RouterError::Upstream(status.to_string()));
+        }
+        let body: ModelSelectResponse = resp
+            .json()
+            .await
+            .map_err(|e| RouterError::InvalidResponse(e.to_string()))?;
+        if let Some(first) = body.providers.first() {
+            return Ok((first.provider.clone(), first.model.clone()));
+        }
+        match (body.provider, body.model) {
+            (Some(p), Some(m)) => Ok((p, m)),
+            _ => Err(RouterError::InvalidResponse(
+                "Not Diamond named no provider and model".into(),
+            )),
+        }
+    }
+
     pub fn new(api_key: String) -> Self {
         Self::with_base_url(api_key, DEFAULT_BASE_URL.to_string())
     }

@@ -32,6 +32,9 @@ pub enum ProviderKind {
 pub enum DecisionSource {
     BuiltIn,
     NotDiamond,
+    OpenRouter,
+    Requesty,
+    LiteLLM,
     Weave,
     Inworld,
     Manual,
@@ -130,6 +133,18 @@ pub trait ProxyGateway: Send + Sync {
     fn base_url(&self, provider: ProviderKind) -> Option<String>;
     fn extra_headers(&self) -> HeaderMap;
     async fn health_check(&self) -> Result<(), RouterError>;
+    /// The headers for a call to `provider`: a gateway that names the
+    /// upstream in a header (Portkey) sets it here.
+    fn headers_for(&self, provider: ProviderKind) -> HeaderMap {
+        let _ = provider;
+        self.extra_headers()
+    }
+    /// The model id the gateway wants for `model` on `provider`, when it
+    /// names models its own way (`openai/gpt-5`); `None` keeps it.
+    fn model_id(&self, provider: ProviderKind, model: &str) -> Option<String> {
+        let _ = (provider, model);
+        None
+    }
 }
 
 #[cfg(test)]

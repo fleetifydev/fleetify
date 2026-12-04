@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { ChevronDown, Check, ShieldAlert } from "lucide-react";
 import { useFleetStore, type FleetMode } from "@/stores/fleet-store";
 import { getFleetAgentMode, setFleetAgentMode, type FleetAgentMode } from "@/lib/api";
+import { capture } from "@/lib/posthog";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { fleetModeMeta } from "./fleet-mode-meta";
 import { ComposerDropMenu } from "./composer-drop-menu";
@@ -59,9 +60,17 @@ export function FleetModeChip({
     const before = agentMode;
     setAgentMode(m);
     setFleetAgentMode(m).catch(() => setAgentMode(before));
+    if (m !== before) capture("fleet_agent_mode_changed", { mode: m, previous_mode: before });
   };
 
   const pick = (m: FleetMode) => {
+    if (m !== active) {
+      capture("fleet_mode_changed", {
+        mode: m,
+        previous_mode: active,
+        scope: controlCenter ? "fleet" : "session",
+      });
+    }
     if (controlCenter) setGlobalMode(m);
     else if (sessionId) setMode(sessionId, m);
     setOpen(false);

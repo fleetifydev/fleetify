@@ -19,7 +19,9 @@ a hard design invariant:
 | **Manual chat / dispatch-to-agent** | User's *active decision router* (builtin / their Not Diamond / Weave), gated on the master toggle | **User's** (OS keychain, via Settings → Routers) | `persist::resolve_routing_for_turn` / `resolve_routing_for_dispatch` → `st.routing` |
 
 Enabling Auto never touches the user's Settings → Routers config; the user's
-dispatch routing never uses Fleet's key.
+dispatch routing never uses Fleet's key. When the user's routing **is on**,
+though, Auto and Fleet's spawns run on the user's router's **Fleet pick**
+instead (§4a): the user chose a router, so it decides.
 
 ---
 
@@ -110,6 +112,18 @@ proxy gateways change *where the provider HTTP call goes*.
 | `DirectGateway` | `direct` | `None` — calls the provider directly (default) |
 | `WeaveProxyGateway` | `weave` | W&B Weave router root for every provider |
 | `LiteLLMGateway` | `litellm` | a user-supplied LiteLLM proxy root |
+| `CompatGateway` | `openrouter` | `https://openrouter.ai/api/v1`; models as `anthropic/claude-sonnet-4.6` |
+| `CompatGateway` | `requesty` | `https://router.requesty.ai/v1`; models as `anthropic/claude-sonnet-4-6` |
+| `CompatGateway` | `vercel` | `https://ai-gateway.vercel.sh/v1`; models as `anthropic/claude-sonnet-4-6` |
+| `CompatGateway` | `portkey` | `https://api.portkey.ai/v1`; `x-portkey-api-key` + `x-portkey-provider`, the provider's own key and model ids |
+| `CompatGateway` | `cloudflare` | the user's gateway URL + `/compat`; `cf-aig-authorization`, the provider's own key |
+
+A gateway takes HTTP providers' calls only (a CLI agent calls its own
+service). One that names models its own way rewrites the model through
+`ProxyGateway::model_id` (`orchestrator.proxy_model`), on a chat turn and on a
+dispatch; one that names the upstream in a header sets it in
+`ProxyGateway::headers_for`. The vendor names per gateway are best effort, and
+a model id that already names its vendor is kept.
 
 `ProxyGatewayRegistry` mirrors the decision registry (Direct is the immortal
 default). When a non-Direct gateway is active and routing is enabled, chat.rs
@@ -264,6 +278,43 @@ sub-agent) are untouched and continue to use the user's `st.routing`.
 | Candidates | Active-provider-scoped pool (`auto_pool::select_routes`) — only families with a live execution path | The session's single agent family (or dispatch target) |
 | Code | `fleet_auto_resolve` | `resolve_routing_for_turn` / `_for_dispatch` via `st.routing` |
 | Fallback | Built-in router (key unset / ND error) | Orchestrator's 2 s timeout → built-in |
+
+## 4a. Fleet picks (`fleet_pick.rs`)
+
+With the master toggle on, two places ask the user's active decision router
+for an agent **and** a model, not just a model inside one family:
+
+- **Fleet's spawns.** A `[[SPAWN]]` with a task that names no provider, or no
+  model, gets the pick for its task (a named provider is kept: the pick is
+  then among its models).
+- **Auto.** A turn of a session on Auto runs on the pick, made once per
+  message of the user's (its follow-ups and reports turns share it, keyed by
+  the `fleet_mission` mission) instead of `fleet_auto_resolve`.
+
+The candidates are everything the user can run now: each signed-in CLI agent
+and each API provider with a key, with its models from the catalog snapshot
+(`providers::catalog_snapshot`) that call tools and aren't hidden or
+retired. Each candidate carries its vendor (in OpenRouter's names), its price
+and whether it reasons. OpenRouter isn't a candidate of its own.
+
+| Active router | How it picks |
+|---|---|
+| `builtin` | The task's complexity (`intent`) sets a point on the candidates' price ladder (Trivial cheapest … Complex dearest, a reasoning model for Complex), among the CLI agents when there are any. Never fails while there is a candidate. |
+| `notdiamond` | `NotDiamondRouter::select` over the candidates' `(provider, model)` pairs in Not Diamond's names (dotted versions for the newer Claudes). |
+| `openrouter`, `requesty`, `litellm` | A probe (`decision::probe`: one output token) of the router's own routing model names `vendor/model` in the response's `model` field. The routing model is the user's, set on the card (`routing_models`, `routing-models.json`, `GET/PUT /api/routing/models`): OpenRouter defaults to `openrouter/auto`, LiteLLM to `auto_router`, and Requesty has no default: it refuses its old `smart-task` alias ("Invalid model ID"), so the user creates an Auto Routing policy in its console and enters `policy/<name>`. It runs on the user's own provider of that vendor (a CLI agent first, then the same model, then the nearest by name). OpenRouter's pick runs through the `openrouter` provider when the user has no provider of the vendor but has its key. |
+
+Any failure falls back to the built-in pick. The probe routers are decision
+routers for the per-session routing too (`DecisionRouter`): the vendor maps to
+an `AgentKind` among the candidates, or the orchestrator falls back to
+builtin. OpenRouter and Requesty are also gateways, LiteLLM both.
+
+**Testing a router.** Connecting one in Settings → Routers now asks the
+router itself: the shell posts `/api/internal/routing/test`, and the backend
+runs the router's health check with the key it was set up with (OpenRouter:
+`GET /api/v1/key`; Not Diamond, Requesty, LiteLLM, Vercel, Portkey: their
+model listings; Cloudflare: its gateway, which counts as reachable unless it
+refuses the token). A key the router refuses leaves the card open with the
+reason.
 
 ---
 

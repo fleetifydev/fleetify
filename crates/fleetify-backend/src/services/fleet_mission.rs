@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 use std::time::Instant;
 
 use fleetify_session_runtime::{Command, CommandOutcome, Op, Supervisor};
+use serde_json::{json, Value};
 
 use crate::models::session::Session;
 use crate::services::dispatch::neutralize_directives;
@@ -113,6 +114,11 @@ struct Task {
     full: Option<String>,
     /// Whether it succeeded, and its report. `None` while it runs.
     outcome: Option<(bool, String)>,
+    /// When it started, and the agent and model it runs on, for the
+    /// product-analytics events ([`product_event`]).
+    started: Instant,
+    provider: String,
+    model: Option<String>,
 }
 
 struct Mission {
@@ -132,6 +138,12 @@ struct Mission {
     /// yet: that turn's tasks join it ([`enter`]).
     handed_over: bool,
     touched: Instant,
+    /// For the product-analytics events ([`product_event`]): a random id,
+    /// where the mission came from ("fleet", "session", "hub_batch" or
+    /// "agent"), and how many tasks it has given out over every round.
+    uid: String,
+    origin: &'static str,
+    dispatched: u32,
 }
 
 impl Mission {
@@ -198,14 +210,15 @@ pub(crate) fn results_turn(command_id: &str) -> Option<u64> {
 /// Fleet Hub batch.
 pub(crate) fn create(caller: &str, user_id: Option<&str>, staff: bool, request: &str) -> u64 {
     let mut reg = registry();
-    new_mission(&mut reg, caller, user_id, staff, request)
+    new_mission(&mut reg, caller, user_id, staff, request, "hub_batch")
 }
 
 /// The user wrote `request` to the session, whose turn starts: a new
 /// mission, for the tasks the turn gives out.
 pub(crate) fn open(session_id: &str, user_id: Option<&str>, staff: bool, request: &str) -> u64 {
     let mut reg = registry();
-    let id = new_mission(&mut reg, session_id, user_id, staff, request);
+    let origin = if staff { "fleet" } else { "session" };
+    let id = new_mission(&mut reg, session_id, user_id, staff, request, origin);
     set_turn(&mut reg, session_id, id);
     id
 }
@@ -252,6 +265,17 @@ pub(crate) fn mute(session_id: &str) {
         m.muted = true;
         m.due = false;
         m.tasks.retain(|t| t.outcome.is_none());
+        if m.dispatched > 0 {
+            product_event(
+                "fleet_mission_stopped",
+                json!({
+                    "mission_id": m.uid,
+                    "origin": m.origin,
+                    "reason": "interrupted",
+                    "running_tasks": m.tasks.len(),
+                }),
+            );
+        }
     }
 }
 
@@ -261,6 +285,7 @@ fn new_mission(
     user_id: Option<&str>,
     staff: bool,
     request: &str,
+    origin: &'static str,
 ) -> u64 {
     prune(reg);
     reg.next_mission += 1;
@@ -279,6 +304,9 @@ fn new_mission(
             due: false,
             handed_over: false,
             touched: Instant::now(),
+            uid: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
+            origin,
+            dispatched: 0,
         },
     );
     id
@@ -367,7 +395,14 @@ pub(crate) fn task_started(caller: &str, target: &Session, given: &str, task: &s
         .or_else(|| reg.loose.get(caller).copied())
         .filter(|id| reg.missions.contains_key(id))
         .unwrap_or_else(|| {
-            let id = new_mission(&mut reg, caller, target.user_id.as_deref(), false, "");
+            let id = new_mission(
+                &mut reg,
+                caller,
+                target.user_id.as_deref(),
+                false,
+                "",
+                "agent",
+            );
             reg.loose.insert(caller.to_string(), id);
             id
         });
@@ -383,9 +418,23 @@ pub(crate) fn task_started(caller: &str, target: &Session, given: &str, task: &s
         member: Member::of(target, task),
         full: None,
         outcome: None,
+        started: Instant::now(),
+        provider: target.tool.clone(),
+        model: target.model_name.clone(),
     });
     m.due = false;
     m.touched = Instant::now();
+    m.dispatched += 1;
+    product_event(
+        "fleet_task_dispatched",
+        json!({
+            "mission_id": m.uid,
+            "origin": m.origin,
+            "task_number": m.dispatched,
+            "provider": target.tool,
+            "model": target.model_name,
+        }),
+    );
 }
 
 /// The whole text of `target`'s run for `caller`, which its report is taken
@@ -420,9 +469,34 @@ pub(crate) fn task_finished(caller: &str, target_id: &str, success: bool, summar
             _ => summary.to_string(),
         };
         t.outcome = Some((success, report));
+        let duration_ms = u64::try_from(t.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (provider, model) = (t.provider.clone(), t.model.clone());
         m.touched = Instant::now();
+        product_event(
+            "fleet_task_finished",
+            json!({
+                "mission_id": m.uid,
+                "origin": m.origin,
+                "success": success,
+                "duration_ms": duration_ms,
+                "provider": provider,
+                "model": model,
+            }),
+        );
         if !m.running() {
             if m.muted || m.rounds_left == 0 {
+                if !m.muted {
+                    // The reports would start a round past the limit.
+                    product_event(
+                        "fleet_mission_stopped",
+                        json!({
+                            "mission_id": m.uid,
+                            "origin": m.origin,
+                            "reason": "round_limit",
+                            "running_tasks": 0,
+                        }),
+                    );
+                }
                 m.tasks.clear();
             } else {
                 m.due = true;
@@ -466,6 +540,15 @@ fn flush_mission(reg: &mut Registry, id: u64) {
     };
     let caller = m.caller.clone();
     let rounds_after = m.rounds_left.saturating_sub(1);
+    // Counted now, before the handed-over tasks are dropped below; sent only
+    // once the runtime has taken the reports turn.
+    let returned = json!({
+        "mission_id": m.uid,
+        "origin": m.origin,
+        "reports": m.tasks.iter().filter(|t| t.outcome.is_some()).count(),
+        "succeeded": m.tasks.iter().filter(|t| matches!(t.outcome, Some((true, _)))).count(),
+        "round": MAX_RESULT_ROUNDS - rounds_after,
+    });
     let text = results_text(reg, id, rounds_after);
     let command_id = uuid::Uuid::new_v4().to_string();
     reg.results.insert(command_id.clone(), id);
@@ -494,7 +577,26 @@ fn flush_mission(reg: &mut Registry, id: u64) {
                 "the reports of a mission could not be sent to its caller"
             );
             registry().results.remove(&command_id);
+        } else {
+            product_event("fleet_reports_returned", returned);
         }
+    });
+}
+
+/// A product-analytics event about a mission, for PostHog: sent only when
+/// the user turned product analytics on (`posthog::enqueue_if_enabled`),
+/// and mapped there field by field. Ids, counts, durations, agents and
+/// models only, never the request, a task or a report. Fire and forget;
+/// outside a Tokio runtime (unit tests) nothing is sent.
+fn product_event(kind: &str, mut props: Value) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    props["kind"] = json!(kind);
+    props["occurred_at"] =
+        json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    handle.spawn(async move {
+        crate::services::telemetry::posthog::enqueue_if_enabled(&props).await;
     });
 }
 

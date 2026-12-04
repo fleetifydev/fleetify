@@ -62,6 +62,7 @@ pub fn router() -> Router<AppState> {
             post(mcp_permission_post).get(mcp_permission_get),
         )
         .route("/routing/reload", post(routing_reload))
+        .route("/routing/test", post(routing_test))
         .route("/providers/reload", post(providers_reload))
         .route("/providers/warm-health", post(providers_warm_health))
         .route("/accounts/http", axum::routing::get(http_accounts))
@@ -310,6 +311,27 @@ async fn routing_reload(
 
     st.routing.reload_from_setup(setup);
     Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct RoutingTestBody {
+    id: String,
+}
+
+/// Whether the connected router `id` answers with the key it was set up
+/// with: its own health check, which Settings → Routers runs once a router
+/// is connected. Shell-only, as the reload is.
+async fn routing_test(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    check_internal_secret(&headers, &st.shell_secret)?;
+    let b: RoutingTestBody = json_body(&body)?;
+    Ok(Json(match st.routing.test_router(&b.id).await {
+        Ok(_) => json!({ "ok": true }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }))
 }
 
 #[derive(Deserialize)]

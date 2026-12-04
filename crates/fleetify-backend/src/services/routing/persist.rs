@@ -768,15 +768,30 @@ pub async fn resolve_routing_for_dispatch(
     )
     .await;
 
-    let (base_url_override, extra_headers) =
-        match orch.proxy_for(provider_kind_for(outcome.decision.agent)) {
-            Some((u, h)) => (Some(u), h),
-            None => (None, http::HeaderMap::new()),
-        };
+    // A gateway takes an HTTP target's calls only: a CLI agent calls its own
+    // service, and a gateway that names models its own way (`openai/gpt-5`)
+    // rewrites only those.
+    let http_target = crate::services::routing::fleet_pick::is_http_provider(target_tool);
+    let (base_url_override, extra_headers) = match orch
+        .proxy_for(provider_kind_for(outcome.decision.agent))
+        .filter(|_| http_target)
+    {
+        Some((u, h)) => (Some(u), h),
+        None => (None, http::HeaderMap::new()),
+    };
+    let model = if !outcome.decision.model.is_empty() && http_target {
+        orch.proxy_model(
+            provider_kind_for(outcome.decision.agent),
+            &outcome.decision.model,
+        )
+        .unwrap_or(outcome.decision.model)
+    } else {
+        outcome.decision.model
+    };
 
     RoutingResolution {
         agent: outcome.decision.agent,
-        model: outcome.decision.model,
+        model,
         decision_id: Some(decision_id),
         freshly_routed: true,
         base_url_override,
@@ -789,6 +804,9 @@ fn decision_source_to_str(s: DecisionSource) -> &'static str {
     match s {
         DecisionSource::BuiltIn => "builtin",
         DecisionSource::NotDiamond => "notdiamond",
+        DecisionSource::OpenRouter => "openrouter",
+        DecisionSource::Requesty => "requesty",
+        DecisionSource::LiteLLM => "litellm",
         DecisionSource::Weave => "weave",
         DecisionSource::Inworld => "inworld",
         DecisionSource::Manual => "manual",

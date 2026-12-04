@@ -20,7 +20,13 @@ pub struct RoutingOrchestrator {
     proxy: Arc<RwLock<ProxyGatewayRegistry>>,
     enabled: Arc<RwLock<bool>>,
     timeout_ms: u64,
+    /// The keys (and base URLs) of the connected routers, from the last
+    /// setup: `routing::fleet_pick` calls them in its own way.
+    credentials: Arc<RwLock<Credentials>>,
 }
+
+/// A connected router's key and base URL, by its id.
+type Credentials = std::collections::HashMap<String, (String, Option<String>)>;
 
 impl RoutingOrchestrator {
     /// Convenience constructor for tests / app-entry-point fallback paths:
@@ -74,6 +80,7 @@ impl RoutingOrchestrator {
             proxy,
             enabled: Arc::new(RwLock::new(enabled)),
             timeout_ms: 2000,
+            credentials: Arc::default(),
         }
     }
 
@@ -83,6 +90,19 @@ impl RoutingOrchestrator {
     /// `enabled()` first.
     pub fn enabled(&self) -> bool {
         *self.enabled.read()
+    }
+
+    /// The model id the active gateway wants for `model` on `provider`, when
+    /// it names models its own way; `None` keeps the model as it is.
+    pub fn proxy_model(&self, provider: ProviderKind, model: &str) -> Option<String> {
+        let g: Arc<dyn ProxyGateway> = self.proxy.read().active();
+        g.base_url(provider)?;
+        g.model_id(provider, model)
+    }
+
+    /// The key and base URL the connected router `id` was set up with.
+    pub fn credential(&self, id: &str) -> Option<(String, Option<String>)> {
+        self.credentials.read().get(id).cloned()
     }
     pub fn set_enabled(&self, v: bool) {
         *self.enabled.write() = v;
@@ -220,7 +240,7 @@ impl RoutingOrchestrator {
     pub fn proxy_for(&self, provider: ProviderKind) -> Option<(String, http::HeaderMap)> {
         let g: Arc<dyn ProxyGateway> = self.proxy.read().active();
         let proxy_id = g.id();
-        let result = g.base_url(provider).map(|u| (u, g.extra_headers()));
+        let result = g.base_url(provider).map(|u| (u, g.headers_for(provider)));
         match &result {
             Some((url, headers)) => {
                 let header_names: Vec<&str> = headers.keys().map(|k| k.as_str()).collect();
@@ -281,7 +301,9 @@ impl RoutingOrchestrator {
     /// not to try.
     pub fn reload_from_setup(&self, setup: crate::services::routing::setup::RoutingSetup) {
         use crate::services::routing::decision::notdiamond::NotDiamondRouter;
+        use crate::services::routing::decision::probe::ProbeRouter;
         use crate::services::routing::decision::weave::WeaveDecisionRouter;
+        use crate::services::routing::proxy::compat::CompatGateway;
         use crate::services::routing::proxy::litellm::LiteLLMGateway;
         use crate::services::routing::proxy::weave::WeaveProxyGateway;
 
@@ -298,6 +320,34 @@ impl RoutingOrchestrator {
                 "notdiamond" => {
                     new_decisions.push(Arc::new(NotDiamondRouter::new(cred.api_key.clone())));
                 }
+                // Routers that route and run a call: a probe decides with
+                // them, and they are gateways too.
+                "openrouter" => {
+                    new_decisions.push(Arc::new(ProbeRouter::openrouter(cred.api_key.clone())));
+                    new_proxies.push(Arc::new(CompatGateway::openrouter(cred.api_key.clone())));
+                }
+                "requesty" => {
+                    new_decisions.push(Arc::new(ProbeRouter::requesty(cred.api_key.clone())));
+                    new_proxies.push(Arc::new(CompatGateway::requesty(cred.api_key.clone())));
+                }
+                "vercel" => {
+                    new_proxies.push(Arc::new(CompatGateway::vercel(cred.api_key.clone())));
+                }
+                "portkey" => {
+                    new_proxies.push(Arc::new(CompatGateway::portkey(cred.api_key.clone())));
+                }
+                "cloudflare" => match cred.base_url.as_deref().filter(|u| !u.trim().is_empty()) {
+                    Some(url) => {
+                        new_proxies.push(Arc::new(CompatGateway::cloudflare(
+                            cred.api_key.clone(),
+                            url,
+                        )));
+                    }
+                    None => tracing::warn!(
+                        target: "fleet-backend",
+                        "routing reload: Cloudflare AI Gateway needs its gateway URL"
+                    ),
+                },
                 "weave" => {
                     let url = cred
                         .base_url
@@ -314,6 +364,8 @@ impl RoutingOrchestrator {
                         .base_url
                         .clone()
                         .unwrap_or_else(|| DEFAULT_LITELLM_LOCAL.into());
+                    // Its auto router decides too.
+                    new_decisions.push(Arc::new(ProbeRouter::litellm(cred.api_key.clone(), &url)));
                     new_proxies.push(Arc::new(LiteLLMGateway::new(cred.api_key.clone(), url)));
                 }
                 other => {
@@ -372,6 +424,11 @@ impl RoutingOrchestrator {
             }
         }
 
+        *self.credentials.write() = setup
+            .resolved
+            .iter()
+            .map(|(id, cred)| (id.clone(), (cred.api_key.clone(), cred.base_url.clone())))
+            .collect();
         self.set_enabled(setup.enabled);
 
         tracing::info!(

@@ -33,6 +33,7 @@ import { isOnScreen, claimEscape, cardShortcut, cardShortcutOwnedElsewhere } fro
 import { paneOwnsInput } from "./pane-session-context";
 import { UnifiedModelPicker, type Effort as UMEffort } from "./unified-model-picker";
 import { buildPickerGroups, effortForDiscoveredModel, resolveDispatchTool, resolveModelChip, type PickerModel } from "@/lib/picker-groups";
+import { trackModelSelected } from "@/lib/product-events";
 import { permissionCapabilityFor, permissionModesFor, defaultPermissionMode, isLoudMode, toolMatrixFor, parseToolOverrides, sandboxOptionsFor } from "@/lib/capabilities";
 import { decideModeCommand } from "@/lib/permission-modes";
 import type { PermMode } from "@/lib/providers-api";
@@ -2756,6 +2757,12 @@ export function ChatInput({
             groups={pickerGroups}
             providerLock={terminalLinked ? PROVIDER_LOCKED : undefined}
             onPickModel={(groupId, modelId) => {
+              trackModelSelected(sessionId, {
+                provider: groupId === "auto" ? "auto" : resolveDispatchTool(groupId),
+                model: modelId,
+                previousProvider: tool ?? null,
+                previousModel: model ?? null,
+              });
               if (groupId === "auto") {
                 // Auto is Fleet-owned: the backend routes via Fleet's own Not
                 // Diamond key (.env), independent of the user's Settings →

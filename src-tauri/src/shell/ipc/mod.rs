@@ -3750,13 +3750,36 @@ pub async fn routers_list_routers(app: tauri::AppHandle) -> serde_json::Value {
     let known: &[RouterCatalogEntry] = &[
         ("builtin", "Built-in (Fleetify)", &["decision"], &[]),
         ("notdiamond", "Not Diamond", &["decision"], &["managed"]),
+        // Routers that route and run a call decide through a probe, and
+        // take HTTP providers' calls as gateways.
+        (
+            "openrouter",
+            "OpenRouter",
+            &["decision", "proxy"],
+            &["managed"],
+        ),
+        ("requesty", "Requesty", &["decision", "proxy"], &["managed"]),
         (
             "weave",
             "Weave Router",
             &["decision", "proxy"],
             &["managed", "self_hosted"],
         ),
-        ("litellm", "LiteLLM", &["proxy"], &["self_hosted"]),
+        (
+            "litellm",
+            "LiteLLM",
+            &["decision", "proxy"],
+            &["self_hosted"],
+        ),
+        ("portkey", "Portkey", &["proxy"], &["managed"]),
+        ("vercel", "Vercel AI Gateway", &["proxy"], &["managed"]),
+        // Its gateway URL (account and gateway) is the base URL.
+        (
+            "cloudflare",
+            "Cloudflare AI Gateway",
+            &["proxy"],
+            &["self_hosted"],
+        ),
         ("none-proxy", "None / Direct", &["proxy"], &[]),
     ];
 
@@ -3934,9 +3957,15 @@ pub async fn routers_test_router(id: String) -> serde_json::Value {
         return serde_json::json!({ "ok": false, "code": "NO_USER" });
     };
     match crate::shell::routers_link::read_secret(&id, &uid) {
-        Ok(Some(_)) => serde_json::json!({ "ok": true, "has_secret": true }),
-        Ok(None) => serde_json::json!({ "ok": false, "code": "NO_SECRET" }),
-        Err(e) => serde_json::json!({ "ok": false, "code": "KEYCHAIN", "error": e }),
+        Ok(Some(_)) => {}
+        Ok(None) => return serde_json::json!({ "ok": false, "code": "NO_SECRET" }),
+        Err(e) => return serde_json::json!({ "ok": false, "code": "KEYCHAIN", "error": e }),
+    }
+    // A stored key isn't a working one: the backend calls the router with
+    // it (its health check), as connecting it set it up.
+    match crate::shell::routing_setup::test_on_backend(&id).await {
+        Ok(()) => serde_json::json!({ "ok": true, "has_secret": true }),
+        Err(e) => serde_json::json!({ "ok": false, "code": "REFUSED", "error": e }),
     }
 }
 

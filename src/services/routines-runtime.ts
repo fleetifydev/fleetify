@@ -392,7 +392,10 @@ async function execute(routine: Routine): Promise<void> {
         : routine.instructions;
 
       await wsManager.ensureConnected(sessionId);
-      await wsManager.send(sessionId, prompt);
+      // A routine's run, on schedule or "Run now", sends instructions written
+      // in the routine, not a prompt typed in Fleet or a session: product
+      // analytics doesn't count it as `message_sent`.
+      await wsManager.send(sessionId, prompt, undefined, "routine");
 
       // Record what we just sent so the NEXT run can detect future
       // edits. Persist before waitForStreamComplete so even if the

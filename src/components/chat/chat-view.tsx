@@ -4,7 +4,7 @@ import { providerName } from "@/components/ui/provider-logo";
 import Lenis from "lenis";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError } from "@/stores/chat-store";
-import { wsManager, compactionOptimisticId } from "@/services/ws-manager";
+import { wsManager, compactionOptimisticId, type SendOrigin } from "@/services/ws-manager";
 import { ChatInput, type Attachment } from "./chat-input";
 import { MessageContent, StreamingMessage } from "./message-content";
 import { CompactionPill } from "./compaction-pill";
@@ -50,6 +50,8 @@ import type { WorkspaceView } from "@/stores/app-store";
 import { isViewSelectable } from "@/components/workspace/view-gate";
 import { openExternalUrl } from "@/lib/links";
 import { useFleetDemo } from "@/components/fleet/demo-fleet";
+import { capture } from "@/lib/posthog";
+import { messageSentProps } from "@/lib/product-facts";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
  *  was an inline IIFE inside ChatView, which re-renders on every
@@ -961,7 +963,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     }
   }, [effectiveSessionId, isLocalOnlyActive]);
 
-  const sendViaWs = useCallback(async (text: string, sessionId: string, attachments?: Attachment[]) => {
+  const sendViaWs = useCallback(async (text: string, sessionId: string, attachments?: Attachment[], origin: SendOrigin = "user") => {
     scrollToUserMsg.current = true;
     pinnedToExchange.current = true;
     sendLock.current = true;
@@ -1020,7 +1022,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     }
 
     try {
-      await wsManager.send(sessionId, text, attachments);
+      await wsManager.send(sessionId, text, attachments, origin);
     } catch (err) {
       console.error("send failed:", err);
     }
@@ -1124,6 +1126,14 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
       if (gMode === "copilot" || gMode === "auto") {
         const goal = text.trim();
         const auto = gMode === "auto";
+        // The goal is a prompt the user wrote to Fleet, though the planner
+        // takes it instead of the send below: counted here, once.
+        capture("message_sent", messageSentProps(
+          staffIdRef.current ?? useAppStore.getState().staffSessionId ?? "",
+          text,
+          attachments?.length ?? 0,
+          { surface: "fleet" },
+        ));
         setDelegateGoal(goal);
         setDelegatePlan(null);
         setDelegatePhase("planning");
@@ -1404,6 +1414,15 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     }
 
     // ── Send to staff agent ───────────────────────────────────────────────
+    // One `message_sent` for the prompt the user wrote to Fleet (with how
+    // many agents a broadcast reached). sendInternal itself stays silent: it
+    // also carries Fleet's own synthesis and the resume after a sign-in.
+    capture("message_sent", messageSentProps(
+      sessionId,
+      text,
+      attachments?.length ?? 0,
+      isBroadcast && rosterSessions.length > 0 ? { broadcast_to: rosterSessions.length } : undefined,
+    ));
     // Optimistic user bubble was already pushed at the top, so we use
     // sendInternal here — ws-manager would otherwise add a duplicate.
     try {
@@ -1413,7 +1432,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     }
   }, [addSession, setStaffSessionId, startupDefault]);
 
-  const handleAgentSend = useCallback(async (text: string, attachments?: Attachment[]) => {
+  const handleAgentSend = useCallback(async (text: string, attachments?: Attachment[], origin: SendOrigin = "user") => {
     if (text.trim() === "/new") { void beginDraft(); return; }
 
     // Fire the "pick a folder" warning EVERY time the user tries to
@@ -1549,7 +1568,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
       fleetStore.resetAutoChain(targetSessionId);
     }
 
-    sendViaWs(text, targetSessionId, attachments);
+    sendViaWs(text, targetSessionId, attachments, origin);
   }, [activeSessionId, activeSession, isLocalOnlyActive, commitDraft, updateSession, sendViaWs, beginDraft, composerOpen, composer.projectPath, commitComposer]);
 
   // Pre-compute "has the user actually sent something" — used by the
@@ -1937,8 +1956,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
           fleet.setStatus(sid, "auto-continuing", "Auto-firing next prompt");
           // Fire next prompt as if the user had sent it. The agent
           // session's own onSend goes through wsManager — no
-          // refine for auto-continue (Fleet wrote it itself).
-          handleAgentSend(result.next_prompt);
+          // refine for auto-continue (Fleet wrote it itself), and as
+          // Fleet's own send it isn't counted as the user's prompt.
+          handleAgentSend(result.next_prompt, undefined, "fleet");
           // Auto-fired decisions don't need to linger in the queue.
           // Resolve immediately so the user's pending list stays
           // focused on things that actually need their input.

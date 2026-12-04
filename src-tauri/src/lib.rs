@@ -593,6 +593,7 @@ pub fn run() {
                 shell::ui_files::served_ui(release, tauri::is_dev(), app.asset_resolver());
             let app_data_dir = app.path().app_data_dir().ok();
             let app_origin = shell::startup_window::app_origin(release, backend, vite);
+            let routing_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = grant {
                     tracing::error!(
@@ -615,6 +616,11 @@ pub fn run() {
                         return;
                     }
                 };
+                // Whether a connected router started without its key, the
+                // user's id not known in time or the keychain not answering
+                // yet: it gets it once both do (below).
+                let mut routers_unresolved = false;
+                let routing_dir = app_data_dir.clone();
                 let routing_setup = match app_data_dir {
                     Some(dir) => {
                         // The window loads only once the backend is bound, so
@@ -638,7 +644,10 @@ pub fn run() {
                         } else {
                             None
                         };
-                        shell::routing_setup::build(&dir, uid.as_deref())
+                        let setup = shell::routing_setup::build(&dir, uid.as_deref());
+                        routers_unresolved =
+                            setup.resolved.len() < shell::routing_setup::connected_external(&dir);
+                        setup
                     }
                     None => {
                         tracing::warn!(
@@ -668,6 +677,41 @@ pub fn run() {
                             "embedded backend up on {addr}"
                         );
                         let _ = backend_start_tx.send(shell::backend_ready::BackendStart::Bound);
+                        // The routers that started without their keys get them
+                        // once the user's id is known: they would otherwise
+                        // stay on the built-in router until their settings are
+                        // next saved, silently.
+                        if let (true, Some(dir)) = (routers_unresolved, routing_dir) {
+                            let app = routing_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                for _ in 0..60 {
+                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                    let uid = tokio::time::timeout(
+                                        std::time::Duration::from_secs(5),
+                                        shell::auth::get_user_id(),
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    // Every connected router's key resolves now.
+                                    let complete = uid.is_some()
+                                        && shell::routing_setup::build(&dir, uid.as_deref())
+                                            .resolved
+                                            .len()
+                                            >= shell::routing_setup::connected_external(&dir);
+                                    if complete && shell::backend_ready::bound_port().is_some() {
+                                        tracing::info!(
+                                            "the external routers' keys resolve now: they get them"
+                                        );
+                                        shell::routing_setup::reload_backend(&app).await;
+                                        return;
+                                    }
+                                }
+                                tracing::warn!(
+                                    "the external routers' keys didn't resolve; they stay unresolved until their settings are saved"
+                                );
+                            });
+                        }
                     }
                     Err(e) => {
                         tracing::error!("backend failed to start: {e:#}");
