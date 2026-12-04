@@ -687,6 +687,14 @@ const INTERRUPTIONS: [(&str, &str); 2] = [
     ),
 ];
 
+/// Whether `text` is what the chat says in place of one of [`INTERRUPTIONS`]:
+/// the turn it ends was stopped by the user (`services::metrics`).
+pub(crate) fn is_interruption_notice(text: &str) -> bool {
+    INTERRUPTIONS
+        .iter()
+        .any(|(_, notice)| *notice == text.trim())
+}
+
 /// What the chat says for `text` when it is, as a whole, one of the CLI's
 /// [`INTERRUPTIONS`].
 fn interruption_notice(text: &str) -> Option<&'static str> {

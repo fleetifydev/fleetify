@@ -37,6 +37,7 @@ pub mod mcp_registry;
 pub mod mcp_secrets;
 pub mod mcp_status;
 pub mod meta_cost;
+pub mod metrics;
 pub mod migration;
 pub mod permission_clamp;
 pub mod plugins;

@@ -1231,10 +1231,15 @@ textarea:focus { outline: none; }
 .fr-zoom button:hover { background: var(--c-srf2); color: var(--c-high); }
 .fr-zoom .fr-zoom-pct { min-width: 44px; color: var(--c-med); }
 .fr-zoom i { width: 1px; height: 14px; margin: 0 3px; background: var(--c-brd2); }
-.fr-zoom .fr-zoom-auto { display: inline-flex; align-items: center; gap: 6px; padding: 0 9px 0 8px; color: var(--c-dim); }
-.fr-zoom .fr-zoom-auto i { width: 6px; height: 6px; margin: 0; border-radius: 50%; background: var(--c-ghost); transition: background .2s, box-shadow .2s; }
-.fr-zoom .fr-zoom-auto.on { color: var(--c-high); }
-.fr-zoom .fr-zoom-auto.on i { background: var(--c-high); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-high) 15%, transparent); }
+/* how the camera behaves, where the camera's own controls are: three modes, the one in force named */
+.fr-cam { display: inline-flex; align-items: center; gap: 1px; padding: 2px; margin-right: 3px; border-radius: 8px; background: var(--c-srf); }
+.fr-zoom .fr-cam button { height: 20px; min-width: 22px; padding: 0 5px; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--c-ghost); }
+.fr-zoom .fr-cam button:hover { background: transparent; color: var(--c-med); }
+.fr-zoom .fr-cam button.on { background: var(--c-srf2); color: var(--c-high); padding-right: 7px; }
+.fr-zoom .fr-cam button.on:hover { background: var(--c-srf2); color: var(--c-high); }
+/* the user has the camera: the mode they chose stays lit but says how to hand it back */
+.fr-zoom .fr-cam button.is-paused { color: var(--c-med); }
+.fr-cam button em { font-style: normal; font-weight: 500; font-size: 11px; letter-spacing: -.01em; }
 .fr-zoom .fr-zoom-wait { display: inline-flex; align-items: center; gap: 6px; padding: 0 9px 0 8px; margin-right: 3px; color: var(--c-high); background: rgba(251, 146, 60, .1); }
 .fr-zoom .fr-zoom-wait:hover { background: rgba(251, 146, 60, .18); }
 .fr-zoom .fr-zoom-wait i { width: 6px; height: 6px; margin: 0; border-radius: 50%; background: #fb923c; animation: fr-dotping-o 2s ease-out infinite; }
@@ -1617,6 +1622,8 @@ textarea:focus { outline: none; }
 .fr-proj-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
 .fr-proj-dot.d-needs { background: #fb923c; } .fr-proj-dot.d-failed { background: #f87171; }
 .fr-proj--merged { width: 0; height: 0; padding: 0; overflow: hidden; pointer-events: none; }
+/* the rest of a busy project, spilled into a stack of its own: named, quietly, so it is never anonymous */
+.fr-proj--cont .fr-proj-name { color: var(--c-ghost); }
 .fr-edge { stroke: color-mix(in srgb, var(--c-high) 16%, transparent); stroke-width: 1; stroke-dasharray: none; }
 .fr-edge--trunk { stroke: color-mix(in srgb, var(--c-high) 16%, transparent); stroke-width: 1; }
 .fr-edge--br--working { stroke: color-mix(in srgb, var(--c-high) 22%, transparent); }
@@ -2342,8 +2349,8 @@ textarea:focus { outline: none; }
 
 /* a narrow map (the right panel open) keeps only what the camera needs */
 .fr-zoom.is-narrow .fr-zoom-pct, .fr-zoom.is-narrow .fr-zoom-wait { display: none; }
-.fr-zoom.is-narrow .fr-zoom-auto { font-size: 0; gap: 0; }
-.fr-zoom.is-narrow .fr-zoom-auto i { margin: 0; }
+.fr-zoom.is-narrow .fr-cam button em { display: none; }
+.fr-zoom.is-narrow .fr-cam button.on { padding-right: 5px; }
 
 /* ── the dived page: who it is in the app header, the run in one line, the conversation ── */
 .fr-ck-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; animation: fr-fade .25s ease both; }
@@ -2494,8 +2501,9 @@ textarea:focus { outline: none; }
 .fr-isl-act.t-danger { color: var(--c-err); }
 .fr-isl-detail:not(.is-active) .fr-isl-act.is-on:not(.t-primary) { background: transparent; box-shadow: inset 0 0 0 1px var(--c-brd); }
 .fr-isl-foot { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px 0 14px; border-top: 1px solid var(--c-brd); }
-.fr-isl-hints { display: flex; gap: 12px; min-width: 0; overflow: hidden; font-size: 11px; color: var(--c-ghost); white-space: nowrap; }
-.fr-isl-hints span { display: inline-flex; align-items: center; gap: 4px; }
+/* a hint that doesn't fit wraps onto a second line, which is hidden: it drops out whole, never cut mid-word */
+.fr-isl-hints { display: flex; flex-wrap: wrap; column-gap: 12px; height: 20px; min-width: 0; overflow: hidden; font-size: 11px; color: var(--c-ghost); white-space: nowrap; }
+.fr-isl-hints span { display: inline-flex; align-items: center; gap: 4px; height: 20px; }
 .fr-isl-cam { margin-left: auto; display: inline-flex; align-items: center; gap: 1px; flex-shrink: 0; }
 .fr-isl-cam > i { width: 1px; height: 14px; margin: 0 4px; background: var(--c-brd); }
 .fr-isl-cb { position: relative; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 7px; border: none; border-radius: 5px; background: transparent; color: var(--c-dim); font: 500 11px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; }
@@ -2507,8 +2515,8 @@ textarea:focus { outline: none; }
 
 /* the sections, under the field: the docked bar's tabs */
 .fr-isl-top { border-bottom: none; }
-.fr-isl-tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px 6px; border-bottom: 1px solid var(--c-brd); overflow-x: auto; scrollbar-width: none; }
-.fr-isl-tab { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: none; border-radius: 6px; background: transparent; color: var(--c-dim); font: 500 12px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.fr-isl-tabs { display: flex; align-items: center; gap: 1px; padding: 0 8px 6px; border-bottom: 1px solid var(--c-brd); overflow-x: auto; scrollbar-width: none; }
+.fr-isl-tab { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border: none; border-radius: 6px; background: transparent; color: var(--c-dim); font: 500 12px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .fr-isl-tab:hover { color: var(--c-high); background: var(--c-srf); }
 .fr-isl-tab.is-on { background: var(--c-srf2); color: var(--c-high); }
 .fr-isl-tab em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); }
@@ -2521,7 +2529,8 @@ textarea:focus { outline: none; }
 .fr-isl-stats > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 7px; background: var(--c-srf); min-width: 0; }
 .fr-isl-stats span { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--c-ghost); }
 .fr-isl-stats b { font-weight: 500; font-size: 18px; color: var(--c-high); font-variant-numeric: tabular-nums; }
-.fr-isl-stats small { font-size: 10.5px; color: var(--c-ghost); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a figure's note says what it rests on ("9 in 10 under 1:12", "4.5M in · 71k out"), too long for a third of the pane: it takes a second line */
+.fr-isl-stats small { font-size: 10.5px; line-height: 1.35; color: var(--c-ghost); font-family: var(--font-mono); }
 .fr-isl-states { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 10px; }
 .fr-isl-states > div { display: flex; align-items: center; gap: 8px; height: 24px; font-size: 12px; color: var(--c-med); }
 .fr-isl-states b { margin-left: auto; font-weight: 500; font-family: var(--font-mono); font-size: 11.5px; color: var(--c-high); }
@@ -2603,6 +2612,27 @@ textarea:focus { outline: none; }
 .fr-isl-model { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; color: var(--c-med); }
 .fr-isl-model b { font-weight: 500; color: var(--c-high); }
 .fr-isl-model span { font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); }
+/* how the agents perform (fleet-perf.tsx): where the time went as one bar and its key, a running turn's pace
+   against a mark at its usual time (and a fainter one at nine turns in ten), a session's figures in a line */
+.fr-isl-split { display: flex; flex-direction: column; gap: 6px; }
+.fr-isl-split .fr-isl-label { margin-bottom: 0; }
+.fr-isl-split-bar { display: flex; gap: 2px; height: 6px; border-radius: 3px; overflow: hidden; background: var(--c-srf2); }
+.fr-isl-split-bar b { display: block; height: 100%; min-width: 2px; transition: width .4s; }
+.fr-isl-split .k-model { background: var(--c-med); } .fr-isl-split .k-tools { background: var(--c-dim); } .fr-isl-split .k-wait { background: var(--c-ghost); }
+.fr-isl-split-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--c-med); }
+.fr-isl-split-key span { display: inline-flex; align-items: center; gap: 6px; }
+.fr-isl-split-key i { width: 7px; height: 7px; border-radius: 2px; }
+.fr-isl-split-key em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); }
+.fr-isl-livepace, .fr-isl-perf { display: flex; flex-direction: column; gap: 5px; }
+.fr-isl-livepace .fr-isl-label, .fr-isl-perf .fr-isl-label { margin-bottom: 0; }
+.fr-isl-split .fr-isl-label em, .fr-isl-livepace .fr-isl-label em, .fr-isl-perf .fr-isl-label em { text-transform: none; font-size: 10.5px; }
+.fr-isl-livepace .fr-isl-facts, .fr-isl-perf .fr-isl-facts { margin-top: 0; }
+.fr-isl-livepace.is-warn .fr-isl-label, .fr-isl-livepace.is-warn > .fr-isl-text:not(.is-dim) { color: #fb923c; }
+.fr-isl-pace i { position: relative; display: block; height: 4px; border-radius: 2px; background: var(--c-srf2); }
+.fr-isl-pace b { display: block; height: 100%; border-radius: 2px; background: var(--c-low); transition: width .4s; }
+.fr-isl-pace u { position: absolute; top: -3px; bottom: -3px; width: 1.5px; margin-left: -.75px; background: var(--c-med); }
+.fr-isl-pace u.is-long { width: 1px; margin-left: -.5px; background: var(--c-dim); }
+.fr-isl-pace.is-warn b { background: #fb923c; }
 /* what a session runs with: its MCP servers as small chips, a down one in red */
 .fr-isl-env { display: flex; flex-direction: column; gap: 5px; }
 .fr-isl-mcp { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -2863,24 +2893,32 @@ textarea:focus { outline: none; }
    comes up clearly. */
 :root[data-fleet-look="metro"] .fr-edge,
 :root[data-fleet-look="metro"] .fr-edge.fr-root, :root[data-fleet-look="metro"] .fr-edge--trunk {
-  stroke-width: 1.5; stroke: color-mix(in srgb, var(--c-high) 17%, var(--background)); }
+  stroke-width: 1.5; stroke: color-mix(in srgb, var(--c-high) 22%, var(--background)); }
+/* three weights, one ink: the run that carries a whole side, a project's own line, the short branch onto a card */
+:root[data-fleet-look="metro"] .fr-edge--br { stroke-width: 1.3; }
 :root[data-fleet-look="metro"] .fr-edge.fr-root--needs, :root[data-fleet-look="metro"] .fr-edge--br--needs,
 :root[data-fleet-look="metro"] .fr-edge.fr-root--failed, :root[data-fleet-look="metro"] .fr-edge--br--failed {
-  stroke: color-mix(in srgb, var(--c-high) 19%, var(--background)); }
+  stroke: color-mix(in srgb, var(--c-high) 24%, var(--background)); }
 :root[data-fleet-look="metro"] .fr-edge.fr-root--done:not(.is-on), :root[data-fleet-look="metro"] .fr-edge--br--done:not(.is-on) {
-  stroke: color-mix(in srgb, var(--c-high) 11%, var(--background)); }
+  stroke: color-mix(in srgb, var(--c-high) 14%, var(--background)); }
 :root[data-fleet-look="metro"] .fr-edge.fr-root--working:not(.is-on), :root[data-fleet-look="metro"] .fr-edge--br--working:not(.is-on) {
   stroke: var(--c-high); animation: fr-breathe-quiet 3.6s ease-in-out infinite; }
-@keyframes fr-breathe-quiet { 0%, 100% { stroke-opacity: .17; } 50% { stroke-opacity: .34; } }
+@keyframes fr-breathe-quiet { 0%, 100% { stroke-opacity: .22; } 50% { stroke-opacity: .4; } }
 :root[data-fleet-look="metro"] .fr-edge.is-on, :root[data-fleet-look="metro"] .fr-edge.fr-root--needs.is-on, :root[data-fleet-look="metro"] .fr-edge--br--needs.is-on,
 :root[data-fleet-look="metro"] .fr-edge.fr-root--failed.is-on, :root[data-fleet-look="metro"] .fr-edge--br--failed.is-on {
   stroke: color-mix(in srgb, var(--c-high) 62%, var(--background)); stroke-width: 1.5; }
+/* the run every line on a side shares, out of Fleetify and into its station: one line, a shade heavier than the
+   lines it carries, so a trunk reads as a trunk instead of as a dozen lines lying on each other */
+:root[data-fleet-look="metro"] .fr-edge--spine { stroke: color-mix(in srgb, var(--c-high) 30%, var(--background)); stroke-width: 2; animation: none; }
 :root[data-fleet-look="metro"] .fr-junction, :root[data-fleet-look="metro"] .fr-junction--needs, :root[data-fleet-look="metro"] .fr-junction--failed,
-:root[data-fleet-look="metro"] .fr-junction--working { --jn: color-mix(in srgb, var(--c-high) 45%, var(--background)); }
-:root[data-fleet-look="metro"] .fr-junction .ring { stroke-width: 1.6; }
+:root[data-fleet-look="metro"] .fr-junction--working { --jn: color-mix(in srgb, var(--c-high) 38%, var(--background)); }
+/* a station is the same ink and the same weight as its lines, only a size larger than a stop: it belongs to the
+   line it sits on. Brightness is for the pointer, not for standing still */
+:root[data-fleet-look="metro"] .fr-junction .ring { r: 4; stroke-width: 1.5; }
+:root[data-fleet-look="metro"] .fr-junction.is-hover .ring { stroke: color-mix(in srgb, var(--c-high) 62%, var(--background)); }
 /* the stations where lines meet cards: small; colour only for what waits on you or failed */
-:root[data-fleet-look="metro"] .fr-socket .dot { r: 2.6; stroke-width: 1.4; stroke: color-mix(in srgb, var(--c-high) 30%, var(--background)); }
-:root[data-fleet-look="metro"] .fr-socket--working .dot { stroke: color-mix(in srgb, var(--c-high) 55%, var(--background)); animation: none; }
+:root[data-fleet-look="metro"] .fr-socket .dot { r: 2.6; stroke-width: 1.4; stroke: color-mix(in srgb, var(--c-high) 32%, var(--background)); }
+:root[data-fleet-look="metro"] .fr-socket--working .dot { stroke: color-mix(in srgb, var(--c-high) 50%, var(--background)); animation: none; }
 @media (prefers-reduced-motion: reduce) { :root[data-fleet-look="metro"] .fr-edge { animation: none !important; } }
 /* the island's one line: the fleet at a glance in one tone, a mark and a number per part */
 .fr-is-sum { align-items: center; gap: 14px; }
@@ -3136,6 +3174,91 @@ button.fr-is-fx:hover { background: var(--c-srf2); }
 :root[data-fleet-look="metro"] .fr-node.is-selected .fr-srow { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-high) 30%, var(--c-brd2)), inset 0 1px 0 rgba(var(--fg-rgb), .05); }
 :root[data-fleet-look="metro"] .fr-node.is-picked .fr-srow { box-shadow: inset 0 0 0 1.5px var(--c-high); }
 :root[data-fleet-look="metro"] .fr-srow-main { gap: 3px; padding: 11px 13px 0; border-radius: 12px; overflow: hidden; }
+/* a closed card's height, the same at every zoom and whatever it says (CARD_H in fleet-roots): its face fills it
+   exactly (.fr-face, card-face.tsx), and a card never grows, so it never pushes the cards under it */
+:root[data-fleet-look="metro"] .fr-srow:not(.is-open) .fr-srow-main { height: 112px; }
+:root[data-fleet-look="metro"] .fr-srow:not(.is-open) .fr-face { align-self: stretch; }
+
+/* ── the card's face (card-face.tsx): the state icon (shadcn/ui's: a plain Lucide icon, stroke 2, no box) and the
+   title with its time on the right; under it what the agent is doing (as many lines as the card gives it); at the
+   foot its model and branch, and on the right what it changed (+added −removed, as Codex shows it). The map sets
+   `--fr-face-fs` on its stage so the face reads at about the same size on screen at any zoom; a closed card keeps
+   its size, so up close it holds more, and the face fills it: the foot sits on the card's bottom edge, and between
+   them come the detail rows (.fr-fx). Every height here is in em of that size and adds up to what card-face.tsx
+   counts (FACE_BASE, FACE_GAP, FACE_UNIT), so what the card shows always fits. The muted greys are the app's; only
+   a card that waits on you or failed colours its icon (the app's amber and red), and changes take the diff's green
+   and red. An open card keeps its face at its own size. ── */
+.fr-face {
+  display: grid; grid-template-columns: 1.15em minmax(0, 1fr); column-gap: .6em; align-items: stretch;
+  grid-column: 1 / -1; align-self: center; min-width: 0; min-height: 0; padding: 0 .2em;
+  font-size: var(--fr-face-fs, 14px); line-height: 1.3; color: var(--c-low); }
+.fr-srow.is-open .fr-face { font-size: 14px; }
+/* the icon sits level with the title: the title's line is 1.3em, the icon 1.15em */
+.fr-face-ic { display: flex; align-self: start; margin-top: .075em; color: var(--c-low); }
+.fr-face-ic > svg { width: 1.15em; height: 1.15em; }
+.fr-face-ic.s-working > svg { animation: fr-face-spin 1s linear infinite; }
+.fr-face-ic.s-needs { color: #fb923c; }
+.fr-face-ic.s-failed { color: #f87171; }
+.fr-face-ic.s-done { color: var(--c-dim); }
+.fr-face-body { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.fr-face-row { display: flex; align-items: baseline; gap: .7em; min-width: 0; }
+.fr-face-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; letter-spacing: -.01em; color: var(--c-high); }
+.fr-srow--done .fr-face-title { color: var(--c-med); }
+.fr-face-time, .fr-face-diff { flex-shrink: 0; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--c-dim); font-size: .78em; line-height: 1.35; }
+/* .12em of the face under the title; its lines are .86em × 1.3; card-face.tsx sets how many it may take */
+.fr-face-doing { margin-top: .1395em; font-size: .86em; line-height: 1.3; color: var(--c-low); overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }
+.fr-srow--needs .fr-face-doing { color: var(--c-med); }
+/* the foot sits on the card's bottom edge, at least .3em under what is above it; what room is left over (less than a
+   row) is shared between the gap above the detail rows and the gap above the foot */
+.fr-face-foot { margin-top: auto; padding-top: .3em; }
+.fr-face-facts { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .78em; line-height: 1.35; color: var(--c-dim); }
+.fr-face-diff { display: inline-flex; gap: .45em; }
+.fr-face-diff b, .fr-fx-d b { font-weight: 500; color: #4ade80; }
+.fr-face-diff i, .fr-fx-d i { font-style: normal; font-weight: 500; color: #f87171; }
+
+/* The detail rows, a details panel's quiet type: a label column (Plan, Steps, Asked, Files, and each step's verb)
+   and the values beside it, one row 1.4em high at .8em of the face, no icons. At least .25em of the face above. */
+.fr-fx { margin-top: auto; padding-top: .3125em; display: flex; flex-direction: column; min-width: 0; font-size: .8em; line-height: 1.4; }
+.fr-fx-row { display: flex; align-items: center; gap: .8em; height: 1.4em; min-width: 0; white-space: nowrap; }
+.fr-fx-k { flex: 0 0 5.4em; overflow: hidden; text-overflow: ellipsis; color: var(--c-dim); }
+.fr-fx-v { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--c-low); }
+.fr-fx-n { flex-shrink: 0; margin-left: auto; font-variant-numeric: tabular-nums; color: var(--c-dim); }
+.fr-fx-row.is-err .fr-fx-k { color: #f87171; }
+.fr-fx-d { display: inline-flex; gap: .45em; }
+/* the plan: one segment per step, done ones lit, the one under way half lit; past 14 steps, one bar */
+.fr-fx-seg { flex: none; display: inline-flex; align-items: center; gap: .2em; }
+.fr-fx-seg i { width: .85em; height: .34em; border-radius: 1px; background: var(--c-brd2); }
+.fr-fx-seg i.is-done { background: var(--c-low); }
+.fr-fx-seg i.is-now { background: var(--c-dim); }
+.fr-fx-seg:has(b) { width: 8em; height: .34em; border-radius: 1px; background: var(--c-brd2); }
+.fr-fx-seg b { display: block; height: 100%; border-radius: 1px; background: var(--c-low); }
+/* the steps: one tick per tool call (the latest 40), oldest on the left; taller the more it did */
+.fr-fx-ticks { flex: 1 1 auto; min-width: 0; height: .8em; display: flex; align-items: flex-end; gap: .17em; overflow: hidden; }
+.fr-fx-ticks i { flex: none; width: .22em; height: 50%; border-radius: .11em; background: var(--c-ghost); }
+.fr-fx-ticks i.k-run { height: 75%; }
+.fr-fx-ticks i.k-edit { height: 100%; background: #4ade80; }
+.fr-fx-ticks i.is-err { height: 100%; background: #f87171; }
+.fr-fx-ticks i.is-live { background: var(--c-high); }
+/* how the session performs: its pace while it works (a track to where its turn has got, a mark at its usual
+   time), and its latest turns (a bar each, as tall as it took). Orange is the map's attention colour, red a failure. */
+.fr-fx-pace { flex: 0 100 8em; min-width: 2.5em; position: relative; height: .34em; border-radius: 1px; background: var(--c-brd2); }
+.fr-fx-pace b { display: block; height: 100%; border-radius: 1px; background: var(--c-low); }
+.fr-fx-pace i { position: absolute; top: -.18em; bottom: -.18em; width: 1px; margin-left: -.5px; background: var(--c-med); }
+.fr-fx-pace.is-over b { background: #fb923c; }
+.fr-fx-row.is-warn .fr-fx-k, .fr-fx-row.is-warn .fr-fx-v { color: #fb923c; }
+.fr-fx-bars { flex: none; height: .9em; display: inline-flex; align-items: flex-end; gap: .17em; }
+.fr-fx-bars i { flex: none; width: .3em; border-radius: .08em; background: var(--c-dim); }
+.fr-fx-bars i:last-child { background: var(--c-low); }
+.fr-fx-bars i.o-error, .fr-fx-bars i.o-timeout { background: #f87171; }
+.fr-fx-bars i.o-stopped { background: var(--c-brd2); }
+.fr-fx-n.is-bad { color: #f87171; }
+/* a wide card puts its latest steps and its changed files side by side, a hairline between */
+.fr-fx-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-width: 0; }
+.fr-fx-cols > div { display: flex; flex-direction: column; min-width: 0; }
+.fr-fx-cols > div + div { margin-left: 1.1em; padding-left: 1.1em; border-left: 1px solid var(--c-brd2); }
+@keyframes fr-face-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .fr-face-ic.s-working > svg { animation: none; } }
 :root[data-fleet-look="metro"] .fr-srow.has-ask .fr-srow-main { padding-bottom: 9px; border-radius: 12px 12px 0 0; }
 :root[data-fleet-look="metro"] .fr-srow.is-open .fr-srow-main { border-radius: 12px 12px 0 0; }
 :root[data-fleet-look="metro"] .fr-srow-top { gap: 10px; }
@@ -3211,6 +3334,29 @@ button.fr-is-fx:hover { background: var(--c-srf2); }
 .fr-carc .track { stroke: rgba(var(--fg-rgb), .16); } .fr-carc .fill { stroke: rgba(var(--fg-rgb), .8); transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1); }
 .fr-cfacts .t-warning b { color: #ff9f0a; } .fr-cfacts .t-warning .fill { stroke: #ff9f0a; }
 .fr-cfacts .t-limited b { color: #ff453a; } .fr-cfacts .t-limited .fill { stroke: #ff453a; }
+/* Three instruments, for the facts a bare figure cannot show the shape of: the run of a plan, whether the
+   turns are still flowing, which way a diff leans. Each is .fr-carc's own two strokes as a filled form, at
+   .fr-cfacts' own size — a new shape, never a new value. */
+.fr-cseg { display: inline-flex; align-items: stretch; gap: 2px; width: 42px; height: 6px; flex: none; }
+.fr-cseg i { flex: 1; border-radius: 1px; background: rgba(var(--fg-rgb), .14); }
+.fr-cseg i.ok { background: rgba(var(--fg-rgb), .8); }
+.fr-cseg i.now { background: rgba(var(--fg-rgb), .8); animation: fr-cseg-now 1.7s ease-in-out infinite; }
+/* the step it is on takes the card's own tone, and stops breathing: the card is not moving either */
+.fr-srow--needs .fr-cseg i.now { background: #ff9f0a; animation: none; }
+.fr-srow--failed .fr-cseg i.now { background: #ff453a; animation: none; }
+.fr-srow--done .fr-cseg i.ok { background: rgba(var(--fg-rgb), .3); }
+@keyframes fr-cseg-now { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+/* a bar keeps its width however few there are, so a short run draws a short histogram and not two slabs */
+.fr-chist { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 11px; flex: none; }
+.fr-chist i { width: 3.5px; min-height: 1px; border-radius: .5px; background: rgba(var(--fg-rgb), .3); }
+.fr-chist i.now { background: rgba(var(--fg-rgb), .8); }
+/* nothing running: the row goes flat on its own, since a dead bar is given no height to stand on */
+.fr-chist.is-dead i { background: rgba(var(--fg-rgb), .14); }
+.fr-cdif { display: inline-flex; align-items: center; gap: 3px; height: 6px; flex: none; }
+.fr-cdif b { display: block; height: 4px; border-radius: 1px; }
+.fr-cdif b.p { background: rgba(var(--fg-rgb), .8); }
+.fr-cdif b.m { background: rgba(var(--fg-rgb), .3); }
+@media (prefers-reduced-motion: reduce) { .fr-cseg i.now { animation: none; } }
 /* what it asks or what broke, under the head, in the chat's own blocks and their own colours */
 :root[data-fleet-look="metro"] .fr-srow-ask { padding: 11px 13px 13px; border-top: 1px solid var(--c-brd); }
 :root[data-fleet-look="metro"] .fr-srow-ask .fr-block--failed .fr-kicker b { color: #ff453a; }
