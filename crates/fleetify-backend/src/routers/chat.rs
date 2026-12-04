@@ -28,6 +28,7 @@ use crate::models::session::Session;
 use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
 use crate::services::cli_sessions::{self, should_auto_compact};
+use crate::services::metrics;
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/ws/sessions", get(ws_entry))
@@ -265,6 +266,7 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
 
             "abort" => {
                 if let Some(sid) = v.get("session_id").and_then(|x| x.as_str()) {
+                    metrics::live::stop(sid);
                     let bridge = bridges.lock().await.get(sid).cloned();
                     match bridge {
                         // A turn this socket runs is cut short, and the
@@ -784,7 +786,8 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
             h.abort();
         }
     }
-    for b in bridges.lock().await.values() {
+    for (sid, b) in bridges.lock().await.iter() {
+        metrics::live::stop(sid);
         b.abort().await;
     }
     // Fail every parked permission prompt so bridge tasks awaiting these
@@ -850,6 +853,37 @@ fn sid_list(v: &Value) -> Vec<String> {
 /// the WS sink and awaits the matching `permission_response` arm's
 /// resolution. Stamped with `session_id` so the renderer's dialog
 /// (which routes per-session via the chat-store) can correlate.
+/// `handler`, counting the time its prompt is open as the session's turn waiting on the user
+/// (`services::metrics`): a turn that waits an hour for an answer is not a slow one.
+fn waits_on_user(
+    session_id: &str,
+    handler: crate::bridges::permission::PermissionHandler,
+) -> crate::bridges::permission::PermissionHandler {
+    let sid = session_id.to_string();
+    Arc::new(move |tool_name, tool_input| {
+        let (handler, sid) = (Arc::clone(&handler), sid.clone());
+        Box::pin(async move {
+            let _waiting = metrics::live::waiting(&sid);
+            handler(tool_name, tool_input).await
+        })
+    })
+}
+
+/// [`waits_on_user`] for a question or a plan put to the user.
+fn asks_user(
+    session_id: &str,
+    handler: crate::bridges::acp::RequestHandler,
+) -> crate::bridges::acp::RequestHandler {
+    let sid = session_id.to_string();
+    Arc::new(move |params| {
+        let (handler, sid) = (Arc::clone(&handler), sid.clone());
+        Box::pin(async move {
+            let _waiting = metrics::live::waiting(&sid);
+            handler(params).await
+        })
+    })
+}
+
 fn build_permission_handler(
     permission_session: &Arc<crate::bridges::permission::PermissionSession>,
     sink: &Sink,
@@ -858,7 +892,7 @@ fn build_permission_handler(
 ) -> crate::bridges::permission::PermissionHandler {
     let sink = sink.clone();
     let sid = session_id.to_string();
-    permission_session.make_handler(source, move |mut payload| {
+    let handler = permission_session.make_handler(source, move |mut payload| {
         // Stamp the outbound JSON with session_id so the renderer's
         // ws-manager routes it to the right per-session permission
         // store entry. The PermissionSession itself is session-
@@ -870,7 +904,8 @@ fn build_permission_handler(
         Box::pin(async move {
             send_json(&sink, payload).await;
         })
-    })
+    });
+    waits_on_user(session_id, handler)
 }
 
 /// Build the ACP inbound-request handler for Cursor's blocking
@@ -885,7 +920,7 @@ fn build_cursor_question_handler(
 ) -> crate::bridges::acp::RequestHandler {
     let sink = sink.clone();
     let sid = session_id.to_string();
-    interactive_session.make_handler("cursor_ask_question", move |mut payload| {
+    let handler = interactive_session.make_handler("cursor_ask_question", move |mut payload| {
         if let Value::Object(ref mut m) = payload {
             m.insert("session_id".into(), Value::String(sid.clone()));
         }
@@ -893,7 +928,8 @@ fn build_cursor_question_handler(
         Box::pin(async move {
             send_json(&sink, payload).await;
         })
-    })
+    });
+    asks_user(session_id, handler)
 }
 
 /// Build the AskUserQuestion handler for Claude Code's built-in
@@ -911,7 +947,7 @@ fn build_ask_question_handler(
 ) -> crate::bridges::acp::RequestHandler {
     let sink = sink.clone();
     let sid = session_id.to_string();
-    interactive_session.make_handler("ask_user_question", move |mut payload| {
+    let handler = interactive_session.make_handler("ask_user_question", move |mut payload| {
         if let Value::Object(ref mut m) = payload {
             m.insert("session_id".into(), Value::String(sid.clone()));
         }
@@ -919,7 +955,8 @@ fn build_ask_question_handler(
         Box::pin(async move {
             send_json(&sink, payload).await;
         })
-    })
+    });
+    asks_user(session_id, handler)
 }
 
 /// Build the ACP inbound-request handler for Cursor's blocking
@@ -932,7 +969,7 @@ fn build_cursor_plan_handler(
 ) -> crate::bridges::acp::RequestHandler {
     let sink = sink.clone();
     let sid = session_id.to_string();
-    interactive_session.make_handler("cursor_create_plan", move |mut payload| {
+    let handler = interactive_session.make_handler("cursor_create_plan", move |mut payload| {
         if let Value::Object(ref mut m) = payload {
             m.insert("session_id".into(), Value::String(sid.clone()));
         }
@@ -940,7 +977,8 @@ fn build_cursor_plan_handler(
         Box::pin(async move {
             send_json(&sink, payload).await;
         })
-    })
+    });
+    asks_user(session_id, handler)
 }
 
 /// Run an app-owned compaction end-to-end, streaming compaction_status →
@@ -2477,6 +2515,14 @@ async fn run_send_flow(
         "routing decision applied to bridge context"
     );
 
+    // The turn is measured from here, as the request goes to the agent (services::metrics).
+    let turn = metrics::live::begin(metrics::meter::TurnMeter::start(
+        &sid,
+        &session.tool,
+        Some(resolution.model.clone())
+            .filter(|m| !m.is_empty())
+            .or_else(|| session.model_name.clone()),
+    ));
     let mut rx = match any_bridge.send_message(&effective_text, bridge_ctx).await {
         Ok(rx) => rx,
         Err(e) => {
@@ -2485,6 +2531,8 @@ async fn run_send_flow(
                 json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}),
             )
             .await;
+            turn.fail(format!("spawn failed: {e}"));
+            metrics::record::save(&st.auth.pool, &turn.finish()).await;
             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
             return;
         }
@@ -2518,6 +2566,7 @@ async fn run_send_flow(
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&st.auth.pool)
     .await;
+    turn.set_message(&assistant_msg_id);
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
@@ -2544,6 +2593,7 @@ async fn run_send_flow(
             ev
         };
         turn_sign_in = crate::bridges::turn_sign_in(turn_sign_in, &ev);
+        turn.observe(&ev);
 
         // Forward with session_id injected (renderer demuxes on it).
         let mut payload = ev.to_json();
@@ -2682,6 +2732,9 @@ async fn run_send_flow(
         }
     }
 
+    // The turn ended with its stream: what follows is the app's work, not the agent's.
+    let measured = turn.finish();
+
     // The agent's own word on its sign-in feeds the agent scan, so Settings
     // and onboarding agree with what this chat just saw. Only for the System
     // account on this machine: that's the one the scan describes.
@@ -2782,6 +2835,8 @@ async fn run_send_flow(
             ),
         }
     }
+    // After the message it measured, which its derived row is keyed by (`metrics::derive`).
+    metrics::record::save(&st.auth.pool, &measured).await;
 
     if cost_usd > 0.0 {
         // Snapshot the usage counters once so the spawned telemetry task
@@ -3871,12 +3926,22 @@ async fn run_dispatched_task(
         proxy_header_count = bridge_ctx.extra_headers.len(),
         "routing decision applied to dispatched bridge context"
     );
+    // The target's turn is measured from here, as the task goes to its agent (services::metrics).
+    let turn = metrics::live::begin(metrics::meter::TurnMeter::start(
+        &target_id,
+        &target.tool,
+        Some(routing_res.model.clone())
+            .filter(|m| !m.is_empty())
+            .or_else(|| target.model_name.clone()),
+    ));
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
         Ok(rx) => {
             consume_reseed(&pool, &target).await;
             rx
         }
         Err(e) => {
+            turn.fail(format!("Bridge failed to start: {e}"));
+            metrics::record::save(&pool, &turn.finish()).await;
             guard::end_turn(&pool, sm, &target_id, "error").await;
             let summary = format!("Bridge failed to start: {e}");
             persist_dispatch_result(
@@ -3940,6 +4005,7 @@ async fn run_dispatched_task(
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&pool)
     .await;
+    turn.set_message(&assistant_msg_id);
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
@@ -3953,6 +4019,7 @@ async fn run_dispatched_task(
         std::time::Duration::from_secs(DISPATCH_TIMEOUT_SECS),
         async {
             while let Some(ev) = rx.recv().await {
+                turn.observe(&ev);
                 // First real event from the bridge → flip the pending
                 // card's phase badge to "running" so the user knows
                 // the agent is actively producing output.
@@ -4206,6 +4273,11 @@ async fn run_dispatched_task(
     .await;
     let timed_out = stream_result.is_err();
     if timed_out {
+        turn.time_out();
+    }
+    // The turn ended with its stream (or its time limit): what follows is the app's work.
+    let measured = turn.finish();
+    if timed_out {
         bridge_for_abort.abort().await;
         tracing::warn!(
             target: "dispatch",
@@ -4283,6 +4355,8 @@ async fn run_dispatched_task(
             ),
         }
     }
+    // After the message it measured, which its derived row is keyed by (`metrics::derive`).
+    metrics::record::save(&pool, &measured).await;
     if let Some(cs) = new_claude_sid {
         if target.claude_session_id.as_deref() != Some(cs.as_str()) {
             // A terminal-linked session keeps the id it has.

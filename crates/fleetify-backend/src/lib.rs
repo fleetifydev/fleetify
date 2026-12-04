@@ -493,6 +493,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // Captured before `state` is moved into `app(..)` so the terminal
     // sessions poller (started below) works off the same pool / manager.
     let poller_pool = state.auth.pool.clone();
+    let metrics_pool = state.auth.pool.clone();
     let poller_sm = state.sm;
     let poller_cfg = state.app_cfg.clone();
     let token_required = access::token_required(
@@ -543,6 +544,13 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // once), and FLEETIFY_CLAUDE_BG_POLL_MS sets how often the sessions are
     // listed (default 5000, floored at 2000).
     services::cli_sessions::poller::spawn(poller_pool, poller_sm, poller_cfg);
+
+    // Rebuild the turns of the sessions whose messages changed while the app was closed (and,
+    // the first time, of every session), so the first metrics asked for are quick.
+    tokio::spawn(async move {
+        let read = services::metrics::derive::sync(&metrics_pool).await;
+        tracing::info!(target: "metrics", sessions = read, "derived turns brought up to date");
+    });
 
     // Warm the remote model catalog (fleetify.dev/api → jsDelivr) at boot so the
     // composer's model picker shows the live, up-to-date lineup on first open

@@ -16,6 +16,7 @@ pub mod library;
 pub mod marketplace;
 pub mod mcp;
 pub mod messages;
+pub mod metrics;
 pub mod plugins;
 pub mod prompt;
 pub mod prompts;
