@@ -2745,6 +2745,8 @@ async fn handle_staff_dispatch_tokens(
                     st,
                     &task,
                     resolved.spec.tool.as_deref(),
+                    // A new agent: it has no session yet.
+                    None,
                 )
                 .await
                 {

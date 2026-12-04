@@ -6,8 +6,9 @@
 //!   "Invalid model ID"), so it has no default.
 //! - **LiteLLM** routes by the auto router its proxy's config names; the
 //!   default is `auto_router`.
-//! - **OpenRouter** routes by `openrouter/auto` unless the user names another
-//!   (`openrouter/auto-beta`).
+//! - **OpenRouter** routes by `openrouter/auto-code`, its Auto Router for
+//!   coding agents, unless the user names another (`openrouter/auto` routes
+//!   mixed work).
 //!
 //! Kept in `<fleetify_home>/routing-models.json`, beside FLEET.md, and read
 //! once into memory. The unit tests never read the file.

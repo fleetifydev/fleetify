@@ -10,7 +10,7 @@
 //!
 //! | Router | Endpoint | Routing model (`routing::routing_models`) |
 //! |---|---|---|
-//! | OpenRouter | `https://openrouter.ai/api/v1` | `openrouter/auto` unless the user names another |
+//! | OpenRouter | `https://openrouter.ai/api/v1` | `openrouter/auto-code`, its Auto Router for coding agents, unless the user names another (`openrouter/auto` routes mixed work) |
 //! | Requesty | `https://router.requesty.ai/v1` | the user's routing policy, `policy/<name>`: Requesty has no alias of its own (`smart-task` is an "Invalid model ID") |
 //! | LiteLLM | the user's proxy | the auto router its config names, `auto_router` by default |
 //!
@@ -19,6 +19,10 @@
 //! when there is one (Claude Code for `anthropic/…`). For the per-session
 //! routing ([`DecisionRouter`]), the vendor maps to an [`AgentKind`] among
 //! the candidates, or the orchestrator falls back to the built-in router.
+//!
+//! A probe for a turn of a session names the session to OpenRouter
+//! (`x-session-id`): its router then takes the session's turns as one
+//! conversation, so they keep to one model and its cache.
 
 use async_trait::async_trait;
 use reqwest::Client;
@@ -28,11 +32,15 @@ use std::time::Duration;
 use crate::services::routing::fleet_pick::{canonical_vendor, vendor_of};
 use crate::services::routing::traits::{
     AgentCandidate, AgentKind, DecisionRouter, DecisionSource, RouterDecision, RouterError,
-    RoutingTask,
+    RoutingTask, TaskFlow,
 };
 
 /// The most of a task a probe sends: enough to judge it by, little to pay.
 const PROBE_CHARS: usize = 6_000;
+
+/// OpenRouter's routing model when the user names none: its Auto Router for
+/// coding agents. Fleet's tasks are coding work.
+const OPENROUTER_ROUTING_MODEL: &str = "openrouter/auto-code";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -70,7 +78,7 @@ impl ProbeRouter {
     /// (`routing::routing_models`), or its default.
     pub fn openrouter(key: String) -> Self {
         let model = crate::services::routing::routing_models::get("openrouter");
-        let model = model.as_deref().unwrap_or("openrouter/auto");
+        let model = model.as_deref().unwrap_or(OPENROUTER_ROUTING_MODEL);
         Self::with(Kind::OpenRouter, "https://openrouter.ai/api/v1", key, model)
     }
 
@@ -92,6 +100,16 @@ impl ProbeRouter {
     /// The model the router picks for `prompt`, as `vendor/model` in
     /// OpenRouter's vendor names (`anthropic/claude-sonnet-5`).
     pub async fn probe(&self, prompt: &str) -> Result<String, RouterError> {
+        self.probe_in(prompt, None).await
+    }
+
+    /// [`Self::probe`] for a turn of `session`, which OpenRouter keeps its
+    /// session's turns together by.
+    pub async fn probe_in(
+        &self,
+        prompt: &str,
+        session: Option<&str>,
+    ) -> Result<String, RouterError> {
         if self.routing_model.is_empty() {
             return Err(RouterError::InvalidResponse(
                 "no routing policy: create one at https://app.requesty.ai/routing-policies \
@@ -112,6 +130,9 @@ impl ProbeRouter {
         if self.kind == Kind::OpenRouter {
             for (name, value) in crate::bridges::openai_compat::attribution_headers("openrouter") {
                 req = req.header(*name, *value);
+            }
+            if let Some(id) = session.filter(|s| !s.is_empty()) {
+                req = req.header("x-session-id", id);
             }
         }
         let resp = req
@@ -194,7 +215,11 @@ impl DecisionRouter for ProbeRouter {
         if candidates.is_empty() {
             return Err(RouterError::NotConfigured);
         }
-        let routed = self.probe(&task.user_prompt).await?;
+        let session = match &task.flow {
+            TaskFlow::Chat { session_id } => Some(session_id.as_str()),
+            TaskFlow::Dispatch { .. } => None,
+        };
+        let routed = self.probe_in(&task.user_prompt, session).await?;
         let (vendor, model) = routed.split_once('/').unwrap_or(("", routed.as_str()));
         let agent = agent_of_vendor(vendor, candidates)
             .ok_or_else(|| RouterError::InvalidResponse(format!("no candidate runs {routed}")))?;

@@ -12,7 +12,10 @@
 //!
 //! - **builtin**: offline. The task's complexity (`intent`) sets how capable
 //!   a model it needs, the models' prices rank them, and an agent with its
-//!   own harness (a CLI) is preferred for the work.
+//!   own harness (a CLI) is preferred for the work. Fleet's track record
+//!   (`track_record`), what the user's own turns say about each agent and
+//!   model, then moves the pick to a model near that rung whose turns went
+//!   clearly better.
 //! - **notdiamond**: Not Diamond picks among the candidates' models.
 //! - **openrouter**, **requesty**, **litellm**: a probe of the router's own
 //!   routing (OpenRouter's Auto Router, Requesty's smart routing, a LiteLLM
@@ -35,9 +38,11 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::Value;
 
 use crate::routers::AppState;
+use crate::services::metrics::stats::Summary;
 use crate::services::routing::decision::notdiamond::NotDiamondRouter;
 use crate::services::routing::decision::probe::ProbeRouter;
 use crate::services::routing::intent::IntentClassifier;
+use crate::services::routing::track_record::{self, Scope, TrackRecord};
 use crate::services::routing::traits::{ComplexityHint, RoutingTask, TaskFlow, WorkspaceHints};
 
 /// The picks kept for the exchanges in flight, by mission.
@@ -140,8 +145,15 @@ pub async fn candidates(st: &AppState, only_tool: Option<&str>) -> Vec<Candidate
 
 /// The pick for `task` when the user's routing is on; `None` when it is off
 /// or the user can run nothing. `only_tool` keeps the pick on one provider:
-/// a spawn that names its provider but no model.
-pub async fn pick(st: &AppState, task: &str, only_tool: Option<&str>) -> Option<Pick> {
+/// a spawn that names its provider but no model. `session` is the session
+/// the pick runs a turn of, when there is one: OpenRouter keeps a session's
+/// picks together.
+pub async fn pick(
+    st: &AppState,
+    task: &str,
+    only_tool: Option<&str>,
+    session: Option<&str>,
+) -> Option<Pick> {
     if !st.routing.enabled() {
         return None;
     }
@@ -154,7 +166,7 @@ pub async fn pick(st: &AppState, task: &str, only_tool: Option<&str>) -> Option<
     let routed: Result<Option<Pick>, String> = match router.as_str() {
         "notdiamond" => notdiamond(st, task, &cands).await.map(Some),
         "openrouter" | "requesty" | "litellm" => {
-            probed(st, &router, task, &cands, only_tool.is_none())
+            probed(st, &router, task, &cands, only_tool.is_none(), session)
                 .await
                 .map(Some)
         }
@@ -164,8 +176,14 @@ pub async fn pick(st: &AppState, task: &str, only_tool: Option<&str>) -> Option<
     // the user's router failed: then why goes with it.
     let (pick, failure) = match routed {
         Ok(Some(p)) => (Some(p), None),
-        Ok(None) => (builtin(task, &cands), None),
-        Err(why) => (builtin(task, &cands), Some(why)),
+        Ok(None) => {
+            let record = track_record::get(&st.auth.pool).await;
+            (builtin(task, &cands, &record), None)
+        }
+        Err(why) => {
+            let record = track_record::get(&st.auth.pool).await;
+            (builtin(task, &cands, &record), Some(why))
+        }
     };
     record(
         st,
@@ -206,6 +224,7 @@ async fn record(
         router,
         failure = failure.unwrap_or(""),
         candidates = cands.len(),
+        rationale = %rationale,
         "fleet pick"
     );
     let listed: Vec<String> = cands
@@ -244,7 +263,7 @@ pub async fn pick_for_turn(st: &AppState, session_id: &str, task: &str) -> Optio
             return Some(p.clone());
         }
     }
-    let p = pick(st, task, None).await?;
+    let p = pick(st, task, None, Some(session_id)).await?;
     if let Some(m) = mission {
         let mut picks = cache().lock().unwrap_or_else(|e| e.into_inner());
         if picks.len() >= CACHED_PICKS {
@@ -267,10 +286,38 @@ fn cache() -> &'static Mutex<HashMap<u64, Pick>> {
 
 // ── The routers ──
 
-/// The built-in pick: the task's complexity sets where on the price ladder
-/// its model sits, among the CLI agents when there are any.
-fn builtin(task: &str, cands: &[Candidate]) -> Option<Pick> {
-    let hint = IntentClassifier.classify(&routing_task(task));
+/// What a model with too few turns to judge is taken to succeed at: a decent
+/// model, not yet proven. A record's own figure replaces it: the lower bound
+/// of its success rate's 95% Wilson interval, so a record from few turns
+/// counts for less.
+const UNPROVEN: f64 = 0.6;
+
+/// How much better than the ladder's pick a model's record must be to take
+/// its place.
+const MARGIN: f64 = 0.1;
+
+/// Records closer than this are even: then the cheaper turn wins, then the
+/// quicker one, then the lower price.
+const EVEN: f64 = 0.03;
+
+/// How many rungs from the ladder's pick, either way, a model with a better
+/// record may stand: about a sixth of the ladder, at least one. The record
+/// moves a pick near its rung, never across the ladder.
+fn reach(rungs: usize) -> usize {
+    (rungs / 6).max(1)
+}
+
+/// A task's complexity, as the built-in pick reads it (`intent`).
+pub(crate) fn complexity(task: &str) -> ComplexityHint {
+    IntentClassifier.classify(&routing_task(task))
+}
+
+/// The built-in pick. The task's complexity sets where on the price ladder
+/// its model sits, among the CLI agents when there are any. Then the track
+/// record: a model near that rung takes the pick when the user's turns on it
+/// went clearly better than on the ladder's.
+fn builtin(task: &str, cands: &[Candidate], record: &TrackRecord) -> Option<Pick> {
+    let hint = complexity(task);
     let mut pool: Vec<&Candidate> = if cands.iter().any(|c| c.cli) {
         cands.iter().filter(|c| c.cli).collect()
     } else {
@@ -286,23 +333,90 @@ fn builtin(task: &str, cands: &[Candidate]) -> Option<Pick> {
         ComplexityHint::Medium => 0.65,
         ComplexityHint::Complex => 1.0,
     };
-    let index = ((pool.len() - 1) as f64 * at).round() as usize;
-    let mut chosen = pool[index];
+    let mut ladder = ((pool.len() - 1) as f64 * at).round() as usize;
     // Complex work wants a model that reasons: the most capable one that does.
-    if matches!(hint, ComplexityHint::Complex) && !chosen.reasoning {
-        if let Some(r) = pool.iter().rev().find(|c| c.reasoning) {
-            chosen = r;
+    let wants_reasoning = matches!(hint, ComplexityHint::Complex);
+    if wants_reasoning && !pool[ladder].reasoning {
+        if let Some(r) = pool.iter().rposition(|c| c.reasoning) {
+            ladder = r;
         }
     }
+    let proof = |i: usize| record.of(hint, &pool[i].tool, &pool[i].model);
+    let score = |i: usize| {
+        proof(i)
+            .and_then(|(s, _)| s.success)
+            .map_or(UNPROVEN, |r| r.low)
+    };
+    let reasoning_only = wants_reasoning && pool[ladder].reasoning;
+    let near =
+        ladder.saturating_sub(reach(pool.len()))..=(ladder + reach(pool.len())).min(pool.len() - 1);
+    let better: Vec<usize> = near
+        .filter(|&i| i != ladder && (!reasoning_only || pool[i].reasoning))
+        .filter(|&i| score(i) > score(ladder) + MARGIN)
+        .collect();
+    let top = better
+        .iter()
+        .map(|&i| score(i))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let chosen = better
+        .into_iter()
+        .filter(|&i| score(i) >= top - EVEN)
+        .min_by(|&a, &b| {
+            cost_per_turn(proof(a))
+                .total_cmp(&cost_per_turn(proof(b)))
+                .then_with(|| usual_ms(proof(a)).total_cmp(&usual_ms(proof(b))))
+                .then_with(|| pool[a].cost.total_cmp(&pool[b].cost))
+        })
+        .unwrap_or(ladder);
+    let c = pool[chosen];
+    let named = |i: usize| format!("{} {}", pool[i].tool, pool[i].model);
+    let rationale = if chosen == ladder {
+        format!(
+            "a {hint:?} task, on the price ladder of {} models: {} {}",
+            pool.len(),
+            named(chosen),
+            said(proof(chosen), hint)
+        )
+    } else {
+        format!(
+            "a {hint:?} task, on the price ladder of {} models: {} {}, so it went to {}, near it, \
+             which {}",
+            pool.len(),
+            named(ladder),
+            said(proof(ladder), hint),
+            named(chosen),
+            said(proof(chosen), hint)
+        )
+    };
     Some(Pick {
-        tool: chosen.tool.clone(),
-        model: chosen.model.clone(),
+        tool: c.tool.clone(),
+        model: c.model.clone(),
         source: "builtin",
-        rationale: format!(
-            "a {hint:?} task, on the price ladder of {} models",
-            pool.len()
-        ),
+        rationale,
     })
+}
+
+/// A model's cost per turn in its record; unknown sorts last.
+fn cost_per_turn(proof: Option<(&Summary, Scope)>) -> f64 {
+    proof
+        .and_then(|(s, _)| s.cost_per_turn)
+        .unwrap_or(f64::INFINITY)
+}
+
+/// A model's usual active turn time in its record; unknown sorts last.
+fn usual_ms(proof: Option<(&Summary, Scope)>) -> f64 {
+    proof
+        .and_then(|(s, _)| s.turn_ms)
+        .map_or(f64::INFINITY, |d| d.p50)
+}
+
+/// What a model's record says, for a pick's rationale.
+fn said(proof: Option<(&Summary, Scope)>, hint: ComplexityHint) -> String {
+    match proof.and_then(|(s, scope)| Some((s.success?, scope))) {
+        Some((r, Scope::Class)) => format!("ended well in {} of its {} {hint:?} turns", r.k, r.n),
+        Some((r, Scope::Overall)) => format!("ended well in {} of its {} turns", r.k, r.n),
+        None => "has too few turns to judge it by".to_string(),
+    }
 }
 
 /// Not Diamond's pick among the candidates' models, in its provider names.
@@ -341,13 +455,14 @@ async fn notdiamond(st: &AppState, task: &str, cands: &[Candidate]) -> Result<Pi
 /// The pick a router that routes and runs a call (`router`: OpenRouter,
 /// Requesty or LiteLLM) makes for `task`, run on the user's own provider of
 /// its vendor; or, for OpenRouter, through OpenRouter (`may_run_there`) when
-/// they have none.
+/// they have none. `session`: the session the pick is for, when there is one.
 async fn probed(
     st: &AppState,
     router: &str,
     task: &str,
     cands: &[Candidate],
     may_run_there: bool,
+    session: Option<&str>,
 ) -> Result<Pick, String> {
     let (key, base_url) = st
         .routing
@@ -361,7 +476,10 @@ async fn probed(
             "litellm",
         ),
     };
-    let routed = probe.probe(task).await.map_err(|e| e.to_string())?;
+    let routed = probe
+        .probe_in(task, session)
+        .await
+        .map_err(|e| e.to_string())?;
     let (vendor, model) = routed
         .split_once('/')
         .ok_or_else(|| format!("it named {routed}, with no vendor"))?;
@@ -520,7 +638,7 @@ pub(crate) fn dotted_version(model: &str) -> String {
 
 /// A model id compared across providers: lowercase, no vendor, dots as
 /// dashes (`anthropic/claude-sonnet-4.6` and `claude-sonnet-4-6` meet).
-fn norm(model: &str) -> String {
+pub(crate) fn norm(model: &str) -> String {
     model
         .rsplit('/')
         .next()

@@ -142,8 +142,8 @@ const ROUTING_MODEL: Record<string, { label: string; placeholder: string; hint: 
   },
   openrouter: {
     label: "Router model",
-    placeholder: "openrouter/auto",
-    hint: "Leave empty for OpenRouter's Auto Router.",
+    placeholder: "openrouter/auto-code",
+    hint: "Leave empty for OpenRouter's Auto Router for coding agents (openrouter/auto-code), or enter openrouter/auto to route mixed work.",
     required: false,
   },
 };
