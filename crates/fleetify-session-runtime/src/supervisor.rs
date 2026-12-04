@@ -25,6 +25,7 @@ use crate::clock::Clock;
 use crate::command::{Command, CommandOutcome, RejectReason};
 use crate::driver::{Emitter, Port, TurnDriver, TurnEnd};
 use crate::log::{LogPos, LogStore};
+use crate::prompt::PromptBook;
 use crate::state::SessionState;
 use crate::subscribers::{Item, Request, Start};
 use crate::wire;
@@ -428,35 +429,41 @@ pub type InterruptFn = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> 
 /// A turn the host runs itself, holding the session's turn, from
 /// [`Supervisor::begin_external_turn`].
 ///
-/// Its frames go through its [`emitter`](Self::emitter), and
+/// Its frames go through its [`emitter`](Self::emitter), its permission
+/// prompts through its [`prompts`](Self::prompts), and
 /// [`finish`](Self::finish) ends it as a turn ends: after a Stop the session
 /// is `stopped` whatever it ends with. Dropped without `finish`, it ends
 /// `failed` at the stage `agent` with the reason `turn dropped`. Once the
 /// grace after an Interrupt or a Stop has run out, the session ends it
 /// whether or not its runner is still going, so the runner's
 /// [`InterruptFn`] has to really stop it. Once it has ended, its emitter does
-/// nothing.
+/// nothing, and every prompt it opens is cancelled at once.
 #[must_use = "an external turn dropped without `finish` ends as failed"]
 pub struct ExternalTurn {
     emitter: Emitter,
+    prompts: PromptBook,
     /// Tells the session's actor how the turn ended. Dropping it says the
     /// turn was dropped.
     end: Option<oneshot::Sender<Ending>>,
 }
 
 impl ExternalTurn {
-    pub(crate) fn new(emitter: Emitter, end: oneshot::Sender<Ending>) -> Self {
+    pub(crate) fn new(port: Port, end: oneshot::Sender<Ending>) -> Self {
         Self {
-            emitter,
+            emitter: Emitter::new(port.clone()),
+            prompts: PromptBook::new(port),
             end: Some(end),
         }
     }
 
-    /// A turn that has already ended: its emitter reaches nothing.
+    /// A turn that has already ended: its emitter reaches nothing, and its
+    /// prompts are cancelled at once.
     pub(crate) fn ended() -> Self {
         let (tx, _) = mpsc::channel(1);
+        let port = Port::Actor { tx, turn: 0 };
         Self {
-            emitter: Emitter::new(Port::Actor { tx, turn: 0 }),
+            emitter: Emitter::new(port.clone()),
+            prompts: PromptBook::new(port),
             end: None,
         }
     }
@@ -476,6 +483,14 @@ impl ExternalTurn {
     /// Sends the turn's frames to its session, as a driver's turn does.
     pub fn emitter(&self) -> Emitter {
         self.emitter.clone()
+    }
+
+    /// Puts the turn's permission prompts to the person, as a driver's turn
+    /// does ([`TurnContext::prompts`](crate::TurnContext)): each is shown to
+    /// every subscriber of the session, answered from any of them, and
+    /// cancelled when the turn ends.
+    pub fn prompts(&self) -> PromptBook {
+        self.prompts.clone()
     }
 
     /// Ends the turn so, and returns once the session has carried that out.

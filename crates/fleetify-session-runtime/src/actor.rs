@@ -28,7 +28,7 @@ use crate::coalesce::{is_chunk, Coalescer};
 use crate::command::{
     admit, admit_unrecorded, Admission, Command, CommandOutcome, ControlOp, Op, RejectReason,
 };
-use crate::driver::{Emitter, Port, TurnContext, TurnDriver, TurnEnd, TurnInput, TurnMsg};
+use crate::driver::{Port, TurnContext, TurnDriver, TurnEnd, TurnInput, TurnMsg};
 use crate::log::{LogPos, LogStore, LogWriter, Record, RecordKind, StoreError};
 use crate::prompt::{Opened, PromptSpec, Prompts, Resolver};
 use crate::state::{FailStage, SessionState};
@@ -784,8 +784,9 @@ impl Actor {
 
     /// Starts an external turn: the session's turn is held for the host's
     /// own runner, which gets its handle. It sets `running` and the turn's
-    /// first record as a send's turn does; it doesn't touch the remembered
-    /// decisions, since it puts no prompts.
+    /// first record as a send's turn does. Its prompts get none of the
+    /// remembered decisions, which belong to a send's turn, and it leaves the
+    /// logged ones alone.
     async fn start_external(
         &mut self,
         interrupt: InterruptFn,
@@ -805,6 +806,8 @@ impl Actor {
         }
         self.turns += 1;
         let number = self.turns;
+        // What a send's turn left unused answers none of this turn's prompts.
+        self.prompts.remember(Vec::new());
         self.release_held();
         let start_seq = self.writer.meta().next_seq;
         self.writer.meta_mut().turn_start_seq = Some(start_seq);
@@ -838,9 +841,9 @@ impl Actor {
             halt: None,
             external: Some(interrupt),
         });
-        let emitter = Emitter::new(Port::Actor { tx, turn: number });
+        let port = Port::Actor { tx, turn: number };
         // A runner that stopped waiting drops its handle, and the turn ends.
-        let _ = reply.send(ExternalTurn::new(emitter, end_tx));
+        let _ = reply.send(ExternalTurn::new(port, end_tx));
     }
 
     async fn on_turn_msg(&mut self, turn: u64, msg: TurnMsg) {

@@ -128,11 +128,25 @@ pub async fn app_state() -> crate::routers::AppState {
         routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
         permission_registry: Default::default(),
         ask_registry: Default::default(),
-        approval_routes: Default::default(),
         agent_scan_cache: Default::default(),
         http_health_cache: Default::default(),
         remote,
+        session_rt: session_rt().await,
     }
+}
+
+/// A session runtime over a log in memory, on the system clock, with the
+/// default settings and no driver: a send is refused as not ready until a
+/// test installs one.
+pub async fn session_rt() -> Arc<fleetify_session_runtime::Supervisor> {
+    let store = fleetify_session_runtime::LogStore::open_in_memory()
+        .await
+        .expect("an in-memory session log");
+    fleetify_session_runtime::Supervisor::new(
+        store,
+        fleetify_session_runtime::RuntimeConfig::default(),
+        Arc::new(fleetify_session_runtime::SystemClock),
+    )
 }
 
 /// The signed-in user [`ME`], as the extractor hands it to a handler.

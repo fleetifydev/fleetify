@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod auth;
 pub mod browser;
 pub mod chat;
+pub(crate) mod chat_conn;
 pub mod cli_sessions;
 pub mod docker;
 pub mod events;
@@ -65,19 +66,19 @@ pub struct AppState {
     /// dispatch flows consult this on every turn (when enabled) to pick
     /// (agent, model) and resolve proxy base URLs / headers.
     pub routing: std::sync::Arc<RoutingOrchestrator>,
-    /// session_id → live PermissionHandler. Populated by chat.rs WS
-    /// handler when a session opens (currently used only by Claude —
+    /// session_id → live PermissionHandler. A running turn registers it
+    /// and removes it when the turn ends (currently used only by Claude —
     /// Codex/Gemini bridge their approval hooks in-process). Consumed
     /// by the in-process permission MCP server (and the legacy
-    /// /permission_prompt loopback), which calls the handler so the WS
-    /// dialog round-trip stays the single source of truth across bridges.
+    /// /permission_prompt loopback), which calls the handler so the
+    /// session's prompts stay the single source of truth across bridges.
     pub permission_registry: std::sync::Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<String, crate::bridges::permission::PermissionHandler>,
         >,
     >,
-    /// session_id → live AskUserQuestion handler. Populated by chat.rs
-    /// when a Claude session's WS opens. Consumed by the fleet-permission
+    /// session_id → live AskUserQuestion handler. A running turn registers
+    /// it and removes it when the turn ends. Consumed by the fleet-permission
     /// loopback (`/api/internal/permission_prompt`): when Claude calls the
     /// built-in `AskUserQuestion` tool (which can't render headlessly), the
     /// loopback routes to this handler instead of the yes/no permission
@@ -86,16 +87,6 @@ pub struct AppState {
     /// (`{answered, answers:[…]}`), not a bool, hence a separate registry.
     pub ask_registry: std::sync::Arc<
         tokio::sync::Mutex<std::collections::HashMap<String, crate::bridges::acp::RequestHandler>>,
-    >,
-    /// session_id → how to ask the user of that session's open chat about a
-    /// server tool (`ApprovalRoute::ask_server_tool`). Registered by
-    /// chat.rs on every non-staff `send`, removed when that chat closes.
-    /// Consumed by the per-attachment server MCP endpoint
-    /// (`routers::remote_mcp`); no entry means no chat to ask in.
-    pub approval_routes: std::sync::Arc<
-        tokio::sync::Mutex<
-            std::collections::HashMap<String, crate::bridges::permission::ApprovalRoute>,
-        >,
     >,
     /// CLI agent scan result, primed at backend startup and refreshed
     /// on install / manual ?refresh=1 hits. See routers::providers.
@@ -108,6 +99,10 @@ pub struct AppState {
     /// Saved servers' live connections (one ssh master each), their states,
     /// and the ssh questions waiting for the user.
     pub remote: std::sync::Arc<crate::services::remote::RemoteManager>,
+    /// Every session's turn, queue of sends and prompts, with their event
+    /// log. A turn belongs to it, not to the connection that started it:
+    /// connections subscribe to a session and send it commands.
+    pub session_rt: std::sync::Arc<fleetify_session_runtime::Supervisor>,
 }
 
 impl FromRef<AppState> for AuthState {

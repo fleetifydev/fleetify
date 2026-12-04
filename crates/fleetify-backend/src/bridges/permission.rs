@@ -1,56 +1,36 @@
-//! Cross-bridge permission plumbing.
+//! Cross-bridge permission plumbing: the callback a bridge asks the person
+//! through, and what one prompt asks them to approve ([`subject`]): the card's
+//! tool, summary and full input, and the always-allow key one "Always allow"
+//! covers (a tool plus the command or path the card showed, never a tool or
+//! protocol method alone).
 //!
-//! Faithful port of the `permission_handler` flow from the reference
-//! Python build (`backend/app/routers/chat.py::_run_send_flow`). Each
-//! WS handler creates a per-session [`PermissionSession`] that owns:
-//!
-//!   • a request → `oneshot::Sender<bool>` map keyed by request_id;
-//!   • a session-scoped `always_allow` set of what the user pre-approved
-//!     with "Always allow": a tool plus the command or path the card
-//!     showed (see [`subject`]), never a tool or protocol method alone.
-//!
-//! The closure handed to bridges (`make_handler`) returns a
-//! [`PermissionHandler`] that:
-//!   1. fast-paths approval when the request's always-allow key is in
-//!      `always_allow`,
-//!   2. otherwise generates a UUID, parks a oneshot sender (and the
-//!      request's always-allow key) in the map, ships a
-//!      `tool_permission_request` payload via the WS sink, and
-//!   3. awaits the receiver. The WS `permission_response` arm in
-//!      `routers::chat` resolves the sender with the user's decision, and
-//!      an `always` reply records the key parked with the request — the
-//!      renderer never names what gets allowed.
-//!
-//! On disconnect / error the WS handler MUST call
-//! [`PermissionSession::fail_all_pending`] so bridge tasks waiting on
-//! the receivers unblock instead of leaking forever. The Python build
-//! does this in its `finally:` block — same pattern here.
+//! A turn's prompts live in the session runtime, not in a connection:
+//! `services::session_runtime` builds each turn's [`PermissionHandler`] over
+//! the turn's prompt book, so a prompt outlives the window that showed it and
+//! is answered from whichever window answers it. The prompt's always-allow
+//! key is its `auto_key` there, the only key an "Always allow" answer to it
+//! can record. A running turn also registers its handler in
+//! `AppState::permission_registry`, for the in-process permission MCP server,
+//! and removes it when the turn ends.
 
-use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use serde::Serialize;
-use serde_json::{json, Value};
-use tokio::sync::{oneshot, Mutex};
-use uuid::Uuid;
+use serde_json::Value;
 
 use crate::services::remote::attachments::AttachedServer;
 use crate::services::remote::model::Policy;
 use crate::services::remote::policy;
 
 /// Bridge-facing async callback. Returns `true` when the user approves
-/// the tool, `false` when they deny it OR when the session shuts down
-/// before they respond. The signature mirrors
-/// `bridges::codex_client::ApprovalHandler` and Gemini's
-/// `on_permission_request` so each bridge can adapt with a thin
+/// the tool, `false` when they deny it OR when the turn ends before they
+/// respond. The signature mirrors `bridges::codex_client::ApprovalHandler`
+/// and Gemini's `on_permission_request` so each bridge can adapt with a thin
 /// closure.
 pub type PermissionHandler =
     Arc<dyn Fn(String, Value) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
-
-/// Ships one outbound frame to the renderer (the WS sink, wrapped).
-pub type SendPayload = Arc<dyn Fn(Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Which bridge a handler serves, so its prompts are read in that bridge's
 /// shape. Never guessed from the input: a tool's input is whatever the model
@@ -64,170 +44,6 @@ pub enum PromptSource {
     /// An ACP agent: its own title and the `session/request_permission`
     /// params.
     Acp,
-}
-
-/// A prompt awaiting the user's answer.
-struct Pending {
-    tx: oneshot::Sender<bool>,
-    /// What an "Always allow" reply to this prompt records, if anything.
-    always_key: Option<String>,
-}
-
-type PendingMap = HashMap<String, Pending>;
-
-/// Per-WS-session state for the in-flight permission flow.
-#[derive(Default)]
-pub struct PermissionSession {
-    /// `req_id → sender` for every prompt currently parked awaiting
-    /// the user's response. Sealed when the user replies or the
-    /// session ends.
-    pending: Mutex<PendingMap>,
-    /// Always-allow keys the user approved (see [`Subject::always_key`]).
-    /// A later prompt with the same key skips the round-trip.
-    always_allow: Mutex<HashSet<String>>,
-}
-
-impl PermissionSession {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Build the handler closure that bridges plug into their approval
-    /// hook. Captures the session + a sink-sender that ships the
-    /// outbound `tool_permission_request` payload. We don't hand a
-    /// `tauri::WebSocket` directly because the chat router's sink type
-    /// is wrapped in arcs / mutexes; a generic `Fn(Value) → Future`
-    /// keeps this module unaware of those wrappers.
-    pub fn make_handler<F>(
-        self: &Arc<Self>,
-        source: PromptSource,
-        send_payload: F,
-    ) -> PermissionHandler
-    where
-        F: Fn(Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
-    {
-        let me = Arc::clone(self);
-        let sender = Arc::new(send_payload);
-        Arc::new(move |tool_name: String, tool_input: Value| {
-            let me = Arc::clone(&me);
-            let sender = Arc::clone(&sender);
-            Box::pin(async move { me.request(source, tool_name, tool_input, sender).await })
-        })
-    }
-
-    /// Internal: actually run a single permission round-trip.
-    async fn request<F>(
-        &self,
-        source: PromptSource,
-        tool_name: String,
-        tool_input: Value,
-        send_payload: Arc<F>,
-    ) -> bool
-    where
-        F: Fn(Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
-    {
-        let subject = subject(source, &tool_name, &tool_input);
-        // Fast-path: the user already said "Always allow" to this exact
-        // tool and command or path.
-        if let Some(key) = &subject.always_key {
-            if self.always_allow.lock().await.contains(key) {
-                tracing::debug!(target: "perm", tool = %tool_name, "auto-allow (always_allow)");
-                return true;
-            }
-        }
-        let payload = json!({
-            "type": "tool_permission_request",
-            "tool_name": subject.tool,
-            "tool_description": subject.description,
-            "command": subject.summary,
-            "input": subject.input,
-            "can_always_allow": subject.always_key.is_some(),
-        });
-        self.round_trip(payload, &tool_name, subject.always_key, |p| send_payload(p))
-            .await
-    }
-
-    /// One round-trip that never consults or adds to always-allow: the
-    /// answer to `payload` (a `tool_permission_request` without its `id`,
-    /// which this adds) decides this call alone. For server tools under the
-    /// `ask` policy, which ask on every call.
-    pub async fn request_once(&self, payload: Value, send: &SendPayload) -> bool {
-        let tool_name = payload
-            .get("tool_name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        self.round_trip(payload, &tool_name, None, |p| send(p))
-            .await
-    }
-
-    /// Park a receiver under a new request id, send `payload` stamped with
-    /// it, and await the user's answer (`false` when the session ends first).
-    /// `always_key` is what an "Always allow" reply records; `None` records
-    /// nothing.
-    async fn round_trip<S, Fut>(
-        &self,
-        mut payload: Value,
-        tool_name: &str,
-        always_key: Option<String>,
-        send: S,
-    ) -> bool
-    where
-        S: FnOnce(Value) -> Fut,
-        Fut: Future<Output = ()>,
-    {
-        let req_id = Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel::<bool>();
-        self.pending
-            .lock()
-            .await
-            .insert(req_id.clone(), Pending { tx, always_key });
-        if let Value::Object(ref mut m) = payload {
-            m.insert("id".into(), Value::String(req_id.clone()));
-        }
-        send(payload).await;
-
-        tracing::info!(target: "perm", tool = %tool_name, req_id = %req_id, "request.sent");
-        let decision = rx.await.unwrap_or_else(|_| {
-            tracing::warn!(
-                target: "perm",
-                req_id = %req_id,
-                "sender dropped (session disconnect?) — denying"
-            );
-            false
-        });
-        self.pending.lock().await.remove(&req_id);
-        tracing::info!(target: "perm", tool = %tool_name, req_id = %req_id, approved = decision, "request.resolved");
-        decision
-    }
-
-    /// Resolve the matching pending request with the user's decision.
-    /// An approval with `always` also records the request's own
-    /// always-allow key, when it has one. Returns `true` when a sender was
-    /// actually waiting (so chat.rs can log "stale response" otherwise).
-    pub async fn resolve(&self, req_id: &str, approved: bool, always: bool) -> bool {
-        let Some(pending) = self.pending.lock().await.remove(req_id) else {
-            return false;
-        };
-        if approved && always {
-            if let Some(key) = pending.always_key {
-                self.always_allow.lock().await.insert(key);
-            }
-        }
-        let _ = pending.tx.send(approved);
-        true
-    }
-
-    /// Resolve every currently-pending request with `false`. Used in
-    /// the WS handler's `finally`/drop path so bridge callbacks awaiting
-    /// these futures don't leak when the user closes the chat
-    /// mid-prompt.
-    pub async fn fail_all_pending(&self) {
-        let mut map = self.pending.lock().await;
-        for (_, pending) in map.drain() {
-            let _ = pending.tx.send(false);
-        }
-    }
 }
 
 /// Whether a name alone rules out "Always allow": the browser's `eval`
@@ -587,42 +403,6 @@ impl From<&AttachedServer> for ServerLabel {
     }
 }
 
-/// How the server endpoint (or the agentic executor) reaches the user of a
-/// session whose chat is open: the session's permission round-trips and the
-/// sink of the chat that opened them. Registered per session in
-/// `AppState::approval_routes` by the chat's `send`, removed when that chat
-/// closes.
-#[derive(Clone)]
-pub struct ApprovalRoute {
-    pub session: Arc<PermissionSession>,
-    pub send: SendPayload,
-}
-
-impl ApprovalRoute {
-    /// Ask the user about one call of server tool `tool_name`
-    /// (`mcp__server_<slug>__<tool>`) with `input`. Asks every time: the
-    /// card offers no "Always allow", and an earlier one isn't honoured.
-    pub async fn ask_server_tool(
-        &self,
-        session_id: &str,
-        label: &ServerLabel,
-        tool_name: &str,
-        input: &Value,
-    ) -> bool {
-        let payload = json!({
-            "type": "tool_permission_request",
-            "session_id": session_id,
-            "tool_name": tool_name,
-            "tool_description": Value::Null,
-            "command": format_command(tool_name, input),
-            "input": input,
-            "server": label,
-            "can_always_allow": false,
-        });
-        self.session.request_once(payload, &self.send).await
-    }
-}
-
 /// Wrap a CLI bridge's permission `handler` with the one-asker rule (R48)
 /// for the session's attached `servers`: a request about one of their tools
 /// is approved unasked (the server endpoint asks instead), turned down (the
@@ -896,6 +676,7 @@ fn first_nonempty(candidates: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn format_bash_command() {
@@ -928,31 +709,39 @@ mod tests {
         assert!(out.contains("foo") && out.contains("bar"));
     }
 
-    /// A session whose renderer answers every prompt with `approved` and
-    /// `always`, recording each payload it was shown.
+    /// A turn's permission handler, as the runtime adapter builds it
+    /// (`session_runtime::permission_handler`), whose person answers every
+    /// prompt with `approved` and `always` through the runtime's answer path:
+    /// the prompt's ID and digest, and with `always` the `always_key` its
+    /// frame carries as the answer's `always_tool`, as a window and its
+    /// connection send it. Records each frame the person was shown; a prompt
+    /// answered without asking shows none.
     fn answering_session(
         source: PromptSource,
         approved: bool,
         always: bool,
     ) -> (
-        Arc<PermissionSession>,
+        Arc<fleetify_session_runtime::testing::DetachedTurn>,
         PermissionHandler,
         Arc<std::sync::Mutex<Vec<Value>>>,
     ) {
-        let s = Arc::new(PermissionSession::new());
+        let (ctx, mut frames, turn) = fleetify_session_runtime::testing::detached_turn("s");
+        let turn = Arc::new(turn);
+        let h = crate::services::session_runtime::permission_handler(source, &ctx.prompts);
         let shown = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (s2, shown2) = (Arc::clone(&s), Arc::clone(&shown));
-        let h = s.make_handler(source, move |payload| {
-            let s2 = Arc::clone(&s2);
-            shown2.lock().unwrap().push(payload.clone());
-            Box::pin(async move {
-                let id = payload["id"].as_str().unwrap().to_string();
-                tokio::spawn(async move {
-                    s2.resolve(&id, approved, always).await;
-                });
-            })
+        let (turn2, shown2) = (Arc::clone(&turn), Arc::clone(&shown));
+        tokio::spawn(async move {
+            while let Some(frame) = frames.recv().await {
+                shown2.lock().unwrap().push(frame.clone());
+                let id = frame["id"].as_str().unwrap();
+                let digest = frame["digest"].as_str().unwrap();
+                let always_tool = frame["always_key"].as_str().filter(|_| always && approved);
+                let _ = turn2
+                    .answer(id, digest, json!({ "approved": approved }), always_tool)
+                    .await;
+            }
         });
-        (s, h, shown)
+        (turn, h, shown)
     }
 
     #[tokio::test]
@@ -1427,21 +1216,9 @@ mod tests {
 
     /// The `tool_permission_request` a call sends, answered with a denial.
     async fn payload_for(source: PromptSource, tool_name: &str, tool_input: Value) -> Value {
-        let s = Arc::new(PermissionSession::new());
-        let sent = Arc::new(std::sync::Mutex::new(None::<Value>));
-        let (s2, sent2) = (Arc::clone(&s), Arc::clone(&sent));
-        let h = s.make_handler(source, move |payload| {
-            *sent2.lock().unwrap() = Some(payload.clone());
-            let s2 = Arc::clone(&s2);
-            Box::pin(async move {
-                let id = payload["id"].as_str().unwrap().to_string();
-                tokio::spawn(async move {
-                    s2.resolve(&id, false, false).await;
-                });
-            })
-        });
+        let (_turn, h, shown) = answering_session(source, false, false);
         h(tool_name.into(), tool_input).await;
-        let payload = sent.lock().unwrap().take().expect("a request was sent");
+        let payload = shown.lock().unwrap().pop().expect("a request was sent");
         payload
     }
 
@@ -1889,33 +1666,26 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_delivers_decision() {
-        let s = Arc::new(PermissionSession::new());
-        let s2 = Arc::clone(&s);
-        let h = s.make_handler(PromptSource::Claude, move |payload| {
-            // Pretend to be the WS sink: pull the id and resolve it
-            // approved on a background task so the awaiter unblocks.
-            let s2 = Arc::clone(&s2);
-            Box::pin(async move {
-                let id = payload["id"].as_str().unwrap().to_string();
-                tokio::spawn(async move {
-                    s2.resolve(&id, true, false).await;
-                });
-            })
-        });
+        // The person approves the prompt by its ID and digest; the waiting
+        // call hears it.
+        let (_turn, h, _shown) = answering_session(PromptSource::Claude, true, false);
         let ok = h("Bash".into(), json!({"command": "echo hi"})).await;
         assert!(ok);
-        assert!(s.pending.lock().await.is_empty());
     }
 
     #[tokio::test]
     async fn fail_all_pending_unblocks_awaiters() {
-        let s = Arc::new(PermissionSession::new());
-        let h = s.make_handler(PromptSource::Claude, |_payload| Box::pin(async {}));
-        let s2 = Arc::clone(&s);
+        // A prompt cancelled with its turn (Interrupt, Stop, the turn's end)
+        // denies, so the bridge waiting on it unblocks.
+        let (ctx, _frames, turn) = fleetify_session_runtime::testing::detached_turn("s");
+        let h = crate::services::session_runtime::permission_handler(
+            PromptSource::Claude,
+            &ctx.prompts,
+        );
         let task = tokio::spawn(async move { h("Bash".into(), json!({})).await });
-        // Give the closure a beat to register itself in pending.
+        // Give the closure a beat to open its prompt.
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        s2.fail_all_pending().await;
+        turn.cancel_all();
         let ok = task.await.unwrap();
         assert!(!ok);
     }

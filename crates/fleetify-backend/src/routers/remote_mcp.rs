@@ -8,9 +8,9 @@
 //! - **Policy.** Each request reads the session row, so a change to its
 //!   permission mode (plan mode) holds from the next request on. Tools the
 //!   policy doesn't allow are neither listed nor run ([`policy::listed`]).
-//! - **Asking.** Under `ask`, a write or command asks the user of the
-//!   session's open chat through its [`ApprovalRoute`]; with no chat open
-//!   the call is refused with a reason (never run, never denied silently).
+//! - **Asking.** Under `ask`, a write or command must be approved by the
+//!   user. Until it can wait on the turn's prompts, such a call is refused
+//!   with a reason (never run, never denied silently).
 //! - **Logging.** Arguments and results never reach a log; the info line
 //!   carries the session, the connection, the tool and the outcome kind.
 
@@ -23,7 +23,6 @@ use serde_json::{json, Value};
 
 use crate::access::constant_time_eq;
 use crate::agentic::workspace::Workspace;
-use crate::bridges::permission::{ApprovalRoute, ServerLabel};
 use crate::models::session::Session;
 use crate::routers::mcp_http::{self, McpServer, McpToolResult};
 use crate::routers::AppState;
@@ -39,6 +38,9 @@ const MAX_BODY: usize = 20 * 1024 * 1024;
 const NOT_ALLOWED: &str = "Not allowed.";
 const NOT_ATTACHED: &str = "That server isn't attached to this session.";
 const UNKNOWN_TOOL: &str = "Unknown tool.";
+/// The result of a call the user turned down; unused while every ask is
+/// refused (see `ServerMcp::ask`).
+#[allow(dead_code)]
 const DENIED: &str = "You didn't allow this.";
 
 /// Mounted under `/api/internal` (through `routers::remote::internal_router`).
@@ -176,30 +178,16 @@ impl ServerMcp<'_> {
         );
     }
 
-    /// Ask the user of the session's open chat about this call; `Err` with
-    /// the refusal when no chat is open or the user said no.
-    async fn ask(&self, tool: &str, args: &Value) -> Result<(), McpToolResult> {
-        let route: Option<ApprovalRoute> =
-            self.st.approval_routes.lock().await.get(self.sid).cloned();
-        let Some(route) = route else {
-            self.log_call(tool, "no_chat");
-            return Err(McpToolResult::error(format!(
-                "Fleetify needs your approval to run this on {}, but this session's chat \
-                 isn't open. Open it and ask again.",
-                self.server.connection.name
-            )));
-        };
-        let label = ServerLabel::from(&self.server);
-        let tool_name = format!("mcp__{}__{tool}", self.mcp_name);
-        if route
-            .ask_server_tool(self.sid, &label, &tool_name, args)
-            .await
-        {
-            Ok(())
-        } else {
-            self.log_call(tool, "denied");
-            Err(McpToolResult::error(DENIED))
-        }
+    /// Ask the user about this call; `Err` with the refusal. Until server
+    /// asks wait on the turn's prompts, every ask is refused, so nothing
+    /// runs unasked.
+    async fn ask(&self, tool: &str, _args: &Value) -> Result<(), McpToolResult> {
+        self.log_call(tool, "no_chat");
+        Err(McpToolResult::error(format!(
+            "Fleetify needs your approval to run this on {}, but this session's chat \
+             isn't open. Open it and ask again.",
+            self.server.connection.name
+        )))
     }
 }
 

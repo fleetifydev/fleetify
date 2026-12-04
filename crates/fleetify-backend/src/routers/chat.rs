@@ -1,25 +1,27 @@
-//! Faithful core of `app/routers/chat.py`'s `/ws/sessions` multiplex.
-//! Phase 1d: subscribe/unsubscribe/ping, send→ClaudeBridge stream→persist
-//! (user+assistant+cost+claude_session_id), abort. Dispatch tokens,
-//! interactive permission, system-prompt assembly, non-Claude bridges and
-//! app-owned /compact are Phase 2/3 (explicit deferral, not silent).
+//! A session's turn, as the session runtime runs it: the user's message is
+//! stored, the agent's bridge is built and its stream is relayed through the
+//! turn's emitter and persisted (user + assistant + cost + upstream id).
+//! Also the Fleet dispatch tokens and the turns dispatched to other agents.
+//!
+//! The connection that carries the chat (`/ws/sessions`) is in `chat_conn`:
+//! it only subscribes to sessions and sends them commands. A turn belongs to
+//! the runtime (`services::session_runtime`), not to that connection.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
-use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
-use futures_util::stream::{SplitSink, StreamExt};
-use futures_util::SinkExt;
-use serde::Deserialize;
+use fleetify_session_runtime::{
+    Emitter, FailStage, InterruptFn, PromptSpec, Supervisor, TurnContext, TurnEnd,
+};
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use crate::bridges::claude::ClaudeBridge;
 use crate::bridges::codex::CodexBridge;
+use crate::bridges::permission::PromptSource;
 // crate::bridges::openai::OpenAIBridge — retired from dispatch in favour
 // of OpenAICompatBridge. File stays for the mockito unit tests until a
 // follow-up sweep retires it entirely.
@@ -31,10 +33,15 @@ use crate::services::cli_sessions::{self, should_auto_compact};
 use crate::services::remote::attachments::AttachedServer;
 use crate::services::remote::context::{announcement_marker, attached_servers_block};
 use crate::services::remote::probe::ProbeResult;
+use crate::services::session_runtime::{permission_handler, request_handler};
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/ws/sessions", get(ws_entry))
+    Router::new().route("/ws/sessions", get(super::chat_conn::ws_entry))
 }
+
+/// What a turn on Workers AI says when no Cloudflare account is connected.
+const CLOUDFLARE_NOT_CONNECTED: &str =
+    "Cloudflare not connected — add your account in Settings → Models";
 
 /// Build the account-scoped Workers AI OpenAI-compat base URL.
 fn cloudflare_base_url_for_account(account_id: &str) -> String {
@@ -74,925 +81,8 @@ pub(crate) fn ollama_cloud_base_url_from_cfg() -> String {
         .unwrap_or_else(|| "https://ollama.com".to_string())
 }
 
-#[derive(Deserialize)]
-struct TokenQ {
-    #[serde(default)]
-    token: String,
-}
-
-type Sink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
-
-async fn ws_entry(
-    ws: WebSocketUpgrade,
-    State(st): State<AppState>,
-    Query(q): Query<TokenQ>,
-) -> Response {
-    ws.on_upgrade(move |socket| handle(socket, st, q.token))
-}
-
-async fn send_json(sink: &Sink, v: Value) {
-    let mut guard = sink.lock().await;
-    // Bound the per-frame write: a wedged WebView2 socket (paused tab, dead
-    // network-service) must not park this task — and every other session
-    // multiplexed over this one sink — indefinitely. On timeout we drop the
-    // frame; the renderer re-syncs from the persisted backstop / on reconnect.
-    let _ = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        guard.send(Message::Text(v.to_string().into())),
-    )
-    .await;
-}
-
-async fn owned_session(st: &AppState, sid: &str, user_id: &str) -> Option<Session> {
-    let s = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
-        .bind(sid)
-        .fetch_optional(&st.auth.pool)
-        .await
-        .ok()??;
-    match &s.user_id {
-        Some(u) if u != user_id => None,
-        _ => Some(s),
-    }
-}
-
-async fn handle(socket: WebSocket, st: AppState, token: String) {
-    let (raw_sink, mut stream) = socket.split();
-    let sink: Sink = Arc::new(Mutex::new(raw_sink));
-
-    // Auth (parity: resolve_user_id_from_token_cached; 4401 on failure).
-    let user_id = match crate::auth::resolve_user_id_from_token_cached(
-        &token,
-        &st.auth.cfg,
-        &st.auth.jwks,
-        &st.auth.pool,
-    )
-    .await
-    {
-        Ok(uid) => uid,
-        Err(_) => {
-            send_json(
-                &sink,
-                json!({"type":"error","error":"Unauthorized — missing or invalid token"}),
-            )
-            .await;
-            let _ = sink.lock().await.close().await;
-            return;
-        }
-    };
-
-    let mut subscribed: HashSet<String> = HashSet::new();
-    let bridges: Arc<Mutex<HashMap<String, AnyBridge>>> = Arc::new(Mutex::new(HashMap::new()));
-    let streaming: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
-    // Per-session FIFO of "send" payloads that arrived while the
-    // session's `run_send_flow` was still in flight. The spawned task
-    // drains this queue before releasing the session's `streaming`
-    // slot, so a fast burst of user sends processes in order instead
-    // of bouncing off the streaming guard with an `already_running`
-    // error frame. Empty entries are pruned on drain to keep the
-    // map from leaking entries for long-lived sessions.
-    let pending_sends: Arc<Mutex<HashMap<String, VecDeque<String>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
-    // Per-session permission round-trips. The CLI/ACP bridges (Codex,
-    // OpenCode, Cursor, …) route their CLI/protocol approval hooks through a closure built
-    // off this PermissionSession; the `permission_response` WS arm
-    // resolves the matching oneshot. On disconnect we
-    // `fail_all_pending` so bridge tasks still parked on receivers
-    // unblock with `denied` instead of leaking forever (same finally
-    // semantics as the Python reference's `permission_futures` cleanup
-    // in `chat.py::handle_websocket`).
-    let permission_sessions: Arc<
-        Mutex<HashMap<String, Arc<crate::bridges::permission::PermissionSession>>>,
-    > = Arc::new(Mutex::new(HashMap::new()));
-    // Per-session round-trips for an agent's *blocking* inbound ACP extension
-    // requests (Cursor's `cursor/ask_question` + `cursor/create_plan`). Same
-    // lifecycle as `permission_sessions`: the `cursor_*_response` WS arms
-    // resolve a pending oneshot; `fail_all_pending` on disconnect unblocks any
-    // handler still parked on a receiver.
-    let interactive_sessions: Arc<
-        Mutex<HashMap<String, Arc<crate::bridges::interactive::InteractiveRequestSession>>>,
-    > = Arc::new(Mutex::new(HashMap::new()));
-    // Per-session live fanout tasks. Each subscribed session id gets a
-    // forwarder spawned that pulls broadcast::Value events from
-    // SessionManager and writes them to this WS's sink. Cancelled on
-    // unsubscribe / WS close.
-    let fanout_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
-
-    while let Some(Ok(msg)) = stream.next().await {
-        let text = match msg {
-            Message::Text(t) => t.to_string(),
-            Message::Close(_) => break,
-            _ => continue,
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let mtype = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-
-        match mtype {
-            "ping" => send_json(&sink, json!({"type":"pong"})).await,
-
-            "subscribe" => {
-                for sid in sid_list(&v) {
-                    if subscribed.contains(&sid) {
-                        continue;
-                    }
-                    match owned_session(&st, &sid, &user_id).await {
-                        Some(_) => {
-                            subscribed.insert(sid.clone());
-                            st.sm.register_ws(&sid);
-                            // Mount a forwarder so background tasks
-                            // publishing via send_to_session_ws reach
-                            // this sink live. Without this the
-                            // dispatch_result + dispatched-agent
-                            // events only land in the DB and the
-                            // pending card spins until reload.
-                            let sink_for = sink.clone();
-                            let sid_for = sid.clone();
-                            let mut rx = st.sm.subscribe_session(&sid);
-                            let handle = tokio::spawn(async move {
-                                loop {
-                                    match rx.recv().await {
-                                        Ok(mut payload) => {
-                                            // Inject session_id so the
-                                            // renderer's demux still works
-                                            // when the publisher omits it.
-                                            if let Value::Object(ref mut m) = payload {
-                                                m.entry("session_id".to_string())
-                                                    .or_insert_with(|| json!(sid_for));
-                                            }
-                                            send_json(&sink_for, payload).await;
-                                        }
-                                        Err(tokio::sync::broadcast::error::RecvError::Lagged(
-                                            _,
-                                        )) => {
-                                            // Drop lagged messages and keep going —
-                                            // dispatched runs can burst faster than the
-                                            // socket. Live UI degradation > full stall.
-                                            continue;
-                                        }
-                                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                            break
-                                        }
-                                    }
-                                }
-                            });
-                            fanout_tasks.lock().await.insert(sid.clone(), handle);
-                            send_json(
-                                &sink,
-                                json!({"type":"init","session_id":sid,"model":"pending"}),
-                            )
-                            .await;
-                        }
-                        None => {
-                            send_json(
-                                &sink,
-                                json!({"type":"error","session_id":sid,
-                                       "error":format!("Forbidden or not found ({sid})")}),
-                            )
-                            .await;
-                        }
-                    }
-                }
-            }
-
-            "unsubscribe" => {
-                for sid in sid_list(&v) {
-                    subscribed.remove(&sid);
-                    st.sm.unregister_ws(&sid);
-                    if let Some(h) = fanout_tasks.lock().await.remove(&sid) {
-                        h.abort();
-                    }
-                }
-            }
-
-            "abort" => {
-                if let Some(sid) = v.get("session_id").and_then(|x| x.as_str()) {
-                    let bridge = bridges.lock().await.get(sid).cloned();
-                    match bridge {
-                        // A turn this socket runs is cut short, and the
-                        // status goes back here, before `run_send_flow` is
-                        // through. So this is an end of the turn as well.
-                        Some(b) => {
-                            b.abort().await;
-                            guard::end_turn(&st.auth.pool, st.sm, sid, "idle").await;
-                        }
-                        // No turn of this socket's: what the session's
-                        // transcript gained meanwhile isn't Fleetify's, so
-                        // the mirror keeps its place.
-                        None => {
-                            let _ = st.sm.update_status(&st.auth.pool, sid, "idle").await;
-                        }
-                    }
-                }
-            }
-
-            // Live model switch for agents that source models at runtime
-            // (OpenCode). The renderer ALSO PATCHes session.model_name so a
-            // future cold start picks the same model; this arm flips the
-            // already-running session via the bridge and echoes the refreshed
-            // list back. If no live bridge exists yet, the PATCH alone covers
-            // it (next turn cold-starts with the chosen model).
-            "model_switch" => {
-                let sid = v
-                    .get("session_id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let model = v
-                    .get("model")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let bridge = if sid.is_empty() || model.is_empty() {
-                    None
-                } else {
-                    bridges.lock().await.get(&sid).cloned()
-                };
-                if let Some(b) = bridge {
-                    match b.set_model(&model).await {
-                        Ok(models) => {
-                            send_json(
-                                &sink,
-                                json!({
-                                    "type": "available_models_update",
-                                    "session_id": sid,
-                                    "models": models,
-                                    "current_model": model,
-                                }),
-                            )
-                            .await;
-                        }
-                        Err(e) => {
-                            send_json(
-                                &sink,
-                                json!({
-                                    "type": "error",
-                                    "session_id": sid,
-                                    "error": format!("Model switch failed: {e}"),
-                                }),
-                            )
-                            .await;
-                        }
-                    }
-                }
-            }
-
-            // Live session config option (effort, mode, …) for runtime-config
-            // agents (OpenCode). The renderer also PATCHes the session field;
-            // this flips the running session. Fire-and-forget on success;
-            // surfaces an error frame on failure.
-            "config_switch" => {
-                let sid = v
-                    .get("session_id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let config_id = v
-                    .get("config_id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let value = v
-                    .get("value")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let bridge = if sid.is_empty() || config_id.is_empty() {
-                    None
-                } else {
-                    bridges.lock().await.get(&sid).cloned()
-                };
-                if let Some(b) = bridge {
-                    if let Err(e) = b.set_config(&config_id, &value).await {
-                        send_json(
-                            &sink,
-                            json!({
-                                "type": "error",
-                                "session_id": sid,
-                                "error": format!("Config switch failed: {e}"),
-                            }),
-                        )
-                        .await;
-                    }
-                }
-            }
-
-            "permission_response" => {
-                // Renderer's permission dialog wired up. Payload shape:
-                //   { type: "permission_response",
-                //     session_id, id, approved, always }
-                // We pop the matching oneshot sender from THIS
-                // session's PermissionSession and resolve it with the
-                // user's decision; `always` records the request's own
-                // always-allow key (the tool plus the command or path its
-                // card showed), so later prompts for exactly that skip the
-                // round-trip. Nothing the renderer sends names the key.
-                let sid = v
-                    .get("session_id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let req_id = v
-                    .get("id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let approved = v.get("approved").and_then(|x| x.as_bool()).unwrap_or(false);
-                let always = v.get("always").and_then(|x| x.as_bool()).unwrap_or(false);
-                if sid.is_empty() || req_id.is_empty() {
-                    tracing::warn!(
-                        target: "perm",
-                        "permission_response missing session_id or id — ignored"
-                    );
-                    continue;
-                }
-
-                // Agentic runner path: HTTP-provider sessions running
-                // through `drive_agentic_loop` register their pending
-                // permissions on the AgenticBridgeRunner. Check there
-                // first — if the call_id matches a pending agentic
-                // request, resolve it and short-circuit (the legacy CLI
-                // PermissionSession below uses a different mechanism
-                // entirely; only one is in play per session).
-                let bridge_opt = bridges.lock().await.get(&sid).cloned();
-                if let Some(AnyBridge::Agentic(runner)) = bridge_opt.as_ref() {
-                    if runner.resolve_permission(&req_id, approved) {
-                        tracing::info!(
-                            target: "perm",
-                            session = %sid, req_id = %req_id, approved,
-                            "permission_response.agentic"
-                        );
-                        continue;
-                    }
-                }
-
-                let session_opt = permission_sessions.lock().await.get(&sid).cloned();
-                let local = match &session_opt {
-                    Some(ps) => ps.resolve(&req_id, approved, always).await,
-                    None => false,
-                };
-                // Not this window's prompt: a turn the Fleet dispatched to
-                // the session, asking every window subscribed to it.
-                let dispatched = !local
-                    && crate::services::dispatch_prompts::resolve(&sid, &req_id, approved, always)
-                        .await;
-                if session_opt.is_some() || dispatched {
-                    tracing::info!(
-                        target: "perm",
-                        session = %sid,
-                        req_id = %req_id,
-                        approved,
-                        always,
-                        resolved = local || dispatched,
-                        dispatched,
-                        "permission_response.local"
-                    );
-                } else {
-                    tracing::warn!(
-                        target: "perm",
-                        session = %sid,
-                        req_id = %req_id,
-                        "permission_response for unknown session — dropped"
-                    );
-                }
-            }
-
-            // Renderer's answer to a Cursor blocking extension request
-            // (ask_question / create_plan). Payload:
-            //   { type, session_id, id, outcome }
-            // where `outcome` is the ACP outcome object, e.g.
-            //   {outcome:"answered", answers:[...]} | {outcome:"skipped"}
-            //   {outcome:"accepted"} | {outcome:"rejected", reason} | {outcome:"cancelled"}
-            // We resolve the matching InteractiveRequestSession oneshot with the
-            // full ACP `result` (`{outcome: <outcome>}`), which the bridge's
-            // on_request handler returns to Cursor.
-            "cursor_question_response" | "cursor_plan_response" => {
-                let sid = v
-                    .get("session_id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let req_id = v
-                    .get("id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let outcome = v
-                    .get("outcome")
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "outcome": "cancelled" }));
-                if sid.is_empty() || req_id.is_empty() {
-                    tracing::warn!(
-                        target: "cursor.interactive",
-                        "cursor response missing session_id or id — ignored"
-                    );
-                    continue;
-                }
-                let session_opt = interactive_sessions.lock().await.get(&sid).cloned();
-                if let Some(is) = session_opt {
-                    let resolved = is.resolve(&req_id, json!({ "outcome": outcome })).await;
-                    tracing::info!(
-                        target: "cursor.interactive",
-                        session = %sid,
-                        req_id = %req_id,
-                        resolved,
-                        "cursor_response.resolved"
-                    );
-                } else {
-                    tracing::warn!(
-                        target: "cursor.interactive",
-                        session = %sid,
-                        req_id = %req_id,
-                        "cursor response for unknown session — dropped"
-                    );
-                }
-            }
-
-            // Renderer's answer to a Claude AskUserQuestion card. Payload:
-            //   { type, session_id, id, answered, answers:[{header,question,selected}] }
-            // We resolve the matching InteractiveRequestSession oneshot with
-            // the raw `{answered, answers}` object; internal.rs formats it
-            // into the AskUserQuestion tool result.
-            "ask_user_question_response" => {
-                let sid = v
-                    .get("session_id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let req_id = v
-                    .get("id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                if sid.is_empty() || req_id.is_empty() {
-                    tracing::warn!(
-                        target: "ask",
-                        "ask_user_question_response missing session_id or id — ignored"
-                    );
-                    continue;
-                }
-                let answered = v.get("answered").and_then(|x| x.as_bool()).unwrap_or(false);
-                let answers = v.get("answers").cloned().unwrap_or_else(|| json!([]));
-                let session_opt = interactive_sessions.lock().await.get(&sid).cloned();
-                if let Some(is) = session_opt {
-                    let resolved = is
-                        .resolve(&req_id, json!({ "answered": answered, "answers": answers }))
-                        .await;
-                    tracing::info!(
-                        target: "ask",
-                        session = %sid, req_id = %req_id, answered, resolved,
-                        "ask_response.resolved"
-                    );
-                } else {
-                    tracing::warn!(
-                        target: "ask",
-                        session = %sid, req_id = %req_id,
-                        "ask response for unknown session — dropped"
-                    );
-                }
-            }
-
-            "send" => {
-                let Some(sid) = v
-                    .get("session_id")
-                    .and_then(|x| x.as_str())
-                    .map(String::from)
-                else {
-                    continue;
-                };
-                if !subscribed.contains(&sid) {
-                    match owned_session(&st, &sid, &user_id).await {
-                        Some(_) => {
-                            subscribed.insert(sid.clone());
-                            st.sm.register_ws(&sid);
-                            // Same fanout subscribe as the explicit
-                            // "subscribe" branch — keeps the WS live for
-                            // dispatched-task events when the renderer
-                            // sent a "send" without a prior subscribe.
-                            let sink_for = sink.clone();
-                            let sid_for = sid.clone();
-                            let mut rx = st.sm.subscribe_session(&sid);
-                            let handle = tokio::spawn(async move {
-                                loop {
-                                    match rx.recv().await {
-                                        Ok(mut payload) => {
-                                            if let Value::Object(ref mut m) = payload {
-                                                m.entry("session_id".to_string())
-                                                    .or_insert_with(|| json!(sid_for));
-                                            }
-                                            send_json(&sink_for, payload).await;
-                                        }
-                                        Err(tokio::sync::broadcast::error::RecvError::Lagged(
-                                            _,
-                                        )) => continue,
-                                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                            break
-                                        }
-                                    }
-                                }
-                            });
-                            fanout_tasks.lock().await.insert(sid.clone(), handle);
-                        }
-                        None => {
-                            send_json(
-                                &sink,
-                                json!({"type":"error","session_id":sid,
-                                       "error":format!("Forbidden or not found ({sid})")}),
-                            )
-                            .await;
-                            continue;
-                        }
-                    }
-                }
-                let user_text = v
-                    .get("message")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if user_text.is_empty() {
-                    continue;
-                }
-                if streaming.lock().await.contains(&sid) {
-                    // Already streaming — queue the send and let the
-                    // in-flight task drain it once the current
-                    // run_send_flow returns. (Detailed flow notes
-                    // are below at the loop site.)
-                    let qlen = {
-                        let mut guard = pending_sends.lock().await;
-                        let q = guard.entry(sid.clone()).or_default();
-                        q.push_back(user_text);
-                        q.len()
-                    };
-                    tracing::info!(
-                        target: "fleet-backend",
-                        session_id = %sid,
-                        queue_len = qlen,
-                        "send: queued (session still streaming)"
-                    );
-                    send_json(
-                        &sink,
-                        json!({
-                            "type": "queued",
-                            "session_id": sid,
-                        }),
-                    )
-                    .await;
-                    continue;
-                }
-                tracing::info!(
-                    target: "fleet-backend",
-                    session_id = %sid,
-                    "send: starting new spawn (streaming set was empty)"
-                );
-                let Some(session) = owned_session(&st, &sid, &user_id).await else {
-                    continue;
-                };
-
-                // Ensure a PermissionSession exists for this id BEFORE
-                // we hand control to the spawned task. The spawned
-                // task may build a bridge that immediately fires a
-                // permission request; a missing entry here would mean
-                // the WS `permission_response` arm couldn't find the
-                // session to resolve.
-                let perm_session = {
-                    let mut map = permission_sessions.lock().await;
-                    map.entry(sid.clone())
-                        .or_insert_with(|| {
-                            Arc::new(crate::bridges::permission::PermissionSession::new())
-                        })
-                        .clone()
-                };
-                // The server MCP endpoint asks this chat's user about
-                // server tools through the same round-trips. Removed when
-                // this chat closes.
-                if session.title != "Staff Agent" {
-                    st.approval_routes.lock().await.insert(
-                        sid.clone(),
-                        crate::bridges::permission::ApprovalRoute {
-                            session: perm_session.clone(),
-                            send: approval_send(&sink),
-                        },
-                    );
-                }
-                // Same for the Cursor extension-request round-trip.
-                let interactive_session = {
-                    let mut map = interactive_sessions.lock().await;
-                    map.entry(sid.clone())
-                        .or_insert_with(|| {
-                            Arc::new(crate::bridges::interactive::InteractiveRequestSession::new())
-                        })
-                        .clone()
-                };
-                // Register the AskUserQuestion handler in the AppState
-                // registry so the fleet_permission loopback can reach it
-                // from `/api/internal/permission_prompt`. Keyed by session;
-                // re-registering on a later send just overwrites with the
-                // same sink. Cleaned up in the WS-close path below.
-                {
-                    let ask_handler = build_ask_question_handler(&interactive_session, &sink, &sid);
-                    st.ask_registry
-                        .lock()
-                        .await
-                        .insert(sid.clone(), ask_handler);
-                }
-
-                streaming.lock().await.insert(sid.clone());
-                let st2 = st.clone();
-                let sink2 = sink.clone();
-                let bridges2 = bridges.clone();
-                let streaming2 = streaming.clone();
-                let perm_session2 = perm_session.clone();
-                let interactive_session2 = interactive_session.clone();
-                let pending2 = pending_sends.clone();
-                let user_id2 = user_id.clone();
-                tokio::spawn(async move {
-                    // Run the first turn, then drain queued sends in
-                    // order. `streaming` stays in the set the whole
-                    // time so a third concurrent "send" still hits the
-                    // queue branch. We re-fetch the session row each
-                    // iteration in case a mid-stream PATCH bumped
-                    // tool/model/permission_mode.
-                    let mut current_session = session;
-                    let mut current_text = user_text;
-                    let mut turn = 0u32;
-                    loop {
-                        turn += 1;
-                        tracing::info!(
-                            target: "fleet-backend",
-                            session_id = %sid,
-                            turn = turn,
-                            tool = %current_session.tool,
-                            model = ?current_session.model_name,
-                            "queue: run_send_flow START"
-                        );
-                        run_send_flow(
-                            st2.clone(),
-                            sink2.clone(),
-                            bridges2.clone(),
-                            current_session,
-                            current_text,
-                            perm_session2.clone(),
-                            interactive_session2.clone(),
-                        )
-                        .await;
-                        tracing::info!(
-                            target: "fleet-backend",
-                            session_id = %sid,
-                            turn = turn,
-                            "queue: run_send_flow END (returned)"
-                        );
-                        let next = {
-                            let mut guard = pending2.lock().await;
-                            let popped = guard.get_mut(&sid).and_then(|q| q.pop_front());
-                            // Prune empty entries so the map doesn't
-                            // accumulate per-session shells.
-                            if let Some(q) = guard.get(&sid) {
-                                if q.is_empty() {
-                                    guard.remove(&sid);
-                                }
-                            }
-                            popped
-                        };
-                        match next {
-                            Some(next_text) => {
-                                tracing::info!(
-                                    target: "fleet-backend",
-                                    session_id = %sid,
-                                    next_turn = turn + 1,
-                                    "queue: popped queued send — re-fetching session"
-                                );
-                                match owned_session(&st2, &sid, &user_id2).await {
-                                    Some(s) => {
-                                        current_session = s;
-                                        current_text = next_text;
-                                    }
-                                    None => {
-                                        tracing::warn!(
-                                            target: "fleet-backend",
-                                            session_id = %sid,
-                                            "queue: owned_session returned None — aborting drain"
-                                        );
-                                        break;
-                                    }
-                                }
-                            }
-                            None => {
-                                tracing::info!(
-                                    target: "fleet-backend",
-                                    session_id = %sid,
-                                    total_turns = turn,
-                                    "queue: empty — releasing streaming slot"
-                                );
-                                break;
-                            }
-                        }
-                    }
-                    streaming2.lock().await.remove(&sid);
-                    bridges2.lock().await.remove(&sid);
-                });
-            }
-
-            _ => {}
-        }
-    }
-
-    // Disconnect cleanup.
-    for sid in &subscribed {
-        st.sm.unregister_ws(sid);
-    }
-    {
-        let mut tasks = fanout_tasks.lock().await;
-        for (_, h) in tasks.drain() {
-            h.abort();
-        }
-    }
-    for b in bridges.lock().await.values() {
-        b.abort().await;
-    }
-    // Stop routing server-tool asks to this chat before failing what's
-    // parked. A route another chat registered for the same session since
-    // stays.
-    {
-        let map = permission_sessions.lock().await;
-        let mut routes = st.approval_routes.lock().await;
-        for (sid, ps) in map.iter() {
-            if routes.get(sid).is_some_and(|r| Arc::ptr_eq(&r.session, ps)) {
-                routes.remove(sid);
-            }
-        }
-    }
-    // Fail every parked permission prompt so bridge tasks awaiting these
-    // futures unblock with `denied` instead of leaking forever. Same
-    // `finally:` semantics as `permission_futures` cleanup in the
-    // Python reference's `chat.py::handle_websocket`.
-    let drained_sids: Vec<String> = {
-        let mut map = permission_sessions.lock().await;
-        let sids: Vec<String> = map.keys().cloned().collect();
-        for (_, ps) in map.drain() {
-            ps.fail_all_pending().await;
-        }
-        sids
-    };
-    // Same for Cursor extension-request round-trips AND Claude
-    // AskUserQuestion cards (both ride the InteractiveRequestSession):
-    // cancel any parked request so the bridge handler unblocks.
-    let interactive_sids: Vec<String> = {
-        let mut map = interactive_sessions.lock().await;
-        let sids: Vec<String> = map.keys().cloned().collect();
-        for (_, is) in map.drain() {
-            is.fail_all_pending().await;
-        }
-        sids
-    };
-    // Drop the AskUserQuestion loopback registry entries — without this a
-    // stale handler (whose captured sink points at a closed WS) would keep
-    // accepting calls from fleet-permission-mcp and never reach a user.
-    if !interactive_sids.is_empty() {
-        let mut reg = st.ask_registry.lock().await;
-        for sid in &interactive_sids {
-            reg.remove(sid);
-        }
-    }
-    // Drop the loopback registry entries too — without this, a stale
-    // closure (whose captured sink points at a now-closed WS) would
-    // keep accepting calls from fleet-permission-mcp and silently
-    // never reach a user.
-    if !drained_sids.is_empty() {
-        let mut reg = st.permission_registry.lock().await;
-        for sid in drained_sids {
-            reg.remove(&sid);
-        }
-    }
-}
-
-fn sid_list(v: &Value) -> Vec<String> {
-    match v.get("session_ids") {
-        Some(Value::Array(a)) => a
-            .iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect(),
-        Some(Value::String(s)) => vec![s.clone()],
-        _ => Vec::new(),
-    }
-}
-
-/// Persist user msg → spawn ClaudeBridge → stream events (session_id
-/// injected) → accumulate + persist assistant msg + cost + claude_session_id.
-/// Build the bridge-facing `PermissionHandler` for one session.
-///
-/// The returned closure ships `tool_permission_request` payloads via
-/// the WS sink and awaits the matching `permission_response` arm's
-/// resolution. Stamped with `session_id` so the renderer's dialog
-/// (which routes per-session via the chat-store) can correlate.
-fn build_permission_handler(
-    permission_session: &Arc<crate::bridges::permission::PermissionSession>,
-    sink: &Sink,
-    session_id: &str,
-    source: crate::bridges::permission::PromptSource,
-) -> crate::bridges::permission::PermissionHandler {
-    let sink = sink.clone();
-    let sid = session_id.to_string();
-    permission_session.make_handler(source, move |mut payload| {
-        // Stamp the outbound JSON with session_id so the renderer's
-        // ws-manager routes it to the right per-session permission
-        // store entry. The PermissionSession itself is session-
-        // agnostic; we add the field here at the edge.
-        if let Value::Object(ref mut m) = payload {
-            m.insert("session_id".into(), Value::String(sid.clone()));
-        }
-        let sink = sink.clone();
-        Box::pin(async move {
-            send_json(&sink, payload).await;
-        })
-    })
-}
-
-/// The sink half of an [`crate::bridges::permission::ApprovalRoute`]: ships
-/// a frame, already stamped with its `session_id`, to this chat.
-fn approval_send(sink: &Sink) -> crate::bridges::permission::SendPayload {
-    let sink = sink.clone();
-    Arc::new(move |payload| {
-        let sink = sink.clone();
-        Box::pin(async move {
-            send_json(&sink, payload).await;
-        })
-    })
-}
-
-/// Build the ACP inbound-request handler for Cursor's blocking
-/// `cursor/ask_question`. Mirrors `build_permission_handler`: ships a
-/// `cursor_ask_question` payload (Cursor's question fields + `id` +
-/// `session_id`) to the renderer and awaits the matching
-/// `cursor_question_response` WS arm's resolution.
-fn build_cursor_question_handler(
-    interactive_session: &Arc<crate::bridges::interactive::InteractiveRequestSession>,
-    sink: &Sink,
-    session_id: &str,
-) -> crate::bridges::acp::RequestHandler {
-    let sink = sink.clone();
-    let sid = session_id.to_string();
-    interactive_session.make_handler("cursor_ask_question", move |mut payload| {
-        if let Value::Object(ref mut m) = payload {
-            m.insert("session_id".into(), Value::String(sid.clone()));
-        }
-        let sink = sink.clone();
-        Box::pin(async move {
-            send_json(&sink, payload).await;
-        })
-    })
-}
-
-/// Build the AskUserQuestion handler for Claude Code's built-in
-/// `AskUserQuestion` tool. Ships an `ask_user_question` payload (the
-/// question/options + `id` + `session_id`) to the renderer and awaits the
-/// matching `ask_user_question_response` WS arm. Registered in
-/// `AppState::ask_registry` so the fleet_permission loopback can reach it.
-/// Reuses the generic `InteractiveRequestSession` round-trip (req_ids are
-/// UUIDs, so it shares the per-session instance with the cursor handlers
-/// without collision).
-fn build_ask_question_handler(
-    interactive_session: &Arc<crate::bridges::interactive::InteractiveRequestSession>,
-    sink: &Sink,
-    session_id: &str,
-) -> crate::bridges::acp::RequestHandler {
-    let sink = sink.clone();
-    let sid = session_id.to_string();
-    interactive_session.make_handler("ask_user_question", move |mut payload| {
-        if let Value::Object(ref mut m) = payload {
-            m.insert("session_id".into(), Value::String(sid.clone()));
-        }
-        let sink = sink.clone();
-        Box::pin(async move {
-            send_json(&sink, payload).await;
-        })
-    })
-}
-
-/// Build the ACP inbound-request handler for Cursor's blocking
-/// `cursor/create_plan`. Ships a `cursor_create_plan` payload and awaits the
-/// `cursor_plan_response` WS arm's resolution.
-fn build_cursor_plan_handler(
-    interactive_session: &Arc<crate::bridges::interactive::InteractiveRequestSession>,
-    sink: &Sink,
-    session_id: &str,
-) -> crate::bridges::acp::RequestHandler {
-    let sink = sink.clone();
-    let sid = session_id.to_string();
-    interactive_session.make_handler("cursor_create_plan", move |mut payload| {
-        if let Value::Object(ref mut m) = payload {
-            m.insert("session_id".into(), Value::String(sid.clone()));
-        }
-        let sink = sink.clone();
-        Box::pin(async move {
-            send_json(&sink, payload).await;
-        })
-    })
-}
-
 /// Run an app-owned compaction end-to-end, streaming compaction_status →
-/// compaction_progress* → compaction_done onto the WS sink. Shared by the
+/// compaction_progress* → compaction_done through the turn's emitter. Shared by the
 /// manual /compact path and the auto-compaction gate (trigger = "manual" or
 /// "auto"). Does NOT touch session status or return — the caller decides what
 /// happens next (manual short-circuits the turn; auto continues it).
@@ -1002,7 +92,7 @@ fn build_cursor_plan_handler(
 /// the failure envelope with the reason, and nothing of it is touched.
 async fn run_compaction(
     st: &AppState,
-    sink: &Sink,
+    emitter: &Emitter,
     session: &Session,
     command: &str,
     trigger: &str,
@@ -1011,26 +101,22 @@ async fn run_compaction(
     let (sid, provider) = (session.id.as_str(), session.tool.as_str());
     let model = session.model_name.as_deref();
     if let Some(reason) = cli_sessions::compaction_refusal(session) {
-        send_json(
-            sink,
-            compactor::compaction_failed_event(sid, provider, reason),
-        )
-        .await;
+        emitter
+            .emit(compactor::compaction_failed_event(sid, provider, reason))
+            .await;
         return;
     }
-    send_json(
-        sink,
-        compactor::compaction_status_event(sid, provider, command),
-    )
-    .await;
+    emitter
+        .emit(compactor::compaction_status_event(sid, provider, command))
+        .await;
     // Pump progress events from the (sync) summariser callback onto the async
-    // WS sink via an unbounded channel. The closure owns `tx`, so when
+    // turn's emitter via an unbounded channel. The closure owns `tx`, so when
     // compaction returns the channel closes and the pump task drains.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
-    let sink_pump = sink.clone();
+    let emitter_pump = emitter.clone();
     let pump = tokio::spawn(async move {
         while let Some(v) = rx.recv().await {
-            send_json(&sink_pump, v).await;
+            emitter_pump.emit(v).await;
         }
     });
     let sid_cb = sid.to_string();
@@ -1041,18 +127,20 @@ async fn run_compaction(
     let _ = pump.await;
     match result {
         Ok(r) => {
-            send_json(
-                sink,
-                compactor::compaction_done_event(sid, provider, model, trigger, &r),
-            )
-            .await;
+            emitter
+                .emit(compactor::compaction_done_event(
+                    sid, provider, model, trigger, &r,
+                ))
+                .await;
         }
         Err(e) => {
-            send_json(
-                sink,
-                compactor::compaction_failed_event(sid, provider, &e.to_string()),
-            )
-            .await;
+            emitter
+                .emit(compactor::compaction_failed_event(
+                    sid,
+                    provider,
+                    &e.to_string(),
+                ))
+                .await;
         }
     }
 }
@@ -1071,6 +159,78 @@ const COMPACTION_MARKER: &str = "[fleet:compaction]";
 
 /// Prefix on a re-sent prompt after a sign-in (see `run_send_flow`).
 const RESUME_MARKER: &str = "[fleet:resume]";
+
+/// The hidden marker on the turn that gives Fleet the agent histories it
+/// asked for with `[[READ_AGENT:…]]` ([`HistoryRead`]). Unlike the other
+/// markers, its message is stored with the marker: it is what the agent was
+/// given, and the renderer knows it by the marker and leaves it out of the
+/// chat.
+const AGENT_HISTORY_MARKER: &str = "[fleet:agent-history]";
+
+/// How many follow-up turns with agent histories one message to Fleet gets.
+/// Each READ_AGENT turn is answered by one; the last one tells Fleet to
+/// answer with what it has, and a READ_AGENT in it is not read.
+pub(crate) const MAX_HISTORY_ROUNDS: u32 = 3;
+
+/// The agent histories a staff turn asked for with `[[READ_AGENT:id|N]]`.
+/// The CLI agents resume their own conversation and never see a message
+/// stored beside it, so the histories are the input of a follow-up turn of
+/// the same exchange ([`history_turn_text`]), which answers the user.
+struct HistoryRead {
+    /// The sessions whose histories were read.
+    session_ids: Vec<String>,
+    /// Their histories, one block per session ([`inject_agent_context`]).
+    block: String,
+}
+
+/// The user's message as a follow-up with agent histories repeats it: the
+/// fleet status block the renderer puts after a message to Fleet left out.
+/// Bridges that keep no conversation across turns (the HTTP providers) get
+/// the question this way too.
+fn question_of(text: &str) -> &str {
+    let text = text
+        .strip_prefix(RESUME_MARKER)
+        .map_or(text, |t| t.trim_start_matches('\n'));
+    text.split("\n---\n[FLEET STATUS]")
+        .next()
+        .unwrap_or(text)
+        .trim()
+}
+
+/// The input of the follow-up turn that hands Fleet the histories it asked
+/// for. `last` tells it that no further read follows this message.
+fn history_turn_text(question: &str, histories: &str, last: bool) -> String {
+    let mut out = format!(
+        "{AGENT_HISTORY_MARKER}\nHere are the agent histories you asked for with READ_AGENT. \
+         Answer the user's message with them now; the user has not seen your answer yet.\n"
+    );
+    if last {
+        out.push_str(
+            "This is the last history read for this message: answer with what you have, \
+             without asking for more.\n",
+        );
+    }
+    out.push_str("\nThe user's message:\n");
+    out.push_str(question);
+    out.push_str("\n\n");
+    out.push_str(histories);
+    out
+}
+
+/// The text of a staff turn's content: its text blocks, joined.
+fn staff_text(content: &[Value]) -> String {
+    content
+        .iter()
+        .filter_map(|b| {
+            if b.get("type").and_then(|x| x.as_str()) == Some("text") {
+                b.get("text").and_then(|x| x.as_str())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
 
 /// Whether a send gets a turn ([`admit_send`]).
 #[derive(Debug, PartialEq)]
@@ -1480,15 +640,112 @@ fn announce_servers(
     }
 }
 
+/// The exchange a send starts, run by the session runtime
+/// (`ChatTurnDriver`) as one of its turns: the send's own turn
+/// ([`run_send_flow`]) and, when Fleet's turn asks for agent histories with
+/// `[[READ_AGENT:…]]`, the follow-up turns that give them to it, at most
+/// [`MAX_HISTORY_ROUNDS`] for the message.
+///
+/// The follow-ups run inside the runtime's turn, so no queued send starts
+/// between them, and Interrupt or Stop ends them as it ends any turn: none
+/// starts once either has reached the turn.
+pub(crate) async fn run_send_exchange(
+    st: AppState,
+    ctx: TurnContext,
+    bridges: Arc<Mutex<HashMap<String, AnyBridge>>>,
+    mut session: Session,
+    mut text: String,
+    mut command_id: String,
+) -> TurnEnd {
+    let sid = session.id.clone();
+    // The user's message the exchange answers, and the follow-ups it has left.
+    let question = question_of(&text).to_string();
+    let mut history_rounds = MAX_HISTORY_ROUNDS;
+    // The rows the exchange's earlier turns stored, which the runtime's turn
+    // replays to a window that attaches mid-exchange.
+    let mut replayed: Vec<String> = Vec::new();
+    loop {
+        let (end, history) = run_send_flow(
+            st.clone(),
+            ctx.clone(),
+            Arc::clone(&bridges),
+            session,
+            text,
+            command_id,
+            history_rounds,
+            &mut replayed,
+        )
+        .await;
+        let Some(read) = history else {
+            return end;
+        };
+        let next = if ctx.is_interrupted() {
+            None
+        } else {
+            sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+                .bind(&sid)
+                .fetch_optional(&st.auth.pool)
+                .await
+                .ok()
+                .flatten()
+        };
+        let Some(next) = next else {
+            // The renderer was told the exchange goes on: it ends here.
+            ctx.emitter
+                .emit(json!({"type": "status", "status": "done", "session_id": sid}))
+                .await;
+            return end;
+        };
+        history_rounds = history_rounds.saturating_sub(1);
+        tracing::info!(
+            target: "fleet-backend",
+            session_id = %sid,
+            agents = read.session_ids.len(),
+            rounds_left = history_rounds,
+            "follow-up turn with agent histories"
+        );
+        ctx.emitter
+            .emit(json!({
+                "type": "agent_context_injected",
+                "session_id": sid,
+                "session_ids": read.session_ids,
+                "continues": true,
+            }))
+            .await;
+        session = next;
+        text = history_turn_text(&question, &read.block, history_rounds == 0);
+        // The follow-up's message is stored under an ID of its own: the
+        // send's ID already names the user's message.
+        command_id = uuid::Uuid::new_v4().to_string();
+        replayed.push(command_id.clone());
+    }
+}
+
+/// One turn of `session`, run by [`run_send_exchange`]: stores the user's
+/// message under `command_id`, builds the agent's bridge, relays its stream
+/// through the turn's emitter and persists the answer. Every frame goes out
+/// through `ctx`, so the turn reaches whichever windows follow the session,
+/// and none of them owns it.
+///
+/// A staff turn that asks for agent histories with `[[READ_AGENT:…]]`
+/// returns them, while `history_rounds` is above zero, for the follow-up
+/// turn that answers with them. Its last events (`cost`, `status: done`)
+/// then carry `continues: true`, so the renderer keeps the exchange
+/// streaming, and the row it stored its answer in is added to `replayed`.
+/// The turn's notes name the rows in `replayed`, so a window that attaches
+/// mid-exchange leaves them out of the transcript it loads: the turn's
+/// replayed frames show them.
+#[allow(clippy::too_many_arguments)]
 async fn run_send_flow(
     st: AppState,
-    sink: Sink,
+    ctx: TurnContext,
     bridges: Arc<Mutex<HashMap<String, AnyBridge>>>,
     session: Session,
     user_text: String,
-    permission_session: Arc<crate::bridges::permission::PermissionSession>,
-    interactive_session: Arc<crate::bridges::interactive::InteractiveRequestSession>,
-) {
+    command_id: String,
+    history_rounds: u32,
+    replayed: &mut Vec<String>,
+) -> (TurnEnd, Option<HistoryRead>) {
     let sid = session.id.clone();
     let mut session = session;
 
@@ -1497,10 +754,10 @@ async fn run_send_flow(
     match admit_send(&st.auth.pool, st.sm, &session, &user_text).await {
         Admission::Turn => {}
         Admission::Refused(event) => {
-            send_json(&sink, event).await;
-            return;
+            ctx.emitter.emit(event).await;
+            return (TurnEnd::Completed, None);
         }
-        Admission::Dropped => return,
+        Admission::Dropped => return (TurnEnd::Completed, None),
     }
 
     // Hidden side-channel markers (parity): auto-intro / enhance are not
@@ -1518,20 +775,26 @@ async fn run_send_flow(
             persist_user = false;
         }
     }
+    // The follow-up with agent histories is stored with its marker, for the
+    // renderer to leave out of the chat; the agent gets it without.
+    let stored_text = text.clone();
+    if let Some(rest) = text.strip_prefix(AGENT_HISTORY_MARKER) {
+        text = rest.trim_start_matches('\n').to_string();
+    }
     if text.starts_with(COMPACTION_MARKER) {
         // App-owned compactor — manual /compact. Streams status → progress* →
-        // done onto the sink, then short-circuits BEFORE forwarding to the
+        // done through the emitter, then short-circuits BEFORE forwarding to the
         // bridge.
         let command = crate::services::compactor::parse_compaction_command(&text);
-        run_compaction(&st, &sink, &session, &command, "manual").await;
+        run_compaction(&st, &ctx.emitter, &session, &command, "manual").await;
         let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
-        return;
+        return (TurnEnd::Completed, None);
     }
 
     // ── Auto-compaction gate ── (`compact_if_full`)
-    let (st_ref, sink_ref) = (&st, &sink);
+    let (st_ref, emitter_ref) = (&st, &ctx.emitter);
     let compact = move |copy: Session| async move {
-        run_compaction(st_ref, sink_ref, &copy, "/compact", "auto").await;
+        run_compaction(st_ref, emitter_ref, &copy, "/compact", "auto").await;
     };
     match compact_if_full(
         &st.auth.pool,
@@ -1544,10 +807,10 @@ async fn run_send_flow(
     {
         Admission::Turn => {}
         Admission::Refused(event) => {
-            send_json(&sink, event).await;
-            return;
+            ctx.emitter.emit(event).await;
+            return (TurnEnd::Completed, None);
         }
-        Admission::Dropped => return,
+        Admission::Dropped => return (TurnEnd::Completed, None),
     }
 
     // A user's message is not read for directives: it carries agent-chosen
@@ -1555,14 +818,15 @@ async fn run_send_flow(
     // could be an agent's (`services::dispatch` on DIRECT_DISPATCH).
 
     if persist_user {
+        // Under the send's own ID, so a retried send stores it once.
         let _ = sqlx::query(
-            "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
+            "INSERT OR IGNORE INTO messages (id,session_id,role,content,cost_usd,timestamp) \
              VALUES (?,?,?,?,0.0,?)",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&command_id)
         .bind(&sid)
         .bind("user")
-        .bind(json!([{"type":"text","text":text}]).to_string())
+        .bind(json!([{"type":"text","text":stored_text}]).to_string())
         .bind(chrono::Utc::now().to_rfc3339())
         .execute(&st.auth.pool)
         .await;
@@ -1711,21 +975,19 @@ async fn run_send_flow(
     // forwarder lives only for the duration of the call.
     let (setup_tx, mut setup_rx) =
         tokio::sync::mpsc::unbounded_channel::<crate::services::container::lifecycle::SetupEvent>();
-    let setup_sink = sink.clone();
+    let setup_emitter = ctx.emitter.clone();
     let setup_sid = sid.clone();
     let setup_pump = tokio::spawn(async move {
         while let Some(ev) = setup_rx.recv().await {
-            send_json(
-                &setup_sink,
-                json!({
+            setup_emitter
+                .emit(json!({
                     "type": "container_setup",
                     "session_id": setup_sid,
                     "step": ev.step,
                     "detail": ev.detail,
                     "pct": ev.pct,
-                }),
-            )
-            .await;
+                }))
+                .await;
         }
     });
     let agent_cwd = match crate::services::container::lifecycle::ensure_ready(
@@ -1739,11 +1001,9 @@ async fn run_send_flow(
         Ok(Some(marker)) => {
             drop(setup_tx);
             let _ = setup_pump.await;
-            send_json(
-                &sink,
-                json!({ "type": "container_setup_done", "session_id": sid, "error": null }),
-            )
-            .await;
+            ctx.emitter
+                .emit(json!({ "type": "container_setup_done", "session_id": sid, "error": null }))
+                .await;
             marker
         }
         Ok(None) => {
@@ -1763,18 +1023,20 @@ async fn run_send_flow(
             );
             drop(setup_tx);
             let _ = setup_pump.await;
-            send_json(
-                &sink,
-                json!({ "type": "container_setup_done", "session_id": sid, "error": e.to_string() }),
+            ctx.emitter.emit(json!({ "type": "container_setup_done", "session_id": sid, "error": e.to_string() }),
             )
             .await;
-            send_json(
-                &sink,
-                json!({ "type": "error", "session_id": sid, "error": e.to_string() }),
-            )
-            .await;
+            ctx.emitter
+                .emit(json!({ "type": "error", "session_id": sid, "error": e.to_string() }))
+                .await;
             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-            return;
+            return (
+                TurnEnd::Failed {
+                    stage: FailStage::Container,
+                    reason: e.to_string(),
+                },
+                None,
+            );
         }
     };
     // A container's agent keeps its own login, so what it says about signing
@@ -1847,12 +1109,7 @@ async fn run_send_flow(
             // session; claude.rs only adds --permission-prompt-tool when a
             // handler is present.
             if !is_staff {
-                let handler = build_permission_handler(
-                    &permission_session,
-                    &sink,
-                    &sid,
-                    crate::bridges::permission::PromptSource::Claude,
-                );
+                let handler = permission_handler(PromptSource::Claude, &ctx.prompts);
                 st.permission_registry
                     .lock()
                     .await
@@ -1888,14 +1145,18 @@ async fn run_send_flow(
         | "cloudflare-workers-ai" => {
             let pid = session.tool.as_str();
             let Some(spec) = crate::providers::find_provider(pid) else {
-                send_json(
-                    &sink,
-                    json!({"type":"error","session_id":sid,
-                           "error":format!("unknown provider {pid}")}),
-                )
-                .await;
+                ctx.emitter
+                    .emit(json!({"type":"error","session_id":sid,
+                           "error":format!("unknown provider {pid}")}))
+                    .await;
                 guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                return;
+                return (
+                    TurnEnd::Failed {
+                        stage: FailStage::Preparing,
+                        reason: format!("unknown provider {pid}"),
+                    },
+                    None,
+                );
             };
             // Safety-net: the session's model goes out as picked; a session
             // with no model heals to the provider's first baked model, or goes
@@ -1908,14 +1169,18 @@ async fn run_send_flow(
             ) {
                 Some(m) => m,
                 None => {
-                    send_json(
-                        &sink,
-                        json!({"type":"error","session_id":sid,
-                               "error":format!("model is no longer available for {pid}")}),
-                    )
-                    .await;
+                    ctx.emitter
+                        .emit(json!({"type":"error","session_id":sid,
+                               "error":format!("model is no longer available for {pid}")}))
+                        .await;
                     guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                    return;
+                    return (
+                        TurnEnd::Failed {
+                            stage: FailStage::Preparing,
+                            reason: format!("model is no longer available for {pid}"),
+                        },
+                        None,
+                    );
                 }
             };
 
@@ -1950,16 +1215,20 @@ async fn run_send_flow(
                 let workspace = match crate::agentic::Workspace::new(&agent_cwd) {
                     Ok(w) => w,
                     Err(e) => {
-                        send_json(
-                            &sink,
-                            json!({
+                        ctx.emitter
+                            .emit(json!({
                                 "type":"error","session_id":sid,
                                 "error":format!("agentic workspace init failed: {e}")
-                            }),
-                        )
-                        .await;
+                            }))
+                            .await;
                         guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                        return;
+                        return (
+                            TurnEnd::Failed {
+                                stage: FailStage::Preparing,
+                                reason: format!("agentic workspace init failed: {e}"),
+                            },
+                            None,
+                        );
                     }
                 };
                 let mut tool_ctx = crate::bridges::BridgeContext {
@@ -1970,16 +1239,20 @@ async fn run_send_flow(
                     match cloudflare_base_url() {
                         Some(u) => tool_ctx.base_url_override = Some(u),
                         None => {
-                            send_json(
-                                &sink,
-                                json!({
+                            ctx.emitter
+                                .emit(json!({
                                     "type":"error","session_id":sid,
-                                    "error":"Cloudflare not connected — add your account in Settings → Models"
-                                }),
-                            )
-                            .await;
+                                    "error": CLOUDFLARE_NOT_CONNECTED
+                                }))
+                                .await;
                             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                            return;
+                            return (
+                                TurnEnd::Failed {
+                                    stage: FailStage::Preparing,
+                                    reason: CLOUDFLARE_NOT_CONNECTED.to_string(),
+                                },
+                                None,
+                            );
                         }
                     }
                 }
@@ -1993,16 +1266,20 @@ async fn run_send_flow(
                     {
                         Ok(a) => a,
                         Err(e) => {
-                            send_json(
-                                &sink,
-                                json!({
+                            ctx.emitter
+                                .emit(json!({
                                     "type":"error","session_id":sid,
                                     "error":format!("agentic adapter init failed: {e}")
-                                }),
-                            )
-                            .await;
+                                }))
+                                .await;
                             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                            return;
+                            return (
+                                TurnEnd::Failed {
+                                    stage: FailStage::Preparing,
+                                    reason: format!("agentic adapter init failed: {e}"),
+                                },
+                                None,
+                            );
                         }
                     };
                 // System prompt build walks the workspace tree once at
@@ -2085,16 +1362,20 @@ async fn run_send_flow(
                     match cloudflare_base_url() {
                         Some(u) => b.base_url = u,
                         None => {
-                            send_json(
-                                &sink,
-                                json!({
+                            ctx.emitter
+                                .emit(json!({
                                     "type":"error","session_id":sid,
-                                    "error":"Cloudflare not connected — add your account in Settings → Models"
-                                }),
-                            )
-                            .await;
+                                    "error": CLOUDFLARE_NOT_CONNECTED
+                                }))
+                                .await;
                             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                            return;
+                            return (
+                                TurnEnd::Failed {
+                                    stage: FailStage::Preparing,
+                                    reason: CLOUDFLARE_NOT_CONNECTED.to_string(),
+                                },
+                                None,
+                            );
                         }
                     }
                 }
@@ -2150,11 +1431,9 @@ async fn run_send_flow(
             // Live permission dialog only in `default` mode (the one mode ACP
             // routes through on_permission_request); staff sessions skip it.
             if !is_staff && session.permission_mode == "default" {
-                b = b.with_permission_handler(server_rule(build_permission_handler(
-                    &permission_session,
-                    &sink,
-                    &sid,
-                    crate::bridges::permission::PromptSource::Acp,
+                b = b.with_permission_handler(server_rule(permission_handler(
+                    PromptSource::Acp,
+                    &ctx.prompts,
                 )));
             }
             b.system_prompt = with_servers_block(b.system_prompt.take(), &servers_block);
@@ -2221,11 +1500,9 @@ async fn run_send_flow(
                     "never" | "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(server_rule(build_permission_handler(
-                    &permission_session,
-                    &sink,
-                    &sid,
-                    crate::bridges::permission::PromptSource::Codex,
+                b = b.with_permission_handler(server_rule(permission_handler(
+                    PromptSource::Codex,
+                    &ctx.prompts,
                 )));
             }
             AnyBridge::Codex(Arc::new(b))
@@ -2256,11 +1533,9 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(server_rule(build_permission_handler(
-                    &permission_session,
-                    &sink,
-                    &sid,
-                    crate::bridges::permission::PromptSource::Acp,
+                b = b.with_permission_handler(server_rule(permission_handler(
+                    PromptSource::Acp,
+                    &ctx.prompts,
                 )));
             }
             AnyBridge::OpenCode(Arc::new(b))
@@ -2302,11 +1577,9 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(server_rule(build_permission_handler(
-                    &permission_session,
-                    &sink,
-                    &sid,
-                    crate::bridges::permission::PromptSource::Acp,
+                b = b.with_permission_handler(server_rule(permission_handler(
+                    PromptSource::Acp,
+                    &ctx.prompts,
                 )));
             }
             b.system_prompt = with_servers_block(b.system_prompt.take(), &servers_block);
@@ -2338,22 +1611,16 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(server_rule(build_permission_handler(
-                    &permission_session,
-                    &sink,
-                    &sid,
-                    crate::bridges::permission::PromptSource::Acp,
+                b = b.with_permission_handler(server_rule(permission_handler(
+                    PromptSource::Acp,
+                    &ctx.prompts,
                 )));
                 // Cursor's blocking extension methods (ask_question / create_plan)
                 // surface to the renderer through the same per-session round-trip
                 // infrastructure as permissions (see interactive_session).
                 b = b.with_cursor_request_handlers(
-                    Some(build_cursor_question_handler(
-                        &interactive_session,
-                        &sink,
-                        &sid,
-                    )),
-                    Some(build_cursor_plan_handler(&interactive_session, &sink, &sid)),
+                    Some(request_handler(&ctx.prompts, "cursor_ask_question")),
+                    Some(request_handler(&ctx.prompts, "cursor_create_plan")),
                 );
             }
             AnyBridge::Cursor(Arc::new(b))
@@ -2385,11 +1652,9 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(server_rule(build_permission_handler(
-                    &permission_session,
-                    &sink,
-                    &sid,
-                    crate::bridges::permission::PromptSource::Acp,
+                b = b.with_permission_handler(server_rule(permission_handler(
+                    PromptSource::Acp,
+                    &ctx.prompts,
                 )));
             }
             AnyBridge::GrokCli(Arc::new(b))
@@ -2459,12 +1724,10 @@ async fn run_send_flow(
             // The dialog for the modes that can ask; the bypass modes are
             // answered by the bridge without it.
             if !is_staff && !crate::bridges::acp_agent::is_bypass(&session.permission_mode) {
-                b = b.with_permission_handler(server_rule(build_permission_handler(
-                    &permission_session,
-                    &sink,
-                    &sid,
+                b = b.with_permission_handler(server_rule(permission_handler(
                     // Its prompts are translated to Claude Code's tool shapes.
-                    crate::bridges::permission::PromptSource::Claude,
+                    PromptSource::Claude,
+                    &ctx.prompts,
                 )));
             }
             b.system_prompt = with_servers_block(b.system_prompt.take(), servers_block);
@@ -2486,12 +1749,10 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b.permission_handler = Some(server_rule(build_permission_handler(
-                    &permission_session,
-                    &sink,
-                    &sid,
+                b.permission_handler = Some(server_rule(permission_handler(
                     // Pi's own tool names: an unknown shape always asks.
-                    crate::bridges::permission::PromptSource::Claude,
+                    PromptSource::Claude,
+                    &ctx.prompts,
                 )));
             }
             if is_staff {
@@ -2511,14 +1772,18 @@ async fn run_send_flow(
             AnyBridge::Pi(Arc::new(b))
         }
         other => {
-            send_json(
-                &sink,
-                json!({"type":"error","session_id":sid,
-                       "error":format!("tool {other:?} not yet supported (Phase 2)")}),
-            )
-            .await;
+            ctx.emitter
+                .emit(json!({"type":"error","session_id":sid,
+                       "error":format!("tool {other:?} not yet supported (Phase 2)")}))
+                .await;
             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-            return;
+            return (
+                TurnEnd::Failed {
+                    stage: FailStage::Preparing,
+                    reason: format!("tool {other:?} not yet supported"),
+                },
+                None,
+            );
         }
     };
     bridges.lock().await.insert(sid.clone(), any_bridge.clone());
@@ -2681,18 +1946,39 @@ async fn run_send_flow(
         "routing decision applied to bridge context"
     );
 
-    let mut rx = match any_bridge.send_message(&effective_text, bridge_ctx).await {
-        Ok(rx) => rx,
-        Err(e) => {
-            send_json(
-                &sink,
-                json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}),
-            )
+    // Interrupt or Stop may have come while the turn was preparing (a
+    // container pull, a slow routing call): the agent never starts.
+    if ctx.is_interrupted() {
+        ctx.emitter
+            .emit(json!({"type":"status","status":"done"}))
             .await;
+        guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
+        return (TurnEnd::Completed, None);
+    }
+    let mut rx = match any_bridge.send_message(&effective_text, bridge_ctx).await {
+        Ok(rx) => {
+            // Interrupt or Stop may have come while the agent started, and
+            // its abort found nothing running yet: the turn stops it now.
+            if ctx.is_interrupted() {
+                any_bridge.abort().await;
+            }
+            rx
+        }
+        Err(e) => {
+            ctx.emitter
+                .emit(json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}))
+                .await;
             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-            return;
+            return (
+                TurnEnd::Failed {
+                    stage: FailStage::Agent,
+                    reason: format!("spawn failed: {e}"),
+                },
+                None,
+            );
         }
     };
+    ctx.mark_running().await;
     consume_reseed(&st.auth.pool, &session).await;
 
     let mut content: Vec<Value> = Vec::new();
@@ -2722,11 +2008,22 @@ async fn run_send_flow(
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&st.auth.pool)
     .await;
+    // A window that attaches mid-turn learns which row the turn writes to,
+    // and in a follow-up with agent histories, which rows the exchange's
+    // earlier turns stored.
+    let meta = if replayed.is_empty() {
+        json!({"assistant_message_id": assistant_msg_id})
+    } else {
+        json!({"assistant_message_id": assistant_msg_id, "exchange_message_ids": replayed})
+    };
+    ctx.set_meta(meta).await;
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
     // What this turn shows about the agent's sign-in (see below the loop).
     let mut turn_sign_in: Option<bool> = None;
+    // Fleet's turns are read for directives once they end (below).
+    let is_staff_turn = session.title == "Staff Agent";
 
     while let Some(ev) = rx.recv().await {
         // Intercept AuthRequired before serialization: try to open the URL
@@ -2749,6 +2046,41 @@ async fn run_send_flow(
         };
         turn_sign_in = crate::bridges::turn_sign_in(turn_sign_in, &ev);
 
+        // The agentic loop's own permission gate: the question goes into the
+        // session's prompts, whichever window answers it, and the answer
+        // goes back to the gate. The raw frame isn't sent as well.
+        if let (
+            BridgeEvent::PermissionRequest {
+                call_id,
+                tool_name,
+                input,
+            },
+            AnyBridge::Agentic(runner),
+        ) = (&ev, &any_bridge)
+        {
+            let runner = Arc::clone(runner);
+            let call = call_id.clone();
+            let mut fields = serde_json::Map::new();
+            fields.insert("input".into(), input.clone());
+            ctx.prompts
+                .adopt(
+                    PromptSpec {
+                        wire_type: "permission_request".into(),
+                        id: Some(call_id.clone()),
+                        tool_name: tool_name.clone(),
+                        fields,
+                        subject: input.clone(),
+                        auto_key: None,
+                    },
+                    Box::new(move |answer| {
+                        let approved = answer.is_some_and(|a| a["approved"] == true);
+                        runner.resolve_permission(&call, approved);
+                    }),
+                )
+                .await;
+            continue;
+        }
+
         // Forward with session_id injected (renderer demuxes on it).
         let mut payload = ev.to_json();
         if let Value::Object(ref mut m) = payload {
@@ -2762,8 +2094,20 @@ async fn run_send_flow(
                     m.insert("account_id".into(), json!(acc));
                 }
             }
+            // A staff turn that asked for agent histories ends, but the
+            // exchange goes on with them (`HistoryRead`): its last events
+            // say so, and the renderer keeps it streaming.
+            let ends_turn = matches!(&ev, BridgeEvent::Cost { .. })
+                || matches!(&ev, BridgeEvent::Status { status } if status == "done");
+            if ends_turn
+                && is_staff_turn
+                && history_rounds > 0
+                && !crate::services::dispatch::parse_read_agents(&staff_text(&content)).is_empty()
+            {
+                m.insert("continues".into(), json!(true));
+            }
         }
-        send_json(&sink, payload).await;
+        ctx.emitter.emit(payload).await;
 
         match &ev {
             BridgeEvent::Init {
@@ -2902,23 +2246,28 @@ async fn run_send_flow(
     // raw [[DISPATCH:…]] / [[STOP:…]] / [[RESTART:…]] / [[READ_AGENT:…]]
     // syntax. Token side-effects (target user-msg insertion, target
     // bridge spawn, ack/result WS events) happen inline so the
-    // renderer's pending dispatch card resolves visibly.
-    let is_staff = session.title == "Staff Agent";
-    if is_staff {
-        let full_text = content
-            .iter()
-            .filter_map(|b| {
-                if b.get("type").and_then(|x| x.as_str()) == Some("text") {
-                    b.get("text").and_then(|x| x.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("");
+    // renderer's pending dispatch card resolves visibly. The histories a
+    // READ_AGENT asks for are read here and returned for the follow-up turn.
+    let mut history: Option<HistoryRead> = None;
+    if is_staff_turn {
+        let full_text = staff_text(&content);
         if !full_text.is_empty() {
-            handle_staff_dispatch_tokens(&st, &sink, &sid, session.user_id.as_deref(), &full_text)
-                .await;
+            handle_staff_dispatch_tokens(
+                &st,
+                &ctx.emitter,
+                &sid,
+                session.user_id.as_deref(),
+                &full_text,
+            )
+            .await;
+            history = read_agent_histories(
+                &st.auth.pool,
+                &sid,
+                session.user_id.as_deref(),
+                &full_text,
+                history_rounds,
+            )
+            .await;
             // Strip every token from each text block so the persisted
             // assistant message + the user-visible bubble stay clean.
             for b in content.iter_mut() {
@@ -3088,13 +2437,72 @@ async fn run_send_flow(
             );
         }
     }
+    if history.is_some() {
+        // The follow-up's replay shows this answer again.
+        replayed.push(assistant_msg_id);
+    }
+    (TurnEnd::Completed, history)
+}
+
+/// The histories a staff turn asked for with `[[READ_AGENT:id|N]]`, for
+/// the follow-up turn that answers with them. None when it asked for none,
+/// or when the message's follow-ups are used up (`rounds` is zero). Like a
+/// dispatch, a read names only the staff user's own sessions: the id is
+/// the model's output.
+async fn read_agent_histories(
+    pool: &sqlx::SqlitePool,
+    staff_sid: &str,
+    staff_user_id: Option<&str>,
+    text: &str,
+    rounds: u32,
+) -> Option<HistoryRead> {
+    let reads = crate::services::dispatch::parse_read_agents(text);
+    if reads.is_empty() {
+        return None;
+    }
+    if rounds == 0 {
+        tracing::warn!(
+            target: "fleet-backend",
+            session_id = %staff_sid,
+            "READ_AGENT ignored: this message's history reads are used up"
+        );
+        return None;
+    }
+    let mut session_ids: Vec<String> = Vec::with_capacity(reads.len());
+    let mut blocks: Vec<String> = Vec::with_capacity(reads.len());
+    for r in reads {
+        if session_ids.contains(&r.target_id) {
+            continue;
+        }
+        let owner: Option<(Option<String>,)> =
+            sqlx::query_as("SELECT user_id FROM sessions WHERE id = ?")
+                .bind(&r.target_id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
+        let allowed = match (owner, staff_user_id) {
+            (Some((owner,)), Some(uid)) => owner.as_deref().is_none_or(|o| o == uid),
+            _ => false,
+        };
+        let block = if allowed {
+            inject_agent_context(pool, &r.target_id, i64::from(r.limit.min(50))).await
+        } else {
+            format!("[No agent {} in your fleet]", r.target_id)
+        };
+        blocks.push(block);
+        session_ids.push(r.target_id);
+    }
+    Some(HistoryRead {
+        session_ids,
+        block: blocks.join("\n\n"),
+    })
 }
 
 /// Process every dispatch-style token the staff agent emitted in its
-/// assistant text. Faithful with `chat.py:2682-2793`:
-///   • `[[READ_AGENT:id|N]]` — fetch N recent target messages, persist
-///     them as a synthetic user msg on the staff session so the next
-///     turn carries the context. Emits `agent_context_injected`.
+/// assistant text. Faithful with `chat.py:2682-2793`, but for
+/// `[[READ_AGENT:id|N]]`, which [`read_agent_histories`] answers with a
+/// follow-up turn:
 ///   • `[[DISPATCH:id|task]]` — ownership-check, persist user msg on
 ///     target, spawn the target's bridge in the background, emit
 ///     `dispatch_ack` immediately and `dispatch_result` on completion.
@@ -3102,13 +2510,13 @@ async fn run_send_flow(
 ///     `agent_stopped` / `agent_restarted`.
 async fn handle_staff_dispatch_tokens(
     st: &AppState,
-    sink: &Sink,
+    emitter: &Emitter,
     staff_sid: &str,
     staff_user_id: Option<&str>,
     text: &str,
 ) {
     use crate::services::dispatch::{
-        parse_dispatches, parse_read_agents, parse_remember_user, parse_restarts, parse_stops,
+        parse_dispatches, parse_remember_user, parse_restarts, parse_stops,
     };
 
     // ── REMEMBER_USER ── persist durable personal facts the user shared, so
@@ -3127,41 +2535,6 @@ async fn handle_staff_dispatch_tokens(
                 4,
                 "explicit",
             )
-            .await;
-        }
-    }
-
-    // ── READ_AGENT ──
-    let read_matches = parse_read_agents(text);
-    if !read_matches.is_empty() {
-        let mut context_parts: Vec<String> = Vec::with_capacity(read_matches.len());
-        let mut session_ids: Vec<String> = Vec::with_capacity(read_matches.len());
-        for r in &read_matches {
-            let limit = r.limit.min(50) as i64;
-            let block = inject_agent_context(&st.auth.pool, &r.target_id, limit).await;
-            context_parts.push(block);
-            session_ids.push(r.target_id.clone());
-        }
-        if !context_parts.is_empty() {
-            let injected = context_parts.join("\n\n");
-            send_json(
-                sink,
-                json!({
-                    "type": "agent_context_injected",
-                    "session_ids": session_ids,
-                }),
-            )
-            .await;
-            let _ = sqlx::query(
-                "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
-                 VALUES (?,?,?,?,0.0,?)",
-            )
-            .bind(uuid::Uuid::new_v4().to_string())
-            .bind(staff_sid)
-            .bind("user")
-            .bind(json!([{"type":"text","text":injected}]).to_string())
-            .bind(chrono::Utc::now().to_rfc3339())
-            .execute(&st.auth.pool)
             .await;
         }
     }
@@ -3197,9 +2570,8 @@ async fn handle_staff_dispatch_tokens(
         };
         if !allowed {
             let display = d.target_id.chars().take(8).collect::<String>();
-            send_json(
-                sink,
-                json!({
+            emitter
+                .emit(json!({
                     "type": "dispatch_result",
                     // The renderer routes frames by session_id and drops
                     // those without one.
@@ -3208,9 +2580,8 @@ async fn handle_staff_dispatch_tokens(
                     "task": d.task,
                     "success": false,
                     "summary": format!("Agent `{display}...` is not yours."),
-                }),
-            )
-            .await;
+                }))
+                .await;
             continue;
         }
         let Some(target) = target else { continue };
@@ -3219,18 +2590,16 @@ async fn handle_staff_dispatch_tokens(
             None => Err("permission clamp: the staff session could not be read".to_string()),
         };
         if let Err(why) = clamp {
-            send_json(
-                sink,
-                json!({
+            emitter
+                .emit(json!({
                     "type": "dispatch_result",
                     "session_id": staff_sid,
                     "target_id": target.id,
                     "task": d.task,
                     "success": false,
                     "summary": why,
-                }),
-            )
-            .await;
+                }))
+                .await;
             continue;
         }
 
@@ -3262,21 +2631,22 @@ async fn handle_staff_dispatch_tokens(
         // viewers (if any) render the task as a user bubble + start
         // the "Thinking…" indicator while the bridge spins up.
         // Faithful with chat.py:967-972.
-        st.sm.send_to_session_ws(
-            &target.id,
-            json!({
-                "type": "dispatch_incoming",
-                "session_id": target.id,
-                "text": full_task,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
-            }),
-        );
+        st.session_rt
+            .publish(
+                &target.id,
+                json!({
+                    "type": "dispatch_incoming",
+                    "session_id": target.id,
+                    "text": full_task,
+                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                }),
+            )
+            .await;
 
         // Ack staff immediately so the pending card flips to "dispatched".
         let display = target.id.chars().take(8).collect::<String>();
-        send_json(
-            sink,
-            json!({
+        emitter
+            .emit(json!({
                 "type": "dispatch_ack",
                 // session_id is the renderer's WS-demux routing key —
                 // without it the staff chat-store never sees this ack
@@ -3286,9 +2656,8 @@ async fn handle_staff_dispatch_tokens(
                 "task": d.task,
                 "success": true,
                 "message": format!("Task dispatched to agent `{display}...`"),
-            }),
-        )
-        .await;
+            }))
+            .await;
 
         // Set the target's ancestry chain (staff is the root, so
         // chain becomes [staff_sid] — sub-dispatches the target issues
@@ -3315,6 +2684,7 @@ async fn handle_staff_dispatch_tokens(
 
         let pool = st.auth.pool.clone();
         let sm = st.sm;
+        let rt = st.session_rt.clone();
         let run = DispatchRun {
             caller_sid: staff_sid.to_string(),
             target: target.clone(),
@@ -3326,7 +2696,7 @@ async fn handle_staff_dispatch_tokens(
             requester: crate::services::dispatch_exec::Requester::Agent,
         };
         tokio::spawn(async move {
-            run_dispatched_task(pool, sm, run).await;
+            run_dispatched_task(pool, sm, rt, run).await;
         });
     }
 
@@ -3342,6 +2712,15 @@ async fn handle_staff_dispatch_tokens(
         let mut resolved = crate::services::spawn::resolve(&raw, &known);
         if resolved.spec.tool.is_none() {
             resolved.spec.tool = Some(crate::services::spawn::auto_pick_tool(st).await);
+        }
+        // Fleet named no mode: the agent starts in the one the user picked
+        // for Fleet's agents (`fleet_agent_mode`), as its provider names it.
+        if resolved.spec.permission_mode.is_none() {
+            resolved.spec.permission_mode = resolved
+                .spec
+                .tool
+                .as_deref()
+                .and_then(crate::services::fleet_agent_mode::spawn_mode);
         }
         if resolved.spec.first_task.is_none() {
             resolved.spec.first_task =
@@ -3370,9 +2749,8 @@ async fn handle_staff_dispatch_tokens(
             None => Err("permission clamp: the staff session could not be read".to_string()),
         };
         if let Err(why) = clamp {
-            send_json(
-                sink,
-                json!({
+            emitter
+                .emit(json!({
                     "type": "spawn_form",
                     "session_id": staff_sid,
                     "request_id": request_id,
@@ -3381,9 +2759,8 @@ async fn handle_staff_dispatch_tokens(
                     "draft": resolved.spec,
                     "gaps": resolved.gaps,
                     "error": why,
-                }),
-            )
-            .await;
+                }))
+                .await;
             continue;
         }
         if resolved.gaps.is_empty() {
@@ -3397,9 +2774,8 @@ async fn handle_staff_dispatch_tokens(
             .await
             {
                 Ok(session) => {
-                    send_json(
-                        sink,
-                        json!({
+                    emitter
+                        .emit(json!({
                             "type": "spawn_form",
                             "session_id": staff_sid,
                             "request_id": request_id,
@@ -3408,14 +2784,12 @@ async fn handle_staff_dispatch_tokens(
                             "gaps": [],
                             "created_session_id": session.id,
                             "title": session.title,
-                        }),
-                    )
-                    .await;
+                        }))
+                        .await;
                 }
                 Err(e) => {
-                    send_json(
-                        sink,
-                        json!({
+                    emitter
+                        .emit(json!({
                             "type": "spawn_form",
                             "session_id": staff_sid,
                             "request_id": request_id,
@@ -3423,28 +2797,37 @@ async fn handle_staff_dispatch_tokens(
                             "draft": resolved.spec,
                             "gaps": [],
                             "error": e.to_string(),
-                        }),
-                    )
-                    .await;
+                        }))
+                        .await;
                 }
             }
         } else {
-            send_json(
-                sink,
-                json!({
+            emitter
+                .emit(json!({
                     "type": "spawn_form",
                     "session_id": staff_sid,
                     "request_id": request_id,
                     "status": "pending",
                     "draft": resolved.spec,
                     "gaps": resolved.gaps,
-                }),
-            )
-            .await;
+                }))
+                .await;
         }
     }
 
     // ── STOP / RESTART ──
+    // Untrusted model output names the target, so the owner rule of the
+    // dispatches applies: only a session of the staff session's own user (or
+    // an unowned one) is stopped, and any other is skipped without a word.
+    // The staff session itself is skipped too: its own turn is the one
+    // running this, and would wait on its own end.
+    let may_stop = |target: &Session| {
+        target.id != staff_sid
+            && match staff_user_id {
+                Some(uid) => target.user_id.as_deref().is_none_or(|tu| tu == uid),
+                None => true,
+            }
+    };
     for stop_id in parse_stops(text) {
         if let Ok(Some(target)) =
             sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
@@ -3452,16 +2835,17 @@ async fn handle_staff_dispatch_tokens(
                 .fetch_optional(&st.auth.pool)
                 .await
         {
-            let _ = st.sm.stop_session(&st.auth.pool, &stop_id).await;
-            send_json(
-                sink,
-                json!({
+            if !may_stop(&target) {
+                continue;
+            }
+            let _ = crate::services::session_runtime::stop_session(st, &stop_id).await;
+            emitter
+                .emit(json!({
                     "type": "agent_stopped",
                     "target_id": stop_id,
                     "name": target.title,
-                }),
-            )
-            .await;
+                }))
+                .await;
         }
     }
     for restart_id in parse_restarts(text) {
@@ -3471,27 +2855,29 @@ async fn handle_staff_dispatch_tokens(
                 .fetch_optional(&st.auth.pool)
                 .await
         {
-            let _ = st.sm.stop_session(&st.auth.pool, &restart_id).await;
+            if !may_stop(&target) {
+                continue;
+            }
+            let _ = crate::services::session_runtime::stop_session(st, &restart_id).await;
             let _ = st
                 .sm
                 .update_status(&st.auth.pool, &restart_id, "idle")
                 .await;
-            send_json(
-                sink,
-                json!({
+            emitter
+                .emit(json!({
                     "type": "agent_restarted",
                     "target_id": restart_id,
                     "name": target.title,
-                }),
-            )
-            .await;
+                }))
+                .await;
         }
     }
 }
 
 /// Fetch the most-recent `limit` messages for `target_id` and format
-/// them as a single text block the staff session can prepend to its
-/// next turn. Faithful with `chat.py::_inject_agent_context`.
+/// them as a single text block, for the follow-up turn that gives the
+/// staff agent what it read ([`read_agent_histories`]). Faithful with
+/// `chat.py::_inject_agent_context`.
 async fn inject_agent_context(pool: &sqlx::SqlitePool, target_id: &str, limit: i64) -> String {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT role, content FROM messages WHERE session_id = ? \
@@ -3588,7 +2974,7 @@ struct DispatchedTask<'a> {
 }
 
 /// Background task: run the target's bridge with `task` and emit a
-/// `dispatch_result` on the staff session's broadcast channel when
+/// `dispatch_result` to the staff session through the session runtime when
 /// done (success or failure). Faithful with `_run_agent_task` minus
 /// the budget gate (Phase 3) and the dispatch-chain depth check.
 /// Internal alias used by `routers::internal::dispatch` so the loopback
@@ -3599,6 +2985,7 @@ struct DispatchedTask<'a> {
 pub(crate) async fn run_dispatched_task_internal(
     pool: sqlx::SqlitePool,
     sm: &'static crate::session_manager::SessionManager,
+    rt: Arc<Supervisor>,
     run: DispatchRun,
 ) {
     // The MCP `dispatch_to_agent` path (a non-staff agent dispatching a
@@ -3610,7 +2997,7 @@ pub(crate) async fn run_dispatched_task_internal(
     // the chat already shows this via the dispatch_to_agent tool row, so it
     // creates the sub-agent task WITHOUT a duplicate "Dispatching…" chat
     // bubble.
-    sm.send_to_session_ws(
+    rt.publish(
         &run.caller_sid,
         json!({
             "type": "dispatch_ack",
@@ -3621,8 +3008,9 @@ pub(crate) async fn run_dispatched_task_internal(
             "tool_card": true,
             "message": "Dispatched",
         }),
-    );
-    run_dispatched_task(pool, sm, run).await
+    )
+    .await;
+    run_dispatched_task(pool, sm, rt, run).await
 }
 
 /// Hard wall-clock cap on a single dispatched run. Matches the Python
@@ -3634,12 +3022,20 @@ pub(crate) async fn run_dispatched_task_internal(
 /// hung subprocess) and the user is better served by a clean failure.
 const DISPATCH_TIMEOUT_SECS: u64 = 12 * 60;
 
+/// What a dispatch's caller is told when a Stop ended the run before its
+/// agent started.
+const STOPPED_BEFORE_START: &str = "The agent was stopped before the task started.";
+
 async fn run_dispatched_task(
     pool: sqlx::SqlitePool,
     sm: &'static crate::session_manager::SessionManager,
+    rt: Arc<Supervisor>,
     run: DispatchRun,
 ) {
-    if !admit_dispatch(&pool, sm, run.dispatched()).await {
+    // A Stop of the target from here on ends the run, also one that comes
+    // before the run joins the session's queue.
+    let stops_at_accept = crate::services::session_runtime::stops_of(&run.target.id);
+    if !admit_dispatch(&pool, sm, &rt, run.dispatched()).await {
         return;
     }
     // The task's message stays on the target from here on, unless the run
@@ -3662,7 +3058,7 @@ async fn run_dispatched_task(
     // the target was previously stopped/error so the renderer can
     // explain the longer-than-usual cold-start.
     let auto_woken = matches!(target.status.as_str(), "stopped" | "error" | "idle");
-    sm.send_to_session_ws(
+    rt.publish(
         &staff_sid,
         json!({
             "type": "dispatch_progress",
@@ -3671,7 +3067,8 @@ async fn run_dispatched_task(
             "phase": "received",
             "auto_woken": auto_woken,
         }),
-    );
+    )
+    .await;
 
     // ── Pre-flight budget gate (parity with chat.py:1071-1076) ──
     // Refuse outright when the target's budget cap is exhausted, so
@@ -3679,7 +3076,7 @@ async fn run_dispatched_task(
     // last expensive turn. Emit a dispatch_result with a clear summary
     // so the caller's pending card resolves with the real reason.
     if let Some(limit) = target.budget_limit {
-        if target.budget_used >= limit {
+        if let Some(summary) = budget_exhausted(&target) {
             tracing::warn!(
                 target: "dispatch",
                 session_id = %target_id,
@@ -3688,15 +3085,63 @@ async fn run_dispatched_task(
                 limit = limit,
                 "dispatch refused: budget exhausted",
             );
-            let summary = format!(
-                "Budget exhausted: ${:.2} of ${:.2} used. Raise the cap on the target agent to retry.",
-                target.budget_used, limit
-            );
-            fail_dispatch(&pool, sm, &staff_sid, &target, &task_for_card, &summary).await;
+            fail_dispatch(
+                &pool,
+                sm,
+                &rt,
+                &staff_sid,
+                &target,
+                &task_for_card,
+                &summary,
+            )
+            .await;
             return;
         }
     }
 
+    // The session's turn: the run waits here for a send's turn to end, and
+    // no send's turn starts while it runs. It is taken before the run reads
+    // the target to get ready, so what a send changed meanwhile (a
+    // compaction, the agent's mode or model) is what the run sees. Interrupt
+    // and Stop end it by aborting its bridge once it has one, and the stream
+    // loop below stops at once; before that, the run sees `halted` and starts
+    // nothing.
+    let halted = Arc::new(AtomicBool::new(false));
+    let halt = Arc::new(Notify::new());
+    let started: Arc<std::sync::OnceLock<AnyBridge>> = Arc::default();
+    let interrupt: InterruptFn = {
+        let started = Arc::clone(&started);
+        let halted = Arc::clone(&halted);
+        let halt = Arc::clone(&halt);
+        Arc::new(move || {
+            let started = Arc::clone(&started);
+            let halted = Arc::clone(&halted);
+            let halt = Arc::clone(&halt);
+            Box::pin(async move {
+                halted.store(true, Ordering::SeqCst);
+                halt.notify_one();
+                if let Some(bridge) = started.get() {
+                    bridge.abort().await;
+                }
+            })
+        })
+    };
+    let ext = rt.begin_external_turn(&target_id, interrupt).await;
+    if ext.is_ended() || crate::services::session_runtime::stops_of(&target_id) != stops_at_accept {
+        // Stopped while it waited, or before it joined the session's queue,
+        // or the session takes no turn any more (archived or deleted):
+        // nothing runs, and whoever stopped it set the status.
+        let dispatched = DispatchedTask {
+            caller_sid: &staff_sid,
+            target: &target,
+            task_for_card: &task_for_card,
+            task_message_id: &task_message_id,
+            requester,
+        };
+        report_dispatch_without_a_turn(&pool, sm, &rt, dispatched, STOPPED_BEFORE_START).await;
+        ext.finish(TurnEnd::Completed).await;
+        return;
+    }
     // Admission control: cap how many dispatched / spawned / delegated agent
     // CLI turns run at once, on every dispatch path (staff `[[DISPATCH]]`
     // tokens call this directly, so a permit taken only in the MCP/spawn
@@ -3705,8 +3150,16 @@ async fn run_dispatched_task(
     // WAITS here for a slot instead of launching its 150-400 MB CLI at once
     // and OOM-ing a low-RAM box. Held across the whole turn. The user's own
     // foreground turn (run_send_flow) is intentionally NOT gated.
-    let _permit = crate::services::admission::acquire_agent_permit().await;
-    // The guard admitted the run before that wait, which can be a long one:
+    //
+    // It is taken once the run holds its session's turn, so runs waiting for
+    // a busy session hold no slot and can't keep a run to an idle one
+    // waiting. A Stop meanwhile ends the wait, and the run then sees
+    // `halted` and starts nothing.
+    let _permit = tokio::select! {
+        permit = crate::services::admission::acquire_agent_permit() => permit,
+        () = halt.notified() => None,
+    };
+    // The guard admitted the run before those waits, which can be long ones:
     // it is asked again, and the turn goes on with the row as it is now.
     let dispatched = DispatchedTask {
         caller_sid: &staff_sid,
@@ -3716,8 +3169,9 @@ async fn run_dispatched_task(
         requester,
     };
     let Some(target) =
-        admit_after_the_wait(&pool, sm, dispatched, guard::shared_listing(&pool)).await
+        admit_after_the_wait(&pool, sm, &rt, dispatched, guard::shared_listing(&pool)).await
     else {
+        ext.finish(TurnEnd::Completed).await;
         return;
     };
 
@@ -3756,7 +3210,21 @@ async fn run_dispatched_task(
                 "dispatch: container provisioning failed: {e}"
             );
             let summary = format!("The agent's container couldn't be started: {e}");
-            fail_dispatch(&pool, sm, &staff_sid, &target, &task_for_card, &summary).await;
+            fail_dispatch(
+                &pool,
+                sm,
+                &rt,
+                &staff_sid,
+                &target,
+                &task_for_card,
+                &summary,
+            )
+            .await;
+            ext.finish(TurnEnd::Failed {
+                stage: FailStage::Container,
+                reason: summary,
+            })
+            .await;
             return;
         }
     };
@@ -3781,6 +3249,19 @@ async fn run_dispatched_task(
     let dispatch_rule = |handler: crate::bridges::permission::PermissionHandler| {
         crate::bridges::permission::apply_server_rule(handler, target_servers.clone(), target_plan)
     };
+    // A dispatched turn's prompts are the target session's, as a window
+    // turn's are: they reach every window subscribed to it (its own view and
+    // the Fleet map), under the same conditions as in a window.
+    let turn_prompts = crate::services::dispatch_prompts::TurnPrompts::default();
+    let _ = turn_prompts.set(ext.prompts());
+    let ask = |source| {
+        crate::services::dispatch_prompts::handler(rt.clone(), &target_id, &turn_prompts, source)
+    };
+    // The permission endpoint finds a dispatched Claude turn's handler while
+    // this lives: from here, where the run holds the session's turn, until
+    // just before it lets go of it, so it never takes the place of another
+    // turn's handler.
+    let mut claude_prompts = None;
     let any_bridge: AnyBridge = match target.tool.as_str() {
         "claude-code" => {
             let mut b = claude_bridge_for(&target, target_cwd.clone());
@@ -3792,11 +3273,11 @@ async fn run_dispatched_task(
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
             // A dispatched turn asks the windows subscribed to the session.
-            b = b.with_permission_handler(crate::services::dispatch_prompts::handler(
-                sm,
-                &target_id,
-                crate::bridges::permission::PromptSource::Claude,
+            let handler = ask(PromptSource::Claude);
+            claude_prompts = Some(crate::services::dispatch_prompts::register_claude(
+                &target_id, &handler,
             ));
+            b = b.with_permission_handler(handler);
             AnyBridge::Claude(std::sync::Arc::new(b))
         }
         "openai"
@@ -3813,7 +3294,21 @@ async fn run_dispatched_task(
             let pid = target.tool.as_str();
             let Some(spec) = crate::providers::find_provider(pid) else {
                 let summary = format!("Cannot dispatch: no provider `{pid}` is available.");
-                fail_dispatch(&pool, sm, &staff_sid, &target, &task_for_card, &summary).await;
+                fail_dispatch(
+                    &pool,
+                    sm,
+                    &rt,
+                    &staff_sid,
+                    &target,
+                    &task_for_card,
+                    &summary,
+                )
+                .await;
+                ext.finish(TurnEnd::Failed {
+                    stage: FailStage::Preparing,
+                    reason: summary,
+                })
+                .await;
                 return;
             };
             let model = target.model_name.clone().unwrap_or_else(|| {
@@ -3834,8 +3329,13 @@ async fn run_dispatched_task(
                     None => {
                         let summary =
                             "Cannot dispatch: Cloudflare Workers AI has no account ID set.";
-                        fail_dispatch(&pool, sm, &staff_sid, &target, &task_for_card, summary)
+                        fail_dispatch(&pool, sm, &rt, &staff_sid, &target, &task_for_card, summary)
                             .await;
+                        ext.finish(TurnEnd::Failed {
+                            stage: FailStage::Preparing,
+                            reason: summary.to_owned(),
+                        })
+                        .await;
                         return;
                     }
                 }
@@ -3878,13 +3378,7 @@ async fn run_dispatched_task(
             }
             b.system_prompt = with_servers_block(b.system_prompt.take(), &servers_block);
             if target.permission_mode == "default" {
-                b = b.with_permission_handler(dispatch_rule(
-                    crate::services::dispatch_prompts::handler(
-                        sm,
-                        &target_id,
-                        crate::bridges::permission::PromptSource::Acp,
-                    ),
-                ));
+                b = b.with_permission_handler(dispatch_rule(ask(PromptSource::Acp)));
             }
             AnyBridge::Kimi(std::sync::Arc::new(b))
         }
@@ -3903,13 +3397,7 @@ async fn run_dispatched_task(
                 target.permission_mode.as_str(),
                 "never" | "bypassPermissions" | "dontAsk"
             ) {
-                b = b.with_permission_handler(dispatch_rule(
-                    crate::services::dispatch_prompts::handler(
-                        sm,
-                        &target_id,
-                        crate::bridges::permission::PromptSource::Codex,
-                    ),
-                ));
+                b = b.with_permission_handler(dispatch_rule(ask(PromptSource::Codex)));
             }
             AnyBridge::Codex(std::sync::Arc::new(b))
         }
@@ -3931,13 +3419,7 @@ async fn run_dispatched_task(
                 target.permission_mode.as_str(),
                 "bypassPermissions" | "dontAsk"
             ) {
-                b = b.with_permission_handler(dispatch_rule(
-                    crate::services::dispatch_prompts::handler(
-                        sm,
-                        &target_id,
-                        crate::bridges::permission::PromptSource::Acp,
-                    ),
-                ));
+                b = b.with_permission_handler(dispatch_rule(ask(PromptSource::Acp)));
             }
             AnyBridge::OpenCode(std::sync::Arc::new(b))
         }
@@ -3963,13 +3445,7 @@ async fn run_dispatched_task(
                 target.permission_mode.as_str(),
                 "bypassPermissions" | "dontAsk"
             ) {
-                b = b.with_permission_handler(dispatch_rule(
-                    crate::services::dispatch_prompts::handler(
-                        sm,
-                        &target_id,
-                        crate::bridges::permission::PromptSource::Acp,
-                    ),
-                ));
+                b = b.with_permission_handler(dispatch_rule(ask(PromptSource::Acp)));
             }
             AnyBridge::Hermes(std::sync::Arc::new(b))
         }
@@ -3991,13 +3467,7 @@ async fn run_dispatched_task(
                 target.permission_mode.as_str(),
                 "bypassPermissions" | "dontAsk"
             ) {
-                b = b.with_permission_handler(dispatch_rule(
-                    crate::services::dispatch_prompts::handler(
-                        sm,
-                        &target_id,
-                        crate::bridges::permission::PromptSource::Acp,
-                    ),
-                ));
+                b = b.with_permission_handler(dispatch_rule(ask(PromptSource::Acp)));
             }
             AnyBridge::Cursor(std::sync::Arc::new(b))
         }
@@ -4019,13 +3489,7 @@ async fn run_dispatched_task(
                 target.permission_mode.as_str(),
                 "bypassPermissions" | "dontAsk"
             ) {
-                b = b.with_permission_handler(dispatch_rule(
-                    crate::services::dispatch_prompts::handler(
-                        sm,
-                        &target_id,
-                        crate::bridges::permission::PromptSource::Acp,
-                    ),
-                ));
+                b = b.with_permission_handler(dispatch_rule(ask(PromptSource::Acp)));
             }
             AnyBridge::GrokCli(std::sync::Arc::new(b))
         }
@@ -4092,13 +3556,9 @@ async fn run_dispatched_task(
             }
             b.system_prompt = with_servers_block(b.system_prompt.take(), servers_block);
             if !crate::bridges::acp_agent::is_bypass(&target.permission_mode) {
-                b = b.with_permission_handler(dispatch_rule(
-                    crate::services::dispatch_prompts::handler(
-                        sm,
-                        &target_id,
-                        crate::bridges::permission::PromptSource::Acp,
-                    ),
-                ));
+                // Its prompts are translated to Claude Code's tool shapes, as
+                // in a window.
+                b = b.with_permission_handler(dispatch_rule(ask(PromptSource::Claude)));
             }
             AnyBridge::AcpAgent(std::sync::Arc::new(b))
         }
@@ -4130,7 +3590,7 @@ async fn run_dispatched_task(
             )
             .await;
             sm.clear_dispatch_chain(&target_id);
-            sm.send_to_session_ws(
+            rt.publish(
                 &staff_sid,
                 json!({
                     "type": "dispatch_result",
@@ -4142,7 +3602,13 @@ async fn run_dispatched_task(
                     "success": false,
                     "summary": summary,
                 }),
-            );
+            )
+            .await;
+            ext.finish(TurnEnd::Failed {
+                stage: FailStage::Preparing,
+                reason: summary,
+            })
+            .await;
             return;
         }
     };
@@ -4150,7 +3616,7 @@ async fn run_dispatched_task(
     // Phase 2: starting — bridge is about to spawn. Auto-woken flag
     // surfaces in the staff card so the renderer can show a "waking
     // up…" subtitle on previously-stopped agents.
-    sm.send_to_session_ws(
+    rt.publish(
         &staff_sid,
         json!({
             "type": "dispatch_progress",
@@ -4159,7 +3625,8 @@ async fn run_dispatched_task(
             "phase": "starting",
             "auto_woken": auto_woken,
         }),
-    );
+    )
+    .await;
 
     // Routing-aware bridge context: when the orchestrator picked a tier
     // for this dispatch, `routing_res.model` is non-empty and
@@ -4200,6 +3667,22 @@ async fn run_dispatched_task(
         proxy_header_count = bridge_ctx.extra_headers.len(),
         "routing decision applied to dispatched bridge context"
     );
+    // Interrupt and Stop abort this bridge from here on. One that came while
+    // the run got ready ends it before the agent starts.
+    let _ = started.set(any_bridge.clone());
+    if halted.load(Ordering::SeqCst) {
+        let dispatched = DispatchedTask {
+            caller_sid: &staff_sid,
+            target: &target,
+            task_for_card: &task_for_card,
+            task_message_id: &task_message_id,
+            requester,
+        };
+        report_dispatch_without_a_turn(&pool, sm, &rt, dispatched, STOPPED_BEFORE_START).await;
+        drop(claude_prompts);
+        ext.finish(TurnEnd::Completed).await;
+        return;
+    }
     let task_for_agent = if announces_servers_in_message(&target.tool) {
         announce_servers(
             sm,
@@ -4213,6 +3696,11 @@ async fn run_dispatched_task(
     };
     let mut rx = match any_bridge.send_message(&task_for_agent, bridge_ctx).await {
         Ok(rx) => {
+            // One that came while the agent started may have found nothing
+            // to abort yet.
+            if halted.load(Ordering::SeqCst) {
+                any_bridge.abort().await;
+            }
             consume_reseed(&pool, &target).await;
             rx
         }
@@ -4230,7 +3718,7 @@ async fn run_dispatched_task(
             )
             .await;
             sm.clear_dispatch_chain(&target_id);
-            sm.send_to_session_ws(
+            rt.publish(
                 &staff_sid,
                 json!({
                     "type": "dispatch_result",
@@ -4242,16 +3730,23 @@ async fn run_dispatched_task(
                     "summary": summary,
                     "project_path": target.project_path,
                 }),
-            );
+            )
+            .await;
+            drop(claude_prompts);
+            ext.finish(TurnEnd::Failed {
+                stage: FailStage::Agent,
+                reason: summary,
+            })
+            .await;
             return;
         }
     };
 
     // Accumulate target assistant content. Same loop shape as the
     // primary run_send_flow but without the live WS forwarding to a
-    // staff sink — the target's own viewers (if any) get updates via
-    // the session_manager broadcast channel that the WS handler
-    // already subscribes for.
+    // staff turn — the target's own viewers (if any) get updates
+    // through the session runtime, which every connection that follows
+    // the target forwards.
     let mut content: Vec<Value> = Vec::new();
     let mut usage = Value::Null;
     let mut cost_usd = 0.0_f64;
@@ -4292,13 +3787,22 @@ async fn run_dispatched_task(
     let stream_result = tokio::time::timeout(
         std::time::Duration::from_secs(DISPATCH_TIMEOUT_SECS),
         async {
-            while let Some(ev) = rx.recv().await {
+            loop {
+                // An Interrupt or a Stop ends the run here, whether or not
+                // the aborted bridge still has something to say.
+                let ev = tokio::select! {
+                    ev = rx.recv() => ev,
+                    () = halt.notified() => None,
+                };
+                let Some(ev) = ev else {
+                    break;
+                };
                 // First real event from the bridge → flip the pending
                 // card's phase badge to "running" so the user knows
                 // the agent is actively producing output.
                 if !running_emitted {
                     running_emitted = true;
-                    sm.send_to_session_ws(
+                    rt.publish(
                         &staff_sid,
                         json!({
                             "type": "dispatch_progress",
@@ -4306,7 +3810,8 @@ async fn run_dispatched_task(
                             "target_id": target_id,
                             "phase": "running",
                         }),
-                    );
+                    )
+                    .await;
                 }
 
                 // Mirror the target's stream live to any viewer of
@@ -4337,7 +3842,7 @@ async fn run_dispatched_task(
                 if let Value::Object(ref mut m) = payload {
                     m.insert("session_id".into(), json!(target_id));
                 }
-                sm.send_to_session_ws(&target_id, payload);
+                rt.publish(&target_id, payload).await;
 
                 // Mirror high-signal events to the STAFF session as
                 // `dispatch_stream` so the pending card surfaces a
@@ -4345,7 +3850,7 @@ async fn run_dispatched_task(
                 // (faithful with chat.py's dispatch_stream emit).
                 match &ev {
                     BridgeEvent::MessageDelta { text } => {
-                        sm.send_to_session_ws(
+                        rt.publish(
                             &staff_sid,
                             json!({
                                 "type": "dispatch_stream",
@@ -4354,10 +3859,11 @@ async fn run_dispatched_task(
                                 "kind": "message_delta",
                                 "text": text,
                             }),
-                        );
+                        )
+                        .await;
                     }
                     BridgeEvent::Thinking { text } => {
-                        sm.send_to_session_ws(
+                        rt.publish(
                             &staff_sid,
                             json!({
                                 "type": "dispatch_stream",
@@ -4366,10 +3872,11 @@ async fn run_dispatched_task(
                                 "kind": "thinking",
                                 "text": text,
                             }),
-                        );
+                        )
+                        .await;
                     }
                     BridgeEvent::ToolStart { tool_id, name, .. } => {
-                        sm.send_to_session_ws(
+                        rt.publish(
                             &staff_sid,
                             json!({
                                 "type": "dispatch_stream",
@@ -4379,14 +3886,15 @@ async fn run_dispatched_task(
                                 "tool_id": tool_id,
                                 "tool_name": name,
                             }),
-                        );
+                        )
+                        .await;
                     }
                     BridgeEvent::ToolEnd {
                         tool_id,
                         output,
                         is_error,
                     } => {
-                        sm.send_to_session_ws(
+                        rt.publish(
                             &staff_sid,
                             json!({
                                 "type": "dispatch_stream",
@@ -4400,10 +3908,11 @@ async fn run_dispatched_task(
                                 // not just the command (the user wants "everything").
                                 "output": output,
                             }),
-                        );
+                        )
+                        .await;
                     }
                     BridgeEvent::Error { error } => {
-                        sm.send_to_session_ws(
+                        rt.publish(
                             &staff_sid,
                             json!({
                                 "type": "dispatch_stream",
@@ -4412,7 +3921,8 @@ async fn run_dispatched_task(
                                 "kind": "error",
                                 "text": error,
                             }),
-                        );
+                        )
+                        .await;
                     }
                     // Forward the sub-agent's per-turn token usage so the Tasks
                     // card shows a live "<N> Tokens" count (the renderer
@@ -4425,7 +3935,7 @@ async fn run_dispatched_task(
                             + g("cache_read_tokens")
                             + g("cache_write_tokens");
                         if total > 0 {
-                            sm.send_to_session_ws(
+                            rt.publish(
                                 &staff_sid,
                                 json!({
                                     "type": "dispatch_stream",
@@ -4434,7 +3944,8 @@ async fn run_dispatched_task(
                                     "kind": "cost",
                                     "total_tokens": total,
                                 }),
-                            );
+                            )
+                            .await;
                         }
                     }
                     _ => {}
@@ -4678,20 +4189,35 @@ async fn run_dispatched_task(
             .await;
         });
     }
-    let final_status = if timed_out || bridge_error.is_some() {
-        "error"
+    let halted = halted.load(Ordering::SeqCst);
+    if halted {
+        // Whoever ended the turn sets the status: `stopped` after a Stop,
+        // `idle` after an Interrupt. Writing one here could put `idle` over
+        // `stopped`. The mirror still moves past the turn.
+        if let Err(e) = cli_sessions::importer::advance_to_end(&pool, &target_id).await {
+            tracing::warn!(
+                session = %target_id,
+                "could not move the mirror past a stopped dispatched turn: {e:#}"
+            );
+        }
     } else {
-        "idle"
-    };
-    guard::end_turn(&pool, sm, &target_id, final_status).await;
+        let final_status = if timed_out || bridge_error.is_some() {
+            "error"
+        } else {
+            "idle"
+        };
+        guard::end_turn(&pool, sm, &target_id, final_status).await;
+    }
 
     // Result card on staff side: trim the summary so it fits the
     // inline card. Long agent runs get a "…" cutoff. Timeout and
     // bridge-error paths emit failure summaries so the staff card
     // resolves with the real reason instead of a hollow success —
     // a start-up failure must never read as "✓ done".
-    let success = !timed_out && bridge_error.is_none();
-    let preview = if timed_out {
+    let success = !halted && !timed_out && bridge_error.is_none();
+    let preview = if halted {
+        "The task was stopped before it finished.".to_string()
+    } else if timed_out {
         format!(
             "Task timed out after {} minutes — bridge aborted.",
             DISPATCH_TIMEOUT_SECS / 60
@@ -4732,7 +4258,7 @@ async fn run_dispatched_task(
     // this is the live UX. `target_name` + `project_path` let the
     // renderer's DispatchResultCard render correctly even before the
     // sessions list has hydrated (e.g. fresh cold-start race).
-    sm.send_to_session_ws(
+    rt.publish(
         &staff_sid,
         json!({
             "type": "dispatch_result",
@@ -4744,7 +4270,10 @@ async fn run_dispatched_task(
             "summary": preview,
             "project_path": target.project_path,
         }),
-    );
+    )
+    .await;
+    drop(claude_prompts);
+    ext.finish(TurnEnd::Completed).await;
 }
 
 /// Whether a dispatched turn may start on `target`, whichever sender this
@@ -4763,6 +4292,7 @@ async fn run_dispatched_task(
 async fn admit_dispatch(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
+    rt: &Supervisor,
     dispatched: DispatchedTask<'_>,
 ) -> bool {
     let target = dispatched.target;
@@ -4774,19 +4304,31 @@ async fn admit_dispatch(
             "dispatch refused: the target was surfaced from a terminal and the user has not sent to it",
         );
         let reason = cli_sessions::unadopted_reason(&target.title);
-        report_dispatch_without_a_turn(pool, sm, dispatched, &reason).await;
+        report_dispatch_without_a_turn(pool, sm, rt, dispatched, &reason).await;
         return false;
     }
     if let GuardOutcome::Refuse(info) = guard::begin_turn(pool, sm, target).await {
-        report_dispatch_refused(pool, sm, dispatched, &info).await;
+        report_dispatch_refused(pool, sm, rt, dispatched, &info).await;
         return false;
     }
     true
 }
 
+/// What a dispatch's caller is told when `target` has used up its budget
+/// cap, or `None` while it has budget left (or no cap).
+fn budget_exhausted(target: &Session) -> Option<String> {
+    let limit = target.budget_limit?;
+    (target.budget_used >= limit).then(|| {
+        format!(
+            "Budget exhausted: ${:.2} of ${:.2} used. Raise the cap on the target agent to retry.",
+            target.budget_used, limit
+        )
+    })
+}
+
 /// Whether a dispatched turn that [`admit_dispatch`] admitted still gets it
-/// once it has a slot (`admission::acquire_agent_permit`), and its target as
-/// it is then when it does.
+/// once it has a slot (`admission::acquire_agent_permit`) and holds the
+/// session's turn, and its target as it is then when it does.
 ///
 /// The wait for a slot takes minutes while other agents hold every one, and
 /// the guard's answer is from before it. The user can open the target's
@@ -4801,6 +4343,7 @@ async fn admit_dispatch(
 async fn admit_after_the_wait<L>(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
+    rt: &Supervisor,
     dispatched: DispatchedTask<'_>,
     listings: L,
 ) -> Option<Session>
@@ -4823,6 +4366,21 @@ where
             dispatched.target.clone()
         }
     };
+    // A turn of the target may have used up its budget during the wait.
+    if let Some(summary) = budget_exhausted(&target) {
+        tracing::warn!(
+            target: "dispatch",
+            session_id = %target.id,
+            caller = %dispatched.caller_sid,
+            "dispatch refused after its wait: budget exhausted"
+        );
+        let dispatched = DispatchedTask {
+            target: &target,
+            ..dispatched
+        };
+        report_dispatch_without_a_turn(pool, sm, rt, dispatched, &summary).await;
+        return None;
+    }
     // An agent's run is clamped again: the target, or the agent that asked,
     // may have changed during the wait.
     if dispatched.requester == crate::services::dispatch_exec::Requester::Agent {
@@ -4847,7 +4405,7 @@ where
                 target: &target,
                 ..dispatched
             };
-            report_dispatch_without_a_turn(pool, sm, dispatched, &why).await;
+            report_dispatch_without_a_turn(pool, sm, rt, dispatched, &why).await;
             return None;
         }
     }
@@ -4856,7 +4414,7 @@ where
             target: &target,
             ..dispatched
         };
-        report_dispatch_refused(pool, sm, dispatched, &info).await;
+        report_dispatch_refused(pool, sm, rt, dispatched, &info).await;
         return None;
     }
     Some(target)
@@ -4869,6 +4427,7 @@ where
 async fn report_dispatch_refused(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
+    rt: &Supervisor,
     dispatched: DispatchedTask<'_>,
     info: &guard::ExternalInfo,
 ) {
@@ -4881,7 +4440,7 @@ async fn report_dispatch_refused(
         held_by = ?info.where_,
         "dispatch refused: the target is open outside Fleetify, or that could not be checked",
     );
-    report_dispatch_without_a_turn(pool, sm, dispatched, &summary).await;
+    report_dispatch_without_a_turn(pool, sm, rt, dispatched, &summary).await;
 }
 
 /// Tell a dispatch's caller that the target got no turn, and why
@@ -4899,6 +4458,7 @@ async fn report_dispatch_refused(
 async fn report_dispatch_without_a_turn(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
+    rt: &Supervisor,
     dispatched: DispatchedTask<'_>,
     summary: &str,
 ) {
@@ -4921,14 +4481,15 @@ async fn report_dispatch_without_a_turn(
             "could not take back the task of a refused dispatch: {e}"
         );
     }
-    sm.send_to_session_ws(
+    rt.publish(
         &target.id,
         json!({
             "type": "error",
             "session_id": target.id,
             "error": summary,
         }),
-    );
+    )
+    .await;
     persist_dispatch_result_with_path(
         pool,
         staff_sid,
@@ -4941,7 +4502,7 @@ async fn report_dispatch_without_a_turn(
     )
     .await;
     sm.clear_dispatch_chain(&target.id);
-    sm.send_to_session_ws(
+    rt.publish(
         staff_sid,
         json!({
             "type": "dispatch_result",
@@ -4953,7 +4514,8 @@ async fn report_dispatch_without_a_turn(
             "summary": summary,
             "project_path": target.project_path,
         }),
-    );
+    )
+    .await;
 }
 
 /// Persist a `system`-role `dispatch_result` message on the staff
@@ -4980,6 +4542,7 @@ fn mounts_credentials(session: &Session) -> bool {
 async fn fail_dispatch(
     pool: &sqlx::SqlitePool,
     sm: &crate::session_manager::SessionManager,
+    rt: &Supervisor,
     staff_sid: &str,
     target: &Session,
     task_for_card: &str,
@@ -4997,7 +4560,7 @@ async fn fail_dispatch(
     )
     .await;
     sm.clear_dispatch_chain(&target.id);
-    sm.send_to_session_ws(
+    rt.publish(
         staff_sid,
         json!({
             "type": "dispatch_result",
@@ -5009,7 +4572,8 @@ async fn fail_dispatch(
             "success": false,
             "summary": summary,
         }),
-    );
+    )
+    .await;
 }
 
 async fn persist_dispatch_result(
@@ -5248,6 +4812,7 @@ mod tests {
         use crate::services::dispatch_exec::Requester;
         let pool = fresh_pool().await;
         let sm = crate::session_manager::SessionManager::for_tests();
+        let rt = crate::test_support::session_rt().await;
         insert_minimal_session(&pool, "staff-1", "Staff Agent").await;
         insert_minimal_session(&pool, "worker", "Worker").await;
         sqlx::query(
@@ -5278,7 +4843,8 @@ mod tests {
             requester: Requester::Agent,
             ..task(&before, "ship it")
         };
-        let refused = admit_after_the_wait(&pool, &sm, by_agent, async { nothing_open() }).await;
+        let refused =
+            admit_after_the_wait(&pool, &sm, &rt, by_agent, async { nothing_open() }).await;
         assert!(refused.is_none(), "the raised target got a turn");
         let outcome =
             crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "worker")
@@ -5298,7 +4864,8 @@ mod tests {
         assert!(stored.is_empty(), "the task left the target: {stored:?}");
 
         let by_user = task(&before, "ship it");
-        let admitted = admit_after_the_wait(&pool, &sm, by_user, async { nothing_open() }).await;
+        let admitted =
+            admit_after_the_wait(&pool, &sm, &rt, by_user, async { nothing_open() }).await;
         assert!(admitted.is_some(), "the user's dispatch is not clamped");
     }
 
@@ -5311,6 +4878,23 @@ mod tests {
             state: where_.map(|_| "working".to_string()),
             release: "none".to_string(),
             can_copy: false,
+        }
+    }
+
+    /// The next frame the runtime publishes to `sub`, as a window gets it but
+    /// without its position; `None` when none comes within 300 ms.
+    async fn next_published(sub: &mut fleetify_session_runtime::Subscription) -> Option<Value> {
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_millis(300), sub.next()).await {
+                Ok(Some(fleetify_session_runtime::SubEvent::Frame(mut frame))) => {
+                    if let Some(map) = frame.as_object_mut() {
+                        map.remove("seq");
+                    }
+                    return Some(frame);
+                }
+                Ok(Some(_)) => continue,
+                _ => return None,
+            }
         }
     }
 
@@ -5342,13 +4926,15 @@ mod tests {
             .unwrap();
         }
         sm.set_dispatch_chain("target-2", vec!["staff-1".to_string()]);
-        let mut live = sm.subscribe_session("staff-1");
-        let mut target_live = sm.subscribe_session("target-2");
+        let rt = crate::test_support::session_rt().await;
+        let mut live = rt.subscribe("staff-1", None).await;
+        let mut target_live = rt.subscribe("target-2", None).await;
         let mut statuses = sm.subscribe_status();
 
         report_dispatch_refused(
             &pool,
             &sm,
+            &rt,
             task(&target, "do the thing"),
             &refusal(Some(true), Some("terminal")),
         )
@@ -5363,7 +4949,7 @@ mod tests {
         assert_eq!(outcome.summary, "Fix login is open in a terminal");
         // What resolves the caller's pending card.
         assert_eq!(
-            live.try_recv().expect("the live result"),
+            next_published(&mut live).await.expect("the live result"),
             json!({
                 "type": "dispatch_result",
                 "session_id": "staff-1",
@@ -5387,8 +4973,8 @@ mod tests {
         // Whoever has the target's chat open saw the task arrive and waits
         // for its reply: they are told it failed, which ends the wait.
         assert_eq!(
-            target_live
-                .try_recv()
+            next_published(&mut target_live)
+                .await
                 .expect("the target's viewers are told"),
             json!({
                 "type": "error",
@@ -5436,10 +5022,11 @@ mod tests {
                     .fetch_one(&pool)
                     .await
                     .unwrap();
-            let mut live = sm.subscribe_session("staff-1");
-            let mut target_live = sm.subscribe_session("target-2");
+            let rt = crate::test_support::session_rt().await;
+            let mut live = rt.subscribe("staff-1", None).await;
+            let mut target_live = rt.subscribe("target-2", None).await;
 
-            report_dispatch_refused(&pool, &sm, task(&target, "do the thing"), &info).await;
+            report_dispatch_refused(&pool, &sm, &rt, task(&target, "do the thing"), &info).await;
 
             let outcome =
                 crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", "target-2")
@@ -5447,10 +5034,13 @@ mod tests {
                     .expect("a result on the caller's transcript");
             assert!(!outcome.success, "{reason}");
             assert_eq!(outcome.summary, reason);
-            assert_eq!(live.try_recv().expect("the live result")["summary"], reason);
             assert_eq!(
-                target_live
-                    .try_recv()
+                next_published(&mut live).await.expect("the live result")["summary"],
+                reason
+            );
+            assert_eq!(
+                next_published(&mut target_live)
+                    .await
                     .expect("the target's viewers are told")["error"],
                 reason
             );
@@ -5513,11 +5103,12 @@ mod tests {
         .await
         .unwrap();
         sm.set_dispatch_chain("target-2", vec!["staff-1".to_string()]);
-        let mut live = sm.subscribe_session("staff-1");
-        let mut target_live = sm.subscribe_session("target-2");
+        let rt = crate::test_support::session_rt().await;
+        let mut live = rt.subscribe("staff-1", None).await;
+        let mut target_live = rt.subscribe("target-2", None).await;
         let mut statuses = sm.subscribe_status();
 
-        let admitted = admit_dispatch(&pool, &sm, task(&target, "reply PONG")).await;
+        let admitted = admit_dispatch(&pool, &sm, &rt, task(&target, "reply PONG")).await;
 
         assert!(!admitted, "the dispatch got a turn");
         // The row is as it was: a dispatch is not the user sending to it.
@@ -5530,7 +5121,7 @@ mod tests {
         assert!(!outcome.success);
         assert_eq!(outcome.summary, REASON);
         assert_eq!(
-            live.try_recv().expect("the live result"),
+            next_published(&mut live).await.expect("the live result"),
             json!({
                 "type": "dispatch_result",
                 "session_id": "staff-1",
@@ -5550,8 +5141,8 @@ mod tests {
                 .unwrap();
         assert!(stored.is_empty(), "{stored:?}");
         assert_eq!(
-            target_live
-                .try_recv()
+            next_published(&mut target_live)
+                .await
                 .expect("the target's viewers are told"),
             json!({"type": "error", "session_id": "target-2", "error": REASON})
         );
@@ -5574,12 +5165,16 @@ mod tests {
 
         for id in ["adopted", "native"] {
             let target = session(&pool, id).await;
-            let mut live = sm.subscribe_session("staff-1");
+            let rt = crate::test_support::session_rt().await;
+            let mut live = rt.subscribe("staff-1", None).await;
 
-            let admitted = admit_dispatch(&pool, &sm, task(&target, "reply PONG")).await;
+            let admitted = admit_dispatch(&pool, &sm, &rt, task(&target, "reply PONG")).await;
 
             assert!(admitted, "{id}");
-            assert!(live.try_recv().is_err(), "{id}: nothing is reported");
+            assert!(
+                next_published(&mut live).await.is_none(),
+                "{id}: nothing is reported"
+            );
         }
     }
 
@@ -5630,13 +5225,21 @@ mod tests {
             sessions: Ok(Vec::new()),
         }];
 
-        let refused = admit_after_the_wait(&pool, &sm, task(&opened, "reply PONG"), async {
-            its_conversation_open_in_a_terminal()
-        })
+        let refused = admit_after_the_wait(
+            &pool,
+            &sm,
+            &*crate::test_support::session_rt().await,
+            task(&opened, "reply PONG"),
+            async { its_conversation_open_in_a_terminal() },
+        )
         .await;
-        let admitted = admit_after_the_wait(&pool, &sm, task(&closed, "reply PONG"), async {
-            nothing_open
-        })
+        let admitted = admit_after_the_wait(
+            &pool,
+            &sm,
+            &*crate::test_support::session_rt().await,
+            task(&closed, "reply PONG"),
+            async { nothing_open },
+        )
         .await;
 
         assert!(
@@ -6111,7 +5714,13 @@ mod tests {
             .await
             .unwrap();
 
-            run_dispatched_task(pool.clone(), sm, dispatch_to(session(&pool, id).await)).await;
+            run_dispatched_task(
+                pool.clone(),
+                sm,
+                crate::test_support::session_rt().await,
+                dispatch_to(session(&pool, id).await),
+            )
+            .await;
 
             let outcome =
                 crate::services::dispatch_exec::read_dispatch_outcome(&pool, "staff-1", id)
@@ -6396,7 +6005,7 @@ mod cloudflare_tests {
     }
 }
 
-/// The Staff Agent's dispatch and spawn directives, run over a real socket:
+/// The Staff Agent's dispatch and spawn directives, run in a staff turn:
 /// what the staff chat is sent when one is refused, and that nothing starts.
 #[cfg(test)]
 mod staff_directive_tests {
@@ -6427,10 +6036,10 @@ mod staff_directive_tests {
             routing: crate::services::routing::RoutingOrchestrator::with_empty_defaults(false),
             permission_registry: Arc::new(Mutex::new(HashMap::new())),
             ask_registry: Arc::new(Mutex::new(HashMap::new())),
-            approval_routes: Default::default(),
             agent_scan_cache: crate::routers::providers::AgentScanCache::default(),
             http_health_cache: crate::routers::providers::HttpHealthCache::default(),
             remote,
+            session_rt: crate::test_support::session_rt().await,
         }
     }
 
@@ -6450,38 +6059,14 @@ mod staff_directive_tests {
         .unwrap();
     }
 
-    /// Run the staff directives in `text` and return every frame the staff
-    /// chat was sent.
+    /// Run the staff directives in `text` in a staff turn and return every
+    /// frame the turn emitted to the staff chat.
     async fn staff_frames(st: &AppState, text: &str) -> Vec<Value> {
-        let (st, text) = (st.clone(), text.to_string());
-        let app = Router::new().route(
-            "/ws",
-            get(move |ws: WebSocketUpgrade| {
-                let (st, text) = (st.clone(), text.clone());
-                async move {
-                    ws.on_upgrade(move |socket| async move {
-                        let (tx, _rx) = socket.split();
-                        let sink: Sink = Arc::new(Mutex::new(tx));
-                        handle_staff_dispatch_tokens(&st, &sink, STAFF, Some("user-1"), &text)
-                            .await;
-                        let _ = sink.lock().await.close().await;
-                    })
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let (mut ws, _) = crate::websocket::connect(format!("ws://{addr}/ws"))
-            .await
-            .unwrap();
+        let (ctx, mut rx, _turn) = fleetify_session_runtime::testing::detached_turn(STAFF);
+        handle_staff_dispatch_tokens(st, &ctx.emitter, STAFF, Some("user-1"), text).await;
         let mut frames = Vec::new();
-        while let Some(Ok(frame)) = ws.next().await {
-            if let tokio_tungstenite::tungstenite::Message::Text(t) = frame {
-                frames.push(serde_json::from_str(t.as_str()).unwrap());
-            }
+        while let Ok(frame) = rx.try_recv() {
+            frames.push(frame);
         }
         frames
     }

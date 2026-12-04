@@ -657,6 +657,29 @@ export async function setFleetRules(content: string): Promise<string> {
   return data.content ?? "";
 }
 
+/** How the agents Fleet starts run: "ask" (each asks before it edits or
+ *  runs a command) or "full" (each runs without asking, and Fleet may hand
+ *  work to agents with full access). Kept beside FLEET.md. */
+export type FleetAgentMode = "ask" | "full";
+
+export async function getFleetAgentMode(): Promise<FleetAgentMode> {
+  const res = await apiFetch(`${API_BASE}/fleet/agent-mode`);
+  if (!res.ok) throw new Error("Failed to load Fleet's agent mode");
+  const data = (await res.json()) as { mode?: FleetAgentMode };
+  return data.mode === "full" ? "full" : "ask";
+}
+
+export async function setFleetAgentMode(mode: FleetAgentMode): Promise<FleetAgentMode> {
+  const res = await apiFetch(`${API_BASE}/fleet/agent-mode`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode }),
+  });
+  if (!res.ok) throw new Error("Failed to save Fleet's agent mode");
+  const data = (await res.json()) as { mode?: FleetAgentMode };
+  return data.mode === "full" ? "full" : "ask";
+}
+
 export async function forkSession(sessionId: string) {
   const res = await apiFetch(`${API_BASE}/sessions/${sessionId}/fork`, { method: "POST" });
   if (!res.ok) throw new Error("Failed to fork session");
