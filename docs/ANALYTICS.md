@@ -219,6 +219,12 @@ tries again. A batch that PostHog refuses with any other client error
 | `provider_tested` | "Test Connection" button result | `provider`, `ok`, `code`, `latency_ms` | — |
 | `agent_detected` | `/api/agents/scan` observation | `agent`, `installed`, `authenticated` | — |
 | `app_started` | Backend boot | `version`, `platform` (darwin/win32/linux) | — |
+| `fleet_task_dispatched` | Fleet, a session or an agent gives an agent a task | `mission_id` (random, one per request), `origin` (`fleet`, `session`, `hub_batch` or `agent`: where the request came from), `task_number` (1, 2, … within the request), `provider`, `model` (of the agent that gets it) | the request, the task |
+| `fleet_task_finished` | A dispatched task ends | `mission_id`, `origin`, `success`, `duration_ms`, `provider`, `model` | the result card, the report |
+| `fleet_reports_returned` | A request's reports go back to its caller as a turn of its own | `mission_id`, `origin`, `reports`, `succeeded` (how many tasks succeeded), `round` (1–4) | the reports |
+| `fleet_mission_stopped` | The user stops the turn that gave the tasks out, or a request hits its limit of report rounds | `mission_id`, `origin`, `reason` (`interrupted` or `round_limit`), `running_tasks` | — |
+
+The four `fleet_*` events go to PostHog only, never to dashboard sync.
 
 Backend events never carry:
 - Prompt content
@@ -239,10 +245,16 @@ These fire from `src/lib/posthog.ts` callers in the renderer.
 
 | Event | Trigger | Properties |
 |---|---|---|
-| `$pageview` | Screen transition (splash → welcome → setup → onboarding-chat → main) | `$current_url` (`/<screen>`), `title` (the page title, `Fleetify — AI Agent Orchestrator`) |
+| `$pageview` | Screen transition (splash → welcome → setup → onboarding-chat → main), and in the main screen each move to another place | `$current_url` (`/<screen>`, or in the main screen `/main/fleet`, `/main/session`, `/main/new-session`, `/main/workflows`, `/main/marketplace` or `/main/studio`), `title` (the screen or place) |
 | `onboarding_started` | OnboardingChat first mount | — |
 | `onboarding_completed` | Onboarding's last question answered | `telemetry_opt_in` |
-| `message_sent` | Chat send button | `session_id_short` (first 8 chars), `text_length`, `has_attachments`, `attachment_count` |
+| `message_sent` | A prompt you write and send, in a session or to Fleet in any Fleet mode (a goal Fleet plans included). Not a prompt Fleet sends on its own (its follow-up turns, a session's auto-continue), a routine's run (on schedule or "Run now"), nor the resend after a sign-in | `session_id_short` (first 8 chars), `text_length`, `has_attachments`, `attachment_count`, `surface` (`fleet`, `session` or `composer`), `provider`, `model`, `fleet_mode` (the Fleet co-pilot mode: `manual`, `refine-only`, `copilot` or `auto`), and for a broadcast from Fleet `broadcast_to` (how many agents it reached) |
+| `session_opened` | A session is opened (sidebar, Fleet card, command palette, split pane) | `surface`, `provider`, `model`, `origin` (`fleetify`, or the CLI run the session mirrors, such as `claude-bg`), `open_elsewhere` (`terminal`, `background` or none) |
+| `model_selected` | A model, or Auto, picked in the composer's model menu | `surface`, `provider`, `model`, `previous_provider`, `previous_model`, `changed_provider` |
+| `turn_stopped` | The stop button | `surface`, `provider`, `model` |
+| `permission_answered` | An approval card is answered, in the chat, the queue or a Fleet card | `surface`, `provider`, `tool` (a built-in tool's name from a fixed list, such as `Bash` or `Edit`; `mcp` for any MCP tool; `other` for any other name), `decision` (`allow`, `allow_always` or `deny`), `wait_ms` (how long the agent waited for the answer). Never the command or path it asked about |
+| `fleet_mode_changed` | The Fleet co-pilot mode chip | `mode`, `previous_mode`, `scope` (`fleet` or `session`) |
+| `fleet_agent_mode_changed` | Fleet's "Agents Fleet starts" pick | `mode` (`ask` or `full`), `previous_mode` |
 | `message_error` | Send failed (network / auth) | `session_id_short`, `error_type` (the error's class, never its message) |
 | `session_default_set` | Settings → Providers → Sessions Default picker | `provider_id` |
 | `frontend_error` | `window.onerror`, `unhandledrejection`, or a render error that brings up the recovery screen | `source` (`uncaught`, `unhandled-rejection` or `render`), `error_type` (the error's class, such as `TypeError`, or its JS type; never its message or stack) |
