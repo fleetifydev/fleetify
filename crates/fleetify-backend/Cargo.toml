@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 fleetify-core = { workspace = true, features = ["tokio", "tls"] }
 fleetify-session-runtime.workspace = true
+fleetify-agents.workspace = true
 tokio.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 axum.workspace = true

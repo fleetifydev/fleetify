@@ -7,6 +7,7 @@ members = [
   "crates/fleetify-core",
   "crates/fleetify-backend",
   "crates/fleetify-session-runtime",
+  "crates/fleetify-agents",
   "crates/memory-mcp",
   "crates/reveng-mcp",
   "src-tauri",
@@ -27,6 +28,7 @@ publish = false
 fleetify-core = { path = "crates/fleetify-core" }
 fleetify-backend = { path = "crates/fleetify-backend" }
 fleetify-session-runtime = { path = "crates/fleetify-session-runtime" }
+fleetify-agents = { path = "crates/fleetify-agents" }
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
 serde = { version = "1", features = ["derive"] }
