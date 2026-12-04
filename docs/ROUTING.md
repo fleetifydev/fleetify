@@ -19,7 +19,9 @@ a hard design invariant:
 | **Manual chat / dispatch-to-agent** | User's *active decision router* (builtin / their Not Diamond / Weave), gated on the master toggle | **User's** (OS keychain, via Settings → Routers) | `persist::resolve_routing_for_turn` / `resolve_routing_for_dispatch` → `st.routing` |
 
 Enabling Auto never touches the user's Settings → Routers config; the user's
-dispatch routing never uses Fleet's key.
+dispatch routing never uses Fleet's key. When the user's routing **is on**,
+though, Auto and Fleet's spawns run on the user's router's **Fleet pick**
+instead (§4a): the user chose a router, so it decides.
 
 ---
 
@@ -264,6 +266,40 @@ sub-agent) are untouched and continue to use the user's `st.routing`.
 | Candidates | Active-provider-scoped pool (`auto_pool::select_routes`) — only families with a live execution path | The session's single agent family (or dispatch target) |
 | Code | `fleet_auto_resolve` | `resolve_routing_for_turn` / `_for_dispatch` via `st.routing` |
 | Fallback | Built-in router (key unset / ND error) | Orchestrator's 2 s timeout → built-in |
+
+## 4a. Fleet picks (`fleet_pick.rs`)
+
+With the master toggle on, two places ask the user's active decision router
+for an agent **and** a model, not just a model inside one family:
+
+- **Fleet's spawns.** A `[[SPAWN]]` with a task that names no provider, or no
+  model, gets the pick for its task (a named provider is kept: the pick is
+  then among its models).
+- **Auto.** A turn of a session on Auto runs on the pick, made once per
+  message of the user's (its follow-ups and reports turns share it, keyed by
+  the `fleet_mission` mission) instead of `fleet_auto_resolve`.
+
+The candidates are everything the user can run now: each signed-in CLI agent
+and each API provider with a key, with its models from the catalog snapshot
+(`providers::catalog_snapshot`) that call tools and aren't hidden or
+retired. Each candidate carries its vendor (in OpenRouter's names), its price
+and whether it reasons. OpenRouter isn't a candidate of its own.
+
+| Active router | How it picks |
+|---|---|
+| `builtin` | The task's complexity (`intent`) sets a point on the candidates' price ladder (Trivial cheapest … Complex dearest, a reasoning model for Complex), among the CLI agents when there are any. Never fails while there is a candidate. |
+| `notdiamond` | `NotDiamondRouter::select` over the candidates' `(provider, model)` pairs in Not Diamond's names (dotted versions for the newer Claudes). |
+| `openrouter` | A probe of `openrouter/auto` (one output token) names `vendor/model`. It runs on the user's own provider of that vendor (a CLI agent first, then the same model, then the nearest by name), else through the `openrouter` provider when the user has its key. |
+
+Any failure falls back to the built-in pick. OpenRouter is also a decision
+router for the per-session routing (`DecisionRouter`): its vendor maps to an
+`AgentKind` among the candidates, or the orchestrator falls back to builtin.
+
+**Testing a router.** Connecting one in Settings → Routers now asks the
+router itself: the shell posts `/api/internal/routing/test`, and the backend
+runs the router's health check with the key it was set up with
+(OpenRouter: `GET /api/v1/key`; Not Diamond: its models listing). A key the
+router refuses leaves the card open with the reason.
 
 ---
 
