@@ -9,6 +9,8 @@
 
 type GhCliInfo = { ok: boolean; version: string | null; authed: boolean; ghLogin?: string | null };
 type CommitResult = { ok: true; sha: string | null } | { ok: false; error: string };
+/** `stash` is the stash's commit, or null when there was nothing to save. */
+type SnapshotResult = { ok: true; stash: string | null } | { ok: false; error: string; code?: string };
 type PushResult   = { ok: true; branch: string } | { ok: false; error: string; branch?: string };
 type PullResult   = { ok: true } | { ok: false; error: string; inConflict?: boolean };
 type DiffSummary  = { ok: true; files: string; log: string; stat: string } | { ok: false; error: string };
@@ -95,9 +97,9 @@ type CarveNextRoundResult = { ok: true; branch: string; base: string } | { ok: f
 interface GitAPI {
   hasGhCli(): Promise<GhCliInfo>;
   gitCommit(folder: string, message: string): Promise<CommitResult>;
-  /** The commit the sidebar makes before it deletes a session. The shell
-   *  makes none in the folder of a session that runs in a terminal. */
-  gitSnapshot(folder: string, message: string): Promise<CommitResult>;
+  /** What the sidebar saves before it deletes a session: a named stash of
+   *  the session's own worktree (`git::snapshot` in the shell). */
+  gitSnapshot(worktree: string, message: string): Promise<SnapshotResult>;
   gitPush(folder: string): Promise<PushResult>;
   gitPullLatest(folder: string, baseBranch?: string): Promise<PullResult>;
   gitDiffSummary(folder: string, baseBranch?: string): Promise<DiffSummary>;
@@ -108,7 +110,7 @@ interface GitAPI {
   applyRecovery(folder: string, action: RecoveryAction, baseBranch?: string, command?: string): Promise<ApplyRecoveryResult>;
   preflightCheck(folder: string): Promise<PreflightResult>;
   applyPreflightFix(folder: string, action: PreflightAction, data?: PreflightIssue["data"]): Promise<ApplyPreflightFixResult>;
-  createPR(folder: string, opts: { title: string; body?: string; base?: string; draft?: boolean; featureBranch?: string; tool?: string; method?: "gh" | "cli" | "oauth" | "link" }): Promise<CreatePRResult>;
+  createPR(folder: string, opts: { title: string; body?: string; base?: string; draft?: boolean; featureBranch?: string; tool?: string; method?: "gh" | "cli" | "oauth" | "link"; userInitiated?: boolean }): Promise<CreatePRResult>;
   getPRStatus(folder: string, prNumber?: number | null, authMethod?: string, authStored?: string): Promise<PRStatusResult>;
   /** Bulk PR snapshot for the branch picker — one `gh pr list` call
    *  drives the per-branch PR badges instead of N `gh pr view`s. */
@@ -191,10 +193,13 @@ function api(): GitAPI {
 export const git = {
   hasGhCli:       () => api().hasGhCli(),
   commit:         (folder: string, message: string) => api().gitCommit(folder, message),
-  /** `git add .` and a commit, made on Fleetify's own initiative: the
-   *  snapshot before a session is deleted. None in the folder of a session
-   *  that runs in a terminal. A commit the user asks for is `commit`. */
-  snapshot:       (folder: string, message: string) => api().gitSnapshot(folder, message),
+  /** What Fleetify saves on its own before a session is deleted: what the
+   *  session left uncommitted in its own worktree, as a named git stash.
+   *  Nothing is committed and no branch moves. Resolves `{ ok: false }`
+   *  rather than throwing when the stash can't be made; the shell refuses a
+   *  main checkout and the folder of a session that runs in a terminal. A
+   *  commit the user asks for is `commit`. */
+  snapshot:       (worktree: string, message: string) => api().gitSnapshot(worktree, message),
   push:           (folder: string) => api().gitPush(folder),
   pullLatest:     (folder: string, baseBranch?: string) => api().gitPullLatest(folder, baseBranch),
   diffSummary:    (folder: string, baseBranch?: string) => api().gitDiffSummary(folder, baseBranch),
@@ -232,7 +237,7 @@ export const git = {
   /** Apply a single whitelisted preflight fix. */
   applyPreflightFix: (folder: string, action: PreflightAction, data?: PreflightIssue["data"]) =>
                        api().applyPreflightFix(folder, action, data),
-  createPR:       (folder: string, opts: { title: string; body?: string; base?: string; draft?: boolean; featureBranch?: string; tool?: string; method?: "gh" | "cli" | "oauth" | "link" }) => api().createPR(folder, opts),
+  createPR:       (folder: string, opts: { title: string; body?: string; base?: string; draft?: boolean; featureBranch?: string; tool?: string; method?: "gh" | "cli" | "oauth" | "link"; userInitiated?: boolean }) => api().createPR(folder, opts),
   prStatus:       (folder: string, prNumber?: number | null) => api().getPRStatus(folder, prNumber, undefined, storedAuthMethod()),
   prList:         (folder: string, limit?: number) =>
                     api().listPRs?.(folder, limit, undefined, storedAuthMethod()) ?? Promise.resolve({ ok: false, error: "electron unavailable" }),

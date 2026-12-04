@@ -73,7 +73,7 @@ leaves the machine:
 | `cost` | An agent turn reports its usage | `local_session_id`, `model`, `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cost_usd`, `occurred_at`, and `routing_decision_id` when Fleet routed the turn |
 | `status_change` | A session changes state | `local_session_id`, `status` (`running`, `idle`, `error` or `stopped`), `occurred_at` |
 | `activity` | An agent finishes a tool call | `local_session_id`, `activity_kind`, `occurred_at` |
-| `device_heartbeat` | Every 60 seconds | `occurred_at`, `catalog_commit`, `catalog_tag`, `catalog_bucket` |
+| `device_heartbeat` | Every 60 seconds | `occurred_at`, `app_version`, `platform`, `catalog_commit`, `catalog_tag`, `catalog_bucket` |
 
 Each event also carries its `kind`, and goes out as
 `{ "v": 1, "type": "event", "id": "<random UUID>", "payload": { … } }`.
@@ -105,6 +105,23 @@ What the fields hold:
 - **`catalog_commit`**, **`catalog_tag`**, **`catalog_bucket`**: the
   version of the model catalog this install runs, and its rollout slice
   (0–99, derived from the device id).
+- **`app_version`**, **`platform`**: the version of Fleetify you run and
+  your operating system (`darwin` for macOS, `win32` or `linux`), shown in
+  the device list on your dashboard. Never your computer's name.
+
+### Usage statistics on fleetify.dev
+
+From 5 December 2026, `fleetify.dev` counts how many people use
+Fleetify, as totals that identify no one: accounts, accounts active in a
+day, a week or a month, and similar. It counts from what it already keeps
+for your account and for dashboard sync. Per country, the first time in a
+month that you sign in, or that dashboard sync connects, it adds one to
+that month's total for the country Cloudflare works out from your IP
+address; it keeps the per-country totals and the month your account was
+last counted, never your country or your address. Fleetify may share these
+totals with investors and partners, never anything that identifies you.
+The [Privacy Policy](https://fleetify.dev/legal/privacy#usage-statistics)
+has the details.
 
 ### Never sent
 

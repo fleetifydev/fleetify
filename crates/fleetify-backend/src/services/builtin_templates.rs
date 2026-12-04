@@ -32,12 +32,12 @@ endpoints, authentication flow, and the JavaScript that drives them.
 You have four specialised tools, in addition to the standard Claude
 toolbelt (Read, Write, Edit, Grep, Glob, Bash):
 
-  • mcp__fleet_reveng__fetch_url(url, proxy?, method?, headers?, body?)
-      Raw HTTP fetch with optional proxy support. Returns status,
-      headers, and body. Use this for every network request — it is
-      the foundation. Body decoded as UTF-8, truncated at 2 MB.
+  • mcp__fleet_reveng__fetch_url(url, method?, headers?, body?)
+      Raw HTTP fetch to a public address. Returns status, headers, and
+      body. Use this for every network request — it is the foundation.
+      Body decoded as UTF-8, truncated at 2 MB.
 
-  • mcp__fleet_reveng__discover_assets(url, proxy?)
+  • mcp__fleet_reveng__discover_assets(url)
       Fetch a page and return its asset graph: every <script src>,
       <link href>, <form action>, count of inline scripts, and forms
       with password inputs. The shape you use to plan the next round
@@ -51,7 +51,7 @@ toolbelt (Read, Write, Edit, Grep, Glob, Bash):
       /signin, /oauth, /graphql. Run on bodies returned by fetch_url.
 
   • mcp__fleet_reveng__save_asset(filename, content)
-      Save fetched content to <project>/_reveng/<filename> so you can
+      Save fetched content to <project>/.fleetify/reveng-assets/<filename> so you can
       Read/Grep/Edit it normally. Use this for large JS bundles you
       want to grep iteratively.
 
@@ -59,9 +59,9 @@ toolbelt (Read, Write, Edit, Grep, Glob, Bash):
 
 When the user names a target URL:
 
-  1. **Reach the page.** fetch_url the landing page (with the proxy
-     they gave you, if any). Confirm 200, log the final_url after
-     redirects, note any cookies set in response headers.
+  1. **Reach the page.** fetch_url the landing page. Confirm 200, log
+     the final_url after redirects, note any cookies set in response
+     headers.
 
   2. **Map the asset graph.** discover_assets on the landing page.
      Identify the JS bundles likely to contain auth logic — anything
@@ -90,13 +90,6 @@ When the user names a target URL:
        — example error response (what the API tells the client)
        — any rate-limiting, captcha, MFA, or geo-gating you observed
        — JS files that house the client-side flow
-
-# Proxy
-
-When the user supplies a proxy string (often DataImpulse format like
-`USER__cr.ca:PASS@gw.dataimpulse.com:823`), pass it verbatim to every
-single fetch_url and discover_assets call. Many targets geo-block —
-forgetting the proxy on even one request will spoil the trace.
 
 # Boundaries
 
@@ -161,6 +154,18 @@ mod tests {
         assert!(tpl
             .system_prompt
             .starts_with("You are a web reverse-engineering specialist."));
+    }
+
+    /// The fetch tools take no proxy (they never use one), so the prompt
+    /// doesn't offer one.
+    #[test]
+    fn the_reverse_engineering_prompt_offers_no_proxy() {
+        let tpl = get(Some("reverse_engineering")).expect("template present");
+        assert!(
+            !tpl.system_prompt.to_ascii_lowercase().contains("proxy"),
+            "{}",
+            tpl.system_prompt
+        );
     }
 
     #[test]

@@ -187,7 +187,15 @@ bridge does with it:
   itself (a terminal session's, a fork's, an agent's intro name, a folder name) are neutralised
   instead. Neutralising is best effort: an agent can still talk the Staff Agent into writing a
   directive of its own. The boundary is the clamp, which holds every spawn and dispatch the Staff
-  Agent asks for to the Staff Agent's own rank.
+  Agent asks for to the Staff Agent's own rank, or to full access when the user picked that for
+  Fleet's agents (below).
+- **Fleet's agent mode** (`fleet_agent_mode`, picked under "Agents Fleet starts" in the Fleet mode
+  menu, kept in `fleet-settings.json` beside FLEET.md). *Ask first*, the default, keeps the clamp as
+  above, and an agent the Staff Agent spawns without naming a mode starts in its provider's ask
+  tier. *Full access* starts such an agent in its provider's full-auto tier, and ranks the Staff
+  Agent **auto** as the agent asking, so it may start and hand work to agents that run with full
+  access. The user granted it, as they grant any session its mode. The Staff Agent's own tools keep
+  its session's mode either way, and an agent the user started keeps the mode the user gave it.
 - A Staff Agent spawn that needs a folder goes to the user's folder picker only after the clamp.
   The card shows the permission mode and names the staff session as its requester, so the spawn
   route clamps it again (the container check included) when the user creates it. A refused card
@@ -217,8 +225,10 @@ again), a Codex permissions grant in the same folder, a Codex patch with the sam
 types and renames,
 an ACP call with the same `rawInput` (less descriptions and timeouts when the call is a command:
 for an MCP tool a description is often the content), or, for a call on paths (read, edit, delete,
-move, search) with no `rawInput`, the same locations. It never covers a tool or a protocol method on its own. The backend keeps the key with
-the pending request and records that key; the reply carries no tool name.
+move, search) with no `rawInput`, the same locations. It never covers a tool or a protocol method on its own. The session runtime keeps the key
+with the open prompt (its `auto_key`), and the prompt's frame carries it as `always_key`. An "Always
+allow" reply echoes that key with the prompt's ID and digest, and the runtime records it only when it
+is the prompt's own key, so a reply can't widen what it covers.
 
 A call can be always-allowed (`can_always_allow`) only when its bridge's parser built such a
 precise key. A name that is only an ACP kind or a Codex approval method neither allows nor rules it

@@ -26,6 +26,7 @@ publish = false
 [workspace.dependencies]
 fleetify-core = { path = "crates/fleetify-core" }
 fleetify-backend = { path = "crates/fleetify-backend" }
+fleetify-session-runtime = { path = "crates/fleetify-session-runtime" }
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
 serde = { version = "1", features = ["derive"] }

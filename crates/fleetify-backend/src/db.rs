@@ -35,10 +35,19 @@ pub async fn init_pool(url: &str) -> anyhow::Result<SqlitePool> {
 /// [`init_pool`] for the app DB: building a `sqlite://` URL from an absolute
 /// Windows path (`C:\Users\…`) is fragile — the `:` after the drive letter
 /// confuses the URL parser — whereas `SqliteConnectOptions::filename` takes the
-/// path verbatim. Creates the parent dir so a fresh FLEETIFY_HOME works.
+/// path verbatim. Creates the parent dir so a fresh FLEETIFY_HOME works, and
+/// the DB file with mode 0600 before SQLite opens it (SQLite gives its `-wal`
+/// and `-shm` files the same mode): it holds every transcript.
 pub async fn init_pool_at(path: &Path) -> anyhow::Result<SqlitePool> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+    }
+    if let Err(e) = fleetify_core::private_fs::prepare_private_file(
+        path,
+        // The configured DB: the user may keep it elsewhere through a link.
+        fleetify_core::private_fs::Links::Follow,
+    ) {
+        tracing::warn!(target: "db", path = %path.display(), "can't make the database private: {e}");
     }
     let opts = SqliteConnectOptions::new()
         .filename(path)
@@ -72,6 +81,31 @@ async fn finish_pool(opts: SqliteConnectOptions, is_mem: bool) -> anyhow::Result
 mod migration_tests {
     use super::*;
     use sqlx::Row;
+
+    /// The sessions DB holds every transcript: it and its WAL files are the
+    /// user's alone, whatever the umask.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_db_file_and_its_wal_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fleet.db");
+        let pool = init_pool_at(&path).await.unwrap();
+        sqlx::query("CREATE TABLE IF NOT EXISTS probe (x INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO probe VALUES (1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for name in ["fleet.db", "fleet.db-wal", "fleet.db-shm"] {
+            let file = dir.path().join(name);
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{name}");
+        }
+        pool.close().await;
+    }
 
     #[tokio::test]
     async fn routing_decisions_table_exists_after_migration() {

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, ArrowLeft, Loader2, AlertCircle } from "lucide-react";
 import { LogoMark } from "@/components/brand/logo-mark";
 import type { AuthUser } from "@/lib/api";
+import { openExternalUrl } from "@/lib/links";
 
 interface AuthScreenProps {
   onAuth: (user: AuthUser, token: string, isNew: boolean) => void;
@@ -133,7 +134,7 @@ export function AuthScreen({ onAuth, onBack }: AuthScreenProps) {
           New here?{" "}
           <button
             type="button"
-            onClick={() => window.electronAPI?.openExternal("https://app.fleetify.dev/login")}
+            onClick={() => openExternalUrl("https://app.fleetify.dev/login")}
             style={{
               background: "none", border: "none",
               color: "var(--m-text)", cursor: "pointer",

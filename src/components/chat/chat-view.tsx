@@ -18,6 +18,7 @@ import { ExternalStatusLine } from "./external-status-line";
 import { fetchMessages, fetchClaudeHistory, createSession, clearSessionMessages, updateSession as apiUpdateSession, stopSession, restartSession, analyzeFleetResponse, fetchAgentModels, planFleet, delegateFleet, type PlanDispatch } from "@/lib/api";
 import { parseStoredMessage } from "@/lib/session-messages";
 import { attachToolResults } from "@/lib/tool-results";
+import { isFleetInputMessage } from "@/lib/agent-history";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { neutralizeDirectives } from "@/lib/directives";
@@ -47,6 +48,7 @@ import type { ContentBlock, ChatMessage } from "@/types/chat";
 import type { Session } from "@/types/session";
 import type { WorkspaceView } from "@/stores/app-store";
 import { isViewSelectable } from "@/components/workspace/view-gate";
+import { openExternalUrl } from "@/lib/links";
 import { useFleetDemo } from "@/components/fleet/demo-fleet";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
@@ -144,7 +146,10 @@ const MessageList = memo(function MessageList({
 
   const hiddenCount = Math.max(0, visible.length - windowCount);
   const shown = hiddenCount > 0 ? visible.slice(-windowCount) : visible;
-  const lastUserIdx = shown.map((m) => m.role).lastIndexOf("user");
+  // The agent histories Fleet read and the reports its agents handed back are
+  // user rows too, each shown as a one-line note (`AgentHistoryNote`,
+  // `AgentResultsNote`): the scroll anchor stays on what the user said.
+  const lastUserIdx = shown.findLastIndex((m) => m.role === "user" && !isFleetInputMessage(m));
 
   return (
     <>
@@ -1132,7 +1137,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
               setDelegatePhase("tracking");
               // Fired unseen, so unapproved: the backend clamps it against
               // the Staff Agent's mode.
-              delegateFleet(p.dispatches)
+              delegateFleet(p.dispatches, { goal })
                 .then(r => setActiveBatch(r.batch_id))
                 .catch(() => setDelegatePhase("preview"));
             } else {
@@ -1825,7 +1830,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
           .filter(b => b.type === "text")
           .map(b => (b as { type: "text"; text: string }).text)
           .join("\n");
-      } else if (assistantText && m.role === "user") {
+      } else if (assistantText && m.role === "user" && !isFleetInputMessage(m)) {
         userText = m.content
           .filter(b => b.type === "text")
           .map(b => (b as { type: "text"; text: string }).text)
@@ -2919,7 +2924,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                         onConfirm={(dispatches) => {
                           setDelegatePhase("tracking");
                           // The user's own "Dispatch all": an approved plan.
-                          delegateFleet(dispatches, { approved: true })
+                          delegateFleet(dispatches, { approved: true, goal: delegateGoal })
                             .then(r => setActiveBatch(r.batch_id))
                             .catch(() => setDelegatePhase("preview"));
                         }}
@@ -3172,7 +3177,7 @@ export function ChatContextMenu({ x, y, text, sessionId, onClose }: {
       <Sep />
       <Row icon={Globe} label="Search online" onClick={() => {
         const url = `https://www.google.com/search?q=${encodeURIComponent(text)}`;
-        (window as unknown as { electronAPI?: { openExternal?: (u: string) => void } }).electronAPI?.openExternal?.(url);
+        openExternalUrl(url);
         onClose();
       }} />
     </div>

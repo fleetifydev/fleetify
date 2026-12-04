@@ -68,6 +68,15 @@ fn target_note(tool: &str, mode: &str) -> &'static str {
 
 /// What the user granted the agent in `s`, as the agent asking.
 fn caller_rank(s: &Session) -> PermissionRank {
+    // Fleet's agents may run with full access when the user picked that for
+    // them (`fleet_agent_mode`): what Fleet starts or hands work to is then
+    // held to the user's grant, not to the mode of Fleet's own tools.
+    if s.title == "Staff Agent"
+        && crate::services::fleet_agent_mode::get()
+            == crate::services::fleet_agent_mode::AgentMode::Full
+    {
+        return PermissionRank::Auto;
+    }
     rank_for(
         RankSide::Caller,
         &s.tool,

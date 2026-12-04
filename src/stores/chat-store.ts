@@ -392,6 +392,10 @@ interface ChatState {
    *  next tokens belong to a fresh reasoning item, not a continuation. */
   clearStreamingThinking: (sessionId: string) => void;
   setIsStreaming: (sessionId: string, streaming: boolean) => void;
+  /** A turn ended but its exchange goes on (Fleet's follow-up with agent
+   *  histories): the live content goes, the session keeps streaming and
+   *  its start time. */
+  continueStreaming: (sessionId: string) => void;
   setSdkReady: (sessionId: string, ready: boolean) => void;
   addToolCall: (sessionId: string, toolId: string, name: string, input: Record<string, unknown>) => void;
   resolveToolCall: (sessionId: string, toolId: string) => void;
@@ -823,6 +827,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
         isStreaming: streaming,
         sdkReady: streaming ? false : s.sdkReady,
         streamStartTime: streaming ? Date.now() : s.streamStartTime,
+      })),
+    ),
+
+  continueStreaming: (sessionId) =>
+    set((state) =>
+      patch(state, sessionId, (s) => ({
+        streamingText: "",
+        streamingThinking: "",
+        activeToolCalls: {},
+        contentSoFar: [],
+        isStreaming: true,
+        sdkReady: false,
+        streamStartTime: s.streamStartTime ?? Date.now(),
       })),
     ),
 

@@ -3,6 +3,9 @@
 //! then binds an axum server on a background tokio task; the Tauri shell
 //! calls it from its setup hook.
 
+// Every `unsafe` block says why it is sound.
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod http;
 mod log_budget;
 
@@ -51,8 +54,9 @@ impl ServerHandle {
 }
 
 /// Lifespan parity with `_reset_stale_session_state`: error sessions →
-/// idle + cleared resume id ([`reset_errored_sessions`]); transient states →
-/// idle (no bridge alive at boot).
+/// idle + cleared resume id ([`reset_errored_sessions`]). The sessions left in
+/// a transient state are the session runtime's to settle, right after this
+/// ([`services::session_runtime::reconcile_at_boot`]).
 ///
 /// A row that is still `running` had a turn of Fleetify's cut off when the
 /// app last stopped. Where the row mirrors a CLI transcript, that turn is
@@ -63,7 +67,7 @@ impl ServerHandle {
 /// turn for the terminal's and store it a second time. This has to come
 /// before the reset, because `running` is all that tells which rows those
 /// are.
-async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
+pub(crate) async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
     let cut_off: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM sessions WHERE status = 'running' AND transcript_path IS NOT NULL",
     )
@@ -81,12 +85,6 @@ async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
     if let Err(e) = reset_errored_sessions(pool).await {
         tracing::warn!("could not reset the sessions that ended in an error: {e}");
     }
-    let _ = sqlx::query(
-        "UPDATE sessions SET status = 'idle' \
-         WHERE status IN ('running','compacting','starting','waiting')",
-    )
-    .execute(pool)
-    .await;
 }
 
 /// Put every session that ended in an error back to `idle`, at startup.
@@ -310,11 +308,35 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // under the Fleetify home (`~/.fleetify/fleet.db`, or `$FLEETIFY_HOME`),
     // with its own name for a no-auth run on the shared home (see
     // `resolve_db_path_in`).
+    let db_path = resolve_db_path(&cfg.database.path);
+    // The home holds every transcript, clones' remotes, sign-ins and logs:
+    // make it, and what an earlier version left with the default umask,
+    // private before anything else is written.
+    services::private_data::secure_data_home(&fleetify_core::fleetify_home(), &db_path);
     let pool = match std::env::var("FLEET_DB_URL") {
         Ok(url) => db::init_pool(&url).await?,
-        Err(_) => db::init_pool_at(&resolve_db_path(&cfg.database.path)).await?,
+        Err(_) => db::init_pool_at(&db_path).await?,
     };
+    // The session runtime's log: a file beside the sessions DB, or in memory
+    // when `FLEET_DB_URL` pins the DB. A file that can't be opened is set
+    // aside inside `open_log_store`; this fails only when not even an
+    // in-memory log opens.
+    let log_store = if std::env::var("FLEET_DB_URL").is_ok() {
+        services::session_runtime::open_log_store(None).await?
+    } else {
+        let log = services::session_runtime::runtime_db_path(&resolve_db_path(&cfg.database.path));
+        services::session_runtime::open_log_store(Some(log.as_path())).await?
+    };
+    let session_rt = fleetify_session_runtime::Supervisor::new(
+        log_store,
+        fleetify_session_runtime::RuntimeConfig::default(),
+        Arc::new(fleetify_session_runtime::SystemClock),
+    );
     reset_stale_session_state(&pool).await;
+    // Before the first command reaches the runtime, and before its driver is
+    // installed: the turns the last run left in flight are marked
+    // interrupted, and their sessions told.
+    services::session_runtime::reconcile_at_boot(&pool, &session_rt).await;
     normalize_legacy_verbatim_project_paths(&pool).await;
     // The app's shell is asked for git setup by folder alone, and must not
     // do it in the folder of a session that runs in a terminal: it asks
@@ -475,7 +497,19 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         agent_scan_cache: routers::providers::AgentScanCache::default(),
         http_health_cache: routers::providers::HttpHealthCache::default(),
+        session_rt: session_rt.clone(),
     };
+    // After the boot reconcile, before the first command: the runtime runs
+    // every session's turns through the agent bridges. The runtime and the
+    // state now hold each other; its `shutdown` lets go of the driver.
+    state
+        .session_rt
+        .install_driver(Arc::new(services::session_runtime::ChatTurnDriver::new(
+            state.clone(),
+        )));
+    // A mission's reports reach its caller as a send of the backend's own,
+    // through the runtime (`fleet_mission`).
+    services::fleet_mission::use_runtime(&state.session_rt);
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
     // Pin the loopback URL the spawned MCP sidecars (and the in-process
@@ -513,15 +547,46 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         token_required,
         refusal_log: Default::default(),
     };
+    // One-shot migrations of the MCP registry, stored sign-ins and plugin
+    // records. They run before the server takes requests and before the MCP
+    // status warm-up below, so nothing starts from the old state.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        services::mcp_registry::purge_legacy_builtin_seeds();
+        // Plugins installed before their files and MCP servers were
+        // recorded get them recorded, once.
+        services::plugins::installer::record_legacy_installs();
+        // Retry what earlier removals couldn't take out.
+        services::plugins::installer::retry_leftovers_at_startup();
+        // Sign-ins stored before secrets were bound get bound, once, to the
+        // server their name points at now, except under a name a plugin
+        // owns: those sign in again.
+        // `is_plugin_owned` fails closed when the plugin state can't be read.
+        let registry = services::mcp_registry::list_all();
+        let plugin_owned = registry
+            .keys()
+            .filter(|name| services::plugins::state::is_plugin_owned(name))
+            .cloned()
+            .collect();
+        services::mcp_secrets::bind_unbound(&registry, &plugin_owned);
+    }
+
     let router = app(state, ui, policy);
-    tokio::spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async {
+    tokio::spawn(http::serve_connections(
+        listener,
+        router,
+        async move {
             let _ = shutdown_rx.await;
-        });
-        if let Err(e) = server.await {
-            tracing::error!("fleet-backend server error: {e}");
-        }
-    });
+            // Writes what every session holds. A turn in flight is left as
+            // the log shows it, for the next start to reconcile.
+            session_rt.shutdown().await;
+        },
+        http::HEADER_READ_TIMEOUT,
+    ));
 
     // Warm the CLI agent scan cache so Settings → Agents renders
     // instantly on first open. Best-effort: any failure logs and the
@@ -562,6 +627,25 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         routers::providers::prewarm_remote_catalog().await;
         tracing::debug!("remote_catalog_cache: warmed at startup");
     });
+
+    // Take the GitHub token out of the origin URL of clones earlier versions
+    // made (`clone::sweep_stored_tokens`), once, in the background and a
+    // little after startup: the shell pushes the token in by then, which
+    // turning a partial clone of a private repository into a full one needs.
+    // Best-effort: a clone it can't fix gets fixed the next time it's used.
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        services::clone::sweep_stored_tokens().await;
+    });
+    // Prune plugin backups older than 30 days, off the request path.
+    if std::env::var("FLEET_DB_URL")
+        .ok()
+        .as_deref()
+        .unwrap_or("")
+        .ne("sqlite::memory:")
+    {
+        tokio::task::spawn_blocking(services::plugins::installer::prune_old_backups);
+    }
 
     // Warm MCP server statuses at boot so Settings → Tools & MCPs and the
     // composer show real connection state on first open instead of "Unknown"
@@ -623,14 +707,6 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // strips stale `builtin: true` rows from registries written by
     // older builds so upgrades don't leave the user with phantom MCPs
     // they can't delete from the UI.
-    if std::env::var("FLEET_DB_URL")
-        .ok()
-        .as_deref()
-        .unwrap_or("")
-        .ne("sqlite::memory:")
-    {
-        services::mcp_registry::purge_legacy_builtin_seeds();
-    }
 
     tracing::info!("fleetify-backend listening on http://{local_addr}");
     Ok(ServerHandle {
@@ -746,6 +822,8 @@ mod stale_state_tests {
         .expect("insert session row");
 
         reset_stale_session_state(&pool).await;
+        let rt = crate::test_support::session_rt().await;
+        crate::services::session_runtime::reconcile_at_boot(&pool, &rt).await;
 
         assert_eq!(
             status_and_cursor(&pool, "cut-off").await,

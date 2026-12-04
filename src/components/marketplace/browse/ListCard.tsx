@@ -13,8 +13,9 @@
 import { useState } from "react";
 import { Package } from "lucide-react";
 import type { CatalogPlugin } from "@/types/plugin";
-import { pluginLabel } from "@/types/plugin";
-import { usePluginStore } from "@/stores/plugin-store";
+import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
+import { installFor, usePluginStore } from "@/stores/plugin-store";
+import { inlinePluginIcon } from "@/lib/plugin-icon";
 
 export function ListCard({
   plugin, onClick, onInstall,
@@ -24,9 +25,10 @@ export function ListCard({
   onInstall?: () => void;
 }) {
   const [hover, setHover] = useState(false);
-  const installed = usePluginStore(s =>
-    s.installs.some(i => i.plugin_name === plugin.manifest.name),
-  );
+  // Installed from this very source and path; and while per-project scopes
+  // aren't enforced there's no scope to add, so the button opens the detail.
+  const installed = usePluginStore(s => !!installFor(s.installs, plugin));
+  const opensDetail = installed && !PER_PROJECT_SCOPES_ENFORCED;
 
   return (
     <div
@@ -55,9 +57,9 @@ export function ListCard({
         border: "1px solid var(--sidebar-border)",
         display: "flex", alignItems: "center", justifyContent: "center",
       }}>
-        {plugin.manifest.icon ? (
+        {inlinePluginIcon(plugin.manifest.icon) ? (
           <img
-            src={plugin.manifest.icon}
+            src={inlinePluginIcon(plugin.manifest.icon)}
             alt=""
             referrerPolicy="no-referrer"
             style={{ width: 17, height: 17, objectFit: "contain" }}
@@ -85,7 +87,7 @@ export function ListCard({
       <button
         onClick={e => {
           e.stopPropagation();
-          if (!onInstall) { onClick(); return; }
+          if (opensDetail || !onInstall) { onClick(); return; }
           onInstall();
         }}
         style={{
@@ -99,7 +101,7 @@ export function ListCard({
           cursor: "pointer",
         }}
       >
-        {installed ? "Add scope" : "Get"}
+        {installed ? (PER_PROJECT_SCOPES_ENFORCED ? "Add scope" : "Installed") : "Get"}
       </button>
     </div>
   );

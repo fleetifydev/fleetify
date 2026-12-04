@@ -63,12 +63,12 @@ pub struct Session {
     /// Image to provision from, for `docker-run`. NULL for `docker-attach` —
     /// the user's container already exists and its image is not ours to pick.
     pub container_image: Option<String>,
-    /// Tier B of the credential strategy: mount this provider's own
-    /// credential directory into the container. Off by default; it carries a
-    /// host login across the boundary. Always false for a `compose` source —
-    /// compose owns the service's mounts, so a credential mount cannot be
-    /// applied and pretending otherwise would report credentials as bridged
-    /// when nothing crossed.
+    /// Tier B of the credential strategy: copy this provider's sign-in file
+    /// into the container Fleetify provisions (the column keeps its first
+    /// name). Off by default; it carries a host login across the boundary.
+    /// Always false for a `compose` source — compose starts its own
+    /// services, so no copy is made and pretending otherwise would report
+    /// credentials as bridged when nothing crossed.
     pub container_mount_credentials: bool,
     /// Recipe the `docker-run` container comes from: `image` (default),
     /// `dockerfile` (build `container_file`, project as context) or

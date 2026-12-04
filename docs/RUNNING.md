@@ -15,7 +15,8 @@ installing a release.
 release build serves the UI from files embedded in the binary, on the
 same origin and under a Content-Security-Policy, so there's no CORS in
 prod and no port forwarding anywhere. A debug build loads the UI from the
-Vite dev server.
+Vite dev server, which sends it with the same policy plus what hot reload
+needs (`src/lib/dev-csp.ts`).
 
 ```
 fleetify-app (single Tauri binary)
@@ -115,7 +116,7 @@ Variables marked *debug only* have no effect in a release build.
 | `FLEETIFY_DASHBOARD_URL` | `http://localhost:5174`       | *Debug only.* "Open dashboard" link target. Release builds use `https://app.fleetify.dev`. |
 | `FLEETIFY_HOME`          | `~/.fleetify`                 | Fleetify's data folder. |
 | `FLEETIFY_BACKEND_PORT`  | `8765`                        | Port of the embedded backend. |
-| `FLEET_DB_URL`           | (unset)                       | Override the sessions DB; tests set `sqlite::memory:`. Unset, it is `fleet.db` in `FLEETIFY_HOME`. A no-auth run that doesn't set `FLEETIFY_HOME` uses `fleet-noauth.db` there instead, which keeps the stub user's sessions out of the signed-in user's database. |
+| `FLEET_DB_URL`           | (unset)                       | Override the sessions DB; tests set `sqlite::memory:`. Set, it also keeps the session runtime's event log in memory. Unset, it is `fleet.db` in `FLEETIFY_HOME`, with the event log in `fleet-runtime.db` beside it. A no-auth run that doesn't set `FLEETIFY_HOME` uses `fleet-noauth.db` (and `fleet-noauth-runtime.db`) there instead, which keeps the stub user's sessions out of the signed-in user's database. |
 | `FLEETIFY_MODELS_API`, `FLEETIFY_MODELS_TAG` | `https://fleetify.dev/api`, `main` | The model catalog's serving API and CDN tag; see [REMOTE_MODEL_CATALOG.md](REMOTE_MODEL_CATALOG.md). |
 | `GEMINI_API_KEY`         | (none)                        | Antigravity SDK: the API key to use when none is saved in Settings. |
 
@@ -154,7 +155,7 @@ clients may send an `Origin`.
 
 | Path                                       | Contents |
 |--------------------------------------------|----------|
-| `~/.fleetify/` (or `$FLEETIFY_HOME`)       | `fleet.db` (the sessions database; a no-auth run on `~/.fleetify/` uses `fleet-noauth.db`), `device.json` (stable per-machine UUID + name + platform), the telemetry queues (`telemetry-outbox.sqlite`, `posthog-outbox.sqlite`), `mcp_servers.json`, `plugins/`, `library/`, `models-cache/`, … |
+| `~/.fleetify/` (or `$FLEETIFY_HOME`)       | `fleet.db` (the sessions database; a no-auth run on `~/.fleetify/` uses `fleet-noauth.db`), `fleet-runtime.db` (the session runtime's event log, kept so a window can resume a turn; `fleet-noauth-runtime.db` beside `fleet-noauth.db`), `device.json` (stable per-machine UUID + name + platform), the telemetry queues (`telemetry-outbox.sqlite`, `posthog-outbox.sqlite`), `mcp_servers.json`, `plugins/`, `library/`, `models-cache/`, … |
 | `~/.fleetify-wt-<slot>/`                   | The same, for a `dev:tauri:wt` instance |
 | `fleet.config.json`                        | Settings, in the OS's app data folder for `com.fleetify.app` |
 | `<project>/.fleetify-worktrees/`           | Session-scoped git worktrees |
@@ -163,6 +164,15 @@ clients may send an `Origin`.
 
 [INSTALL.md](INSTALL.md#remove-your-data) gives the exact folders on each OS,
 logs included.
+
+On macOS and Linux the data folder, its `clones/` and `accounts/` folders and
+the log folder are private to your user (mode 0700), and the databases and
+their `-wal`/`-shm` files are 0600. Startup tightens a folder or database an
+older version created with wider permissions. The data folder and the sessions
+database are tightened where they are when you keep them elsewhere behind a
+symlink; any other symlink inside the data folder is left as it is. A
+filesystem that refuses the change keeps its modes, and a folder owned by
+another user isn't used for logs.
 
 ## Troubleshooting
 

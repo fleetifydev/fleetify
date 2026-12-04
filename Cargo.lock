@@ -1741,9 +1741,12 @@ dependencies = [
  "dbus-secret-service",
  "dotenvy",
  "fleetify-core",
+ "fleetify-session-runtime",
  "futures-util",
  "glob",
  "http",
+ "hyper",
+ "hyper-util",
  "is-wsl",
  "jsonwebtoken",
  "keyring",
@@ -1782,12 +1785,15 @@ dependencies = [
 name = "fleetify-core"
 version = "0.4.0"
 dependencies = [
+ "libc",
  "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "webpki-roots 1.0.12",
 ]
 

@@ -48,11 +48,34 @@ fn docker_path() -> Option<std::path::PathBuf> {
 /// out at `timeout_secs`; on timeout returns 124 + the same
 /// "Timed out talking to the Docker daemon." message Python emits.
 pub(crate) async fn run_docker(cmd: &[&str], timeout_secs: u64) -> (i32, String, String) {
+    run_docker_inner(cmd, None, timeout_secs).await
+}
+
+/// [`run_docker`] with `input` written to the command's stdin, for content
+/// that must not ride the argv, such as a sign-in file.
+pub(crate) async fn run_docker_with_input(
+    cmd: &[&str],
+    input: &[u8],
+    timeout_secs: u64,
+) -> (i32, String, String) {
+    run_docker_inner(cmd, Some(input), timeout_secs).await
+}
+
+async fn run_docker_inner(
+    cmd: &[&str],
+    input: Option<&[u8]>,
+    timeout_secs: u64,
+) -> (i32, String, String) {
     let started = std::time::Instant::now();
     let logged = sanitize_docker_argv(cmd);
-    let child = match fleetify_core::process::tokio_command("docker")
+    let stdin = if input.is_some() {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    };
+    let mut child = match fleetify_core::process::tokio_command("docker")
         .args(cmd)
-        .stdin(std::process::Stdio::null())
+        .stdin(stdin)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         // Killed when the timeout drops it: left running, every timed-out
@@ -63,10 +86,20 @@ pub(crate) async fn run_docker(cmd: &[&str], timeout_secs: u64) -> (i32, String,
         Ok(c) => c,
         Err(e) => return (-1, String::new(), format!("spawn docker failed: {e}")),
     };
-    let wait = tokio::time::timeout(
-        std::time::Duration::from_secs(timeout_secs),
-        child.wait_with_output(),
-    )
+    // Feed stdin while the output is read, so neither side waits on a full
+    // pipe. Dropping the handle closes stdin, which ends the input.
+    let pipe = child.stdin.take();
+    let feed = async move {
+        if let (Some(mut pipe), Some(data)) = (pipe, input) {
+            use tokio::io::AsyncWriteExt;
+            // A failed write shows up as the command's own exit code.
+            let _ = pipe.write_all(data).await;
+        }
+    };
+    let wait = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
+        let ((), out) = tokio::join!(feed, child.wait_with_output());
+        out
+    })
     .await;
     let out = match wait {
         Err(_) => (
@@ -290,6 +323,10 @@ async fn compose_scaffold(Json(req): Json<ScaffoldReq>) -> Result<Json<Value>, A
     if dir.is_empty() || image.is_empty() {
         return Err(ApiError::BadRequest("dir and image are required".into()));
     }
+    // The image is written into the YAML below, so only a real reference
+    // gets there: no line break can add lines of its own to the file.
+    let image = crate::services::container::recipe::ContainerImage::parse(image)
+        .map_err(ApiError::BadRequest)?;
     if !crate::services::exec_target::is_host_path(dir) {
         return Err(ApiError::BadRequest(
             "The compose file has to live in a local project folder.".into(),
@@ -314,7 +351,7 @@ async fn compose_scaffold(Json(req): Json<ScaffoldReq>) -> Result<Json<Value>, A
             )));
         }
     }
-    let service = scaffold_service_name(image);
+    let service = scaffold_service_name(image.as_str());
     // Built line-by-line: YAML is indentation-sensitive, and a multi-line
     // Rust string literal would smuggle the source code's own indentation
     // into the file.

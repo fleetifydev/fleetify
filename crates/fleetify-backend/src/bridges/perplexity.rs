@@ -137,7 +137,9 @@ impl PerplexityBridge {
                 "messages": history,
                 "stream": true,
             });
-            let mut req = fleetify_core::tls::http_client()
+            // Credentials ride custom headers too (`extra_headers`): no
+            // redirect to another origin.
+            let mut req = fleetify_core::tls::credential_client()
                 .post(&url)
                 .bearer_auth(&api_key)
                 .json(&body);

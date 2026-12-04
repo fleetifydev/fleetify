@@ -158,9 +158,9 @@ export interface ComposerState {
   execMode: "host" | "docker-attach" | "docker-run";
   /** Image to provision from, for `docker-run`. */
   containerImage: string | null;
-  /** Tier B credential strategy: mount this agent's own credential folder
-   *  into the container. Off by default — it carries a host login across
-   *  the boundary, so it is never implicit. */
+  /** Tier B credential strategy: copy this agent's sign-in file into the
+   *  container. Off by default — it carries a host login across the
+   *  boundary, so it is never implicit. */
   containerMountCredentials: boolean;
   /** Recipe for `docker-run`: image (default) / dockerfile / compose. */
   containerSource: "image" | "dockerfile" | "compose";

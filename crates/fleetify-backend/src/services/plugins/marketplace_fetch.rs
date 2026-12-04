@@ -75,6 +75,12 @@ pub fn gh_raw_url(repo_url: &str, path: &str) -> Result<String> {
     ))
 }
 
+/// The largest marketplace JSON read. A source repository is third-party
+/// input.
+const MARKETPLACE_JSON_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// The largest README or CHANGELOG read.
+const RAW_TEXT_MAX_BYTES: usize = 1024 * 1024;
+
 async fn http_get_json(url: &str) -> Result<Option<Value>> {
     tracing::info!(target: "fleetify.marketplace", "→ GET {url}");
     let client = fleetify_core::tls::http_client_builder()
@@ -96,7 +102,9 @@ async fn http_get_json(url: &str) -> Result<Option<Value>> {
         );
         return Err(anyhow!("GET {url} returned {}", status.as_u16()));
     }
-    let body: Value = r.json().await?;
+    let body: Value = serde_json::from_slice(
+        &fleetify_core::capped::read_capped(r, MARKETPLACE_JSON_MAX_BYTES).await?,
+    )?;
     tracing::info!(
         target: "fleetify.marketplace",
         "← 200 {url} (entries={})",
@@ -124,7 +132,10 @@ pub async fn fetch_raw_text(repo_url: &str, path: &str) -> Option<String> {
     if !r.status().is_success() {
         return None;
     }
-    let body = r.text().await.ok()?;
+    let body = fleetify_core::capped::read_capped(r, RAW_TEXT_MAX_BYTES)
+        .await
+        .ok()?;
+    let body = String::from_utf8_lossy(&body).into_owned();
     if body.trim().is_empty() {
         return None;
     }

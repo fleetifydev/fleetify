@@ -481,7 +481,7 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
         transition: "none",
       }}>
 
-      {/* ── Reveal overlay: masks the hard-cut from SetupScreen until
+      {/* ── Reveal overlay: masks the hard-cut from onboarding until
           the sessions data is ready, then fades to unveil the hub. ── */}
       {introReveal && (
         <div style={{

@@ -204,7 +204,9 @@ struct ActionReq {
 async fn action(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<ActionReq>,
+    // Parsed after the secret check, so a request without the secret is
+    // refused before anything it sent is parsed.
+    body: axum::body::Bytes,
 ) -> Result<Json<Value>, StatusCode> {
     let presented = headers
         .get("x-fleet-internal")
@@ -213,6 +215,7 @@ async fn action(
     if !crate::access::constant_time_eq(presented.as_bytes(), st.internal_secret.as_bytes()) {
         return Err(StatusCode::FORBIDDEN);
     }
+    let b: ActionReq = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     Ok(Json(match browser::action(&b.name, &b.args).await {
         Ok(result) => json!({ "ok": true, "result": result }),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),

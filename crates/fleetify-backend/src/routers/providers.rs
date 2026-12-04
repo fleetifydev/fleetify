@@ -363,7 +363,7 @@ async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Option<String
             // The inventory also reports the configured model as `current`, used
             // to heal sessions persisted with the `"default"` placeholder.
             tracing::debug!(target: "hermes.discover", "discover hermes: provider inventory…");
-            let (mut ms, current) = crate::bridges::hermes::list_provider_models(cwd)
+            let (mut ms, current) = crate::bridges::hermes::list_provider_models()
                 .await
                 .unwrap_or_default();
             tracing::debug!(target: "hermes.discover", "discover hermes: inventory → {} models, current={current:?}", ms.len());
@@ -484,18 +484,11 @@ pub async fn prewarm_remote_catalog() {
 async fn discover_opencode_models() -> ModelList {
     let bin =
         cli_auth::resolve_bin("opencode", "opencode").unwrap_or_else(|| "opencode".to_string());
-    // npm ships a `.cmd`/`.ps1` shim on Windows; `cmd /C` runs it (CreateProcess
-    // can't exec a `.cmd` directly).
-    let lower = bin.to_ascii_lowercase();
-    let mut cmd = if cfg!(windows) && (lower.ends_with(".cmd") || lower.ends_with(".bat")) {
-        let mut c = tokio_command("cmd");
-        c.arg("/C").arg(&bin).arg("models");
-        c
-    } else {
-        let mut c = tokio_command(&bin);
-        c.arg("models");
-        c
-    };
+    // npm ships a `.cmd` shim on Windows. It too is spawned as itself: Rust
+    // runs a `.cmd` or `.bat` through cmd.exe with the escaping a batch file
+    // needs (`spawn::argv_for`).
+    let mut cmd = tokio_command(&bin);
+    cmd.arg("models");
     let out = match tokio::time::timeout(Duration::from_secs(15), cmd.output()).await {
         Ok(Ok(o)) if o.status.success() => o,
         _ => return Vec::new(),
@@ -967,6 +960,22 @@ fn parse_catalog_pointer(body: &Value) -> Option<CatalogVersion> {
     }
 }
 
+/// The largest catalog pointer read.
+const CATALOG_POINTER_MAX_BYTES: usize = 64 * 1024;
+/// The largest per-provider catalog read. The whole embedded snapshot, every
+/// provider at once, is under 300 KB.
+const CATALOG_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// The largest OpenRouter model list read: a few MB with every model's
+/// description.
+const OPENROUTER_MODELS_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// `resp`'s body as JSON, if it is at most `limit` bytes
+/// (`fleetify_core::capped`) and parses.
+async fn read_json_capped(resp: reqwest::Response, limit: usize) -> Option<Value> {
+    let body = fleetify_core::capped::read_capped(resp, limit).await.ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
 /// GET the pointer. `None` on any network/parse failure — an unreachable
 /// pointer must NEVER invalidate a good lineup, or going offline would wipe the
 /// picker down to the disk fallback for no reason.
@@ -985,7 +994,7 @@ async fn probe_catalog_pointer() -> Option<CatalogVersion> {
         device_rollout_bucket(),
     );
     let body: Value = match client.get(&url).send().await {
-        Ok(r) if r.status().is_success() => r.json().await.ok()?,
+        Ok(r) if r.status().is_success() => read_json_capped(r, CATALOG_POINTER_MAX_BYTES).await?,
         _ => return None,
     };
     parse_catalog_pointer(&body)
@@ -1113,7 +1122,7 @@ async fn try_fetch_catalog(
     url: &str,
 ) -> Option<ProviderModelList> {
     let body: Value = match client.get(url).send().await {
-        Ok(r) if r.status().is_success() => r.json().await.ok()?,
+        Ok(r) if r.status().is_success() => read_json_capped(r, CATALOG_MAX_BYTES).await?,
         _ => return None,
     };
     let models = parse_remote_catalog(&body);
@@ -1202,10 +1211,12 @@ async fn discover_openrouter_models() -> ProviderModelList {
         req = req.bearer_auth(key);
     }
     let body: Value = match req.send().await {
-        Ok(r) if r.status().is_success() => match r.json().await {
-            Ok(v) => v,
-            Err(_) => return Vec::new(),
-        },
+        Ok(r) if r.status().is_success() => {
+            match read_json_capped(r, OPENROUTER_MODELS_MAX_BYTES).await {
+                Some(v) => v,
+                None => return Vec::new(),
+            }
+        }
         _ => return Vec::new(),
     };
     parse_openrouter_models(&body)
@@ -1749,7 +1760,8 @@ async fn check_ollama(base_url: Option<&str>) -> Value {
     let cli_present = ollama_cli_present();
     let down = |base: &str| json!({ "running": false, "installed": ollama_installed(false, cli_present), "models": [], "base_url": base });
     let url = format!("{}/api/tags", base.trim_end_matches('/'));
-    let client = match fleetify_core::tls::http_client_builder()
+    // A local daemon is reached with no proxy, so the key never crosses one.
+    let client = match fleetify_core::tls::client_builder_for(base)
         .timeout(Duration::from_secs(2))
         .build()
     {
@@ -2028,6 +2040,7 @@ mod tests {
             ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             agent_scan_cache: AgentScanCache::default(),
             http_health_cache: HttpHealthCache::default(),
+            session_rt: crate::test_support::session_rt().await,
         }
     }
 
@@ -2049,8 +2062,14 @@ mod tests {
         .unwrap()
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn providers_scan_refresh_rescans_instead_of_serving_the_cache() {
+        // The scan runs the Python probe, which starts in the helper folder.
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         // The check after a sign-in must not read the scan from before it.
         let state = test_app_state().await;
         let mut stale = HashMap::new();
@@ -2172,8 +2191,14 @@ mod tests {
         assert!(cache.get().await.is_none());
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn scan_endpoint_caches_repeated_calls() {
+        // The scan runs the Python probe, which starts in the helper folder.
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let cache = AgentScanCache::default();
         // Cold call populates the cache.
         let cold = scan_all_agents().await;
@@ -2182,8 +2207,14 @@ mod tests {
         assert_eq!(cold, warm, "cached and fresh scans must match shape");
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn scan_all_agents_returns_one_entry_per_cli_provider() {
+        // The scan runs the Python probe, which starts in the helper folder.
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let snapshot = scan_all_agents().await;
         let cli_count = crate::providers::CATALOG
             .iter()
@@ -2369,8 +2400,14 @@ mod tests {
         assert!(cache.get().await.is_some());
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn scan_rows_carry_login_kind_and_whether_sign_in_is_required() {
+        // The scan runs the Python probe, which starts in the helper folder.
+        let _env = crate::test_support::home_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let snapshot = scan_all_agents().await;
         assert_eq!(snapshot["opencode"]["auth_required"], false);
         assert_eq!(snapshot["claude-code"]["auth_required"], true);
@@ -2442,6 +2479,8 @@ mod tests {
         let _g = crate::test_support::home_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        // The probe runs in the helper folder, under FLEETIFY_HOME.
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let py_works = ["python3", "python", "py"].iter().any(|name| {
             fleetify_core::process::command(name)
                 .arg("--version")
@@ -2470,6 +2509,8 @@ mod tests {
         let _g = crate::test_support::home_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        // The probe runs in the helper folder, under FLEETIFY_HOME.
+        let _home = crate::test_support::PinnedFleetifyHome::new();
         let py_works = ["python3", "python", "py"].iter().any(|name| {
             fleetify_core::process::command(name)
                 .arg("--version")

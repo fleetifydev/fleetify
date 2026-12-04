@@ -10,6 +10,7 @@ import { useRouterConfig } from "@/hooks/use-router-config";
 import { RoutersStatusBar } from "@/components/settings/routers/routers-status-bar";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { permissionCapabilityFor, permissionModesFor } from "@/lib/capabilities";
+import { followLink } from "@/components/markdown-link";
 
 interface PluginTemplate {
   name: string; title: string; description: string;
@@ -1178,11 +1179,7 @@ function WorktreeToggle({ value, onChange, folderInGit }: {
           but they'll share your working directory and skip the PR flow.{" "}
           <a
             href="https://git-scm.com/downloads"
-            onClick={(e) => {
-              e.preventDefault();
-              try { window.electronAPI?.openExternal?.("https://git-scm.com/downloads"); }
-              catch { /* best effort */ }
-            }}
+            onClick={(e) => followLink(e, "https://git-scm.com/downloads")}
             style={{ color: "var(--c-med)", textDecoration: "underline", cursor: "pointer" }}
           >
             Install Git ↗

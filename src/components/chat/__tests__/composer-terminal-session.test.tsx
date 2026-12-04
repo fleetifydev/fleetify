@@ -128,7 +128,7 @@ describe("ChatInput — a message the backend refused", () => {
     fireEvent.change(input(), { target: { value: "hi" } });
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(input().value).toBe("");
-    await waitFor(() => expect(sent).toEqual([{ type: "send", session_id: "s1", message: "hi" }]));
+    await waitFor(() => expect(sent).toMatchObject([{ type: "send", session_id: "s1", message: "hi" }]));
 
     await act(async () => {
       wire.handleSharedEvent({

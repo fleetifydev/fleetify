@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 
 use crate::models::session::Session;
 use crate::routers::AppState;
+use crate::services::fleet_mission;
 
 /// What this task is — a target reference (UUID or title) plus the verbatim task.
 pub struct DispatchSpec {
@@ -69,6 +70,22 @@ pub async fn dispatch_one(
     spec: &DispatchSpec,
     requester: Requester,
 ) -> Result<(Session, JoinHandle<()>), DispatchError> {
+    dispatch_one_in_team(st, caller_session_id, spec, requester, &[], None).await
+}
+
+/// [`dispatch_one`] for one task of several the caller gives out at once
+/// for one request (a Fleet Hub batch), `mission`: a task from Fleet names
+/// `team`, the agents on the others, in its briefing
+/// (`fleet_mission::briefing`). Without a mission, the task belongs to the
+/// one of the turn the caller runs now, if any.
+pub async fn dispatch_one_in_team(
+    st: &AppState,
+    caller_session_id: &str,
+    spec: &DispatchSpec,
+    requester: Requester,
+    team: &[fleet_mission::Member],
+    mission: Option<u64>,
+) -> Result<(Session, JoinHandle<()>), DispatchError> {
     let caller = caller_session_id.trim();
     let agent_ref = spec.agent_ref.trim();
     let task = spec.task.trim();
@@ -110,6 +127,24 @@ pub async fn dispatch_one(
         return Err(DispatchError::DepthExceeded(caller_chain.len()));
     }
 
+    // What the target is given: the task, and whom it works with. A task
+    // from Fleet carries the team briefing; one from another agent says its
+    // report goes back to that agent (`fleet_mission`).
+    let mission = mission.or_else(|| fleet_mission::turn_mission(caller));
+    let given = if fleet_mission::is_staff(&caller_row) {
+        let team = fleet_mission::team_with(mission, team.to_vec());
+        let me = fleet_mission::Member::of(&target, task);
+        let request = fleet_mission::request_of(mission);
+        let neighbours =
+            fleet_mission::neighbours(mission, caller_row.user_id.as_deref(), &target.project_path);
+        format!(
+            "{task}{}",
+            fleet_mission::briefing(request.as_deref(), &me, &team, &neighbours)
+        )
+    } else {
+        format!("{task}{}", fleet_mission::caller_note(&caller_row.title))
+    };
+
     // Persist the task on the target so its own chat reads like the user typed it.
     // Its id goes along with the run, which takes the message back if the
     // target gets no turn.
@@ -121,7 +156,7 @@ pub async fn dispatch_one(
     .bind(&task_message_id)
     .bind(&target.id)
     .bind("user")
-    .bind(serde_json::json!([{"type":"text","text":task}]).to_string())
+    .bind(serde_json::json!([{"type":"text","text":given}]).to_string())
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&st.auth.pool)
     .await;
@@ -143,12 +178,16 @@ pub async fn dispatch_one(
     )
     .await;
 
+    if let Some(m) = mission {
+        fleet_mission::expect(caller, &given, m);
+    }
     let pool = st.auth.pool.clone();
     let sm = st.sm;
+    let rt = st.session_rt.clone();
     let run = crate::routers::chat::DispatchRun {
         caller_sid: caller.to_string(),
         target: target.clone(),
-        task: task.to_string(),
+        task: given,
         task_for_card: task.to_string(),
         task_message_id,
         routing: routing_res,
@@ -156,7 +195,7 @@ pub async fn dispatch_one(
     };
     sm.set_dispatch_chain(&target.id, target_chain);
     let join = tokio::spawn(async move {
-        crate::routers::chat::run_dispatched_task_internal(pool, sm, run).await;
+        crate::routers::chat::run_dispatched_task_internal(pool, sm, rt, run).await;
     });
     Ok((target, join))
 }

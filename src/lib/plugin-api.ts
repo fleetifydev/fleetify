@@ -1,7 +1,7 @@
 // Frontend HTTP client wrapping /api/plugins/* and /api/marketplace/*.
 import { apiFetch } from "./api";
 import type {
-  AddSourceResult, CatalogPlugin, MarketplaceSource, PluginDetail,
+  AddSourceResult, CatalogPlugin, Declares, MarketplaceSource, PluginDetail,
   PluginInstall, ScopeType, SecretStatus,
 } from "@/types/plugin";
 
@@ -88,20 +88,48 @@ export const getPluginDetail = (
 
 export const fetchInstalls = (): Promise<PluginInstall[]> => http("/api/plugins");
 
-export interface InstallRequest {
+/** What the user was shown, so the backend installs only that: the
+ *  listed version and component counts, and (after a review) the exact
+ *  real inventory the user confirmed. */
+export interface ShownToUser {
+  expected_version?: string;
+  expected_declares?: Declares;
+  confirm_inventory?: string;
+}
+
+export interface InstallRequest extends ShownToUser {
   source_id: string;
   plugin_path: string;
   scope: { scope_type: ScopeType; scope_id: string | null };
   secrets?: Record<string, string>;
 }
 
+export interface UpdateRequest extends ShownToUser {
+  /** The user asked for this update. Without it the backend treats the
+   *  update as one nobody is watching (the launch sweep) and holds it if it
+   *  adds or changes anything that can run code. */
+  attended?: boolean;
+}
+
 export const installPlugin = (
   body: InstallRequest,
-): Promise<{ install_id: string; plugin_name: string; version: string }> =>
+): Promise<{ install_id: string; plugin_name: string; version: string; backup?: string | null }> =>
   http("/api/plugins/install", { method: "POST", body: JSON.stringify(body) });
 
-/** Full uninstall (every scope is torn down, install dir + DB rows go away). */
-export const uninstallPlugin = (id: string): Promise<void> =>
+/** One folder where removing a plugin's files moved the user's changes. */
+export interface BackupFolder {
+  plugin: string;
+  path: string;
+  /** RFC 3339. */
+  time: string;
+}
+
+/** Every plugin backup folder, newest first. */
+export const listBackups = (): Promise<BackupFolder[]> => http("/api/plugins/backups");
+
+/** Full uninstall (every scope is torn down, install dir + DB rows go away).
+ *  `backup`: the folder the user's changes to the plugin's files moved to. */
+export const uninstallPlugin = (id: string): Promise<{ ok: boolean; backup?: string | null }> =>
   http(`/api/plugins/${encodeURIComponent(id)}/uninstall`, { method: "POST" });
 
 /** Partial uninstall — peel off one scope. Keeps the install on disk
@@ -117,8 +145,13 @@ export const uninstallScope = (
   );
 };
 
-export const applyUpdate = (id: string): Promise<{ ok: boolean; version: string }> =>
-  http(`/api/plugins/${encodeURIComponent(id)}/update`, { method: "POST" });
+export const applyUpdate = (
+  id: string, body: UpdateRequest = {},
+): Promise<{ ok: boolean; version: string; backup?: string | null }> =>
+  http(`/api/plugins/${encodeURIComponent(id)}/update`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 
 export const setAutoUpdate = (id: string, auto_update: boolean): Promise<void> =>
   http(`/api/plugins/${encodeURIComponent(id)}`, {
@@ -138,11 +171,14 @@ export const setPluginSecrets = (
     body: JSON.stringify({ secrets }),
   }).then(r => r.secrets);
 
-/** Master enable / disable. With ``enabled=false`` the backend tears
- *  down every scope's materialised state (skill dirs, hook entries,
- *  MCP rows, etc.) without dropping the install. ``enabled=true`` puts
- *  it all back using the same enablement rows. */
-export const setMasterEnabled = (id: string, enabled: boolean): Promise<void> =>
+/** Master enable / disable. With ``enabled=false`` the backend removes
+ *  the files the plugin wrote into the agents' homes (skills, commands,
+ *  sub-agents, hooks), stops mounting its MCP servers and hides its
+ *  templates, workflows and commands, without dropping the install.
+ *  ``enabled=true`` puts it all back. */
+export const setMasterEnabled = (
+  id: string, enabled: boolean,
+): Promise<{ ok: boolean; enabled: boolean; backup?: string | null }> =>
   http(`/api/plugins/${encodeURIComponent(id)}/enabled`, {
     method: "POST",
     body: JSON.stringify({ enabled }),

@@ -3,12 +3,11 @@
  * search-grounded assistant message (Perplexity Sonar today; whatever
  * other providers we wire to the same event types next).
  *
- * Visual: compact rows, one per source. Favicon is loaded from the
- * URL's hostname via Google's s2 favicon endpoint — cheap, no extra
- * deps, no auth — with a graceful fallback to a generic link icon
- * when the image errors. The whole row is a button that opens the
- * source in the system browser (`openLink`): a web or mail link only, as
- * the source URLs come from the provider.
+ * Visual: compact rows, one per source, each with a generic globe glyph.
+ * No favicon is fetched: a favicon service would learn every host the
+ * model cited. The whole row is a button that opens the source in the
+ * system browser (`openLink`): a web or mail link only, as the source URLs
+ * come from the provider.
  */
 import { Link as LinkIcon, Globe } from "lucide-react";
 import type { CitationBlock } from "@/types/chat";
@@ -19,15 +18,6 @@ function hostname(url: string): string {
     return new URL(url).hostname.replace(/^www\./, "");
   } catch {
     return url;
-  }
-}
-
-function faviconUrl(url: string): string | null {
-  try {
-    const h = new URL(url).hostname;
-    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(h)}&sz=32`;
-  } catch {
-    return null;
   }
 }
 
@@ -54,7 +44,6 @@ export function CitationCard({ block }: { block: CitationBlock }) {
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           {items.map((it, i) => {
-            const fav = faviconUrl(it.url);
             return (
               <button
                 key={`${i}-${it.url}`}
@@ -93,20 +82,7 @@ export function CitationCard({ block }: { block: CitationBlock }) {
                     justifyContent: "center",
                   }}
                 >
-                  {fav ? (
-                    <img
-                      src={fav}
-                      width={16}
-                      height={16}
-                      alt=""
-                      onError={(e) => {
-                        (e.currentTarget as HTMLImageElement).style.display = "none";
-                      }}
-                      style={{ borderRadius: 3 }}
-                    />
-                  ) : (
-                    <Globe size={14} style={{ color: "var(--c-dim)" }} />
-                  )}
+                  <Globe size={14} style={{ color: "var(--c-dim)" }} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   {it.title && (
