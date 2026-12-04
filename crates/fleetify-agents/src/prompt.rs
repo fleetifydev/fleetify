@@ -102,7 +102,10 @@ pub struct ModeChange {
 /// The host side of the prompt seam.
 #[async_trait]
 pub trait PromptHost: Send + Sync {
-    /// Decides one request. An error denies it.
+    /// Decides one request. An error denies it. The future is dropped,
+    /// unanswered, once the driver can no longer use the answer (its turn
+    /// ended, or a timeout passed): a host that shows the request should
+    /// withdraw it then.
     async fn ask(&self, request: PromptRequest) -> anyhow::Result<PromptAnswer>;
 
     /// Hears an attempt to change the agent's mode or policy. The decision,
@@ -113,6 +116,16 @@ pub trait PromptHost: Send + Sync {
 
 /// What the agent is told when its request is denied for want of an answer.
 const NO_ANSWER: &str = "The request was not approved.";
+
+/// Ends the host's task for a request when the ask waiting on it ends:
+/// dropping a task's handle alone would leave the host deciding.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// A driver's handle on its host's [`PromptHost`]: it fails every prompt
 /// closed.
@@ -156,14 +169,14 @@ impl Prompter {
         };
         let tool = request.tool_name.clone();
         // On its own task, so a host that panics denies this request
-        // instead of taking the driver down with it.
-        let mut asked = tokio::spawn(async move { host.ask(request).await });
+        // instead of taking the driver down with it. The guard ends that
+        // task with this ask, on a timeout or when the ask is dropped.
+        let mut asked = AbortOnDrop(tokio::spawn(async move { host.ask(request).await }));
         let joined = match self.timeout {
-            None => (&mut asked).await,
-            Some(limit) => match tokio::time::timeout(limit, &mut asked).await {
+            None => (&mut asked.0).await,
+            Some(limit) => match tokio::time::timeout(limit, &mut asked.0).await {
                 Ok(joined) => joined,
                 Err(_) => {
-                    asked.abort();
                     tracing::warn!(
                         target: "fleetify::agents::prompt",
                         %tool,

@@ -20,6 +20,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
+use tokio::task::AbortHandle;
 
 use super::args::cli_mode;
 use crate::prompt::{ModeChange, PromptAnswer, PromptProtocol, PromptRequest, Prompter};
@@ -226,6 +227,9 @@ pub struct StdioControl {
     prompter: Prompter,
     /// The CLI's name for the mode the caller fixed ([`cli_mode`]).
     fixed_mode: &'static str,
+    /// The tasks still waiting on the host for an answer, ended by
+    /// [`close`](Self::close).
+    asks: Arc<parking_lot::Mutex<Vec<AbortHandle>>>,
 }
 
 impl StdioControl {
@@ -236,6 +240,7 @@ impl StdioControl {
             stdin: Arc::new(Mutex::new(Some(stdin))),
             prompter,
             fixed_mode: cli_mode(permission_mode),
+            asks: Arc::default(),
         }
     }
 
@@ -261,8 +266,13 @@ impl StdioControl {
         pipe.flush().await
     }
 
-    /// Ends the input, which ends the CLI once its turn is done.
+    /// Ends the input, which ends the CLI once its turn is done. A request
+    /// still waiting on the host is withdrawn: no answer can reach the CLI
+    /// any more.
     pub async fn close(&self) {
+        for ask in self.asks.lock().drain(..) {
+            ask.abort();
+        }
         if let Some(mut pipe) = self.stdin.lock().await.take() {
             let _ = pipe.shutdown().await;
         }
@@ -285,7 +295,7 @@ impl StdioControl {
                     heard &= self.prompter.report(change);
                 }
                 let this = self.clone();
-                tokio::spawn(async move {
+                let ask = tokio::spawn(async move {
                     let answer = if heard {
                         this.prompter.ask(prompt_request(&permission)).await
                     } else {
@@ -301,6 +311,9 @@ impl StdioControl {
                         );
                     }
                 });
+                let mut asks = self.asks.lock();
+                asks.retain(|a| !a.is_finished());
+                asks.push(ask.abort_handle());
             }
             Control::OtherRequest {
                 request_id,
