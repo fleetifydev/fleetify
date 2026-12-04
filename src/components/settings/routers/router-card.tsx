@@ -31,6 +31,7 @@
  */
 import type { MouseEvent } from "react";
 import { useEffect, useState } from "react";
+import { getRoutingModels, setRoutingModel } from "@/lib/api";
 import { Check, ExternalLink } from "lucide-react";
 
 import { routers, type RouterMode, type RouterTile } from "@/lib/routers-api";
@@ -124,6 +125,29 @@ const inputStyle: React.CSSProperties = {
   outline: "none",
 };
 
+/** The routing model a router that routes and runs a call decides with
+ *  (backend `routing_models`). */
+const ROUTING_MODEL: Record<string, { label: string; placeholder: string; hint: string; required: boolean }> = {
+  requesty: {
+    label: "Routing policy",
+    placeholder: "policy/my-auto-policy",
+    hint: "Requesty routes by a policy you create at app.requesty.ai/routing-policies; enter it as policy/<name>.",
+    required: true,
+  },
+  litellm: {
+    label: "Auto router model",
+    placeholder: "auto_router",
+    hint: "The model name your proxy's auto router has in its config.",
+    required: false,
+  },
+  openrouter: {
+    label: "Router model",
+    placeholder: "openrouter/auto",
+    hint: "Leave empty for OpenRouter's Auto Router.",
+    required: false,
+  },
+};
+
 const labelStyle: React.CSSProperties = {
   fontSize: 10.5,
   color: "var(--c-low)",
@@ -211,6 +235,28 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
 
   const hasModeChoice = tile.modes.length > 1;
   const needsUrl = mode === "self_hosted";
+
+  // A router that routes and runs a call decides through its own routing
+  // model (backend `routing_models`): Requesty only by a policy of the
+  // user's, so it is required there.
+  const routingField = category === "decision" ? ROUTING_MODEL[tile.id] : undefined;
+  const [routingModel, setRoutingModelValue] = useState("");
+  const [savedRoutingModel, setSavedRoutingModel] = useState("");
+  useEffect(() => {
+    if (!expanded || !routingField) return;
+    let cancelled = false;
+    getRoutingModels()
+      .then((m) => {
+        if (cancelled) return;
+        const v = m[tile.id] ?? "";
+        setRoutingModelValue(v);
+        setSavedRoutingModel(v);
+      })
+      .catch(() => { /* the field stays empty */ });
+    return () => {
+      cancelled = true;
+    };
+  }, [expanded, routingField, tile.id]);
 
   // Fetch the masked key preview the first time the card is expanded for
   // a connected router. Cheap (single keychain read on the main process)
@@ -314,6 +360,27 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
         setError("Base URL is required for self-hosted mode");
         return;
       }
+      if (routingField?.required && !routingModel.trim()) {
+        setError(`${routingField.label} is required: ${routingField.hint}`);
+        return;
+      }
+      // Only the routing model changed: no key to re-enter for it.
+      if (
+        !secret.trim() &&
+        tile.connected &&
+        routingField &&
+        routingModel.trim() !== savedRoutingModel
+      ) {
+        await setRoutingModel(tile.id, routingModel.trim());
+        const a = await routers.setActive(category, tile.id);
+        if (!a.ok) {
+          setError(a.error || "Saved the routing model but activation failed");
+          return;
+        }
+        collapseAndReset();
+        await onChanged();
+        return;
+      }
 
       const metadata: Record<string, unknown> = { mode };
       if (needsUrl) metadata.base_url = baseUrl.trim();
@@ -345,6 +412,16 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
       if (!a.ok) {
         setError(a.error || "Saved key but activation failed");
         return;
+      }
+      if (routingField) await setRoutingModel(tile.id, routingModel.trim());
+      // A stored key isn't a working one: the router itself is asked.
+      if (secret.trim()) {
+        const t = await routers.testRouter(tile.id);
+        if (!t.ok) {
+          setError(`Connected, but ${tile.display_name} didn't accept the key${"error" in t && t.error ? `: ${t.error}` : "."}`);
+          await onChanged();
+          return;
+        }
       }
       collapseAndReset();
       await onChanged();
@@ -553,6 +630,25 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
                     ? `Uses the hosted API at ${meta.managedBaseUrl}. Provide your API key below.`
                     : "Uses the hosted API. Provide your API key below."
                   : "Self-hosted deployment. Provide the base URL of your instance + an API key."}
+              </div>
+            </div>
+          )}
+
+          {routingField && (
+            <div>
+              <span style={labelStyle}>{routingField.label}</span>
+              <input
+                type="text"
+                style={inputStyle}
+                placeholder={routingField.placeholder}
+                value={routingModel}
+                onChange={(e) => setRoutingModelValue(e.target.value)}
+                onClick={stop}
+                data-testid={`router-routing-model-${category}-${tile.id}`}
+                autoComplete="off"
+              />
+              <div style={{ fontSize: 11, color: "var(--c-dim)", marginTop: 4, lineHeight: 1.4 }}>
+                {routingField.hint}
               </div>
             </div>
           )}
