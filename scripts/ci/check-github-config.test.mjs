@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const ISSUE_TEMPLATE = ".github/ISSUE_TEMPLATE";
 
-const MAINTAINERS = ["@dorukozgen", "@CryonicsX"];
+const MAINTAINERS = ["@dorukozgen", "@CryonicsX", "@omerarslan0"];
 
 /** The issue chooser's links, by name. */
 const CONTACT_LINKS = [
@@ -296,7 +296,7 @@ describe("dependabot.yml", () => {
 });
 
 describe("CODEOWNERS", () => {
-  test("names both maintainers as owners of everything", () => {
+  test("names every maintainer as an owner of everything", () => {
     const rules = read(".github/CODEOWNERS")
       .split(/\r?\n/)
       .map((line) => line.trim())

@@ -185,23 +185,24 @@ Issues labelled [`good first issue`](https://github.com/fleetifydev/fleetify/iss
 
 ## Maintainers
 
-Fleetify's maintainers are its two founders:
+Fleetify's maintainers are its three founders:
 
 - Doruk Özgen, [@dorukozgen](https://github.com/dorukozgen)
 - Hakan Karapınar, [@CryonicsX](https://github.com/CryonicsX)
+- Ömer Arslan, [@omerarslan0](https://github.com/omerarslan0)
 
 They review pull requests and triage issues. Please reach them through the public channels in [SUPPORT.md](SUPPORT.md) rather than directly.
 
 ## Licence
 
-Fleetify is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE) (PolyForm-Noncommercial-1.0.0). Its licensors, Doruk Özgen and Hakan Karapınar, also offer commercial licences: [sales@fleetify.dev](mailto:sales@fleetify.dev). [docs/LICENSING.md](docs/LICENSING.md) explains the licence in plain language. The Fleetify name and logo aren't covered by the licence: see [TRADEMARKS.md](TRADEMARKS.md).
+Fleetify is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE) (PolyForm-Noncommercial-1.0.0). Its licensors, Doruk Özgen, Hakan Karapınar and Ömer Arslan, also offer commercial licences: [sales@fleetify.dev](mailto:sales@fleetify.dev). [docs/LICENSING.md](docs/LICENSING.md) explains the licence in plain language. The Fleetify name and logo aren't covered by the licence: see [TRADEMARKS.md](TRADEMARKS.md).
 
 ### Licensing your contributions
 
 A contribution is anything you submit to this repository, such as a commit, a pull request or a patch. When you submit one and sign it off, you agree to these terms:
 
 1. **Under the project's licence.** You license your contribution to everyone under the licence the repository states when you submit it: today the PolyForm Noncommercial License 1.0.0.
-2. **A broader licence to the maintainers.** You also grant Fleetify's maintainers, who publish Fleetify under its licence (today its two founders, listed under [Maintainers](#maintainers)), and anyone to whom they transfer the project, such as a company they form, a perpetual, worldwide, non-exclusive, royalty-free and irrevocable licence to use your contribution and works based on it in every form and medium: to reproduce, adapt and modify, distribute, publicly display and perform, and communicate to the public (including making available online), and to sublicense these rights. They may do so under the project's licence and under any other terms, including commercial and Enterprise licences and the Apache License 2.0.
+2. **A broader licence to the maintainers.** You also grant Fleetify's maintainers, who publish Fleetify under its licence (today its three founders, listed under [Maintainers](#maintainers)), and anyone to whom they transfer the project, such as a company they form, a perpetual, worldwide, non-exclusive, royalty-free and irrevocable licence to use your contribution and works based on it in every form and medium: to reproduce, adapt and modify, distribute, publicly display and perform, and communicate to the public (including making available online), and to sublicense these rights. They may do so under the project's licence and under any other terms, including commercial and Enterprise licences and the Apache License 2.0.
 3. **Patents.** For any patent claims you can license that your contribution necessarily infringes, alone or combined with Fleetify, you grant the maintainers and everyone who receives Fleetify a patent licence on the terms of section 3 of the Apache License 2.0, which also says when that licence ends.
 4. **You keep your copyright.** This is a licence, not a transfer of ownership: you can still use your contribution however you like.
 5. **You can make this grant.** You have the right to grant these licences. If your employer, or anyone else, has rights in your work, you have their permission. You don't need to give any support for your contribution, and you provide it "as is", without warranties, as section 7 of the Apache License 2.0 describes.
