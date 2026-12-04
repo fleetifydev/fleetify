@@ -112,14 +112,16 @@ pub struct Started {
 impl Started {
     /// A local child started with piped stdout (and stdin and stderr, when
     /// the driver uses them). Fails when stdout isn't piped, which would
-    /// leave the driver nothing to read.
+    /// leave the driver nothing to read, and then kills the child: its only
+    /// handle goes with the error.
     pub fn from_child(mut child: tokio::process::Child) -> io::Result<Self> {
-        let stdout = child.stdout.take().ok_or_else(|| {
-            io::Error::new(
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.start_kill();
+            return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "the agent process has no stdout pipe",
-            )
-        })?;
+            ));
+        };
         let stdin = child.stdin.take().map(|pipe| Box::pin(pipe) as AgentStdin);
         let stderr = child
             .stderr

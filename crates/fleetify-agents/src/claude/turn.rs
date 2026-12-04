@@ -202,18 +202,20 @@ pub struct ClaudeTurn {
 impl ClaudeTurn {
     /// Runs the turn on `started` and streams its events: `running`, what
     /// the CLI does, the reason a failed exit gives, then `done`. Fails when
-    /// the host started the process without stdin, which the route needs.
+    /// the host started the process without stdin, which the route needs,
+    /// and then kills the process: its only handle goes with the error.
     pub fn start(
         started: Started,
         turn: StdioTurn,
     ) -> io::Result<(Self, mpsc::Receiver<BridgeEvent>)> {
-        let Started { io, process } = started;
-        let stdin = io.stdin.ok_or_else(|| {
-            io::Error::new(
+        let Started { io, mut process } = started;
+        let Some(stdin) = io.stdin else {
+            let _ = process.start_kill();
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the stdio prompt route needs the CLI's stdin",
-            )
-        })?;
+            ));
+        };
         let this = Self {
             aborted: Arc::new(AtomicBool::new(false)),
             process: Arc::new(Mutex::new(Some(process))),
