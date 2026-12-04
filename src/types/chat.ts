@@ -867,6 +867,9 @@ export interface WSUsage {
 /** How full the session's context window is after the turn (backend `BridgeEvent::Context`). */
 export interface WSContext { type: "context"; session_id: string; used: number; window: number }
 
+/** What an Auto turn was routed to, and the effort the agent really runs with (backend `routers::chat`). */
+export interface WSRouted { type: "routed"; session_id: string; agent: string; model: string; effort: string | null; requested_effort: string }
+
 /** What the agent is going through right now (backend `BridgeEvent::Live`). */
 export interface WSLive { type: "live"; session_id: string; kind: string; detail: Record<string, unknown> }
 
@@ -881,6 +884,7 @@ export type WSServerMessage =
   | WSTurnStats
   | WSLive
   | WSContext
+  | WSRouted
   | WSUsage
   | WSInitMessage
   | WSResync

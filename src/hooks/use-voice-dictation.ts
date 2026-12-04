@@ -34,6 +34,7 @@ const VALID_ENGINES: VoiceEngine[] = ["auto", "local", "broker", "byok"];
 /** Actionable messages keyed by Rust error codes. */
 const VOICE_ERRORS: Partial<Record<string, string>> = {
   NO_ENGINE:         "No voice engine available — sign in, add an API key, or download a local model in Settings → Voice.",
+  BROKER_UNREACHABLE: "Couldn't reach Fleetify cloud voice. Add a Groq or OpenAI key, or download a local model, in Settings → Voice.",
   NO_TOKEN:          "Sign in to Fleetify to use cloud voice. Open Settings → Account.",
   QUOTA_EXCEEDED:    "Daily voice quota reached. Switch to your own key or a local model in Settings → Voice.",
   NO_KEY:            "No API key saved. Add a Groq or OpenAI key in Settings → Voice.",
@@ -158,11 +159,25 @@ export interface UseVoiceDictation {
   /** Start if idle, stop + transcribe if recording. */
   toggle: () => void;
   cancel: () => void;
+  /** Dismiss the current error. */
+  clearError: () => void;
 }
+
+/** How long a dictation error stays up before it clears on its own. */
+const ERROR_MS = 8000;
 
 export function useVoiceDictation(onTranscript: (text: string) => void): UseVoiceDictation {
   const [state, setState] = useState<State>("idle");
   const [error, setError] = useState<string | null>(null);
+  const clearError = useCallback(() => setError(null), []);
+
+  // An error clears on its own, so the mic doesn't stay yellow until the
+  // next attempt.
+  useEffect(() => {
+    if (!error) return;
+    const t = window.setTimeout(() => setError(null), ERROR_MS);
+    return () => window.clearTimeout(t);
+  }, [error]);
 
   const cancel = useCallback(() => {
     // Best-effort stop — discard any captured audio.
@@ -217,5 +232,6 @@ export function useVoiceDictation(onTranscript: (text: string) => void): UseVoic
     error,
     toggle,
     cancel,
+    clearError,
   };
 }

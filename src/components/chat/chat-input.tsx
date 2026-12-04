@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import {
-  Square, ChevronDown, Check,
+  Square, ChevronDown, Check, Lock,
   FolderOpen, Mic, X, FileText,
   Plus, Loader2,
   AlignLeft,
@@ -14,6 +14,8 @@ import { searchProjectFiles, apiFetch, type FileSearchEntry, updateSession as ap
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
 import { effortLabel } from "@/lib/effort";
+import { useUsageStore } from "@/stores/usage-store";
+import { useBypassPermissions, modeAllowed, openBypassSetting } from "@/lib/bypass-permissions";
 import { useFleetStore } from "@/stores/fleet-store";
 import { FleetModeChip } from "./fleet-mode-chip";
 import { wsManager } from "@/services/ws-manager";
@@ -65,13 +67,21 @@ interface ModelOption { id: string; label: string; ctx: string }
  *  catalog snapshot's `claude-code` default (offline-defaults.test.ts). */
 export const CLAUDE_DEFAULT_MODEL: ModelOption = { id: "claude-opus-5-5", label: "Opus 5.5", ctx: "1M" };
 
+// Kept in step with CLI_MODELS["claude-code"] in src/lib/picker-groups.ts.
 const CLAUDE_MODELS: ModelOption[] = [
-  { id: "claude-fable-5",            label: "Fable 5",    ctx: "1M"   },
+  { id: "claude-fable-5-2",          label: "Fable 5.2",           ctx: "1M"   },
+  { id: "claude-fable-5-1",          label: "Fable 5.1",           ctx: "1M"   },
+  { id: "claude-fable-5",            label: "Fable 5",             ctx: "1M"   },
   CLAUDE_DEFAULT_MODEL,
-  // The previous default, kept so its sessions keep their label.
-  { id: "claude-opus-4-8",           label: "Opus 4.8",   ctx: "200K" },
-  { id: "claude-sonnet-4-6",         label: "Sonnet 4.6", ctx: "200K" },
-  { id: "claude-haiku-4-5-20251001", label: "Haiku 4.5",  ctx: "200K" },
+  { id: "claude-opus-5",             label: "Opus 5",              ctx: "200K" },
+  { id: "claude-opus-5[1m]",         label: "Opus 5 (1M context)", ctx: "1M"   },
+  { id: "claude-sonnet-5-5",         label: "Sonnet 5.5",          ctx: "1M"   },
+  { id: "claude-sonnet-5",           label: "Sonnet 5",            ctx: "1M"   },
+  { id: "claude-haiku-5-5",          label: "Haiku 5.5",           ctx: "1M"   },
+  { id: "claude-haiku-4-5-20251001", label: "Haiku 4.5",           ctx: "200K" },
+  // Older models, kept so their sessions keep their label.
+  { id: "claude-opus-4-8",           label: "Opus 4.8",            ctx: "200K" },
+  { id: "claude-sonnet-4-6",         label: "Sonnet 4.6",          ctx: "200K" },
 ];
 // Codex (gpt-5.x) — keep parity with the New Agent dialog options.
 const CODEX_MODELS: ModelOption[] = [
@@ -380,7 +390,7 @@ function ToolBtn({ children, title, onClick, disabled }: {
  *  deviceId in localStorage so it sticks across sessions. */
 function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
   const [open, setOpen] = useState(false);
-  const [devices, setDevices] = useState<{ id: string; name: string }[]>([]);
+  const [devices, setDevices] = useState<{ id: string; name: string; is_default?: boolean }[]>([]);
   const [selected, setSelected] = useState<string | null>(() => {
     try { return localStorage.getItem("fleet.mic.deviceId"); } catch { return null; }
   });
@@ -398,10 +408,21 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
     if (!open) return;
     let cancelled = false;
     voice.listDevices().then((r) => {
-      if (!cancelled) setDevices(r.devices ?? []);
+      if (cancelled) return;
+      const list = r.devices ?? [];
+      setDevices(list);
+      // A pinned mic that no longer exists (unplugged, or a pin left from
+      // another machine) is dropped, so the menu shows System Default as
+      // what recording really uses. Rust falls back to the default too.
+      setSelected((cur) => {
+        if (cur === null || list.length === 0 || list.some((d) => d.id === cur)) return cur;
+        try { localStorage.removeItem("fleet.mic.deviceId"); } catch { /* ignore */ }
+        return null;
+      });
     }).catch(() => { if (!cancelled) setDevices([]); });
     return () => { cancelled = true; };
   }, [open]);
+  const defaultDevice = devices.find((d) => d.is_default);
 
   // Outside-click closes the popover.
   useEffect(() => {
@@ -509,9 +530,14 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
               : <span style={{ width: 11, flexShrink: 0 }} />
             }
             <span style={{
-              flex: 1, fontSize: 11.5,
+              flex: 1, minWidth: 0, fontSize: 11.5,
               overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-            }}>System Default</span>
+            }}>
+              System Default
+              {defaultDevice && (
+                <span style={{ color: "var(--c-dim)" }}> · {defaultDevice.name}</span>
+              )}
+            </span>
           </button>
           {devices.length === 0 && (
             <div style={{ padding: "8px 10px", fontSize: 11.5, color: "var(--c-dim)" }}>
@@ -548,6 +574,33 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
               </button>
             );
           })}
+        </div>
+      )}
+      {/* The dictation error, shown where the user is looking instead of only
+          in the mic's hover title. Clears itself after a few seconds; a click
+          dismisses it now. */}
+      {dict.error && !open && (
+        <div
+          role="alert"
+          onClick={dict.clearError}
+          title="Dismiss"
+          style={{
+            position: "absolute", bottom: "calc(100% + 6px)", left: 0,
+            width: 280,
+            padding: "7px 10px",
+            background: "var(--popover, #161616)",
+            border: "1px solid rgba(250,204,21,0.35)",
+            borderRadius: 8,
+            boxShadow: "0 -8px 28px rgba(0,0,0,0.42)",
+            zIndex: 60,
+            fontFamily: "var(--font-sans)",
+            fontSize: 11.5, lineHeight: 1.45,
+            color: "var(--c-fg)",
+            cursor: "pointer",
+            animation: "fleet-popover-up 0.14s ease-out both",
+          }}
+        >
+          {dict.error}
         </div>
       )}
     </div>
@@ -818,6 +871,9 @@ function PermissionModePicker({
   onPick: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // The loud modes (Bypass permissions & co.) stay locked until they are
+  // allowed in Settings → General → Permissions.
+  const bypassAllowed = useBypassPermissions(s => s.allowed);
   // Dismiss + positioning live in ComposerDropMenu — the menu is portaled out
   // of the input card so it can't be clipped. We only hold the trigger ref.
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -894,10 +950,16 @@ function PermissionModePicker({
           {modes.map((m, i) => {
             const active = mode === m.id;
             const loudRow = isLoudMode(m.id);
+            const locked = !modeAllowed(m.id, bypassAllowed) && !active;
             return (
               <button
                 key={m.id}
-                onClick={() => { onPick(m.id); setOpen(false); }}
+                title={locked ? "Turned off. Allow it in Settings → General → Permissions." : undefined}
+                onClick={() => {
+                  setOpen(false);
+                  if (locked) { openBypassSetting(); return; }
+                  onPick(m.id);
+                }}
                 onMouseDown={e => e.preventDefault()}
                 style={{
                   display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -912,19 +974,27 @@ function PermissionModePicker({
                 onMouseLeave={e => { if (!active) e.currentTarget.style.background = "transparent"; }}
               >
                 <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  {/* Minimal dot indicator — amber for the loud modes
-                      (Bypass / Accept), quiet grey otherwise. */}
+                  {/* Dot by how much the mode lets through: red for the
+                      ones that never ask (Bypass & co.), amber for Accept
+                      edits, white for the ones that ask. */}
                   <span aria-hidden style={{
                     width: 4, height: 4, borderRadius: "50%", flexShrink: 0,
-                    background: loudRow ? "rgb(210,170,90)" : "var(--c-low)",
+                    background: loudRow ? "rgb(229,83,75)"
+                      : /accept/i.test(m.id) ? "rgb(210,170,90)"
+                      : "rgba(var(--fg-rgb),0.85)",
                   }}/>
                   <span style={{
                     fontSize: 12,
                     fontWeight: active ? 600 : 500,
-                    color: active ? "var(--c-high)" : "var(--c-med)",
+                    color: active ? "var(--c-high)" : locked ? "var(--c-dim)" : "var(--c-med)",
                   }}>{m.label}</span>
                 </span>
                 <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {locked && (
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 10, color: "var(--c-dim)" }}>
+                      <Lock size={9} /> Settings
+                    </span>
+                  )}
                   {active && <Check size={10} style={{ color: "var(--c-low)" }} />}
                   <span style={{
                     fontSize: 10, color: "var(--c-dim)",
@@ -1110,14 +1180,18 @@ function buildMentionHtml(text: string, valid: Set<string>): string {
 /* ─────────────────── ModelChip ─────────────────── */
 
 export function ModelChip({
-  modelLabel, effort, tool, open, onToggle,
+  modelLabel, effort, tool, open, onToggle, effortText, title,
 }: {
   modelLabel: string; effort: Effort; tool: string;
   open: boolean; onToggle: () => void;
+  /** Shown instead of the effort's label (Auto: the effort the turn really ran with). */
+  effortText?: string;
+  title?: string;
 }) {
   return (
     <button
       data-model-trigger="1"
+      title={title}
       onClick={onToggle}
       onMouseDown={e => e.preventDefault()}
       style={{
@@ -1135,7 +1209,7 @@ export function ModelChip({
       <span
         className={/* "max" RGB removed (#234) — was: effort === "max" ? "effort-rgb" : */ effort === "ultra_code" ? "effort-ultra" : undefined}
         style={{ color: effort === "ultra_code" ? undefined : "var(--c-low)", fontSize: 10.5 }}
-      >{effortLabel(effort)}</span>
+      >{effortText ?? effortLabel(effort)}</span>
       <ChevronDown size={9} strokeWidth={2} style={{ color: "var(--c-low)", transform: open ? "rotate(180deg)" : "none", transition: "transform 0.15s" }} />
     </button>
   );
@@ -2066,6 +2140,14 @@ export function ChatInput({
         pushInfo("Unknown mode", "Pick one of: default, acceptEdits, plan, auto, bypassPermissions.", "warn");
         return true;
       }
+      if (!modeAllowed(arg, useBypassPermissions.getState().allowed)) {
+        pushInfo(
+          "Bypass permissions is off",
+          "Allow it in Settings → General → Permissions first. In that mode the agent runs commands without asking.",
+          "warn",
+        );
+        return true;
+      }
       apiUpdateSession(sessionId, { permission_mode: arg })
         .then(() => {
           const respawnHint = tool === "codex-cli"
@@ -2086,6 +2168,14 @@ export function ChatInput({
       echoUser();
       const semantic = head === "/plan" ? "plan" : "yolo";
       const cap = permissionCapabilityFor(providerTiles, tool ?? null);
+      if (semantic === "yolo" && !useBypassPermissions.getState().allowed) {
+        pushInfo(
+          "Bypass permissions is off",
+          "Allow it in Settings → General → Permissions first. In that mode the agent runs commands without asking.",
+          "warn",
+        );
+        return true;
+      }
       const outcome = decideModeCommand(semantic, cap, tool ?? null);
       if (outcome.kind === "info") {
         pushInfo(outcome.title, outcome.message, outcome.tone);
@@ -2574,7 +2664,21 @@ export function ChatInput({
     tool ?? "claude-code",
     model ?? null,
   );
-  const modelLabel = model && chipLabel === model ? fmtModel(model, tool) : chipLabel;
+  const baseModelLabel = model && chipLabel === model ? fmtModel(model, tool) : chipLabel;
+  // Auto: show what the last turn was routed to and the effort it really ran
+  // with, which can be below the one picked (Haiku takes none, Codex tops out
+  // at High, Claude runs Ultracode as Max).
+  const routed = useUsageStore((s) => (sessionId && tool === "auto" ? s.routed[sessionId] : undefined));
+  const routedChip = routed ? resolveModelChip(pickerGroups, routed.agent, routed.model) : null;
+  const routedModelLabel = routed && routedChip
+    ? (routedChip.label === routed.model ? fmtModel(routed.model, routed.agent) : routedChip.label)
+    : null;
+  const routedEffortText = routed ? (routed.effort ? effortLabel(routed.effort as Effort) : "Default") : undefined;
+  const modelLabel = routedModelLabel ? `Auto → ${routedModelLabel}` : baseModelLabel;
+  const routedTitle = routed && routedModelLabel
+    ? `Auto routed the last message to ${routedModelLabel} (${routed.agent}), effort ${routedEffortText}` +
+      (routed.requested && routed.requested !== routed.effort ? ` (asked: ${effortLabel(routed.requested as Effort)})` : "")
+    : undefined;
 
   return (
     <div style={{ flexShrink: 0, padding: "0 16px 16px" }} ref={wrapperRef}>
@@ -2816,6 +2920,12 @@ export function ChatInput({
             contextPercent={contextPercent}
             contextUsedTokens={contextUsedTokens}
             contextMaxTokens={contextMaxTokens}
+            autoRouted={routed && routedModelLabel && routedEffortText ? {
+              model: routedModelLabel,
+              agent: routed.agent,
+              effort: routedEffortText,
+              requested: routed.requested ? effortLabel(routed.requested as Effort) : undefined,
+            } : undefined}
           />
         )}
 
@@ -3811,7 +3921,9 @@ export function ChatInput({
             {!hideModel && <ModelChip
               modelLabel={modelLabel}
               effort={effort}
-              tool={chipDispatchTool}
+              effortText={routedEffortText}
+              title={routedTitle}
+              tool={routedChip?.dispatchTool ?? chipDispatchTool}
               open={openDrop === "model"}
               onToggle={() => setOpenDrop(d => d === "model" ? null : "model")}
             />}

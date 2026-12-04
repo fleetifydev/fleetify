@@ -50,20 +50,32 @@ export interface PickerGroup {
 const EFFORT_NONE: EffortCapability = { kind: "none" };
 
 const CLI_MODELS: Record<string, PickerModel[]> = {
+  // The embedded snapshot's claude-code lineup (models-snapshot.json), ids,
+  // labels and windows as it lists them, plus the older models existing
+  // sessions still name.
   "claude-code": [
-    {
-      id: "claude-fable-5", label: "Fable 5", ctx: "1M",
-      effort: EFFORT_NONE,
-      supports_effort: false,
-      active: false, // disabled in this offline list only: the catalog and the embedded snapshot mark it active
-    },
+    // The Fable models are disabled in this offline list only: the catalog
+    // and the embedded snapshot mark them active.
+    { id: "claude-fable-5-2", label: "Fable 5.2", ctx: "1M", effort: EFFORT_NONE, supports_effort: false, active: false },
+    { id: "claude-fable-5-1", label: "Fable 5.1", ctx: "1M", effort: EFFORT_NONE, supports_effort: false, active: false },
+    { id: "claude-fable-5",   label: "Fable 5",   ctx: "1M", effort: EFFORT_NONE, supports_effort: false, active: false },
     {
       id: "claude-opus-5-5", label: "Opus 5.5", ctx: "1M",
       effort: EFFORT_NONE,
       supports_effort: false,
       default: true,
     },
-    // The previous default, kept so its sessions keep their label.
+    { id: "claude-opus-5",     label: "Opus 5",              ctx: "200K", effort: EFFORT_NONE, supports_effort: false },
+    { id: "claude-opus-5[1m]", label: "Opus 5 (1M context)", ctx: "1M",   effort: EFFORT_NONE, supports_effort: false },
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5",          ctx: "1M",   effort: EFFORT_NONE, supports_effort: false },
+    { id: "claude-sonnet-5",   label: "Sonnet 5",            ctx: "1M",   effort: EFFORT_NONE, supports_effort: false },
+    { id: "claude-haiku-5-5",  label: "Haiku 5.5",           ctx: "1M",   effort: EFFORT_NONE, supports_effort: false },
+    {
+      id: "claude-haiku-4-5-20251001", label: "Haiku 4.5", ctx: "200K",
+      effort: EFFORT_NONE,
+      supports_effort: false,
+    },
+    // Older models, kept so their sessions keep their label and window.
     {
       id: "claude-opus-4-8", label: "Opus 4.8", ctx: "200K",
       effort: EFFORT_NONE,
@@ -71,11 +83,6 @@ const CLI_MODELS: Record<string, PickerModel[]> = {
     },
     {
       id: "claude-sonnet-4-6", label: "Sonnet 4.6", ctx: "200K",
-      effort: EFFORT_NONE,
-      supports_effort: false,
-    },
-    {
-      id: "claude-haiku-4-5-20251001", label: "Haiku 4.5", ctx: "200K",
       effort: EFFORT_NONE,
       supports_effort: false,
     },
@@ -330,12 +337,18 @@ export function parseContextWindow(ctx?: string | null): number | null {
 
 /** The real context-window size (tokens) for a model id, resolved from the SAME
  *  source the picker shows: an explicit hint baked into the id (`[1m]`,
- *  `[context=200k]`), then the provider catalog's `context_window`, falling back
- *  to 200K. Replaces the old `id.includes("1m") ? 1M : 200K` guess so the
+ *  `[context=200k]`), then the live-discovered lineup the picker lists, then the
+ *  provider catalog's `context_window`, then the offline list, falling back to
+ *  200K. Replaces the old `id.includes("1m") ? 1M : 200K` guess so the
  *  context-window bar's denominator matches the model's actual window. */
 export function contextWindowForModel(
   modelId: string | null | undefined,
   tiles: ProviderTile[],
+  discovered?: Record<string, PickerModel[]>,
+  /** The session's agent: its own lists are searched first, since agents
+   *  share model ids with different windows (gpt-5.5: 1M on the OpenAI API,
+   *  200K in Codex). */
+  tool?: string | null,
 ): number {
   const DEFAULT = 200_000;
   if (!modelId) return DEFAULT;
@@ -345,9 +358,24 @@ export function contextWindowForModel(
   const tagged = parseContextWindow(lower.match(/context=([\d.]+\s*[mk]?)/)?.[1]);
   if (tagged) return tagged;
   if (/\[1m\]/.test(lower)) return 1_000_000;
-  // 2. Catalog context_window (strip any [..] variant suffix to match).
   const bareId = id.replace(/\[[^\]]*\]\s*$/, "");
-  for (const t of tiles ?? []) {
+  // 2. The live-discovered lineup: the list the picker itself shows, so the
+  //    bar's window is the one printed next to the model there.
+  const ownFirst = <T,>(lists: Record<string, T[]>): T[][] => {
+    const own = tool ? lists[tool] : undefined;
+    return own ? [own, ...Object.entries(lists).filter(([k]) => k !== tool).map(([, v]) => v)] : Object.values(lists);
+  };
+  for (const list of ownFirst(discovered ?? {})) {
+    for (const m of list) {
+      if (m.id === id || m.id === bareId) {
+        const n = parseContextWindow(m.ctx);
+        if (n) return n;
+      }
+    }
+  }
+  // 3. Catalog context_window (strip any [..] variant suffix to match).
+  const ownTile = (tiles ?? []).filter((t) => t.spec?.id === tool);
+  for (const t of [...ownTile, ...(tiles ?? []).filter((t) => t.spec?.id !== tool)]) {
     for (const m of t.spec?.default_models ?? []) {
       if (m.id === id || m.id === bareId) {
         const n = parseContextWindow(m.context_window);
@@ -355,8 +383,8 @@ export function contextWindowForModel(
       }
     }
   }
-  // 3. Static fallback catalog (used when providerTiles is empty).
-  for (const list of Object.values(CLI_MODELS)) {
+  // 4. Static fallback catalog (used when providerTiles is empty).
+  for (const list of ownFirst(CLI_MODELS)) {
     for (const m of list) {
       if (m.id === id || m.id === bareId) {
         const n = parseContextWindow(m.ctx);

@@ -64,7 +64,13 @@ export interface UnifiedModelPickerProps {
   contextPercent?: number;
   contextUsedTokens?: number;
   contextMaxTokens?: number;
+  /** Auto only: what the last message was routed to, as display text. */
+  autoRouted?: { model: string; agent: string; effort: string; requested?: string };
 }
+
+/** Auto asks every routed model for the session's effort; each agent then
+ *  runs the nearest level it has. So Auto offers the whole ladder. */
+const AUTO_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra_code"];
 
 export function UnifiedModelPicker({
   tool,
@@ -80,12 +86,19 @@ export function UnifiedModelPicker({
   contextPercent = 0,
   contextUsedTokens,
   contextMaxTokens,
+  autoRouted,
 }: UnifiedModelPickerProps) {
+  // Open on what is selected now. Auto first: its "auto" sentinel is also
+  // GitHub Copilot's own `auto` model id, which used to open Copilot. Then
+  // the session's own provider, when it lists the model (several agents
+  // share ids), and only then any group that lists it.
   const initialGroupId = useMemo(() => {
-    if (model) {
-      const containing = groups.find((g) => g.models.some((m) => m.id === model));
-      if (containing) return containing.id;
-    }
+    if (tool === "auto" && groups.some((g) => g.id === "auto")) return "auto";
+    const ownsModel = (g: PickerGroup) => !!model && g.models.some((m) => m.id === model);
+    const own = groups.find((g) => resolveDispatchTool(g.id) === tool && ownsModel(g));
+    if (own) return own.id;
+    const containing = groups.find(ownsModel);
+    if (containing) return containing.id;
     const direct = groups.find((g) => g.id === tool);
     if (direct) return direct.id;
     return groups[0]?.id ?? "";
@@ -144,7 +157,10 @@ export function UnifiedModelPicker({
     }
     return undefined;
   }, [groups, model]);
-  const eff = activeModel?.effort ?? { kind: "none" as const };
+  const isAuto = tool === "auto";
+  const eff = isAuto
+    ? { kind: "levels" as const, levels: AUTO_LEVELS }
+    : (activeModel?.effort ?? { kind: "none" as const });
   // Effort levels are catalog-driven: the backend catalog ships each model's
   // ladder verbatim (e.g. Opus → low·medium·high·xhigh·max·ultra_code), so the
   // picker renders exactly what the catalog provides — no client-side tiers.
@@ -481,7 +497,8 @@ export function UnifiedModelPicker({
         )}
         <div style={{ flex: 1, overflowY: "auto" }}>
           {shownModels.map((m) => {
-            const active = model === m.id;
+            // Auto's "auto" sentinel is not Copilot's own `auto` model.
+            const active = model === m.id && !(tool === "auto" && visibleGroup?.id !== "auto");
             // Catalog-retired (`active: false`) models stay listed but are shown
             // greyed + non-clickable; the picker is the one place they remain
             // visible. Dispatch is gated separately (resolveSessionModel).
@@ -554,6 +571,20 @@ export function UnifiedModelPicker({
             <div style={{ padding: "10px 12px", fontSize: 12, color: "var(--c-low)", lineHeight: 1.5 }}>
               Fleetify routes each message to the best model automatically (Not
               Diamond). Pick a provider on the left to choose a model yourself.
+              {autoRouted && (
+                <div style={{ marginTop: 10, color: "var(--c-mid, var(--c-low))" }}>
+                  <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.4, color: "var(--c-dim)" }}>
+                    Last message
+                  </div>
+                  <div style={{ color: "var(--c-high)", fontWeight: 500 }}>{autoRouted.model}</div>
+                  <div>{autoRouted.agent} · effort {autoRouted.effort}</div>
+                  {autoRouted.requested && autoRouted.requested !== autoRouted.effort && (
+                    <div style={{ fontSize: 11, color: "var(--c-dim)" }}>
+                      Asked for {autoRouted.requested}; this model runs {autoRouted.effort}.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -633,7 +664,11 @@ export function UnifiedModelPicker({
         const max = contextMaxTokens ?? 0;
         const ratio = max > 0 ? Math.min(1, used / max) : Math.min(1, contextPercent);
         if (used <= 0 && contextPercent <= 0) return null;
-        const fmt = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+        // 1M windows read "1M" (as in the model list above), not "1000k"
+        const fmt = (n: number) =>
+          n >= 1_000_000 ? `${Number((n / 1_000_000).toFixed(1))}M`
+          : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`
+          : String(n);
         const pctNum = Math.round(ratio * 100);
         const barColor = ratio > 0.9 ? "rgb(216,110,118)" : ratio > 0.7 ? "rgb(210,170,90)" : "rgb(64,180,120)";
         return (

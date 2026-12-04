@@ -57,6 +57,11 @@ interface UsageState {
   /** session id → how full its context window was after its last turn */
   context: Record<string, { used: number; window: number; at: number }>;
   setContext: (sessionId: string, used: number, window: number) => void;
+  /** Forget the reading: after a /compact it describes the context before it. */
+  clearContext: (sessionId: string) => void;
+  /** Auto session id → what its last turn was routed to, and the effort the agent really ran with */
+  routed: Record<string, RoutedTurn>;
+  setRouted: (sessionId: string, r: object) => void;
   /** session id → what it runs with: CLI version, permission mode, MCP servers, tools, skills, plugins */
   env: Record<string, SessionEnv>;
   setEnv: (sessionId: string, e: Record<string, unknown>) => void;
@@ -93,7 +98,40 @@ function save(s: UsageState) {
   }, 300);
 }
 
+// Auto routes are kept apart from the usage snapshot: they are only display
+// text (agent, model, effort), and keeping them out of that write leaves it
+// as it was.
+const ROUTED_KEY = "fleet:usage:routed:v1";
+function loadRouted(): Record<string, RoutedTurn> {
+  try {
+    const v = JSON.parse(localStorage.getItem(ROUTED_KEY) ?? "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch { return {}; }
+}
+function saveRouted(routed: Record<string, RoutedTurn>) {
+  try { localStorage.setItem(ROUTED_KEY, JSON.stringify(routed)); } catch { /* not kept */ }
+}
+
 const num = (x: unknown) => (typeof x === "number" && isFinite(x) ? x : null);
+
+/** One Auto turn's route: the agent and model it ran on, and its effort.
+ *  `effort` is what the agent really got (null: no effort sent, the agent's
+ *  own default), which can be below what the session asked for. */
+export interface RoutedTurn {
+  agent: string;
+  model: string;
+  effort: string | null;
+  requested: string | null;
+  at: number;
+}
+
+export function routedOf(d: Record<string, unknown>, now = Date.now()): RoutedTurn | null {
+  const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
+  const agent = str(d.agent);
+  const model = str(d.model);
+  if (!agent || !model) return null;
+  return { agent, model, effort: str(d.effort), requested: str(d.requested_effort), at: now };
+}
 
 /** What a session runs with, as its agent reported on starting. */
 export interface SessionEnv {
@@ -176,6 +214,7 @@ export function liveOf(kind: string, d: Record<string, unknown>, now = Date.now(
 let authLoading: Promise<void> | null = null;
 export const useUsageStore = create<UsageState>((set, get) => ({
   ...load(),
+  routed: loadRouted(),
   loadAuth: () => {
     authLoading ??= fetchAccountAuth().then(rows => {
       if (!rows.length) return;
@@ -218,6 +257,17 @@ export const useUsageStore = create<UsageState>((set, get) => ({
     if (!(window > 0) || !(used >= 0)) return;
     set(s => ({ context: { ...s.context, [sessionId]: { used, window, at: Date.now() } } }));
     save(get());
+  },
+  clearContext: (sessionId) => {
+    if (!get().context[sessionId]) return;
+    set(s => { const context = { ...s.context }; delete context[sessionId]; return { context }; });
+    save(get());
+  },
+  setRouted: (sessionId, d) => {
+    const r = routedOf(d as Record<string, unknown>);
+    if (!r) return;
+    set(s => ({ routed: { ...s.routed, [sessionId]: r } }));
+    saveRouted(get().routed);
   },
   ingest: (sessionId, { provider, account }, ev) => {
     const key = `${provider}:${account}`;

@@ -102,12 +102,16 @@ async fn transcribe_auto(wav: Vec<u8>, language: &str, model: &str, prompt: &str
         .await
         .and_then(|v| v.get("token").and_then(|t| t.as_str()).map(String::from))
         .is_some();
+    // Kept when the broker was tried and failed: if nothing below works either,
+    // its failure (unreachable, quota) is the real reason, not "no engine".
+    let mut broker_failure: Option<Value> = None;
     if has_token {
         let r = transcribe_broker(wav.clone(), language, model, prompt).await;
         if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
             return r;
         }
         // Quota or transient error → try next engine.
+        broker_failure = Some(r);
     }
 
     // 2. BYOK: if any provider key is saved in the keychain
@@ -121,7 +125,11 @@ async fn transcribe_auto(wav: Vec<u8>, language: &str, model: &str, prompt: &str
     }
 
     // 3. Local: any downloaded Whisper model (cfg-gated)
-    transcribe_auto_local(wav, language, model).await
+    let r = transcribe_auto_local(wav, language, model).await;
+    if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return r;
+    }
+    broker_failure.unwrap_or(r)
 }
 
 #[cfg(feature = "local-whisper")]
@@ -287,7 +295,13 @@ async fn transcribe_broker(wav: Vec<u8>, language: &str, model: &str, prompt: &s
         }
         Err(e) => {
             tracing::error!(target: LOG_TARGET, error = %e, "broker ← unreachable");
-            fail("BROKER_FAILED", &e.to_string())
+            fail(
+                "BROKER_UNREACHABLE",
+                &format!(
+                    "Could not reach Fleetify cloud voice at {}: {e}",
+                    api_base()
+                ),
+            )
         }
     }
 }
