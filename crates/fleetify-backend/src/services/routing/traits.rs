@@ -32,6 +32,7 @@ pub enum ProviderKind {
 pub enum DecisionSource {
     BuiltIn,
     NotDiamond,
+    OpenRouter,
     Weave,
     Inworld,
     Manual,

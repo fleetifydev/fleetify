@@ -876,10 +876,29 @@ async fn run_send_flow(
         },
         budget_remaining: None,
     };
-    // Auto routes via Fleet's OWN Not Diamond key (NOTDIAMOND_API_KEY from
-    // .env), NOT the user's Settings → Routers orchestrator. A non-auto
-    // (manual / pinned) session keeps the user's orchestrator path.
-    let resolution = if is_auto {
+    // With the user's routing on (Settings → Routers), Auto runs on their
+    // router's pick among everything they can run, made once per message of
+    // theirs (`routing::fleet_pick`). Otherwise Auto routes via Fleet's OWN
+    // Not Diamond key (NOTDIAMOND_API_KEY from .env), NOT the user's
+    // orchestrator. A non-auto (manual / pinned) session keeps the user's
+    // orchestrator path.
+    let user_pick = if is_auto {
+        crate::services::routing::fleet_pick::pick_for_turn(&st, &sid, &text).await
+    } else {
+        None
+    };
+    let resolution = if let Some(p) = &user_pick {
+        crate::services::routing::persist::RoutingResolution {
+            agent: crate::services::routing::persist::str_to_agent_kind(&p.tool)
+                .unwrap_or(crate::services::routing::traits::AgentKind::Claude),
+            model: p.model.clone(),
+            decision_id: None,
+            freshly_routed: false,
+            base_url_override: None,
+            extra_headers: http::HeaderMap::new(),
+            tool_override: Some(p.tool.clone()),
+        }
+    } else if is_auto {
         crate::services::routing::persist::fleet_auto_resolve(
             &st.auth.pool,
             &route_task,
@@ -2620,6 +2639,30 @@ async fn handle_staff_dispatch_tokens(
     {
         let known = crate::services::spawn::known_project_paths(&st.auth.pool, staff_user_id).await;
         let mut resolved = crate::services::spawn::resolve(&raw, &known);
+        // Fleet named no provider, or no model, for a task: with the user's
+        // routing on, their router picks them among what the user can run
+        // (`routing::fleet_pick`), keeping a provider Fleet did name.
+        if resolved.spec.tool.is_none() || resolved.spec.model_name.is_none() {
+            let task = resolved
+                .spec
+                .first_task
+                .clone()
+                .filter(|t| !t.trim().is_empty());
+            if let Some(task) = task {
+                if let Some(p) = crate::services::routing::fleet_pick::pick(
+                    st,
+                    &task,
+                    resolved.spec.tool.as_deref(),
+                )
+                .await
+                {
+                    resolved.spec.tool = Some(p.tool);
+                    if resolved.spec.model_name.is_none() {
+                        resolved.spec.model_name = Some(p.model);
+                    }
+                }
+            }
+        }
         if resolved.spec.tool.is_none() {
             resolved.spec.tool = Some(crate::services::spawn::auto_pick_tool(st).await);
         }

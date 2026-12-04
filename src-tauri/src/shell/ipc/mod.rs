@@ -3738,6 +3738,7 @@ pub async fn routers_list_routers(app: tauri::AppHandle) -> serde_json::Value {
     let known: &[RouterCatalogEntry] = &[
         ("builtin", "Built-in (Fleetify)", &["decision"], &[]),
         ("notdiamond", "Not Diamond", &["decision"], &["managed"]),
+        ("openrouter", "OpenRouter", &["decision"], &["managed"]),
         (
             "weave",
             "Weave Router",
@@ -3922,9 +3923,15 @@ pub async fn routers_test_router(id: String) -> serde_json::Value {
         return serde_json::json!({ "ok": false, "code": "NO_USER" });
     };
     match crate::shell::routers_link::read_secret(&id, &uid) {
-        Ok(Some(_)) => serde_json::json!({ "ok": true, "has_secret": true }),
-        Ok(None) => serde_json::json!({ "ok": false, "code": "NO_SECRET" }),
-        Err(e) => serde_json::json!({ "ok": false, "code": "KEYCHAIN", "error": e }),
+        Ok(Some(_)) => {}
+        Ok(None) => return serde_json::json!({ "ok": false, "code": "NO_SECRET" }),
+        Err(e) => return serde_json::json!({ "ok": false, "code": "KEYCHAIN", "error": e }),
+    }
+    // A stored key isn't a working one: the backend calls the router with
+    // it (its health check), as connecting it set it up.
+    match crate::shell::routing_setup::test_on_backend(&id).await {
+        Ok(()) => serde_json::json!({ "ok": true, "has_secret": true }),
+        Err(e) => serde_json::json!({ "ok": false, "code": "REFUSED", "error": e }),
     }
 }
 

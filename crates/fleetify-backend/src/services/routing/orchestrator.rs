@@ -20,6 +20,9 @@ pub struct RoutingOrchestrator {
     proxy: Arc<RwLock<ProxyGatewayRegistry>>,
     enabled: Arc<RwLock<bool>>,
     timeout_ms: u64,
+    /// The keys (and base URLs) of the connected routers, from the last
+    /// setup: `routing::fleet_pick` calls them in its own way.
+    credentials: Arc<RwLock<std::collections::HashMap<String, (String, Option<String>)>>>,
 }
 
 impl RoutingOrchestrator {
@@ -74,6 +77,7 @@ impl RoutingOrchestrator {
             proxy,
             enabled: Arc::new(RwLock::new(enabled)),
             timeout_ms: 2000,
+            credentials: Arc::default(),
         }
     }
 
@@ -83,6 +87,11 @@ impl RoutingOrchestrator {
     /// `enabled()` first.
     pub fn enabled(&self) -> bool {
         *self.enabled.read()
+    }
+
+    /// The key and base URL the connected router `id` was set up with.
+    pub fn credential(&self, id: &str) -> Option<(String, Option<String>)> {
+        self.credentials.read().get(id).cloned()
     }
     pub fn set_enabled(&self, v: bool) {
         *self.enabled.write() = v;
@@ -281,6 +290,7 @@ impl RoutingOrchestrator {
     /// not to try.
     pub fn reload_from_setup(&self, setup: crate::services::routing::setup::RoutingSetup) {
         use crate::services::routing::decision::notdiamond::NotDiamondRouter;
+        use crate::services::routing::decision::openrouter::OpenRouterRouter;
         use crate::services::routing::decision::weave::WeaveDecisionRouter;
         use crate::services::routing::proxy::litellm::LiteLLMGateway;
         use crate::services::routing::proxy::weave::WeaveProxyGateway;
@@ -297,6 +307,9 @@ impl RoutingOrchestrator {
             match id.as_str() {
                 "notdiamond" => {
                     new_decisions.push(Arc::new(NotDiamondRouter::new(cred.api_key.clone())));
+                }
+                "openrouter" => {
+                    new_decisions.push(Arc::new(OpenRouterRouter::new(cred.api_key.clone())));
                 }
                 "weave" => {
                     let url = cred
@@ -372,6 +385,11 @@ impl RoutingOrchestrator {
             }
         }
 
+        *self.credentials.write() = setup
+            .resolved
+            .iter()
+            .map(|(id, cred)| (id.clone(), (cred.api_key.clone(), cred.base_url.clone())))
+            .collect();
         self.set_enabled(setup.enabled);
 
         tracing::info!(

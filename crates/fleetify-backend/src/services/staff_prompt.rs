@@ -226,9 +226,12 @@ shows the user an inline folder picker. Field guide:
   request context (or a brief kick-off: introduce itself + summarise the
   project). One or two sentences.
 - `tool`: provider id, e.g. "claude-code" (Claude Code), "codex-cli". Omit
-  when not stated — the best available provider is auto-selected.
+  when not stated: when the user's routing is on, their router picks the
+  provider and model that fit the task; otherwise the best available
+  provider is auto-selected.
 - `model`: a model hint, e.g. "opus 4.8" — the backend canonicalises it.
-  Omit when not stated — the provider's default model is used.
+  Omit when not stated: the user's router picks it when routing is on,
+  else the provider's default model is used.
 - `perm`: the permission mode. Each provider names its modes differently;
   these are the ones each offers, its default first:
 {perm_guide}

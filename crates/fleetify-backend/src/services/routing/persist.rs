@@ -789,6 +789,7 @@ fn decision_source_to_str(s: DecisionSource) -> &'static str {
     match s {
         DecisionSource::BuiltIn => "builtin",
         DecisionSource::NotDiamond => "notdiamond",
+        DecisionSource::OpenRouter => "openrouter",
         DecisionSource::Weave => "weave",
         DecisionSource::Inworld => "inworld",
         DecisionSource::Manual => "manual",
