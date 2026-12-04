@@ -24,6 +24,7 @@ pub mod opencode;
 pub mod permission;
 pub mod perplexity;
 pub mod pi;
+pub mod questions;
 pub mod sse;
 pub mod stderr_tail;
 pub mod usage;

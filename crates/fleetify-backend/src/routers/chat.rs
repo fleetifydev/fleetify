@@ -1478,6 +1478,11 @@ async fn run_send_flow(
                     permission_handler(PromptSource::Codex, &ctx.prompts),
                 ));
             }
+            // Its own questions (request_user_input), on the session's card.
+            b.question_asker = Some(crate::services::session_runtime::question_asker(
+                &sid,
+                &ctx.prompts,
+            ));
             AnyBridge::Codex(Arc::new(b))
         }
         "opencode" => {
@@ -1740,6 +1745,11 @@ async fn run_send_flow(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            // Its extensions' dialogs, on the session's card.
+            b.question_asker = Some(crate::services::session_runtime::question_asker(
+                &sid,
+                &ctx.prompts,
+            ));
             AnyBridge::Pi(Arc::new(b))
         }
         other => {
@@ -3479,6 +3489,12 @@ async fn run_dispatched_task(
             ) {
                 b = b.with_permission_handler(ask(PromptSource::Codex));
             }
+            // Its own questions, on the target session's card.
+            b.question_asker = Some(crate::services::dispatch_prompts::question_asker(
+                rt.clone(),
+                &target_id,
+                &turn_prompts,
+            ));
             AnyBridge::Codex(std::sync::Arc::new(b))
         }
         "opencode" => {
@@ -3640,6 +3656,12 @@ async fn run_dispatched_task(
             {
                 b.system_prompt = Some(tpl.system_prompt.to_string());
             }
+            // Its extensions' dialogs, on the target session's card.
+            b.question_asker = Some(crate::services::dispatch_prompts::question_asker(
+                rt.clone(),
+                &target_id,
+                &turn_prompts,
+            ));
             AnyBridge::Pi(std::sync::Arc::new(b))
         }
         other => {
