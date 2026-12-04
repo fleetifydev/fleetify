@@ -13,6 +13,7 @@ import { clearToken, type AuthUser } from "@/lib/api";
 import { readCachedUser } from "@/lib/cached-user";
 import { handleAuthEvent } from "@/lib/auth-events";
 import { identifyUser, initPostHog, pageview } from "@/lib/posthog";
+import { startProductEvents } from "@/lib/product-events";
 import { isIntroComplete } from "@/lib/onboarding-gate";
 import { showsLogoGallery } from "@/lib/dev-gallery";
 
@@ -219,6 +220,8 @@ export function App() {
         // PostHog stays uninitialised and all `capture(…)` calls no-op.
         console.warn("[posthog] bootstrap failed:", err);
       });
+    // Navigation events; like every capture, sent only once posthog-js runs.
+    startProductEvents();
 
     window.fleetify.getState().then(async (state) => {
       // FLEETIFY_NOAUTH=1: shell stubs a "John Doe" identity and tags
