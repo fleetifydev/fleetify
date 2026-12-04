@@ -111,7 +111,7 @@ What the fields hold:
 
 ### Usage statistics on fleetify.dev
 
-From 11 December 2026, `fleetify.dev` counts how many people use
+From 5 December 2026, `fleetify.dev` counts how many people use
 Fleetify, as totals that identify no one: accounts, accounts active in a
 day, a week or a month, and similar. It counts from what it already keeps
 for your account and for dashboard sync. Per country, the first time in a
