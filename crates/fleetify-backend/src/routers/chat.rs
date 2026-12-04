@@ -173,7 +173,7 @@ pub(crate) const MAX_HISTORY_ROUNDS: u32 = 3;
 /// The CLI agents resume their own conversation and never see a message
 /// stored beside it, so the histories are the input of a follow-up turn of
 /// the same exchange ([`history_turn_text`]), which answers the user.
-pub(crate) struct HistoryRead {
+struct HistoryRead {
     /// The sessions whose histories were read.
     session_ids: Vec<String>,
     /// Their histories, one block per session ([`inject_agent_context`]).
@@ -548,18 +548,103 @@ async fn store_reported_upstream(pool: &sqlx::SqlitePool, session_id: &str, repo
     }
 }
 
-/// One turn of `session`, run by the session runtime (`ChatTurnDriver`):
-/// stores the user's message under `command_id`, builds the agent's bridge,
-/// relays its stream through the turn's emitter and persists the answer.
-/// Every frame goes out through `ctx`, so the turn reaches whichever windows
-/// follow the session, and none of them owns it.
+/// The exchange a send starts, run by the session runtime
+/// (`ChatTurnDriver`) as one of its turns: the send's own turn
+/// ([`run_send_flow`]) and, when Fleet's turn asks for agent histories with
+/// `[[READ_AGENT:…]]`, the follow-up turns that give them to it, at most
+/// [`MAX_HISTORY_ROUNDS`] for the message.
+///
+/// The follow-ups run inside the runtime's turn, so no queued send starts
+/// between them, and Interrupt or Stop ends them as it ends any turn: none
+/// starts once either has reached the turn.
+pub(crate) async fn run_send_exchange(
+    st: AppState,
+    ctx: TurnContext,
+    bridges: Arc<Mutex<HashMap<String, AnyBridge>>>,
+    mut session: Session,
+    mut text: String,
+    mut command_id: String,
+) -> TurnEnd {
+    let sid = session.id.clone();
+    // The user's message the exchange answers, and the follow-ups it has left.
+    let question = question_of(&text).to_string();
+    let mut history_rounds = MAX_HISTORY_ROUNDS;
+    // The rows the exchange's earlier turns stored, which the runtime's turn
+    // replays to a window that attaches mid-exchange.
+    let mut replayed: Vec<String> = Vec::new();
+    loop {
+        let (end, history) = run_send_flow(
+            st.clone(),
+            ctx.clone(),
+            Arc::clone(&bridges),
+            session,
+            text,
+            command_id,
+            history_rounds,
+            &mut replayed,
+        )
+        .await;
+        let Some(read) = history else {
+            return end;
+        };
+        let next = if ctx.is_interrupted() {
+            None
+        } else {
+            sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+                .bind(&sid)
+                .fetch_optional(&st.auth.pool)
+                .await
+                .ok()
+                .flatten()
+        };
+        let Some(next) = next else {
+            // The renderer was told the exchange goes on: it ends here.
+            ctx.emitter
+                .emit(json!({"type": "status", "status": "done", "session_id": sid}))
+                .await;
+            return end;
+        };
+        history_rounds = history_rounds.saturating_sub(1);
+        tracing::info!(
+            target: "fleet-backend",
+            session_id = %sid,
+            agents = read.session_ids.len(),
+            rounds_left = history_rounds,
+            "follow-up turn with agent histories"
+        );
+        ctx.emitter
+            .emit(json!({
+                "type": "agent_context_injected",
+                "session_id": sid,
+                "session_ids": read.session_ids,
+                "continues": true,
+            }))
+            .await;
+        session = next;
+        text = history_turn_text(&question, &read.block, history_rounds == 0);
+        // The follow-up's message is stored under an ID of its own: the
+        // send's ID already names the user's message.
+        command_id = uuid::Uuid::new_v4().to_string();
+        replayed.push(command_id.clone());
+    }
+}
+
+/// One turn of `session`, run by [`run_send_exchange`]: stores the user's
+/// message under `command_id`, builds the agent's bridge, relays its stream
+/// through the turn's emitter and persists the answer. Every frame goes out
+/// through `ctx`, so the turn reaches whichever windows follow the session,
+/// and none of them owns it.
 ///
 /// A staff turn that asks for agent histories with `[[READ_AGENT:…]]`
 /// returns them, while `history_rounds` is above zero, for the follow-up
 /// turn that answers with them. Its last events (`cost`, `status: done`)
 /// then carry `continues: true`, so the renderer keeps the exchange
-/// streaming.
-pub(crate) async fn run_send_flow(
+/// streaming, and the row it stored its answer in is added to `replayed`.
+/// The turn's notes name the rows in `replayed`, so a window that attaches
+/// mid-exchange leaves them out of the transcript it loads: the turn's
+/// replayed frames show them.
+#[allow(clippy::too_many_arguments)]
+async fn run_send_flow(
     st: AppState,
     ctx: TurnContext,
     bridges: Arc<Mutex<HashMap<String, AnyBridge>>>,
@@ -567,6 +652,7 @@ pub(crate) async fn run_send_flow(
     user_text: String,
     command_id: String,
     history_rounds: u32,
+    replayed: &mut Vec<String>,
 ) -> (TurnEnd, Option<HistoryRead>) {
     let sid = session.id.clone();
     let mut session = session;
@@ -1740,9 +1826,15 @@ pub(crate) async fn run_send_flow(
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&st.auth.pool)
     .await;
-    // A window that attaches mid-turn learns which row the turn writes to.
-    ctx.set_meta(json!({"assistant_message_id": assistant_msg_id}))
-        .await;
+    // A window that attaches mid-turn learns which row the turn writes to,
+    // and in a follow-up with agent histories, which rows the exchange's
+    // earlier turns stored.
+    let meta = if replayed.is_empty() {
+        json!({"assistant_message_id": assistant_msg_id})
+    } else {
+        json!({"assistant_message_id": assistant_msg_id, "exchange_message_ids": replayed})
+    };
+    ctx.set_meta(meta).await;
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
@@ -2162,6 +2254,10 @@ pub(crate) async fn run_send_flow(
                 sid.clone(),
             );
         }
+    }
+    if history.is_some() {
+        // The follow-up's replay shows this answer again.
+        replayed.push(assistant_msg_id);
     }
     (TurnEnd::Completed, history)
 }

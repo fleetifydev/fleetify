@@ -269,8 +269,10 @@ export interface ChatMessage {
 export interface WSTurnView {
   /** The ID of the send that started it; `null` for a turn Fleet dispatched. */
   command_id: string | null;
-  /** What the turn set about itself; `null` until it does. */
-  meta: { assistant_message_id?: string } | null;
+  /** What the turn set about itself; `null` until it does. In Fleet's
+   *  follow-up with agent histories, `exchange_message_ids` names the rows
+   *  the exchange's earlier turns stored, which the turn's frames show again. */
+  meta: { assistant_message_id?: string; exchange_message_ids?: string[] } | null;
 }
 
 /** Fields of the `init` or `resync` a subscription starts with. */

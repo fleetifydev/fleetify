@@ -782,9 +782,10 @@ class WSManager {
    *  - Resumed from the position the window asked for: the frames that
    *    follow are what the window missed, and nothing else changes.
    *  - Otherwise, with a turn in flight: the streaming view and the prompt
-   *    cards are cleared, the transcript is reloaded without the row the turn
-   *    writes to, and the turn's frames, replayed from its first one, build
-   *    the view again through the ordinary handlers.
+   *    cards are cleared, the transcript is reloaded without the rows the
+   *    turn writes to (the turn's notes name them), and the turn's frames,
+   *    replayed from its first one, build the view again through the
+   *    ordinary handlers.
    *  - Otherwise, while a send of this window waits for its outcome (the
    *    attach that subscribing for it brings comes before it): its bubble
    *    and its streaming view stay. When the window had a position, the
@@ -810,7 +811,11 @@ class WSManager {
     const streaming = useChatStore.getState().sessions[sid]?.isStreaming ?? false;
     if (at.turn) {
       this.resetView(sid);
-      void this.reloadTranscript(sid, at.turn.meta?.assistant_message_id);
+      const meta = at.turn.meta;
+      void this.reloadTranscript(sid, [
+        ...(meta?.assistant_message_id ? [meta.assistant_message_id] : []),
+        ...(meta?.exchange_message_ids ?? []),
+      ]);
       useChatStore.getState().setIsStreaming(sid, true);
     } else if (this.unconfirmedSends.has(sid)) {
       if (had) {
@@ -902,15 +907,16 @@ class WSManager {
   }
 
   /** Shows the latest page of the session's stored messages, leaving out
-   *  `inFlightRowId`: the row a running turn writes to, whose content the
-   *  turn's replayed frames show instead.
+   *  `inFlightRows`: the row a running turn writes to, and in Fleet's
+   *  follow-up with agent histories the rows the exchange's earlier turns
+   *  stored, whose content the turn's replayed frames show instead.
    *
    *  What the chat holds beyond the page stays: older pages, messages only
    *  the renderer has, and messages added while the page was on its way (a
    *  reply the turn finished meanwhile, a message just sent), and the bubble
    *  of a send still on its way, until the page holds the message, which the
    *  backend stores under the send's ID. */
-  private async reloadTranscript(sid: string, inFlightRowId?: string): Promise<void> {
+  private async reloadTranscript(sid: string, inFlightRows: readonly string[] = []): Promise<void> {
     const asked = ++this.reloadCount;
     this.transcriptReloads.set(sid, asked);
     const before = new Set(
@@ -930,7 +936,7 @@ class WSManager {
       this.staleViews.add(sid);
       return;
     }
-    const page = parseStoredMessages(rows).filter((m) => m.id !== inFlightRowId);
+    const page = parseStoredMessages(rows).filter((m) => !inFlightRows.includes(m.id));
     const chat = useChatStore.getState();
     const shown = chat.sessions[sid]?.messages ?? [];
     const onPage = new Set(page.map((m) => m.id));

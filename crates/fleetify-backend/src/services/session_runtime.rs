@@ -364,9 +364,9 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Runs a session's turns for the session runtime: each one is
-/// `routers::chat::run_send_flow`, through the agent bridge the session's
-/// tool names.
+/// Runs a session's turns for the session runtime: each one is the exchange
+/// a send starts (`routers::chat::run_send_exchange`), through the agent
+/// bridge the session's tool names.
 ///
 /// It holds the app's state, and the runtime holds it in turn; the runtime's
 /// `shutdown` lets go of it, which ends that cycle.
@@ -507,15 +507,13 @@ impl TurnDriver for ChatTurnDriver {
             sid.clone(),
             request_handler(&ctx.prompts, "ask_user_question"),
         );
-        let task = tokio::spawn(crate::routers::chat::run_send_flow(
+        let task = tokio::spawn(crate::routers::chat::run_send_exchange(
             self.st.clone(),
             ctx.clone(),
             Arc::clone(&self.bridges),
             session,
             input.text,
             input.command_id,
-            // No follow-up turn with agent histories runs here yet.
-            0,
         ));
         let mut guard = TurnGuard {
             inner: task.abort_handle(),
@@ -529,7 +527,7 @@ impl TurnDriver for ChatTurnDriver {
             }),
         };
         let end = match task.await {
-            Ok((end, _history)) => end,
+            Ok(end) => end,
             Err(e) if e.is_panic() => {
                 tracing::error!(target: "fleet-backend", session = %sid, "a turn's task panicked");
                 let _ = self.st.sm.update_status(pool, &sid, "idle").await;
