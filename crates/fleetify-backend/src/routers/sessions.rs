@@ -1737,24 +1737,76 @@ async fn get_session_routing(
     Ok(Json(json!({ "ok": true, "routing": routing })))
 }
 
+#[derive(Deserialize)]
+struct BulkStatsQ {
+    /// Comma-separated session ids; absent or empty means every session.
+    ids: Option<String>,
+}
+
+/// Sums one token count out of `messages.usage_json`. Each finished turn
+/// stores the usage its bridge reported (`BridgeEvent::Cost`) there, keyed
+/// `input_tokens` / `output_tokens` / `cache_read_tokens` /
+/// `cache_write_tokens`; `alt` is the Anthropic API spelling, the fallback
+/// `session_detail` reads too. Rows whose usage isn't valid JSON count as
+/// zero rather than failing the whole query.
+fn usage_sum_sql(key: &str, alt: Option<&str>) -> String {
+    let value = match alt {
+        Some(alt) => format!(
+            "COALESCE(json_extract(m.usage_json,'$.{key}'),json_extract(m.usage_json,'$.{alt}'))"
+        ),
+        None => format!("json_extract(m.usage_json,'$.{key}')"),
+    };
+    format!(
+        "CAST(COALESCE(SUM(CASE WHEN json_valid(m.usage_json) \
+         THEN CAST({value} AS INTEGER) END),0) AS INTEGER)"
+    )
+}
+
+/// `GET /api/sessions/stats/bulk[?ids=a,b]` — per-session message count,
+/// cost, token totals and last model, keyed by session id. Same source and
+/// key handling as `GET /api/sessions/{id}/detail`, aggregated in SQL so the
+/// sidebar and Fleet panel can poll it for every session at once.
 async fn stats_bulk(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,
+    Query(q): Query<BulkStatsQ>,
 ) -> Result<Json<Value>, ApiError> {
-    let rows: Vec<(String, i64, f64)> = sqlx::query_as(
-        "SELECT m.session_id, COUNT(m.id), COALESCE(SUM(m.cost_usd),0.0) \
+    let ids: Vec<&str> = q
+        .ids
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let ids_json = (!ids.is_empty()).then(|| json!(ids).to_string());
+    let sql = format!(
+        "SELECT s.id, COUNT(m.id), COALESCE(SUM(m.cost_usd),0.0), {input}, {output}, \
+         {cache_read}, {cache_write}, \
+         COALESCE((SELECT lm.model FROM messages lm \
+                   WHERE lm.session_id = s.id AND lm.model IS NOT NULL AND lm.model <> '' \
+                   ORDER BY lm.timestamp DESC LIMIT 1), s.model_name) \
          FROM messages m JOIN sessions s ON s.id = m.session_id \
-         WHERE s.user_id = ? GROUP BY m.session_id",
-    )
-    .bind(&user.id)
-    .fetch_all(&st.auth.pool)
-    .await?;
+         WHERE s.user_id = ?1 AND (?2 IS NULL OR s.id IN (SELECT value FROM json_each(?2))) \
+         GROUP BY s.id",
+        input = usage_sum_sql("input_tokens", None),
+        output = usage_sum_sql("output_tokens", None),
+        cache_read = usage_sum_sql("cache_read_tokens", Some("cache_read_input_tokens")),
+        cache_write = usage_sum_sql("cache_write_tokens", Some("cache_creation_input_tokens")),
+    );
+    type Row = (String, i64, f64, i64, i64, i64, i64, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(&sql)
+        .bind(&user.id)
+        .bind(&ids_json)
+        .fetch_all(&st.auth.pool)
+        .await?;
     let mut out = serde_json::Map::new();
-    for (sid, count, cost) in rows {
+    for (sid, count, cost, input, output, cache_read, cache_write, last_model) in rows {
         out.insert(
             sid,
-            json!({"message_count": count, "total_cost_usd": cost, "last_model": null,
-                   "input_tokens": 0, "output_tokens": 0, "cache_tokens": 0}),
+            json!({"message_count": count, "total_cost_usd": cost, "last_model": last_model,
+                   "input_tokens": input, "output_tokens": output,
+                   "cache_tokens": cache_read + cache_write}),
         );
     }
     Ok(Json(Value::Object(out)))
