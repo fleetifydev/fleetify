@@ -1825,6 +1825,20 @@ async fn run_send_flow(
         if let Some((url, headers)) = st.routing.proxy_for(provider_for_proxy) {
             bridge_ctx.base_url_override = Some(url);
             bridge_ctx.extra_headers = headers;
+            // A gateway that names models its own way (`openai/gpt-5`). Only
+            // an HTTP provider's calls go through it: a CLI agent keeps its
+            // model as it is.
+            if crate::services::routing::fleet_pick::is_http_provider(&session.tool) {
+                let model = bridge_ctx
+                    .model_override
+                    .clone()
+                    .or_else(|| session.model_name.clone())
+                    .filter(|m| !m.is_empty());
+                if let Some(m) = model.and_then(|m| st.routing.proxy_model(provider_for_proxy, &m))
+                {
+                    bridge_ctx.model_override = Some(m);
+                }
+            }
         }
     }
     let decision_id_opt = resolution.decision_id.clone();

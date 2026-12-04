@@ -773,10 +773,23 @@ pub async fn resolve_routing_for_dispatch(
             Some((u, h)) => (Some(u), h),
             None => (None, http::HeaderMap::new()),
         };
+    // A gateway that names models its own way (`openai/gpt-5`): only an HTTP
+    // target's calls go through it.
+    let model = if !outcome.decision.model.is_empty()
+        && crate::services::routing::fleet_pick::is_http_provider(target_tool)
+    {
+        orch.proxy_model(
+            provider_kind_for(outcome.decision.agent),
+            &outcome.decision.model,
+        )
+        .unwrap_or(outcome.decision.model)
+    } else {
+        outcome.decision.model
+    };
 
     RoutingResolution {
         agent: outcome.decision.agent,
-        model: outcome.decision.model,
+        model,
         decision_id: Some(decision_id),
         freshly_routed: true,
         base_url_override,
@@ -790,6 +803,8 @@ fn decision_source_to_str(s: DecisionSource) -> &'static str {
         DecisionSource::BuiltIn => "builtin",
         DecisionSource::NotDiamond => "notdiamond",
         DecisionSource::OpenRouter => "openrouter",
+        DecisionSource::Requesty => "requesty",
+        DecisionSource::LiteLLM => "litellm",
         DecisionSource::Weave => "weave",
         DecisionSource::Inworld => "inworld",
         DecisionSource::Manual => "manual",

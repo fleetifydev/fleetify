@@ -3738,14 +3738,36 @@ pub async fn routers_list_routers(app: tauri::AppHandle) -> serde_json::Value {
     let known: &[RouterCatalogEntry] = &[
         ("builtin", "Built-in (Fleetify)", &["decision"], &[]),
         ("notdiamond", "Not Diamond", &["decision"], &["managed"]),
-        ("openrouter", "OpenRouter", &["decision"], &["managed"]),
+        // Routers that route and run a call decide through a probe, and
+        // take HTTP providers' calls as gateways.
+        (
+            "openrouter",
+            "OpenRouter",
+            &["decision", "proxy"],
+            &["managed"],
+        ),
+        ("requesty", "Requesty", &["decision", "proxy"], &["managed"]),
         (
             "weave",
             "Weave Router",
             &["decision", "proxy"],
             &["managed", "self_hosted"],
         ),
-        ("litellm", "LiteLLM", &["proxy"], &["self_hosted"]),
+        (
+            "litellm",
+            "LiteLLM",
+            &["decision", "proxy"],
+            &["self_hosted"],
+        ),
+        ("portkey", "Portkey", &["proxy"], &["managed"]),
+        ("vercel", "Vercel AI Gateway", &["proxy"], &["managed"]),
+        // Its gateway URL (account and gateway) is the base URL.
+        (
+            "cloudflare",
+            "Cloudflare AI Gateway",
+            &["proxy"],
+            &["self_hosted"],
+        ),
         ("none-proxy", "None / Direct", &["proxy"], &[]),
     ];
 

@@ -3,6 +3,6 @@
 
 pub mod builtin;
 pub mod notdiamond;
-pub mod openrouter;
+pub mod probe;
 pub mod registry;
 pub mod weave;

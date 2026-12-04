@@ -14,8 +14,9 @@
 //!   a model it needs, the models' prices rank them, and an agent with its
 //!   own harness (a CLI) is preferred for the work.
 //! - **notdiamond**: Not Diamond picks among the candidates' models.
-//! - **openrouter**: a probe of OpenRouter's Auto Router names a vendor and
-//!   a model (`decision::openrouter`).
+//! - **openrouter**, **requesty**, **litellm**: a probe of the router's own
+//!   routing (OpenRouter's Auto Router, Requesty's smart routing, a LiteLLM
+//!   proxy's auto router) names a vendor and a model (`decision::probe`).
 //!
 //! A pick that names a vendor and a model runs on the user's own provider of
 //! that vendor when there is one, a CLI agent first (Claude Code for
@@ -35,7 +36,7 @@ use serde_json::Value;
 
 use crate::routers::AppState;
 use crate::services::routing::decision::notdiamond::NotDiamondRouter;
-use crate::services::routing::decision::openrouter::OpenRouterRouter;
+use crate::services::routing::decision::probe::ProbeRouter;
 use crate::services::routing::intent::IntentClassifier;
 use crate::services::routing::traits::{ComplexityHint, RoutingTask, TaskFlow, WorkspaceHints};
 
@@ -151,7 +152,9 @@ pub async fn pick(st: &AppState, task: &str, only_tool: Option<&str>) -> Option<
     let router = st.routing.status().decision_id;
     let routed = match router.as_str() {
         "notdiamond" => notdiamond(st, task, &cands).await,
-        "openrouter" => openrouter(st, task, &cands, only_tool.is_none()).await,
+        "openrouter" | "requesty" | "litellm" => {
+            probed(st, &router, task, &cands, only_tool.is_none()).await
+        }
         _ => None,
     };
     let pick = routed.or_else(|| builtin(task, &cands));
@@ -270,32 +273,44 @@ async fn notdiamond(st: &AppState, task: &str, cands: &[Candidate]) -> Option<Pi
     })
 }
 
-/// OpenRouter's Auto Router's pick, run on the user's own provider of its
-/// vendor, or through OpenRouter (`via_openrouter`) when they have none.
-async fn openrouter(
+/// The pick a router that routes and runs a call (`router`: OpenRouter,
+/// Requesty or LiteLLM) makes for `task`, run on the user's own provider of
+/// its vendor; or, for OpenRouter, through OpenRouter (`may_run_there`) when
+/// they have none.
+async fn probed(
     st: &AppState,
+    router: &str,
     task: &str,
     cands: &[Candidate],
-    via_openrouter: bool,
+    may_run_there: bool,
 ) -> Option<Pick> {
-    let (key, _) = st.routing.credential("openrouter")?;
-    let routed = OpenRouterRouter::new(key)
+    let (key, base_url) = st.routing.credential(router)?;
+    let (probe, source) = match router {
+        "openrouter" => (ProbeRouter::openrouter(key), "openrouter"),
+        "requesty" => (ProbeRouter::requesty(key), "requesty"),
+        _ => (
+            ProbeRouter::litellm(key, base_url.as_deref().unwrap_or("http://localhost:4000")),
+            "litellm",
+        ),
+    };
+    let routed = probe
         .probe(task)
         .await
-        .map_err(
-            |e| tracing::warn!(target: "fleetify.routing", error = %e, "OpenRouter probe failed"),
-        )
+        .map_err(|e| tracing::warn!(target: "fleetify.routing", router, error = %e, "probe failed"))
         .ok()?;
     let (vendor, model) = routed.split_once('/')?;
     if let Some(c) = native(vendor, model, cands) {
         return Some(Pick {
             tool: c.tool.clone(),
             model: c.model.clone(),
-            source: "openrouter",
-            rationale: format!("OpenRouter picked {routed}; it runs on {}", c.tool),
+            source,
+            rationale: format!("{router} picked {routed}; it runs on {}", c.tool),
         });
     }
-    if via_openrouter && crate::providers::keys::get_key("openrouter").is_some() {
+    if may_run_there
+        && router == "openrouter"
+        && crate::providers::keys::get_key("openrouter").is_some()
+    {
         return Some(Pick {
             tool: "openrouter".to_string(),
             model: routed.clone(),
@@ -318,6 +333,14 @@ fn native<'a>(vendor: &str, model: &str, cands: &'a [Candidate]) -> Option<&'a C
 
 // ── Names ──
 
+/// Whether `tool` is an HTTP provider, whose calls a gateway may take; a CLI
+/// agent calls its own service.
+pub(crate) fn is_http_provider(tool: &str) -> bool {
+    crate::providers::CATALOG
+        .iter()
+        .any(|p| p.id == tool && p.kind != crate::providers::ProviderKind::Cli)
+}
+
 fn routing_task(task: &str) -> RoutingTask {
     RoutingTask {
         flow: TaskFlow::Dispatch {
@@ -332,10 +355,25 @@ fn routing_task(task: &str) -> RoutingTask {
     }
 }
 
+/// A vendor name as another router writes it, in OpenRouter's names
+/// (`xai` → `x-ai`, `mistral` → `mistralai`).
+pub(crate) fn canonical_vendor(vendor: &str) -> String {
+    match vendor.to_ascii_lowercase().as_str() {
+        "xai" | "grok" => "x-ai".to_string(),
+        "mistral" => "mistralai".to_string(),
+        "moonshot" => "moonshotai".to_string(),
+        "meta" => "meta-llama".to_string(),
+        "zai" | "zhipu" => "z-ai".to_string(),
+        "alibaba" => "qwen".to_string(),
+        "google-ai-studio" | "vertex" | "gemini" => "google".to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// The maker of `model`, as OpenRouter names it.
-fn vendor_of(provider: &str, model: &str) -> String {
+pub(crate) fn vendor_of(provider: &str, model: &str) -> String {
     if let Some((vendor, _)) = model.split_once('/') {
-        return vendor.to_ascii_lowercase();
+        return canonical_vendor(vendor);
     }
     let m = model.to_ascii_lowercase();
     let by_name = [
@@ -399,7 +437,7 @@ fn nd_pair(c: &Candidate) -> Option<(String, String)> {
 
 /// `claude-sonnet-4-6` → `claude-sonnet-4.6`: the last two numbers of a
 /// version joined by a dot, as Not Diamond's catalog writes them.
-fn dotted_version(model: &str) -> String {
+pub(crate) fn dotted_version(model: &str) -> String {
     let parts: Vec<&str> = model.split('-').collect();
     let n = parts.len();
     if n >= 3
