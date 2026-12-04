@@ -43,11 +43,15 @@ pub struct AutoRoute {
 
 // ── Per-route Not Diamond-form model lists (verified against the live catalog) ──
 // Claude Code / Anthropic API dispatch dash forms; we send ND its dot forms for
-// the 4.x models and map back in `nd_model_to_dispatch`.
+// the 4.x models and map back in `nd_model_to_dispatch`. Cheap → strong, the
+// order the built-in router's tiers rely on. ND's catalog has `claude-sonnet-5`
+// but no Opus 5 yet: its strongest Opus, `claude-opus-4.7`, is what we send,
+// and [`current_dispatch_model`] runs that pick on Opus 5.
 fn claude_nd_models() -> Vec<String> {
     vec![
         "claude-haiku-4-5".into(),
         "claude-sonnet-4.6".into(),
+        "claude-sonnet-5".into(),
         "claude-opus-4.7".into(),
     ]
 }
@@ -165,6 +169,17 @@ pub fn nd_model_to_dispatch(agent: AgentKind, nd_model: &str) -> String {
         (AgentKind::Claude, "claude-sonnet-4.6") => "claude-sonnet-4-6".to_string(),
         (AgentKind::Claude, "claude-opus-4.7") => "claude-opus-4-7".to_string(),
         _ => nd_model.to_string(),
+    }
+}
+
+/// The model a routed pick runs on. Not Diamond's catalog trails the newest
+/// Claudes, so a pick of its strongest Opus stands for the current one:
+/// `claude-opus-4-7` runs on Opus 5. Everything else runs as picked.
+/// Applied after [`nd_model_to_dispatch`], to the dispatch id.
+pub fn current_dispatch_model(agent: AgentKind, dispatch_model: &str) -> String {
+    match (agent, dispatch_model) {
+        (AgentKind::Claude, "claude-opus-4-7") => "claude-opus-5".to_string(),
+        _ => dispatch_model.to_string(),
     }
 }
 

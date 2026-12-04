@@ -16,7 +16,9 @@ use tokio::process::Child;
 use tokio::sync::Mutex;
 
 #[cfg(test)]
-use fleetify_agents::claude::{effort_to_claude, stderr_log_preview};
+use fleetify_agents::claude::stderr_log_preview;
+// The chat router reads the effort Claude Code will run at (`routers/chat.rs`).
+pub(crate) use fleetify_agents::claude::effort_to_claude;
 // Only the stderr-flood test reads it, and that test runs on Unix only.
 #[cfg(all(test, unix))]
 use fleetify_agents::claude::STDERR_KEEP;

@@ -2477,8 +2477,13 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           return out;
         })()}
         {(() => {
+          // A thinking block can arrive with no text (the model's reasoning
+          // withheld, only its signature sent). Such a block has nothing to
+          // reveal, so it makes no "Thought" chip: an empty one stayed on the
+          // message after the turn ended.
           const bursts = dropThinking ? [] : content
             .filter((b): b is { type: "thinking"; text: string; duration_ms?: number } => b.type === "thinking")
+            .filter(b => typeof b.text === "string" && b.text.trim() !== "")
             .map(b => ({ text: b.text, durationMs: b.duration_ms }));
           // Thinking now lives ON the Fleetify mark in the stats row — click
           // the logo to reveal the reasoning. No separate inline chip.

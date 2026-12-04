@@ -37,10 +37,12 @@ use fleetify_agents::codex::approval_response;
 #[cfg(test)]
 use fleetify_agents::codex::protocol::{
     codex_failure_event, codex_review_target, codex_signed_out, compose_input_text,
-    effort_to_codex, extract_codex_error, item_to_tool_end, item_to_tool_start,
-    item_to_tool_update, kind_to_tool_name,
+    extract_codex_error, item_to_tool_end, item_to_tool_start, item_to_tool_update,
+    kind_to_tool_name,
 };
 pub use fleetify_agents::codex::protocol::{extract_diff_from_changes, parse_unified_diff};
+// The chat router reads the effort Codex will run at (`routers/chat.rs`).
+pub(crate) use fleetify_agents::codex::protocol::effort_to_codex;
 #[cfg(test)]
 use fleetify_agents::codex::turn::{accumulate_usage, context_of, UsageAcc};
 #[cfg(test)]

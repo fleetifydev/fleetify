@@ -31,6 +31,7 @@ import type { PreflightIssue } from "@/lib/git-api";
 import { git, type PRStatus, type CheckRun, defaultPRTitle, defaultPRBody } from "@/lib/git-api";
 import { github } from "@/lib/github-link-api";
 import { glog } from "@/lib/git-log";
+import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { pushChatError, useChatStore, selectSession } from "@/stores/chat-store";
 import { sessionNextRoundWorktree } from "@/lib/api";
@@ -624,6 +625,9 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   const doWorktreeNextRoundRef = useRef<(base: string) => void>(() => {});
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const createMenuRef = useRef<HTMLDivElement>(null);
+  // Create PR pushes and opens a real PR, so a click only asks first: a
+  // stray click used to publish one.
+  const [confirmCreate, setConfirmCreate] = useState(false);
   // Auto-create flow state — true while we're drafting + submitting
   // a PR straight from the BranchStrip's Create PR button (no
   // dialog). The button label flips to "Creating…" and the click
@@ -732,6 +736,29 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     document.addEventListener("mousedown", onDoc);
     return () => document.removeEventListener("mousedown", onDoc);
   }, [createMenuOpen]);
+
+  // The confirm card closes on a click outside it or on Escape. Enter is left
+  // to its focused Create button: a document-wide Enter would also fire for
+  // the composer's own Enter-to-send.
+  useEffect(() => {
+    if (!confirmCreate) return;
+    const onDoc = (e: MouseEvent) => {
+      if (createMenuRef.current && !createMenuRef.current.contains(e.target as Node)) {
+        setConfirmCreate(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      claimEscape(e);
+      setConfirmCreate(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [confirmCreate]);
 
   // Diagnostic: log mount + every projectPath change so the user can
   // verify BranchStrip is rendering for their session at all. Common
@@ -2072,7 +2099,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               to the diff-summary body and branch-name title that
               the dialog used as its initial seed. */}
           <button
-            onClick={submitCreatePR}
+            onClick={() => { setCreateMenuOpen(false); setConfirmCreate(o => !o); }}
             disabled={createDisabled}
             title={createTooltip}
             onMouseDown={e => e.preventDefault()}
@@ -2102,7 +2129,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               lockstep with the main Create PR action: a clickable menu
               next to a dead button read as a bug. */}
           <button
-            onClick={createDisabled ? undefined : () => setCreateMenuOpen(o => !o)}
+            onClick={createDisabled ? undefined : () => { setConfirmCreate(false); setCreateMenuOpen(o => !o); }}
             disabled={createDisabled}
             onMouseDown={e => e.preventDefault()}
             title={createDisabled ? createTooltip : "More create options"}
@@ -2122,6 +2149,71 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             }} />
           </button>
         </div>
+
+        {/* Confirm card — what Create PR is about to do, before it does it. */}
+        {confirmCreate && !createDisabled && (() => {
+          const bootstrap = noGit || (onDefaultBranch && !!plannedBranch);
+          const head = bootstrap ? plannedBranch : ctx?.branch;
+          const base = ctx?.baseBranch || "main";
+          return (
+            <div
+              role="dialog"
+              aria-label="Create pull request"
+              style={{
+                position: "absolute", bottom: "calc(100% + 6px)", right: 0,
+                width: 260,
+                background: "var(--popover, #161616)",
+                border: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
+                borderRadius: 8,
+                boxShadow: "0 -8px 28px rgba(0,0,0,0.42)",
+                padding: "10px 12px",
+                zIndex: 50,
+                display: "flex", flexDirection: "column", gap: 8,
+                animation: "fleet-popover-up 0.14s ease-out both",
+              }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-fg, #e6e6e6)" }}>
+                Create a pull request?
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--c-low, #9a9a9a)", lineHeight: 1.5, minWidth: 0 }}>
+                <div style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                  title={`${head ?? "?"} → ${base}`}>
+                  {head ?? "?"} → {base}
+                </div>
+                {ctx && (ctx.plus > 0 || ctx.minus > 0) && (
+                  <div style={{ fontFamily: "var(--font-mono)" }}>
+                    <span style={{ color: "rgb(87,171,90)" }}>+{ctx.plus}</span>{" "}
+                    <span style={{ color: "rgb(229,83,75)" }}>−{ctx.minus}</span>
+                  </div>
+                )}
+                <div style={{ marginTop: 2 }}>
+                  Pushes the branch and opens the PR on GitHub; the title and description are written for you.
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                <button
+                  type="button"
+                  onClick={() => setConfirmCreate(false)}
+                  style={{
+                    padding: "4px 10px", borderRadius: 6, fontSize: 12, fontFamily: "inherit",
+                    background: "transparent", color: "var(--c-low, #9a9a9a)",
+                    border: "1px solid var(--c-brd, rgba(255,255,255,0.10))", cursor: "pointer",
+                  }}
+                >Cancel</button>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => { setConfirmCreate(false); void submitCreatePR(); }}
+                  style={{
+                    padding: "4px 10px", borderRadius: 6, fontSize: 12, fontWeight: 500, fontFamily: "inherit",
+                    background: "rgb(110,162,228)", color: "#0b0b0b",
+                    border: "none", cursor: "pointer",
+                  }}
+                >Create PR</button>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Dropdown menu — opens below the split button, right-aligned. */}
         {createMenuOpen && (
