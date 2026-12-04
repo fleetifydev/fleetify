@@ -24,6 +24,12 @@ export function PermissionsCard() {
   const setAllowed = useBypassPermissions(s => s.setAllowed);
   const [warning, setWarning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Focus goes back to the switch when the warning closes, however it closes.
+  const toggleRef = useRef<HTMLDivElement>(null);
+  const closeWarning = () => {
+    setWarning(false);
+    requestAnimationFrame(() => toggleRef.current?.querySelector<HTMLElement>("button, [role=switch], input")?.focus());
+  };
 
   // Opened from a locked mode in the composer: scroll here and outline the
   // card for a moment, so it's clear which switch unlocks it.
@@ -84,13 +90,15 @@ export function PermissionsCard() {
     >
     <CardShell>
       <Row title={TITLE} desc={DESC} error={error} last>
-        <Toggle on={allowed} label={TITLE}
-                onChange={() => (allowed ? save(false) : setWarning(true))} />
+        <div ref={toggleRef} style={{ display: "contents" }}>
+          <Toggle on={allowed} label={TITLE}
+                  onChange={() => (allowed ? save(false) : setWarning(true))} />
+        </div>
       </Row>
       {warning && (
         <BypassWarning
-          onAccept={() => { setWarning(false); save(true); }}
-          onCancel={() => setWarning(false)}
+          onAccept={() => { closeWarning(); save(true); }}
+          onCancel={closeWarning}
         />
       )}
     </CardShell>
@@ -100,10 +108,18 @@ export function PermissionsCard() {
 
 function BypassWarning({ onAccept, onCancel }: { onAccept: () => void; onCancel: () => void }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const acceptRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { cancelRef.current?.focus(); }, []);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { claimEscape(e); onCancel(); }
+      if (e.key === "Escape") { claimEscape(e); onCancel(); return; }
+      // Keep Tab between the two buttons: nothing behind the scrim may take
+      // focus, or Enter there would act on a control the user can't see.
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const next = document.activeElement === cancelRef.current ? acceptRef.current : cancelRef.current;
+        next?.focus();
+      }
     };
     document.addEventListener("keydown", h);
     return () => document.removeEventListener("keydown", h);
@@ -157,6 +173,7 @@ function BypassWarning({ onAccept, onCancel }: { onAccept: () => void; onCancel:
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginTop: 18 }}>
           <button ref={cancelRef} onClick={onCancel} style={btn}>No, keep it off</button>
           <button
+            ref={acceptRef}
             onClick={onAccept}
             style={{
               ...btn,

@@ -106,12 +106,13 @@ export function SessionToolbar({
   // over "Pick folder" on a new session, so a second session in the same
   // folder doesn't mean another trip through the folder dialog. Container,
   // SSH and draft rows don't count.
+  // The Staff Agent's row is skipped too: it runs in the home folder.
   const recentFolder = useAppStore(s => {
     let best: string | null = null;
     let bestAt = "";
     for (const x of s.sessions) {
       const p = x.project_path;
-      if (!p || x.local_only || x.id === sessionId || /^(docker|ssh):\/\//.test(p)) continue;
+      if (!p || x.local_only || x.id === sessionId || x.id === s.staffSessionId || /^(docker|ssh):\/\//.test(p)) continue;
       const at = x.last_accessed ?? x.created_at ?? "";
       if (best === null || at > bestAt) { best = p; bestAt = at; }
     }
@@ -825,6 +826,9 @@ export function SessionToolbar({
               }}
               onMouseEnter={e => { e.currentTarget.style.background = "var(--c-srf2, rgba(255,255,255,0.08))"; }}
               onMouseLeave={e => { e.currentTarget.style.background = "var(--c-srf, rgba(255,255,255,0.04))"; }}
+              // Keyboard focus gets a visible ring (outline is off for the mouse).
+              onFocus={e => { if (e.currentTarget.matches(":focus-visible")) e.currentTarget.style.boxShadow = "0 0 0 2px rgba(var(--fg-rgb),0.55)"; }}
+              onBlur={e => { e.currentTarget.style.boxShadow = "none"; }}
             >
               <FolderOpen size={12} style={{ color: "var(--c-dim, #9a9a9a)", flexShrink: 0 }} />
               <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>

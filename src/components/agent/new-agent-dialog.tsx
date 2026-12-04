@@ -400,7 +400,8 @@ export function NewAgentView({ onClose }: Props) {
     setProvider(preferred);
     const tierModel = TIER_TO_MODEL[preferred]?.[tpl.preferred_tier];
     if (tierModel) setModelId(tierModel);
-    if (tpl.permission_mode) setPerm(tpl.permission_mode);
+    // A template can't switch on a loud mode the user hasn't allowed.
+    if (tpl.permission_mode && modeAllowed(tpl.permission_mode, bypassAllowed)) setPerm(tpl.permission_mode);
     if (!name.trim()) setName(tpl.title || tpl.name);
   };
 
@@ -435,7 +436,7 @@ export function NewAgentView({ onClose }: Props) {
     // also know which permission mode they need to actually function —
     // RE makes lots of HTTP calls and would be unusable with per-call
     // prompts, so it ships acceptEdits. The user can still override.
-    if ("permissionMode" in tpl && tpl.permissionMode) {
+    if ("permissionMode" in tpl && tpl.permissionMode && modeAllowed(tpl.permissionMode, bypassAllowed)) {
       setPerm(tpl.permissionMode);
     }
   };
@@ -465,7 +466,10 @@ export function NewAgentView({ onClose }: Props) {
 
       const s = await createSession({
         title: name.trim() || "New agent", project_path: path.trim(),
-        tool: provider, model_name: modelId, permission_mode: perm,
+        // Last line of defence: a loud mode not allowed in Settings is
+        // never sent, whatever put it in `perm`.
+        tool: provider, model_name: modelId,
+        permission_mode: modeAllowed(perm, bypassAllowed) ? perm : "default",
         session_mode: mode, claude_session_id: mode === "resume" && resumeId ? resumeId : undefined,
         agent_template: builtinAgentTemplate ?? selectedTpl?.name,
         use_worktree: useWorktree,

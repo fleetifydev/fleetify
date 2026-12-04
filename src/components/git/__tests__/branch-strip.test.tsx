@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 
 const {
   gitContextMock, prStatusMock, prListMock, createPRMock, reviewDiffMock,
@@ -151,6 +151,15 @@ beforeEach(() => {
   syncMainMock.mockResolvedValue({ ok: true, base: "main", prevBranch: null });
   carveNextRoundMock.mockResolvedValue({ ok: true, branch: "fleet/x-a1b2c3d4", base: "main" });
 });
+
+
+/** Create PR asks first: click it, then confirm on the card it opens. A
+ *  click that opens no card (the button refused it) is left as it was. */
+async function clickCreatePR() {
+  fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+  const card = screen.queryByRole("dialog", { name: /Create pull request/i });
+  if (card) fireEvent.click(within(card).getByRole("button", { name: /^Create PR$/ }));
+}
 
 describe("BranchStrip — 6 visual states", () => {
   it("STATE 1: no git → '⊘ No git' pill + NO Create PR (branch carving not yet wired)", async () => {
@@ -308,7 +317,7 @@ describe("BranchStrip — planned label + bootstrap Create PR", () => {
     createPRMock.mockResolvedValue({ ok: true, prNumber: 7, prUrl: "https://github.com/u/r/pull/7" });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" plannedBranch="fleet/my-app-abc12345" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     await waitFor(() => {
       expect(createPRMock).toHaveBeenCalledWith(
         "/repo",
@@ -325,7 +334,7 @@ describe("BranchStrip — planned label + bootstrap Create PR", () => {
     createPRMock.mockResolvedValue({ ok: true, prNumber: 9, prUrl: "https://github.com/u/r/pull/9" });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" plannedBranch="fleet/my-app-abc12345" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     await waitFor(() => {
       expect(createPRMock).toHaveBeenCalled();
       const args = createPRMock.mock.calls[0]?.[1] as { featureBranch?: string } | undefined;
@@ -399,7 +408,7 @@ describe("BranchStrip — createPR forwards `tool` to dispatcher", () => {
     createPRMock.mockResolvedValue({ ok: true, prNumber: 1, prUrl: "https://github.com/u/r/pull/1" });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="codex-cli" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     await waitFor(() => {
       expect(createPRMock).toHaveBeenCalledWith(
         "/repo",
@@ -441,7 +450,7 @@ describe("BranchStrip — who started a PR", () => {
     createPRMock.mockResolvedValue({ ok: true, prNumber: 1, prUrl: "https://github.com/u/r/pull/1" });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     await waitFor(() => {
       expect(createPRMock).toHaveBeenCalledWith(
         "/repo",
@@ -492,7 +501,7 @@ describe("BranchStrip — auto-OAuth pre-flight on Create PR", () => {
 
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
 
     await waitFor(() => expect(beginOAuthMock).toHaveBeenCalledTimes(1));
     // OAuth resolved → createPR proceeds in the same click.
@@ -514,7 +523,7 @@ describe("BranchStrip — auto-OAuth pre-flight on Create PR", () => {
 
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
 
     await waitFor(() => expect(beginOAuthMock).toHaveBeenCalledTimes(1));
     // Failure short-circuits — no createPR call.
@@ -531,7 +540,7 @@ describe("BranchStrip — auto-OAuth pre-flight on Create PR", () => {
 
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
 
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
     expect(beginOAuthMock).not.toHaveBeenCalled();
@@ -554,7 +563,7 @@ describe("BranchStrip — sad-path RecoveryDialog", () => {
     createPRMock.mockResolvedValue({ ok: false, code: "REPO_CREATE_FORBIDDEN", error: "GitHub returned 403." });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
     // Diagnose flow must NOT fire for this error code.
     expect(diagnoseFailureMock).not.toHaveBeenCalled();
@@ -577,7 +586,7 @@ describe("BranchStrip — sad-path RecoveryDialog", () => {
     });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     // Dialog header surfaces "Create PR failed" + the raw error.
     await waitFor(() => expect(screen.getByText(/Create PR failed/i)).toBeInTheDocument());
     expect(screen.getByText(/non-fast-forward/i)).toBeInTheDocument();
@@ -615,7 +624,7 @@ describe("BranchStrip — sad-path RecoveryDialog", () => {
     applyRecoveryMock.mockResolvedValue({ ok: true, output: "Successfully rebased and updated." });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     const applyBtn = await screen.findByRole("button", { name: /Apply: Pull \(rebase\) and retry/i });
     fireEvent.click(applyBtn);
     await waitFor(() => {
@@ -643,7 +652,7 @@ describe("BranchStrip — sad-path RecoveryDialog", () => {
     });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     await waitFor(() => expect(screen.getByText(/GitHub CLI isn't installed/i)).toBeInTheDocument());
     // No Apply button for manual actions.
     expect(screen.queryByRole("button", { name: /^Apply:/i })).toBeNull();
@@ -677,7 +686,7 @@ describe("BranchStrip — sad-path RecoveryDialog", () => {
     applyRecoveryMock.mockResolvedValue({ ok: true, output: "rebased" });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     fireEvent.click(await screen.findByRole("button", { name: /Apply: Pull/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Retry Create PR/i }));
     await waitFor(() => {
@@ -718,7 +727,7 @@ describe("BranchStrip — preflight gate", () => {
     });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     // Dialog opens with the issue description.
     await waitFor(() => expect(screen.getByText(/has its own \.git\/ but no commits/)).toBeInTheDocument());
     // Dispatcher was NOT called — preflight is gating.
@@ -762,7 +771,7 @@ describe("BranchStrip — preflight gate", () => {
     createPRMock.mockResolvedValue({ ok: true, prNumber: 1, prUrl: "https://github.com/u/r/pull/1" });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     fireEvent.click(await screen.findByRole("button", { name: /Fix and Continue/i }));
     await waitFor(() => {
       // Both fixes called in order — nest-ignore first, then abort-rebase.
@@ -798,7 +807,7 @@ describe("BranchStrip — preflight gate", () => {
     createPRMock.mockResolvedValue({ ok: true, prNumber: 1, prUrl: "https://github.com/u/r/pull/1" });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     fireEvent.click(await screen.findByRole("button", { name: /Continue anyway/i }));
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
     // Continue anyway should NOT trigger any fixes.
@@ -817,7 +826,7 @@ describe("BranchStrip — preflight gate", () => {
     createPRMock.mockResolvedValue({ ok: true, prNumber: 2, prUrl: "https://github.com/u/r/pull/2" });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
   });
 });
@@ -851,7 +860,7 @@ describe("BranchStrip — recovery dialog custom-command", () => {
     applyRecoveryMock.mockResolvedValue({ ok: true, output: "Refreshed." });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     // Wait for diagnosis to surface (summary text).
     await waitFor(() => expect(screen.getByText(/gh token expired/i)).toBeInTheDocument());
     // The exact command appears literally in the dialog.
@@ -1365,7 +1374,7 @@ describe("BranchStrip — toast variants on auto-create", () => {
     });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     // existed:true is treated the same as a fresh create — strip flips to Merge.
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByRole("button", { name: /Open · #1/i })).toBeInTheDocument());
@@ -1377,7 +1386,7 @@ describe("BranchStrip — toast variants on auto-create", () => {
     });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
+    await clickCreatePR();
     // The component surfaces a pushChatError and does not open RecoveryDialog.
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
     // Strip resets — Create PR button is still visible (no optimistic PR set).

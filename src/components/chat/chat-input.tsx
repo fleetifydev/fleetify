@@ -2118,6 +2118,14 @@ export function ChatInput({
         pushInfo("Unknown mode", "Pick one of: default, acceptEdits, plan, auto, bypassPermissions.", "warn");
         return true;
       }
+      if (!modeAllowed(arg, useBypassPermissions.getState().allowed)) {
+        pushInfo(
+          "Bypass permissions is off",
+          "Allow it in Settings → General → Permissions first. In that mode the agent runs commands without asking.",
+          "warn",
+        );
+        return true;
+      }
       apiUpdateSession(sessionId, { permission_mode: arg })
         .then(() => {
           const respawnHint = tool === "codex-cli"

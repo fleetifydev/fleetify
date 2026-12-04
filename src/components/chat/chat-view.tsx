@@ -385,10 +385,16 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   // The bridge's own reading of the context window: the last model request's
   // tokens against the window the CLI reports. The fleet cards use the same
   // value, so the picker's bar and the cards agree.
-  const liveContext = useUsageStore((s) => (realActiveSession ? s.context[realActiveSession.id] : undefined));
+  // Keyed on the session this view shows: in the Fleet hub that is the Staff
+  // Agent (`effectiveSessionId`), which isn't the active session.
+  const shownSession = useMemo<Session | undefined>(
+    () => realActiveSession ?? sessions.find((s) => s.id === effectiveSessionId),
+    [realActiveSession, sessions, effectiveSessionId],
+  );
+  const liveContext = useUsageStore((s) => (shownSession ? s.context[shownSession.id] : undefined));
   // Auto: the model its last message was routed to. Its window is the one
   // that counts, not the "auto" sentinel's.
-  const routedTurn = useUsageStore((s) => (realActiveSession?.tool === "auto" ? s.routed[realActiveSession.id] : undefined));
+  const routedTurn = useUsageStore((s) => (shownSession?.tool === "auto" ? s.routed[shownSession.id] : undefined));
   // Only while this view shows that row: the compose surface takes the view
   // over (`effectiveSessionId` is null then), and nothing was opened.
   useMarkViewed(realActiveSession?.id === effectiveSessionId ? realActiveSession : undefined);
@@ -2823,7 +2829,12 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                 : 0;
             const max = live
               ? live.window
-              : contextWindowForModel(routedTurn?.model ?? activeSession?.model_name, providerTiles, discoveredModels);
+              : contextWindowForModel(
+                  routedTurn?.model ?? (activeSession ?? shownSession)?.model_name,
+                  providerTiles,
+                  discoveredModels,
+                  routedTurn?.agent ?? (activeSession ?? shownSession)?.tool,
+                );
             return {
               contextPercent: lastInputView / max,
               contextUsedTokens: lastInputView,

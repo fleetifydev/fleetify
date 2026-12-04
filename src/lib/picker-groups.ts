@@ -345,6 +345,10 @@ export function contextWindowForModel(
   modelId: string | null | undefined,
   tiles: ProviderTile[],
   discovered?: Record<string, PickerModel[]>,
+  /** The session's agent: its own lists are searched first, since agents
+   *  share model ids with different windows (gpt-5.5: 1M on the OpenAI API,
+   *  200K in Codex). */
+  tool?: string | null,
 ): number {
   const DEFAULT = 200_000;
   if (!modelId) return DEFAULT;
@@ -357,7 +361,11 @@ export function contextWindowForModel(
   const bareId = id.replace(/\[[^\]]*\]\s*$/, "");
   // 2. The live-discovered lineup: the list the picker itself shows, so the
   //    bar's window is the one printed next to the model there.
-  for (const list of Object.values(discovered ?? {})) {
+  const ownFirst = <T,>(lists: Record<string, T[]>): T[][] => {
+    const own = tool ? lists[tool] : undefined;
+    return own ? [own, ...Object.entries(lists).filter(([k]) => k !== tool).map(([, v]) => v)] : Object.values(lists);
+  };
+  for (const list of ownFirst(discovered ?? {})) {
     for (const m of list) {
       if (m.id === id || m.id === bareId) {
         const n = parseContextWindow(m.ctx);
@@ -366,7 +374,8 @@ export function contextWindowForModel(
     }
   }
   // 3. Catalog context_window (strip any [..] variant suffix to match).
-  for (const t of tiles ?? []) {
+  const ownTile = (tiles ?? []).filter((t) => t.spec?.id === tool);
+  for (const t of [...ownTile, ...(tiles ?? []).filter((t) => t.spec?.id !== tool)]) {
     for (const m of t.spec?.default_models ?? []) {
       if (m.id === id || m.id === bareId) {
         const n = parseContextWindow(m.context_window);
@@ -375,7 +384,7 @@ export function contextWindowForModel(
     }
   }
   // 4. Static fallback catalog (used when providerTiles is empty).
-  for (const list of Object.values(CLI_MODELS)) {
+  for (const list of ownFirst(CLI_MODELS)) {
     for (const m of list) {
       if (m.id === id || m.id === bareId) {
         const n = parseContextWindow(m.ctx);

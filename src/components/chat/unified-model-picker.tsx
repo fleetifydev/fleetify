@@ -121,14 +121,6 @@ export function UnifiedModelPicker({
   const [providerMenuOpen, setProviderMenuOpen] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
-  // Hover switches the models column only once the pointer has really moved
-  // inside the picker. It opens under a pointer that is still travelling from
-  // the chip, and a row it crossed used to take over the column.
-  const railArmed = useRef(false);
-  useEffect(() => {
-    const t = window.setTimeout(() => { railArmed.current = true; }, 350);
-    return () => window.clearTimeout(t);
-  }, []);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -311,7 +303,7 @@ export function UnifiedModelPicker({
               key={g.id}
               disabled={locked}
               title={locked ? providerLock : undefined}
-              onMouseEnter={locked ? undefined : () => { if (railArmed.current) setActiveGroupId(g.id); }}
+              onMouseEnter={locked ? undefined : () => setActiveGroupId(g.id)}
               onFocus={locked ? undefined : () => setActiveGroupId(g.id)}
               onClick={locked ? undefined : () => (isAuto ? onPickModel("auto", "auto") : setActiveGroupId(g.id))}
               style={{

@@ -25,7 +25,13 @@ interface BypassState {
   spotlightAt: number;
 }
 
-export const useBypassPermissions = create<BypassState>((set, get) => ({
+/** The value the config file holds, as far as we know: a failed save goes
+ *  back to it, not to whatever the store showed when that save started, so
+ *  two overlapping saves that both fail can't leave the store on a value the
+ *  file never had. */
+let confirmed = false;
+
+export const useBypassPermissions = create<BypassState>((set) => ({
   allowed: false,
   loaded: false,
   spotlightAt: 0,
@@ -33,18 +39,21 @@ export const useBypassPermissions = create<BypassState>((set, get) => ({
     const api = (window as unknown as { electronAPI?: ConfigShim }).electronAPI;
     try {
       const cfg = (await api?.getConfig?.()) as { allowBypassPermissions?: unknown } | null | undefined;
-      set({ allowed: cfg?.allowBypassPermissions === true, loaded: true });
+      confirmed = cfg?.allowBypassPermissions === true;
+      set({ allowed: confirmed, loaded: true });
     } catch {
       set({ loaded: true });
     }
   },
   setAllowed: async (allowed) => {
-    const before = get().allowed;
     set({ allowed });
     try {
+      // Saves run one at a time (`saveConfigPatch` queues them), so each
+      // success moves `confirmed` in the order the file was written.
       await saveConfigPatch({ allowBypassPermissions: allowed });
+      confirmed = allowed;
     } catch (e) {
-      set({ allowed: before });
+      set({ allowed: confirmed });
       throw e;
     }
   },
