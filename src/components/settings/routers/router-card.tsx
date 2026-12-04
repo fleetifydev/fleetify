@@ -1,23 +1,14 @@
 /**
- * Router card with three visual states that read at a glance:
+ * One service of Settings → Routers, as a row of its list: its mark, its
+ * name and a line of what it does, a chip for each role it can take (Router,
+ * Gateway) with a check on the one it is in use for, and its state:
+ * "Connected", "Needs setup", or "Built in" for the one that needs nothing.
  *
- *   • Active           — Voice-style selection: neutral high-contrast
- *                        border + filled surface background + a check
- *                        mark pinned to the far right. No green chrome;
- *                        the background shift, border, and tick carry the
- *                        "this one is selected" signal.
- *   • Connected/idle   — neutral card with a small "connected" tag.
- *                        Clickable to flip active immediately.
- *   • Needs setup      — yellow "Needs setup" badge in place of any
- *                        primary button. Clicking the card (or the
- *                        badge) opens the inline configuration form.
- *
- * Click semantics (whole card is clickable):
- *   - active or expanded → no-op (let inner controls handle their own
- *     clicks; inputs/buttons stopPropagation)
- *   - connected & not active → setActive immediately
- *   - immortal (builtin / none-proxy) & not active → setActive
- *   - disconnected & has modes → expand the form
+ * Which service is the router and which the gateway is picked at the top of
+ * the page (`role-switch.tsx`), not here: a click on the row opens its form,
+ * to connect it or change its key, mode, URL or router choice. A service
+ * connected for the first time is handed to `onConnected`, which may put it
+ * to use (`routers-section.tsx`).
  *
  * Form behaviour when re-opening a connected router:
  *   - The card fetches `routers.getKeyPreview(id)` to display a masked
@@ -32,15 +23,19 @@
 import type { MouseEvent } from "react";
 import { useEffect, useState } from "react";
 import { getRoutingModels, setRoutingModel } from "@/lib/api";
-import { Check, ExternalLink } from "lucide-react";
+import { Check, ChevronRight, ExternalLink } from "lucide-react";
 
 import { routers, type RouterMode, type RouterTile } from "@/lib/routers-api";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import { followLink } from "@/components/markdown-link";
+import { RouterLogo } from "./router-logo";
 
 type Category = "decision" | "proxy";
 
 interface RouterMeta {
+  /** One line for its row; without it, the row shows `description`. */
+  summary?: string;
+  /** What it does in full: in its open form when it has a summary. */
   description: string;
   docsUrl?: string;
   managedBaseUrl?: string;
@@ -48,30 +43,55 @@ interface RouterMeta {
 
 interface Props {
   tile: RouterTile;
-  category: Category;
+  /** The role a list shows it under. The services list shows every role it
+   *  can take, so it leaves this out; it only names the test ids. */
+  category?: Category;
   meta: RouterMeta;
   onChanged: () => Promise<void> | void;
+  /** Called once it is connected for the first time. */
+  onConnected?: (tile: RouterTile) => Promise<void> | void;
 }
 
-// ── Card chrome ───────────────────────────────────────────────────
-const cardBase: React.CSSProperties = {
-  border: "1px solid var(--c-brd)",
-  borderRadius: 10,
-  background: "var(--card)",
-  padding: "12px 14px",
+// ── Row chrome ────────────────────────────────────────────────────
+const rowBase: React.CSSProperties = {
+  padding: "11px 14px",
   display: "flex",
   flexDirection: "column",
-  gap: 8,
-  transition: "background 120ms ease, border-color 120ms ease",
+  gap: 10,
+  transition: "background 120ms ease",
 };
 
-// Selected state mirrors Settings → Voice's engine picker: a neutral
-// high-contrast border + a filled surface background (no green stripe),
-// paired with the far-right check mark rendered in the header row.
-const cardActive: React.CSSProperties = {
-  ...cardBase,
+const headerRow: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 12,
+};
+
+const roleChip: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 3,
+  fontSize: 10.5,
+  fontWeight: 600,
+  letterSpacing: 0.2,
+  padding: "1px 7px",
+  borderRadius: 999,
+  border: "1px solid var(--c-brd)",
+  color: "var(--c-low)",
+  lineHeight: 1.6,
+};
+
+// The role it is in use for: high contrast, with a check.
+const roleChipOn: React.CSSProperties = {
+  ...roleChip,
   borderColor: "var(--c-high)",
-  background: "var(--c-srf)",
+  color: "var(--c-high)",
+};
+
+const builtInTag: React.CSSProperties = {
+  fontSize: 11,
+  color: "var(--c-dim)",
+  whiteSpace: "nowrap",
 };
 
 // ── Buttons ───────────────────────────────────────────────────────
@@ -221,9 +241,12 @@ const descStyle: React.CSSProperties = {
   lineHeight: 1.5,
 };
 
-export function RouterCard({ tile, category, meta, onChanged }: Props) {
-  const isActive =
-    category === "decision" ? tile.active_for_decision : tile.active_for_proxy;
+export function RouterCard({ tile, category, meta, onChanged, onConnected }: Props) {
+  // Test ids name the role a list shows it under, else "service".
+  const tag = category ?? "service";
+  const roles = (["decision", "proxy"] as const).filter((r) => tile.capabilities.includes(r));
+  const activeFor = (r: Category) =>
+    r === "decision" ? tile.active_for_decision : tile.active_for_proxy;
   const isImmortal = tile.id === "builtin" || tile.id === "none-proxy";
   const needsSetup = tile.modes.length > 0 && !tile.connected;
   const savedBaseUrl = (() => {
@@ -260,7 +283,7 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
   // A router that routes and runs a call decides through its own routing
   // model (backend `routing_models`): Requesty only by a policy of the
   // user's, so it is required there.
-  const routingField = category === "decision" ? ROUTING_MODEL[tile.id] : undefined;
+  const routingField = tile.capabilities.includes("decision") ? ROUTING_MODEL[tile.id] : undefined;
   const [routingModel, setRoutingModelValue] = useState("");
   const [savedRoutingModel, setSavedRoutingModel] = useState("");
   useEffect(() => {
@@ -322,30 +345,16 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
     }
   }, [expanded, savedBaseUrl]);
 
-  const cardClickable = !isActive && !expanded;
-  const cardStyle: React.CSSProperties = isActive
-    ? cardActive
-    : {
-        ...cardBase,
-        cursor: cardClickable ? "pointer" : "default",
-        background: hover && cardClickable ? "var(--c-srf2)" : "var(--card)",
-      };
-
-  const setAsActive = async () => {
-    setSubmitting(true);
-    setError(null);
-    try {
-      const r = await routers.setActive(category, tile.id);
-      if (!r.ok) {
-        setError(r.error || "Activation failed");
-        return;
-      }
-      await onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSubmitting(false);
-    }
+  // The row opens its form; Built-in has none.
+  const expandable = !isImmortal;
+  const rowStyle: React.CSSProperties = {
+    ...rowBase,
+    cursor: expandable && !expanded ? "pointer" : "default",
+    background: expanded
+      ? "var(--c-srf)"
+      : hover && expandable
+        ? "var(--c-srf2)"
+        : "transparent",
   };
 
   const collapseAndReset = () => {
@@ -364,13 +373,10 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
     setError(null);
   };
 
-  const onCardClick = () => {
-    if (!cardClickable) return;
-    if (tile.connected || isImmortal) {
-      void setAsActive();
-    } else {
-      setExpanded(true);
-    }
+  const onRowClick = () => {
+    if (!expandable) return;
+    if (expanded) collapseAndReset();
+    else setExpanded(true);
   };
 
   const stop = (e: MouseEvent) => e.stopPropagation();
@@ -404,11 +410,6 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
         routingModel.trim() !== savedRoutingModel
       ) {
         await setRoutingModel(tile.id, routingModel.trim());
-        const a = await routers.setActive(category, tile.id);
-        if (!a.ok) {
-          setError(a.error || "Saved the routing model but activation failed");
-          return;
-        }
         collapseAndReset();
         await onChanged();
         return;
@@ -440,11 +441,6 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
         return;
       }
 
-      const a = await routers.setActive(category, tile.id);
-      if (!a.ok) {
-        setError(a.error || "Saved key but activation failed");
-        return;
-      }
       if (routingField) await setRoutingModel(tile.id, routingModel.trim());
       // A stored key isn't a working one: the router itself is asked.
       if (secret.trim()) {
@@ -455,6 +451,8 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
           return;
         }
       }
+      // Connected for the first time: the page may put it to use.
+      if (!tile.connected) await onConnected?.(tile);
       collapseAndReset();
       await onChanged();
     } catch (err) {
@@ -481,114 +479,77 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
 
   return (
     <div
-      data-testid={`router-card-${category}-${tile.id}`}
-      style={cardStyle}
-      onClick={onCardClick}
+      data-testid={`router-card-${tag}-${tile.id}`}
+      style={rowStyle}
+      onClick={onRowClick}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      role={cardClickable ? "button" : undefined}
-      tabIndex={cardClickable ? 0 : undefined}
-      onKeyDown={(e) => {
-        if (!cardClickable) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onCardClick();
-        }
-      }}
     >
       <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          flexWrap: "wrap",
+        style={headerRow}
+        role={expandable ? "button" : undefined}
+        tabIndex={expandable ? 0 : undefined}
+        aria-expanded={expandable ? expanded : undefined}
+        onKeyDown={(e) => {
+          if (!expandable) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onRowClick();
+          }
         }}
       >
-        <span style={nameStyle}>{tile.display_name}</span>
-        {!isActive && tile.connected && !isImmortal && (
-          <ConnectionStatusPill status="connected" />
-        )}
-        {needsSetup && !expanded && (
-          <span data-testid={`router-needs-setup-${category}-${tile.id}`}>
-            <ConnectionStatusPill status="needs_setup" label="Needs setup" />
-          </span>
-        )}
-
-        <div
-          style={{
-            marginLeft: "auto",
-            display: "flex",
-            gap: 10,
-            alignItems: "center",
-            flexWrap: "wrap",
-          }}
-        >
-          {/* Connected but not active → "Set as active" primary */}
-          {tile.connected && !isActive && !isImmortal && !expanded && (
-            <button
-              type="button"
-              style={primaryBtn}
-              disabled={submitting}
-              onClick={(e) => {
-                stop(e);
-                void setAsActive();
-              }}
-              data-testid={`router-activate-${category}-${tile.id}`}
-            >
-              {submitting ? "Activating…" : "Set as active"}
-            </button>
+        <RouterLogo id={tile.id} name={tile.display_name} size={22} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+            <span style={nameStyle}>{tile.display_name}</span>
+            {roles.map((r) => {
+              const on = activeFor(r);
+              return (
+                <span key={r} style={on ? roleChipOn : roleChip} title={on ? "In use" : undefined}>
+                  {on && (
+                    <Check
+                      size={10}
+                      strokeWidth={3}
+                      aria-label="Active"
+                      data-testid={`router-active-check-${r}-${tile.id}`}
+                    />
+                  )}
+                  {r === "decision" ? "Router" : "Gateway"}
+                </span>
+              );
+            })}
+          </div>
+          <div style={{ ...descStyle, marginTop: 2 }}>{meta.summary ?? meta.description}</div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+          {isImmortal ? (
+            <span style={builtInTag}>Built in</span>
+          ) : tile.connected ? (
+            <ConnectionStatusPill status="connected" />
+          ) : (
+            needsSetup && (
+              <span data-testid={`router-needs-setup-${tag}-${tile.id}`}>
+                <ConnectionStatusPill status="needs_setup" label="Needs setup" />
+              </span>
+            )
           )}
-
-          {/* Immortal & not active → "Set as active" */}
-          {isImmortal && !isActive && (
-            <button
-              type="button"
-              style={primaryBtn}
-              disabled={submitting}
-              onClick={(e) => {
-                stop(e);
-                void setAsActive();
-              }}
-              data-testid={`router-activate-${category}-${tile.id}`}
-            >
-              {submitting ? "Activating…" : "Set as active"}
-            </button>
-          )}
-
-          {/* Connected non-immortal → small Edit link, regardless of
-              active state. Lets the user rotate keys without disconnecting. */}
-          {tile.connected && !isImmortal && !expanded && (
-            <button
-              type="button"
-              style={ghostLink}
-              onClick={(e) => {
-                stop(e);
-                setExpanded(true);
-              }}
-              data-testid={`router-edit-${category}-${tile.id}`}
-            >
-              Edit
-            </button>
-          )}
-
-          {/* Voice-style selection tick, pinned far-right when active. */}
-          {isActive && (
-            <Check
+          {expandable && (
+            <ChevronRight
               size={15}
-              strokeWidth={2.5}
-              aria-label="Active"
-              data-testid={`router-active-check-${category}-${tile.id}`}
-              style={{ color: "var(--c-accent, var(--c-high))", flexShrink: 0 }}
+              aria-hidden
+              style={{
+                color: "var(--c-dim)",
+                transform: expanded ? "rotate(90deg)" : undefined,
+                transition: "transform 120ms ease",
+              }}
             />
           )}
         </div>
       </div>
 
-      <div style={descStyle}>{meta.description}</div>
-
       {expanded && (
         <div
-          data-testid={`router-form-${category}-${tile.id}`}
+          data-testid={`router-form-${tag}-${tile.id}`}
           onClick={stop}
           style={{
             marginTop: 6,
@@ -600,6 +561,8 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
             cursor: "default",
           }}
         >
+          {meta.summary && <div style={descStyle}>{meta.description}</div>}
+
           {meta.docsUrl && (
             <a
               href={meta.docsUrl}
@@ -642,7 +605,7 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
                         if (!selected) changeMode(m);
                       }}
                       style={selected ? segmentBtnActive : segmentBtnBase}
-                      data-testid={`router-mode-${category}-${tile.id}-${m}`}
+                      data-testid={`router-mode-${tag}-${tile.id}-${m}`}
                     >
                       {m === "managed" ? "API" : "Local"}
                     </button>
@@ -687,7 +650,7 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
                         if (!selected) setRoutingModelValue(c.value);
                       }}
                       style={selected ? segmentBtnActive : segmentBtnBase}
-                      data-testid={`router-routing-model-${category}-${tile.id}-${c.value}`}
+                      data-testid={`router-routing-model-${tag}-${tile.id}-${c.value}`}
                     >
                       {c.label}
                     </button>
@@ -710,7 +673,7 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
                 value={routingModel}
                 onChange={(e) => setRoutingModelValue(e.target.value)}
                 onClick={stop}
-                data-testid={`router-routing-model-${category}-${tile.id}`}
+                data-testid={`router-routing-model-${tag}-${tile.id}`}
                 autoComplete="off"
               />
               <div style={{ fontSize: 11, color: "var(--c-dim)", marginTop: 4, lineHeight: 1.4 }}>
@@ -733,7 +696,7 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
                 onClick={stop}
-                data-testid={`router-baseurl-${category}-${tile.id}`}
+                data-testid={`router-baseurl-${tag}-${tile.id}`}
                 autoComplete="off"
               />
             </div>
@@ -760,7 +723,7 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
                     stop(e);
                     setRotating(true);
                   }}
-                  data-testid={`router-rotate-${category}-${tile.id}`}
+                  data-testid={`router-rotate-${tag}-${tile.id}`}
                 >
                   edit
                 </button>
@@ -777,7 +740,7 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
                     "ui-monospace, SFMono-Regular, Menlo, monospace",
                   letterSpacing: 0.5,
                 }}
-                data-testid={`router-key-preview-${category}-${tile.id}`}
+                data-testid={`router-key-preview-${tag}-${tile.id}`}
               >
                 {keyPreview}
               </div>
@@ -793,7 +756,7 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
                 value={secret}
                 onChange={(e) => setSecret(e.target.value)}
                 onClick={stop}
-                data-testid={`router-secret-${category}-${tile.id}`}
+                data-testid={`router-secret-${tag}-${tile.id}`}
                 autoComplete="off"
                 autoFocus
               />
@@ -819,7 +782,7 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
                 style={{ ...ghostLink, marginRight: "auto" }}
                 onClick={disconnect}
                 disabled={submitting}
-                data-testid={`router-disconnect-${category}-${tile.id}`}
+                data-testid={`router-disconnect-${tag}-${tile.id}`}
               >
                 Disconnect
               </button>
@@ -844,13 +807,9 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
               }}
               disabled={submitting}
               onClick={submit}
-              data-testid={`router-save-${category}-${tile.id}`}
+              data-testid={`router-save-${tag}-${tile.id}`}
             >
-              {submitting
-                ? "Connecting…"
-                : tile.connected
-                  ? "Save & activate"
-                  : "Connect & activate"}
+              {submitting ? "Connecting…" : tile.connected ? "Save" : "Connect"}
             </button>
           </div>
         </div>
