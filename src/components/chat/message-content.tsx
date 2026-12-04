@@ -113,6 +113,10 @@ const DIRECT_DISPATCH_RE   = /\[\[DIRECT_DISPATCH:[a-f0-9-]+\|[^\]]+\]\]/gi;
 // — guard the renderer in case a row sneaks through with the raw form.
 const READ_AGENT_RE        = /\[\[READ_AGENT:[a-f0-9-]+\|\d+\]\]/gi;
 const DISPATCH_RAW_RE      = /\[\[DISPATCH:[^\]]+\]\]/gi;
+const STOP_RESTART_RE      = /\[\[(?:STOP|RESTART):[a-f0-9-]+\]\]/gi;
+// Every directive name Fleet writes as `[[NAME:…]]` (backend
+// `services/dispatch.rs`), for masking one still streaming in.
+const DIRECTIVE_NAMES = ["DISPATCH", "DIRECT_DISPATCH", "READ_AGENT", "STOP", "RESTART", "SPAWN", "REMEMBER_USER"];
 // Personal-memory save token — Fleet emits it to persist a durable fact about
 // the user; the backend acts on it, the user shouldn't see the raw syntax.
 const REMEMBER_USER_RE     = /\[\[REMEMBER_USER:[\s\S]*?\]\]/gi;
@@ -1217,6 +1221,7 @@ function parseFileHref(href: string): { path: string; line?: number; col?: numbe
 function stripInternalTokens(text: string): string {
   return text
     .replace(READ_AGENT_RE, "")
+    .replace(STOP_RESTART_RE, "")
     .replace(DIRECT_DISPATCH_RE, "")
     .replace(DISPATCH_RAW_RE, "")
     .replace(SPAWN_RAW_RE, "")
@@ -1224,6 +1229,29 @@ function stripInternalTokens(text: string): string {
     .replace(REMEMBER_USER_RE, "")
     .replace(REMEMBER_USER_PARTIAL_RE, "")
     .replace(/\n{3,}/g, "\n\n");
+}
+
+/** The live text without the directive it ends in while that one is still
+ *  streaming in (no closing `]]` yet), or the `[` that may open one. Runs
+ *  after `stripInternalTokens`, so any `[[` left is unclosed. */
+function maskPartialDirective(text: string): string {
+  const at = text.lastIndexOf("[[");
+  if (at < 0) return text.endsWith("[") ? text.slice(0, -1) : text;
+  const tail = text.slice(at + 2);
+  if (tail.includes("]]")) return text;
+  const colon = tail.indexOf(":");
+  const name = (colon < 0 ? tail : tail.slice(0, colon)).toUpperCase();
+  const directive = colon < 0
+    ? DIRECTIVE_NAMES.some(d => d.startsWith(name))
+    : DIRECTIVE_NAMES.includes(name);
+  return directive ? text.slice(0, at) : text;
+}
+
+/** The live bubble's text with no directive in it, whole or half-streamed.
+ *  The typewriter reveals it a few characters at a time, so a directive
+ *  left in would show raw, cut short, until the reveal passed its end. */
+function stripStreamingTokens(text: string): string {
+  return stripDispatch(maskPartialDirective(stripInternalTokens(text)));
 }
 
 /** How many spawn directives the live stream carries — complete tokens plus
@@ -3494,7 +3522,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
     if (contentSoFar[i]?.type === "text") { lastTextIdx = i; break; }
   }
   const lastBlock = lastTextIdx >= 0 ? contentSoFar[lastTextIdx] : undefined;
-  const lastTextRaw = lastBlock ? stripDispatch((lastBlock as { text: string }).text) : "";
+  const lastTextRaw = lastBlock ? stripStreamingTokens((lastBlock as { text: string }).text) : "";
   const typedTail = useTypewriter(lastTextRaw);
 
   // Apply the same transcript-view rules the finalised messages use,
