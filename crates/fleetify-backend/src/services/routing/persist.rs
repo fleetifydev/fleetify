@@ -536,7 +536,10 @@ pub async fn fleet_auto_resolve(
     // family is (defensively) absent from `routes`.
     let execution_tool = auto_pool::execution_tool_for(routes, decision.agent)
         .unwrap_or_else(|| agent_kind_to_str(decision.agent).to_string());
-    let dispatch_model = auto_pool::nd_model_to_dispatch(decision.agent, &decision.model);
+    let dispatch_model = auto_pool::current_dispatch_model(
+        decision.agent,
+        &auto_pool::nd_model_to_dispatch(decision.agent, &decision.model),
+    );
 
     // Persist a routing_decisions row for cost/telemetry attribution. No pin:
     // Auto re-routes every turn (the chat handler leaves tool/model="auto").

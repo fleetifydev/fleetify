@@ -430,6 +430,19 @@ interface AppState {
   setTranscriptFontScale: (n: number) => void;
 }
 
+/** Add a session, or replace the row with its id if the list already has it.
+ *  A just-created session can reach the list twice: the sessions poll may
+ *  land while the create request is still in flight, and the create then
+ *  appends the same row again. Two rows with one id render as a duplicate
+ *  sidebar entry until the next poll replaces the list. */
+function upsertSession(sessions: Session[], session: Session): Session[] {
+  const i = sessions.findIndex((s) => s.id === session.id);
+  if (i === -1) return [...sessions, session];
+  const next = sessions.slice();
+  next[i] = session;
+  return next;
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   sessions: [],
   activeSessionId: null,
@@ -490,7 +503,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSessions: (sessions) => set({ sessions }),
 
   addSession: (session) =>
-    set((state) => ({ sessions: [...state.sessions, session] })),
+    set((state) => ({ sessions: upsertSession(state.sessions, session) })),
 
   // IDs optimistically removed by the user — used by app-shell to filter poll
   // results until the server confirms the deletion.
@@ -1161,7 +1174,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // session's conversation.
       try { useChatStore.getState().clearSession(COMPOSER_CHAT_KEY); } catch { /* noop */ }
       set((s) => ({
-        sessions: [...s.sessions, session],
+        sessions: upsertSession(s.sessions, session),
         activeSessionId: session.id,
         composer: { ...s.composer, open: false },
         mainView: "fleet",

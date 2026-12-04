@@ -10,6 +10,7 @@ import { useRouterConfig } from "@/hooks/use-router-config";
 import { RoutersStatusBar } from "@/components/settings/routers/routers-status-bar";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { permissionCapabilityFor, permissionModesFor } from "@/lib/capabilities";
+import { useBypassPermissions, modeAllowed } from "@/lib/bypass-permissions";
 import { followLink } from "@/components/markdown-link";
 
 interface PluginTemplate {
@@ -193,6 +194,7 @@ export function hasOffWorktreeConflict(
 }
 
 export function NewAgentView({ onClose }: Props) {
+  const bypassAllowed = useBypassPermissions(s => s.allowed);
   const { addSession, setActiveSession, sessions, staffSessionId } = useAppStore();
   // Default the provider/model/effort to whatever the user last used so they
   // don't re-pick on every new session. Lazy initialisers ⇒ seeded once on
@@ -487,7 +489,9 @@ export function NewAgentView({ onClose }: Props) {
   // Derive the selectable permission modes from the provider's capability
   // descriptor. `permissionCapabilityFor` looks up the tile for `provider`
   // and falls back to HTTP-agentic modes when the tile isn't loaded yet.
-  const permModes = permissionModesFor(permissionCapabilityFor(providerTiles, provider));
+  // Bypass & co. only once allowed in Settings → General → Permissions.
+  const permModes = permissionModesFor(permissionCapabilityFor(providerTiles, provider))
+    .filter(m => modeAllowed(m.id, bypassAllowed));
 
   return (
     <>

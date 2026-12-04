@@ -57,6 +57,9 @@ interface UsageState {
   /** session id → how full its context window was after its last turn */
   context: Record<string, { used: number; window: number; at: number }>;
   setContext: (sessionId: string, used: number, window: number) => void;
+  /** Auto session id → what its last turn was routed to, and the effort the agent really ran with */
+  routed: Record<string, RoutedTurn>;
+  setRouted: (sessionId: string, r: object) => void;
   /** session id → what it runs with: CLI version, permission mode, MCP servers, tools, skills, plugins */
   env: Record<string, SessionEnv>;
   setEnv: (sessionId: string, e: Record<string, unknown>) => void;
@@ -74,28 +77,47 @@ interface UsageState {
 }
 
 const KEY = "fleet:usage:v1";
-type Kept = Pick<UsageState, "billing" | "accounts" | "accountOf" | "auth" | "defaults" | "context" | "turns" | "env">;
+type Kept = Pick<UsageState, "billing" | "accounts" | "accountOf" | "auth" | "defaults" | "context" | "routed" | "turns" | "env">;
 function load(): Kept {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const v = JSON.parse(raw);
-      return { billing: v.billing ?? {}, accounts: v.accounts ?? {}, accountOf: v.accountOf ?? {}, auth: v.auth ?? {}, defaults: v.defaults ?? {}, context: v.context ?? {}, turns: v.turns ?? {}, env: v.env ?? {} };
+      return { billing: v.billing ?? {}, accounts: v.accounts ?? {}, accountOf: v.accountOf ?? {}, auth: v.auth ?? {}, defaults: v.defaults ?? {}, context: v.context ?? {}, routed: v.routed ?? {}, turns: v.turns ?? {}, env: v.env ?? {} };
     }
   } catch { /* fresh */ }
-  return { billing: {}, accounts: {}, accountOf: {}, auth: {}, defaults: {}, context: {}, turns: {}, env: {} };
+  return { billing: {}, accounts: {}, accountOf: {}, auth: {}, defaults: {}, context: {}, routed: {}, turns: {}, env: {} };
 }
 let saveTimer = 0;
 function save(s: UsageState) {
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ billing: s.billing, accounts: s.accounts, accountOf: s.accountOf, auth: s.auth, defaults: s.defaults, context: s.context, turns: s.turns, env: s.env })); } catch { /* not kept */ }
+    try { localStorage.setItem(KEY, JSON.stringify({ billing: s.billing, accounts: s.accounts, accountOf: s.accountOf, auth: s.auth, defaults: s.defaults, context: s.context, routed: s.routed, turns: s.turns, env: s.env })); } catch { /* not kept */ }
   }, 300);
 }
 
 const num = (x: unknown) => (typeof x === "number" && isFinite(x) ? x : null);
 
 /** What a session runs with, as its agent reported on starting. */
+/** One Auto turn's route: the agent and model it ran on, and its effort.
+ *  `effort` is what the agent really got (null: no effort sent, the agent's
+ *  own default), which can be below what the session asked for. */
+export interface RoutedTurn {
+  agent: string;
+  model: string;
+  effort: string | null;
+  requested: string | null;
+  at: number;
+}
+
+export function routedOf(d: Record<string, unknown>, now = Date.now()): RoutedTurn | null {
+  const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
+  const agent = str(d.agent);
+  const model = str(d.model);
+  if (!agent || !model) return null;
+  return { agent, model, effort: str(d.effort), requested: str(d.requested_effort), at: now };
+}
+
 export interface SessionEnv {
   version: string | null;
   permissionMode: string | null;
@@ -217,6 +239,12 @@ export const useUsageStore = create<UsageState>((set, get) => ({
   setContext: (sessionId, used, window) => {
     if (!(window > 0) || !(used >= 0)) return;
     set(s => ({ context: { ...s.context, [sessionId]: { used, window, at: Date.now() } } }));
+    save(get());
+  },
+  setRouted: (sessionId, d) => {
+    const r = routedOf(d as Record<string, unknown>);
+    if (!r) return;
+    set(s => ({ routed: { ...s.routed, [sessionId]: r } }));
     save(get());
   },
   ingest: (sessionId, { provider, account }, ev) => {

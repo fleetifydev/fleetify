@@ -1584,6 +1584,9 @@ class WSManager {
       case "live":
         useUsageStore.getState().setLive(sessionId, data.kind, (data.detail ?? {}) as Record<string, unknown>);
         break;
+      case "routed":
+        useUsageStore.getState().setRouted(sessionId, data);
+        break;
       case "context":
         if (typeof data.used === "number" && typeof data.window === "number") useUsageStore.getState().setContext(sessionId, data.used, data.window);
         break;

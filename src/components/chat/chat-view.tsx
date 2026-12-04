@@ -52,6 +52,7 @@ import { openExternalUrl } from "@/lib/links";
 import { useFleetDemo } from "@/components/fleet/demo-fleet";
 import { capture } from "@/lib/posthog";
 import { messageSentProps } from "@/lib/product-facts";
+import { useUsageStore } from "@/stores/usage-store";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
  *  was an inline IIFE inside ChatView, which re-renders on every
@@ -381,6 +382,13 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     composer.claudeSessionId,
   ]);
   const activeSession = realActiveSession ?? composerVirtualSession;
+  // The bridge's own reading of the context window: the last model request's
+  // tokens against the window the CLI reports. The fleet cards use the same
+  // value, so the picker's bar and the cards agree.
+  const liveContext = useUsageStore((s) => (realActiveSession ? s.context[realActiveSession.id] : undefined));
+  // Auto: the model its last message was routed to. Its window is the one
+  // that counts, not the "auto" sentinel's.
+  const routedTurn = useUsageStore((s) => (realActiveSession?.tool === "auto" ? s.routed[realActiveSession.id] : undefined));
   // Only while this view shows that row: the compose surface takes the view
   // over (`effectiveSessionId` is null then), and nothing was opened.
   useMarkViewed(realActiveSession?.id === effectiveSessionId ? realActiveSession : undefined);
@@ -2750,8 +2758,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
             discoveredModels,
           )}
           tool={chipTool}
-          // Real context-fill + cumulative session stats — both
-          // derived from the in-store messages array. The arc
+          // Real context-fill + cumulative session stats. The fill
+          // comes from the bridge's reading when there is one, else
+          // from the in-store messages array, as the totals do. The arc
           // shows the LATEST assistant turn's input fill (so the
           // user sees how much room remains for the next prompt);
           // the popover's "Session usage" section shows totals
@@ -2792,15 +2801,29 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
             // Latest turn's "what the model saw" — input + both
             // cache lanes. The arc tracks how close THIS request
             // was to the cap, not the cumulative total.
-            const lastInputView = lastUsage
-              ? (lastUsage.input_tokens ?? 0)
-                + (lastUsage.cache_read_tokens ?? 0)
-                + (lastUsage.cache_write_tokens ?? 0)
-              : 0;
-            // Real context window for the active model, resolved from the same
-            // catalog the picker shows (explicit id hint → provider
-            // context_window → 200K default) instead of a brittle string guess.
-            const max = contextWindowForModel(activeSession?.model_name, providerTiles);
+            // Prefer the bridge's reading (`liveContext`). A message's `usage`
+            // is the whole turn's total: Claude Code sums every model call of
+            // the turn, so a turn with ten tool calls counts its cached prefix
+            // ten times and the bar overshoots. Use the reading only once a
+            // turn has run since the last /compact (`lastUsage` is set);
+            // before that it still describes the pre-compact context.
+            // An Auto session's reading counts only if it came after the last
+            // route: an older one describes the model routed before.
+            const live = lastUsage && liveContext && liveContext.window > 0
+              && (!routedTurn || liveContext.at >= routedTurn.at) ? liveContext : undefined;
+            // Fallback for agents whose bridge sends no reading: the latest
+            // turn's input + both cache lanes against the window the picker
+            // lists for the model (see contextWindowForModel).
+            const lastInputView = live
+              ? live.used
+              : lastUsage
+                ? (lastUsage.input_tokens ?? 0)
+                  + (lastUsage.cache_read_tokens ?? 0)
+                  + (lastUsage.cache_write_tokens ?? 0)
+                : 0;
+            const max = live
+              ? live.window
+              : contextWindowForModel(routedTurn?.model ?? activeSession?.model_name, providerTiles, discoveredModels);
             return {
               contextPercent: lastInputView / max,
               contextUsedTokens: lastInputView,
