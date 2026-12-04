@@ -154,16 +154,22 @@ pub fn reply(method: &str, params: &Value, answer: &PromptAnswer) -> Value {
 /// Answers every approval request `client` receives through `prompter`:
 /// the agent's attempts to widen its permissions are reported, the request
 /// is asked, and the answer goes back in the method's own values. A request
-/// nobody answers is declined.
+/// nobody answers, or one carrying a change the host failed to hear, is
+/// declined.
 pub async fn answer_approvals(client: &CodexClient, prompter: Prompter) {
     client
         .on_approval_request(Arc::new(move |method: String, params: Value| {
             let prompter = prompter.clone();
             Box::pin(async move {
+                let mut heard = true;
                 for change in mode_changes(&method, &params) {
-                    prompter.report(change);
+                    heard &= prompter.report(change);
                 }
-                let answer = prompter.ask(prompt_request(&method, &params)).await;
+                let answer = if heard {
+                    prompter.ask(prompt_request(&method, &params)).await
+                } else {
+                    PromptAnswer::Deny { message: None }
+                };
                 Ok(reply(&method, &params, &answer))
             })
         }))

@@ -278,12 +278,19 @@ impl StdioControl {
         };
         match control {
             Control::CanUseTool(permission) => {
+                // A request carrying a change the host failed to hear is
+                // denied rather than asked.
+                let mut heard = true;
                 for change in mode_changes(&permission) {
-                    self.prompter.report(change);
+                    heard &= self.prompter.report(change);
                 }
                 let this = self.clone();
                 tokio::spawn(async move {
-                    let answer = this.prompter.ask(prompt_request(&permission)).await;
+                    let answer = if heard {
+                        this.prompter.ask(prompt_request(&permission)).await
+                    } else {
+                        PromptAnswer::Deny { message: None }
+                    };
                     let reply =
                         control_response(&permission.request_id, &answer, &permission.input);
                     if let Err(e) = this.send(&reply).await {
@@ -316,10 +323,11 @@ impl StdioControl {
     }
 
     /// Reports a mode other than the fixed one when a `system` message says
-    /// the CLI runs in it. Nothing changes it back: the host decides.
+    /// the CLI runs in it. Nothing changes it back: the host decides. No
+    /// request rides on it, so a host that fails to hear it denies nothing.
     pub fn observe(&self, msg: &Value) {
         if let Some(mode) = reported_mode(msg).filter(|m| *m != self.fixed_mode) {
-            self.prompter.report(ModeChange {
+            let _ = self.prompter.report(ModeChange {
                 protocol: PromptProtocol::ClaudeCode,
                 requested: Some(mode.to_string()),
                 via: "permissionMode".into(),

@@ -106,7 +106,8 @@ pub trait PromptHost: Send + Sync {
     async fn ask(&self, request: PromptRequest) -> anyhow::Result<PromptAnswer>;
 
     /// Hears an attempt to change the agent's mode or policy. The decision,
-    /// such as ending the turn, is the host's. It must not block.
+    /// such as ending the turn, is the host's. It must not block. If it
+    /// panics, the request that carried the change is denied.
     fn mode_change(&self, change: ModeChange);
 }
 
@@ -196,17 +197,31 @@ impl Prompter {
         }
     }
 
-    /// Hands `change` to the host. With no host it is only logged: nothing
-    /// applies it either way.
-    pub fn report(&self, change: ModeChange) {
-        match &self.host {
-            Some(host) => host.mode_change(change),
-            None => tracing::warn!(
+    /// Hands `change` to the host and says whether the host heard it. With
+    /// no host it is only logged: nothing applies it either way. A host
+    /// whose `mode_change` panics has not heard it; the panic stops here,
+    /// and the driver denies the request that carried the change.
+    pub fn report(&self, change: ModeChange) -> bool {
+        let Some(host) = &self.host else {
+            tracing::warn!(
                 target: "fleetify::agents::prompt",
                 via = %change.via,
                 requested = ?change.requested,
                 "the agent asked to change its permissions; nothing applied it"
-            ),
+            );
+            return true;
+        };
+        let via = change.via.clone();
+        let heard =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.mode_change(change)))
+                .is_ok();
+        if !heard {
+            tracing::warn!(
+                target: "fleetify::agents::prompt",
+                %via,
+                "the approval host failed to hear a permission change"
+            );
         }
+        heard
     }
 }
