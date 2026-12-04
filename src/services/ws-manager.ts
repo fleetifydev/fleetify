@@ -2533,13 +2533,13 @@ class WSManager {
     }
   }
 
+  /** Whether a turn of this session is streaming: from the send (or the
+   *  dispatch that started it) to its end, Fleet's follow-up turns with
+   *  agent histories included. It used to say whether the session was
+   *  subscribed, which stays true until the idle reaper drops the
+   *  subscription, minutes after the turn ended. */
   isStreaming(sessionId: string): boolean {
-    // True iff the shared socket is open AND this session is
-    // actively subscribed. Caller name is historical — what it
-    // really asks is "are we listening on the wire for this sid".
-    return !!this.socket
-      && this.socket.readyState === WebSocket.OPEN
-      && this.subscribed.has(sessionId);
+    return !!useChatStore.getState().sessions[sessionId]?.isStreaming;
   }
 }
 
