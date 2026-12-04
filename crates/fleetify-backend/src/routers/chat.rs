@@ -3013,7 +3013,8 @@ pub(crate) async fn run_dispatched_task_internal(
     run_dispatched_task(pool, sm, rt, run).await
 }
 
-/// Hard wall-clock cap on a single dispatched run. Matches the Python
+/// Hard cap on a single dispatched run's working time: time spent waiting
+/// for approval, with a prompt open, doesn't count. Matches the Python
 /// `_DISPATCH_TIMEOUT_SECS = 12 * 60`. Beyond this we abort the bridge
 /// and surface a dispatch_result(success=false, "Task timed out…") so
 /// the caller's pending card never orphan-spinners — long-running
@@ -3113,13 +3114,17 @@ async fn run_dispatched_task(
         let started = Arc::clone(&started);
         let halted = Arc::clone(&halted);
         let halt = Arc::clone(&halt);
+        let target_id = target_id.clone();
         Arc::new(move || {
             let started = Arc::clone(&started);
             let halted = Arc::clone(&halted);
             let halt = Arc::clone(&halt);
+            let target_id = target_id.clone();
             Box::pin(async move {
                 halted.store(true, Ordering::SeqCst);
                 halt.notify_one();
+                // A server call still waiting or running ends at once.
+                crate::services::turn_scope::halt(&target_id);
                 if let Some(bridge) = started.get() {
                     bridge.abort().await;
                 }
@@ -3142,6 +3147,21 @@ async fn run_dispatched_task(
         ext.finish(TurnEnd::Completed).await;
         return;
     }
+    // The turn's scope, for code outside this task (a server tool's
+    // endpoint) to ask in the turn's prompts and to see Interrupt and Stop.
+    // A dispatched turn's prompts are the target session's, as a window
+    // turn's are: they reach every window subscribed to it (its own view and
+    // the Fleet map), under the same conditions as in a window. Held to the
+    // end of the run.
+    let scope = crate::services::turn_scope::register(
+        &target_id,
+        crate::services::turn_scope::TurnAsker::Dispatched {
+            rt: rt.clone(),
+            book: ext.prompts(),
+        },
+    );
+    let turn_prompts = crate::services::dispatch_prompts::TurnPrompts::default();
+    let _ = turn_prompts.set(scope.scope());
     // Admission control: cap how many dispatched / spawned / delegated agent
     // CLI turns run at once, on every dispatch path (staff `[[DISPATCH]]`
     // tokens call this directly, so a permit taken only in the MCP/spawn
@@ -3249,14 +3269,8 @@ async fn run_dispatched_task(
     let dispatch_rule = |handler: crate::bridges::permission::PermissionHandler| {
         crate::bridges::permission::apply_server_rule(handler, target_servers.clone(), target_plan)
     };
-    // A dispatched turn's prompts are the target session's, as a window
-    // turn's are: they reach every window subscribed to it (its own view and
-    // the Fleet map), under the same conditions as in a window.
-    let turn_prompts = crate::services::dispatch_prompts::TurnPrompts::default();
-    let _ = turn_prompts.set(ext.prompts());
-    let ask = |source| {
-        crate::services::dispatch_prompts::handler(rt.clone(), &target_id, &turn_prompts, source)
-    };
+    let ask =
+        |source| crate::services::dispatch_prompts::handler(&target_id, &turn_prompts, source);
     // The permission endpoint finds a dispatched Claude turn's handler while
     // this lives: from here, where the run holds the session's turn, until
     // just before it lets go of it, so it never takes the place of another
@@ -3778,14 +3792,16 @@ async fn run_dispatched_task(
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
-    // Wall-clock cap on the entire stream loop. On timeout we abort
-    // the bridge (releasing the subprocess), persist a failure card,
-    // live-push to the caller WS, and bail out with whatever partial
-    // content already accumulated.
+    // Working-time cap on the entire stream loop: time spent waiting for
+    // approval doesn't count. On timeout we abort the bridge (releasing the
+    // subprocess), persist a failure card, live-push to the caller WS, and
+    // bail out with whatever partial content already accumulated.
     let bridge_for_abort = any_bridge.clone();
     let mut running_emitted = false;
-    let stream_result = tokio::time::timeout(
+    let waits = scope.waits();
+    let stream_result = crate::services::turn_scope::within_budget(
         std::time::Duration::from_secs(DISPATCH_TIMEOUT_SECS),
+        &waits,
         async {
             loop {
                 // An Interrupt or a Stop ends the run here, whether or not

@@ -26,6 +26,7 @@ use crate::bridges::AnyBridge;
 use crate::models::session::Session;
 use crate::routers::AppState;
 use crate::services::exec_target::ExecTarget;
+use crate::services::turn_scope::{self, TurnAsker};
 use crate::session_manager::SessionManager;
 
 /// Written into the transcript of a session whose turn was cut off because
@@ -507,6 +508,10 @@ impl TurnDriver for ChatTurnDriver {
             sid.clone(),
             request_handler(&ctx.prompts, "ask_user_question"),
         );
+        // Code outside the turn's task (a server tool's endpoint, the
+        // agentic executor) asks in the turn's prompts and sees Interrupt and
+        // Stop through this, until the turn ends or is cut off.
+        let _scope = turn_scope::register(&sid, TurnAsker::Window(ctx.prompts.clone()));
         let task = tokio::spawn(crate::routers::chat::run_send_exchange(
             self.st.clone(),
             ctx.clone(),
@@ -554,6 +559,8 @@ impl TurnDriver for ChatTurnDriver {
     }
 
     async fn interrupt(&self, session_id: &str) {
+        // A server call still waiting or running ends at once.
+        turn_scope::halt(session_id);
         if let Some(bridge) = self.bridge(session_id).await {
             bridge.abort().await;
         }
