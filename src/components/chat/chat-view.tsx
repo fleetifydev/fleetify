@@ -137,10 +137,15 @@ const MessageList = memo(function MessageList({
   // Then each tool call gets the result that came in a later message, which
   // is how a conversation mirrored from the CLI is stored: without it, a
   // call the terminal user rejected reads like one that went through.
+  //
+  // Fleet's follow-up turn with the agent histories it asked for is stored
+  // as a user message behind `[fleet:agent-history]`: it is what the agent
+  // read, not something the user said, so the chat leaves it out too.
   const visible = useMemo(() => attachToolResults(messages.filter(m => {
     if (m.role !== "user") return true;
     const firstText = m.content.find(b => (b as { type: string }).type === "text") as { text?: string } | undefined;
-    return !firstText?.text?.startsWith("[fleet:auto-intro]");
+    const text = firstText?.text ?? "";
+    return !text.startsWith("[fleet:auto-intro]") && !text.startsWith("[fleet:agent-history]");
   })), [messages]);
 
   const hiddenCount = Math.max(0, visible.length - windowCount);

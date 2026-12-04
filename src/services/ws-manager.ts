@@ -1045,7 +1045,10 @@ class WSManager {
           if (current && current.contentSoFar.length > 0) {
             store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), current.contentSoFar);
           }
-          store.clearStreaming(sessionId);
+          // Fleet's turn asked for agent histories: its answer comes in a
+          // follow-up turn of the same exchange, which stays streaming.
+          if (data.continues) store.continueStreaming(sessionId);
+          else store.clearStreaming(sessionId);
         }
         break;
       case "env":
@@ -1090,7 +1093,10 @@ class WSManager {
             costUsd,
             usage,
           );
-          store.clearStreaming(sessionId);
+          // As on `status: done`: a follow-up turn with agent histories
+          // goes on with the exchange.
+          if (data.continues) store.continueStreaming(sessionId);
+          else store.clearStreaming(sessionId);
         } else {
           // Race path: status:done already finalized the content (which
           // emptied contentSoFar) and THEN cost arrived. The previous
@@ -1403,6 +1409,22 @@ class WSManager {
         });
         store.resetContent(sessionId);
         store.setIsStreaming(sessionId, true);
+        break;
+      }
+      case "agent_context_injected": {
+        // Fleet's follow-up turn with the agent histories it asked for
+        // starts. The turn before it said so on its last events; this
+        // covers one whose `cost` came before the request was in its text.
+        this.touch(sessionId);
+        if (!data.continues) break;
+        this.flushDelta(sessionId);
+        this.flushThinking(sessionId);
+        this.flushCitations(sessionId);
+        const current = useChatStore.getState().sessions[sessionId];
+        if (current && current.contentSoFar.length > 0) {
+          store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), current.contentSoFar);
+        }
+        store.continueStreaming(sessionId);
         break;
       }
       case "dispatch_result": {
