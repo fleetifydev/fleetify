@@ -21,6 +21,7 @@ pub fn router() -> Router<AppState> {
         .route("/fleet/analyze", post(analyze))
         .route("/fleet/chat", post(chat))
         .route("/fleet/rules", get(get_rules).put(set_rules))
+        .route("/fleet/agent-mode", get(get_agent_mode).put(set_agent_mode))
         // Orchestration bridge: plan a goal across existing agents, fire an
         // approved batch, and poll its progress.
         .route("/fleet/plan", post(plan))
@@ -162,6 +163,28 @@ async fn delegate_status(
     let batch = fleet_delegate::get_batch(&batch_id)
         .ok_or_else(|| ApiError::NotFound("batch not found".into()))?;
     Ok(Json(serde_json::to_value(batch).unwrap_or(Value::Null)))
+}
+
+/// `GET /api/fleet/agent-mode` — how the agents Fleet starts run:
+/// `{ "mode": "ask" | "full" }` (`fleet_agent_mode`).
+async fn get_agent_mode(AuthUser(_user): AuthUser) -> Json<Value> {
+    Json(json!({ "mode": crate::services::fleet_agent_mode::get() }))
+}
+
+#[derive(Deserialize)]
+struct AgentModeBody {
+    mode: crate::services::fleet_agent_mode::AgentMode,
+}
+
+/// `PUT /api/fleet/agent-mode` — the user picks how the agents Fleet starts
+/// run. Kept beside FLEET.md; Fleet's next spawn uses it.
+async fn set_agent_mode(
+    AuthUser(_user): AuthUser,
+    Json(b): Json<AgentModeBody>,
+) -> Result<Json<Value>, ApiError> {
+    crate::services::fleet_agent_mode::set(&fleetify_core::fleetify_home(), b.mode)
+        .map_err(|e| ApiError::Internal(format!("could not keep the agent mode: {e}")))?;
+    Ok(Json(json!({ "mode": b.mode })))
 }
 
 /// `GET /api/fleet/rules` — the current FLEET.md text (empty when absent).
