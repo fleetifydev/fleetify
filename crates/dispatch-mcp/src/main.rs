@@ -94,7 +94,7 @@ async fn handle(msg: Value) -> Option<Value> {
             "result": {
                 "tools": [{
                     "name": "dispatch_to_agent",
-                    "description": "Send a task to another fleet agent and continue your own work. Use when you've identified a sub-task that another agent is better positioned to handle (different project, different specialty, different angle). The target agent runs the task in the background; you do NOT wait for the result. Rate-limited to 5 dispatches per minute. Cannot dispatch to yourself.",
+                    "description": "Send a task to another fleet agent and continue your own work. Use when you've identified a sub-task that another agent is better positioned to handle (different project, different specialty, different angle). The target agent runs the task in the background while you go on with your work: you do NOT wait for it. When every task you dispatched has finished, their reports come back to you in a new message. Rate-limited to 5 dispatches per minute. Cannot dispatch to yourself.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {

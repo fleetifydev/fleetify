@@ -114,6 +114,10 @@ struct DelegateBody {
     /// against it: the plan is built from titles and folders agents chose.
     #[serde(default)]
     approved: bool,
+    /// The user's request the plan serves: the batch's mission, which its
+    /// tasks' briefings quote and Fleet answers once they all report back.
+    #[serde(default)]
+    goal: Option<String>,
 }
 
 /// `POST /api/fleet/delegate` — fire a planned set of dispatches under one
@@ -138,12 +142,38 @@ async fn delegate(
     } else {
         crate::services::dispatch_exec::Requester::Agent
     };
+    // The batch is a request of its own, beside whatever else Fleet works
+    // on: its agents learn of each other, and their reports reach Fleet
+    // together once the last one is done.
+    let mission = crate::services::fleet_mission::create(
+        &staff,
+        Some(user.id.as_str()),
+        true,
+        b.goal.as_deref().unwrap_or(""),
+    );
+    let mut team = Vec::new();
+    for d in &b.dispatches {
+        let target: Option<crate::models::session::Session> = sqlx::query_as(
+            "SELECT * FROM sessions WHERE id = ? AND (user_id IS NULL OR user_id = ?)",
+        )
+        .bind(&d.target_id)
+        .bind(&user.id)
+        .fetch_optional(&st.auth.pool)
+        .await
+        .ok()
+        .flatten();
+        if let Some(target) = target {
+            team.push(crate::services::fleet_mission::Member::of(&target, &d.task));
+        }
+    }
     let batch_id = fleet_delegate::start_batch(
         st.clone(),
         Some(user.id.as_str()),
         &staff,
         b.dispatches,
         requester,
+        team,
+        Some(mission),
     );
     let batch = fleet_delegate::get_batch(&batch_id)
         .ok_or_else(|| ApiError::Internal("batch vanished after creation".into()))?;

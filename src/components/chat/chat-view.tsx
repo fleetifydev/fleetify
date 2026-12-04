@@ -18,7 +18,7 @@ import { ExternalStatusLine } from "./external-status-line";
 import { fetchMessages, fetchClaudeHistory, createSession, clearSessionMessages, updateSession as apiUpdateSession, stopSession, restartSession, analyzeFleetResponse, fetchAgentModels, planFleet, delegateFleet, type PlanDispatch } from "@/lib/api";
 import { parseStoredMessage } from "@/lib/session-messages";
 import { attachToolResults } from "@/lib/tool-results";
-import { isAgentHistoryMessage } from "@/lib/agent-history";
+import { isFleetInputMessage } from "@/lib/agent-history";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { neutralizeDirectives } from "@/lib/directives";
@@ -146,9 +146,10 @@ const MessageList = memo(function MessageList({
 
   const hiddenCount = Math.max(0, visible.length - windowCount);
   const shown = hiddenCount > 0 ? visible.slice(-windowCount) : visible;
-  // The agent histories Fleet read are a user row too, shown as a one-line
-  // note (`AgentHistoryNote`): the scroll anchor stays on what the user said.
-  const lastUserIdx = shown.findLastIndex((m) => m.role === "user" && !isAgentHistoryMessage(m));
+  // The agent histories Fleet read and the reports its agents handed back are
+  // user rows too, each shown as a one-line note (`AgentHistoryNote`,
+  // `AgentResultsNote`): the scroll anchor stays on what the user said.
+  const lastUserIdx = shown.findLastIndex((m) => m.role === "user" && !isFleetInputMessage(m));
 
   return (
     <>
@@ -1136,7 +1137,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
               setDelegatePhase("tracking");
               // Fired unseen, so unapproved: the backend clamps it against
               // the Staff Agent's mode.
-              delegateFleet(p.dispatches)
+              delegateFleet(p.dispatches, { goal })
                 .then(r => setActiveBatch(r.batch_id))
                 .catch(() => setDelegatePhase("preview"));
             } else {
@@ -1829,7 +1830,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
           .filter(b => b.type === "text")
           .map(b => (b as { type: "text"; text: string }).text)
           .join("\n");
-      } else if (assistantText && m.role === "user" && !isAgentHistoryMessage(m)) {
+      } else if (assistantText && m.role === "user" && !isFleetInputMessage(m)) {
         userText = m.content
           .filter(b => b.type === "text")
           .map(b => (b as { type: "text"; text: string }).text)
@@ -2923,7 +2924,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                         onConfirm={(dispatches) => {
                           setDelegatePhase("tracking");
                           // The user's own "Dispatch all": an approved plan.
-                          delegateFleet(dispatches, { approved: true })
+                          delegateFleet(dispatches, { approved: true, goal: delegateGoal })
                             .then(r => setActiveBatch(r.batch_id))
                             .catch(() => setDelegatePhase("preview"));
                         }}

@@ -554,6 +554,10 @@ impl TurnDriver for ChatTurnDriver {
     }
 
     async fn interrupt(&self, session_id: &str) {
+        // The user stopped the session's turn: the reports of the agents that
+        // turn's request gave work to stay on their cards. Its other requests
+        // go on (`fleet_mission`).
+        crate::services::fleet_mission::mute(session_id);
         if let Some(bridge) = self.bridge(session_id).await {
             bridge.abort().await;
         }
