@@ -50,6 +50,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "window_minimize",
     "window_maximize",
     "window_close",
+    "window_request_attention",
     "window_set_size",
     "window_set_taskbar_icon",
     "window_can_keep_running",

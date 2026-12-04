@@ -11,6 +11,7 @@ import { usePluginStore } from "@/stores/plugin-store";
 import { useUpdateStore } from "@/stores/update-store";
 import { useRemoteStore } from "@/stores/remote-store";
 import { RemotePromptDialog } from "@/components/remote/remote-prompt-dialog";
+import { WaitingNotice } from "@/components/layout/waiting-notice";
 import { clearToken, type AuthUser } from "@/lib/api";
 import { readCachedUser } from "@/lib/cached-user";
 import { handleAuthEvent } from "@/lib/auth-events";
@@ -535,6 +536,17 @@ export function App() {
       {/* ssh's questions while it connects to a server (trust a host key, a
           password): over the shell, Settings and Library alike. */}
       {screen === "main" && <RemotePromptDialog />}
+
+      {/* Sessions waiting for approval that no view shows: "Open" brings the
+          shell back from Settings or Library and shows the session. */}
+      {screen === "main" && (
+        <WaitingNotice
+          onOpen={() => {
+            setSettingsOpen(false);
+            setLibraryOpen(false);
+          }}
+        />
+      )}
 
       {/* Only mount the palette once it has actually been opened.
           Without this guard the lazy import would resolve immediately

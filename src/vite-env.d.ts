@@ -211,6 +211,10 @@ interface Window {
      *  notification-area icon is there, on macOS always, on Linux never.
      *  Settings → General → Window. */
     windowCanKeepRunning?: () => Promise<boolean>;
+    /** Asks the OS to draw the user to the window (a taskbar flash on
+     *  Windows, a Dock bounce on macOS, the urgency hint on Linux) until it
+     *  is focused. Used when an agent waits for approval. */
+    requestAttention?: () => Promise<unknown>;
     setTrafficLightPosition: (x: number, y: number) => Promise<boolean>;
     minimizeWindow: () => Promise<boolean>;
     maximizeWindow: () => Promise<boolean>;

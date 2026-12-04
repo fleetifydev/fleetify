@@ -38,6 +38,7 @@ permissions = [
   "allow-window-minimize",
   "allow-window-maximize",
   "allow-window-close",
+  "allow-window-request-attention",
   "allow-window-set-size",
   "allow-window-set-taskbar-icon",
   "allow-window-can-keep-running",

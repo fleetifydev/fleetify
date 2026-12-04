@@ -172,6 +172,7 @@ pub fn run() {
             shell::ipc::window_minimize,
             shell::ipc::window_maximize,
             shell::ipc::window_close,
+            shell::ipc::window_request_attention,
             shell::ipc::window_set_size,
             shell::ipc::window_set_taskbar_icon,
             shell::ipc::window_can_keep_running,
