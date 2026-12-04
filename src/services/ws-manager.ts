@@ -218,10 +218,11 @@ function addNotice(sessionId: string, text: string): void {
  * manager today. */
 
 /**
- * Who a send to a session comes from: the user, or Fleet on its own (a
- * session's auto-continue). Only the user's counts as `message_sent`.
+ * Who a send to a session comes from: the user, Fleet on its own (a
+ * session's auto-continue), or a routine's run. Only the user's counts as
+ * `message_sent`.
  */
-export type SendOrigin = "user" | "fleet";
+export type SendOrigin = "user" | "fleet" | "routine";
 
 class WSManager {
   // Single shared socket. null when no live connection.
@@ -2623,7 +2624,7 @@ class WSManager {
     // dimensions that the backend doesn't see.
     // Where it was sent (Fleet or a session), to which agent and model, and
     // in which Fleet co-pilot mode: read now, before the send changes them.
-    // A prompt Fleet sends on its own is not one the user wrote: not counted.
+    // Only a prompt the user sends counts: not Fleet's own, nor a routine's.
     if (origin === "user") {
       const sentProps = messageSentProps(sessionId, text, attachments?.length ?? 0);
       void loadAnalytics().then(({ capture }) => {
