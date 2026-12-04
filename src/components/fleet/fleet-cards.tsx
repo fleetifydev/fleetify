@@ -1,28 +1,27 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
-  ArrowUpRight, Bot, Check, ChevronRight, Circle, FileText, GitFork, Globe, ListChecks, Pin, RotateCcw,
-  Pencil, Search, Square, SquareTerminal, Wrench, type LucideIcon,
+  Bot, Check, ChevronRight, Circle, FileText, GitFork, Globe, ListChecks, Pin,
+  RotateCcw, Pencil, Search, Square, SquareTerminal, Wrench, type LucideIcon,
 } from "lucide-react";
 import { useChatStore, type ProcessEvent, type SessionChatState, type SubagentTask } from "@/stores/chat-store";
 import { wsManager } from "@/services/ws-manager";
-import { ProviderLogo } from "@/components/ui/provider-logo";
 
-import { AgentStatusIcon } from "@/components/layout/sidebar";
+import { providerName } from "@/components/ui/provider-logo";
 import { MessageContent, StreamingMessage } from "@/components/chat/message-content";
 import { apiFetch, forkSession, restartSession, stopSession } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 import type { ContentBlock } from "@/types/chat";
 import type { Session } from "@/types/session";
-import { UseText } from "@/components/usage/use-text";
 import type { NodeState } from "./roots-layout";
-import { turnsOf, type TStep, type Turn } from "./card-timeline";
+import { turnsOf, type TStep } from "./card-timeline";
 import { gist, modelName, plain } from "./fleet-text";
 import { AskQuestionCard } from "@/components/chat/ask-question-card";
 import { Spinner } from "@/components/ui/spinner";
 import { StateMark } from "@/components/ui/state-mark";
-import { useShallow } from "zustand/react/shallow";
-import { contextLevel, lineOfUse, pickView, useUsageStore } from "@/stores/usage-store";
 import { useHistoryLoading } from "./dive-store";
+import { CardFace, kfmt, span, type FacePerf, type StepRow, type Tick } from "./card-face";
+import { liveNow, useMetricsStore, type SessionMetrics } from "@/stores/metrics-store";
+import { useUsageStore } from "@/stores/usage-store";
 
 /** The cards Fleet's tree hangs: one per session and one per sub-agent. A
  *  card tells the whole story and takes every decision without opening the
@@ -118,10 +117,21 @@ export function filesTouched(log: ProcessEvent[]): Touched[] {
 }
 
 const textOf = (blocks: ContentBlock[]) => blocks.filter(b => b.type === "text").map(b => (b as { text: string }).text).join(" ").trim();
+/** What an agent's message ends on: the text after its last step. A whole turn is saved as one message, so its
+ *  opening ("Let me look at…") comes first; if the turn ended on a step, the last text before it. */
+function closingOf(blocks: ContentBlock[]): string {
+  const tail: string[] = [];
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i]!;
+    if (b.type === "text") tail.unshift(b.text);
+    else if (b.type !== "thinking" && tail.join("").trim()) break;
+  }
+  return tail.join(" ").trim();
+}
 export function lastText(cs: SessionChatState | undefined, role: "assistant" | "user", first = false): string | null {
   if (!cs) return null;
   const list = first ? cs.messages : [...cs.messages].reverse();
-  for (const m of list) if (m.role === role) { const t = textOf(m.content); if (t) return t; }
+  for (const m of list) if (m.role === role) { const t = role === "assistant" ? closingOf(m.content) : textOf(m.content); if (t) return t; }
   return null;
 }
 /** Tokens the session has used, from its finished replies. */
@@ -155,7 +165,7 @@ export function logOf(cs: SessionChatState | undefined): ProcessEvent[] {
 }
 export const hasPending = (cs: SessionChatState | undefined) => !!(cs?.permissionRequest || cs?.askQuestion || cs?.cursorQuestion || cs?.cursorPlan);
 export const money = (n: number | undefined) => ((n ?? 0) > 0 ? `$${(n ?? 0).toFixed(2)}` : "$0");
-export const kfmt = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+export { kfmt };
 /** A live span: 8s, 1:24, 12m, 3h. */
 export const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -164,11 +174,7 @@ export const clock = (ms: number) => {
   const m = Math.floor(s / 60);
   return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d`;
 };
-const agoAt = (now: number, iso: string | null) => {
-  if (!iso) return "";
-  const m = Math.max(0, Math.round((now - new Date(iso).getTime()) / 60000));
-  return m < 1 ? "now" : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
-};
+
 const firstLine = (s: string | undefined) => (s ?? "").split("\n").map(x => x.trim()).find(Boolean) ?? "";
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
@@ -312,37 +318,6 @@ export interface SessionCardProps {
   from?: string;
 }
 
-/** The one line under a row: what the agent needs, what broke, or what it is doing. */
-function lineOf(state: NodeState, cs: SessionChatState | undefined, now: number): string | null {
-  const l = lineRaw(state, cs, now);
-  return l ? plain(l) : l;
-}
-function lineRaw(state: NodeState, cs: SessionChatState | undefined, now: number): string | null {
-  const log = logOf(cs);
-  if (state === "needs") {
-    const perm = cs?.permissionRequest;
-    if (perm) return `Wants to ${perm.command ? `run ${perm.command}` : TOOL_VERB[perm.tool_name] ?? perm.tool_name.toLowerCase()}`;
-    const q = cs?.askQuestion?.questions[0]?.question ?? cs?.cursorQuestion?.questions[0]?.prompt;
-    if (q) return q;
-    if (cs?.cursorPlan) return "Proposes a plan";
-    return lastText(cs, "assistant") ?? "Waiting for your reply";
-  }
-  if (state === "failed") {
-    const broke = [...log].reverse().find(e => e.status === "errored");
-    return broke ? `${kindOf(broke.name).verb} ${targetOf(broke)} · ${firstLine(broke.output) || "failed"}` : lastText(cs, "assistant") ?? "Stopped with an error";
-  }
-  if (state === "working") {
-    const running = [...log].reverse().find(e => e.status === "running");
-    const call = running ?? (cs ? Object.values(cs.activeToolCalls).pop() : undefined);
-    if (call) return `${kindOf(call.name).verb} ${targetOf(call)}${running ? ` · ${clock(now - running.startedAt)}` : ""}`;
-    return cs?.streamingText ? "Writing" : "Thinking";
-  }
-  // finished: what it came back with, or what it changed
-  const said = firstLine(lastText(cs, "assistant") ?? "");
-  if (said) return said;
-  const files = filesTouched(log);
-  return files.length ? `${files.length} file${files.length === 1 ? "" : "s"} changed` : null;
-}
 export const ringOf = (state: NodeState) => (state === "needs" ? "waiting" : state === "failed" ? "error" : state === "working" ? "running" : "idle");
 
 
@@ -448,52 +423,117 @@ export function PlanRows({ log }: { log: ProcessEvent[] }) {
  *  and time, an amber strip when it needs the user, and one quiet line under
  *  it. A click opens everything underneath: the decision, the steps, the
  *  chat, the files, and a line to message the agent. */
+/** The agent a session runs on, by the name the app gives it elsewhere; empty when the app has none for it. */
+function agentOf(tool: string): string {
+  if (tool === "auto") return "Auto";
+  const name = providerName(tool);
+  return name === "Custom" && tool !== "custom" ? "" : name;
+}
+
+/** A span since a moment, the way a list shows age: now, 4m, 2h, 3d. */
+const agoAt = (now: number, iso: string | null) => {
+  if (!iso) return "";
+  const m = Math.max(0, Math.round((now - new Date(iso).getTime()) / 60000));
+  return m < 1 ? "now" : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+};
+
+/** The line under a card's title: what the agent needs from you, what broke, what it is doing now, or, once it
+ *  is done, what it came back with. */
+function lineOf(state: NodeState, cs: SessionChatState | undefined, now: number): string | null {
+  const l = lineRaw(state, cs, now);
+  return l ? plain(l) : l;
+}
+function lineRaw(state: NodeState, cs: SessionChatState | undefined, now: number): string | null {
+  const log = logOf(cs);
+  if (state === "needs") {
+    const perm = cs?.permissionRequest;
+    if (perm) return `Wants to ${perm.command ? `run ${perm.command}` : TOOL_VERB[perm.tool_name] ?? perm.tool_name.toLowerCase()}`;
+    const q = cs?.askQuestion?.questions[0]?.question ?? cs?.cursorQuestion?.questions[0]?.prompt;
+    if (q) return q;
+    if (cs?.cursorPlan) return "Proposes a plan";
+    return firstLine(lastText(cs, "assistant") ?? "") || "Waiting for your reply";
+  }
+  if (state === "failed") {
+    const broke = [...log].reverse().find(e => e.status === "errored");
+    return broke ? `${kindOf(broke.name).verb} ${targetOf(broke)} · ${firstLine(broke.output) || "failed"}` : firstLine(lastText(cs, "assistant") ?? "") || "Stopped with an error";
+  }
+  if (state === "working") {
+    const running = [...log].reverse().find(e => e.status === "running");
+    const call = running ?? (cs ? Object.values(cs.activeToolCalls).pop() : undefined);
+    if (call) return `${kindOf(call.name).verb} ${targetOf(call)}${running ? ` · ${clock(now - running.startedAt)}` : ""}`;
+    return cs?.streamingText ? "Writing" : "Thinking";
+  }
+  return firstLine(lastText(cs, "assistant") ?? "") || null;
+}
+
+/** A step once it is over, the way an activity list says it: Edited, Ran, Read. */
+const DID: Record<Cat, string> = { read: "Read", edit: "Edited", run: "Ran", search: "Searched", web: "Fetched", agent: "Delegated", plan: "Planned", other: "" };
+const didOf = (name: string) => { const k = kindOf(name); return k.cat === "other" ? k.verb : DID[k.cat]; };
+
+/** an open card shows everything below its face, so its face holds no more than its three rows */
+const CLOSED_NONE = { u: 0, m: 0 };
+const sameText = (a: string, b: string) => { const n = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""); return !!n(b) && n(a).startsWith(n(b)); };
+const tickOf = (name: string): Tick["kind"] => { const c = kindOf(name).cat; return c === "edit" ? "edit" : c === "run" || c === "agent" || c === "web" ? "run" : "read"; };
+
+/** A session's steps for its card: every tool call as a tick, oldest first, and the finished ones as rows, latest
+ *  first (the one under way is the card's own line already). */
+function stepsOf(log: ProcessEvent[], now: number): { ticks: Tick[]; rows: StepRow[] } {
+  const calls = log.filter(e => !/^todowrite$/i.test(e.name));
+  const ticks = calls.map(e => ({ kind: tickOf(e.name), err: e.status === "errored", live: e.status === "running" }));
+  const rows = calls.filter(e => e.status !== "running").slice(-8).reverse().map(e => {
+    const at = e.endedAt ?? e.startedAt;
+    return { key: e.id, verb: didOf(e.name), target: targetOf(e), time: at ? agoMs(now - at) : undefined, err: e.status === "errored" };
+  });
+  return { ticks, rows };
+}
+
+/** How a session performs, for its card: its figures (metrics-store), a running turn carried forward to `now`.
+ *  Spend shows only where the session pays per use: on a subscription a price means nothing. */
+function perfOf(m: SessionMetrics | undefined, readAt: number, now: number, working: boolean, paid: boolean): FacePerf | undefined {
+  if (!m) return undefined;
+  const s = m.summary, t = s.tokens;
+  const total = t ? t.input + t.output + t.cache_read + t.cache_write : 0;
+  const live = working && m.live ? liveNow(m.live, readAt, now) : null;
+  const tokens = [`${kfmt(total)} tokens`, s.cache_hit ? `${Math.round(s.cache_hit * 100)}% from cache` : ""];
+  const speed = [s.ttft_ms ? `${span(s.ttft_ms.p50)} to first word` : "", s.output_tps ? `${Math.round(s.output_tps)} tokens/s` : ""];
+  return {
+    recent: m.recent.map(r => ({ ms: r.active_ms, outcome: r.outcome })),
+    turns: s.turns,
+    usual: s.turn_ms?.p50,
+    failed: s.outcomes.error + s.outcomes.timeout,
+    pace: live ? { active: live.active, quiet: live.quiet, usual: m.pace?.usual_ms, long: m.pace?.long_ms } : undefined,
+    tokens: total > 0 ? { text: tokens.filter(Boolean).join(" · "), n: paid && s.cost_usd ? `$${s.cost_usd.toFixed(2)}` : undefined } : undefined,
+    speed: speed.filter(Boolean).join(" · ") || undefined,
+  };
+}
+
 export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk, from }: SessionCardProps) {
   const now = useContext(NowCtx);
   const log = logOf(cs);
   const files = useMemo(() => filesTouched(log), [log]);
   const todos = planOf(log);
-  const live = state === "working" || !!cs?.isStreaming;
   const started = cs?.streamStartTime ?? log.find(e => e.status === "running")?.startedAt ?? new Date(session.created_at).getTime();
-  const line = lineOf(state, cs, now);
-  const ago = agoAt(now, session.last_accessed ?? session.created_at);
-  // closed, a card that waits on the user shows the question or the permission itself, and one that failed shows
-  // what broke: both with their answers, so neither has to be opened to be dealt with
-  const asks = !open && state === "needs" && hasPending(cs);
-  const broke = !open && state === "failed";
-  const tasks = Object.values(cs?.subagentTasks ?? {});
-  const atWork = tasks.filter(t => t.status === "running").length;
+  // the model names the agent well enough (Opus is Claude Code's); the agent shows only when the model is unknown
+  const model = modelName(session.model_name);
+  const facts = [model || agentOf(session.tool), session.worktree_branch ?? ""].filter(Boolean);
+  const diff = { files: files.length, add: files.reduce((a, f) => a + f.add, 0), del: files.reduce((a, f) => a + f.del, 0) };
+  const { ticks, rows } = stepsOf(log, now);
+  const title = session.title || "Untitled";
+  const goal = lastText(cs, "user", true);
+  const asked = goal && !sameText(askLabel(goal), title) ? askLabel(goal) : undefined;
+  const figures = useMetricsStore(st => st.report?.sessions[session.id]);
+  const readAt = useMetricsStore(st => st.at);
+  const paid = useUsageStore(st => st.billing[session.id]) === "api";
+  const perf = perfOf(figures, readAt, now, state === "working", paid);
   return (
-    <div className={`fr-srow fr-srow--${state}${open ? " is-open" : ""}${asks || broke ? " has-ask" : ""}`}>
-      <div className="fr-srow-main" role="button" tabIndex={-1} title={from ? `Started by ${from}` : undefined} onClick={e => { if (e.shiftKey || e.metaKey) return; stop(e); onToggle(); }}>
-        <CardRing state={state} tool={session.tool} done={todos.filter(t => t.status === "completed").length} total={todos.length} />
-        <div className="fr-srow-top">
-          <span className="fr-srow-title" title={session.title}>{session.title || "Untitled"}</span>
-          <CardUse session={session} />
-          <span className="fr-srow-time">{state === "working" ? clock(now - started) : state === "needs" ? (ago === "now" ? "waiting" : `waiting ${ago}`) : ago === "now" ? "now" : `${ago} ago`}</span>
-          <span className="fr-srow-hover">
-            {live && <button type="button" className="fr-icon-btn" aria-label="Stop" title="Stop this agent" onClick={e => { stop(e); void wsManager.abort(session.id); }}><Square size={9} fill="currentColor" /></button>}
-            <button type="button" className="fr-icon-btn" aria-label="Open chat" title="Open the chat" onClick={e => { stop(e); onOpen(); }}><ArrowUpRight size={12} /></button>
-          </span>
-        </div>
-        {!asks && !broke && (
-          <div className={`fr-srow-line${line ? "" : " is-none"}`} title={line ?? undefined}>
-            {line ?? "Idle"}{tasks.length > 0 && <span className="fr-srow-subs" title={tasks.map(t => t.description || "Sub-agent").join("\n")}> · {atWork || tasks.length} sub-agent{(atWork || tasks.length) === 1 ? "" : "s"}{atWork ? " at work" : ""}</span>}
-          </div>
-        )}
-        {!asks && !broke && <CardGauges session={session} cs={cs} state={state} files={files} todos={todos} />}
+    <div className={`fr-srow fr-srow--${state}${open ? " is-open" : ""}`}>
+      <div className="fr-srow-main" role="button" tabIndex={-1} title={from ? `Started by ${from}` : session.title || undefined}
+        onClick={e => { if (e.shiftKey || e.metaKey) return; stop(e); onToggle(); }}>
+        <CardFace state={state} title={title} facts={facts} diff={diff} room={open ? CLOSED_NONE : undefined}
+          time={state === "working" ? clock(now - started) : agoAt(now, session.last_accessed ?? session.created_at)}
+          doing={lineOf(state, cs, now)} asked={asked} plan={todos} ticks={ticks} steps={rows}
+          files={files.map(f => ({ key: f.path, name: f.name, add: f.add, del: f.del }))} perf={perf} />
       </div>
-      {asks && <div className="fr-srow-ask"><Decision session={session} cs={cs} /></div>}
-      {broke && (
-        <div className="fr-srow-ask">
-          <Failure cs={cs} />
-          <div className="fr-buttons">
-            <button type="button" className="fr-btn" onClick={e => { stop(e); void wsManager.send(session.id, "Explain briefly what went wrong."); }}>Explain</button>
-            <button type="button" className="fr-btn fr-btn--primary" onClick={e => { stop(e); void wsManager.send(session.id, "Try again."); }}>Try again</button>
-          </div>
-        </div>
-      )}
-
       <Collapse open={open}><MissionBody session={session} cs={cs} state={state} onDive={onOpen} talk={!!talk} /></Collapse>
     </div>
   );
@@ -515,12 +555,10 @@ export function SubagentCard({ task, open, onToggle }: { task: SubagentTask; ope
   return (
     <div className={`fr-srow fr-srow--sub${open ? " is-open" : ""}`}>
       <div className="fr-srow-main" role="button" tabIndex={-1} onClick={e => { if (e.shiftKey || e.metaKey) return; stop(e); onToggle(); }}>
-        <div className="fr-srow-top">
-          <AgentStatusIcon status={running ? "running" : task.status === "failed" ? "error" : "idle"} size={13} />
-          <span className="fr-srow-title" title={task.description}>{task.description || "Sub-agent"}</span>
-          <span className="fr-srow-time">{elapsed}</span>
-        </div>
-        <div className="fr-srow-line" title={line}>{task.taskType ? `${task.taskType} · ` : ""}{line}</div>
+        <CardFace state={running ? "working" : task.status === "failed" ? "failed" : "done"} title={task.description || "Sub-agent"}
+          time={elapsed} doing={line} facts={[task.taskType ?? "Sub-agent", `${task.toolUses} tool${task.toolUses === 1 ? "" : "s"}`]} room={open ? CLOSED_NONE : undefined}
+          ticks={calls.map(c => ({ kind: tickOf(c.tool_name) }))}
+          steps={calls.slice(-8).reverse().map(c => ({ key: c.tool_id, verb: didOf(c.tool_name), target: targetOf({ name: c.tool_name, input: c.input }) }))} />
       </div>
       <Collapse open={open}>
         <div className="fr-srow-body">
@@ -714,61 +752,6 @@ function StepNode({ step, task, now }: { step: TStep; task: SubagentTask | undef
 
 /** A closed card's facts, on one quiet line under what it is doing: the model, the branch, how far its plan
  *  is, the files it changed, its sub-agents at work, how full its context is, and its plan window. */
-/** A card's mark, in the island's own form: a ring round the agent's logo. The ring says the card's state the way
- *  the island's ring says the fleet's: bright while it works (as far round as its plan has come, or a turning arc
- *  when it has no plan), amber all round while it waits on you, red when it failed, a faint track at rest. */
-function CardRing({ state, tool, done, total }: { state: NodeState; tool: string | null | undefined; done: number; total: number }) {
-  const R = 13, C = 2 * Math.PI * R;
-  return (
-    <span className={`fr-cring s-${state}${state === "working" && !total ? " is-turning" : ""}`}>
-      <svg width="32" height="32" viewBox="-16 -16 32 32" aria-hidden>
-        <circle r={R} className="track" />
-        {state === "working" && <circle r={R} className="arc" transform="rotate(-90)" strokeDasharray={`${(total ? Math.max(0.06, done / total) : 0.26) * C} ${C}`} />}
-        {(state === "needs" || state === "failed") && <circle r={R} className="arc" />}
-      </svg>
-      {tool && <ProviderLogo tool={tool} size={15} />}
-    </span>
-  );
-}
-
-/** A share as the island draws one: a small track with as much of it filled. */
-function Arc({ pct }: { pct: number }) {
-  const R = 5, C = 2 * Math.PI * R;
-  return (
-    <svg className="fr-carc" width="13" height="13" viewBox="-6.5 -6.5 13 13" aria-hidden>
-      <circle r={R} className="track" /><circle r={R} className="fill" transform="rotate(-90)" strokeDasharray={`${(Math.min(100, Math.max(0, pct)) / 100) * C} ${C}`} />
-    </svg>
-  );
-}
-
-/** A plan as the run of steps it is: one segment each, lit where it is done, the one it is on breathing.
- *  Eight segments at most, so a twenty-step plan reads the same as a five-step one; the figure beside it
- *  says the whole of it. */
-function PlanSegs({ done, total }: { done: number; total: number }) {
-  const n = Math.min(total, 8);
-  // never let rounding light the last segment while there is work left: the step in hand must show
-  const lit = done >= total ? n : Math.min(n - 1, Math.floor((done / total) * n));
-  return <span className="fr-cseg" aria-hidden>{Array.from({ length: n }, (_, i) => <i key={i} className={i < lit ? "ok" : i === lit ? "now" : ""} />)}</span>;
-}
-
-/** Whether the turns are still flowing: one bar a turn, newest to the right, as tall as what that turn
- *  wrote. The flat row is the point of it — on a map of twenty cards, an agent that has gone quiet reads
- *  at a glance, where a word for it would not. */
-function FlowBars({ bars, dead, live }: { bars: number[]; dead: boolean; live: boolean }) {
-  const top = Math.max(...bars, 1);
-  return (
-    <span className={`fr-chist${dead ? " is-dead" : ""}`} aria-hidden>
-      {bars.map((v, i) => <i key={i} className={live && i === bars.length - 1 ? "now" : ""} style={dead ? undefined : { height: `${Math.max(8, Math.round((v / top) * 100))}%` }} />)}
-    </span>
-  );
-}
-
-/** Which way a diff leans: two bars either side of a common middle, what went out on the left and what
- *  came in on the right, the longer one at full length. */
-function DiffBars({ add, del }: { add: number; del: number }) {
-  const top = Math.max(add, del, 1), w = (v: number) => `${Math.max(2, Math.round((v / top) * 14))}px`;
-  return <span className="fr-cdif" aria-hidden><b className="m" style={{ width: w(del) }} /><b className="p" style={{ width: w(add) }} /></span>;
-}
 
 /** The shape of a run, in the work it actually did: one bar a turn — one thing the user asked — as tall as
  *  the steps that turn took, newest to the right. A turn the agent answered without lifting a finger is no
@@ -780,51 +763,6 @@ function DiffBars({ add, del }: { add: number; del: number }) {
  *
  *  A card that has stopped with work still open gets the flat row instead, whatever its record: that it is
  *  not moving is a statement about now, not about its history. */
-const FLOW_BARS = 8;
-function flowOf(turns: Turn[], state: NodeState): { bars: number[]; dead: boolean; live: boolean; steps: number } | null {
-  const worked = turns.map(t => t.steps.length).filter(n => n > 0);
-  const steps = worked.reduce((n, v) => n + v, 0);
-  if (state === "needs" || state === "failed") return { bars: Array<number>(FLOW_BARS).fill(0), dead: true, live: false, steps };
-  if (worked.length < 2) return null;
-  return { bars: worked.slice(-FLOW_BARS), dead: false, live: state === "working", steps };
-}
-
-/** A card's facts, each one in the instrument that shows its shape, with the figure still beside it: how far
- *  the plan has run, whether the turns are still flowing, which way the diff leans, and a context window
- *  about to run out. Nothing is coloured unless the card itself is, or the context is running out. */
-function CardGauges({ session, cs, state, files, todos }: { session: Session; cs: SessionChatState | undefined; state: NodeState; files: Touched[]; todos: Todo[] }) {
-  const done = todos.filter(t => t.status === "completed").length;
-  const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
-  const lv = contextLevel(useUsageStore(u => u.context[session.id]));
-  const turns = useMemo(() => turnsOf(cs?.messages ?? [], cs?.processLog ?? []), [cs?.messages, cs?.processLog]);
-  const flow = flowOf(turns, state);
-  const model = modelName(session.model_name);
-  // The strip fits three instruments and clips past that, so each fact earns its place in turn: how far the
-  // plan is, whether it is moving, a context window about to run out, then what it changed. A healthy window
-  // is the same on every card of that account and the island already says it once, so it waits its turn with
-  // the others. `ord` puts the survivors back in reading order.
-  const facts: { ord: number; el: ReactNode }[] = [];
-  if (todos.length > 0) facts.push({ ord: 1, el: <span className="g" key="plan" title={`Plan: ${done} of ${todos.length} steps done`}><PlanSegs done={done} total={todos.length} /><b>{done}/{todos.length}</b></span> });
-  if (flow) facts.push({ ord: 2, el: <span className="g" key="flow" title={flow.dead ? "Nothing running: this agent has stopped" : `${flow.steps} step${flow.steps === 1 ? "" : "s"} over ${flow.bars.length} turn${flow.bars.length === 1 ? "" : "s"}`}><FlowBars bars={flow.bars} dead={flow.dead} live={flow.live} />{flow.dead ? "idle" : <b>{flow.steps}</b>}</span> });
-  if (lv && lv.tone !== "ok") facts.push({ ord: 4, el: <span className={`g t-${lv.tone}`} key="ctx" title={`Context window: ${lv.pct}% used`}><b>{lv.pct}%</b>context<Arc pct={lv.pct} /></span> });
-  if (files.length > 0) facts.push({ ord: 3, el: <span className="g" key="diff" title={`${files.length} file${files.length === 1 ? "" : "s"} changed:\n${files.map(f => f.path).join("\n")}`}><DiffBars add={add} del={del} /><b>+{kfmt(add)}</b><i>−{kfmt(del)}</i></span> });
-  const shown = facts.slice(0, 3).sort((a, b) => a.ord - b.ord);
-  return (
-    <div className="fr-cfacts">
-      {model && shown.length < 3 && <span className="m" title={session.worktree_branch ?? undefined}>{model}</span>}
-      {shown.map(f => f.el)}
-    </div>
-  );
-}
-
-/** A card's use, only where it differs from card to card or asks for care: what an API-key session cost, or a
- *  plan window that is running out. A healthy window is the same on every card of that account, and the
- *  island already shows it once. */
-function CardUse({ session }: { session: Session }) {
-  const line = lineOfUse(session, useUsageStore(useShallow(pickView)));
-  if (!line || (line.kind === "plan" && line.status === "ok")) return null;
-  return <UseText session={session} className="fr-srow-cost" />;
-}
 
 /** An open card's sub-agents, one quiet row each: what it was sent to do, how far it got, and what it came back with. */
 function SubRows({ tasks }: { tasks: SubagentTask[] }) {
