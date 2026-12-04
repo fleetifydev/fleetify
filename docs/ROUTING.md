@@ -112,6 +112,18 @@ proxy gateways change *where the provider HTTP call goes*.
 | `DirectGateway` | `direct` | `None` — calls the provider directly (default) |
 | `WeaveProxyGateway` | `weave` | W&B Weave router root for every provider |
 | `LiteLLMGateway` | `litellm` | a user-supplied LiteLLM proxy root |
+| `CompatGateway` | `openrouter` | `https://openrouter.ai/api/v1`; models as `anthropic/claude-sonnet-4.6` |
+| `CompatGateway` | `requesty` | `https://router.requesty.ai/v1`; models as `anthropic/claude-sonnet-4-6` |
+| `CompatGateway` | `vercel` | `https://ai-gateway.vercel.sh/v1`; models as `anthropic/claude-sonnet-4-6` |
+| `CompatGateway` | `portkey` | `https://api.portkey.ai/v1`; `x-portkey-api-key` + `x-portkey-provider`, the provider's own key and model ids |
+| `CompatGateway` | `cloudflare` | the user's gateway URL + `/compat`; `cf-aig-authorization`, the provider's own key |
+
+A gateway takes HTTP providers' calls only (a CLI agent calls its own
+service). One that names models its own way rewrites the model through
+`ProxyGateway::model_id` (`orchestrator.proxy_model`), on a chat turn and on a
+dispatch; one that names the upstream in a header sets it in
+`ProxyGateway::headers_for`. The vendor names per gateway are best effort, and
+a model id that already names its vendor is kept.
 
 `ProxyGatewayRegistry` mirrors the decision registry (Direct is the immortal
 default). When a non-Direct gateway is active and routing is enabled, chat.rs
@@ -289,17 +301,20 @@ and whether it reasons. OpenRouter isn't a candidate of its own.
 |---|---|
 | `builtin` | The task's complexity (`intent`) sets a point on the candidates' price ladder (Trivial cheapest … Complex dearest, a reasoning model for Complex), among the CLI agents when there are any. Never fails while there is a candidate. |
 | `notdiamond` | `NotDiamondRouter::select` over the candidates' `(provider, model)` pairs in Not Diamond's names (dotted versions for the newer Claudes). |
-| `openrouter` | A probe of `openrouter/auto` (one output token) names `vendor/model`. It runs on the user's own provider of that vendor (a CLI agent first, then the same model, then the nearest by name), else through the `openrouter` provider when the user has its key. |
+| `openrouter`, `requesty`, `litellm` | A probe (`decision::probe`: one output token) of the router's own routing (`openrouter/auto`, Requesty's `smart-task`, the LiteLLM proxy's `auto_router` model) names `vendor/model` in the response's `model` field. It runs on the user's own provider of that vendor (a CLI agent first, then the same model, then the nearest by name). OpenRouter's pick runs through the `openrouter` provider when the user has no provider of the vendor but has its key. |
 
-Any failure falls back to the built-in pick. OpenRouter is also a decision
-router for the per-session routing (`DecisionRouter`): its vendor maps to an
-`AgentKind` among the candidates, or the orchestrator falls back to builtin.
+Any failure falls back to the built-in pick. The probe routers are decision
+routers for the per-session routing too (`DecisionRouter`): the vendor maps to
+an `AgentKind` among the candidates, or the orchestrator falls back to
+builtin. OpenRouter and Requesty are also gateways, LiteLLM both.
 
 **Testing a router.** Connecting one in Settings → Routers now asks the
 router itself: the shell posts `/api/internal/routing/test`, and the backend
-runs the router's health check with the key it was set up with
-(OpenRouter: `GET /api/v1/key`; Not Diamond: its models listing). A key the
-router refuses leaves the card open with the reason.
+runs the router's health check with the key it was set up with (OpenRouter:
+`GET /api/v1/key`; Not Diamond, Requesty, LiteLLM, Vercel, Portkey: their
+model listings; Cloudflare: its gateway, which counts as reachable unless it
+refuses the token). A key the router refuses leaves the card open with the
+reason.
 
 ---
 
