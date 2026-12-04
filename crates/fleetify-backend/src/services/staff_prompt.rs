@@ -80,7 +80,8 @@ pub async fn build(pool: &SqlitePool, current_session_id: &str, user_id: Option<
             id = a.id,
         ));
         match a.status.as_str() {
-            "running" => running += 1,
+            // A turn waiting for approval is still running.
+            s if crate::models::session::is_turn_status(s) => running += 1,
             "idle" => idle += 1,
             _ => {}
         }

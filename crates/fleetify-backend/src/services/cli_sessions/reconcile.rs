@@ -31,7 +31,7 @@ use super::{
     UNTOUCHED_SQL,
 };
 use crate::config::AppConfig;
-use crate::models::session::{Session, SessionCreate};
+use crate::models::session::{is_turn_status, Session, SessionCreate, TURN_STATUSES_SQL};
 use crate::session_manager::SessionManager;
 
 /// A surfaced row the user never touched is archived this long after its
@@ -41,10 +41,11 @@ const AUTO_ARCHIVE_AFTER_HOURS: i64 = 24;
 /// Closes every row that is open elsewhere; `AND id = ?` narrows it to one.
 /// `external_seen_at` stays: it records that the row was once open elsewhere,
 /// which is what keeps it terminal-linked. The status is handled as in
-/// [`mark_open`].
+/// [`mark_open`]; its list is [`TURN_STATUSES_SQL`], written out to keep
+/// this a constant.
 const CLOSE_SQL: &str = "UPDATE sessions SET external_where = NULL, external_state = NULL, \
      external_pid = NULL, external_short_id = NULL, external_closed_at = ?, \
-     status = CASE WHEN status = 'running' THEN status ELSE 'idle' END \
+     status = CASE WHEN status IN ('running','waiting') THEN status ELSE 'idle' END \
      WHERE external_where IS NOT NULL";
 
 /// What one tick changed, in rows.
@@ -246,14 +247,17 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The rows Fleetify runs a turn on now. Their `status` is `running`, and
-/// only a turn of Fleetify's sets that. The listing loop asks before it
+/// The rows Fleetify runs a turn on now. Their `status` is `running` (or
+/// `waiting`, while the turn waits for approval), and only a turn of
+/// Fleetify's sets that. The listing loop asks before it
 /// starts the listings, for [`reconcile`]: a turn that ends while they run
 /// may still be in them.
 pub async fn running_turns(pool: &SqlitePool) -> anyhow::Result<HashSet<String>> {
-    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions WHERE status = 'running'")
-        .fetch_all(pool)
-        .await?;
+    let ids: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT id FROM sessions WHERE status IN {TURN_STATUSES_SQL}"
+    ))
+    .fetch_all(pool)
+    .await?;
     Ok(ids.into_iter().collect())
 }
 
@@ -558,15 +562,15 @@ async fn surface(
 /// launcher's, and the turn's CLI is listed like a terminal session. Marked
 /// open, a row of Fleetify's own would be tied to a terminal for good
 /// (`external_seen_at` stays). So a row that isn't terminal-linked yet
-/// counts as running a turn of Fleetify's while its status is `running`,
-/// and when it was so as the listings started (`running_before`): a turn
+/// counts as running a turn of Fleetify's while its status is `running` or
+/// `waiting`, and when it was so as the listings started (`running_before`): a turn
 /// that ended while they ran may be in them.
 ///
 /// A row that is terminal-linked already has no tie left to make, and is
 /// marked open as ever. A terminal that opens a row's conversation during
 /// a turn is marked open once the turn is over.
 fn is_fleetifys_turn(row: &Session, running_before: &HashSet<String>) -> bool {
-    !is_terminal_linked(row) && (row.status == "running" || running_before.contains(&row.id))
+    !is_terminal_linked(row) && (is_turn_status(&row.status) || running_before.contains(&row.id))
 }
 
 /// The title of a new row for `live`, from its transcript
@@ -635,8 +639,8 @@ fn new_row(live: &LiveSession, title: String) -> SessionCreate {
 /// Write what `live` reports into its row. `revive` also takes the row out
 /// of the archive.
 ///
-/// What the session is doing goes into `external_state` only. `running` in
-/// `status` means that Fleetify runs a turn on the row: this never writes
+/// What the session is doing goes into `external_state` only. `running` or
+/// `waiting` in `status` means that Fleetify runs a turn on the row: this never writes
 /// it, and never overwrites it, because the turn owns it until it ends.
 /// Every other status becomes `idle`.
 async fn mark_open(
@@ -655,7 +659,7 @@ async fn mark_open(
         "UPDATE sessions SET {unarchive}external_where = ?, external_state = ?, \
          external_pid = ?, external_short_id = ?, external_seen_at = ?, \
          external_closed_at = NULL, transcript_path = COALESCE(transcript_path, ?), \
-         status = CASE WHEN status = 'running' THEN status ELSE 'idle' END \
+         status = CASE WHEN status IN {TURN_STATUSES_SQL} THEN status ELSE 'idle' END \
          WHERE id = ?"
     ))
     .bind(live.where_.as_str())
