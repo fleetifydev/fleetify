@@ -333,8 +333,27 @@ pub async fn emit_heartbeat(occurred_at: DateTime<Utc>) -> Result<()> {
         // implementations of it in two languages would eventually disagree and
         // push devices into the wrong slice.
         "catalog_bucket": crate::routers::providers::device_rollout_bucket(),
+        // The app version and OS, for the device list on the user's own
+        // dashboard and, as totals only, fleetify.dev's usage statistics.
+        // Never the hostname: it often carries the owner's name.
+        "app_version": env!("CARGO_PKG_VERSION"),
+        "platform": platform_tag(),
     }))
     .await
+}
+
+/// The OS as dashboard sync reports it, with the same tags `app_started`
+/// and `device.json` use.
+fn platform_tag() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "unknown"
+    }
 }
 
 /// Categorised router failure cause — kept narrow so the cloud can chart
