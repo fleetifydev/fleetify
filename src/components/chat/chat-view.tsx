@@ -2810,12 +2810,13 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
             // Prefer the bridge's reading (`liveContext`). A message's `usage`
             // is the whole turn's total: Claude Code sums every model call of
             // the turn, so a turn with ten tool calls counts its cached prefix
-            // ten times and the bar overshoots. Use the reading only once a
-            // turn has run since the last /compact (`lastUsage` is set);
-            // before that it still describes the pre-compact context.
+            // ten times and the bar overshoots. A /compact drops the reading
+            // (ws-manager, `compaction_done`), so one that is here is current,
+            // the first turn's included: Codex sends it before the turn's
+            // usage-bearing message lands.
             // An Auto session's reading counts only if it came after the last
             // route: an older one describes the model routed before.
-            const live = lastUsage && liveContext && liveContext.window > 0
+            const live = liveContext && liveContext.window > 0
               && (!routedTurn || liveContext.at >= routedTurn.at) ? liveContext : undefined;
             // Fallback for agents whose bridge sends no reading: the latest
             // turn's input + both cache lanes against the window the picker

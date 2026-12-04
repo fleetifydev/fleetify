@@ -57,6 +57,8 @@ interface UsageState {
   /** session id → how full its context window was after its last turn */
   context: Record<string, { used: number; window: number; at: number }>;
   setContext: (sessionId: string, used: number, window: number) => void;
+  /** Forget the reading: after a /compact it describes the context before it. */
+  clearContext: (sessionId: string) => void;
   /** Auto session id → what its last turn was routed to, and the effort the agent really ran with */
   routed: Record<string, RoutedTurn>;
   setRouted: (sessionId: string, r: object) => void;
@@ -254,6 +256,11 @@ export const useUsageStore = create<UsageState>((set, get) => ({
   setContext: (sessionId, used, window) => {
     if (!(window > 0) || !(used >= 0)) return;
     set(s => ({ context: { ...s.context, [sessionId]: { used, window, at: Date.now() } } }));
+    save(get());
+  },
+  clearContext: (sessionId) => {
+    if (!get().context[sessionId]) return;
+    set(s => { const context = { ...s.context }; delete context[sessionId]; return { context }; });
     save(get());
   },
   setRouted: (sessionId, d) => {

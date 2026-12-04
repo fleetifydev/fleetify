@@ -153,12 +153,15 @@ beforeEach(() => {
 });
 
 
-/** Create PR asks first: click it, then confirm on the card it opens. A
- *  click that opens no card (the button refused it) is left as it was. */
+/** Create PR asks first: click it, check nothing was submitted yet, then
+ *  confirm on the card it must open. */
 async function clickCreatePR() {
-  fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
-  const card = screen.queryByRole("dialog", { name: /Create pull request/i });
-  if (card) fireEvent.click(within(card).getByRole("button", { name: /^Create PR$/ }));
+  const button = await screen.findByRole("button", { name: /Create PR/i });
+  const callsBefore = createPRMock.mock.calls.length;
+  fireEvent.click(button);
+  const card = screen.getByRole("dialog", { name: /Create pull request/i });
+  expect(createPRMock.mock.calls.length).toBe(callsBefore);
+  fireEvent.click(within(card).getByRole("button", { name: /^Create PR$/ }));
 }
 
 describe("BranchStrip — 6 visual states", () => {
@@ -334,7 +337,9 @@ describe("BranchStrip — planned label + bootstrap Create PR", () => {
     createPRMock.mockResolvedValue({ ok: true, prNumber: 9, prUrl: "https://github.com/u/r/pull/9" });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" plannedBranch="fleet/my-app-abc12345" />);
-    await clickCreatePR();
+    // The background draft-PR path runs here and holds the button, so the
+    // click opens no confirm card (main's single click, unchanged).
+    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
     await waitFor(() => {
       expect(createPRMock).toHaveBeenCalled();
       const args = createPRMock.mock.calls[0]?.[1] as { featureBranch?: string } | undefined;
@@ -540,7 +545,9 @@ describe("BranchStrip — auto-OAuth pre-flight on Create PR", () => {
 
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
-    await clickCreatePR();
+    // The background draft-PR path runs here and holds the button, so the
+    // click opens no confirm card (main's single click, unchanged).
+    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
 
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
     expect(beginOAuthMock).not.toHaveBeenCalled();
@@ -563,7 +570,9 @@ describe("BranchStrip — sad-path RecoveryDialog", () => {
     createPRMock.mockResolvedValue({ ok: false, code: "REPO_CREATE_FORBIDDEN", error: "GitHub returned 403." });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" tool="claude-code" />);
-    await clickCreatePR();
+    // The background draft-PR path runs here and holds the button, so the
+    // click opens no confirm card (main's single click, unchanged).
+    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
     // Diagnose flow must NOT fire for this error code.
     expect(diagnoseFailureMock).not.toHaveBeenCalled();
@@ -1374,7 +1383,9 @@ describe("BranchStrip — toast variants on auto-create", () => {
     });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
-    await clickCreatePR();
+    // The background draft-PR path runs here and holds the button, so the
+    // click opens no confirm card (main's single click, unchanged).
+    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
     // existed:true is treated the same as a fresh create — strip flips to Merge.
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByRole("button", { name: /Open · #1/i })).toBeInTheDocument());
@@ -1386,7 +1397,9 @@ describe("BranchStrip — toast variants on auto-create", () => {
     });
     const { BranchStrip } = await loadBranchStrip();
     render(<BranchStrip projectPath="/repo" sessionTitle="t" />);
-    await clickCreatePR();
+    // The background draft-PR path runs here and holds the button, so the
+    // click opens no confirm card (main's single click, unchanged).
+    fireEvent.click(await screen.findByRole("button", { name: /Create PR/i }));
     // The component surfaces a pushChatError and does not open RecoveryDialog.
     await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
     // Strip resets — Create PR button is still visible (no optimistic PR set).

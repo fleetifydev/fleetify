@@ -2296,6 +2296,9 @@ class WSManager {
           store.finalizeCompactionPill(sessionId, {
             preChars, postChars, preMessageCount, compactAt, model, trigger,
           });
+          // The bridge's context reading describes the context before the
+          // compaction: drop it, and the next one replaces it.
+          useUsageStore.getState().clearContext(sessionId);
 
           // Drop the optimistic "/compact" row we appended at submit
           // time. We do this by ID rather than relying on

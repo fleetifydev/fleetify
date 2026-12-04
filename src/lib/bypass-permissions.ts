@@ -30,6 +30,8 @@ interface BypassState {
  *  two overlapping saves that both fail can't leave the store on a value the
  *  file never had. */
 let confirmed = false;
+/** The newest `setAllowed` call; only its failure rolls the store back. */
+let latestRequest = 0;
 
 export const useBypassPermissions = create<BypassState>((set) => ({
   allowed: false,
@@ -46,6 +48,7 @@ export const useBypassPermissions = create<BypassState>((set) => ({
     }
   },
   setAllowed: async (allowed) => {
+    const request = ++latestRequest;
     set({ allowed });
     try {
       // Saves run one at a time (`saveConfigPatch` queues them), so each
@@ -53,7 +56,9 @@ export const useBypassPermissions = create<BypassState>((set) => ({
       await saveConfigPatch({ allowBypassPermissions: allowed });
       confirmed = allowed;
     } catch (e) {
-      set({ allowed: confirmed });
+      // Only the latest choice may roll back: an older save failing must
+      // not undo a newer one, which is still queued and sets its own value.
+      if (request === latestRequest) set({ allowed: confirmed });
       throw e;
     }
   },
