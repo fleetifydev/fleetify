@@ -23,6 +23,7 @@ import { StateMark } from "@/components/ui/state-mark";
 import { useShallow } from "zustand/react/shallow";
 import { contextLevel, lineOfUse, pickView, useUsageStore } from "@/stores/usage-store";
 import { useHistoryLoading } from "./dive-store";
+import { isAgentHistoryMessage } from "@/lib/agent-history";
 
 /** The cards Fleet's tree hangs: one per session and one per sub-agent. A
  *  card tells the whole story and takes every decision without opening the
@@ -550,7 +551,8 @@ export function FleetLine({ sessionId, onOpen, idle }: { sessionId: string | nul
   const [peek, setPeek] = useState<"hover" | "pinned" | null>(null);
   const timer = useRef(0);
   const textOf = (m: { content: ContentBlock[] }) => m.content.filter((b): b is Extract<ContentBlock, { type: "text" }> => b.type === "text").map(b => b.text).join("\n").trim();
-  const msgs = (cs?.messages ?? []).filter(m => (m.role === "user" || m.role === "assistant") && textOf(m));
+  // The agent histories Fleet read are a user row, but not something you said.
+  const msgs = (cs?.messages ?? []).filter(m => (m.role === "user" || m.role === "assistant") && textOf(m) && !isAgentHistoryMessage(m));
   const reply = [...msgs].reverse().find(m => m.role === "assistant");
   const asked = [...msgs].reverse().find(m => m.role === "user");
   const live = cs?.streamingText ?? "";

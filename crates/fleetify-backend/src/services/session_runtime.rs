@@ -514,6 +514,8 @@ impl TurnDriver for ChatTurnDriver {
             session,
             input.text,
             input.command_id,
+            // No follow-up turn with agent histories runs here yet.
+            0,
         ));
         let mut guard = TurnGuard {
             inner: task.abort_handle(),
@@ -527,7 +529,7 @@ impl TurnDriver for ChatTurnDriver {
             }),
         };
         let end = match task.await {
-            Ok(end) => end,
+            Ok((end, _history)) => end,
             Err(e) if e.is_panic() => {
                 tracing::error!(target: "fleet-backend", session = %sid, "a turn's task panicked");
                 let _ = self.st.sm.update_status(pool, &sid, "idle").await;

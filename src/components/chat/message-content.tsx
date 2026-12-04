@@ -31,6 +31,8 @@ import { highlightToHtml, highlightLines, langFromPath } from "@/lib/shiki";
 import { folderName } from "@/lib/utils";
 import { humanizeToolName } from "@/lib/tool-names";
 import { resolveInsideFolders } from "@/lib/path-scope";
+import { agentHistoryCount, agentHistoryNote } from "@/lib/agent-history";
+import { knownMentionAt, mentionNames } from "@/lib/mentions";
 
 /* ── Shiki-backed highlighter hook ──
    Streams plain text through Shiki on mount → returns HTML string the
@@ -113,6 +115,10 @@ const DIRECT_DISPATCH_RE   = /\[\[DIRECT_DISPATCH:[a-f0-9-]+\|[^\]]+\]\]/gi;
 // — guard the renderer in case a row sneaks through with the raw form.
 const READ_AGENT_RE        = /\[\[READ_AGENT:[a-f0-9-]+\|\d+\]\]/gi;
 const DISPATCH_RAW_RE      = /\[\[DISPATCH:[^\]]+\]\]/gi;
+const STOP_RESTART_RE      = /\[\[(?:STOP|RESTART):[a-f0-9-]+\]\]/gi;
+// Every directive name Fleet writes as `[[NAME:…]]` (backend
+// `services/dispatch.rs`), for masking one still streaming in.
+const DIRECTIVE_NAMES = ["DISPATCH", "DIRECT_DISPATCH", "READ_AGENT", "STOP", "RESTART", "SPAWN", "REMEMBER_USER"];
 // Personal-memory save token — Fleet emits it to persist a durable fact about
 // the user; the backend acts on it, the user shouldn't see the raw syntax.
 const REMEMBER_USER_RE     = /\[\[REMEMBER_USER:[\s\S]*?\]\]/gi;
@@ -1217,6 +1223,7 @@ function parseFileHref(href: string): { path: string; line?: number; col?: numbe
 function stripInternalTokens(text: string): string {
   return text
     .replace(READ_AGENT_RE, "")
+    .replace(STOP_RESTART_RE, "")
     .replace(DIRECT_DISPATCH_RE, "")
     .replace(DISPATCH_RAW_RE, "")
     .replace(SPAWN_RAW_RE, "")
@@ -1224,6 +1231,29 @@ function stripInternalTokens(text: string): string {
     .replace(REMEMBER_USER_RE, "")
     .replace(REMEMBER_USER_PARTIAL_RE, "")
     .replace(/\n{3,}/g, "\n\n");
+}
+
+/** The live text without the directive it ends in while that one is still
+ *  streaming in (no closing `]]` yet), or the `[` that may open one. Runs
+ *  after `stripInternalTokens`, so any `[[` left is unclosed. */
+function maskPartialDirective(text: string): string {
+  const at = text.lastIndexOf("[[");
+  if (at < 0) return text.endsWith("[") ? text.slice(0, -1) : text;
+  const tail = text.slice(at + 2);
+  if (tail.includes("]]")) return text;
+  const colon = tail.indexOf(":");
+  const name = (colon < 0 ? tail : tail.slice(0, colon)).toUpperCase();
+  const directive = colon < 0
+    ? DIRECTIVE_NAMES.some(d => d.startsWith(name))
+    : DIRECTIVE_NAMES.includes(name);
+  return directive ? text.slice(0, at) : text;
+}
+
+/** The live bubble's text with no directive in it, whole or half-streamed.
+ *  The typewriter reveals it a few characters at a time, so a directive
+ *  left in would show raw, cut short, until the reveal passed its end. */
+function stripStreamingTokens(text: string): string {
+  return stripDispatch(maskPartialDirective(stripInternalTokens(text)));
 }
 
 /** How many spawn directives the live stream carries — complete tokens plus
@@ -1959,22 +1989,52 @@ export function StreamingStats() {
 }
 
 /* ── Render text with @mention tokens highlighted ── */
-function renderWithMentions(text: string): React.ReactNode {
-  // Exclude trailing sentence punctuation from the mention token
-  const parts = text.split(/(@[^\s.,!?;:'")\]>]+)/g);
-  return parts.map((part, i) =>
-    part.startsWith("@") && part.length > 1
-      ? (
-        <span key={i} style={{
-          background: "rgba(96,165,250,0.12)",
-          color: "rgba(96,165,250,0.9)",
-          borderRadius: 4,
-          padding: "0 3px",
-          fontWeight: 500,
-        }}>{part}</span>
-      )
-      : part
-  );
+/** A mention that is no known name: one word, without trailing punctuation. */
+const SINGLE_WORD_MENTION_RE = /[^\s.,!?;:'")\]>]+/y;
+
+/** The names an @mention can hold, as one string so a bubble re-renders only
+ *  when they change, not on every session update: every agent's title and
+ *  folder, which is what the @ picker offers. */
+let mentionKeyCache: { sessions: unknown; key: string } = { sessions: null, key: "" };
+function mentionKeyOf(sessions: readonly { title?: string | null; project_path?: string | null }[]): string {
+  if (mentionKeyCache.sessions === sessions) return mentionKeyCache.key;
+  const raw: string[] = [];
+  for (const s of sessions) {
+    if (s.title) raw.push(s.title);
+    if (s.project_path) raw.push(folderName(s.project_path));
+  }
+  const key = mentionNames(raw).join("\n");
+  mentionKeyCache = { sessions, key };
+  return key;
+}
+
+function renderWithMentions(text: string, names: readonly string[]): React.ReactNode {
+  const parts: React.ReactNode[] = [];
+  let from = 0;
+  let at = text.indexOf("@");
+  while (at >= 0) {
+    // A known agent name, spaces and all, else a single word.
+    let len = knownMentionAt(text, at, names);
+    if (!len) {
+      SINGLE_WORD_MENTION_RE.lastIndex = at + 1;
+      len = SINGLE_WORD_MENTION_RE.exec(text)?.[0].length ?? 0;
+    }
+    if (!len) { at = text.indexOf("@", at + 1); continue; }
+    if (at > from) parts.push(text.slice(from, at));
+    parts.push(
+      <span key={at} style={{
+        background: "rgba(96,165,250,0.12)",
+        color: "rgba(96,165,250,0.9)",
+        borderRadius: 4,
+        padding: "0 3px",
+        fontWeight: 500,
+      }}>{text.slice(at, at + 1 + len)}</span>,
+    );
+    from = at + 1 + len;
+    at = text.indexOf("@", from);
+  }
+  if (from < text.length) parts.push(text.slice(from));
+  return parts;
 }
 
 /* ── User message ── */
@@ -1987,6 +2047,8 @@ function UserMessage({ content, msgRef }: { content: ContentBlock[]; msgRef?: Re
   // pull-ins, Auto-mode prefixes, leftover dispatch tokens. The user
   // sent only the prompt; that's all they should see when reading back.
   const text = cleanUserText(rawText);
+  const mentionKey = useAppStore(s => mentionKeyOf(s.sessions));
+  const names = useMemo(() => (mentionKey ? mentionKey.split("\n") : []), [mentionKey]);
 
   // Tool result messages have no text or images — don't render empty pills
   if (!text && images.length === 0) return null;
@@ -2057,7 +2119,7 @@ function UserMessage({ content, msgRef }: { content: ContentBlock[]; msgRef?: Re
               : undefined,
             fontWeight: isSlashCommand ? 500 : undefined,
           }}>
-            {renderWithMentions(text)}
+            {renderWithMentions(text, names)}
           </p>
         )}
       </div>
@@ -3303,7 +3365,27 @@ function ArtifactCard({ block }: { block: ArtifactBlock }) {
  *  IS the type tag. */
 const COMPACT_SUMMARY_MARKER = "[fleet:compact-summary]";
 
+/** The agent histories Fleet read, as the chat shows them: one quiet line.
+ *  The message itself is the agent's input (`@/lib/agent-history`). */
+function AgentHistoryNote({ count }: { count: number }) {
+  return (
+    <div className="fade-in" style={{
+      margin: "-6px 0 14px",
+      display: "flex", alignItems: "center", gap: 6,
+      fontSize: 11.5, color: "var(--c-ghost)",
+    }}>
+      <BookOpen size={11} strokeWidth={2} />
+      <span>{agentHistoryNote(count)}</span>
+    </div>
+  );
+}
+
 function MessageContentInner({ message, msgRef }: { message: ChatMessage; msgRef?: React.RefObject<HTMLDivElement | null> }) {
+  if (message.role === "user") {
+    const firstText = message.content.find(b => b.type === "text") as { text?: string } | undefined;
+    const count = agentHistoryCount(firstText?.text ?? "");
+    if (count !== null) return <AgentHistoryNote count={count} />;
+  }
   // Compact-summary card short-circuit. The backend persists the
   // summary as a normal assistant row, but the body opens with the
   // marker — pull the body text out, strip the marker, hand it to
@@ -3494,7 +3576,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
     if (contentSoFar[i]?.type === "text") { lastTextIdx = i; break; }
   }
   const lastBlock = lastTextIdx >= 0 ? contentSoFar[lastTextIdx] : undefined;
-  const lastTextRaw = lastBlock ? stripDispatch((lastBlock as { text: string }).text) : "";
+  const lastTextRaw = lastBlock ? stripStreamingTokens((lastBlock as { text: string }).text) : "";
   const typedTail = useTypewriter(lastTextRaw);
 
   // Apply the same transcript-view rules the finalised messages use,

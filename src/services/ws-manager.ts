@@ -4,6 +4,7 @@ import { errorType } from "@/lib/log";
 import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
 import { visibleSessionIds } from "@/lib/session-eviction";
 import { parseStoredMessages } from "@/lib/session-messages";
+import { agentHistoryStub } from "@/lib/agent-history";
 import {
   useChatStore,
   pushChatAuthRequired,
@@ -1540,7 +1541,10 @@ class WSManager {
           if (current && current.contentSoFar.length > 0) {
             store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), current.contentSoFar);
           }
-          store.clearStreaming(sessionId);
+          // Fleet's turn asked for agent histories: its answer comes in a
+          // follow-up turn of the same exchange, which stays streaming.
+          if (data.continues) store.continueStreaming(sessionId);
+          else store.clearStreaming(sessionId);
         }
         break;
       case "env":
@@ -1585,7 +1589,10 @@ class WSManager {
             costUsd,
             usage,
           );
-          store.clearStreaming(sessionId);
+          // As on `status: done`: a follow-up turn with agent histories
+          // goes on with the exchange.
+          if (data.continues) store.continueStreaming(sessionId);
+          else store.clearStreaming(sessionId);
         } else {
           // Race path: status:done already finalized the content (which
           // emptied contentSoFar) and THEN cost arrived. The previous
@@ -1898,6 +1905,30 @@ class WSManager {
         });
         store.resetContent(sessionId);
         store.setIsStreaming(sessionId, true);
+        break;
+      }
+      case "agent_context_injected": {
+        // Fleet's follow-up turn with the agent histories it asked for
+        // starts. The turn before it said so on its last events; this
+        // covers one whose `cost` came before the request was in its text.
+        this.touch(sessionId);
+        if (!data.continues) break;
+        this.flushDelta(sessionId);
+        this.flushThinking(sessionId);
+        this.flushCitations(sessionId);
+        const current = useChatStore.getState().sessions[sessionId];
+        if (current && current.contentSoFar.length > 0) {
+          store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), current.contentSoFar);
+        }
+        store.continueStreaming(sessionId);
+        // The chat notes the read in one line, as it shows the stored
+        // message once it is fetched (`AgentHistoryNote`).
+        store.addMessage(sessionId, {
+          id: `agent-history-${crypto.randomUUID()}`,
+          role: "user",
+          content: [{ type: "text", text: agentHistoryStub(data.session_ids ?? []) }],
+          timestamp: new Date().toISOString(),
+        });
         break;
       }
       case "dispatch_result": {
@@ -3009,13 +3040,13 @@ class WSManager {
     }
   }
 
+  /** Whether a turn of this session is streaming: from the send (or the
+   *  dispatch that started it) to its end, Fleet's follow-up turns with
+   *  agent histories included. It used to say whether the session was
+   *  subscribed, which stays true until the idle reaper drops the
+   *  subscription, minutes after the turn ended. */
   isStreaming(sessionId: string): boolean {
-    // True iff the shared socket is open AND this session is
-    // actively subscribed. Caller name is historical — what it
-    // really asks is "are we listening on the wire for this sid".
-    return !!this.socket
-      && this.socket.readyState === WebSocket.OPEN
-      && this.subscribed.has(sessionId);
+    return !!useChatStore.getState().sessions[sessionId]?.isStreaming;
   }
 }
 

@@ -433,11 +433,25 @@ export interface WSCost {
   /** Optional model name — backend includes when known so the
    *  frontend can show "claude-sonnet-4-6" on the message. */
   model?: string;
+  /** Set on the last events of a Fleet turn that asked for agent
+   *  histories: the turn ends, but the exchange goes on with a follow-up
+   *  turn that answers from them, so the chat keeps streaming. */
+  continues?: boolean;
 }
 
 export interface WSStatus {
   type: "status";
   status: string;
+  /** As on `WSCost`: a `done` the exchange goes on after. */
+  continues?: boolean;
+}
+
+/** Fleet's follow-up turn with the agent histories it asked for
+ *  (`[[READ_AGENT:…]]`) starts: the exchange is still streaming. */
+export interface WSAgentContextInjected {
+  type: "agent_context_injected";
+  session_ids: string[];
+  continues?: boolean;
 }
 
 export interface WSError {
@@ -877,6 +891,7 @@ export type WSServerMessage =
   | WSDispatchAck
   | WSDispatchResult
   | WSDispatchIncoming
+  | WSAgentContextInjected
   | WSDispatchStream
   | WSDispatchProgress
   | WSPermissionRequest
