@@ -1781,7 +1781,14 @@ async fn run_send_flow(
         return (TurnEnd::Completed, None);
     }
     let mut rx = match any_bridge.send_message(&effective_text, bridge_ctx).await {
-        Ok(rx) => rx,
+        Ok(rx) => {
+            // Interrupt or Stop may have come while the agent started, and
+            // its abort found nothing running yet: the turn stops it now.
+            if ctx.is_interrupted() {
+                any_bridge.abort().await;
+            }
+            rx
+        }
         Err(e) => {
             ctx.emitter
                 .emit(json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}))

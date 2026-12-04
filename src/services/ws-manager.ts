@@ -255,6 +255,10 @@ class WSManager {
   /** Sessions whose streaming view the grace cleared: the next attach
    *  reloads their transcript, which holds what the turn wrote since. */
   private staleViews = new Set<string>();
+  /** How many Stops this window sent per session. A send still waiting for
+   *  the previous turn checks it after the wait, and a Stop meanwhile
+   *  cancels it: the user stopped the session. */
+  private stopCount = new Map<string, number>();
   /** The newest transcript reload asked for per session, so that an older
    *  answer is dropped. Numbered from one count for every session, so a
    *  number is never used twice, also after a session's entry is dropped. */
@@ -1103,7 +1107,12 @@ class WSManager {
         return true;
       }
       case "runtime_state":
-        // The ordinary frames show what the state means for the chat.
+        // The ordinary frames show what the state means for the chat, but
+        // a Stop that ended the turn by force sends no `status` frame: a
+        // window still showing the turn ends it as the stopping one did.
+        if (data.state === "stopped" && useChatStore.getState().sessions[sid]?.isStreaming) {
+          this.endTurnView(sid);
+        }
         return true;
       default:
         return false;
@@ -1550,7 +1559,12 @@ class WSManager {
           // Fleet's turn asked for agent histories: its answer comes in a
           // follow-up turn of the same exchange, which stays streaming.
           if (data.continues) store.continueStreaming(sessionId);
-          else store.clearStreaming(sessionId);
+          else {
+            store.clearStreaming(sessionId);
+            // A transcript reload that failed while the turn ran is tried
+            // again now that it has ended.
+            if (this.staleViews.delete(sessionId)) void this.reloadTranscript(sessionId);
+          }
         }
         break;
       case "env":
@@ -2627,8 +2641,14 @@ class WSManager {
     // session's model at send time — without this, a just-picked model can
     // dispatch as the previous one. The optimistic bubble already rendered, so
     // there's no perceived delay. See session-config-sync.
+    const stopsBefore = this.stopsOf(sessionId);
     await awaitConfigPatch(sessionId);
     await this.waitForStreamingClear(sessionId);
+    if (this.stopsOf(sessionId) !== stopsBefore) {
+      // The user stopped the session while this send waited: it isn't sent.
+      store.removeMessage(sessionId, optimisticId);
+      return;
+    }
     store.resetContent(sessionId);
     store.setIsStreaming(sessionId, true);
 
@@ -2815,8 +2835,11 @@ class WSManager {
     // Also wait for any in-flight model/tool PATCH (HTTP) to commit before
     // this WS dispatch, so the staff/fleet send uses the model the user just
     // picked. See session-config-sync.
+    const stopsBefore = this.stopsOf(sessionId);
     await awaitConfigPatch(sessionId);
     await this.waitForStreamingClear(sessionId);
+    // The user stopped the session while this send waited: it isn't sent.
+    if (this.stopsOf(sessionId) !== stopsBefore) return;
     store.resetContent(sessionId);
     store.setIsStreaming(sessionId, true);
 
@@ -2981,6 +3004,16 @@ class WSManager {
   async abort(sessionId: string) {
     if (isDemo(sessionId)) { demoAct(sessionId, "stop"); return; }
     this.command({ type: "abort", session_id: sessionId }, CONTROL_TTL_MS);
+    this.stopCount.set(sessionId, this.stopsOf(sessionId) + 1);
+    this.endTurnView(sessionId);
+  }
+
+  private stopsOf(sessionId: string): number {
+    return this.stopCount.get(sessionId) ?? 0;
+  }
+
+  /** Ends the turn on screen, as a Stop does: what it wrote so far stays. */
+  private endTurnView(sessionId: string) {
     // PRESERVE partial output before clearing the streaming
     // buffer. The user said hitting Esc mid-stream lost the
     // assistant's progress — the previous code went straight to
@@ -3022,6 +3055,7 @@ class WSManager {
     // is written again.
     this.tracker.forget(sessionId);
     this.staleViews.delete(sessionId);
+    this.stopCount.delete(sessionId);
     this.pending.drop(sessionId);
     this.awaitedSends.delete(sessionId);
     this.unconfirmedSends.delete(sessionId);
