@@ -22,8 +22,11 @@ pub struct RoutingOrchestrator {
     timeout_ms: u64,
     /// The keys (and base URLs) of the connected routers, from the last
     /// setup: `routing::fleet_pick` calls them in its own way.
-    credentials: Arc<RwLock<std::collections::HashMap<String, (String, Option<String>)>>>,
+    credentials: Arc<RwLock<Credentials>>,
 }
+
+/// A connected router's key and base URL, by its id.
+type Credentials = std::collections::HashMap<String, (String, Option<String>)>;
 
 impl RoutingOrchestrator {
     /// Convenience constructor for tests / app-entry-point fallback paths:
