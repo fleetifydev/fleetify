@@ -8,11 +8,11 @@
 //! answer, and the `model` that comes back is the pick. It costs the task
 //! text's input on that model and one output token.
 //!
-//! | Router | Endpoint | Routing model |
+//! | Router | Endpoint | Routing model (`routing::routing_models`) |
 //! |---|---|---|
-//! | OpenRouter | `https://openrouter.ai/api/v1` | `openrouter/auto` |
-//! | Requesty | `https://router.requesty.ai/v1` | `smart-task` |
-//! | LiteLLM | the user's proxy | `auto_router` (the name its config gives) |
+//! | OpenRouter | `https://openrouter.ai/api/v1` | `openrouter/auto` unless the user names another |
+//! | Requesty | `https://router.requesty.ai/v1` | the user's routing policy, `policy/<name>`: Requesty has no alias of its own (`smart-task` is an "Invalid model ID") |
+//! | LiteLLM | the user's proxy | the auto router its config names, `auto_router` by default |
 //!
 //! The pick names a vendor and a model, not one of Fleetify's agents:
 //! `routing::fleet_pick` runs it on the user's own provider of that vendor
@@ -66,33 +66,39 @@ impl ProbeRouter {
         }
     }
 
+    /// With the routing model the user set for each
+    /// (`routing::routing_models`), or its default.
     pub fn openrouter(key: String) -> Self {
-        Self::with(
-            Kind::OpenRouter,
-            "https://openrouter.ai/api/v1",
-            key,
-            "openrouter/auto",
-        )
+        let model = crate::services::routing::routing_models::get("openrouter");
+        let model = model.as_deref().unwrap_or("openrouter/auto");
+        Self::with(Kind::OpenRouter, "https://openrouter.ai/api/v1", key, model)
     }
 
+    /// Requesty routes only by a routing policy of the user's: without one,
+    /// a probe is refused here, before it costs a call.
     pub fn requesty(key: String) -> Self {
-        Self::with(
-            Kind::Requesty,
-            "https://router.requesty.ai/v1",
-            key,
-            "smart-task",
-        )
+        let model = crate::services::routing::routing_models::get("requesty").unwrap_or_default();
+        Self::with(Kind::Requesty, "https://router.requesty.ai/v1", key, &model)
     }
 
     /// `proxy_url` is the proxy's root, e.g. `http://localhost:4000`.
     pub fn litellm(key: String, proxy_url: &str) -> Self {
         let base = format!("{}/v1", proxy_url.trim_end_matches('/'));
-        Self::with(Kind::LiteLLM, &base, key, "auto_router")
+        let model = crate::services::routing::routing_models::get("litellm");
+        let model = model.as_deref().unwrap_or("auto_router");
+        Self::with(Kind::LiteLLM, &base, key, model)
     }
 
     /// The model the router picks for `prompt`, as `vendor/model` in
     /// OpenRouter's vendor names (`anthropic/claude-sonnet-5`).
     pub async fn probe(&self, prompt: &str) -> Result<String, RouterError> {
+        if self.routing_model.is_empty() {
+            return Err(RouterError::InvalidResponse(
+                "no routing policy: create one at https://app.requesty.ai/routing-policies \
+                 and enter it (policy/<name>) in Settings → Routers"
+                    .into(),
+            ));
+        }
         let text: String = prompt.chars().take(PROBE_CHARS).collect();
         let mut req = self
             .client
@@ -117,7 +123,15 @@ impl ProbeRouter {
             return Err(RouterError::Auth);
         }
         if !status.is_success() {
-            return Err(RouterError::Upstream(status.to_string()));
+            // What the router said, so a refusal reads as its reason.
+            let text: String = resp
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
+            return Err(RouterError::Upstream(format!("{status}: {text}")));
         }
         let body: Value = resp
             .json()

@@ -10,6 +10,7 @@ pub mod intent;
 pub mod orchestrator;
 pub mod persist;
 pub mod proxy;
+pub mod routing_models;
 pub mod setup;
 pub mod traits;
 

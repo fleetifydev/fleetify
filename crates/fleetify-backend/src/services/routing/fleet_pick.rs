@@ -149,26 +149,90 @@ pub async fn pick(st: &AppState, task: &str, only_tool: Option<&str>) -> Option<
     if cands.is_empty() {
         return None;
     }
+    let started = std::time::Instant::now();
     let router = st.routing.status().decision_id;
-    let routed = match router.as_str() {
-        "notdiamond" => notdiamond(st, task, &cands).await,
+    let routed: Result<Option<Pick>, String> = match router.as_str() {
+        "notdiamond" => notdiamond(st, task, &cands).await.map(Some),
         "openrouter" | "requesty" | "litellm" => {
-            probed(st, &router, task, &cands, only_tool.is_none()).await
+            probed(st, &router, task, &cands, only_tool.is_none())
+                .await
+                .map(Some)
         }
-        _ => None,
+        _ => Ok(None),
     };
-    let pick = routed.or_else(|| builtin(task, &cands));
-    if let Some(p) = &pick {
-        tracing::info!(
-            target: "fleetify.routing",
-            tool = %p.tool,
-            model = %p.model,
-            source = p.source,
-            candidates = cands.len(),
-            "fleet pick"
-        );
-    }
+    // The built-in pick when the active router is the built-in one, or when
+    // the user's router failed: then why goes with it.
+    let (pick, failure) = match routed {
+        Ok(Some(p)) => (Some(p), None),
+        Ok(None) => (builtin(task, &cands), None),
+        Err(why) => (builtin(task, &cands), Some(why)),
+    };
+    record(
+        st,
+        &router,
+        pick.as_ref(),
+        failure.as_deref(),
+        &cands,
+        started,
+    )
+    .await;
     pick
+}
+
+/// Keeps the pick as a `routing_decisions` row (`task_flow = "fleet_pick"`):
+/// what ran, which router chose it and why, and, when the user's router
+/// failed, its reason. The row is what tells a router that never answered
+/// from one that answered with an agent the user lacks.
+async fn record(
+    st: &AppState,
+    router: &str,
+    pick: Option<&Pick>,
+    failure: Option<&str>,
+    cands: &[Candidate],
+    started: std::time::Instant,
+) {
+    let Some(p) = pick else {
+        return;
+    };
+    let rationale = match failure {
+        Some(why) => format!("{router} failed ({why}); built-in: {}", p.rationale),
+        None => p.rationale.clone(),
+    };
+    tracing::info!(
+        target: "fleetify.routing",
+        tool = %p.tool,
+        model = %p.model,
+        source = p.source,
+        router,
+        failure = failure.unwrap_or(""),
+        candidates = cands.len(),
+        "fleet pick"
+    );
+    let listed: Vec<String> = cands
+        .iter()
+        .take(60)
+        .map(|c| format!("{}:{}", c.tool, c.model))
+        .collect();
+    let latency = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    if let Err(e) = crate::services::routing::persist::insert_routing_decision(
+        &st.auth.pool,
+        &uuid::Uuid::new_v4().to_string(),
+        "fleet_pick",
+        None,
+        &p.tool,
+        &p.model,
+        p.source,
+        &rationale,
+        latency,
+        failure.is_some(),
+        failure.map(|_| router),
+        &serde_json::to_string(&listed).unwrap_or_default(),
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    {
+        tracing::warn!(target: "fleetify.routing", error = %e, "could not keep a fleet pick");
+    }
 }
 
 /// [`pick`] for a turn of `session_id` on Auto, made once per message of the
@@ -242,10 +306,13 @@ fn builtin(task: &str, cands: &[Candidate]) -> Option<Pick> {
 }
 
 /// Not Diamond's pick among the candidates' models, in its provider names.
-async fn notdiamond(st: &AppState, task: &str, cands: &[Candidate]) -> Option<Pick> {
+async fn notdiamond(st: &AppState, task: &str, cands: &[Candidate]) -> Result<Pick, String> {
     // As the orchestrator builds it: the base URL a card keeps is the
     // service's root, not the model router's.
-    let (key, _) = st.routing.credential("notdiamond")?;
+    let (key, _) = st
+        .routing
+        .credential("notdiamond")
+        .ok_or("its key isn't in the routing setup")?;
     let mut pairs: Vec<(String, String)> = Vec::new();
     for c in cands {
         if let Some(pair) = nd_pair(c) {
@@ -257,15 +324,13 @@ async fn notdiamond(st: &AppState, task: &str, cands: &[Candidate]) -> Option<Pi
     let (provider, model) = NotDiamondRouter::new(key)
         .select(task, &pairs)
         .await
-        .map_err(
-            |e| tracing::warn!(target: "fleetify.routing", error = %e, "Not Diamond pick failed"),
-        )
-        .ok()?;
+        .map_err(|e| e.to_string())?;
     let chosen = cands
         .iter()
         .filter(|c| nd_pair(c).is_some_and(|p| p.0 == provider && p.1 == model))
-        .max_by_key(|c| c.cli)?;
-    Some(Pick {
+        .max_by_key(|c| c.cli)
+        .ok_or_else(|| format!("it picked {provider}/{model}, which no candidate matches"))?;
+    Ok(Pick {
         tool: chosen.tool.clone(),
         model: chosen.model.clone(),
         source: "notdiamond",
@@ -283,8 +348,11 @@ async fn probed(
     task: &str,
     cands: &[Candidate],
     may_run_there: bool,
-) -> Option<Pick> {
-    let (key, base_url) = st.routing.credential(router)?;
+) -> Result<Pick, String> {
+    let (key, base_url) = st
+        .routing
+        .credential(router)
+        .ok_or("its key isn't in the routing setup")?;
     let (probe, source) = match router {
         "openrouter" => (ProbeRouter::openrouter(key), "openrouter"),
         "requesty" => (ProbeRouter::requesty(key), "requesty"),
@@ -293,14 +361,12 @@ async fn probed(
             "litellm",
         ),
     };
-    let routed = probe
-        .probe(task)
-        .await
-        .map_err(|e| tracing::warn!(target: "fleetify.routing", router, error = %e, "probe failed"))
-        .ok()?;
-    let (vendor, model) = routed.split_once('/')?;
+    let routed = probe.probe(task).await.map_err(|e| e.to_string())?;
+    let (vendor, model) = routed
+        .split_once('/')
+        .ok_or_else(|| format!("it named {routed}, with no vendor"))?;
     if let Some(c) = native(vendor, model, cands) {
-        return Some(Pick {
+        return Ok(Pick {
             tool: c.tool.clone(),
             model: c.model.clone(),
             source,
@@ -311,14 +377,16 @@ async fn probed(
         && router == "openrouter"
         && crate::providers::keys::get_key("openrouter").is_some()
     {
-        return Some(Pick {
+        return Ok(Pick {
             tool: "openrouter".to_string(),
             model: routed.clone(),
             source: "openrouter",
             rationale: format!("OpenRouter picked {routed}; no provider of yours makes it"),
         });
     }
-    None
+    Err(format!(
+        "it picked {routed}, and no provider of yours makes it"
+    ))
 }
 
 /// The user's own provider of `vendor`'s `model`: a CLI agent first, then

@@ -768,16 +768,18 @@ pub async fn resolve_routing_for_dispatch(
     )
     .await;
 
-    let (base_url_override, extra_headers) =
-        match orch.proxy_for(provider_kind_for(outcome.decision.agent)) {
-            Some((u, h)) => (Some(u), h),
-            None => (None, http::HeaderMap::new()),
-        };
-    // A gateway that names models its own way (`openai/gpt-5`): only an HTTP
-    // target's calls go through it.
-    let model = if !outcome.decision.model.is_empty()
-        && crate::services::routing::fleet_pick::is_http_provider(target_tool)
+    // A gateway takes an HTTP target's calls only: a CLI agent calls its own
+    // service, and a gateway that names models its own way (`openai/gpt-5`)
+    // rewrites only those.
+    let http_target = crate::services::routing::fleet_pick::is_http_provider(target_tool);
+    let (base_url_override, extra_headers) = match orch
+        .proxy_for(provider_kind_for(outcome.decision.agent))
+        .filter(|_| http_target)
     {
+        Some((u, h)) => (Some(u), h),
+        None => (None, http::HeaderMap::new()),
+    };
+    let model = if !outcome.decision.model.is_empty() && http_target {
         orch.proxy_model(
             provider_kind_for(outcome.decision.agent),
             &outcome.decision.model,
