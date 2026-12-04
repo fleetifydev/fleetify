@@ -94,10 +94,11 @@ pub fn prompt_request(method: &str, params: &Value) -> PromptRequest {
 }
 
 /// Every attempt an approval request makes to widen what the agent may do
-/// beyond the request itself: asking for more permissions, a write grant
-/// over a whole folder, and any amendment it proposes (`proposed*`, such as
-/// a rule that would let like commands run without asking). The request is
-/// still put to the host; an answer applies none of these on its own.
+/// beyond the request itself: asking for more permissions, extra sandbox
+/// access for one command (`additionalPermissions`), a write grant over a
+/// whole folder, and any amendment it proposes (`proposed*`, such as a rule
+/// that would let like commands run without asking). The request is still
+/// put to the host; an answer applies none of these on its own.
 pub fn mode_changes(method: &str, params: &Value) -> Vec<ModeChange> {
     let change = |requested: Option<String>, via: &str, detail: Value| ModeChange {
         protocol: PromptProtocol::Codex,
@@ -112,6 +113,14 @@ pub fn mode_changes(method: &str, params: &Value) -> Vec<ModeChange> {
             method,
             params.get("permissions").cloned().unwrap_or(Value::Null),
         ));
+    }
+    // A profile whose every field is null asks for nothing more.
+    if let Some(extra) = params.get("additionalPermissions").filter(|p| match p {
+        Value::Null => false,
+        Value::Object(fields) => fields.values().any(|v| !v.is_null()),
+        _ => true,
+    }) {
+        out.push(change(None, "additionalPermissions", extra.clone()));
     }
     if let Some(root) = params
         .get("grantRoot")
