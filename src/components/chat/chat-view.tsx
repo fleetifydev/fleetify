@@ -1108,6 +1108,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
       await clearSessionMessages(effectiveSessionId);
     } catch { /* best effort */ }
     clearAllForSession(effectiveSessionId);
+    // The cleared chat starts a fresh CLI conversation: drop the last context
+    // reading too, or the bar keeps showing the old fill until the next turn.
+    useUsageStore.getState().clearContext(effectiveSessionId);
     loadedSessionsRef.current.delete(effectiveSessionId);
   }, [composerOpen, activeSessionId, effectiveSessionId, clearAllForSession]);
 
