@@ -14,6 +14,6 @@ export async function runGoalOnFreshAgent(folder: string, goal: string): Promise
     tool: "claude-code",
     permission_mode: "bypassPermissions",
   });
-  const r = await delegateFleet([{ target_id: agent.id, task: goal }], { approved: true });
+  const r = await delegateFleet([{ target_id: agent.id, task: goal }], { approved: true, goal });
   return r.batch_id;
 }

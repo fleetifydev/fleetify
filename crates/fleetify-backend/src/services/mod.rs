@@ -21,6 +21,7 @@ pub mod exec_target;
 pub mod fleet_agent_mode;
 pub mod fleet_brain;
 pub mod fleet_delegate;
+pub mod fleet_mission;
 pub mod fleet_rules;
 #[cfg(any(test, feature = "test-util"))]
 pub mod git_http_test;

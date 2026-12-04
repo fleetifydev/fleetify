@@ -30,6 +30,7 @@ use crate::models::session::Session;
 use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
 use crate::services::cli_sessions::{self, should_auto_compact};
+use crate::services::fleet_mission::{self, AGENT_RESULTS_MARKER};
 use crate::services::remote::attachments::AttachedServer;
 use crate::services::remote::context::{announcement_marker, attached_servers_block};
 use crate::services::remote::probe::ProbeResult;
@@ -195,6 +196,23 @@ fn question_of(text: &str) -> &str {
         .next()
         .unwrap_or(text)
         .trim()
+}
+
+/// Whether a send is a message of the user's, which starts a request
+/// (`fleet_mission::open`), rather than one of the app's own turns.
+fn starts_a_request(text: &str) -> bool {
+    let text = text
+        .strip_prefix(RESUME_MARKER)
+        .map_or(text, |t| t.trim_start_matches('\n'));
+    ![
+        AGENT_HISTORY_MARKER,
+        AGENT_RESULTS_MARKER,
+        COMPACTION_MARKER,
+        AUTO_INTRO_MARKER,
+        ENHANCE_MARKER,
+    ]
+    .iter()
+    .any(|marker| text.starts_with(marker))
 }
 
 /// The input of the follow-up turn that hands Fleet the histories it asked
@@ -659,12 +677,43 @@ pub(crate) async fn run_send_exchange(
 ) -> TurnEnd {
     let sid = session.id.clone();
     // The user's message the exchange answers, and the follow-ups it has left.
-    let question = question_of(&text).to_string();
+    let mut question = question_of(&text).to_string();
     let mut history_rounds = MAX_HISTORY_ROUNDS;
     // The rows the exchange's earlier turns stored, which the runtime's turn
     // replays to a window that attaches mid-exchange.
     let mut replayed: Vec<String> = Vec::new();
-    loop {
+    // Each message of the user's is a request of its own, a mission, which
+    // the tasks its turns give out belong to (`fleet_mission`): Fleet runs
+    // many at once. The send that hands a session a mission's reports, which
+    // the backend made, is that mission's turn. It shows in the chat as one
+    // line, so its stored message is replayed as that frame, as a
+    // follow-up's is.
+    match fleet_mission::results_turn(&command_id) {
+        Some(mission) => {
+            fleet_mission::enter(&sid, mission);
+            let request = fleet_mission::request_of(Some(mission));
+            question = request.clone().unwrap_or_default();
+            replayed.push(command_id.clone());
+            ctx.emitter
+                .emit(json!({
+                    "type": "agent_results_injected",
+                    "session_id": sid,
+                    "count": fleet_mission::report_count(&text),
+                    "request": request,
+                }))
+                .await;
+        }
+        None if starts_a_request(&text) => {
+            fleet_mission::open(
+                &sid,
+                session.user_id.as_deref(),
+                fleet_mission::is_staff(&session),
+                &question,
+            );
+        }
+        None => {}
+    }
+    let end = loop {
         let (end, history) = run_send_flow(
             st.clone(),
             ctx.clone(),
@@ -677,7 +726,7 @@ pub(crate) async fn run_send_exchange(
         )
         .await;
         let Some(read) = history else {
-            return end;
+            break end;
         };
         let next = if ctx.is_interrupted() {
             None
@@ -694,7 +743,7 @@ pub(crate) async fn run_send_exchange(
             ctx.emitter
                 .emit(json!({"type": "status", "status": "done", "session_id": sid}))
                 .await;
-            return end;
+            break end;
         };
         history_rounds = history_rounds.saturating_sub(1);
         tracing::info!(
@@ -718,7 +767,9 @@ pub(crate) async fn run_send_exchange(
         // send's ID already names the user's message.
         command_id = uuid::Uuid::new_v4().to_string();
         replayed.push(command_id.clone());
-    }
+    };
+    fleet_mission::leave(&sid);
+    end
 }
 
 /// One turn of `session`, run by [`run_send_exchange`]: stores the user's
@@ -775,11 +826,14 @@ async fn run_send_flow(
             persist_user = false;
         }
     }
-    // The follow-up with agent histories is stored with its marker, for the
-    // renderer to leave out of the chat; the agent gets it without.
+    // The follow-ups with agent histories and with the reports of the agents
+    // the session gave work to are stored with their marker, for the
+    // renderer to show as one line; the agent gets them without.
     let stored_text = text.clone();
-    if let Some(rest) = text.strip_prefix(AGENT_HISTORY_MARKER) {
-        text = rest.trim_start_matches('\n').to_string();
+    for marker in [AGENT_HISTORY_MARKER, AGENT_RESULTS_MARKER] {
+        if let Some(rest) = text.strip_prefix(marker) {
+            text = rest.trim_start_matches('\n').to_string();
+        }
     }
     if text.starts_with(COMPACTION_MARKER) {
         // App-owned compactor — manual /compact. Streams status → progress* →
@@ -2575,6 +2629,11 @@ async fn handle_staff_dispatch_tokens(
             .flatten();
 
     // ── DISPATCH ──
+    // The checks come first, so that every agent this response gives work
+    // to is known before any of them starts: each one's briefing names the
+    // others, the agents the response spawns, and those still on earlier
+    // tasks (`fleet_mission::briefing`).
+    let mut accepted: Vec<(crate::services::dispatch::Dispatch, Session)> = Vec::new();
     for d in parse_dispatches(text) {
         // Ownership check: untrusted LLM output could name another
         // user's session id. Refuse and tell staff so the pending
@@ -2625,13 +2684,33 @@ async fn handle_staff_dispatch_tokens(
                 .await;
             continue;
         }
-
-        let full_task = match &d.extra {
+        accepted.push((d, target));
+    }
+    // The mission of the turn that gave the work out: the user's request it
+    // serves, or the one whose reports the turn handled.
+    let mission = fleet_mission::turn_mission(staff_sid);
+    let request = fleet_mission::request_of(mission);
+    let spawned = spawn_members(st, staff_user_id, text).await;
+    let mut wave: Vec<fleet_mission::Member> = accepted
+        .iter()
+        .map(|(d, target)| fleet_mission::Member::of(target, &d.task))
+        .collect();
+    wave.extend(spawned.iter().cloned());
+    let team = fleet_mission::team_with(mission, wave);
+    for (d, target) in accepted {
+        let mut full_task = match &d.extra {
             Some(extra) if !extra.is_empty() => {
                 format!("{}\n\nAdditional context:\n{extra}", d.task)
             }
             _ => d.task.clone(),
         };
+        let neighbours = fleet_mission::neighbours(mission, staff_user_id, &target.project_path);
+        full_task.push_str(&fleet_mission::briefing(
+            request.as_deref(),
+            &fleet_mission::Member::of(&target, &d.task),
+            &team,
+            &neighbours,
+        ));
 
         // Persist the dispatched task as a normal user msg on the
         // target session — the agent's own chat reads like the user
@@ -2718,6 +2797,9 @@ async fn handle_staff_dispatch_tokens(
             // The staff agent asked for it.
             requester: crate::services::dispatch_exec::Requester::Agent,
         };
+        if let Some(m) = mission {
+            fleet_mission::expect(staff_sid, &run.task, m);
+        }
         tokio::spawn(async move {
             run_dispatched_task(pool, sm, rt, run).await;
         });
@@ -2730,7 +2812,10 @@ async fn handle_staff_dispatch_tokens(
     // provider's default model, ask-mode, and a kickoff first task — so the
     // agent is created and started immediately. The token itself is
     // stripped from the saved bubble by strip_all_tokens at the call site.
-    for raw in crate::services::spawn::parse_spawns(text) {
+    for (i, raw) in crate::services::spawn::parse_spawns(text)
+        .into_iter()
+        .enumerate()
+    {
         let known = crate::services::spawn::known_project_paths(&st.auth.pool, staff_user_id).await;
         let mut resolved = crate::services::spawn::resolve(&raw, &known);
         if resolved.spec.tool.is_none() {
@@ -2787,10 +2872,27 @@ async fn handle_staff_dispatch_tokens(
             continue;
         }
         if resolved.gaps.is_empty() {
+            // Its first task carries the team briefing, as a dispatched one
+            // does; the card shows the task as Fleet wrote it.
+            let mut spec = resolved.spec.clone();
+            if let (Some(task), Some(me)) = (spec.first_task.as_mut(), spawned.get(i)) {
+                let neighbours = fleet_mission::neighbours(mission, staff_user_id, &me.folder);
+                task.push_str(&fleet_mission::briefing(
+                    request.as_deref(),
+                    me,
+                    &team,
+                    &neighbours,
+                ));
+            }
+            // Its run belongs to the turn's mission too.
+            let given = spec.first_task.clone().filter(|_| mission.is_some());
+            if let (Some(m), Some(given)) = (mission, given.as_deref()) {
+                fleet_mission::expect(staff_sid, given, m);
+            }
             match crate::services::spawn::create(
                 st,
                 staff_user_id,
-                &resolved.spec,
+                &spec,
                 Some(staff_sid),
                 crate::services::dispatch_exec::Requester::Agent,
             )
@@ -2811,6 +2913,9 @@ async fn handle_staff_dispatch_tokens(
                         .await;
                 }
                 Err(e) => {
+                    if let Some(given) = given.as_deref() {
+                        fleet_mission::unexpect(staff_sid, given);
+                    }
                     emitter
                         .emit(json!({
                             "type": "spawn_form",
@@ -2895,6 +3000,35 @@ async fn handle_staff_dispatch_tokens(
                 .await;
         }
     }
+}
+
+/// The agents the `[[SPAWN]]` tokens in `text` create, as the briefings of
+/// the response's tasks name them: they join the same request. A spawn is
+/// named by its place in `text` until it exists.
+async fn spawn_members(
+    st: &AppState,
+    staff_user_id: Option<&str>,
+    text: &str,
+) -> Vec<fleet_mission::Member> {
+    let raws = crate::services::spawn::parse_spawns(text);
+    if raws.is_empty() {
+        return Vec::new();
+    }
+    let known = crate::services::spawn::known_project_paths(&st.auth.pool, staff_user_id).await;
+    raws.iter()
+        .enumerate()
+        .map(|(i, raw)| {
+            let spec = crate::services::spawn::resolve(raw, &known).spec;
+            fleet_mission::Member {
+                target_id: format!("spawn:{i}"),
+                name: spec.title.unwrap_or_else(|| "new agent".to_string()),
+                folder: spec.project_path.unwrap_or_default(),
+                task: spec
+                    .first_task
+                    .unwrap_or_else(|| crate::services::spawn::DEFAULT_KICKOFF_TASK.to_string()),
+            }
+        })
+        .collect()
 }
 
 /// Fetch the most-recent `limit` messages for `target_id` and format
@@ -3056,6 +3190,9 @@ async fn run_dispatched_task(
     rt: Arc<Supervisor>,
     run: DispatchRun,
 ) {
+    // The caller hears back once its tasks are done: every end of the run
+    // persists its `dispatch_result`, which ends the task there.
+    fleet_mission::task_started(&run.caller_sid, &run.target, &run.task, &run.task_for_card);
     // A Stop of the target from here on ends the run, also one that comes
     // before the run joins the session's queue.
     let stops_at_accept = crate::services::session_runtime::stops_of(&run.target.id);
@@ -4277,6 +4414,10 @@ async fn run_dispatched_task(
             p
         }
     };
+    // The card shows the run's start; the caller's report gets its end.
+    if success {
+        fleet_mission::record_report(&staff_sid, &target_id, &summary_text);
+    }
     persist_dispatch_result_with_path(
         &pool,
         &staff_sid,
@@ -4678,6 +4819,10 @@ async fn persist_dispatch_result_with_path(
     }
     let block = json!([block_entry]);
     persist_block_into(pool, staff_sid, &block).await;
+    // Every way a dispatched run ends comes through here: the caller's
+    // mission learns it, and hands the caller its reports once the last of
+    // its tasks is done.
+    fleet_mission::task_finished(staff_sid, target_id, success, summary);
 }
 
 async fn persist_block_into(pool: &sqlx::SqlitePool, staff_sid: &str, block: &Value) {

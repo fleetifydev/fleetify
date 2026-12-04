@@ -554,6 +554,7 @@ export function SessionToolbar({
             unambiguously a Git clone, otherwise we trust the
             currently-selected tab (so even before a pick lands the
             label tracks the user's intent). ── */}
+      <span style={CHIP_ANCHOR}>
       <Chip
         active={sourceMenuOpen}
         chevron
@@ -601,6 +602,7 @@ export function SessionToolbar({
             </>
           );
         })()}
+      </Chip>
         {sourceMenuOpen && (
           <Menu width={340} padding={0}>
             {/* Tab strip — Local / Git / Remote. Sits flush against
@@ -710,7 +712,7 @@ export function SessionToolbar({
             )}
           </Menu>
         )}
-      </Chip>
+      </span>
 
       {/* ── Folder / Repo readout — what the second chip shows
             depends on which source tab the user has active:
@@ -1168,6 +1170,7 @@ export function SessionToolbar({
                     ? "Loading previous conversations…"
                     : "No previous Claude conversations on this folder";
         return (
+          <span style={CHIP_ANCHOR}>
           <Chip
             active={openMenu === "history" || isResumed}
             disabled={disabled}
@@ -1211,6 +1214,7 @@ export function SessionToolbar({
                 )}
               </>
             )}
+          </Chip>
             {openMenu === "history" && (() => {
               // Per-account counts + a stable colour key, computed once on
               // open so the filter chips don't re-flicker as the user types.
@@ -1441,7 +1445,7 @@ export function SessionToolbar({
               </Menu>
               );
             })()}
-          </Chip>
+          </span>
         );
       })()}
 
@@ -1746,6 +1750,16 @@ function formatRelative(iso: string): string {
   return `${Math.floor(sec / (86400 * 365))}y`;
 }
 
+/* Wraps a Chip and its Menu so the menu can anchor to the chip
+   (Menu is absolutely positioned) without being nested inside the
+   Chip's <button>: interactive content inside a <button> is invalid
+   HTML and React warns about it. */
+const CHIP_ANCHOR: React.CSSProperties = {
+  position: "relative",
+  display: "inline-flex",
+  flexShrink: 0,
+};
+
 function Menu({ children, width, padding }: {
   children: React.ReactNode;
   width?: number;
@@ -1776,10 +1790,9 @@ function Menu({ children, width, padding }: {
       background: "var(--popover, #0D0D0D)",
       border: "1px solid var(--c-brd, rgba(255,255,255,0.06))",
       borderRadius: 8,
-      // The menu renders INSIDE the Chip's <button>, and buttons default to
-      // `text-align: center` — which every descendant inherits. That is why
-      // popover rows each had to re-declare `textAlign: "left"`, and why any
-      // row that forgot came out centred. Reset it once, here.
+      // Menus used to render inside the Chip's <button> and inherit its
+      // centred text. They are siblings now (see CHIP_ANCHOR), but the
+      // explicit left alignment stays so rows never depend on the parent.
       textAlign: "left",
       padding: padding ?? 4,
       boxShadow: "0 -14px 36px rgba(0,0,0,0.35)",
@@ -1788,16 +1801,11 @@ function Menu({ children, width, padding }: {
       fontFamily: "var(--font-sans)",
       animation: "fleet-popover-up 0.14s ease-out both",
     }}
-    // Stop BOTH click and mousedown from reaching the parent Chip
-    // <button>. Without mousedown isolation, inputs inside the
-    // popover can't receive focus — the Chip's own
-    // onMouseDown={preventDefault()} (added so chips don't steal
-    // focus from the chat textarea) fires on the bubble path and
-    // cancels the default focus action on whatever was clicked
-    // inside. Result: clicks landed but the URL input never
-    // accepted text. Stopping mousedown here keeps the focus-
-    // stealing fix on chip clicks while letting popover form
-    // controls work normally.
+    // Keep popover clicks and mousedowns from bubbling into the
+    // toolbar. The menu is no longer inside the Chip's <button>, so
+    // the Chip's onMouseDown={preventDefault()} can't cancel focus on
+    // inputs in here any more; the isolation stays as a guard for any
+    // ancestor handler.
     onClick={e => e.stopPropagation()}
     onMouseDown={e => e.stopPropagation()}
     >

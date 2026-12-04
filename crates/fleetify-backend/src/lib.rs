@@ -513,6 +513,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         .install_driver(Arc::new(services::session_runtime::ChatTurnDriver::new(
             state.clone(),
         )));
+    // A mission's reports reach its caller as a send of the backend's own,
+    // through the runtime (`fleet_mission`).
+    services::fleet_mission::use_runtime(&state.session_rt);
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
     // Pin the loopback URL the spawned MCP sidecars (and the in-process

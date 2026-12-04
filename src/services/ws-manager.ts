@@ -4,7 +4,7 @@ import { errorType } from "@/lib/log";
 import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
 import { visibleSessionIds } from "@/lib/session-eviction";
 import { parseStoredMessages } from "@/lib/session-messages";
-import { agentHistoryStub } from "@/lib/agent-history";
+import { agentHistoryStub, agentResultsStub } from "@/lib/agent-history";
 import {
   useChatStore,
   pushChatAuthRequired,
@@ -2088,6 +2088,38 @@ class WSManager {
           content: [{ type: "text", text: agentHistoryStub(data.session_ids ?? []) }],
           timestamp: new Date().toISOString(),
         });
+        break;
+      }
+      case "agent_results_injected": {
+        // Every agent the session gave work to for one request is done, and
+        // the backend starts the session's turn with their reports itself:
+        // nobody typed it. The chat notes it in one line, as it shows the
+        // stored message once it is fetched (`AgentResultsNote`), and the
+        // turn streams like any other. It may come right after a turn of the
+        // user's, or start from idle.
+        this.touch(sessionId);
+        this.flushDelta(sessionId);
+        this.flushThinking(sessionId);
+        this.flushCitations(sessionId);
+        const before = useChatStore.getState().sessions[sessionId];
+        if (before && before.contentSoFar.length > 0) {
+          store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), before.contentSoFar);
+        }
+        store.addMessage(sessionId, {
+          id: `agent-results-${crypto.randomUUID()}`,
+          role: "user",
+          content: [{
+            type: "text",
+            text: agentResultsStub(data.count ?? 0, data.request ?? null),
+          }],
+          timestamp: new Date().toISOString(),
+        });
+        if (before?.isStreaming) {
+          store.continueStreaming(sessionId);
+        } else {
+          store.resetContent(sessionId);
+          store.setIsStreaming(sessionId, true);
+        }
         break;
       }
       case "dispatch_result": {

@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::routers::AppState;
 use crate::services::auto_planner::PlanDispatch;
 use crate::services::dispatch_exec::{
-    dispatch_one, read_dispatch_outcome, DispatchSpec, Requester,
+    dispatch_one_in_team, read_dispatch_outcome, DispatchSpec, Requester,
 };
 
 /// Keep at most this many batches; evict the oldest (by `created_at`) over cap.
@@ -165,12 +165,17 @@ fn set_title(batch_id: &str, index: usize, title: &str) {
 /// permission clamp's included, marks that dispatch `Failed` without
 /// stopping the others (partial success). Returns the batch id immediately;
 /// the per-dispatch tasks update status as they progress.
+/// The batch is one request of the user's, `mission`, and `team` is the
+/// agents on its tasks: each task's briefing names the others, and their
+/// reports go to the caller together (`fleet_mission`).
 pub fn start_batch(
     st: AppState,
     user_id: Option<&str>,
     caller_session_id: &str,
     dispatches: Vec<PlanDispatch>,
     requester: Requester,
+    team: Vec<crate::services::fleet_mission::Member>,
+    mission: Option<u64>,
 ) -> String {
     let seed: Vec<DispatchState> = dispatches
         .iter()
@@ -182,6 +187,7 @@ pub fn start_batch(
         let bid = batch_id.clone();
         let caller = caller_session_id.to_string();
         let st = st.clone();
+        let team = team.clone();
         let spec = DispatchSpec {
             agent_ref: d.target_id.clone(),
             task: d.task.clone(),
@@ -190,7 +196,7 @@ pub fn start_batch(
             set_status(&bid, idx, DispatchStatus::Running, "", "");
             // `User` when the user approved the plan; `Agent` when the hub
             // fired it unseen, clamped against the Staff Agent.
-            match dispatch_one(&st, &caller, &spec, requester).await {
+            match dispatch_one_in_team(&st, &caller, &spec, requester, &team, mission).await {
                 Ok((target, join)) => {
                     set_title(&bid, idx, &target.title);
                     // Wait for the bridge run to finish, then read its outcome

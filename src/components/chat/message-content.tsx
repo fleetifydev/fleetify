@@ -17,7 +17,7 @@ import { CliLoginCard } from "./cli-login-card";
 import { SpawnFormCard } from "./spawn-form-card";
 import { ChatError } from "./chat-error";
 import { LogoMark } from "@/components/brand/logo-mark";
-import { ChevronRight, Copy, Check, ArrowRightLeft, CheckCircle2, AlertCircle, Terminal, FileText, Globe, Search, Cpu, CheckSquare, FolderSearch, Pencil, Wrench, Brain, MoveHorizontal, Trash2, FolderOpen, Download, Code2, BarChart2, BookOpen, Image, CornerDownLeft, Send, Bookmark, BookmarkCheck, RotateCcw, X, Clock, ArrowUp, Database, Server } from "lucide-react";
+import { ChevronRight, Copy, Check, ArrowRightLeft, CheckCircle2, AlertCircle, Terminal, FileText, Globe, Search, Cpu, CheckSquare, FolderSearch, Pencil, Wrench, Brain, MoveHorizontal, Trash2, FolderOpen, Download, Code2, BarChart2, BookOpen, Image, CornerDownLeft, Send, Bookmark, BookmarkCheck, RotateCcw, X, Clock, ArrowUp, Database, Inbox, Server } from "lucide-react";
 import { createSessionMemory, backendFetch } from "@/lib/api";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
@@ -32,7 +32,7 @@ import { folderName } from "@/lib/utils";
 import { humanizeToolName, parseServerTool } from "@/lib/tool-names";
 import { useServerNames } from "@/stores/remote-store";
 import { resolveInsideFolders } from "@/lib/path-scope";
-import { agentHistoryCount, agentHistoryNote } from "@/lib/agent-history";
+import { agentHistoryCount, agentHistoryNote, agentResultsCount, agentResultsNote, agentResultsRequest } from "@/lib/agent-history";
 import { knownMentionAt, mentionNames } from "@/lib/mentions";
 
 /* ── Shiki-backed highlighter hook ──
@@ -3427,11 +3427,30 @@ function AgentHistoryNote({ count }: { count: number }) {
   );
 }
 
+/** The reports of the agents a session gave work to, which the backend
+ *  handed it in a turn of its own, as the chat shows them: one quiet line.
+ *  The reports themselves are on their result cards above. */
+function AgentResultsNote({ count, request }: { count: number; request: string | null }) {
+  return (
+    <div className="fade-in" style={{
+      margin: "-6px 0 14px",
+      display: "flex", alignItems: "center", gap: 6,
+      fontSize: 11.5, color: "var(--c-ghost)",
+    }}>
+      <Inbox size={11} strokeWidth={2} />
+      <span>{agentResultsNote(count, request)}</span>
+    </div>
+  );
+}
+
 function MessageContentInner({ message, msgRef }: { message: ChatMessage; msgRef?: React.RefObject<HTMLDivElement | null> }) {
   if (message.role === "user") {
     const firstText = message.content.find(b => b.type === "text") as { text?: string } | undefined;
-    const count = agentHistoryCount(firstText?.text ?? "");
+    const text = firstText?.text ?? "";
+    const count = agentHistoryCount(text);
     if (count !== null) return <AgentHistoryNote count={count} />;
+    const reports = agentResultsCount(text);
+    if (reports !== null) return <AgentResultsNote count={reports} request={agentResultsRequest(text)} />;
   }
   // Compact-summary card short-circuit. The backend persists the
   // summary as a normal assistant row, but the body opens with the

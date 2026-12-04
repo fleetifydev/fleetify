@@ -459,6 +459,16 @@ export interface WSAgentContextInjected {
   continues?: boolean;
 }
 
+/** Every agent the session gave work to for one request is done: the
+ *  backend starts the session's turn with their reports itself. */
+export interface WSAgentResultsInjected {
+  type: "agent_results_injected";
+  /** How many reports the turn hands over. */
+  count: number;
+  /** The request they answer, when the backend has it. */
+  request?: string | null;
+}
+
 export interface WSError {
   type: "error";
   error: string;
@@ -909,6 +919,7 @@ export type WSServerMessage =
   | WSDispatchResult
   | WSDispatchIncoming
   | WSAgentContextInjected
+  | WSAgentResultsInjected
   | WSDispatchStream
   | WSDispatchProgress
   | WSPermissionRequest

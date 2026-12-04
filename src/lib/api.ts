@@ -1303,12 +1303,14 @@ export async function planFleet(goal: string): Promise<{ dispatches: PlanDispatc
  *  plan is built from titles and folders agents chose. */
 export async function delegateFleet(
   dispatches: PlanDispatch[],
-  opts: { approved?: boolean } = {},
+  opts: { approved?: boolean; goal?: string } = {},
 ): Promise<{ batch_id: string; dispatches: BatchDispatch[] }> {
   const res = await apiFetch(`${API_BASE}/fleet/delegate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dispatches, approved: !!opts.approved }),
+    // `goal`: the user's request the batch serves, which its agents are told
+    // and Fleet answers once they all report back.
+    body: JSON.stringify({ dispatches, approved: !!opts.approved, ...(opts.goal ? { goal: opts.goal } : {}) }),
   });
   if (!res.ok) throw new Error(`Fleet delegate failed: ${res.status}`);
   return res.json();
