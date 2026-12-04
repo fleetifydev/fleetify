@@ -50,23 +50,41 @@ The installers ship the four `fleet-*-mcp` sidecars next to `fleetify-app`
 ## A chat turn, end to end
 
 ```
-React renderer  ──WS {send}──▶  chat router  ──match session.tool──▶  AnyBridge
-   ▲                               (routers/chat.rs)                    │
-   │                                                                    │ send_message()
-   │                                                                    ▼
-   │                                          transport (ACP / stdio / PTY / HTTP)
-   │                                                                    │
-   └──WS {message_delta, tool_*, cost, …}◀── BridgeEvent stream ◀───────┘
+React renderer  ──WS {send}──▶  connection (routers/chat_conn.rs)
+   ▲                                │ command
+   │                                ▼
+   │                       session runtime: the session's actor runs the turn
+   │                       (crates/fleetify-session-runtime)
+   │                                │
+   │                                ▼
+   │                       chat router  ──match session.tool──▶  AnyBridge
+   │                       (routers/chat.rs)                        │ send_message()
+   │                                                                ▼
+   │                                      transport (ACP / stdio / PTY / HTTP)
+   │                                                                │
+   └──WS {message_delta, tool_*, cost, …}◀── event log ◀── BridgeEvent stream
 ```
 
-1. The renderer sends `{ type: "send", session_id, message }` over the multiplexed
-   WebSocket.
-2. The **chat router** selects a **bridge** from the session's `tool` (provider
+1. The renderer sends `{ type: "send", session_id, message, command_id, expires_at }`
+   over the multiplexed WebSocket.
+2. The **connection** hands it to the **session runtime** as a command. The
+   session's actor runs the turn; connections only subscribe and send commands. A
+   command sent again with the same ID runs once, and one past its expiry is
+   refused.
+3. The **chat router** selects a **bridge** from the session's `tool` (provider
    id) and calls `send_message`.
-3. The **bridge** drives the provider over its transport and yields a stream of
+4. The **bridge** drives the provider over its transport and yields a stream of
    `BridgeEvent`s.
-4. Each event is serialized to a WS message and streamed back; the renderer
-   accumulates them into the chat message.
+5. The actor appends each event to the session's **event log** and sends it, with
+   its position (`seq`), to every connection that follows the session; the
+   renderer accumulates them into the chat message.
+
+A turn belongs to the session's actor, not to the socket, so a closed socket ends
+nothing. A window that reconnects names the last position it has and gets what
+came after it; a window that reloads gets the turn in flight replayed from its
+start. Stop ends the turn, and a turn cut short by a restart says so in the
+session. [AGENT_BRIDGES.md](AGENT_BRIDGES.md#3-the-websocket-protocol) has the
+protocol.
 
 Providers, models, MCP servers, and routing are all layered on top of this spine.
 
@@ -81,7 +99,12 @@ The sessions database, `fleet.db`, is always in this folder, never in the
 working directory. A no-auth run (`FLEETIFY_NOAUTH=1`) that doesn't set
 `FLEETIFY_HOME` uses `fleet-noauth.db` here instead, which keeps the stub
 user's sessions out of the signed-in user's database
-([RUNNING.md](RUNNING.md#environment) has the rule). Provider
+([RUNNING.md](RUNNING.md#environment) has the rule). Beside it,
+`fleet-runtime.db` is the session runtime's event log: the events of each
+session's latest turns, kept so a window can resume
+(`fleet-noauth-runtime.db` for a no-auth run on the shared home). A log file
+that can't be opened is set aside as `<file>.corrupt-<unix seconds>` and a
+fresh one is started. Provider
 API keys are **not** here: they live in the OS keychain. MCP servers' OAuth
 tokens and plugins' secret values do live here, in `mcp_secrets.json` and
 `plugin_secrets.json`.

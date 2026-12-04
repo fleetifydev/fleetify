@@ -225,8 +225,10 @@ again), a Codex permissions grant in the same folder, a Codex patch with the sam
 types and renames,
 an ACP call with the same `rawInput` (less descriptions and timeouts when the call is a command:
 for an MCP tool a description is often the content), or, for a call on paths (read, edit, delete,
-move, search) with no `rawInput`, the same locations. It never covers a tool or a protocol method on its own. The backend keeps the key with
-the pending request and records that key; the reply carries no tool name.
+move, search) with no `rawInput`, the same locations. It never covers a tool or a protocol method on its own. The session runtime keeps the key
+with the open prompt (its `auto_key`), and the prompt's frame carries it as `always_key`. An "Always
+allow" reply echoes that key with the prompt's ID and digest, and the runtime records it only when it
+is the prompt's own key, so a reply can't widen what it covers.
 
 A call can be always-allowed (`can_always_allow`) only when its bridge's parser built such a
 precise key. A name that is only an ACP kind or a Codex approval method neither allows nor rules it

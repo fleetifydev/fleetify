@@ -16,7 +16,6 @@ pub mod cursor;
 pub mod github_copilot;
 pub mod grok_cli;
 pub mod hermes;
-pub mod interactive;
 pub mod kimi;
 pub mod openai;
 pub mod openai_compat;

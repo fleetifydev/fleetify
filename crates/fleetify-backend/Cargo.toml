@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 fleetify-core = { workspace = true, features = ["tokio", "tls"] }
+fleetify-session-runtime.workspace = true
 tokio.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 axum.workspace = true
@@ -104,6 +105,7 @@ winreg = "0.55"
 test-util = []
 
 [dev-dependencies]
+fleetify-session-runtime = { workspace = true, features = ["test-util"] }
 # The same crate, plus `git::trap` for the tests that check the backend's git
 # calls, and the guard that keeps the tests' helper runs out of the
 # developer's own Fleetify home (`fleetify_core::helper_cwd`).

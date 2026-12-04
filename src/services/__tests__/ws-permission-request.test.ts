@@ -6,8 +6,10 @@ import { useChatStore } from "@/stores/chat-store";
 
 // The backend reads what a permission prompt approves (the command, path or
 // raw input), sends the tool's whole input along, and says whether one
-// "Always allow" can be scoped to it. An "Always allow" reply records the
-// backend's own key for that request, so the reply names no tool.
+// "Always allow" can be scoped to it. An "Always allow" reply echoes the key
+// its prompt's frame carried, with the prompt's digest, and the backend
+// records it only when it is that prompt's own key, so the reply names no
+// tool of its own.
 
 type Internals = {
   handleEvent: (s: string, e: MessageEvent) => void;
@@ -93,9 +95,33 @@ describe("sendPermissionResponse", () => {
     const spy = vi.spyOn(internals, "_sendOrQueue").mockImplementation((p) => {
       sent.push(p);
     });
+    // The prompt as its frame showed it: the answer echoes its digest and,
+    // for "Always allow", its key.
+    internals.handleEvent("sess-3", {
+      data: JSON.stringify({
+        type: "tool_permission_request",
+        session_id: "sess-3",
+        id: "req-3",
+        digest: "digest-3",
+        tool_name: "Bash",
+        command: "ls",
+        can_always_allow: true,
+        always_key: '["Bash","ls"]',
+      }),
+    } as MessageEvent);
     await wsManager.sendPermissionResponse("sess-3", "req-3", true, true);
     expect(sent).toEqual([
-      { type: "permission_response", session_id: "sess-3", id: "req-3", approved: true, always: true },
+      {
+        type: "permission_response",
+        session_id: "sess-3",
+        id: "req-3",
+        approved: true,
+        always: true,
+        digest: "digest-3",
+        always_key: '["Bash","ls"]',
+        command_id: expect.any(String),
+        expires_at: expect.any(Number),
+      },
     ]);
     spy.mockRestore();
   });
