@@ -77,28 +77,41 @@ interface UsageState {
 }
 
 const KEY = "fleet:usage:v1";
-type Kept = Pick<UsageState, "billing" | "accounts" | "accountOf" | "auth" | "defaults" | "context" | "routed" | "turns" | "env">;
+type Kept = Pick<UsageState, "billing" | "accounts" | "accountOf" | "auth" | "defaults" | "context" | "turns" | "env">;
 function load(): Kept {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const v = JSON.parse(raw);
-      return { billing: v.billing ?? {}, accounts: v.accounts ?? {}, accountOf: v.accountOf ?? {}, auth: v.auth ?? {}, defaults: v.defaults ?? {}, context: v.context ?? {}, routed: v.routed ?? {}, turns: v.turns ?? {}, env: v.env ?? {} };
+      return { billing: v.billing ?? {}, accounts: v.accounts ?? {}, accountOf: v.accountOf ?? {}, auth: v.auth ?? {}, defaults: v.defaults ?? {}, context: v.context ?? {}, turns: v.turns ?? {}, env: v.env ?? {} };
     }
   } catch { /* fresh */ }
-  return { billing: {}, accounts: {}, accountOf: {}, auth: {}, defaults: {}, context: {}, routed: {}, turns: {}, env: {} };
+  return { billing: {}, accounts: {}, accountOf: {}, auth: {}, defaults: {}, context: {}, turns: {}, env: {} };
 }
 let saveTimer = 0;
 function save(s: UsageState) {
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ billing: s.billing, accounts: s.accounts, accountOf: s.accountOf, auth: s.auth, defaults: s.defaults, context: s.context, routed: s.routed, turns: s.turns, env: s.env })); } catch { /* not kept */ }
+    try { localStorage.setItem(KEY, JSON.stringify({ billing: s.billing, accounts: s.accounts, accountOf: s.accountOf, auth: s.auth, defaults: s.defaults, context: s.context, turns: s.turns, env: s.env })); } catch { /* not kept */ }
   }, 300);
+}
+
+// Auto routes are kept apart from the usage snapshot: they are only display
+// text (agent, model, effort), and keeping them out of that write leaves it
+// as it was.
+const ROUTED_KEY = "fleet:usage:routed:v1";
+function loadRouted(): Record<string, RoutedTurn> {
+  try {
+    const v = JSON.parse(localStorage.getItem(ROUTED_KEY) ?? "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch { return {}; }
+}
+function saveRouted(routed: Record<string, RoutedTurn>) {
+  try { localStorage.setItem(ROUTED_KEY, JSON.stringify(routed)); } catch { /* not kept */ }
 }
 
 const num = (x: unknown) => (typeof x === "number" && isFinite(x) ? x : null);
 
-/** What a session runs with, as its agent reported on starting. */
 /** One Auto turn's route: the agent and model it ran on, and its effort.
  *  `effort` is what the agent really got (null: no effort sent, the agent's
  *  own default), which can be below what the session asked for. */
@@ -118,6 +131,7 @@ export function routedOf(d: Record<string, unknown>, now = Date.now()): RoutedTu
   return { agent, model, effort: str(d.effort), requested: str(d.requested_effort), at: now };
 }
 
+/** What a session runs with, as its agent reported on starting. */
 export interface SessionEnv {
   version: string | null;
   permissionMode: string | null;
@@ -198,6 +212,7 @@ export function liveOf(kind: string, d: Record<string, unknown>, now = Date.now(
 let authLoading: Promise<void> | null = null;
 export const useUsageStore = create<UsageState>((set, get) => ({
   ...load(),
+  routed: loadRouted(),
   loadAuth: () => {
     authLoading ??= fetchAccountAuth().then(rows => {
       if (!rows.length) return;
@@ -245,7 +260,7 @@ export const useUsageStore = create<UsageState>((set, get) => ({
     const r = routedOf(d as Record<string, unknown>);
     if (!r) return;
     set(s => ({ routed: { ...s.routed, [sessionId]: r } }));
-    save(get());
+    saveRouted(get().routed);
   },
   ingest: (sessionId, { provider, account }, ev) => {
     const key = `${provider}:${account}`;
