@@ -61,6 +61,9 @@ export const compactionOptimisticId = (sessionId: string) =>
  *  Only `send` draws a bubble of its own, so only it records here. Any later
  *  send for the session replaces or drops the record: a refusal always
  *  answers the newest one. */
+/** A frame that puts a permission prompt on the session's card. */
+type PermissionFrame = Extract<WSServerMessage, { type: "tool_permission_request" | "permission_request" }>;
+
 const lastSends = new Map<string, { optimisticId: string; text: string; attachments?: Attachment[] }>();
 
 /** What the chat says about a refused send: what is true of the session,
@@ -246,6 +249,11 @@ class WSManager {
    *  shown for. A permission prompt that can be always-allowed also keeps
    *  its always-allow key, which an "Always allow" answer names. */
   private digests = new Map<string, { sessionId: string; digest: string; alwaysKey?: string }>();
+  /** Per session, the permission frames waiting behind the card shown, in
+   *  the order they came. A session's turn can ask again before its first
+   *  question is answered (a server call and the agent's own tool, say):
+   *  each waits its turn instead of hiding the one on screen. */
+  private promptQueue = new Map<string, PermissionFrame[]>();
   /** Per session, the send whose turn the streaming view waits for. A send
    *  refused, expired or cancelled ends that wait. */
   private awaitedSends = new Map<string, string>();
@@ -889,6 +897,7 @@ class WSManager {
     store.setCursorQuestion(sid, null);
     store.setCursorPlan(sid, null);
     store.setAskQuestion(sid, null);
+    this.promptQueue.delete(sid);
     for (const [id, entry] of Array.from(this.digests)) {
       if (entry.sessionId === sid) this.digests.delete(id);
     }
@@ -1096,9 +1105,13 @@ class WSManager {
         const store = useChatStore.getState();
         const s = store.sessions[sid];
         let closed = false;
+        // A queued prompt closes before it was shown.
+        this.dropQueuedPrompt(sid, data.id);
+        let next = false;
         if (s?.permissionRequest?.id === data.id) {
           store.setPermissionRequest(sid, null);
           closed = true;
+          next = this.showNextPrompt(sid);
         }
         if (s?.cursorQuestion?.id === data.id) {
           store.setCursorQuestion(sid, null);
@@ -1112,7 +1125,11 @@ class WSManager {
           store.setAskQuestion(sid, null);
           closed = true;
         }
-        if (closed) useAppStore.getState().updateSession(sid, { status: "running" });
+        // A prompt Stop or the turn's end closed leaves no turn running; the
+        // status stream says what the session is now.
+        if (closed && !next && !data.cancelled) {
+          useAppStore.getState().updateSession(sid, { status: "running" });
+        }
         return true;
       }
       case "runtime_state":
@@ -1137,6 +1154,119 @@ class WSManager {
       digest,
       ...(typeof alwaysKey === "string" && alwaysKey ? { alwaysKey } : {}),
     });
+  }
+
+  /** Shows a permission frame, or queues it when the card shows another
+   *  prompt. A frame for the prompt shown or queued already (replay sends
+   *  frames again) takes its place. */
+  private offerPermissionPrompt(sid: string, data: PermissionFrame) {
+    const shown = useChatStore.getState().sessions[sid]?.permissionRequest?.id;
+    if (shown && shown !== data.id) {
+      this.noteDigest(
+        sid, data.id, data.digest,
+        data.type === "tool_permission_request" ? data.always_key : undefined,
+      );
+      const queue = this.promptQueue.get(sid) ?? [];
+      const at = queue.findIndex((f) => f.id === data.id);
+      if (at >= 0) queue[at] = data;
+      else queue.push(data);
+      this.promptQueue.set(sid, queue);
+      return;
+    }
+    this.dropQueuedPrompt(sid, data.id);
+    this.showPermissionPrompt(sid, data);
+  }
+
+  /** Shows the session's next queued permission frame, if it has one.
+   *  Returns whether it did. */
+  private showNextPrompt(sid: string): boolean {
+    const queue = this.promptQueue.get(sid);
+    const next = queue?.shift();
+    if (!queue?.length) this.promptQueue.delete(sid);
+    if (!next) return false;
+    this.showPermissionPrompt(sid, next);
+    return true;
+  }
+
+  /** Takes prompt `id` out of the session's queue. */
+  private dropQueuedPrompt(sid: string, id: string) {
+    const queue = this.promptQueue.get(sid);
+    if (!queue) return;
+    const left = queue.filter((f) => f.id !== id);
+    if (left.length) this.promptQueue.set(sid, left);
+    else this.promptQueue.delete(sid);
+  }
+
+  /** Puts a permission frame on the session's card. */
+  private showPermissionPrompt(sessionId: string, data: PermissionFrame) {
+    const store = useChatStore.getState();
+    switch (data.type) {
+      case "tool_permission_request": {
+        this.noteDigest(sessionId, data.id, data.digest, data.always_key);
+        store.setPermissionRequest(sessionId, {
+          id: data.id,
+          tool_name: data.tool_name,
+          tool_description: data.tool_description ?? undefined,
+          command: data.command,
+          server: data.server,
+          input: data.input,
+          can_always_allow: typeof data.can_always_allow === "boolean" ? data.can_always_allow : undefined,
+        });
+        useAppStore.getState().updateSession(sessionId, { status: "waiting" });
+        break;
+      }
+      case "permission_request": {
+        // Agentic loop (HTTP-provider sessions running through
+        // `drive_agentic_loop`) is asking the user. Reuse the same
+        // PermissionRequest store entry + dialog component the CLI MCP
+        // flow uses — just synthesise the `command` and description from
+        // the tool name + input. The user's reply goes back through
+        // `sendPermissionResponse` with the same `id`, and the backend
+        // routes it to `AgenticBridgeRunner::resolve_permission` first
+        // before falling through to the CLI PermissionSession.
+        const input = (data.input ?? {}) as Record<string, unknown>;
+        // An attached server's tool (`server_<slug>__<tool>`) reads as its
+        // local counterpart; the server is told apart by the card.
+        const serverTool = parseServerTool(data.tool_name);
+        const tool = serverTool?.tool ?? data.tool_name;
+        const command =
+          tool === "run_command"
+            ? (typeof input.command === "string" ? input.command : "")
+            : tool === "edit_file"
+              ? `edit ${input.path ?? "?"}`
+              : tool === "write_file"
+                ? `write ${input.path ?? "?"} (${
+                    typeof input.content === "string" ? (input.content as string).length : 0
+                  } bytes)`
+                : `${data.tool_name}(${JSON.stringify(input)})`;
+        // The request carries only the tool's name: the server is the one
+        // this session attached under the slug.
+        const { attachments } = useRemoteStore.getState();
+        const attached = serverTool
+          ? attachments[sessionId]?.find((a) => a.slug === serverTool.slug)
+          : undefined;
+        const server = data.server
+          ?? (attached ? { connection_id: attached.connection_id, name: attached.name, policy: attached.policy } : undefined);
+        const desc = agenticToolDescription(
+          data.tool_name as string,
+          (slug) => server?.name ?? serverNameFor(attachments, slug, sessionId),
+        );
+        this.noteDigest(sessionId, data.id, data.digest);
+        store.setPermissionRequest(sessionId, {
+          id: data.id,
+          tool_name: data.tool_name,
+          tool_description: desc,
+          command,
+          server,
+          input,
+          // The agentic runner answers each request once: an "Always allow"
+          // reply would record nothing.
+          can_always_allow: false,
+        });
+        useAppStore.getState().updateSession(sessionId, { status: "waiting" });
+        break;
+      }
+    }
   }
 
   /** The digest the answer to `promptId` echoes, as a frame field. */
@@ -2077,20 +2207,11 @@ class WSManager {
         });
         break;
       }
-      case "tool_permission_request": {
-        this.noteDigest(sessionId, data.id, data.digest, data.always_key);
-        store.setPermissionRequest(sessionId, {
-          id: data.id,
-          tool_name: data.tool_name,
-          tool_description: data.tool_description ?? undefined,
-          command: data.command,
-          server: data.server,
-          input: data.input,
-          can_always_allow: typeof data.can_always_allow === "boolean" ? data.can_always_allow : undefined,
-        });
-        useAppStore.getState().updateSession(sessionId, { status: "waiting" });
+      case "tool_permission_request":
+      case "permission_request":
+        // Shown, or queued behind the prompt on the card.
+        this.offerPermissionPrompt(sessionId, data);
         break;
-      }
       case "cursor_ask_question": {
         // Cursor's blocking `cursor/ask_question` — surface a multiple-choice
         // card; `sendQuestionResponse` round-trips the chosen option ids.
@@ -2130,57 +2251,6 @@ class WSManager {
         useAppStore.getState().updateSession(sessionId, { status: "waiting" });
         break;
       }
-      case "permission_request": {
-        // Agentic loop (HTTP-provider sessions running through
-        // `drive_agentic_loop`) is asking the user. Reuse the same
-        // PermissionRequest store entry + dialog component the CLI MCP
-        // flow uses — just synthesise the `command` and description from
-        // the tool name + input. The user's reply goes back through
-        // `sendPermissionResponse` with the same `id`, and the backend
-        // routes it to `AgenticBridgeRunner::resolve_permission` first
-        // before falling through to the CLI PermissionSession.
-        const input = (data.input ?? {}) as Record<string, unknown>;
-        // An attached server's tool (`server_<slug>__<tool>`) reads as its
-        // local counterpart; the server is told apart by the card.
-        const serverTool = parseServerTool(data.tool_name);
-        const tool = serverTool?.tool ?? data.tool_name;
-        const command =
-          tool === "run_command"
-            ? (typeof input.command === "string" ? input.command : "")
-            : tool === "edit_file"
-              ? `edit ${input.path ?? "?"}`
-              : tool === "write_file"
-                ? `write ${input.path ?? "?"} (${
-                    typeof input.content === "string" ? (input.content as string).length : 0
-                  } bytes)`
-                : `${data.tool_name}(${JSON.stringify(input)})`;
-        // The request carries only the tool's name: the server is the one
-        // this session attached under the slug.
-        const { attachments } = useRemoteStore.getState();
-        const attached = serverTool
-          ? attachments[sessionId]?.find((a) => a.slug === serverTool.slug)
-          : undefined;
-        const server = data.server
-          ?? (attached ? { connection_id: attached.connection_id, name: attached.name, policy: attached.policy } : undefined);
-        const desc = agenticToolDescription(
-          data.tool_name as string,
-          (slug) => server?.name ?? serverNameFor(attachments, slug, sessionId),
-        );
-        this.noteDigest(sessionId, data.id, data.digest);
-        store.setPermissionRequest(sessionId, {
-          id: data.id,
-          tool_name: data.tool_name,
-          tool_description: desc,
-          command,
-          server,
-          input,
-          // The agentic runner answers each request once: an "Always allow"
-          // reply would record nothing.
-          can_always_allow: false,
-        });
-        useAppStore.getState().updateSession(sessionId, { status: "waiting" });
-        break;
-      }
       case "dispatch_permission_request": {
         // Dispatched agent is asking the user from the staff chat. Surface
         // it as an inline card in the chat feed — the feed stays scrollable
@@ -2211,7 +2281,9 @@ class WSManager {
         const current = useChatStore.getState().sessions[sessionId];
         if (current?.permissionRequest?.id === data.request_id) {
           store.setPermissionRequest(sessionId, null);
-          useAppStore.getState().updateSession(sessionId, { status: "running" });
+          if (!this.showNextPrompt(sessionId)) {
+            useAppStore.getState().updateSession(sessionId, { status: "running" });
+          }
         }
         break;
       }
@@ -2929,13 +3001,17 @@ class WSManager {
     always: boolean,
   ) {
     if (isDemo(sessionId)) { useChatStore.getState().setPermissionRequest(sessionId, null); demoAct(sessionId, approved ? "answer" : "stop"); return; }
+    const answerFields = this.takeAnswerFields(id, approved && always);
     useChatStore.getState().setPermissionRequest(sessionId, null);
-    useAppStore.getState().updateSession(sessionId, { status: "running" });
+    this.dropQueuedPrompt(sessionId, id);
+    if (!this.showNextPrompt(sessionId)) {
+      useAppStore.getState().updateSession(sessionId, { status: "running" });
+    }
     this.command({
       type: "permission_response",
       session_id: sessionId,
       id, approved, always,
-      ...this.takeAnswerFields(id, approved && always),
+      ...answerFields,
     }, CONTROL_TTL_MS);
   }
 
@@ -3085,6 +3161,7 @@ class WSManager {
     this.pending.drop(sessionId);
     this.awaitedSends.delete(sessionId);
     this.unconfirmedSends.delete(sessionId);
+    this.promptQueue.delete(sessionId);
     for (const [id, entry] of Array.from(this.digests)) {
       if (entry.sessionId === sessionId) this.digests.delete(id);
     }
