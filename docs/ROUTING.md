@@ -299,14 +299,52 @@ and whether it reasons. OpenRouter isn't a candidate of its own.
 
 | Active router | How it picks |
 |---|---|
-| `builtin` | The task's complexity (`intent`) sets a point on the candidates' price ladder (Trivial cheapest … Complex dearest, a reasoning model for Complex), among the CLI agents when there are any. Never fails while there is a candidate. |
+| `builtin` | The task's complexity (`intent`) sets a point on the candidates' price ladder (Trivial cheapest … Complex dearest, a reasoning model for Complex), among the CLI agents when there are any. Fleet's track record then moves the pick to a model near that rung whose turns went clearly better (below). Never fails while there is a candidate. |
 | `notdiamond` | `NotDiamondRouter::select` over the candidates' `(provider, model)` pairs in Not Diamond's names (dotted versions for the newer Claudes). |
-| `openrouter`, `requesty`, `litellm` | A probe (`decision::probe`: one output token) of the router's own routing model names `vendor/model` in the response's `model` field. The routing model is the user's, set on the card (`routing_models`, `routing-models.json`, `GET/PUT /api/routing/models`): OpenRouter defaults to `openrouter/auto`, LiteLLM to `auto_router`, and Requesty has no default: it refuses its old `smart-task` alias ("Invalid model ID"), so the user creates an Auto Routing policy in its console and enters `policy/<name>`. It runs on the user's own provider of that vendor (a CLI agent first, then the same model, then the nearest by name). OpenRouter's pick runs through the `openrouter` provider when the user has no provider of the vendor but has its key. |
+| `openrouter`, `requesty`, `litellm` | A probe (`decision::probe`: one output token) of the router's own routing model names `vendor/model` in the response's `model` field. The routing model is the user's, set on the card (`routing_models`, `routing-models.json`, `GET/PUT /api/routing/models`): OpenRouter's card offers its two routers to pick from, `openrouter/auto-code` (the default), its Auto Router for coding agents, and `openrouter/auto` for mixed work; LiteLLM defaults to `auto_router`, and Requesty has no default: it refuses its old `smart-task` alias ("Invalid model ID"), so the user creates an Auto Routing policy in its console and enters `policy/<name>`. It runs on the user's own provider of that vendor (a CLI agent first, then the same model, then the nearest by name). OpenRouter's pick runs through the `openrouter` provider when the user has no provider of the vendor but has its key. |
 
 Any failure falls back to the built-in pick. The probe routers are decision
 routers for the per-session routing too (`DecisionRouter`): the vendor maps to
 an `AgentKind` among the candidates, or the orchestrator falls back to
 builtin. OpenRouter and Requesty are also gateways, LiteLLM both.
+
+A probe for a turn of a session (an Auto turn, or the per-session routing of
+a chat) names the session to OpenRouter in `x-session-id`. OpenRouter's
+router then takes the session's turns as one conversation, so they keep to
+one model and its cache. A spawn's probe names none: the agent has no session
+yet.
+
+**Fleet's track record (`track_record.rs`).** The built-in pick also weighs
+what the user's own turns say about each agent and model:
+
+- **The turns.** Every `session_turns` row (`services::metrics`) that ended in
+  the last 30 days, wherever it ran: a session, a task Fleet gave out, a
+  session in a terminal. Fleet's own plumbing, a prompt that starts with
+  `[fleet:` (a reports turn, a compaction), is left out.
+- **The class.** A turn's prompt is the session's latest user message with
+  text or an image before it, as `metrics::derive` reads a turn. Its class is
+  the complexity the built-in pick gives a task.
+- **The figures.** Per class, agent and model, and per agent and model over
+  every class, computed as `/api/metrics` computes them: the success rate
+  with its 95% Wilson interval, the usual active time and the cost per turn.
+  A figure from fewer than 8 turns with a known end isn't used, and a class
+  without enough turns falls back to the model's figure over every class.
+- **The rule.** A model with too few turns counts as 0.6. A model with a
+  record counts as the lower bound of its success rate's Wilson interval, so
+  a record from few turns counts for less. A model within a sixth of the
+  ladder of the ladder's pick (at least one rung either way) takes the pick
+  when its figure is more than 0.1 higher. Among those, figures within 0.03
+  are even, and then the cheaper turn wins, then the quicker one, then the
+  lower price. A Complex task's reasoning pick stays among models that
+  reason.
+- **Where it shows.** The pick's rationale, in its `routing_decisions` row
+  and the log, says what the record said, e.g. "a Medium task, on the price
+  ladder of 19 models: claude-code claude-opus-5-5 ended well in 120 of its
+  124 Medium turns".
+
+The record is read at most every 10 minutes and stays on the device. It
+weighs only the built-in pick, which is also every other router's fallback:
+Not Diamond's and a probe router's own picks are theirs.
 
 **Testing a router.** Connecting one in Settings → Routers now asks the
 router itself: the shell posts `/api/internal/routing/test`, and the backend
@@ -382,6 +420,8 @@ for `routing_decisions` rows with `source = notdiamond`, or the backend log
 | `services/routing/orchestrator.rs` | `route()` (timeout + fallback + telemetry), `proxy_for()` |
 | `services/routing/setup.rs` | `RoutingSetup` boot/reload bundle |
 | `services/routing/persist.rs` | `resolve_routing_for_turn` / `_for_dispatch`, **`fleet_auto_resolve`**, pin + decision persistence |
+| `services/routing/fleet_pick.rs` | Fleet's picks: the agent and model for a spawn or an Auto turn, by the active router |
+| `services/routing/track_record.rs` | Fleet's track record: the user's turns per class, agent and model, for the built-in pick |
 | `routers/chat.rs` | Per-turn resolution + **Auto bridge-swap**; dispatch sites |
 | `src/lib/picker-groups.ts` | `buildPickerGroups` (Auto entry) + `resolveModelChip` |
 | `src/components/chat/unified-model-picker.tsx` | Picker UI (Auto rail row) |

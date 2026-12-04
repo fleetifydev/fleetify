@@ -12,6 +12,7 @@ pub mod persist;
 pub mod proxy;
 pub mod routing_models;
 pub mod setup;
+pub mod track_record;
 pub mod traits;
 
 pub use orchestrator::{RouteOutcome, RoutingOrchestrator};
