@@ -1,7 +1,7 @@
 import { createSessionsWebSocket, fetchMessages } from "@/lib/api";
 import { awaitConfigPatch } from "@/lib/session-config-sync";
 import { errorType } from "@/lib/log";
-import { fleetModeOf, sessionFacts, toolKind } from "@/lib/product-facts";
+import { messageSentProps, sessionFacts, toolKind } from "@/lib/product-facts";
 import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
 import { visibleSessionIds } from "@/lib/session-eviction";
 import { parseStoredMessages } from "@/lib/session-messages";
@@ -2617,19 +2617,9 @@ class WSManager {
     // dimensions that the backend doesn't see.
     // Where it was sent (Fleet or a session), to which agent and model, and
     // in which Fleet co-pilot mode: read now, before the send changes them.
-    const facts = sessionFacts(sessionId);
-    const fleetMode = fleetModeOf(sessionId, facts.surface);
+    const sentProps = messageSentProps(sessionId, text, attachments?.length ?? 0);
     void loadAnalytics().then(({ capture }) => {
-      capture("message_sent", {
-        session_id_short: sessionId.slice(0, 8),
-        text_length: text.length,
-        has_attachments: (attachments?.length ?? 0) > 0,
-        attachment_count: attachments?.length ?? 0,
-        surface: facts.surface,
-        provider: facts.provider,
-        model: facts.model,
-        fleet_mode: fleetMode,
-      });
+      capture("message_sent", sentProps);
     });
 
     // Build content blocks — images first, then text

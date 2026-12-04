@@ -540,16 +540,15 @@ fn flush_mission(reg: &mut Registry, id: u64) {
     };
     let caller = m.caller.clone();
     let rounds_after = m.rounds_left.saturating_sub(1);
-    product_event(
-        "fleet_reports_returned",
-        json!({
-            "mission_id": m.uid,
-            "origin": m.origin,
-            "reports": m.tasks.iter().filter(|t| t.outcome.is_some()).count(),
-            "succeeded": m.tasks.iter().filter(|t| matches!(t.outcome, Some((true, _)))).count(),
-            "round": MAX_RESULT_ROUNDS - rounds_after,
-        }),
-    );
+    // Counted now, before the handed-over tasks are dropped below; sent only
+    // once the runtime has taken the reports turn.
+    let returned = json!({
+        "mission_id": m.uid,
+        "origin": m.origin,
+        "reports": m.tasks.iter().filter(|t| t.outcome.is_some()).count(),
+        "succeeded": m.tasks.iter().filter(|t| matches!(t.outcome, Some((true, _)))).count(),
+        "round": MAX_RESULT_ROUNDS - rounds_after,
+    });
     let text = results_text(reg, id, rounds_after);
     let command_id = uuid::Uuid::new_v4().to_string();
     reg.results.insert(command_id.clone(), id);
@@ -578,6 +577,8 @@ fn flush_mission(reg: &mut Registry, id: u64) {
                 "the reports of a mission could not be sent to its caller"
             );
             registry().results.remove(&command_id);
+        } else {
+            product_event("fleet_reports_returned", returned);
         }
     });
 }

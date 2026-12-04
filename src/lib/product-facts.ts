@@ -41,12 +41,57 @@ export function fleetModeOf(sessionId: string, surface: Surface): string {
 }
 
 /**
+ * The built-in tools of the agents Fleetify runs, and Fleetify's own, by
+ * name (lowercase). Only these names are ever sent: anything else could be
+ * a name the user or an ACP agent chose (an ACP agent's tool title, say).
+ */
+const BUILT_IN_TOOLS = new Set([
+  // Claude Code
+  "bash", "bashoutput", "killshell", "edit", "multiedit", "write", "read", "glob", "grep", "ls",
+  "webfetch", "websearch", "todowrite", "task", "notebookedit", "notebookread", "exitplanmode",
+  // Codex
+  "shell", "apply_patch", "exec_command", "update_plan", "view_image", "web_search",
+  // OpenCode
+  "list", "patch", "todoread",
+  // Gemini CLI
+  "run_shell_command", "replace", "write_file", "read_file", "read_many_files", "search_file_content",
+  "web_fetch", "google_web_search", "list_directory",
+  // Fleetify
+  "run_command", "edit_file",
+]);
+
+/**
  * A tool's name, safe to send: a built-in tool's name as it is (`Bash`,
- * `Edit`, …), any MCP tool as `mcp` (its name carries the server name the
- * user chose), anything else as `other`.
+ * `Edit`, …) when it is on the list above, any MCP tool as `mcp` (its name
+ * carries the server name the user chose), anything else as `other`.
  */
 export function toolKind(name: string | null | undefined): string {
   if (!name) return "other";
   if (name.startsWith("mcp__") || name.startsWith("mcp_")) return "mcp";
-  return /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(name) ? name : "other";
+  return BUILT_IN_TOOLS.has(name.toLowerCase()) ? name : "other";
+}
+
+/**
+ * The properties of `message_sent` for a prompt the user wrote: where it
+ * went, to which agent and model, in which Fleet mode, and what it carried.
+ * Never the text, only its length.
+ */
+export function messageSentProps(
+  sessionId: string,
+  text: string,
+  attachmentCount: number,
+  extra?: Record<string, unknown>,
+): Record<string, unknown> {
+  const facts = sessionFacts(sessionId);
+  return {
+    session_id_short: sessionId.slice(0, 8),
+    text_length: text.length,
+    has_attachments: attachmentCount > 0,
+    attachment_count: attachmentCount,
+    surface: facts.surface,
+    provider: facts.provider,
+    model: facts.model,
+    fleet_mode: fleetModeOf(sessionId, facts.surface),
+    ...extra,
+  };
 }

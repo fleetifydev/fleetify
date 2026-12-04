@@ -50,6 +50,8 @@ import type { WorkspaceView } from "@/stores/app-store";
 import { isViewSelectable } from "@/components/workspace/view-gate";
 import { openExternalUrl } from "@/lib/links";
 import { useFleetDemo } from "@/components/fleet/demo-fleet";
+import { capture } from "@/lib/posthog";
+import { messageSentProps } from "@/lib/product-facts";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
  *  was an inline IIFE inside ChatView, which re-renders on every
@@ -1404,6 +1406,15 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     }
 
     // ── Send to staff agent ───────────────────────────────────────────────
+    // One `message_sent` for the prompt the user wrote to Fleet (with how
+    // many agents a broadcast reached). sendInternal itself stays silent: it
+    // also carries Fleet's own synthesis and the resume after a sign-in.
+    capture("message_sent", messageSentProps(
+      sessionId,
+      text,
+      attachments?.length ?? 0,
+      isBroadcast && rosterSessions.length > 0 ? { broadcast_to: rosterSessions.length } : undefined,
+    ));
     // Optimistic user bubble was already pushed at the top, so we use
     // sendInternal here — ws-manager would otherwise add a duplicate.
     try {
