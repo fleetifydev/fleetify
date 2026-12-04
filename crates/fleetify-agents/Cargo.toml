@@ -10,5 +10,9 @@ publish.workspace = true
 # Claude Code and Codex drivers. No HTTP server and no app state: a host
 # brings its own.
 [dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "macros", "io-util", "process"] }
 serde.workspace = true
 serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+async-trait.workspace = true

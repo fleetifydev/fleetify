@@ -1683,8 +1683,12 @@ dependencies = [
 name = "fleetify-agents"
 version = "0.4.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
  "serde",
  "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

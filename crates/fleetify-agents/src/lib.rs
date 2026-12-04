@@ -6,7 +6,17 @@
 //! decides each permission prompt, and does what it likes with the events.
 //!
 //! - [`event`]: [`BridgeEvent`], the normalized event every turn produces.
+//! - [`transport`]: the launch and transport seam. A driver describes the
+//!   process in a [`transport::Launch`]; the host starts it and hands the
+//!   driver its streams and a handle to kill and wait on it
+//!   ([`transport::Started`]).
+//! - [`prompt`]: the prompt seam. A driver hands every approval to the
+//!   host's [`prompt::PromptHost`] through a [`prompt::Prompter`], which
+//!   fails closed, and reports any attempt by the agent to change its
+//!   permission mode or approval policy without applying it.
 
 pub mod event;
+pub mod prompt;
+pub mod transport;
 
 pub use event::BridgeEvent;
