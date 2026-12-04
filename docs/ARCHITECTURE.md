@@ -29,9 +29,10 @@ plus cloud HTTP model providers (OpenAI, OpenRouter, …).
 
 | Crate | Kind | Purpose |
 |---|---|---|
-| `crates/fleetify-core` | library | shared types (`Session`, `Message`, `BridgeEvent`), `~/.fleetify` path helpers |
+| `crates/fleetify-core` | library | shared, I/O-free helpers: `~/.fleetify` paths, child-process constructors, the loopback and TLS clients, git calls |
 | `crates/fleetify-backend` | library | the embedded `axum` server — routers, bridges, services |
 | `crates/fleetify-session-runtime` | library | the session runtime: one actor per session, the event log, commands; no I/O beyond its SQLite log |
+| `crates/fleetify-agents` | library | the shared agent drivers: `BridgeEvent`, the launch and transport seam, the prompt seam, and the Claude Code and Codex protocol code; no `axum`, no backend |
 | `crates/memory-mcp` | bin `fleet-memory-mcp` | stdio MCP: `remember` + `recall` |
 | `crates/dispatch-mcp` | bin `fleet-dispatch-mcp` | stdio MCP: `dispatch_to_agent` |
 | `crates/reveng-mcp` | bin `fleet-reveng-mcp` | stdio MCP: `fetch_url` + `discover_assets` + … |
