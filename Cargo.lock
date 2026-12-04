@@ -1685,10 +1685,12 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "fleetify-core",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
