@@ -16,6 +16,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 pub struct VoiceDevice {
     pub id: String,
     pub name: String,
+    /// The OS's current default input: what a recording with no pinned
+    /// device opens.
+    pub is_default: bool,
 }
 
 /// Live recording. The `cpal::Stream` is owned entirely by a dedicated audio
@@ -37,10 +40,12 @@ pub struct RecordingState {
 
 pub fn list_devices() -> Vec<VoiceDevice> {
     let host = cpal::default_host();
+    let default_name = host.default_input_device().and_then(|d| d.name().ok());
     host.input_devices()
         .map(|devs| {
             devs.filter_map(|d| {
                 d.name().ok().map(|n| VoiceDevice {
+                    is_default: default_name.as_deref() == Some(n.as_str()),
                     id: n.clone(),
                     name: n,
                 })
@@ -100,12 +105,23 @@ fn build_and_play(
 ) -> Result<(cpal::Stream, u32), String> {
     let host = cpal::default_host();
 
-    let device = match device_name {
-        Some(name) => host
-            .input_devices()
-            .map_err(|e| e.to_string())?
-            .find(|d| d.name().ok().as_deref() == Some(name))
-            .ok_or_else(|| format!("Input device '{name}' not found"))?,
+    // A pinned device that is gone (unplugged, renamed, another machine's
+    // name) falls back to the OS default rather than failing the recording.
+    let pinned = match device_name {
+        Some(name) => {
+            let found = host
+                .input_devices()
+                .map_err(|e| e.to_string())?
+                .find(|d| d.name().ok().as_deref() == Some(name));
+            if found.is_none() {
+                tracing::warn!(target: "voice", device = name, "pinned input device not found, using the default");
+            }
+            found
+        }
+        None => None,
+    };
+    let device = match pinned {
+        Some(d) => d,
         None => host
             .default_input_device()
             .ok_or_else(|| "No default input device".to_string())?,

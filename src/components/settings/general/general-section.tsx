@@ -3,7 +3,7 @@
  * their canonical order under quiet uppercase section headers:
  *
  *   Startup → Terminal sessions → Window → Notifications → Updates →
- *   Privacy → Attribution
+ *   Permissions → Privacy → Attribution
  *
  * Window is there on Windows and macOS only: on Linux closing the window
  * always quits, so it has nothing to switch.
@@ -17,6 +17,7 @@ import { WindowCard, keepRunningDescription } from "./window-card";
 import { NotificationsCard } from "./notifications-card";
 import { UpdatesCard } from "./updates-card";
 import { PrivacyCard } from "./privacy-card";
+import { PermissionsCard } from "./permissions-card";
 import { AttributionCard } from "./attribution-card";
 import { getPlatform } from "@/lib/utils";
 
@@ -49,6 +50,9 @@ export function GeneralSection() {
 
       <div style={sectionHeader}>Updates</div>
       <UpdatesCard />
+
+      <div style={sectionHeader}>Permissions</div>
+      <PermissionsCard />
 
       <div style={sectionHeader}>Privacy</div>
       <PrivacyCard />

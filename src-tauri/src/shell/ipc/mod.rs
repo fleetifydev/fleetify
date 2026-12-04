@@ -2491,7 +2491,7 @@ pub fn voice_list_devices() -> serde_json::Value {
     let devs = voice::capture::list_devices();
     serde_json::json!({
         "ok": true,
-        "devices": devs.iter().map(|d| serde_json::json!({ "id": &d.id, "name": &d.name })).collect::<Vec<_>>()
+        "devices": devs.iter().map(|d| serde_json::json!({ "id": &d.id, "name": &d.name, "is_default": d.is_default })).collect::<Vec<_>>()
     })
 }
 

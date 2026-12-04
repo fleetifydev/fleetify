@@ -819,7 +819,7 @@ fn staff_subagents_json() -> &'static serde_json::Value {
 /// model has no effort lever (Haiku) or no effort was chosen. Claude Code
 /// auto-falls-back for levels a model doesn't support (e.g. xhigh→high on
 /// Sonnet), so we only special-case Haiku + the empty/unknown input.
-fn effort_to_claude(effort: &str, model: &str) -> Option<&'static str> {
+pub(crate) fn effort_to_claude(effort: &str, model: &str) -> Option<&'static str> {
     if model.contains("haiku") {
         return None;
     }

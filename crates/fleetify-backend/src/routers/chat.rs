@@ -465,6 +465,46 @@ where
     Admission::Turn
 }
 
+/// The effort a bridge really runs `model` with when the session asks for
+/// `requested`, in the session vocabulary (`extra_high`, not `xhigh`).
+/// `None` when the bridge sends no effort at all, so the agent's own default
+/// applies. Mirrors each bridge's own mapping (`effort_to_claude`,
+/// `effort_to_codex`, the OpenAI-compatible clamp); for the bridges that pass
+/// the value through unchanged it is the requested effort.
+fn applied_effort(tool: &str, model: &str, requested: &str) -> Option<String> {
+    if requested.is_empty() {
+        return None;
+    }
+    let level = match tool {
+        "claude-code" => crate::bridges::claude::effort_to_claude(requested, model)?,
+        "codex-cli" => match crate::bridges::codex::effort_to_codex(requested) {
+            "" => return None,
+            l => l,
+        },
+        "openai" | "gemini-api" | "anthropic" => {
+            if !matches!(
+                crate::providers::capabilities::effort_capability(tool, model),
+                crate::providers::capabilities::EffortCapability::Levels { .. }
+            ) {
+                return None;
+            }
+            match requested {
+                "extra_high" | "xhigh" | "max" | "ultra_code" => "high",
+                other => other,
+            }
+        }
+        _ => requested,
+    };
+    Some(
+        if level == "xhigh" {
+            "extra_high"
+        } else {
+            level
+        }
+        .to_string(),
+    )
+}
+
 /// The text of the turn after a compaction, whoever sends it: the composer
 /// ([`run_send_flow`]) or a dispatch ([`run_dispatched_task`]).
 ///
@@ -963,6 +1003,20 @@ async fn run_send_flow(
         } else {
             Some(resolution.model.clone())
         };
+        // Tell the renderer what Auto picked for this turn, and the effort the
+        // bridge will really run with, so the composer can show it.
+        let model = session.model_name.clone().unwrap_or_default();
+        let requested = session.effort.clone().unwrap_or_default();
+        ctx.emitter
+            .emit(json!({
+                "type": "routed",
+                "session_id": sid,
+                "agent": session.tool,
+                "model": model,
+                "effort": applied_effort(&session.tool, &model, &requested),
+                "requested_effort": requested,
+            }))
+            .await;
     }
 
     // ── Reseed after /compact ── (`reseed_after_compaction`)
