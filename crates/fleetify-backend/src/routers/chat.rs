@@ -149,6 +149,10 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
     // map from leaking entries for long-lived sessions.
     let pending_sends: Arc<Mutex<HashMap<String, VecDeque<String>>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    // Sessions whose turn the user stopped: a follow-up with agent
+    // histories (`HistoryRead`) does not start after it. Cleared when the
+    // next message of the user's starts.
+    let stopped: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
     // Per-session permission round-trips. The CLI/ACP bridges (Codex,
     // OpenCode, Cursor, …) route their CLI/protocol approval hooks through a closure built
     // off this PermissionSession; the `permission_response` WS arm
@@ -271,6 +275,7 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                         // status goes back here, before `run_send_flow` is
                         // through. So this is an end of the turn as well.
                         Some(b) => {
+                            stopped.lock().await.insert(sid.to_string());
                             b.abort().await;
                             guard::end_turn(&st.auth.pool, st.sm, sid, "idle").await;
                         }
@@ -691,7 +696,9 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                 let perm_session2 = perm_session.clone();
                 let interactive_session2 = interactive_session.clone();
                 let pending2 = pending_sends.clone();
+                let stopped2 = stopped.clone();
                 let user_id2 = user_id.clone();
+                stopped.lock().await.remove(&sid);
                 tokio::spawn(async move {
                     // Run the first turn, then drain queued sends in
                     // order. `streaming` stays in the set the whole
@@ -701,6 +708,10 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                     // tool/model/permission_mode.
                     let mut current_session = session;
                     let mut current_text = user_text;
+                    // The user's message the exchange answers, and the
+                    // follow-ups with agent histories it has left.
+                    let mut question = question_of(&current_text).to_string();
+                    let mut history_rounds = MAX_HISTORY_ROUNDS;
                     let mut turn = 0u32;
                     loop {
                         turn += 1;
@@ -712,12 +723,13 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                             model = ?current_session.model_name,
                             "queue: run_send_flow START"
                         );
-                        run_send_flow(
+                        let history = run_send_flow(
                             st2.clone(),
                             sink2.clone(),
                             bridges2.clone(),
                             current_session,
                             current_text,
+                            history_rounds,
                             perm_session2.clone(),
                             interactive_session2.clone(),
                         )
@@ -728,6 +740,49 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                             turn = turn,
                             "queue: run_send_flow END (returned)"
                         );
+                        // Fleet asked for agent histories: they go to it in
+                        // a follow-up turn of the same exchange, before any
+                        // queued send, so its answer comes now. Not after
+                        // the user stopped the turn.
+                        if let Some(read) = history {
+                            let stopped_now = stopped2.lock().await.remove(&sid);
+                            let next_session = if stopped_now {
+                                None
+                            } else {
+                                owned_session(&st2, &sid, &user_id2).await
+                            };
+                            if let Some(s) = next_session {
+                                history_rounds = history_rounds.saturating_sub(1);
+                                tracing::info!(
+                                    target: "fleet-backend",
+                                    session_id = %sid,
+                                    agents = read.session_ids.len(),
+                                    rounds_left = history_rounds,
+                                    "queue: follow-up turn with agent histories"
+                                );
+                                send_json(
+                                    &sink2,
+                                    json!({
+                                        "type": "agent_context_injected",
+                                        "session_id": sid,
+                                        "session_ids": read.session_ids,
+                                        "continues": true,
+                                    }),
+                                )
+                                .await;
+                                current_session = s;
+                                current_text =
+                                    history_turn_text(&question, &read.block, history_rounds == 0);
+                                continue;
+                            }
+                            // The renderer was told the exchange goes on:
+                            // it ends here.
+                            send_json(
+                                &sink2,
+                                json!({"type": "status", "status": "done", "session_id": sid}),
+                            )
+                            .await;
+                        }
                         let next = {
                             let mut guard = pending2.lock().await;
                             let popped = guard.get_mut(&sid).and_then(|q| q.pop_front());
@@ -748,9 +803,12 @@ async fn handle(socket: WebSocket, st: AppState, token: String) {
                                     next_turn = turn + 1,
                                     "queue: popped queued send — re-fetching session"
                                 );
+                                stopped2.lock().await.remove(&sid);
                                 match owned_session(&st2, &sid, &user_id2).await {
                                     Some(s) => {
                                         current_session = s;
+                                        question = question_of(&next_text).to_string();
+                                        history_rounds = MAX_HISTORY_ROUNDS;
                                         current_text = next_text;
                                     }
                                     None => {
@@ -1032,6 +1090,78 @@ const COMPACTION_MARKER: &str = "[fleet:compaction]";
 
 /// Prefix on a re-sent prompt after a sign-in (see `run_send_flow`).
 const RESUME_MARKER: &str = "[fleet:resume]";
+
+/// The hidden marker on the turn that gives Fleet the agent histories it
+/// asked for with `[[READ_AGENT:…]]` ([`HistoryRead`]). Unlike the other
+/// markers, its message is stored with the marker: it is what the agent was
+/// given, and the renderer knows it by the marker and leaves it out of the
+/// chat.
+const AGENT_HISTORY_MARKER: &str = "[fleet:agent-history]";
+
+/// How many follow-up turns with agent histories one message to Fleet gets.
+/// Each READ_AGENT turn is answered by one; the last one tells Fleet to
+/// answer with what it has, and a READ_AGENT in it is not read.
+pub(crate) const MAX_HISTORY_ROUNDS: u32 = 3;
+
+/// The agent histories a staff turn asked for with `[[READ_AGENT:id|N]]`.
+/// The CLI agents resume their own conversation and never see a message
+/// stored beside it, so the histories are the input of a follow-up turn of
+/// the same exchange ([`history_turn_text`]), which answers the user.
+struct HistoryRead {
+    /// The sessions whose histories were read.
+    session_ids: Vec<String>,
+    /// Their histories, one block per session ([`inject_agent_context`]).
+    block: String,
+}
+
+/// The user's message as a follow-up with agent histories repeats it: the
+/// fleet status block the renderer puts after a message to Fleet left out.
+/// Bridges that keep no conversation across turns (the HTTP providers) get
+/// the question this way too.
+fn question_of(text: &str) -> &str {
+    let text = text
+        .strip_prefix(RESUME_MARKER)
+        .map_or(text, |t| t.trim_start_matches('\n'));
+    text.split("\n---\n[FLEET STATUS]")
+        .next()
+        .unwrap_or(text)
+        .trim()
+}
+
+/// The input of the follow-up turn that hands Fleet the histories it asked
+/// for. `last` tells it that no further read follows this message.
+fn history_turn_text(question: &str, histories: &str, last: bool) -> String {
+    let mut out = format!(
+        "{AGENT_HISTORY_MARKER}\nHere are the agent histories you asked for with READ_AGENT. \
+         Answer the user's message with them now; the user has not seen your answer yet.\n"
+    );
+    if last {
+        out.push_str(
+            "This is the last history read for this message: answer with what you have, \
+             without asking for more.\n",
+        );
+    }
+    out.push_str("\nThe user's message:\n");
+    out.push_str(question);
+    out.push_str("\n\n");
+    out.push_str(histories);
+    out
+}
+
+/// The text of a staff turn's content: its text blocks, joined.
+fn staff_text(content: &[Value]) -> String {
+    content
+        .iter()
+        .filter_map(|b| {
+            if b.get("type").and_then(|x| x.as_str()) == Some("text") {
+                b.get("text").and_then(|x| x.as_str())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
 
 /// Whether a send gets a turn ([`admit_send`]).
 #[derive(Debug, PartialEq)]
@@ -1352,15 +1482,22 @@ async fn store_reported_upstream(pool: &sqlx::SqlitePool, session_id: &str, repo
     }
 }
 
+/// One turn of `session` with `user_text`. A staff turn that asks for agent
+/// histories with `[[READ_AGENT:…]]` returns them, while `history_rounds`
+/// is above zero, for the follow-up turn that answers with them (see the
+/// `send` arm). Its last events (`cost`, `status: done`) then carry
+/// `continues: true`, so the renderer keeps the exchange streaming.
+#[allow(clippy::too_many_arguments)]
 async fn run_send_flow(
     st: AppState,
     sink: Sink,
     bridges: Arc<Mutex<HashMap<String, AnyBridge>>>,
     session: Session,
     user_text: String,
+    history_rounds: u32,
     permission_session: Arc<crate::bridges::permission::PermissionSession>,
     interactive_session: Arc<crate::bridges::interactive::InteractiveRequestSession>,
-) {
+) -> Option<HistoryRead> {
     let sid = session.id.clone();
     let mut session = session;
 
@@ -1370,9 +1507,9 @@ async fn run_send_flow(
         Admission::Turn => {}
         Admission::Refused(event) => {
             send_json(&sink, event).await;
-            return;
+            return None;
         }
-        Admission::Dropped => return,
+        Admission::Dropped => return None,
     }
 
     // Hidden side-channel markers (parity): auto-intro / enhance are not
@@ -1390,6 +1527,12 @@ async fn run_send_flow(
             persist_user = false;
         }
     }
+    // The follow-up with agent histories is stored with its marker, for the
+    // renderer to leave out of the chat; the agent gets it without.
+    let stored_text = text.clone();
+    if let Some(rest) = text.strip_prefix(AGENT_HISTORY_MARKER) {
+        text = rest.trim_start_matches('\n').to_string();
+    }
     if text.starts_with(COMPACTION_MARKER) {
         // App-owned compactor — manual /compact. Streams status → progress* →
         // done onto the sink, then short-circuits BEFORE forwarding to the
@@ -1397,7 +1540,7 @@ async fn run_send_flow(
         let command = crate::services::compactor::parse_compaction_command(&text);
         run_compaction(&st, &sink, &session, &command, "manual").await;
         let _ = st.sm.update_status(&st.auth.pool, &sid, "idle").await;
-        return;
+        return None;
     }
 
     // ── Auto-compaction gate ── (`compact_if_full`)
@@ -1417,9 +1560,9 @@ async fn run_send_flow(
         Admission::Turn => {}
         Admission::Refused(event) => {
             send_json(&sink, event).await;
-            return;
+            return None;
         }
-        Admission::Dropped => return,
+        Admission::Dropped => return None,
     }
 
     // A user's message is not read for directives: it carries agent-chosen
@@ -1434,7 +1577,7 @@ async fn run_send_flow(
         .bind(uuid::Uuid::new_v4().to_string())
         .bind(&sid)
         .bind("user")
-        .bind(json!([{"type":"text","text":text}]).to_string())
+        .bind(json!([{"type":"text","text":stored_text}]).to_string())
         .bind(chrono::Utc::now().to_rfc3339())
         .execute(&st.auth.pool)
         .await;
@@ -1646,7 +1789,7 @@ async fn run_send_flow(
             )
             .await;
             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-            return;
+            return None;
         }
     };
     // A container's agent keeps its own login, so what it says about signing
@@ -1745,7 +1888,7 @@ async fn run_send_flow(
                 )
                 .await;
                 guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                return;
+                return None;
             };
             // Safety-net: the session's model goes out as picked; a session
             // with no model heals to the provider's first baked model, or goes
@@ -1765,7 +1908,7 @@ async fn run_send_flow(
                     )
                     .await;
                     guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                    return;
+                    return None;
                 }
             };
 
@@ -1809,7 +1952,7 @@ async fn run_send_flow(
                         )
                         .await;
                         guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                        return;
+                        return None;
                     }
                 };
                 let mut tool_ctx = crate::bridges::BridgeContext {
@@ -1829,7 +1972,7 @@ async fn run_send_flow(
                             )
                             .await;
                             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                            return;
+                            return None;
                         }
                     }
                 }
@@ -1852,7 +1995,7 @@ async fn run_send_flow(
                             )
                             .await;
                             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                            return;
+                            return None;
                         }
                     };
                 // System prompt build walks the workspace tree once at
@@ -1928,7 +2071,7 @@ async fn run_send_flow(
                             )
                             .await;
                             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-                            return;
+                            return None;
                         }
                     }
                 }
@@ -2335,7 +2478,7 @@ async fn run_send_flow(
             )
             .await;
             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-            return;
+            return None;
         }
     };
     bridges.lock().await.insert(sid.clone(), any_bridge.clone());
@@ -2496,7 +2639,7 @@ async fn run_send_flow(
             )
             .await;
             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
-            return;
+            return None;
         }
     };
     consume_reseed(&st.auth.pool, &session).await;
@@ -2533,6 +2676,8 @@ async fn run_send_flow(
 
     // What this turn shows about the agent's sign-in (see below the loop).
     let mut turn_sign_in: Option<bool> = None;
+    // Fleet's turns are read for directives once they end (below).
+    let is_staff_turn = session.title == "Staff Agent";
 
     while let Some(ev) = rx.recv().await {
         // Intercept AuthRequired before serialization: try to open the URL
@@ -2567,6 +2712,18 @@ async fn run_send_flow(
                 if let Some(acc) = &login_account_id {
                     m.insert("account_id".into(), json!(acc));
                 }
+            }
+            // A staff turn that asked for agent histories ends, but the
+            // exchange goes on with them (`HistoryRead`): its last events
+            // say so, and the renderer keeps it streaming.
+            let ends_turn = matches!(&ev, BridgeEvent::Cost { .. })
+                || matches!(&ev, BridgeEvent::Status { status } if status == "done");
+            if ends_turn
+                && is_staff_turn
+                && history_rounds > 0
+                && !crate::services::dispatch::parse_read_agents(&staff_text(&content)).is_empty()
+            {
+                m.insert("continues".into(), json!(true));
             }
         }
         send_json(&sink, payload).await;
@@ -2708,23 +2865,22 @@ async fn run_send_flow(
     // raw [[DISPATCH:…]] / [[STOP:…]] / [[RESTART:…]] / [[READ_AGENT:…]]
     // syntax. Token side-effects (target user-msg insertion, target
     // bridge spawn, ack/result WS events) happen inline so the
-    // renderer's pending dispatch card resolves visibly.
-    let is_staff = session.title == "Staff Agent";
-    if is_staff {
-        let full_text = content
-            .iter()
-            .filter_map(|b| {
-                if b.get("type").and_then(|x| x.as_str()) == Some("text") {
-                    b.get("text").and_then(|x| x.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("");
+    // renderer's pending dispatch card resolves visibly. The histories a
+    // READ_AGENT asks for are read here and returned for the follow-up turn.
+    let mut history: Option<HistoryRead> = None;
+    if is_staff_turn {
+        let full_text = staff_text(&content);
         if !full_text.is_empty() {
             handle_staff_dispatch_tokens(&st, &sink, &sid, session.user_id.as_deref(), &full_text)
                 .await;
+            history = read_agent_histories(
+                &st.auth.pool,
+                &sid,
+                session.user_id.as_deref(),
+                &full_text,
+                history_rounds,
+            )
+            .await;
             // Strip every token from each text block so the persisted
             // assistant message + the user-visible bubble stay clean.
             for b in content.iter_mut() {
@@ -2894,13 +3050,68 @@ async fn run_send_flow(
             );
         }
     }
+    history
+}
+
+/// The histories a staff turn asked for with `[[READ_AGENT:id|N]]`, for
+/// the follow-up turn that answers with them. None when it asked for none,
+/// or when the message's follow-ups are used up (`rounds` is zero). Like a
+/// dispatch, a read names only the staff user's own sessions: the id is
+/// the model's output.
+async fn read_agent_histories(
+    pool: &sqlx::SqlitePool,
+    staff_sid: &str,
+    staff_user_id: Option<&str>,
+    text: &str,
+    rounds: u32,
+) -> Option<HistoryRead> {
+    let reads = crate::services::dispatch::parse_read_agents(text);
+    if reads.is_empty() {
+        return None;
+    }
+    if rounds == 0 {
+        tracing::warn!(
+            target: "fleet-backend",
+            session_id = %staff_sid,
+            "READ_AGENT ignored: this message's history reads are used up"
+        );
+        return None;
+    }
+    let mut session_ids: Vec<String> = Vec::with_capacity(reads.len());
+    let mut blocks: Vec<String> = Vec::with_capacity(reads.len());
+    for r in reads {
+        if session_ids.contains(&r.target_id) {
+            continue;
+        }
+        let owner: Option<(Option<String>,)> =
+            sqlx::query_as("SELECT user_id FROM sessions WHERE id = ?")
+                .bind(&r.target_id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
+        let allowed = match (owner, staff_user_id) {
+            (Some((owner,)), Some(uid)) => owner.as_deref().is_none_or(|o| o == uid),
+            _ => false,
+        };
+        let block = if allowed {
+            inject_agent_context(pool, &r.target_id, i64::from(r.limit.min(50))).await
+        } else {
+            format!("[No agent {} in your fleet]", r.target_id)
+        };
+        blocks.push(block);
+        session_ids.push(r.target_id);
+    }
+    Some(HistoryRead {
+        session_ids,
+        block: blocks.join("\n\n"),
+    })
 }
 
 /// Process every dispatch-style token the staff agent emitted in its
-/// assistant text. Faithful with `chat.py:2682-2793`:
-///   • `[[READ_AGENT:id|N]]` — fetch N recent target messages, persist
-///     them as a synthetic user msg on the staff session so the next
-///     turn carries the context. Emits `agent_context_injected`.
+/// assistant text. Faithful with `chat.py:2682-2793`, but for
+/// `[[READ_AGENT:id|N]]`, which [`read_agent_histories`] answers with a
+/// follow-up turn:
 ///   • `[[DISPATCH:id|task]]` — ownership-check, persist user msg on
 ///     target, spawn the target's bridge in the background, emit
 ///     `dispatch_ack` immediately and `dispatch_result` on completion.
@@ -2914,7 +3125,7 @@ async fn handle_staff_dispatch_tokens(
     text: &str,
 ) {
     use crate::services::dispatch::{
-        parse_dispatches, parse_read_agents, parse_remember_user, parse_restarts, parse_stops,
+        parse_dispatches, parse_remember_user, parse_restarts, parse_stops,
     };
 
     // ── REMEMBER_USER ── persist durable personal facts the user shared, so
@@ -2933,41 +3144,6 @@ async fn handle_staff_dispatch_tokens(
                 4,
                 "explicit",
             )
-            .await;
-        }
-    }
-
-    // ── READ_AGENT ──
-    let read_matches = parse_read_agents(text);
-    if !read_matches.is_empty() {
-        let mut context_parts: Vec<String> = Vec::with_capacity(read_matches.len());
-        let mut session_ids: Vec<String> = Vec::with_capacity(read_matches.len());
-        for r in &read_matches {
-            let limit = r.limit.min(50) as i64;
-            let block = inject_agent_context(&st.auth.pool, &r.target_id, limit).await;
-            context_parts.push(block);
-            session_ids.push(r.target_id.clone());
-        }
-        if !context_parts.is_empty() {
-            let injected = context_parts.join("\n\n");
-            send_json(
-                sink,
-                json!({
-                    "type": "agent_context_injected",
-                    "session_ids": session_ids,
-                }),
-            )
-            .await;
-            let _ = sqlx::query(
-                "INSERT INTO messages (id,session_id,role,content,cost_usd,timestamp) \
-                 VALUES (?,?,?,?,0.0,?)",
-            )
-            .bind(uuid::Uuid::new_v4().to_string())
-            .bind(staff_sid)
-            .bind("user")
-            .bind(json!([{"type":"text","text":injected}]).to_string())
-            .bind(chrono::Utc::now().to_rfc3339())
-            .execute(&st.auth.pool)
             .await;
         }
     }
@@ -3296,8 +3472,9 @@ async fn handle_staff_dispatch_tokens(
 }
 
 /// Fetch the most-recent `limit` messages for `target_id` and format
-/// them as a single text block the staff session can prepend to its
-/// next turn. Faithful with `chat.py::_inject_agent_context`.
+/// them as a single text block, for the follow-up turn that gives the
+/// staff agent what it read ([`read_agent_histories`]). Faithful with
+/// `chat.py::_inject_agent_context`.
 async fn inject_agent_context(pool: &sqlx::SqlitePool, target_id: &str, limit: i64) -> String {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT role, content FROM messages WHERE session_id = ? \
