@@ -45,3 +45,19 @@ export const useIslandStyle = create<{ style: IslandStyle; setStyle: (s: IslandS
   try { const v = localStorage.getItem(ISLAND_KEY); if (v === "rings" || v === "live") style = v; } catch { /* default */ }
   return { style, setStyle: s => { try { localStorage.setItem(ISLAND_KEY, s); } catch { /* not kept */ } set({ style: s }); } };
 });
+
+/** How Fleet's camera behaves when it is left to itself: it goes to whatever needs you, it keeps the whole
+ *  fleet in frame, or it stays exactly where you put it. The map's own moves (a click, a key, the hub) always
+ *  work; this is only about the camera moving on its own. Kept on this machine. */
+export type CamMode = "follow" | "fleet" | "still";
+export const CAM_MODES: { id: CamMode; label: string; hint: string }[] = [
+  { id: "follow", label: "Follow", hint: "The camera goes to whatever needs you, and back to the work once you have answered." },
+  { id: "fleet", label: "Fleet", hint: "The whole fleet stays in frame. The camera reframes as agents come and go, but never flies to one card." },
+  { id: "still", label: "Still", hint: "The camera stays where you put it. Nothing moves it but you." },
+];
+const CAM_KEY = "fleet:camera:v1";
+export const useCamMode = create<{ mode: CamMode; setMode: (m: CamMode) => void }>(set => {
+  let mode: CamMode = "follow";
+  try { const v = localStorage.getItem(CAM_KEY); if (CAM_MODES.some(m => m.id === v)) mode = v as CamMode; } catch { /* default */ }
+  return { mode, setMode: m => { try { localStorage.setItem(CAM_KEY, m); } catch { /* not kept */ } set({ mode: m }); } };
+});

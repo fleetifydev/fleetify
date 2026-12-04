@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
-import { Activity as ActivityIcon, ArrowUp, Check, ChevronsDownUp, ChevronsUpDown, Copy, ExternalLink, Keyboard, Maximize2, Minus, Plus, Reply, X } from "lucide-react";
+import { Activity as ActivityIcon, ArrowUp, Check, ChevronsDownUp, ChevronsUpDown, Copy, Crosshair, ExternalLink, Hand, Keyboard, Maximize2, Minus, Plus, Reply, Scan, X } from "lucide-react";
 import { useChatStore } from "@/stores/chat-store";
 import { archiveSession, fetchMessages } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
@@ -11,14 +11,16 @@ import { folderName } from "@/lib/utils";
 import type { Session } from "@/types/session";
 import { CAM, decide, drifted, initialPolicy, type Base, type CamEvent, type Cmd, type Ctx, type PolicyState } from "./camera-policy";
 import { planFlight, stepFlight, type Flight, type View } from "./camera-flight";
-import { buildColumns, flatColumns, layoutBranches, nodeState, STATE_RANK, TREE, type BranchOutput, type NodeState, type Placed, type TreeRow, type TreeSession } from "./roots-layout";
+import { FaceCtx, faceRoom, type FaceRoom } from "./card-face";
+import { buildColumns, flatColumns, layoutBranches, nodeState, spillColumns, stackRows, STATE_RANK, TREE, type BranchOutput, type NodeState, type Placed, type TreeRow, type TreeSession } from "./roots-layout";
 import { C_ORANGE, C_RED, FleetLine, NowCtx, SessionCard, SubagentCard, filesTouched, hasPending, kindOf, lastText, logOf, planOf, sessionActions, targetOf, useTicker } from "./fleet-cards";
 import { gist, inWords, modelName } from "./fleet-text";
 import { fleetUse, lineOfUse, pickView, useUsageStore } from "@/stores/usage-store";
+import { useMetrics } from "@/stores/metrics-store";
 import { useShallow } from "zustand/react/shallow";
 import { activityOf, matchSessions, type Command, type Findable } from "./fleet-commands";
 import { navigate, navMap, type Dir } from "./fleet-nav";
-import { ISLAND_STYLES, LOOKS, useFleetLook, useIslandStyle, type Look } from "./fleet-look";
+import { CAM_MODES, ISLAND_STYLES, LOOKS, useCamMode, useFleetLook, useIslandStyle, type CamMode, type Look } from "./fleet-look";
 import { useHistoryLoading } from "./dive-store";
 import { demoAct, isDemo, useFleetDemo } from "./demo-fleet";
 import { FleetIsland, type IslandAgent, type IslandDetail, type IslandLive, type IslandNeed } from "./fleet-island";
@@ -96,12 +98,23 @@ interface Cam { x: number; y: number; s: number; vx: number; vy: number; init: b
 type Who = "user" | "auto";
 /** How long the camera keeps its hands off after the user steers, ms. */
 const ZOOM = { min: 0.3, max: 2, step: 1.25 };
+/** Below this a card cannot be read, so the camera counts it as not shown and will close in on it. */
+const READ_Z = 0.8;
+/** How far past full size fitting the whole map may go, so a small fleet fills the page. */
+const FIT_MAX = 1.25;
 /** Room the toolbars take along the top of the view, px: nothing is framed under them. */
 const SAFE_TOP = 16;
 /** Render a toolbar into the header's slot when there is one, else in place. */
 const inHead = (slot: HTMLElement | null | undefined, node: ReactNode) => (slot ? createPortal(node, slot) : node);
 /** Room the composer takes at the bottom of the view, px. */
 const COMPOSER = 130;
+/** A card's title: the size it aims to read at on screen, px, and the least and most it is drawn at on the
+ *  map. The most is what a closed card (112px) holds with its three rows without growing. */
+const FACE_TEXT = 13, FACE_MIN = 6, FACE_MAX = 22;
+/** A closed card's height, px: globals.css draws it this tall (`.fr-srow-main` in Metro), and the layout reads it. */
+const CARD_H = 112;
+/** The room a closed card's face has, px: the card less its padding (12px above and below) and 2px to spare. */
+const FACE_ROOM = CARD_H - 26;
 /** Height the selected card's bar adds on top of the composer, px. */
 const DOCK_H = 76;
 
@@ -228,11 +241,21 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
       createdAt: new Date(s.created_at).getTime() || 0,
     };
   }), [sessions, chat]);
+  // how each agent performs, read while the map is open; the ids at work change as a turn starts or ends, and a
+  // turn that ends is read again soon after, so its card shows it
+  useMetrics(true, tree.filter(t => t.state === "working").map(t => t.id).join(" "));
 
   // sessions only: a session's sub-agents live inside its card (a strip of them closed, a list open), not as
   // rows of their own, which stacked a column of near-identical cards under every agent that fans out
   // Metro keeps a project's cards on one edge: no card steps in under the one that started it
-  const columns = useMemo(() => { const c = buildColumns(tree, expanded); return look === "metro" ? flatColumns(c) : c; }, [tree, expanded, look]);
+  const columns = useMemo(() => {
+    // a busy project spills into further stacks beside it, so it spreads across the page instead of running
+    // down one side; split before Metro flattens the rows, so a session stays in the stack of the one that
+    // started it. How tall a stack may run is what the view holds at the zoom the whole fleet will be shown at.
+    const c = buildColumns(tree, expanded), total = c.reduce((a, col) => a + col.rows.length, 0);
+    const split = field.h && field.w ? spillColumns(c, stackRows(total, field.w, Math.max(200, field.h - COMPOSER), look === "metro" ? CARD_H : undefined)) : c;
+    return look === "metro" ? flatColumns(split) : split;
+  }, [tree, expanded, look, field.h, field.w]);
 
   // a project whose only session carries its own name needs no label: the row stands for both
   const merged = useMemo(() => {
@@ -241,14 +264,14 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     for (const c of columns) {
       if (c.rows.length !== 1 || c.doneFolded) continue;
       const one = byId.get(c.rows[0]!.id);
-      if (one && norm(one.title || "") === norm(c.project)) m.add(c.project);
+      if (one && norm(one.title || "") === norm(c.name)) m.add(c.project);
     }
     return m;
   }, [columns, byId]);
 
   const projState = useMemo(() => {
     const m = new Map<string, NodeState>();
-    for (const c of columns) m.set(c.project, worst(tree.filter(t => t.project === c.project).map(t => t.state)));
+    for (const c of columns) m.set(c.project, worst(tree.filter(t => t.project === c.name).map(t => t.state)));
     return m;
   }, [columns, tree]);
 
@@ -325,6 +348,9 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
   useEffect(() => { fieldRef.current = field; }, [field]);
   const [zoom, setZoom] = useState(1);
   const zoomShown = useRef(100);
+  /** how much a closed card holds at the camera's zoom (card-face.tsx), as the frame loop last set it */
+  const [faceRoomAt, setFaceRoomAt] = useState<FaceRoom>({ u: 0, m: 0 });
+  const faceAt = useRef<FaceRoom>({ u: 0, m: 0 });
 
   // ── what the user is doing, read by the camera policy (refs only: no re-renders)
   const sig = useRef({
@@ -388,15 +414,43 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     const k = clampZ(z) / c.s;
     moveTo(px - (px - c.x) * k, py - (py - c.y) * k, c.s * k, animate);
   };
+  /** Automatic moves land on whole steps, so two reframes of the same thing ask for the same zoom and the
+   *  camera does not creep a percent at a time. */
+  const stepZ = (z: number) => Math.round(z * 20) / 20;
+  /** What an automatic move should really zoom to. A camera that recomputes the perfect zoom every time pumps
+   *  in and out while nothing important changed; this one keeps the zoom it has and only pans, and changes it
+   *  only when what it must show no longer fits, or has shrunk so far into the view that it is worth closing in. */
+  const steadyZ = (want: number, who: Who) => {
+    const cur = cam.current.s;
+    if (who !== "auto" || !cur) return stepZ(want);
+    // it no longer fits at this zoom: pull back to where it does
+    if (want < cur - 0.001) return stepZ(want);
+    // too far out to read a card: come in
+    if (cur < READ_Z && want >= READ_Z) return stepZ(want);
+    // it fits with room to spare: only a real gain is worth closing in
+    return want > cur * 1.3 ? stepZ(want) : cur;
+  };
   const zoomFull = () => zoomBy(1 / cam.current.s);
   const zoomBy = (f: number) => { const c = cam.current; zoomAt(field.w / 2, safeCY(), c.s * f, true); };
-  /** the whole map in view */
-  const fitView = (): [number, number, number] | null => {
+  /** The box the map's parts really fill. The stage around them is at least as wide as the view, so there is
+   *  room to pan; framing the stage instead would push a fleet that sits on one side off to one edge. */
+  const mapBox = (): Placed | null => {
     const L = layRef.current;
     if (!L) return null;
+    const bs: Placed[] = [L.hub, ...Object.values(L.heads), ...Object.values(L.rows), ...Object.values(L.folds)];
+    const x0 = Math.min(...bs.map(b => b.x)), y0 = Math.min(...bs.map(b => b.y));
+    return { x: x0, y: y0, w: Math.max(...bs.map(b => b.x + b.w)) - x0, h: Math.max(...bs.map(b => b.y + b.h)) - y0 };
+  };
+  /** the whole map in view, centred on what it actually holds */
+  const fitView = (): [number, number, number] | null => {
+    const b = mapBox();
+    if (!b) return null;
     const room = viewH() - SAFE_TOP - 24;
-    const z = clampZ(Math.min(1, (field.w - 48) / L.width, room / L.height));
-    return [(field.w - L.width * z) / 2, Math.max(SAFE_TOP, safeCY() - (L.height * z) / 2), z];
+    // a small fleet may come in past full size rather than sit as a stamp in the middle of an empty page,
+    // but only a quarter past: the cards are drawn for 100 %
+    const z = clampZ(Math.min(FIT_MAX, (field.w - 48) / b.w, room / b.h));
+    const y = b.h * z <= room ? safeCY() - (b.y + b.h / 2) * z : SAFE_TOP - b.y * z;
+    return [field.w / 2 - (b.x + b.w / 2) * z, y, z];
   };
   const fit = (who: Who = "user") => {
     const v = fitView();
@@ -420,7 +474,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     }
     const bw = box.x1 - box.x0, bh = box.y1 - box.y0;
     // automatic moves stay between 50 % and 100 %: cards are drawn for 100 %, and below half they cannot be read
-    const z = clampZ(Math.min(1, (field.w - 80) / bw, Math.max(who === "auto" ? 0.8 : 0.6, room / bh)));
+    const z = clampZ(steadyZ(Math.min(1, (field.w - 80) / bw, Math.max(who === "auto" ? 0.8 : 0.6, room / bh)), who));
     const y = bh * z <= room ? top + room / 2 - (box.y0 + bh / 2) * z : top - box.y0 * z;
     moveTo(field.w / 2 - (box.x0 + bw / 2) * z, y, z, true, who);
   };
@@ -439,18 +493,23 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
   };
   // every agent still at work, and the hub, in view
   /** The overview: every agent still at work and the hub; with none at work, the whole map. */
-  const liveView = (): [number, number, number] | null => {
+  const liveView = (atZ?: number): [number, number, number] | null => {
     const bs = liveBoxes();
     if (bs.length <= 1) return fitView();
     const x0 = Math.min(...bs.map(b => b.x)), y0 = Math.min(...bs.map(b => b.y));
     const w = Math.max(...bs.map(b => b.x + b.w)) - x0, h = Math.max(...bs.map(b => b.y + b.h)) - y0;
     const room = viewH() - SAFE_TOP - 24;
-    const z = clampZ(Math.max(0.5, Math.min(1, (field.w - 80) / w, room / h)));
+    const z = atZ ?? clampZ(Math.max(0.5, Math.min(1, (field.w - 80) / w, room / h)));
     const y = h * z <= room ? safeCY() - (y0 + h / 2) * z : SAFE_TOP - y0 * z;
     return [field.w / 2 - (x0 + w / 2) * z, y, z];
   };
-  const frameLive = () => {
+  /** The overview as the camera would really take it: the same frame, at a zoom it is willing to keep. */
+  const liveFrame = (): [number, number, number] | null => {
     const v = liveView();
+    return v ? liveView(clampZ(steadyZ(v[2], "auto"))) : null;
+  };
+  const frameLive = () => {
+    const v = liveFrame();
     if (v) moveTo(v[0], v[1], v[2], true, "auto");
   };
   // the mark in the middle of the view; the camera is handed back to the policy
@@ -476,11 +535,16 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     const y = h * z <= room ? safeCY() - (y0 + h / 2) * z : SAFE_TOP - y0 * z;
     moveTo(field.w / 2 - (x0 + w / 2) * z, y, z, true);
   };
-  // a whole project in view: its head, its trunk and every card on it
+  /** Every stack of one project: a busy project spills into more than one, and they belong together. */
+  const stacksOf = (project: string) => {
+    const name = columns.find(c => c.project === project)?.name ?? project;
+    return columns.filter(c => c.name === name);
+  };
+  // a whole project in view: its head, its trunk and every card on it, across all its stacks
   const fitProject = (project: string) => {
-    const L = layRef.current, col = columns.find(c => c.project === project);
-    if (!L || !col) return;
-    const bs = [L.heads[project], ...col.rows.map(r => L.rows[r.id]), L.folds[project]].filter((b): b is Placed => !!b);
+    const L = layRef.current, cols = stacksOf(project);
+    if (!L || !cols.length) return;
+    const bs = cols.flatMap(col => [L.heads[col.project], ...col.rows.map(r => L.rows[r.id]), L.folds[col.project]]).filter((b): b is Placed => !!b);
     if (!bs.length) return;
     const x0 = Math.min(...bs.map(b => b.x)), y0 = Math.min(...bs.map(b => b.y));
     const w = Math.max(...bs.map(b => b.x + b.w)) - x0, h = Math.max(...bs.map(b => b.y + b.h)) - y0;
@@ -548,7 +612,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
   const walk = (dir: Dir) => {
     const L = layRef.current;
     if (!L) return;
-    const map = navMap("fleet", columns.map(c => ({ project: c.project, rows: c.rows, folded: c.doneFolded > 0 || expanded.has(c.project), merged: merged.has(c.project) })), L);
+    const map = navMap("fleet", columns.map(c => ({ project: c.project, rows: c.rows, folded: c.tail && (c.doneFolded > 0 || expanded.has(c.name)), merged: merged.has(c.project) || !c.lead })), L);
     const next = navigate(sel, dir, map);
     if (next) select(next, "walk");
   };
@@ -559,7 +623,11 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
   const leave = () => { if (sel?.startsWith("s:") && !sel.startsWith(`s:${TASK}`)) onLeave?.(sel.slice(2)); };
 
   // ── the camera policy (camera-policy.ts): when the camera moves on its own, and where
-  const [autoOn, setAutoOn] = useState(true);
+  const { mode: camMode, setMode: setCamMode } = useCamMode();
+  /** "still" is the one mode where the camera never moves itself; the other two differ in where it goes. */
+  const autoOn = camMode !== "still";
+  const camModeRef = useRef<CamMode>(camMode);
+  useLayoutEffect(() => { camModeRef.current = camMode; });
   const [camBase, setCamBase] = useState<Base>("overview");
   /** Questions and permission requests still open, the oldest first. */
   const needSince = useRef(new Map<string, number>());
@@ -567,7 +635,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
   /** A card fully inside the safe view at a readable zoom. */
   const inView = (id: string) => {
     const p = motion.current.get(`s:${id}`), b = sizes.current.get(`s:${id}`), c = cam.current;
-    if (!p || !b || c.s < 0.8) return false;
+    if (!p || !b || c.s < READ_Z) return false;
     const x0 = c.x + p.tx * c.s, y0 = c.y + p.ty * c.s, x1 = x0 + b.w * c.s, y1 = y0 + Math.min(b.h, 420) * c.s;
     return x0 >= 0 && x1 <= field.w && y0 >= SAFE_TOP - 4 && y1 <= viewH() + 4;
   };
@@ -591,7 +659,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     const small = bs.length > 0 && (x1 - x0) < field.w * 0.4 && (y1 - y0) < (viewH() - SAFE_TOP) * 0.4;
     // the camera no longer where the overview would put it: the window or the map changed size since it was framed
     // (with nothing at work there are no boxes above to go by, so this is the only sign then)
-    const want = liveView();
+    const want = liveFrame();
     let drift = false;
     if (want) {
       drift = drifted([c.x, c.y, c.s], clampCam(...want), field.w, viewH());
@@ -605,7 +673,8 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
   };
   const run = (cmd: Cmd) => {
     if (cmd.kind !== "fly") return;
-    if (cmd.frame === "live") frameLive();
+    // keeping the fleet in frame: what needs you is shown where it stands, never by flying to it
+    if (cmd.frame === "live" || camModeRef.current === "fleet") frameLive();
     else focus(`s:${cmd.frame.id}`, "auto");
   };
   const step = (ev: CamEvent) => {
@@ -641,7 +710,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
   };
   /** Double-click on a project: close its cards, or open all of them. */
   const toggleProject = (project: string) => {
-    const rows = columns.find(c => c.project === project)?.rows.filter(r => !r.id.startsWith(TASK)) ?? [];
+    const rows = stacksOf(project).flatMap(c => c.rows).filter(r => !r.id.startsWith(TASK));
     if (!rows.length) return;
     const open = !rows.some(r => isOpen(r.id, r.state));
     setOpenMany(rows, open);
@@ -713,7 +782,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     if (!f) return;
     const ids = tree.filter(t => t.state === f).map(t => t.id);
     // finished cards are folded away: unfold them to show them
-    if (f === "done") setExpanded(new Set(columns.map(c => c.project)));
+    if (f === "done") setExpanded(new Set(columns.map(c => c.name)));
     window.setTimeout(() => api.current.frameIds(ids), f === "done" ? 160 : 0);
   };
   /** Go to a session: unfold its project if it is folded away, or open its full chat. */
@@ -875,9 +944,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     { id: "zin", group: "view", label: "Zoom in", key: "+" },
     { id: "zout", group: "view", label: "Zoom out", key: "−" },
     { id: "keys", group: "view", label: "Keyboard shortcuts", keywords: "help keys", key: "?" },
-    autoOn
-      ? { id: "still", group: "camera", label: "Keep the camera still", keywords: "auto follow off" }
-      : { id: "follow", group: "camera", label: "Let the camera follow what needs you", keywords: "auto on" },
+    ...CAM_MODES.map(m => ({ id: `cam:${m.id}`, group: "camera" as const, label: `Camera: ${m.label}${m.id === camMode ? " (now)" : ""}`, keywords: `auto follow fleet still ${m.hint}` })),
     { id: "recenter", group: "camera", label: "Re-center the camera", keywords: "auto" },
     // a make-believe fleet to try the design on, in development builds only
     ...(import.meta.env.DEV ? [demoOn
@@ -991,8 +1058,12 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
       case "zin": zoomBy(ZOOM.step); break;
       case "zout": zoomBy(1 / ZOOM.step); break;
       case "keys": toggleHelp(); break;
-      case "still": setAutoOn(false); break;
-      case "follow": setAutoOn(true); recenter(); break;
+      case "cam:follow": case "cam:fleet": case "cam:still": {
+        const m = CAM_MODES.find(x => `cam:${x.id}` === id)!;
+        setCamMode(m.id); say(`Camera: ${m.label}`);
+        if (m.id !== "still") recenter();
+        break;
+      }
       case "recenter": recenter(); break;
       case "island:rings": case "island:live": {
         const st = ISLAND_STYLES.find(x => `island:${x.id}` === id)!;
@@ -1320,12 +1391,14 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     if (!field.w) return;
     const box = (id: string) => { const el = els.current.get(id); const b = { w: el?.offsetWidth ?? 0, h: el?.offsetHeight ?? 0 }; sizes.current.set(id, b); return b; };
     const out = layoutBranches({
-      W: field.w, H: Math.max(200, field.h - COMPOSER), hub: box("fleet"),
+      W: field.w, H: Math.max(200, field.h - COMPOSER), hub: box("fleet"), card: look === "metro" ? CARD_H : undefined,
+      // every stack where it stood and the hub in its place: a session that starts, finishes or arrives moves only
+      // the cards of its own column, never the rest of the map
+      keep: layRef.current ?? undefined,
       columns: columns.map(c => ({
         project: c.project, head: box(`head:${c.project}`),
         rows: c.rows.map(r => ({ id: r.id, depth: r.depth, box: box(`s:${r.id}`) })),
-        fold: c.doneFolded || expanded.has(c.project) ? box(`fold:${c.project}`) : undefined,
-        weight: 1 + tree.filter(t => t.project === c.project).length,
+        fold: c.tail && (c.doneFolded || expanded.has(c.name)) ? box(`fold:${c.project}`) : undefined,
       })),
     });
     const t0 = performance.now();
@@ -1376,11 +1449,16 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     const live = new Set<string>();
     for (const c of columns) {
       const keys = [`root:${c.project}`, `trunk:${c.project}`, ...c.rows.map(r => `br:${r.id}`), ...c.rows.filter(r => c.rows.some(x => x.parent === r.id)).map(r => `trunk:${r.id}`),
-        ...(c.doneFolded || expanded.has(c.project) ? [`br:fold:${c.project}`] : [])];
+        ...(c.tail && (c.doneFolded || expanded.has(c.name)) ? [`br:fold:${c.project}`] : [])];
       for (const k of keys) {
         live.add(k);
         if (!d.has(k)) d.set(k, { at: t0 + (first ? delayOf.get(k) ?? 0 : 80), dur: k.startsWith("root:") ? (first ? intro().ROOT_MS : 640) : first ? intro().BRANCH_MS : 420, done: reduce });
       }
+    }
+    // the shared run out of the hub draws first: the lines then grow out of its station
+    for (const k of ["spine:left", "spine:right"]) {
+      live.add(k);
+      if (!d.has(k)) d.set(k, { at: t0, dur: first ? 320 : 240, done: reduce });
     }
     for (const k of [...d.keys()]) if (!live.has(k)) d.delete(k);
     if (first) introEnd.current = t0 + Math.max(0, ...delayOf.values()) + intro().ROOT_MS + 200;
@@ -1408,7 +1486,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     if (pf && targets.has(pf)) { pendingFocus.current = null; requestAnimationFrame(() => api.current.focus(pf, "user")); }
     // liveView reads the layout through refs, set above: it adds nothing this effect should rerun for
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [field, columns, expanded, measureTick, flip, reduce, tree]);
+  }, [field, columns, expanded, measureTick, flip, reduce, tree, look]);
 
   // a card that changes state rings once in its new colour
   const prevState = useRef(new Map<string, NodeState>());
@@ -1595,6 +1673,16 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
         vw.style.backgroundPosition = `${c.x}px ${c.y}px`;
         vw.style.backgroundSize = `${g}px ${g}px`;
       }
+      // A card's face (globals.css, .fr-face) is drawn to read at about the same size on screen at any zoom, up to
+      // what a card has room for as the camera draws back, and only a little larger as it comes closer: the card
+      // grows on screen and its text does not, so up close it has room for more, and lays out that much more
+      // (card-face.tsx; Metro only, where a closed card is drawn at a fixed height). Quarter pixels, so the text is
+      // laid out again only when its size really changes; the cards render again only when what they hold does.
+      const faceFs = Math.round(Math.min(FACE_MAX, Math.max(FACE_MIN, (FACE_TEXT * Math.max(1, c.s) ** 0.15) / c.s)) * 4) / 4;
+      const fs = `${faceFs}px`;
+      if (st.style.getPropertyValue("--fr-face-fs") !== fs) st.style.setProperty("--fr-face-fs", fs);
+      const room = lookRef.current === "metro" ? faceRoom(faceFs, FACE_ROOM) : { u: 0, m: 0 };
+      if (room.u !== faceAt.current.u || room.m !== faceAt.current.m) { faceAt.current = room; setFaceRoomAt(room); }
       const pct = Math.round(c.s * 100);
       if (pct !== zoomShown.current) { zoomShown.current = pct; setZoom(c.s); }
       return moving;
@@ -1812,7 +1900,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
         }
         const metro = lookRef.current === "metro";
         const circuit = lookRef.current === "circuit" || metro;
-        const bend = metro ? 18 : 10;
+        const bend = metro ? rr : 10;
         /** Metro: where each side's shared line turns off toward its projects, for its station */
         const junction: Record<"left" | "right", { x: number; y: number } | null> = { left: null, right: null };
         const curve = (x0: number, y0: number, x1: number, y1: number) => {
@@ -1841,6 +1929,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
         // Metro: a side's lines run out of the hub as one line into its station, and leave the station straight
         // up or down along one trunk, each turning off, on a rounded corner, level with its own project
         const lane = new Map<string, number>();
+        for (const side of ["left", "right"] as const) set(`spine:${side}`, "");
         if (metro) for (const side of ["left", "right"] as const) {
           const sg = side === "left" ? -1 : 1, x0 = cx + sg * hubHalf;
           const ends = columns.filter(c => L0.sides[c.project] === side).flatMap(c => { const e = endOf(c); return e ? [{ p: c.project, ...e }] : []; });
@@ -1851,6 +1940,9 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
           const base = x0 + (near - x0) * 0.4;
           for (const e of ends) lane.set(e.p, base);
           junction[side] = { x: base, y: cy };
+          // every line on this side leaves Fleetify along the same run into the station: draw that run once,
+          // so a shared stretch is one line and not a dozen lines stacked on each other
+          set(`spine:${side}`, `M${x0} ${cy} L${base} ${cy}`);
         }
         /** a Metro line through its points: straight runs with rounded corners, except the corner `square`
          *  (the turn at the station, hidden under it, so every line leaves the station itself) */
@@ -1890,7 +1982,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
           // the root: one hairline curve out of the mark and level into the project
           const lx = lane.get(c.project);
           const way = metro && lx !== undefined ? routeTo(c.project, px, py, lx, hx, hy) : null;
-          const rootD = way ? poly(way, 1) : curve(px, py, hx, hy);
+          const rootD = way ? poly(way.slice(1), -1) : curve(px, py, hx, hy);
           const backD = way ? poly([...way].reverse(), way.length - 2) : curve(hx, hy, px, py);
           set(`root:${c.project}`, rootD);
           lightOf.set(`head:${c.project}`, backD);
@@ -2066,14 +2158,14 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
     </div>
   );
 
-  const edgeKeys: { key: string; cls: string }[] = [];
+  const edgeKeys: { key: string; cls: string }[] = [{ key: "spine:left", cls: "spine" }, { key: "spine:right", cls: "spine" }];
   for (const c of columns) {
     edgeKeys.push({ key: `trunk:${c.project}`, cls: "trunk" });
     for (const r of c.rows) {
       if (c.rows.some(x => x.parent === r.id)) edgeKeys.push({ key: `trunk:${r.id}`, cls: "trunk" });
       edgeKeys.push({ key: `br:${r.id}`, cls: `br br--${r.state}${r.depth ? " br--child" : ""}` });
     }
-    if (c.doneFolded || expanded.has(c.project)) edgeKeys.push({ key: `br:fold:${c.project}`, cls: "br br--done" });
+    if (c.tail && (c.doneFolded || expanded.has(c.name))) edgeKeys.push({ key: `br:fold:${c.project}`, cls: "br br--done" });
   }
   // one level up from what is selected: a sub-agent's session, a session's project, a project's Fleetify
   const up = (() => {
@@ -2085,7 +2177,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
       if (!row) continue;
       if (row.parent) return { to: `s:${row.parent}`, label: byId.get(row.parent)?.title || "Session" };
       if (merged.has(c.project)) return { to: "fleet", label: "Fleetify" };
-      return { to: `head:${c.project}`, label: c.project };
+      return { to: `head:${c.project}`, label: c.name };
     }
     return null;
   })();
@@ -2174,7 +2266,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
         onFitProject={fitProject} onNewSession={newSessionIn} onMessageAll={() => runCommand("fleet:all")} onAlways={id => answer(id, true, true)} onAnswer={answerAsk} onReply={id => replyTo(id)} search={{ query: palette, setQuery: setPalette, close: closePalette, commands, sessions: findable, onRun: runCommand, onSession: goSession }} agents={agents} counts={counts} live={live} need={need} waiting={waiting.length} note={toast} filter={filter}
         camera={{
           mode: !autoOn ? "still" : camBase === "user" ? "user" : "follow",
-          onMode: () => { if (!autoOn) { setAutoOn(true); recenter(); } else if (camBase === "user") recenter(); else setAutoOn(false); },
+          onMode: () => { if (!autoOn) { setCamMode("follow"); recenter(); } else if (camBase === "user") recenter(); else setCamMode("still"); },
           zoom, onZoomIn: () => zoomBy(ZOOM.step), onZoomOut: () => zoomBy(1 / ZOOM.step), onFullSize: zoomFull, onFit: () => fit(),
           anyOpen, onToggleAll: toggleAll,
         }}
@@ -2185,7 +2277,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
   };
 
   return (
-    <NowCtx.Provider value={now}>
+    <NowCtx.Provider value={now}><FaceCtx.Provider value={faceRoomAt}>
       <div className={`fr-map${panelId ? " is-dived" : ""}`}>
         <div ref={viewRef} className={`fr-view${keep ? " is-searching" : ""}`} onContextMenu={onMenu} onPointerMoveCapture={onViewPointerMove} onPointerEnter={() => { sig.current.pointerIn = true; }} onPointerLeave={() => { sig.current.pointerIn = false; sig.current.hoverId = null; }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onClickCapture={onClickCapture} onClick={onClickView} onDoubleClick={onDouble}>
             <div ref={stageRef} className="fr-stage" style={{ width: lay?.width ?? "100%", height: lay?.height ?? "100%", ["--fr-card-w" as string]: `${cardW}px`, ["--fr-body-max" as string]: `${Math.max(220, field.h - COMPOSER - 210)}px` }}>
@@ -2266,7 +2358,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
               </button>
               {jnPop && (() => {
                 const { side, at } = jnPop;
-                const ps = columns.filter(c => lay?.sides[c.project] === side), agents = tree.filter(t => ps.some(c => c.project === t.project));
+                const ps = columns.filter(c => lay?.sides[c.project] === side && c.lead), agents = tree.filter(t => ps.some(c => c.name === t.project));
                 const n = (st: NodeState) => agents.filter(t => t.state === st).length;
                 return (
                   <div className={`fr-jn-pop fr-jn-pop--${side}${jnPop.closing ? " is-closing" : ""}`} style={{ transform: `translate(${at.x + (side === "left" ? 16 : -16)}px, ${at.y + 44}px)${side === "right" ? " translateX(-100%)" : ""}` }}>
@@ -2279,7 +2371,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
                       </div>
                     )}
                     {ps.map(c => (
-                      <div key={c.project} className="fr-jn-row"><i className={`d-${projState.get(c.project) ?? "done"}`} /><span>{c.project}</span><em>{agents.filter(t => t.project === c.project).length}</em></div>
+                      <div key={c.project} className="fr-jn-row"><i className={`d-${projState.get(c.project) ?? "done"}`} /><span>{c.name}</span><em>{agents.filter(t => t.project === c.name).length}</em></div>
                     ))}
                     <div className="fr-jn-f">Click to bring this side into view</div>
                   </div>
@@ -2290,16 +2382,19 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
               ))}
 
               {columns.map(c => {
-                const inProj = tree.filter(t => t.project === c.project);
-                const projUse = fleetUse(sessions.filter(s => projectOf(s) === c.project), usage);
+                const inProj = tree.filter(t => t.project === c.name);
+                const projUse = fleetUse(sessions.filter(s => projectOf(s) === c.name), usage);
                 const projMoney = projUse.paid > 0 ? `$${projUse.paid.toFixed(2)}` : "";
                 const side = lay?.sides[c.project] ?? "right";
                 return (
                   <div key={c.project} style={{ display: "contents" }}>
-                    {node(`head:${c.project}`, `fr-proj fr-proj--${projState.get(c.project)} fr-proj--${side}${merged.has(c.project) ? " fr-proj--merged" : ""}`, merged.has(c.project) ? null : (
+                    {node(`head:${c.project}`, `fr-proj fr-proj--${projState.get(c.project)} fr-proj--${side}${merged.has(c.project) ? " fr-proj--merged" : ""}${c.lead ? "" : " fr-proj--cont"}`, merged.has(c.project) ? null : !c.lead ? (
+                      // a spill stack says whose cards these are, quietly: the counts stay with the project's own label
+                      <span className="fr-proj-name">{c.name}</span>
+                    ) : (
                       <>
                         {(projState.get(c.project) === "needs" || projState.get(c.project) === "failed") && <i className={`fr-proj-dot d-${projState.get(c.project)}`} />}
-                        <span className="fr-proj-name">{c.project}</span>
+                        <span className="fr-proj-name">{c.name}</span>
                         <span className="fr-proj-n">{inProj.length}</span>
                         {projMoney && <span className="fr-proj-n" title="Paid per use, on API keys">{projMoney}</span>}
                       </>
@@ -2317,9 +2412,9 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
                       return node(`s:${r.id}`, cls, <SessionCard session={s} cs={chat[s.id]} state={r.state} open={isOpen(s.id, r.state)} onToggle={() => toggle(s.id, r.state)} onOpen={() => onOpen(s.id)} talk={!!dock && !picked.size && selId === s.id}
                         from={look === "metro" && s.parent_id ? byId.get(s.parent_id)?.title || undefined : undefined} />);
                     })}
-                    {(c.doneFolded > 0 || expanded.has(c.project)) && node(`fold:${c.project}`, `fr-row fr-row--${side} fr-click`, (
-                      <span className="fr-fold">{expanded.has(c.project) ? "Hide finished" : <><Check size={11} strokeWidth={2.4} />{c.doneFolded} done</>}</span>
-                    ), () => setExpanded(e => { const n = new Set(e); if (n.has(c.project)) n.delete(c.project); else n.add(c.project); return n; }))}
+                    {c.tail && (c.doneFolded > 0 || expanded.has(c.name)) && node(`fold:${c.project}`, `fr-row fr-row--${side} fr-click`, (
+                      <span className="fr-fold">{expanded.has(c.name) ? "Hide finished" : <><Check size={11} strokeWidth={2.4} />{c.doneFolded} done</>}</span>
+                    ), () => setExpanded(e => { const n = new Set(e); if (n.has(c.name)) n.delete(c.name); else n.add(c.name); return n; }))}
                   </div>
                 );
               })}
@@ -2438,11 +2533,21 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
         ))}
         {!panelId && !head?.mid && inHead(head?.right, <div className={`fr-zoom${head?.right ? " in-head" : ""}${field.w < 820 ? " is-narrow" : ""}`} role="toolbar" aria-label="Zoom">
           {/* following, paused while the user steers (then a click re-centres), or turned off */}
-          <button type="button" className={`fr-zoom-auto${autoOn && camBase !== "user" ? " on" : ""}`}
-            title={!autoOn ? "The camera stays where you put it. Click to let it follow what needs you." : camBase === "user" ? "You are steering. Click to let the camera take over again." : "The camera follows what needs you. Click to keep it still."}
-            onClick={() => { if (!autoOn) { setAutoOn(true); recenter(); } else if (camBase === "user") recenter(); else setAutoOn(false); }}>
-            <i />{!autoOn ? "Still" : camBase === "user" ? "Re-center" : "Following"}
-          </button>
+          <div className="fr-cam" role="group" aria-label="Camera">
+            {CAM_MODES.map(m => {
+              const on = camMode === m.id;
+              // the camera is the user's until they hand it back: the mode they chose says "Re-center" meanwhile
+              const paused = on && m.id !== "still" && camBase === "user";
+              const Icon = m.id === "follow" ? Crosshair : m.id === "fleet" ? Scan : Hand;
+              return (
+                <button key={m.id} type="button" className={`fr-cam-b${on ? " on" : ""}${paused ? " is-paused" : ""}`} aria-pressed={on}
+                  title={paused ? `You are steering it. Click to hand the camera back. — ${m.hint}` : m.hint}
+                  onClick={() => { setCamMode(m.id); if (m.id !== "still") recenter(); }}>
+                  <Icon size={12} />{on && <em>{paused ? "Re-center" : m.label}</em>}
+                </button>
+              );
+            })}
+          </div>
           {waiting.length > 0 && <button type="button" className="fr-zoom-wait" title="Go to the next one waiting on you (N)" onClick={nextWaiting}><i />{waiting.length} waiting</button>}
           <button type="button" aria-label="Zoom out" title="Zoom out (−)" onClick={() => zoomBy(1 / ZOOM.step)}><Minus size={13} /></button>
           <button type="button" className="fr-zoom-pct" title="Full size (1)" onClick={() => zoomBy(1 / cam.current.s)}>{Math.round(zoom * 100)}%</button>
@@ -2455,7 +2560,7 @@ export function FleetRoots({ sessions, onOpen, onLeave, panelId, head, dock, onT
           <button type="button" aria-label="Keyboard shortcuts" title="Shortcuts (?)" onClick={toggleHelp}><Keyboard size={13} /></button>
         </div>)}
       </div>
-    </NowCtx.Provider>
+    </FaceCtx.Provider></NowCtx.Provider>
   );
 }
 

@@ -31,6 +31,7 @@ use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
 use crate::services::cli_sessions::{self, should_auto_compact};
 use crate::services::fleet_mission::{self, AGENT_RESULTS_MARKER};
+use crate::services::metrics;
 use crate::services::session_runtime::{permission_handler, request_handler};
 
 pub fn router() -> Router<AppState> {
@@ -193,6 +194,37 @@ fn question_of(text: &str) -> &str {
         .next()
         .unwrap_or(text)
         .trim()
+}
+
+/// `handler`, counting the time its prompt is open as the session's turn waiting on the user
+/// (`services::metrics`): a turn that waits an hour for an answer is not a slow one.
+fn waits_on_user(
+    session_id: &str,
+    handler: crate::bridges::permission::PermissionHandler,
+) -> crate::bridges::permission::PermissionHandler {
+    let sid = session_id.to_string();
+    Arc::new(move |tool_name, tool_input| {
+        let (handler, sid) = (Arc::clone(&handler), sid.clone());
+        Box::pin(async move {
+            let _waiting = metrics::live::waiting(&sid);
+            handler(tool_name, tool_input).await
+        })
+    })
+}
+
+/// [`waits_on_user`] for a question or a plan put to the user.
+pub(crate) fn asks_user(
+    session_id: &str,
+    handler: crate::bridges::acp::RequestHandler,
+) -> crate::bridges::acp::RequestHandler {
+    let sid = session_id.to_string();
+    Arc::new(move |params| {
+        let (handler, sid) = (Arc::clone(&handler), sid.clone());
+        Box::pin(async move {
+            let _waiting = metrics::live::waiting(&sid);
+            handler(params).await
+        })
+    })
 }
 
 /// Whether a send is a message of the user's, which starts a request
@@ -1049,7 +1081,8 @@ async fn run_send_flow(
             // session; claude.rs only adds --permission-prompt-tool when a
             // handler is present.
             if !is_staff {
-                let handler = permission_handler(PromptSource::Claude, &ctx.prompts);
+                let handler =
+                    waits_on_user(&sid, permission_handler(PromptSource::Claude, &ctx.prompts));
                 st.permission_registry
                     .lock()
                     .await
@@ -1354,7 +1387,10 @@ async fn run_send_flow(
             // Live permission dialog only in `default` mode (the one mode ACP
             // routes through on_permission_request); staff sessions skip it.
             if !is_staff && session.permission_mode == "default" {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
             }
             AnyBridge::Kimi(Arc::new(b))
         }
@@ -1418,8 +1454,10 @@ async fn run_send_flow(
                     "never" | "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b
-                    .with_permission_handler(permission_handler(PromptSource::Codex, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Codex, &ctx.prompts),
+                ));
             }
             AnyBridge::Codex(Arc::new(b))
         }
@@ -1448,7 +1486,10 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
             }
             AnyBridge::OpenCode(Arc::new(b))
         }
@@ -1488,7 +1529,10 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
             }
             AnyBridge::Hermes(Arc::new(b))
         }
@@ -1517,13 +1561,22 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
                 // Cursor's blocking extension methods (ask_question / create_plan)
                 // surface to the renderer through the same per-session round-trip
                 // infrastructure as permissions (see interactive_session).
                 b = b.with_cursor_request_handlers(
-                    Some(request_handler(&ctx.prompts, "cursor_ask_question")),
-                    Some(request_handler(&ctx.prompts, "cursor_create_plan")),
+                    Some(asks_user(
+                        &sid,
+                        request_handler(&ctx.prompts, "cursor_ask_question"),
+                    )),
+                    Some(asks_user(
+                        &sid,
+                        request_handler(&ctx.prompts, "cursor_create_plan"),
+                    )),
                 );
             }
             AnyBridge::Cursor(Arc::new(b))
@@ -1554,7 +1607,10 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
             }
             AnyBridge::GrokCli(Arc::new(b))
         }
@@ -1615,10 +1671,13 @@ async fn run_send_flow(
             // The dialog for the modes that can ask; the bypass modes are
             // answered by the bridge without it.
             if !is_staff && !crate::bridges::acp_agent::is_bypass(&session.permission_mode) {
-                b = b.with_permission_handler(permission_handler(
-                    // Its prompts are translated to Claude Code's tool shapes.
-                    PromptSource::Claude,
-                    &ctx.prompts,
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(
+                        // Its prompts are translated to Claude Code's tool shapes.
+                        PromptSource::Claude,
+                        &ctx.prompts,
+                    ),
                 ));
             }
             AnyBridge::AcpAgent(Arc::new(b))
@@ -1639,10 +1698,13 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b.permission_handler = Some(permission_handler(
-                    // Pi's own tool names: an unknown shape always asks.
-                    PromptSource::Claude,
-                    &ctx.prompts,
+                b.permission_handler = Some(waits_on_user(
+                    &sid,
+                    permission_handler(
+                        // Pi's own tool names: an unknown shape always asks.
+                        PromptSource::Claude,
+                        &ctx.prompts,
+                    ),
                 ));
             }
             if is_staff {
@@ -1834,6 +1896,14 @@ async fn run_send_flow(
         guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
         return (TurnEnd::Completed, None);
     }
+    // The turn is measured from here, as the request goes to the agent (services::metrics).
+    let turn = metrics::live::begin(metrics::meter::TurnMeter::start(
+        &sid,
+        &session.tool,
+        Some(resolution.model.clone())
+            .filter(|m| !m.is_empty())
+            .or_else(|| session.model_name.clone()),
+    ));
     let mut rx = match any_bridge.send_message(&effective_text, bridge_ctx).await {
         Ok(rx) => {
             // Interrupt or Stop may have come while the agent started, and
@@ -1847,6 +1917,8 @@ async fn run_send_flow(
             ctx.emitter
                 .emit(json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}))
                 .await;
+            turn.fail(format!("spawn failed: {e}"));
+            metrics::record::save(&st.auth.pool, &turn.finish()).await;
             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
             return (
                 TurnEnd::Failed {
@@ -1896,6 +1968,7 @@ async fn run_send_flow(
         json!({"assistant_message_id": assistant_msg_id, "exchange_message_ids": replayed})
     };
     ctx.set_meta(meta).await;
+    turn.set_message(&assistant_msg_id);
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
@@ -1924,6 +1997,7 @@ async fn run_send_flow(
             ev
         };
         turn_sign_in = crate::bridges::turn_sign_in(turn_sign_in, &ev);
+        turn.observe(&ev);
 
         // The agentic loop's own permission gate: the question goes into the
         // session's prompts, whichever window answers it, and the answer
@@ -2109,6 +2183,9 @@ async fn run_send_flow(
         }
     }
 
+    // The turn ended with its stream: what follows is the app's work, not the agent's.
+    let measured = turn.finish();
+
     // The agent's own word on its sign-in feeds the agent scan, so Settings
     // and onboarding agree with what this chat just saw. Only for the System
     // account on this machine: that's the one the scan describes.
@@ -2214,6 +2291,8 @@ async fn run_send_flow(
             ),
         }
     }
+    // After the message it measured, which its derived row is keyed by (`metrics::derive`).
+    metrics::record::save(&st.auth.pool, &measured).await;
 
     if cost_usd > 0.0 {
         // Snapshot the usage counters once so the spawned telemetry task
@@ -3196,7 +3275,15 @@ async fn run_dispatched_task(
     let turn_prompts = crate::services::dispatch_prompts::TurnPrompts::default();
     let _ = turn_prompts.set(ext.prompts());
     let ask = |source| {
-        crate::services::dispatch_prompts::handler(rt.clone(), &target_id, &turn_prompts, source)
+        waits_on_user(
+            &target_id,
+            crate::services::dispatch_prompts::handler(
+                rt.clone(),
+                &target_id,
+                &turn_prompts,
+                source,
+            ),
+        )
     };
     // The permission endpoint finds a dispatched Claude turn's handler while
     // this lives: from here, where the run holds the session's turn, until
@@ -3604,6 +3691,14 @@ async fn run_dispatched_task(
         ext.finish(TurnEnd::Completed).await;
         return;
     }
+    // The target's turn is measured from here, as the task goes to its agent (services::metrics).
+    let turn = metrics::live::begin(metrics::meter::TurnMeter::start(
+        &target_id,
+        &target.tool,
+        Some(routing_res.model.clone())
+            .filter(|m| !m.is_empty())
+            .or_else(|| target.model_name.clone()),
+    ));
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
         Ok(rx) => {
             // One that came while the agent started may have found nothing
@@ -3615,6 +3710,8 @@ async fn run_dispatched_task(
             rx
         }
         Err(e) => {
+            turn.fail(format!("Bridge failed to start: {e}"));
+            metrics::record::save(&pool, &turn.finish()).await;
             guard::end_turn(&pool, sm, &target_id, "error").await;
             let summary = format!("Bridge failed to start: {e}");
             persist_dispatch_result(
@@ -3685,6 +3782,7 @@ async fn run_dispatched_task(
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&pool)
     .await;
+    turn.set_message(&assistant_msg_id);
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
@@ -3707,6 +3805,7 @@ async fn run_dispatched_task(
                 let Some(ev) = ev else {
                     break;
                 };
+                turn.observe(&ev);
                 // First real event from the bridge → flip the pending
                 // card's phase badge to "running" so the user knows
                 // the agent is actively producing output.
@@ -3967,6 +4066,11 @@ async fn run_dispatched_task(
     .await;
     let timed_out = stream_result.is_err();
     if timed_out {
+        turn.time_out();
+    }
+    // The turn ended with its stream (or its time limit): what follows is the app's work.
+    let measured = turn.finish();
+    if timed_out {
         bridge_for_abort.abort().await;
         tracing::warn!(
             target: "dispatch",
@@ -4044,6 +4148,8 @@ async fn run_dispatched_task(
             ),
         }
     }
+    // After the message it measured, which its derived row is keyed by (`metrics::derive`).
+    metrics::record::save(&pool, &measured).await;
     if let Some(cs) = new_claude_sid {
         if target.claude_session_id.as_deref() != Some(cs.as_str()) {
             // A terminal-linked session keeps the id it has.
