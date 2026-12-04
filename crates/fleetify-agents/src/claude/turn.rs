@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, Notify};
 use tokio::task::JoinHandle;
 
 use super::parse::{parse_event, ParseState, StreamJsonDecoder};
@@ -197,6 +197,9 @@ pub struct StdioTurn {
 pub struct ClaudeTurn {
     aborted: Arc<AtomicBool>,
     process: Arc<Mutex<Option<Box<dyn AgentProcess>>>>,
+    /// Wakes the turn's task if it is already waiting on the process,
+    /// which by then holds the only handle on it.
+    stop: Arc<Notify>,
 }
 
 impl ClaudeTurn {
@@ -219,11 +222,13 @@ impl ClaudeTurn {
         let this = Self {
             aborted: Arc::new(AtomicBool::new(false)),
             process: Arc::new(Mutex::new(Some(process))),
+            stop: Arc::new(Notify::new()),
         };
         let spawned_at = Instant::now();
         let (tx, rx) = mpsc::channel::<BridgeEvent>(256);
         let aborted = this.aborted.clone();
         let process = this.process.clone();
+        let stop = this.stop.clone();
         let stdout = io.stdout;
         let stderr = io.stderr;
         tokio::spawn(async move {
@@ -260,7 +265,19 @@ impl ClaudeTurn {
                     if !reached_eof {
                         let _ = c.start_kill();
                     }
-                    c.wait().await.ok().flatten()
+                    // A CLI that closed stdout but runs on is still ended
+                    // by a Stop, which can't reach it through the slot now.
+                    let exited = tokio::select! {
+                        exited = c.wait() => Some(exited),
+                        _ = stop.notified() => None,
+                    };
+                    match exited {
+                        Some(exited) => exited.ok().flatten(),
+                        None => {
+                            let _ = c.start_kill();
+                            c.wait().await.ok().flatten()
+                        }
+                    }
                 }
                 None => None,
             };
@@ -277,6 +294,7 @@ impl ClaudeTurn {
     /// Stops the turn: reading ends and the process is killed.
     pub async fn abort(&self) {
         self.aborted.store(true, Ordering::SeqCst);
+        self.stop.notify_one();
         if let Some(p) = self.process.lock().await.as_mut() {
             let _ = p.start_kill();
         }
