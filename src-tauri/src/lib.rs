@@ -592,6 +592,7 @@ pub fn run() {
                 shell::ui_files::served_ui(release, tauri::is_dev(), app.asset_resolver());
             let app_data_dir = app.path().app_data_dir().ok();
             let app_origin = shell::startup_window::app_origin(release, backend, vite);
+            let routing_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = grant {
                     tracing::error!(
@@ -614,6 +615,9 @@ pub fn run() {
                         return;
                     }
                 };
+                // Whether a connected router started without its key, the user's
+                // id not known in time: it gets it once the id is (below).
+                let mut routers_unresolved = false;
                 let routing_setup = match app_data_dir {
                     Some(dir) => {
                         // The window loads only once the backend is bound, so
@@ -633,7 +637,9 @@ pub fn run() {
                                     "the sign-in server didn't answer in time; external routers start unresolved"
                                 );
                             }
-                            fetched.ok().flatten()
+                            let uid = fetched.ok().flatten();
+                            routers_unresolved = uid.is_none();
+                            uid
                         } else {
                             None
                         };
@@ -667,6 +673,37 @@ pub fn run() {
                             "embedded backend up on {addr}"
                         );
                         let _ = backend_start_tx.send(shell::backend_ready::BackendStart::Bound);
+                        // The routers that started without their keys get them
+                        // once the user's id is known: they would otherwise
+                        // stay on the built-in router until their settings are
+                        // next saved, silently.
+                        if routers_unresolved {
+                            let app = routing_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                for _ in 0..60 {
+                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                    let uid = tokio::time::timeout(
+                                        std::time::Duration::from_secs(5),
+                                        shell::auth::get_user_id(),
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    if uid.is_some()
+                                        && shell::backend_ready::bound_port().is_some()
+                                    {
+                                        tracing::info!(
+                                            "the user's id is known: the external routers get their keys"
+                                        );
+                                        shell::routing_setup::reload_backend(&app).await;
+                                        return;
+                                    }
+                                }
+                                tracing::warn!(
+                                    "the user's id stayed unknown; external routers stay unresolved until their settings are saved"
+                                );
+                            });
+                        }
                     }
                     Err(e) => {
                         tracing::error!("backend failed to start: {e:#}");
