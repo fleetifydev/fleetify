@@ -346,6 +346,15 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
         setError(a.error || "Saved key but activation failed");
         return;
       }
+      // A stored key isn't a working one: the router itself is asked.
+      if (secret.trim()) {
+        const t = await routers.testRouter(tile.id);
+        if (!t.ok) {
+          setError(`Connected, but ${tile.display_name} didn't accept the key${"error" in t && t.error ? `: ${t.error}` : "."}`);
+          await onChanged();
+          return;
+        }
+      }
       collapseAndReset();
       await onChanged();
     } catch (err) {

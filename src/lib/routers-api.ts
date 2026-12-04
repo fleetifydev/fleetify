@@ -41,7 +41,7 @@ export type RoutersConnectResult =
 
 export type RoutersTestResult =
   | { ok: true; always_available?: boolean; has_secret?: boolean }
-  | { ok: false; code: "NO_USER" | "NO_SECRET" | "KEYCHAIN"; error?: string };
+  | { ok: false; code: "NO_USER" | "NO_SECRET" | "KEYCHAIN" | "REFUSED"; error?: string };
 
 interface RoutersAPI {
   list: () => Promise<RoutersListResult>;

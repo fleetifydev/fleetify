@@ -36,6 +36,12 @@ const ROUTER_META: Record<string, RouterMeta> = {
     docsUrl: "https://app.notdiamond.ai/api-keys",
     managedBaseUrl: "https://api.notdiamond.ai",
   },
+  openrouter: {
+    description:
+      "Picks the model for each task with OpenRouter's Auto Router. Fleet runs the pick on your own provider of that model when you have one (Claude Code for a Claude model), and through OpenRouter otherwise.",
+    docsUrl: "https://openrouter.ai/settings/keys",
+    managedBaseUrl: "https://openrouter.ai/api/v1",
+  },
   weave: {
     description:
       "Cost-optimizing proxy with built-in routing decisions. Same key powers both Decision and Proxy capabilities when used together.",
