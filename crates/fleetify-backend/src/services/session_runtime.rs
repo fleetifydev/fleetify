@@ -542,7 +542,11 @@ impl TurnDriver for ChatTurnDriver {
         lock(&self.owners).insert(sid.clone(), turn);
         self.st.ask_registry.lock().await.insert(
             sid.clone(),
-            request_handler(&ctx.prompts, "ask_user_question"),
+            // Its open question counts as the turn waiting on the user.
+            crate::routers::chat::asks_user(
+                &sid,
+                request_handler(&ctx.prompts, "ask_user_question"),
+            ),
         );
         // Code outside the turn's task (a server tool's endpoint, the
         // agentic executor) asks in the turn's prompts and sees Interrupt and
@@ -601,6 +605,8 @@ impl TurnDriver for ChatTurnDriver {
         // turn's request gave work to stay on their cards. Its other requests
         // go on (`fleet_mission`).
         crate::services::fleet_mission::mute(session_id);
+        // Its live turn meter stops with it (`services::metrics`).
+        crate::services::metrics::live::stop(session_id);
         if let Some(bridge) = self.bridge(session_id).await {
             bridge.abort().await;
         }

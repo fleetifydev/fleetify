@@ -18,6 +18,7 @@ pub mod marketplace;
 pub mod mcp;
 pub mod mcp_http;
 pub mod messages;
+pub mod metrics;
 pub mod plugins;
 pub mod prompt;
 pub mod prompts;
