@@ -45,6 +45,7 @@ import { listPrompts, resolvePromptArg } from "@/lib/prompts-api";
 import { buildElementContextBlock, elementRefLabel, elementRefTitle, mergePromptIntoDraft, type ElementRef } from "@/lib/element-ref";
 import { isTerminalLinked, PROVIDER_LOCKED, ENHANCE_UNAVAILABLE } from "@/lib/cli-sessions";
 import { canAlwaysAllow } from "@/lib/always-allow";
+import { knownMentionAt, mentionNames } from "@/lib/mentions";
 
 /* ─────────────────── source kinds (Fleet hub) ─────────────────── */
 
@@ -1075,17 +1076,32 @@ interface ChatInputProps {
  *  like `@gochecker'asdadsads` from rendering as a styled chip when
  *  the popover itself is reporting "No matches".
  *
- *  Trailing punctuation (`.`, `,`, `!`, `?`, `:`, `;`) is stripped
- *  before lookup so `@alice.` matches `alice` — a comma/period after
- *  a mention is part of the surrounding prose, not the token. */
+ *  A name may hold spaces ("@Weekly changelog"): the known names are tried
+ *  first, the longest first (`knownMentionAt`). Otherwise the token is one
+ *  word, and trailing punctuation (`.`, `,`, `!`, `?`, `:`, `;`) is
+ *  stripped before lookup so `@alice.` matches `alice` — a comma/period
+ *  after a mention is part of the surrounding prose, not the token. */
 function buildMentionHtml(text: string, valid: Set<string>): string {
-  return text
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/((?:^|\n|\s))(@\S+)/g, (_, pre, tag) => {
-      const inner = (tag as string).slice(1).replace(/[.,!?:;]+$/, "");
-      if (!inner || !valid.has(inner)) return `${pre}${tag}`;
-      return `${pre}<mark style="background:rgba(96,165,250,0.18);color:transparent;border-radius:3px;padding:0 2px;">${tag}</mark>`;
-    });
+  const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const names = mentionNames(valid);
+  let html = "";
+  let from = 0;
+  for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
+    if (at < from || (at > 0 && !/\s/.test(text.charAt(at - 1)))) continue;
+    let end = at + 1 + knownMentionAt(text, at, names);
+    if (end === at + 1) {
+      const tag = /\S+/y;
+      tag.lastIndex = at + 1;
+      const word = tag.exec(text)?.[0] ?? "";
+      const inner = word.replace(/[.,!?:;]+$/, "");
+      if (!inner || !valid.has(inner)) continue;
+      end = at + 1 + word.length;
+    }
+    html += escape(text.slice(from, at))
+      + `<mark style="background:rgba(96,165,250,0.18);color:transparent;border-radius:3px;padding:0 2px;">${escape(text.slice(at, end))}</mark>`;
+    from = end;
+  }
+  return html + escape(text.slice(from));
 }
 
 
@@ -1966,7 +1982,7 @@ export function ChatInput({
           account_cost_usd: typeof ov.total_cost_usd === "number" ? ov.total_cost_usd : undefined,
           account_messages: typeof ov.total_messages === "number" ? ov.total_messages : undefined,
           account_sessions: typeof ov.total_sessions === "number" ? ov.total_sessions : undefined,
-          model: typeof br.model === "string" ? br.model : undefined,
+          model: typeof br.last_model === "string" ? br.last_model : undefined,
         });
       });
       return true;

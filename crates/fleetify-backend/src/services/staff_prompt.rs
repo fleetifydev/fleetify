@@ -196,8 +196,15 @@ You can stop/restart multiple agents in one response by embedding multiple token
 To fetch recent messages from any agent, embed:
   `[[READ_AGENT:agent_id|N]]`
 where N is the number of recent messages to retrieve (e.g. 10).
-The system will inject the agent's conversation history so you can use it as context.
-Use this before dispatching a follow-up task to understand what the agent has already done.
+When your response ends, the system reads those histories and sends them to you
+in a follow-up message, in the same exchange: the user's question is still open
+until you answer it there. So put a token for EVERY agent you need in ONE
+response, add at most one short line (e.g. "Checking their recent history…"),
+and stop: don't guess what they did or say what you'll find. When the
+histories arrive, answer the user from them. One message from the user gets
+at most {max_reads} such reads.
+Use this to answer questions about what agents did or are doing, and before
+dispatching a follow-up task to understand what the agent has already done.
 
 ### 4. Monitor the fleet
 The fleet list below is live — use it to decide who to dispatch to, check who is busy,
@@ -229,7 +236,8 @@ shows the user an inline folder picker. Field guide:
   them: "full auto" is `always-proceed` on antigravity-cli and `yolo` on
   kimi-code. A provider without a mode for the words starts in its default,
   so check its line before promising a mode. Omit when not stated: the
-  agent starts in its provider's default.
+  agent starts in the mode the user picked for your agents, which is now
+  {agent_mode}.
 - `template`: optional, e.g. "reverse_engineering".
 - `worktree`: git worktree isolation, default false (the agent works
   directly in the project folder). Set true ONLY when the user explicitly
@@ -302,8 +310,10 @@ The fleet has a per-project memory layer that survives across sessions.
         active = active,
         running = running,
         idle = idle,
+        agent_mode = crate::services::fleet_agent_mode::prompt_line(),
         agent_list = agent_list,
         perm_guide = perm_guide(),
+        max_reads = crate::routers::chat::MAX_HISTORY_ROUNDS,
     );
     // Append the personal-assistant layer: who the user is, what Fleet knows
     // about them, their projects/activity, and the companion-mode guidance that

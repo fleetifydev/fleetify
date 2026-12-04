@@ -257,7 +257,15 @@ impl LogStore {
     }
 
     async fn migrated(pool: SqlitePool, no_wait: Option<SqlitePool>) -> Result<Self, StoreError> {
-        sqlx::migrate!("./migrations").run(&pool).await?;
+        if let Err(error) = sqlx::migrate!("./migrations").run(&pool).await {
+            // Closed before the error returns, so the file is let go of: its
+            // owner may move it aside and open a fresh one at the same path.
+            pool.close().await;
+            if let Some(no_wait) = no_wait {
+                no_wait.close().await;
+            }
+            return Err(error.into());
+        }
         Ok(Self {
             pool,
             no_wait,

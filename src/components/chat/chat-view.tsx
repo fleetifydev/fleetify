@@ -18,6 +18,7 @@ import { ExternalStatusLine } from "./external-status-line";
 import { fetchMessages, fetchClaudeHistory, createSession, clearSessionMessages, updateSession as apiUpdateSession, stopSession, restartSession, analyzeFleetResponse, fetchAgentModels, planFleet, delegateFleet, type PlanDispatch } from "@/lib/api";
 import { parseStoredMessage } from "@/lib/session-messages";
 import { attachToolResults } from "@/lib/tool-results";
+import { isAgentHistoryMessage } from "@/lib/agent-history";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { neutralizeDirectives } from "@/lib/directives";
@@ -145,7 +146,9 @@ const MessageList = memo(function MessageList({
 
   const hiddenCount = Math.max(0, visible.length - windowCount);
   const shown = hiddenCount > 0 ? visible.slice(-windowCount) : visible;
-  const lastUserIdx = shown.map((m) => m.role).lastIndexOf("user");
+  // The agent histories Fleet read are a user row too, shown as a one-line
+  // note (`AgentHistoryNote`): the scroll anchor stays on what the user said.
+  const lastUserIdx = shown.findLastIndex((m) => m.role === "user" && !isAgentHistoryMessage(m));
 
   return (
     <>
@@ -1826,7 +1829,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
           .filter(b => b.type === "text")
           .map(b => (b as { type: "text"; text: string }).text)
           .join("\n");
-      } else if (assistantText && m.role === "user") {
+      } else if (assistantText && m.role === "user" && !isAgentHistoryMessage(m)) {
         userText = m.content
           .filter(b => b.type === "text")
           .map(b => (b as { type: "text"; text: string }).text)

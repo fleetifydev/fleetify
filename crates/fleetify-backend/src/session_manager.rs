@@ -29,14 +29,14 @@ pub struct StatusEvent {
 }
 
 pub struct SessionManager {
-    /// Subscribed WebSockets per session id (Phase 1d populates/broadcasts).
-    ws: Mutex<HashMap<String, usize>>,
     status_tx: broadcast::Sender<StatusEvent>,
-    /// Per-session JSON fanout — background tasks (dispatch result,
-    /// dispatched-agent stream mirroring) publish here so any WS
-    /// handler subscribed to the same session id forwards the payload
-    /// to its sink. Lazily created on first publish/subscribe so
-    /// sessions that never need live fanout don't pay for the channel.
+    /// Per-session JSON notices from code that runs outside any turn and
+    /// holds no session runtime, such as the terminal-transcript importer:
+    /// a connection that follows the session forwards them as they come.
+    /// They aren't logged, so a window that connects later doesn't get
+    /// them; a turn's frames and the dispatch frames go through the session
+    /// runtime instead. Lazily created on first publish/subscribe so
+    /// sessions that never need it don't pay for the channel.
     session_tx: Mutex<HashMap<String, broadcast::Sender<serde_json::Value>>>,
     /// Dispatch chain ancestry per session id. When agent A dispatches
     /// to B, B's chain becomes A's chain + [A]. The internal dispatch
@@ -109,7 +109,6 @@ impl SessionManager {
     fn new() -> Self {
         let (status_tx, _) = broadcast::channel(256);
         Self {
-            ws: Mutex::new(HashMap::new()),
             status_tx,
             session_tx: Mutex::new(HashMap::new()),
             dispatch_chains: Mutex::new(HashMap::new()),
@@ -148,23 +147,10 @@ impl SessionManager {
         });
     }
 
-    pub fn register_ws(&self, session_id: &str) {
-        *self.ws.lock().entry(session_id.to_string()).or_insert(0) += 1;
-    }
-    pub fn unregister_ws(&self, session_id: &str) {
-        let mut m = self.ws.lock();
-        if let Some(n) = m.get_mut(session_id) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                m.remove(session_id);
-            }
-        }
-    }
-
-    /// Subscribe a WS handler to a session's live JSON fanout. The
-    /// returned receiver yields every `Value` published via
-    /// `send_to_session_ws` for the same id. Idempotent + safe to
-    /// call many times — each subscriber gets its own receiver.
+    /// Subscribe a connection to a session's notices. The returned
+    /// receiver yields every `Value` published via `send_to_session_ws`
+    /// for the same id. Idempotent + safe to call many times — each
+    /// subscriber gets its own receiver.
     pub fn subscribe_session(&self, session_id: &str) -> broadcast::Receiver<serde_json::Value> {
         let mut map = self.session_tx.lock();
         let tx = map.entry(session_id.to_string()).or_insert_with(|| {
@@ -204,14 +190,15 @@ impl SessionManager {
         self.dispatch_chains.lock().remove(session_id);
     }
 
-    /// Publish a JSON payload to every subscriber of `session_id`. Used by
-    /// dispatch background tasks to push live `dispatch_result` events
-    /// to the staff session's WS sink, and to mirror dispatched-agent
-    /// bridge events to the target's own viewer.
+    /// Publish a notice to every connection that follows `session_id`
+    /// right now, such as the importer's `transcript_imported`. Frames of
+    /// a turn or of a dispatch go through the session runtime instead
+    /// (`Supervisor::publish`), which logs them for a window that
+    /// reconnects.
     ///
     /// No-op (best-effort) when no subscribers exist — falls through to
     /// the persisted-message backstop that the renderer reads on next
-    /// reload, so dropped fanouts never lose state.
+    /// reload, so dropped notices never lose state.
     pub fn send_to_session_ws(&self, session_id: &str, payload: serde_json::Value) {
         let tx_opt = {
             let map = self.session_tx.lock();
