@@ -1496,6 +1496,19 @@ async fn run_send_flow(
             // Resume the prior OpenCode ACP session if we persisted one
             // (our Init event stamped it into session.claude_session_id).
             b.resume_session_id = session.claude_session_id.clone();
+            // Fleet's own session runs the orchestrator prompt, as on the
+            // other providers: without it the model is a plain coding agent
+            // that never dispatches.
+            if is_staff {
+                b.system_prompt = Some(
+                    crate::services::staff_prompt::build(
+                        &st.auth.pool,
+                        &sid,
+                        session.user_id.as_deref(),
+                    )
+                    .await,
+                );
+            }
             // OpenCode surfaces tool approvals over ACP `session/request_permission`
             // in every mode except the bypass modes — wire the dialog whenever
             // the user-facing mode could ask (mirrors the Codex gate).
