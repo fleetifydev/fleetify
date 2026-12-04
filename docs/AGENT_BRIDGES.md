@@ -131,6 +131,18 @@ The prompt frames (`tool_permission_request`, `permission_request`,
 | `prompt_resolved` | A prompt (`id`) was answered, in this window or another. |
 | `runtime_state` | The session's state changed (`state`, and `stage` and `reason` for a failure). |
 
+Dispatched work is grouped into **missions** (`services/fleet_mission.rs`): each
+message the user writes to a session, and each Fleet Hub batch, is a request of
+its own, and the tasks given out for it carry a team briefing (the request, the
+other agents on it, the agents of other requests in the same folder, the report
+to end with). When the last task of a mission ends, the backend sends the caller
+every report itself: an `Op::Send` of its own through the session runtime, which
+queues it like the user's and runs it once the session is free, with no window
+open. `agent_results_injected` (`{ count, request }`) starts that turn, and its
+stored message begins with `[fleet:agent-results]`; like a READ_AGENT
+follow-up's, the turn's notes name it, so a window that attaches mid-turn shows
+it once.
+
 The renderer buffers `message_delta`/`thinking` on `requestAnimationFrame` (vsync,
 hard-capped per buffer) and finalizes the message on `status: done`. When its
 socket closes, it keeps a streaming turn on screen for 30 seconds while it

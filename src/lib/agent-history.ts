@@ -19,12 +19,54 @@ export function agentHistoryCount(text: string): number | null {
   return text.match(HISTORY_HEADER_RE)?.length ?? 0;
 }
 
-/** Whether `m` is the agent histories Fleet read: input for the agent, which
- *  the chat shows as a one-line note, never as something the user said. */
-export function isAgentHistoryMessage(m: Pick<ChatMessage, "role" | "content">): boolean {
+/** The hidden marker on the message that hands a session the reports of the
+ *  agents it gave work to, once they are all done (backend
+ *  `fleet_mission::AGENT_RESULTS_MARKER`). The backend starts that turn
+ *  itself: nobody typed it. */
+export const AGENT_RESULTS_MARKER = "[fleet:agent-results]";
+
+/** One report in such a message, as the backend writes it. */
+const RESULT_HEADER_RE = /^\[AGENT RESULT: /gm;
+
+/** How many reports `text` holds when it is such a message; null for any
+ *  other text. */
+export function agentResultsCount(text: string): number | null {
+  if (!text.startsWith(AGENT_RESULTS_MARKER)) return null;
+  return text.match(RESULT_HEADER_RE)?.length ?? 0;
+}
+
+/** The request such a message answers, as the backend quotes it. */
+export function agentResultsRequest(text: string): string | null {
+  const m = /\nThe user's request:\n([^\n]+)/.exec(text);
+  return m?.[1]?.trim() || null;
+}
+
+/** The message the live chat holds for the reports while the turn runs:
+ *  what the stored one is to the note, without the reports themselves. */
+export function agentResultsStub(count: number, request?: string | null): string {
+  const parts = [AGENT_RESULTS_MARKER];
+  const line = request?.split("\n")[0]?.trim();
+  if (line) parts.push("", "The user's request:", line);
+  for (let i = 0; i < count; i++) parts.push("[AGENT RESULT: …]");
+  return parts.join("\n");
+}
+
+/** The note that stands for such a message. */
+export function agentResultsNote(count: number, request?: string | null): string {
+  const who = count === 1 ? "1 agent reported back" : `${count} agents reported back`;
+  if (!request) return who;
+  const short = request.length > 60 ? `${request.slice(0, 60).trimEnd()}…` : request;
+  return `${who} on “${short}”`;
+}
+
+/** Whether `m` is input Fleetify gave the agent, not something the user said:
+ *  the agent histories Fleet read, or the reports of the agents a session
+ *  gave work to. The chat shows each as a one-line note. */
+export function isFleetInputMessage(m: Pick<ChatMessage, "role" | "content">): boolean {
   if (m.role !== "user") return false;
   const first = m.content.find(b => b.type === "text") as { text?: string } | undefined;
-  return agentHistoryCount(first?.text ?? "") !== null;
+  const text = first?.text ?? "";
+  return agentHistoryCount(text) !== null || agentResultsCount(text) !== null;
 }
 
 /** The message the live chat holds for the histories Fleet read while its
