@@ -615,9 +615,11 @@ pub fn run() {
                         return;
                     }
                 };
-                // Whether a connected router started without its key, the user's
-                // id not known in time: it gets it once the id is (below).
+                // Whether a connected router started without its key, the
+                // user's id not known in time or the keychain not answering
+                // yet: it gets it once both do (below).
                 let mut routers_unresolved = false;
+                let routing_dir = app_data_dir.clone();
                 let routing_setup = match app_data_dir {
                     Some(dir) => {
                         // The window loads only once the backend is bound, so
@@ -637,13 +639,14 @@ pub fn run() {
                                     "the sign-in server didn't answer in time; external routers start unresolved"
                                 );
                             }
-                            let uid = fetched.ok().flatten();
-                            routers_unresolved = uid.is_none();
-                            uid
+                            fetched.ok().flatten()
                         } else {
                             None
                         };
-                        shell::routing_setup::build(&dir, uid.as_deref())
+                        let setup = shell::routing_setup::build(&dir, uid.as_deref());
+                        routers_unresolved =
+                            setup.resolved.len() < shell::routing_setup::connected_external(&dir);
+                        setup
                     }
                     None => {
                         tracing::warn!(
@@ -677,7 +680,7 @@ pub fn run() {
                         // once the user's id is known: they would otherwise
                         // stay on the built-in router until their settings are
                         // next saved, silently.
-                        if routers_unresolved {
+                        if let (true, Some(dir)) = (routers_unresolved, routing_dir) {
                             let app = routing_handle.clone();
                             tauri::async_runtime::spawn(async move {
                                 for _ in 0..60 {
@@ -689,18 +692,22 @@ pub fn run() {
                                     .await
                                     .ok()
                                     .flatten();
-                                    if uid.is_some()
-                                        && shell::backend_ready::bound_port().is_some()
-                                    {
+                                    // Every connected router's key resolves now.
+                                    let complete = uid.is_some()
+                                        && shell::routing_setup::build(&dir, uid.as_deref())
+                                            .resolved
+                                            .len()
+                                            >= shell::routing_setup::connected_external(&dir);
+                                    if complete && shell::backend_ready::bound_port().is_some() {
                                         tracing::info!(
-                                            "the user's id is known: the external routers get their keys"
+                                            "the external routers' keys resolve now: they get them"
                                         );
                                         shell::routing_setup::reload_backend(&app).await;
                                         return;
                                     }
                                 }
                                 tracing::warn!(
-                                    "the user's id stayed unknown; external routers stay unresolved until their settings are saved"
+                                    "the external routers' keys didn't resolve; they stay unresolved until their settings are saved"
                                 );
                             });
                         }

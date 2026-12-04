@@ -92,6 +92,17 @@ pub fn build(app_data_dir: &Path, user_id: Option<&str>) -> RoutingSetup {
 /// Whether `build` needs the signed-in user's id: only to read the keychain
 /// secrets of connected external routers. Most users have none, and then
 /// the backend start shouldn't wait on the sign-in server for it.
+/// How many connected external routers the config names: as many keys as
+/// a complete setup resolves.
+pub fn connected_external(app_data_dir: &Path) -> usize {
+    let cfg = config::load_config_from(app_data_dir);
+    config::routing_from(&cfg)
+        .connected_routers
+        .iter()
+        .filter(|(id, conn)| conn.connected && *id != "builtin" && *id != "none-proxy")
+        .count()
+}
+
 pub fn needs_user_id(app_data_dir: &Path) -> bool {
     let cfg = config::load_config_from(app_data_dir);
     config::routing_from(&cfg)
