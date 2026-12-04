@@ -10,6 +10,7 @@ import { useRouterConfig } from "@/hooks/use-router-config";
 import { RoutersStatusBar } from "@/components/settings/routers/routers-status-bar";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { permissionCapabilityFor, permissionModesFor } from "@/lib/capabilities";
+import { useBypassPermissions, modeAllowed } from "@/lib/bypass-permissions";
 import { followLink } from "@/components/markdown-link";
 
 interface PluginTemplate {
@@ -193,6 +194,7 @@ export function hasOffWorktreeConflict(
 }
 
 export function NewAgentView({ onClose }: Props) {
+  const bypassAllowed = useBypassPermissions(s => s.allowed);
   const { addSession, setActiveSession, sessions, staffSessionId } = useAppStore();
   // Default the provider/model/effort to whatever the user last used so they
   // don't re-pick on every new session. Lazy initialisers ⇒ seeded once on
@@ -398,7 +400,8 @@ export function NewAgentView({ onClose }: Props) {
     setProvider(preferred);
     const tierModel = TIER_TO_MODEL[preferred]?.[tpl.preferred_tier];
     if (tierModel) setModelId(tierModel);
-    if (tpl.permission_mode) setPerm(tpl.permission_mode);
+    // A template can't switch on a loud mode the user hasn't allowed.
+    if (tpl.permission_mode && modeAllowed(tpl.permission_mode, bypassAllowed)) setPerm(tpl.permission_mode);
     if (!name.trim()) setName(tpl.title || tpl.name);
   };
 
@@ -433,7 +436,7 @@ export function NewAgentView({ onClose }: Props) {
     // also know which permission mode they need to actually function —
     // RE makes lots of HTTP calls and would be unusable with per-call
     // prompts, so it ships acceptEdits. The user can still override.
-    if ("permissionMode" in tpl && tpl.permissionMode) {
+    if ("permissionMode" in tpl && tpl.permissionMode && modeAllowed(tpl.permissionMode, bypassAllowed)) {
       setPerm(tpl.permissionMode);
     }
   };
@@ -463,7 +466,10 @@ export function NewAgentView({ onClose }: Props) {
 
       const s = await createSession({
         title: name.trim() || "New agent", project_path: path.trim(),
-        tool: provider, model_name: modelId, permission_mode: perm,
+        // Last line of defence: a loud mode not allowed in Settings is
+        // never sent, whatever put it in `perm`.
+        tool: provider, model_name: modelId,
+        permission_mode: modeAllowed(perm, bypassAllowed) ? perm : "default",
         session_mode: mode, claude_session_id: mode === "resume" && resumeId ? resumeId : undefined,
         agent_template: builtinAgentTemplate ?? selectedTpl?.name,
         use_worktree: useWorktree,
@@ -487,7 +493,9 @@ export function NewAgentView({ onClose }: Props) {
   // Derive the selectable permission modes from the provider's capability
   // descriptor. `permissionCapabilityFor` looks up the tile for `provider`
   // and falls back to HTTP-agentic modes when the tile isn't loaded yet.
-  const permModes = permissionModesFor(permissionCapabilityFor(providerTiles, provider));
+  // Bypass & co. only once allowed in Settings → General → Permissions.
+  const permModes = permissionModesFor(permissionCapabilityFor(providerTiles, provider))
+    .filter(m => modeAllowed(m.id, bypassAllowed));
 
   return (
     <>

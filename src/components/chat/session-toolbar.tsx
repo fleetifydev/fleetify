@@ -102,6 +102,22 @@ export function SessionToolbar({
   const composerMountCreds = useAppStore(s => s.composer.containerMountCredentials);
   const composerImage = useAppStore(s => s.composer.containerImage);
   const isDraft = composerOpen || session?.local_only === true;
+  // The local folder the user worked in last, offered as a one-click card
+  // over "Pick folder" on a new session, so a second session in the same
+  // folder doesn't mean another trip through the folder dialog. Container,
+  // SSH and draft rows don't count.
+  // The Staff Agent's row is skipped too: it runs in the home folder.
+  const recentFolder = useAppStore(s => {
+    let best: string | null = null;
+    let bestAt = "";
+    for (const x of s.sessions) {
+      const p = x.project_path;
+      if (!p || x.local_only || x.id === sessionId || x.id === s.staffSessionId || /^(docker|ssh):\/\//.test(p)) continue;
+      const at = x.last_accessed ?? x.created_at ?? "";
+      if (best === null || at > bestAt) { best = p; bestAt = at; }
+    }
+    return best;
+  });
   // A terminal-linked row stays on its CLI conversation, in the folder that
   // conversation lives in. The backend refuses a move to another folder and
   // ignores another resume id, so the chips that ask for either are off.
@@ -782,13 +798,48 @@ export function SessionToolbar({
             void pickFolder();
           }
         };
-        return (
+        const chip = (
           <Chip onClick={onClick} disabled={linked} title={linked ? LINKED_REFUSAL : undefined}>
             <Icon size={11} style={{ color: "var(--c-dim, #9a9a9a)" }} />
             <span style={{ color: hasSelection ? "var(--c-fg, #e6e6e6)" : "var(--c-dim, #9a9a9a)" }}>
               {label}
             </span>
           </Chip>
+        );
+        const offerRecent = isDraft && !hasSelection && !isPickerMode && !linked && !!recentFolder;
+        if (!offerRecent) return chip;
+        return (
+          <span style={{ position: "relative", display: "inline-flex" }}>
+            <button
+              type="button"
+              onClick={() => { void patch({ project_path: recentFolder! }); setOpenMenu(null); }}
+              onMouseDown={e => e.preventDefault()}
+              title={recentFolder!}
+              style={{
+                position: "absolute", left: 0, bottom: "calc(100% + 6px)", zIndex: 5,
+                display: "flex", alignItems: "center", gap: 7,
+                maxWidth: 280, padding: "6px 10px", borderRadius: 8,
+                border: "1px solid var(--c-brd, rgba(255,255,255,0.10))",
+                background: "var(--c-srf, rgba(255,255,255,0.04))",
+                cursor: "pointer", outline: "none", textAlign: "left",
+                whiteSpace: "nowrap", transition: "background 0.12s",
+              }}
+              onMouseEnter={e => { e.currentTarget.style.background = "var(--c-srf2, rgba(255,255,255,0.08))"; }}
+              onMouseLeave={e => { e.currentTarget.style.background = "var(--c-srf, rgba(255,255,255,0.04))"; }}
+              // Keyboard focus gets a visible ring (outline is off for the mouse).
+              onFocus={e => { if (e.currentTarget.matches(":focus-visible")) e.currentTarget.style.boxShadow = "0 0 0 2px rgba(var(--fg-rgb),0.55)"; }}
+              onBlur={e => { e.currentTarget.style.boxShadow = "none"; }}
+            >
+              <FolderOpen size={12} style={{ color: "var(--c-dim, #9a9a9a)", flexShrink: 0 }} />
+              <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+                <span style={{ fontSize: 10, color: "var(--c-dim, #9a9a9a)", letterSpacing: 0.3 }}>Last folder</span>
+                <span style={{ fontSize: 12, color: "var(--c-fg, #e6e6e6)", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {folderNameUtil(recentFolder!)}
+                </span>
+              </span>
+            </button>
+            {chip}
+          </span>
         );
       })()}
 

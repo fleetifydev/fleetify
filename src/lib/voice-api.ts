@@ -14,6 +14,8 @@ export type VoiceEngine = "auto" | "local" | "broker" | "byok";
 export interface VoiceDevice {
   id: string;
   name: string;
+  /** The OS's current default input — what "System Default" records from. */
+  is_default?: boolean;
 }
 
 export interface VoiceTranscribeResult {

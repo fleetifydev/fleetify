@@ -39,7 +39,7 @@ fn permission_mode_to_codex(mode: &str) -> (&'static str, &'static str) {
 
 /// Effort picker → Codex model_reasoning_effort. `""` ⇒ don't pass the
 /// `-c` override (use ~/.codex/config.toml's default).
-fn effort_to_codex(effort: &str) -> &'static str {
+pub(crate) fn effort_to_codex(effort: &str) -> &'static str {
     match effort {
         "low" => "low",
         "medium" => "medium",

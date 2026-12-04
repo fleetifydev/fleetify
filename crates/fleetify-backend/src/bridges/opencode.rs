@@ -354,6 +354,11 @@ pub struct OpenCodeBridge {
     /// Per-tool allow/deny overlay from `session.tool_overrides`. Keys and
     /// values are lowercased. Empty (the default) means no overrides apply.
     pub tool_overrides: std::collections::HashMap<String, String>,
+    /// The Staff Agent's orchestrator prompt (`services::staff_prompt::build`).
+    /// ACP has no system-prompt slot, so each turn sends it as a leading text
+    /// block ahead of the user's text, as the Hermes bridge does. `None` for
+    /// every other session.
+    pub system_prompt: Option<String>,
     aborted: Arc<AtomicBool>,
     state: Arc<Mutex<Option<State>>>,
 }
@@ -380,6 +385,7 @@ impl OpenCodeBridge {
             resume_session_id: None,
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
+            system_prompt: None,
             aborted: Arc::new(AtomicBool::new(false)),
             state: Arc::new(Mutex::new(None)),
         }
@@ -811,6 +817,7 @@ impl OpenCodeBridge {
         let state_mu = self.state.clone();
         let aborted = self.aborted.clone();
         let msg_owned = msg.to_string();
+        let system_prompt = self.system_prompt.clone();
         let needs_cold_start = state_mu.lock().await.is_none();
         let cold_starter = if needs_cold_start {
             Some(self.cold_start_fut(ctx.account_env.clone(), ctx.container_mount_credentials))
@@ -906,7 +913,13 @@ impl OpenCodeBridge {
                 }))
                 .await;
 
-            let content = json!([{ "type": "text", "text": msg_owned }]);
+            let content = match system_prompt.as_deref() {
+                Some(sp) if !sp.is_empty() => json!([
+                    { "type": "text", "text": sp },
+                    { "type": "text", "text": msg_owned },
+                ]),
+                _ => json!([{ "type": "text", "text": msg_owned }]),
+            };
             let prompt_res = client.session_prompt(&acp_sid, content).await;
 
             if let Ok(result) = &prompt_res {
@@ -972,6 +985,7 @@ impl OpenCodeBridge {
             resume_session_id: self.resume_session_id.clone(),
             permission_handler: self.permission_handler.clone(),
             tool_overrides: self.tool_overrides.clone(),
+            system_prompt: self.system_prompt.clone(),
             aborted: Arc::new(AtomicBool::new(false)),
             state: self.state.clone(),
         };

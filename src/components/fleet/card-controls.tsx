@@ -8,6 +8,7 @@ import { Check, GitBranch, MoreHorizontal, Pencil, RotateCcw, Archive, Loader2 }
 import { archiveSession, resetSession, setBudgetLimit, updateSession as apiUpdateSession } from "@/lib/api";
 import { git } from "@/lib/git-api";
 import { permissionCapabilityFor, permissionModesFor } from "@/lib/capabilities";
+import { useBypassPermissions, modeAllowed } from "@/lib/bypass-permissions";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useSessionGitContext } from "@/hooks/use-session-git-context";
 import { OpenInMenu } from "@/components/layout/open-in-menu";
@@ -32,7 +33,10 @@ export type ControlPart = "life" | "settings" | "git";
 export function AgentControls({ session, live, parts = ["life", "settings", "git"], compact }: { session: Session; live: boolean; parts?: ControlPart[]; compact?: boolean }) {
   const app = useAppStore.getState;
   const { tiles } = useProvidersConfig();
-  const modes = permissionModesFor(permissionCapabilityFor(tiles, session.tool));
+  // Bypass & co. only once allowed in Settings (the session's own stays listed).
+  const bypassAllowed = useBypassPermissions(s => s.allowed);
+  const modes = permissionModesFor(permissionCapabilityFor(tiles, session.tool))
+    .filter(m => m.id === session.permission_mode || modeAllowed(m.id, bypassAllowed));
   const folder = session.worktree_path ?? session.project_path;
   const gitCtx = useSessionGitContext(folder, true);
   const dirty = (gitCtx?.plus ?? 0) + (gitCtx?.minus ?? 0) > 0;
