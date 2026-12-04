@@ -2501,8 +2501,9 @@ textarea:focus { outline: none; }
 .fr-isl-act.t-danger { color: var(--c-err); }
 .fr-isl-detail:not(.is-active) .fr-isl-act.is-on:not(.t-primary) { background: transparent; box-shadow: inset 0 0 0 1px var(--c-brd); }
 .fr-isl-foot { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px 0 14px; border-top: 1px solid var(--c-brd); }
-.fr-isl-hints { display: flex; gap: 12px; min-width: 0; overflow: hidden; font-size: 11px; color: var(--c-ghost); white-space: nowrap; }
-.fr-isl-hints span { display: inline-flex; align-items: center; gap: 4px; }
+/* a hint that doesn't fit wraps onto a second line, which is hidden: it drops out whole, never cut mid-word */
+.fr-isl-hints { display: flex; flex-wrap: wrap; column-gap: 12px; height: 20px; min-width: 0; overflow: hidden; font-size: 11px; color: var(--c-ghost); white-space: nowrap; }
+.fr-isl-hints span { display: inline-flex; align-items: center; gap: 4px; height: 20px; }
 .fr-isl-cam { margin-left: auto; display: inline-flex; align-items: center; gap: 1px; flex-shrink: 0; }
 .fr-isl-cam > i { width: 1px; height: 14px; margin: 0 4px; background: var(--c-brd); }
 .fr-isl-cb { position: relative; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 7px; border: none; border-radius: 5px; background: transparent; color: var(--c-dim); font: 500 11px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; }
@@ -2514,8 +2515,8 @@ textarea:focus { outline: none; }
 
 /* the sections, under the field: the docked bar's tabs */
 .fr-isl-top { border-bottom: none; }
-.fr-isl-tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px 6px; border-bottom: 1px solid var(--c-brd); overflow-x: auto; scrollbar-width: none; }
-.fr-isl-tab { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: none; border-radius: 6px; background: transparent; color: var(--c-dim); font: 500 12px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.fr-isl-tabs { display: flex; align-items: center; gap: 1px; padding: 0 8px 6px; border-bottom: 1px solid var(--c-brd); overflow-x: auto; scrollbar-width: none; }
+.fr-isl-tab { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border: none; border-radius: 6px; background: transparent; color: var(--c-dim); font: 500 12px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .fr-isl-tab:hover { color: var(--c-high); background: var(--c-srf); }
 .fr-isl-tab.is-on { background: var(--c-srf2); color: var(--c-high); }
 .fr-isl-tab em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ghost); }
@@ -2528,7 +2529,8 @@ textarea:focus { outline: none; }
 .fr-isl-stats > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 7px; background: var(--c-srf); min-width: 0; }
 .fr-isl-stats span { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--c-ghost); }
 .fr-isl-stats b { font-weight: 500; font-size: 18px; color: var(--c-high); font-variant-numeric: tabular-nums; }
-.fr-isl-stats small { font-size: 10.5px; color: var(--c-ghost); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a figure's note says what it rests on ("9 in 10 under 1:12", "4.5M in · 71k out"), too long for a third of the pane: it takes a second line */
+.fr-isl-stats small { font-size: 10.5px; line-height: 1.35; color: var(--c-ghost); font-family: var(--font-mono); }
 .fr-isl-states { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 10px; }
 .fr-isl-states > div { display: flex; align-items: center; gap: 8px; height: 24px; font-size: 12px; color: var(--c-med); }
 .fr-isl-states b { margin-left: auto; font-weight: 500; font-family: var(--font-mono); font-size: 11.5px; color: var(--c-high); }
