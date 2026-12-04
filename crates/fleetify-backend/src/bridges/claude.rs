@@ -16,7 +16,10 @@ use tokio::process::Child;
 use tokio::sync::Mutex;
 
 #[cfg(test)]
-use fleetify_agents::claude::{effort_to_claude, stderr_log_preview, STDERR_KEEP};
+use fleetify_agents::claude::{effort_to_claude, stderr_log_preview};
+// Only the stderr-flood test reads it, and that test runs on Unix only.
+#[cfg(all(test, unix))]
+use fleetify_agents::claude::STDERR_KEEP;
 pub use fleetify_agents::claude::{parse_event, sign_in_failure, ParseState};
 use fleetify_agents::claude::{
     pump, read_stderr_capped, report_failed_exit, ArgsBuilder, PromptRoute,
