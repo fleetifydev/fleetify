@@ -31,6 +31,7 @@ import { highlightToHtml, highlightLines, langFromPath } from "@/lib/shiki";
 import { folderName } from "@/lib/utils";
 import { humanizeToolName } from "@/lib/tool-names";
 import { resolveInsideFolders } from "@/lib/path-scope";
+import { knownMentionAt, mentionNames } from "@/lib/mentions";
 
 /* ── Shiki-backed highlighter hook ──
    Streams plain text through Shiki on mount → returns HTML string the
@@ -1987,22 +1988,52 @@ export function StreamingStats() {
 }
 
 /* ── Render text with @mention tokens highlighted ── */
-function renderWithMentions(text: string): React.ReactNode {
-  // Exclude trailing sentence punctuation from the mention token
-  const parts = text.split(/(@[^\s.,!?;:'")\]>]+)/g);
-  return parts.map((part, i) =>
-    part.startsWith("@") && part.length > 1
-      ? (
-        <span key={i} style={{
-          background: "rgba(96,165,250,0.12)",
-          color: "rgba(96,165,250,0.9)",
-          borderRadius: 4,
-          padding: "0 3px",
-          fontWeight: 500,
-        }}>{part}</span>
-      )
-      : part
-  );
+/** A mention that is no known name: one word, without trailing punctuation. */
+const SINGLE_WORD_MENTION_RE = /[^\s.,!?;:'")\]>]+/y;
+
+/** The names an @mention can hold, as one string so a bubble re-renders only
+ *  when they change, not on every session update: every agent's title and
+ *  folder, which is what the @ picker offers. */
+let mentionKeyCache: { sessions: unknown; key: string } = { sessions: null, key: "" };
+function mentionKeyOf(sessions: readonly { title?: string | null; project_path?: string | null }[]): string {
+  if (mentionKeyCache.sessions === sessions) return mentionKeyCache.key;
+  const raw: string[] = [];
+  for (const s of sessions) {
+    if (s.title) raw.push(s.title);
+    if (s.project_path) raw.push(folderName(s.project_path));
+  }
+  const key = mentionNames(raw).join("\n");
+  mentionKeyCache = { sessions, key };
+  return key;
+}
+
+function renderWithMentions(text: string, names: readonly string[]): React.ReactNode {
+  const parts: React.ReactNode[] = [];
+  let from = 0;
+  let at = text.indexOf("@");
+  while (at >= 0) {
+    // A known agent name, spaces and all, else a single word.
+    let len = knownMentionAt(text, at, names);
+    if (!len) {
+      SINGLE_WORD_MENTION_RE.lastIndex = at + 1;
+      len = SINGLE_WORD_MENTION_RE.exec(text)?.[0].length ?? 0;
+    }
+    if (!len) { at = text.indexOf("@", at + 1); continue; }
+    if (at > from) parts.push(text.slice(from, at));
+    parts.push(
+      <span key={at} style={{
+        background: "rgba(96,165,250,0.12)",
+        color: "rgba(96,165,250,0.9)",
+        borderRadius: 4,
+        padding: "0 3px",
+        fontWeight: 500,
+      }}>{text.slice(at, at + 1 + len)}</span>,
+    );
+    from = at + 1 + len;
+    at = text.indexOf("@", from);
+  }
+  if (from < text.length) parts.push(text.slice(from));
+  return parts;
 }
 
 /* ── User message ── */
@@ -2015,6 +2046,8 @@ function UserMessage({ content, msgRef }: { content: ContentBlock[]; msgRef?: Re
   // pull-ins, Auto-mode prefixes, leftover dispatch tokens. The user
   // sent only the prompt; that's all they should see when reading back.
   const text = cleanUserText(rawText);
+  const mentionKey = useAppStore(s => mentionKeyOf(s.sessions));
+  const names = useMemo(() => (mentionKey ? mentionKey.split("\n") : []), [mentionKey]);
 
   // Tool result messages have no text or images — don't render empty pills
   if (!text && images.length === 0) return null;
@@ -2085,7 +2118,7 @@ function UserMessage({ content, msgRef }: { content: ContentBlock[]; msgRef?: Re
               : undefined,
             fontWeight: isSlashCommand ? 500 : undefined,
           }}>
-            {renderWithMentions(text)}
+            {renderWithMentions(text, names)}
           </p>
         )}
       </div>
