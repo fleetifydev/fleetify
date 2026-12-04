@@ -33,7 +33,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Result;
 use parking_lot::Mutex;
@@ -54,12 +53,13 @@ use super::BridgeEvent;
 /// answer.
 type PendingPermissions = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 
-/// Gate that emits a `TurnEvent::PermissionRequest` and blocks on a
-/// matching reply from the HTTP `/api/chat/permission_response` endpoint
-/// (which finds this gate's pending entry by call_id and fires the
-/// oneshot). 5-minute timeout deny — protects against forgotten dialogs
-/// keeping the loop hung indefinitely. Aborting the bridge also drains
-/// pending senders with deny so anything waiting wakes up.
+/// Gate that emits a `TurnEvent::PermissionRequest` and blocks on the
+/// matching answer, which the turn's prompt resolver delivers
+/// ([`AgenticBridgeRunner::resolve_permission`]) by call_id. It waits until
+/// answered: the prompt lives in the session's prompts, which Stop,
+/// Interrupt and the turn's end cancel (a deny), so there is no timeout.
+/// Aborting the bridge also drains pending senders with deny so anything
+/// waiting wakes up.
 struct InteractiveGate {
     sink: mpsc::Sender<TurnEvent>,
     pending: PendingPermissions,
@@ -67,10 +67,12 @@ struct InteractiveGate {
 
 #[async_trait::async_trait]
 impl PermissionGate for InteractiveGate {
+    /// Asks and waits for the answer, with no timeout. A dropped sender
+    /// (the bridge aborted, the turn's prompts cancelled) denies.
     async fn ask(&self, call_id: &str, tool_name: &str, input: &Value) -> bool {
         let (tx, rx) = oneshot::channel::<bool>();
         self.pending.lock().insert(call_id.to_string(), tx);
-        let _ = self
+        let sent = self
             .sink
             .send(TurnEvent::PermissionRequest {
                 call_id: call_id.to_string(),
@@ -78,12 +80,18 @@ impl PermissionGate for InteractiveGate {
                 input: input.clone(),
             })
             .await;
+        if sent.is_err() {
+            // Nobody reads the turn's events any more, so nobody can be
+            // asked: deny now rather than wait for an answer that can't come.
+            self.pending.lock().remove(call_id);
+            return false;
+        }
 
-        match tokio::time::timeout(Duration::from_secs(300), rx).await {
-            Ok(Ok(decision)) => decision,
-            _ => {
-                // Timed out or sender dropped: clean up the entry (no
-                // longer of interest) and deny so the model adapts.
+        match rx.await {
+            Ok(decision) => decision,
+            Err(_) => {
+                // Sender dropped: clean up the entry (no longer of
+                // interest) and deny so the model adapts.
                 self.pending.lock().remove(call_id);
                 false
             }
@@ -141,8 +149,8 @@ impl AgenticBridgeRunner {
         self.aborted.lock().store(true, Ordering::SeqCst);
         // Drain in-flight permission asks with deny so any awaiting
         // executor wakes up immediately. Without this, a runner that's
-        // mid-ask would block until the 5-minute timeout in the
-        // InteractiveGate even though abort() was clicked.
+        // mid-ask would block in the InteractiveGate, which has no timeout,
+        // even though abort() was clicked.
         let drained: Vec<_> = self.pending.lock().drain().collect();
         for (_, tx) in drained {
             let _ = tx.send(false);

@@ -8,9 +8,14 @@
 //! - **Policy.** Each request reads the session row, so a change to its
 //!   permission mode (plan mode) holds from the next request on. Tools the
 //!   policy doesn't allow are neither listed nor run ([`policy::listed`]).
-//! - **Asking.** Under `ask`, a write or command must be approved by the
-//!   user. Until it can wait on the turn's prompts, such a call is refused
-//!   with a reason (never run, never denied silently).
+//! - **Asking.** Under `ask`, every write or command call must be approved
+//!   by the user. The ask waits in the session's prompts, through the running
+//!   turn's scope ([`turn_scope`]), so it reaches every window that follows
+//!   the session, open or opened later, and the first answer applies. Stop
+//!   and Interrupt deny it. A call made while the session has no turn
+//!   running runs nothing.
+//! - **Stop.** A call that runs when Stop or Interrupt comes is dropped,
+//!   which kills its command on the server at once.
 //! - **Logging.** Arguments and results never reach a log; the info line
 //!   carries the session, the connection, the tool and the outcome kind.
 
@@ -23,13 +28,15 @@ use serde_json::{json, Value};
 
 use crate::access::constant_time_eq;
 use crate::agentic::workspace::Workspace;
+use crate::bridges::permission::{server_prompt, ServerLabel};
 use crate::models::session::Session;
 use crate::routers::mcp_http::{self, McpServer, McpToolResult};
 use crate::routers::AppState;
 use crate::services::exec_target::{self, ExecTarget};
 use crate::services::remote::attachments::{self, AttachedServer};
 use crate::services::remote::policy;
-use crate::services::remote::server_tools::{self, ToolEnv, TOOLS};
+use crate::services::remote::server_tools::{self, ToolEnv, NO_TURN, STOPPED, TOOLS};
+use crate::services::turn_scope::{self, TurnScope};
 
 /// Largest request body: a `write_file` or `upload` of the 16 MiB transfer
 /// cap, JSON-escaped, with room to spare.
@@ -38,9 +45,8 @@ const MAX_BODY: usize = 20 * 1024 * 1024;
 const NOT_ALLOWED: &str = "Not allowed.";
 const NOT_ATTACHED: &str = "That server isn't attached to this session.";
 const UNKNOWN_TOOL: &str = "Unknown tool.";
-/// The result of a call the user turned down; unused while every ask is
-/// refused (see `ServerMcp::ask`).
-#[allow(dead_code)]
+/// The result of a call the user turned down, or that Stop denied while it
+/// waited.
 const DENIED: &str = "You didn't allow this.";
 
 /// Mounted under `/api/internal` (through `routers::remote::internal_router`).
@@ -137,6 +143,7 @@ async fn server_post(
         st: &st,
         sid: &sid,
         server,
+        scope: turn_scope::current(&sid),
     };
     mcp_http::handle_post(&body, &mcp).await
 }
@@ -163,6 +170,9 @@ struct ServerMcp<'a> {
     /// The session is in plan mode, as of this request.
     plan: bool,
     local: Option<Workspace>,
+    /// The session's running turn, as of this request: calls ask in its
+    /// prompts and end with it.
+    scope: Option<TurnScope>,
 }
 
 impl ServerMcp<'_> {
@@ -178,16 +188,21 @@ impl ServerMcp<'_> {
         );
     }
 
-    /// Ask the user about this call; `Err` with the refusal. Until server
-    /// asks wait on the turn's prompts, every ask is refused, so nothing
-    /// runs unasked.
-    async fn ask(&self, tool: &str, _args: &Value) -> Result<(), McpToolResult> {
-        self.log_call(tool, "no_chat");
-        Err(McpToolResult::error(format!(
-            "Fleetify needs your approval to run this on {}, but this session's chat \
-             isn't open. Open it and ask again.",
-            self.server.connection.name
-        )))
+    /// Ask the user about this call in the turn's prompts, and wait for the
+    /// answer; `Err` with the refusal unless they approved it.
+    async fn ask(&self, scope: &TurnScope, tool: &str, args: &Value) -> Result<(), McpToolResult> {
+        let label = ServerLabel::from(&self.server);
+        let spec = server_prompt(&label, &format!("mcp__{}__{tool}", self.mcp_name), args);
+        let approved = scope
+            .ask(spec)
+            .await
+            .is_some_and(|answer| answer["approved"] == true);
+        if approved {
+            Ok(())
+        } else {
+            self.log_call(tool, "denied");
+            Err(McpToolResult::error(DENIED))
+        }
     }
 }
 
@@ -227,8 +242,12 @@ impl McpServer for ServerMcp<'_> {
                 self.plan,
             ));
         }
+        let Some(scope) = self.scope.as_ref().filter(|scope| !scope.is_halted()) else {
+            self.log_call(name, "no_turn");
+            return McpToolResult::error(NO_TURN);
+        };
         if policy::must_ask(policy, self.plan, class) {
-            if let Err(refusal) = self.ask(name, &args).await {
+            if let Err(refusal) = self.ask(scope, name, &args).await {
                 return refusal;
             }
         }
@@ -237,7 +256,16 @@ impl McpServer for ServerMcp<'_> {
             server: &self.server,
             local: self.local.as_ref(),
         };
-        let outcome = server_tools::call(&env, name, &args).await;
+        // Stop and Interrupt end the call: dropping it kills its command on
+        // the server.
+        let outcome = tokio::select! {
+            biased;
+            () = scope.halted() => {
+                self.log_call(name, "stopped");
+                return McpToolResult::error(STOPPED);
+            }
+            outcome = server_tools::call(&env, name, &args) => outcome,
+        };
         self.log_call(name, if outcome.is_error { "error" } else { "ok" });
         McpToolResult {
             text: outcome.text,

@@ -38,6 +38,7 @@ use crate::services::remote::policy;
 use crate::services::remote::probe::ProbeResult;
 use crate::services::remote::server_tools::{self, TOOLS};
 use crate::services::remote::RemoteManager;
+use crate::services::turn_scope::TurnScope;
 
 /// A tool the model is offered. The base catalog's are static; an attached
 /// server's (`server_<slug>__<tool>`) are made per turn.
@@ -212,6 +213,9 @@ pub struct RemoteTools {
     pub servers: Vec<AttachedServer>,
     pub plan_mode: bool,
     pub probes: HashMap<String, ProbeResult>,
+    /// The session's running turn: a server call ends when Stop or
+    /// Interrupt halts it.
+    pub scope: Option<TurnScope>,
 }
 
 impl RemoteTools {

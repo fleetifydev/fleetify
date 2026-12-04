@@ -1327,6 +1327,7 @@ async fn run_send_flow(
                         servers: attached_servers.to_vec(),
                         plan_mode,
                         probes: server_probes.clone(),
+                        scope: crate::services::turn_scope::current(&sid),
                     };
                     runner.catalog.extend(remote.catalog());
                     runner.remote = Some(Arc::new(remote));
@@ -2062,6 +2063,28 @@ async fn run_send_flow(
             let call = call_id.clone();
             let mut fields = serde_json::Map::new();
             fields.insert("input".into(), input.clone());
+            let mut subject = input.clone();
+            // A server tool's call: the card names the server, and, as at
+            // the server's endpoint, every call asks. "Always allow" isn't
+            // offered, and the nonce keeps a decision remembered from before
+            // a crash from answering it.
+            let server = runner
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.resolve(tool_name))
+                .map(|(server, _)| crate::bridges::permission::ServerLabel::from(server));
+            if let Some(label) = server {
+                subject = json!({
+                    "connection_id": label.connection_id,
+                    "input": input,
+                    "nonce": uuid::Uuid::new_v4().to_string(),
+                });
+                fields.insert(
+                    "server".into(),
+                    serde_json::to_value(&label).unwrap_or(Value::Null),
+                );
+                fields.insert("can_always_allow".into(), Value::Bool(false));
+            }
             ctx.prompts
                 .adopt(
                     PromptSpec {
@@ -2069,7 +2092,7 @@ async fn run_send_flow(
                         id: Some(call_id.clone()),
                         tool_name: tool_name.clone(),
                         fields,
-                        subject: input.clone(),
+                        subject,
                         auto_key: None,
                     },
                     Box::new(move |answer| {
@@ -3249,8 +3272,9 @@ async fn run_dispatched_task(
         }
     };
     // The servers attached to the target, as the user's own turn gets them
-    // (`attached_servers_for_turn`). A dispatched turn has no chat to ask
-    // in, so a server tool that must ask is refused by its endpoint.
+    // (`attached_servers_for_turn`). A server tool that must ask waits in
+    // the target's prompts, through the turn's scope, like any other
+    // dispatched prompt.
     let target_in_container = matches!(
         crate::services::exec_target::parse(&target_cwd),
         crate::services::exec_target::ExecTarget::Container { .. }

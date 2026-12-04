@@ -146,7 +146,17 @@ pub async fn execute(
             server,
             local: Some(workspace),
         };
-        let outcome = server_tools::call(&env, tool, &call.input).await;
+        let call_on_server = server_tools::call(&env, tool, &call.input);
+        let outcome = match &remote.scope {
+            // Stop and Interrupt end the call: dropping it kills its command
+            // on the server.
+            Some(scope) => tokio::select! {
+                biased;
+                () = scope.halted() => return make_result(server_tools::STOPPED.to_owned(), true),
+                outcome = call_on_server => outcome,
+            },
+            None => call_on_server.await,
+        };
         return make_result(outcome.text, outcome.is_error);
     }
 

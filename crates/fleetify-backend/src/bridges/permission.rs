@@ -17,8 +17,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use fleetify_session_runtime::PromptSpec;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::services::remote::attachments::AttachedServer;
 use crate::services::remote::model::Policy;
@@ -400,6 +401,72 @@ impl From<&AttachedServer> for ServerLabel {
             name: s.connection.name.clone(),
             policy: s.connection.policy,
         }
+    }
+}
+
+/// Most bytes of one string of a server call's input a card shows.
+const SHOWN_STRING_CAP: usize = 64 * 1024;
+
+/// The prompt for a server tool's call that must ask: `tool_name` is the
+/// tool as the agent knows it (`mcp__server_<slug>__<tool>`), on the server
+/// `label` names.
+///
+/// The card shows the input with every string longer than 64 KiB cut, so a
+/// large `write_file` stays out of the session's log. "Always allow" is
+/// neither offered nor recorded, and the subject carries a fresh nonce, so
+/// no earlier answer, a decision remembered from before a crash included,
+/// ever answers it: under `ask`, every call asks.
+pub fn server_prompt(label: &ServerLabel, tool_name: &str, input: &Value) -> PromptSpec {
+    let shown = shown_input(input);
+    let mut fields = Map::new();
+    fields.insert("tool_name".into(), Value::String(tool_name.to_owned()));
+    fields.insert("tool_description".into(), Value::Null);
+    fields.insert(
+        "command".into(),
+        Value::String(format_command(tool_name, &shown)),
+    );
+    fields.insert("input".into(), shown);
+    fields.insert(
+        "server".into(),
+        serde_json::to_value(label).unwrap_or(Value::Null),
+    );
+    fields.insert("can_always_allow".into(), Value::Bool(false));
+    PromptSpec {
+        wire_type: "tool_permission_request".into(),
+        id: None,
+        tool_name: tool_name.to_owned(),
+        fields,
+        subject: serde_json::json!({
+            "connection_id": label.connection_id,
+            "input": input,
+            "nonce": uuid::Uuid::new_v4().to_string(),
+        }),
+        auto_key: None,
+    }
+}
+
+/// `input` with every string longer than [`SHOWN_STRING_CAP`] cut, at a char
+/// boundary, to its first [`SHOWN_STRING_CAP`] bytes and a note of the rest.
+fn shown_input(input: &Value) -> Value {
+    match input {
+        Value::String(s) if s.len() > SHOWN_STRING_CAP => {
+            let mut end = SHOWN_STRING_CAP;
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            Value::String(format!(
+                "{}\n… ({} more bytes not shown)",
+                &s[..end],
+                s.len() - end
+            ))
+        }
+        Value::Array(items) => Value::Array(items.iter().map(shown_input).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), shown_input(v)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 

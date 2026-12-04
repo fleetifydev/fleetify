@@ -43,6 +43,11 @@ pub const TOOLS: [&str; 9] = [
     "download",
 ];
 
+/// The result of a call that came while the session had no turn running.
+pub const NO_TURN: &str = "This session has no turn running, so nothing ran.";
+/// The result of a call that Stop or Interrupt ended while it ran.
+pub const STOPPED: &str = "Stopped: the turn ended before this finished.";
+
 /// Most matches `grep` and `glob` show.
 const MAX_MATCHES: usize = 100;
 /// Most bytes of a folder listing or of `glob`'s scan kept.
