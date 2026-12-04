@@ -17,7 +17,7 @@ import { LogoMark } from "@/components/brand/logo-mark";
 import { useFleetStore, type FleetMode } from "@/stores/fleet-store";
 import { useMCPStore } from "@/stores/mcp-store";
 import { fleetModeMeta } from "@/components/chat/fleet-mode-meta";
-import { fetchBulkStats, getFleetRules, setFleetRules } from "@/lib/api";
+import { getFleetRules, setFleetRules } from "@/lib/api";
 import { providers, type ProviderHealthSnapshot } from "@/lib/providers-api";
 import { saveConfigPatch } from "@/components/settings/general/_config";
 import { usePRStatus } from "@/hooks/use-pr-status";
@@ -108,12 +108,6 @@ export function ControlPanel(p: PanelProps) {
   useEffect(() => { let on = true; providers.fetchHealth().then(r => { if (on) setHealth(r.providers ?? {}); }).catch(() => {}); return () => { on = false; }; }, []);
   const [cfg, setCfg] = useState<FleetConfig | null>(null);
   useEffect(() => { let on = true; window.electronAPI?.getConfig?.().then(c => { if (on) setCfg(c); }).catch(() => {}); return () => { on = false; }; }, []);
-  const [tokens, setTokens] = useState<{ input: number; output: number } | null>(null);
-  useEffect(() => {
-    let on = true;
-    fetchBulkStats().then(st => { if (!on) return; let input = 0, output = 0; for (const v of Object.values(st)) { input += v.input_tokens || 0; output += v.output_tokens || 0; } setTokens({ input, output }); }).catch(() => {});
-    return () => { on = false; };
-  }, []);
   const [rules, setRules] = useState<string | null>(null);
   const [rulesDraft, setRulesDraft] = useState<string | null>(null);
   useEffect(() => { let on = true; getFleetRules().then(r => { if (on) setRules(r); }).catch(() => setRules("")); return () => { on = false; }; }, []);
@@ -122,6 +116,9 @@ export function ControlPanel(p: PanelProps) {
   const uv = useUsageStore(useShallow(pickView));
   const envs = useUsageStore(s => s.env), turnsBy = useUsageStore(s => s.turns);
   const report = useMetricsStore(s => s.report), since = useMetricsStore(s => s.since), readAt = useMetricsStore(s => s.at), setSince = useMetricsStore(s => s.setSince);
+  // the fleet's tokens over the window the Performance section shows, counted as the cards count them: what was read from cache is read
+  const ft = report?.fleet.tokens;
+  const tokens = !report ? null : { input: ft ? ft.input + ft.cache_read + ft.cache_write : 0, output: ft?.output ?? 0, over: since === "all" ? "all time" : `the last ${WINDOWS.find(w => w.id === since)!.label}` };
 
   // ── the fleet in numbers
   const sessions = p.agents.map(a => p.sessionOf(a.id)).filter((s): s is Session => !!s);
@@ -525,7 +522,7 @@ const rank = (pr: Project) => (pr.agents.some(a => a.state === "needs") ? 0 : pr
 
 /** The fleet at a glance: its agents by state, what it has cost, the tokens, and how it is set and running. */
 function Dashboard({ lead, counts, total, use, tokens, projects, mode, mcp, health }: {
-  lead?: ReactNode; counts: Record<NodeState, number>; total: number; use: FleetUse; tokens: { input: number; output: number } | null; projects: number;
+  lead?: ReactNode; counts: Record<NodeState, number>; total: number; use: FleetUse; tokens: { input: number; output: number; over: string } | null; projects: number;
   mode: FleetMode; mcp: { total: number; bad: number }; health: { total: number; bad: number } | null;
 }) {
   const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
@@ -536,7 +533,7 @@ function Dashboard({ lead, counts, total, use, tokens, projects, mode, mcp, heal
       <div className="fr-isl-stats">
         <div><span>Agents</span><b>{total}</b><small>{projects} project{projects === 1 ? "" : "s"}</small></div>
         <UseTile use={use} />
-        <div><span>Tokens</span><b>{tokens ? k(tokens.input + tokens.output) : "…"}</b><small>{tokens ? `${k(tokens.input)} in · ${k(tokens.output)} out` : "counting"}</small></div>
+        <div title={tokens ? `Over ${tokens.over}, as on Performance` : undefined}><span>Tokens</span><b>{tokens ? k(tokens.input + tokens.output) : "…"}</b><small>{tokens ? `${k(tokens.input)} in · ${k(tokens.output)} out` : "counting"}</small></div>
       </div>
       <div className="fr-isl-states">
         {ORDER.map(st => (
