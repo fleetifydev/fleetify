@@ -40,9 +40,11 @@ pub fn approval_response(method: &str, params: &Value, approved: bool) -> Value 
     }
 }
 
-/// The agent's own id for an approval, when it gives one.
+/// The agent's own id for an approval, when it gives one. `approvalId`
+/// comes first: several approvals for one command's subcommands share its
+/// `itemId`, and only their `approvalId`s tell them apart.
 fn agent_request_id(params: &Value) -> Option<String> {
-    ["itemId", "callId", "approvalId"]
+    ["approvalId", "itemId", "callId"]
         .iter()
         .find_map(|k| params.get(*k).and_then(Value::as_str))
         .map(str::to_string)

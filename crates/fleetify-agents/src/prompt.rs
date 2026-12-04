@@ -38,8 +38,8 @@ pub enum PromptProtocol {
 pub struct PromptRequest {
     pub protocol: PromptProtocol,
     /// The agent's own id for the request, when it gives one: Claude Code's
-    /// `tool_use_id`, Codex's `itemId` or `callId`. Unique within one agent
-    /// process only.
+    /// `tool_use_id`, Codex's `approvalId`, else its `itemId` or `callId`.
+    /// Unique within one agent process only.
     pub agent_request_id: Option<String>,
     /// Claude Code: the tool. Codex: the approval method.
     pub tool_name: String,
