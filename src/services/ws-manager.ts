@@ -4,6 +4,7 @@ import { errorType } from "@/lib/log";
 import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
 import { visibleSessionIds } from "@/lib/session-eviction";
 import { parseStoredMessages } from "@/lib/session-messages";
+import { agentHistoryStub } from "@/lib/agent-history";
 import {
   useChatStore,
   pushChatAuthRequired,
@@ -1425,6 +1426,14 @@ class WSManager {
           store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), current.contentSoFar);
         }
         store.continueStreaming(sessionId);
+        // The chat notes the read in one line, as it shows the stored
+        // message once it is fetched (`AgentHistoryNote`).
+        store.addMessage(sessionId, {
+          id: `agent-history-${crypto.randomUUID()}`,
+          role: "user",
+          content: [{ type: "text", text: agentHistoryStub(data.session_ids ?? []) }],
+          timestamp: new Date().toISOString(),
+        });
         break;
       }
       case "dispatch_result": {

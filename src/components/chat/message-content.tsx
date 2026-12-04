@@ -31,6 +31,7 @@ import { highlightToHtml, highlightLines, langFromPath } from "@/lib/shiki";
 import { folderName } from "@/lib/utils";
 import { humanizeToolName } from "@/lib/tool-names";
 import { resolveInsideFolders } from "@/lib/path-scope";
+import { agentHistoryCount, agentHistoryNote } from "@/lib/agent-history";
 import { knownMentionAt, mentionNames } from "@/lib/mentions";
 
 /* ── Shiki-backed highlighter hook ──
@@ -3364,7 +3365,27 @@ function ArtifactCard({ block }: { block: ArtifactBlock }) {
  *  IS the type tag. */
 const COMPACT_SUMMARY_MARKER = "[fleet:compact-summary]";
 
+/** The agent histories Fleet read, as the chat shows them: one quiet line.
+ *  The message itself is the agent's input (`@/lib/agent-history`). */
+function AgentHistoryNote({ count }: { count: number }) {
+  return (
+    <div className="fade-in" style={{
+      margin: "-6px 0 14px",
+      display: "flex", alignItems: "center", gap: 6,
+      fontSize: 11.5, color: "var(--c-ghost)",
+    }}>
+      <BookOpen size={11} strokeWidth={2} />
+      <span>{agentHistoryNote(count)}</span>
+    </div>
+  );
+}
+
 function MessageContentInner({ message, msgRef }: { message: ChatMessage; msgRef?: React.RefObject<HTMLDivElement | null> }) {
+  if (message.role === "user") {
+    const firstText = message.content.find(b => b.type === "text") as { text?: string } | undefined;
+    const count = agentHistoryCount(firstText?.text ?? "");
+    if (count !== null) return <AgentHistoryNote count={count} />;
+  }
   // Compact-summary card short-circuit. The backend persists the
   // summary as a normal assistant row, but the body opens with the
   // marker — pull the body text out, strip the marker, hand it to
