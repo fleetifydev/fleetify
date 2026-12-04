@@ -125,9 +125,18 @@ const inputStyle: React.CSSProperties = {
   outline: "none",
 };
 
+/** One routing model a router offers, picked on its card instead of typed. */
+interface RoutingChoice {
+  value: string;
+  label: string;
+  hint: string;
+}
+
 /** The routing model a router that routes and runs a call decides with
- *  (backend `routing_models`). */
-const ROUTING_MODEL: Record<string, { label: string; placeholder: string; hint: string; required: boolean }> = {
+ *  (backend `routing_models`). A router with `choices` is picked from them,
+ *  the first being the backend's default; the others are typed, being the
+ *  user's own (a Requesty policy, a LiteLLM proxy's router). */
+const ROUTING_MODEL: Record<string, { label: string; placeholder: string; hint: string; required: boolean; choices?: RoutingChoice[] }> = {
   requesty: {
     label: "Routing policy",
     placeholder: "policy/my-auto-policy",
@@ -141,10 +150,22 @@ const ROUTING_MODEL: Record<string, { label: string; placeholder: string; hint: 
     required: false,
   },
   openrouter: {
-    label: "Router model",
-    placeholder: "openrouter/auto-code",
-    hint: "Leave empty for OpenRouter's Auto Router for coding agents (openrouter/auto-code), or enter openrouter/auto to route mixed work.",
+    label: "Router",
+    placeholder: "",
+    hint: "",
     required: false,
+    choices: [
+      {
+        value: "openrouter/auto-code",
+        label: "Auto Code",
+        hint: "OpenRouter's router for coding agents: the work Fleet gives out.",
+      },
+      {
+        value: "openrouter/auto",
+        label: "Auto",
+        hint: "OpenRouter's router for mixed work.",
+      },
+    ],
   },
 };
 
@@ -248,7 +269,9 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
     getRoutingModels()
       .then((m) => {
         if (cancelled) return;
-        const v = m[tile.id] ?? "";
+        // Nothing saved is the backend's default: a router with choices
+        // shows its first one picked.
+        const v = m[tile.id] || routingField.choices?.[0]?.value || "";
         setRoutingModelValue(v);
         setSavedRoutingModel(v);
       })
@@ -257,6 +280,15 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
       cancelled = true;
     };
   }, [expanded, routingField, tile.id]);
+  // A model saved before the card offered choices stays one to pick.
+  const routingChoices: RoutingChoice[] | undefined = routingField?.choices
+    ? savedRoutingModel && !routingField.choices.some((c) => c.value === savedRoutingModel)
+      ? [
+          ...routingField.choices,
+          { value: savedRoutingModel, label: savedRoutingModel, hint: "The router saved before." },
+        ]
+      : routingField.choices
+    : undefined;
 
   // Fetch the masked key preview the first time the card is expanded for
   // a connected router. Cheap (single keychain read on the main process)
@@ -634,7 +666,41 @@ export function RouterCard({ tile, category, meta, onChanged }: Props) {
             </div>
           )}
 
-          {routingField && (
+          {routingField && routingChoices && (
+            <div>
+              <span style={labelStyle}>{routingField.label}</span>
+              <div
+                style={segmentedWrap}
+                role="radiogroup"
+                aria-label={routingField.label}
+              >
+                {routingChoices.map((c) => {
+                  const selected = routingModel === c.value;
+                  return (
+                    <button
+                      key={c.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={(e) => {
+                        stop(e);
+                        if (!selected) setRoutingModelValue(c.value);
+                      }}
+                      style={selected ? segmentBtnActive : segmentBtnBase}
+                      data-testid={`router-routing-model-${category}-${tile.id}-${c.value}`}
+                    >
+                      {c.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--c-dim)", marginTop: 6, lineHeight: 1.5 }}>
+                {routingChoices.find((c) => c.value === routingModel)?.hint}
+              </div>
+            </div>
+          )}
+
+          {routingField && !routingChoices && (
             <div>
               <span style={labelStyle}>{routingField.label}</span>
               <input
