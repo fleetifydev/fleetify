@@ -30,6 +30,7 @@ const CRATES = [
   "fleetify-core",
   "fleetify-backend",
   "fleetify-session-runtime",
+  "fleetify-agents",
   "memory-mcp",
   "reveng-mcp",
   "fleetify-app",
@@ -161,7 +162,7 @@ describe("workspaceMembers", () => {
     assert.deepEqual(workspaceMembers(files()["Cargo.toml"], manifests()), ["fleetify-core", "fleetify-app"]);
   });
 
-  test("the repository's nine crates", () => {
+  test("the repository's ten crates", () => {
     const text = (rel) => readFileSync(join(REPO, rel), "utf8");
     assert.deepEqual(workspaceMembers(text("Cargo.toml"), (member) => text(`${member}/Cargo.toml`)), CRATES);
   });
@@ -271,7 +272,7 @@ describe("versionProblems", () => {
 });
 
 describe("the repository", () => {
-  test("15 sources, all at package.json's version", () => {
+  test("16 sources, all at package.json's version", () => {
     const entries = readVersions(REPO);
     const { version } = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
     assert.deepEqual(
@@ -286,7 +287,7 @@ describe("the repository", () => {
         '.release-please-manifest.json "."',
       ],
     );
-    assert.equal(entries.length, 15);
+    assert.equal(entries.length, 16);
     assert.deepEqual(versionProblems(entries), []);
     assert.deepEqual([...new Set(entries.map((entry) => entry.version))], [version]);
   });
@@ -301,7 +302,7 @@ describe("check-versions CLI", () => {
     const run = cli([]);
     assert.equal(run.stderr, "");
     assert.equal(run.status, 0);
-    assert.equal(run.stdout, `versions: all ${version} (15 sources)\n`);
+    assert.equal(run.stdout, `versions: all ${version} (16 sources)\n`);
   });
 
   test("a tree whose sources agree: exit 0 with its count", () => {
