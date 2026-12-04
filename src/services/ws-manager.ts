@@ -217,6 +217,12 @@ function addNotice(sessionId: string, text: string): void {
  * for any future debugging / fallback path but isn't used by the
  * manager today. */
 
+/**
+ * Who a send to a session comes from: the user, or Fleet on its own (a
+ * session's auto-continue). Only the user's counts as `message_sent`.
+ */
+export type SendOrigin = "user" | "fleet";
+
 class WSManager {
   // Single shared socket. null when no live connection.
   private socket: WebSocket | null = null;
@@ -2600,7 +2606,7 @@ class WSManager {
     }
   }
 
-  async send(sessionId: string, text: string, attachments?: Attachment[]) {
+  async send(sessionId: string, text: string, attachments?: Attachment[], origin: SendOrigin = "user") {
     // a fake agent from Fleet's demo has no backend session: the demo answers for it
     if (isDemo(sessionId)) { demoAct(sessionId, "message", text); return; }
     const store = useChatStore.getState();
@@ -2617,10 +2623,13 @@ class WSManager {
     // dimensions that the backend doesn't see.
     // Where it was sent (Fleet or a session), to which agent and model, and
     // in which Fleet co-pilot mode: read now, before the send changes them.
-    const sentProps = messageSentProps(sessionId, text, attachments?.length ?? 0);
-    void loadAnalytics().then(({ capture }) => {
-      capture("message_sent", sentProps);
-    });
+    // A prompt Fleet sends on its own is not one the user wrote: not counted.
+    if (origin === "user") {
+      const sentProps = messageSentProps(sessionId, text, attachments?.length ?? 0);
+      void loadAnalytics().then(({ capture }) => {
+        capture("message_sent", sentProps);
+      });
+    }
 
     // Build content blocks — images first, then text
     const imageBlocks: ImageBlock[] = (attachments ?? []).map(a => ({
