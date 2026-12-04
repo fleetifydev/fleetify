@@ -1266,11 +1266,24 @@ export function ChatInput({
   // Wizard step — multi-question asks show ONE question at a time, so the
   // composer doesn't balloon into a wall of options. Next/Submit advances.
   const [askStep, setAskStep] = useState(0);
+  // Each step's answer in the user's own words: the card's own-answer field,
+  // or what they typed in the composer while on that step.
+  const [askOther, setAskOther] = useState<Record<number, string>>({});
   const askId = askQuestion?.id ?? null;
-  useEffect(() => { setAskSelected({}); setAskStep(0); }, [askId]);
+  useEffect(() => {
+    setAskSelected({});
+    setAskStep(0);
+    // A question may start its field with text for the user to edit.
+    const prefills: Record<number, string> = {};
+    (askQuestion?.questions ?? []).forEach((q, i) => { if (q.prefill) prefills[i] = q.prefill; });
+    setAskOther(prefills);
+    // Only a new question resets the card.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askId]);
   const askCount = askQuestion?.questions.length ?? 0;
   const askIsLast = askStep >= askCount - 1;
-  const askStepAnswered = (askSelected[askStep] ?? []).length > 0 || value.trim().length > 0;
+  const askOwnNow = (askOther[askStep] ?? "").trim();
+  const askStepAnswered = (askSelected[askStep] ?? []).length > 0 || askOwnNow.length > 0 || value.trim().length > 0;
   const askActive = !!askQuestion;
 
   /* ── Inline permission gate ── mirrors the AskUserQuestion pattern: the
@@ -1319,7 +1332,7 @@ export function ChatInput({
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [permissionRequest, paneIdx, onPermissionAllow, onPermissionAllowAlways, onPermissionDeny]);
-  const askAnyPicked = askActive && (askQuestion?.questions ?? []).some((_, i) => (askSelected[i] ?? []).length > 0);
+  const askAnyPicked = askActive && (askQuestion?.questions ?? []).some((_, i) => (askSelected[i] ?? []).length > 0 || (askOther[i] ?? "").trim().length > 0);
   const toggleAskOption = useCallback((qIdx: number, label: string, multi: boolean) => {
     setAskSelected(prev => {
       const cur = prev[qIdx] ?? [];
@@ -1329,32 +1342,41 @@ export function ChatInput({
       return { ...prev, [qIdx]: [label] };
     });
   }, []);
-  const submitAsk = useCallback((customText?: string) => {
-    if (!askQuestion || !onAnswerQuestion) return;
-    const t = (customText ?? "").trim();
-    const answers = askQuestion.questions.map((q, i) => {
-      const picked = askSelected[i] ?? [];
-      // A typed custom answer overrides picks for that question (applied to
-      // the first question when multiple — single-question is the norm).
-      const selected = (t && (i === 0 || picked.length === 0)) ? [t] : picked;
+  // Every question's answer: the options picked, or the user's own words,
+  // which replace the pick of a single-choice question and join the picks of
+  // a multi-choice one. `typedNow`: what the composer holds, the current
+  // step's own words when its field is empty.
+  const askAnswers = useCallback((picks: Record<number, string[]>, own: Record<number, string>, typedNow: string) => {
+    if (!askQuestion) return [];
+    return askQuestion.questions.map((q, i) => {
+      const words = ((own[i] ?? "").trim() || (i === askStep ? typedNow.trim() : ""));
+      const picked = picks[i] ?? [];
+      const selected = words ? ((q.multiSelect ?? false) ? [...picked, words] : [words]) : picked;
       return { header: q.header, question: q.question, selected };
     });
-    const hasAny = answers.some(a => a.selected.length > 0);
-    if (!hasAny) return;
+  }, [askQuestion, askStep]);
+  const submitAsk = useCallback((typedNow: string) => {
+    if (!askQuestion || !onAnswerQuestion) return;
+    const answers = askAnswers(askSelected, askOther, typedNow);
+    if (!answers.some(a => a.selected.length > 0)) return;
     onAnswerQuestion(askQuestion.id, answers);
     setAskSelected({});
+    setAskOther({});
     setValue("");
-  }, [askQuestion, onAnswerQuestion, askSelected]);
-  // Advance the wizard: not last → next question; last → submit all answers.
+  }, [askQuestion, onAnswerQuestion, askAnswers, askSelected, askOther]);
+  // Advance the wizard: not last → next question, keeping what the composer
+  // held as this step's own words; last → submit all answers.
   const advanceAsk = useCallback(() => {
     if (!askQuestion) return;
     if (askStep < askQuestion.questions.length - 1) {
+      const typed = value.trim();
+      if (typed && !(askOther[askStep] ?? "").trim()) setAskOther(o => ({ ...o, [askStep]: typed }));
       setValue("");
       setAskStep(s => s + 1);
     } else {
       submitAsk(value);
     }
-  }, [askQuestion, askStep, submitAsk, value]);
+  }, [askQuestion, askStep, submitAsk, value, askOther]);
   const [focused, setFocused]   = useState(false);
   // Prompt-enhance state — Sparkles button's lifecycle. While
   // `enhancing` is true the icon flips to a spinner and the click is
@@ -3299,13 +3321,13 @@ export function ChatInput({
                             // if last). Build the answer from the clicked label
                             // directly so we don't depend on async state.
                             const next = { ...askSelected, [askStep]: [opt.label] };
+                            const own = { ...askOther, [askStep]: "" };
                             setAskSelected(next);
+                            setAskOther(own);
                             setValue("");
                             if (askIsLast && onAnswerQuestion && askQuestion) {
-                              onAnswerQuestion(askQuestion.id, askQuestion.questions.map((qq, i) => ({
-                                header: qq.header, question: qq.question, selected: next[i] ?? [],
-                              })));
-                              setAskSelected({}); setAskStep(0);
+                              onAnswerQuestion(askQuestion.id, askAnswers(next, own, ""));
+                              setAskSelected({}); setAskOther({}); setAskStep(0);
                             } else {
                               setAskStep(s => s + 1);
                             }
@@ -3344,6 +3366,47 @@ export function ChatInput({
                         </button>
                       );
                     })}
+                    {/* The user's own answer: on every question that takes one,
+                        and the only answer of a question with no options. */}
+                    {(q.allowOther !== false || q.options.length === 0) && (() => {
+                      const own = askOther[askStep] ?? "";
+                      const multiline = (q.prefill ?? "").includes("\n");
+                      const fieldStyle: React.CSSProperties = {
+                        width: "100%", padding: "8px 11px", borderRadius: 7, boxSizing: "border-box",
+                        border: `1px solid ${own.trim() ? "var(--c-brd2)" : "var(--c-brd)"}`,
+                        background: own.trim() ? "rgba(var(--fg-rgb),0.07)" : "transparent",
+                        color: "var(--c-high)", fontSize: 12.5, fontFamily: "inherit", outline: "none",
+                        resize: multiline ? "vertical" : undefined,
+                      };
+                      const onOwn = (text: string) => {
+                        setAskOther(o => ({ ...o, [askStep]: text }));
+                        // A single choice is either an option or their words.
+                        if (!multi && text.trim()) setAskSelected(p => ({ ...p, [askStep]: [] }));
+                      };
+                      const placeholder = q.placeholder ?? (q.options.length ? "Or write your own answer…" : "Write your answer…");
+                      return multiline ? (
+                        <textarea
+                          value={own}
+                          rows={4}
+                          placeholder={placeholder}
+                          onChange={e => onOwn(e.target.value)}
+                          onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && own.trim()) { e.preventDefault(); advanceAsk(); } }}
+                          aria-label="Your own answer"
+                          style={fieldStyle}
+                        />
+                      ) : (
+                        <input
+                          type="text"
+                          value={own}
+                          placeholder={placeholder}
+                          autoComplete="off"
+                          onChange={e => onOwn(e.target.value)}
+                          onKeyDown={e => { if (e.key === "Enter" && own.trim()) { e.preventDefault(); advanceAsk(); } }}
+                          aria-label="Your own answer"
+                          style={fieldStyle}
+                        />
+                      );
+                    })()}
                   </div>
 
                   {/* Action row — Skip (left), Back (when stepped), Next/Submit (right) */}
@@ -3372,7 +3435,7 @@ export function ChatInput({
                     {/* Next/Submit — for multi-select & custom answers. Single-
                         select auto-advances on click, so it only shows when
                         the current step is answerable that way. */}
-                    {(multi ? askStepAnswered : false) || hasText ? (
+                    {(multi ? askStepAnswered : false) || hasText || askOwnNow.length > 0 ? (
                       <button
                         onClick={advanceAsk}
                         onMouseDown={e => e.preventDefault()}

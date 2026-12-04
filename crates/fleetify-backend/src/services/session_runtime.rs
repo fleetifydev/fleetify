@@ -22,6 +22,7 @@ use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
 use crate::bridges::permission::{subject, PermissionHandler, PromptSource, Subject};
+use crate::bridges::questions::{Answer, Asker, Question};
 use crate::bridges::AnyBridge;
 use crate::models::session::Session;
 use crate::routers::AppState;
@@ -355,6 +356,46 @@ pub fn request_handler(
                 .unwrap_or_else(|| json!({"outcome": {"outcome": "cancelled"}})))
         })
     })
+}
+
+/// The session's question card, for a bridge's own questions
+/// (`bridges::questions`): an `ask_user_question` prompt, which the card
+/// answers as it answers Claude's `ask_user`. Its open card counts as the
+/// turn waiting on the user.
+pub fn question_asker(session_id: &str, prompts: &PromptBook) -> Asker {
+    let (sid, prompts) = (session_id.to_string(), prompts.clone());
+    Arc::new(move |questions: Vec<Question>| {
+        let (sid, prompts) = (sid.clone(), prompts.clone());
+        Box::pin(async move {
+            let _waiting = crate::services::metrics::live::waiting(&sid);
+            answers_of(prompts.ask(question_prompt(&questions)).await)
+        })
+    })
+}
+
+/// The `ask_user_question` prompt that puts `questions` on the card.
+pub(crate) fn question_prompt(questions: &[Question]) -> PromptSpec {
+    let questions = serde_json::to_value(questions).unwrap_or_else(|_| json!([]));
+    let mut fields = Map::new();
+    fields.insert("questions".into(), questions.clone());
+    PromptSpec {
+        wire_type: "ask_user_question".into(),
+        id: None,
+        tool_name: String::new(),
+        fields,
+        subject: json!({ "questions": questions }),
+        auto_key: None,
+    }
+}
+
+/// The answers of an answered card; `None` when it was skipped, closed or
+/// never answered.
+pub(crate) fn answers_of(outcome: Option<Value>) -> Option<Vec<Answer>> {
+    let outcome = outcome?;
+    if outcome.get("answered").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    serde_json::from_value(outcome.get("answers")?.clone()).ok()
 }
 
 /// Every session's live bridge: the one its running turn built.

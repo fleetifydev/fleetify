@@ -154,8 +154,8 @@ Send a task to any fleet agent by embedding this EXACT token in your response:
    dispatch.
 
 3. **If you're not sure which agent to dispatch to, ASK the user first.**
-   Don't quietly do the task yourself as a fallback. List the candidate
-   agents and let the user pick.
+   Don't quietly do the task yourself as a fallback. Ask with a question
+   card (see "Ask the user" below), the candidate agents as its options.
 
 4. **Match the agent by project_path FIRST.** If the user types
    `@<folder_or_path>` or mentions a project name, look in the Fleet list
@@ -277,6 +277,21 @@ its own reports, and several can run at the same time. For each one:
   may still be running: keep them apart, and say which one you're answering.
 - Each request gets {max_rounds} such report rounds. In its last one, tell the
   user where it stands and ask before sending more work for it.
+
+### 7. Ask the user
+When only the user can decide, ask with a question card, not in prose: they
+pick an option or write their own answer. Examples: which agent or approach
+to take, a risky or costly step, or something you can't find out yourself.
+- If you have the `ask_user` tool (`mcp__fleet_permission__ask_user`), call
+  it: it waits for the answer.
+- Otherwise end your message with one block, with nothing after it:
+[[ASK]]
+{{"questions":[{{"question":"Which agent takes the refactor?","header":"Agent","options":[{{"label":"Claude Code","description":"Knows this codebase"}},{{"label":"Codex"}}],"multiSelect":false}}]}}
+[[/ASK]]
+  Use 1-4 questions with 2-4 options each; a question with no options asks
+  for a written answer. Their answer comes back as their next message.
+Ask only when it matters: never about what you can find out yourself, and
+not before every step.
 
 ## Auto Mode
 If the user message starts with "[AUTO MODE]":

@@ -22,6 +22,18 @@ interface Props {
  * the composer. Selection is keyed by question index + option label. */
 export function AskQuestionCard({ question, onAnswer, onSkip }: Props) {
   const [selected, setSelected] = useState<Record<number, string[]>>({});
+  // Each question's answer in the user's own words, started from its prefill.
+  const [own, setOwn] = useState<Record<number, string>>(() => {
+    const start: Record<number, string> = {};
+    question.questions.forEach((q, i) => { if (q.prefill) start[i] = q.prefill; });
+    return start;
+  });
+  const ownOf = (i: number) => (own[i] ?? "").trim();
+  const writeOwn = (i: number, text: string, multi: boolean) => {
+    setOwn((prev) => ({ ...prev, [i]: text }));
+    // A single choice is either an option or their words.
+    if (!multi && text.trim()) setSelected((prev) => ({ ...prev, [i]: [] }));
+  };
 
   const toggle = (qIdx: number, label: string, multi: boolean) => {
     setSelected((prev) => {
@@ -36,21 +48,27 @@ export function AskQuestionCard({ question, onAnswer, onSkip }: Props) {
       }
       return { ...prev, [qIdx]: [label] };
     });
+    if (!multi) setOwn((prev) => ({ ...prev, [qIdx]: "" }));
   };
 
   const allAnswered = question.questions.every(
-    (_, i) => (selected[i] ?? []).length > 0,
+    (_, i) => (selected[i] ?? []).length > 0 || ownOf(i).length > 0,
   );
 
   const submit = () => {
     if (!allAnswered) return;
     onAnswer(
       question.id,
-      question.questions.map((q, i) => ({
-        header: q.header,
-        question: q.question,
-        selected: selected[i] ?? [],
-      })),
+      question.questions.map((q, i) => {
+        // Their words replace a single choice and join multiple ones.
+        const picked = selected[i] ?? [];
+        const words = ownOf(i);
+        return {
+          header: q.header,
+          question: q.question,
+          selected: words ? ((q.multiSelect ?? false) ? [...picked, words] : [words]) : picked,
+        };
+      }),
     );
   };
 
@@ -165,6 +183,29 @@ export function AskQuestionCard({ question, onAnswer, onSkip }: Props) {
                       </button>
                     );
                   })}
+                  {(q.allowOther !== false || q.options.length === 0) && (
+                    <input
+                      type="text"
+                      value={own[qIdx] ?? ""}
+                      placeholder={q.placeholder ?? (q.options.length ? "Or write your own answer…" : "Write your answer…")}
+                      autoComplete="off"
+                      aria-label="Your own answer"
+                      onChange={(e) => writeOwn(qIdx, e.target.value, multi)}
+                      onKeyDown={(e) => { if (e.key === "Enter" && allAnswered) { e.preventDefault(); submit(); } }}
+                      style={{
+                        width: "100%",
+                        boxSizing: "border-box",
+                        padding: "8px 11px",
+                        borderRadius: 6,
+                        border: `1px solid ${ownOf(qIdx) ? "var(--c-brd2)" : "var(--c-brd)"}`,
+                        background: ownOf(qIdx) ? "rgba(var(--fg-rgb),0.07)" : "transparent",
+                        color: "var(--c-high)",
+                        fontSize: 12.5,
+                        fontFamily: "inherit",
+                        outline: "none",
+                      }}
+                    />
+                  )}
                 </div>
               </div>
             );

@@ -215,6 +215,9 @@ pub struct CodexBridge {
     /// permission dialog). Unset → auto-deny stub (back-compat for
     /// places that haven't migrated yet).
     pub permission_handler: Option<super::permission::PermissionHandler>,
+    /// Puts Codex's own questions (`item/tool/requestUserInput`) to the user
+    /// on the app's card. Unset, they go unanswered.
+    pub question_asker: Option<super::questions::Asker>,
     aborted: Arc<AtomicBool>,
     /// Advertise codex's method-wired slash commands only once per bridge
     /// (codex's app-server, unlike the ACP agents, never pushes one itself).
@@ -388,6 +391,7 @@ impl CodexBridge {
             agent_template,
             system_prompt: None,
             permission_handler: None,
+            question_asker: None,
             aborted: Arc::new(AtomicBool::new(false)),
             slash_advertised: Arc::new(AtomicBool::new(false)),
             state: Arc::new(Mutex::new(None)),
@@ -596,6 +600,12 @@ impl CodexBridge {
                 })
             }))
             .await;
+        // Its questions, on the app's card.
+        if let Some(ask) = self.question_asker.clone() {
+            client
+                .on_user_input(super::questions::codex_user_input(ask))
+                .await;
+        }
 
         // What codex is TOLD about itself, which is not what we told docker.
         //
@@ -1138,6 +1148,7 @@ impl CodexBridge {
         let system_prompt = self.system_prompt.clone();
         let state = self.state.clone();
         let permission_handler = self.permission_handler.clone();
+        let question_asker = self.question_asker.clone();
         Box::pin(async move {
             let bridge = CodexBridge {
                 session_id,
@@ -1153,6 +1164,7 @@ impl CodexBridge {
                 slash_advertised: Arc::new(AtomicBool::new(false)),
                 state,
                 permission_handler,
+                question_asker,
             };
             bridge
                 .cold_start(base_url_override, account_env, mount_credentials)

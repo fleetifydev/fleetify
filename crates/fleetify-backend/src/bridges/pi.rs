@@ -434,6 +434,8 @@ struct Rpc {
     broken: AtomicBool,
     /// Answers the permission extension (`{tool, input}` → allowed).
     permission: Mutex<Option<PermissionGate>>,
+    /// Puts another extension's dialog to the user on the app's card.
+    question: Mutex<Option<super::questions::Asker>>,
 }
 
 type PermissionGate =
@@ -448,6 +450,7 @@ impl Rpc {
             events: Mutex::new(None),
             broken: AtomicBool::new(false),
             permission: Mutex::new(None),
+            question: Mutex::new(None),
         });
         let reader = rpc.clone();
         tokio::spawn(async move {
@@ -461,6 +464,20 @@ impl Rpc {
                 let id = record.get("id").and_then(|v| v.as_str()).map(String::from);
                 if record.get("type").and_then(|t| t.as_str()) == Some("extension_ui_request") {
                     let Some(id) = id else { continue };
+                    // A dialog the user can answer, put to them on the app's
+                    // card when one is wired; else cancelled, as below.
+                    if let Some(asked) = super::questions::pi_question(&record, PERMISSION_TITLE) {
+                        if let Some(ask) = reader.question.lock().await.clone() {
+                            let rpc = reader.clone();
+                            tokio::spawn(async move {
+                                let answers = ask(vec![asked.question.clone()]).await;
+                                let reply =
+                                    super::questions::pi_reply(&id, &asked, answers.as_deref());
+                                let _ = rpc.write_record(&reply).await;
+                            });
+                            continue;
+                        }
+                    }
                     let answer = match classify_ui_request(&record) {
                         UiRequest::Ignore => continue,
                         UiRequest::Cancel => None,
@@ -602,6 +619,9 @@ pub struct PiBridge {
     /// Asks the user, for the calls the mode leaves to them. Without one
     /// (a dispatched task, the staff agent) those calls are refused.
     pub permission_handler: Option<super::permission::PermissionHandler>,
+    /// Puts another extension's dialogs (`select`, `confirm`, `input`,
+    /// `editor`) to the user on the app's card. Unset, they are cancelled.
+    pub question_asker: Option<super::questions::Asker>,
     aborted: Arc<AtomicBool>,
     abort_notify: Arc<tokio::sync::Notify>,
     state: Arc<Mutex<Option<State>>>,
@@ -621,6 +641,7 @@ impl PiBridge {
             system_prompt: None,
             permission_mode: "default".to_string(),
             permission_handler: None,
+            question_asker: None,
             aborted: Arc::new(AtomicBool::new(false)),
             abort_notify: Arc::new(tokio::sync::Notify::new()),
             state: Arc::new(Mutex::new(None)),
@@ -704,6 +725,7 @@ impl PiBridge {
             stderr_tail.drain(stderr, ID);
         }
         let rpc = Rpc::start(stdin, stdout);
+        *rpc.question.lock().await = self.question_asker.clone();
         let mode = self.permission_mode.clone();
         let handler = self.permission_handler.clone();
         *rpc.permission.lock().await = Some(Arc::new(move |request: Value| {
@@ -776,6 +798,7 @@ impl PiBridge {
                 system_prompt: None,
                 permission_mode: self.permission_mode.clone(),
                 permission_handler: self.permission_handler.clone(),
+                question_asker: self.question_asker.clone(),
                 aborted: Arc::new(AtomicBool::new(false)),
                 abort_notify: self.abort_notify.clone(),
                 state: self.state.clone(),

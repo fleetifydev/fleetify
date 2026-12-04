@@ -118,7 +118,7 @@ const DISPATCH_RAW_RE      = /\[\[DISPATCH:[^\]]+\]\]/gi;
 const STOP_RESTART_RE      = /\[\[(?:STOP|RESTART):[a-f0-9-]+\]\]/gi;
 // Every directive name Fleet writes as `[[NAME:…]]` (backend
 // `services/dispatch.rs`), for masking one still streaming in.
-const DIRECTIVE_NAMES = ["DISPATCH", "DIRECT_DISPATCH", "READ_AGENT", "STOP", "RESTART", "SPAWN", "REMEMBER_USER"];
+const DIRECTIVE_NAMES = ["DISPATCH", "DIRECT_DISPATCH", "READ_AGENT", "STOP", "RESTART", "SPAWN", "REMEMBER_USER", "ASK"];
 // Personal-memory save token — Fleet emits it to persist a durable fact about
 // the user; the backend acts on it, the user shouldn't see the raw syntax.
 const REMEMBER_USER_RE     = /\[\[REMEMBER_USER:[\s\S]*?\]\]/gi;
@@ -129,6 +129,10 @@ const REMEMBER_USER_PARTIAL_RE = /\[\[REMEMBER_USER:[\s\S]*$/i;
 // flashes in the live bubble.
 const SPAWN_RAW_RE         = /\[\[SPAWN:[\s\S]*?\]\]/gi;
 const SPAWN_PARTIAL_RE     = /\[\[SPAWN:[\s\S]*$/i;
+// Fleet's question card (`[[ASK]]{…}[[/ASK]]`): the composer shows it as the
+// card (`lib/fleet-ask.ts`), so the block never shows, whole or streaming in.
+const ASK_RE               = /\[\[ASK\]\][\s\S]*?\[\[\/ASK\]\]/gi;
+const ASK_PARTIAL_RE       = /\[\[ASK\]\][\s\S]*$/i;
 // Internal routing markers — the backend reads these to branch into the
 // compactor / prompt-rewrite flows but they shouldn't reach the chat UI.
 // Strip them at render time so "/compact" shows in the bubble without the
@@ -1228,6 +1232,8 @@ function stripInternalTokens(text: string): string {
     .replace(DISPATCH_RAW_RE, "")
     .replace(SPAWN_RAW_RE, "")
     .replace(SPAWN_PARTIAL_RE, "")
+    .replace(ASK_RE, "")
+    .replace(ASK_PARTIAL_RE, "")
     .replace(REMEMBER_USER_RE, "")
     .replace(REMEMBER_USER_PARTIAL_RE, "")
     .replace(/\n{3,}/g, "\n\n");

@@ -64,12 +64,13 @@ export interface CursorPlan {
   phases: CursorPlanPhase[];
 }
 
-/* ── Claude AskUserQuestion ───────────────────────────────────────────────
- * Claude Code's built-in `AskUserQuestion` tool can't render headlessly, so
- * the backend routes it through the fleet_permission loopback and ships it as
- * an `ask_user_question` WS event. The renderer shows an interactive card and
- * `wsManager.sendAskQuestionResponse` round-trips the chosen labels back as
- * the tool result. Schema mirrors Claude Code's tool input verbatim. */
+/* ── An agent's questions ────────────────────────────────────────────────
+ * An agent asking the user ships as an `ask_user_question` WS event: Claude
+ * Code through Fleetify's `ask_user` tool, Codex's `request_user_input` and
+ * a Pi extension's dialogs mapped to the same shape by the backend
+ * (`bridges::questions`). The renderer shows an interactive card and
+ * `wsManager.sendAskQuestionResponse` round-trips the picked labels, or the
+ * user's own words, back. Schema follows Claude Code's tool input. */
 export interface AskQuestionOption {
   label: string;
   description?: string;
@@ -79,6 +80,13 @@ export interface AskQuestionItem {
   header?: string;
   multiSelect?: boolean;
   options: AskQuestionOption[];
+  /** Whether the user may answer in their own words (yes unless `false`).
+   *  A question with no options takes only them. */
+  allowOther?: boolean;
+  /** What the own-answer field shows while empty. */
+  placeholder?: string;
+  /** What the own-answer field starts with, for the user to edit. */
+  prefill?: string;
 }
 export interface AskQuestion {
   /** req_id the WS response must echo back. */

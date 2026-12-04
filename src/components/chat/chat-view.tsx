@@ -50,6 +50,7 @@ import type { WorkspaceView } from "@/stores/app-store";
 import { isViewSelectable } from "@/components/workspace/view-gate";
 import { openExternalUrl } from "@/lib/links";
 import { useFleetDemo } from "@/components/fleet/demo-fleet";
+import { fleetAnswerText, fleetAskOf, isFleetAsk } from "@/lib/fleet-ask";
 import { capture } from "@/lib/posthog";
 import { messageSentProps } from "@/lib/product-facts";
 import { useUsageStore } from "@/stores/usage-store";
@@ -312,6 +313,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   const chatStoreKey = composerOpen ? COMPOSER_CHAT_KEY : effectiveSessionId;
   const sessionState = useChatStore(selectSession(chatStoreKey));
   const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, cursorQuestion, cursorPlan, askQuestion, compactionPill } = sessionState;
+  // The Fleet card the user skipped (`lib/fleet-ask.ts`): it stays closed.
+  const [skippedFleetAsk, setSkippedFleetAsk] = useState<string | null>(null);
   // True while the inline compaction status owns the feedback surface.
   // Lets us hide the streaming "Thinking…" UI for /compact since the
   // flow never runs an agent turn — it's app-owned summarisation.
@@ -2167,6 +2170,11 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   // screen.
   const isComposing = composerOpen;
   const isControlCenter = !activeSessionId && !isComposing;
+  // Fleet's question card on a provider with no question tool of its own:
+  // the `[[ASK]]` block of its latest message (`lib/fleet-ask.ts`), until the
+  // user answers, skips it or writes on. A provider's own card comes first.
+  const fleetAsk = isControlCenter && !isStreaming && !askQuestion ? fleetAskOf(messages) : null;
+  const shownAsk = askQuestion ?? (fleetAsk && fleetAsk.id !== skippedFleetAsk ? fleetAsk : null);
   // Empty hub OR fresh compose → centered landing (headline + centered
   // composer). The compose welcome line doesn't count (see landing-layout):
   // "New chat" must open centered EVERY time, not only when the async welcome
@@ -2704,9 +2712,17 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
           disabled={isStreaming}
           streaming={isStreaming}
           locked={!!permissionRequest || !!cursorQuestion || !!cursorPlan}
-          askQuestion={askQuestion}
-          onAnswerQuestion={effectiveSessionId ? (id, answers) => wsManager.sendAskQuestionResponse(effectiveSessionId, id, true, answers) : undefined}
-          onSkipQuestion={effectiveSessionId ? (id) => wsManager.sendAskQuestionResponse(effectiveSessionId, id, false, []) : undefined}
+          askQuestion={shownAsk}
+          onAnswerQuestion={effectiveSessionId ? (id, answers) => {
+            // Fleet's own card: the answer is the user's reply to Fleet,
+            // sent as is (not to the planner, which would take it for a goal).
+            if (isFleetAsk(id)) { void wsManager.send(effectiveSessionId, fleetAnswerText(answers)); return; }
+            wsManager.sendAskQuestionResponse(effectiveSessionId, id, true, answers);
+          } : undefined}
+          onSkipQuestion={effectiveSessionId ? (id) => {
+            if (isFleetAsk(id)) { setSkippedFleetAsk(id); return; }
+            wsManager.sendAskQuestionResponse(effectiveSessionId, id, false, []);
+          } : undefined}
           // Which pane this composer is in (undefined in the single view):
           // its permission keys and the broadcast composer events follow
           // the pane that owns input.
@@ -2716,7 +2732,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
           onPermissionAllowAlways={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, true, true) : undefined}
           onPermissionDeny={effectiveSessionId ? (id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false) : undefined}
           placeholder={
-            askQuestion
+            shownAsk
               ? "Type a custom answer…  or pick an option above"
               : cursorQuestion
               ? "Answer above to continue…"
