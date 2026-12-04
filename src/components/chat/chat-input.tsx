@@ -1966,7 +1966,7 @@ export function ChatInput({
           account_cost_usd: typeof ov.total_cost_usd === "number" ? ov.total_cost_usd : undefined,
           account_messages: typeof ov.total_messages === "number" ? ov.total_messages : undefined,
           account_sessions: typeof ov.total_sessions === "number" ? ov.total_sessions : undefined,
-          model: typeof br.model === "string" ? br.model : undefined,
+          model: typeof br.last_model === "string" ? br.last_model : undefined,
         });
       });
       return true;
