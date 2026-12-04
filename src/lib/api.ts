@@ -707,6 +707,26 @@ export async function setFleetRules(content: string): Promise<string> {
   return data.content ?? "";
 }
 
+/** The routing model the user set per routing service: Requesty's routing
+ *  policy (`policy/<name>`), a LiteLLM proxy's auto router, OpenRouter's
+ *  router. Kept by the backend (`routing_models`). */
+export async function getRoutingModels(): Promise<Record<string, string>> {
+  const res = await apiFetch(`${API_BASE}/routing/models`);
+  if (!res.ok) throw new Error("Failed to load routing models");
+  const data = (await res.json()) as { models?: Record<string, string> };
+  return data.models ?? {};
+}
+
+/** Set (or, empty, clear) one routing service's routing model. */
+export async function setRoutingModel(router: string, model: string): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/routing/models`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ router, model }),
+  });
+  if (!res.ok) throw new Error((await res.text().catch(() => "")) || "Failed to save the routing model");
+}
+
 /** How the agents Fleet starts run: "ask" (each asks before it edits or
  *  runs a command) or "full" (each runs without asking, and Fleet may hand
  *  work to agents with full access). Kept beside FLEET.md. */
@@ -1353,12 +1373,14 @@ export async function planFleet(goal: string): Promise<{ dispatches: PlanDispatc
  *  plan is built from titles and folders agents chose. */
 export async function delegateFleet(
   dispatches: PlanDispatch[],
-  opts: { approved?: boolean } = {},
+  opts: { approved?: boolean; goal?: string } = {},
 ): Promise<{ batch_id: string; dispatches: BatchDispatch[] }> {
   const res = await apiFetch(`${API_BASE}/fleet/delegate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dispatches, approved: !!opts.approved }),
+    // `goal`: the user's request the batch serves, which its agents are told
+    // and Fleet answers once they all report back.
+    body: JSON.stringify({ dispatches, approved: !!opts.approved, ...(opts.goal ? { goal: opts.goal } : {}) }),
   });
   if (!res.ok) throw new Error(`Fleet delegate failed: ${res.status}`);
   return res.json();

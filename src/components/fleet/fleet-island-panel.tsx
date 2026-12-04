@@ -8,14 +8,16 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { KeyRound, Palette } from "lucide-react";
 import { LOOKS, useFleetLook } from "./fleet-look";
 import { useShallow } from "zustand/react/shallow";
-import { ProviderLogo } from "@/components/ui/provider-logo";
+import { ProviderLogo, providerName as agentName } from "@/components/ui/provider-logo";
+import { liveNow, useMetricsStore, WINDOWS } from "@/stores/metrics-store";
+import { LiveTurnDetail, paceLine, PerfDetail, perfLine, SessionPerf } from "./fleet-perf";
 import { Activity as ActivityIcon, Archive, ChevronsDownUp, ChevronsUpDown, CircleDot, CornerDownLeft, Crosshair, Eye, EyeOff, FileText, FolderGit2, Gauge, Keyboard, LayoutDashboard, Maximize2, MessageSquare, Minus, Plug, Plus, Search, Server, Settings2, Sparkles, Square, Users } from "lucide-react";
 import { AgentStatusIcon } from "@/components/layout/sidebar";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { useFleetStore, type FleetMode } from "@/stores/fleet-store";
 import { useMCPStore } from "@/stores/mcp-store";
 import { fleetModeMeta } from "@/components/chat/fleet-mode-meta";
-import { fetchBulkStats, getFleetRules, setFleetRules } from "@/lib/api";
+import { getFleetRules, setFleetRules } from "@/lib/api";
 import { providers, type ProviderHealthSnapshot } from "@/lib/providers-api";
 import { saveConfigPatch } from "@/components/settings/general/_config";
 import { usePRStatus } from "@/hooks/use-pr-status";
@@ -30,11 +32,12 @@ import { ago, Kbd } from "./fleet-tools";
 import type { NodeState } from "./roots-layout";
 import type { IslandAgent, IslandCamera, IslandDetail } from "./fleet-island";
 
-export type Section = "overview" | "agents" | "projects" | "providers" | "settings" | "system";
+export type Section = "overview" | "agents" | "projects" | "performance" | "providers" | "settings" | "system";
 const SECTIONS: { id: Section; label: string; Icon: typeof Users }[] = [
   { id: "overview", label: "Overview", Icon: LayoutDashboard },
   { id: "agents", label: "Agents", Icon: Users },
   { id: "projects", label: "Projects", Icon: FolderGit2 },
+  { id: "performance", label: "Performance", Icon: Gauge },
   { id: "providers", label: "Providers", Icon: KeyRound },
   { id: "settings", label: "Settings", Icon: Settings2 },
   { id: "system", label: "System", Icon: Server },
@@ -105,12 +108,6 @@ export function ControlPanel(p: PanelProps) {
   useEffect(() => { let on = true; providers.fetchHealth().then(r => { if (on) setHealth(r.providers ?? {}); }).catch(() => {}); return () => { on = false; }; }, []);
   const [cfg, setCfg] = useState<FleetConfig | null>(null);
   useEffect(() => { let on = true; window.electronAPI?.getConfig?.().then(c => { if (on) setCfg(c); }).catch(() => {}); return () => { on = false; }; }, []);
-  const [tokens, setTokens] = useState<{ input: number; output: number } | null>(null);
-  useEffect(() => {
-    let on = true;
-    fetchBulkStats().then(st => { if (!on) return; let input = 0, output = 0; for (const v of Object.values(st)) { input += v.input_tokens || 0; output += v.output_tokens || 0; } setTokens({ input, output }); }).catch(() => {});
-    return () => { on = false; };
-  }, []);
   const [rules, setRules] = useState<string | null>(null);
   const [rulesDraft, setRulesDraft] = useState<string | null>(null);
   useEffect(() => { let on = true; getFleetRules().then(r => { if (on) setRules(r); }).catch(() => setRules("")); return () => { on = false; }; }, []);
@@ -118,6 +115,10 @@ export function ControlPanel(p: PanelProps) {
 
   const uv = useUsageStore(useShallow(pickView));
   const envs = useUsageStore(s => s.env), turnsBy = useUsageStore(s => s.turns);
+  const report = useMetricsStore(s => s.report), since = useMetricsStore(s => s.since), readAt = useMetricsStore(s => s.at), setSince = useMetricsStore(s => s.setSince);
+  // the fleet's tokens over the window the Performance section shows, counted as the cards count them: what was read from cache is read
+  const ft = report?.fleet.tokens;
+  const tokens = !report ? null : { input: ft ? ft.input + ft.cache_read + ft.cache_write : 0, output: ft?.output ?? 0, over: since === "all" ? "all time" : `the last ${WINDOWS.find(w => w.id === since)!.label}` };
 
   // ── the fleet in numbers
   const sessions = p.agents.map(a => p.sessionOf(a.id)).filter((s): s is Session => !!s);
@@ -206,6 +207,47 @@ export function ControlPanel(p: PanelProps) {
           primary: () => { p.close(); p.onFitProject(pr.name); },
         };
       }) }];
+    }
+    if (sec === "performance") {
+      if (!report) return [];
+      const chip = since === "all" ? "All time" : `Last ${WINDOWS.find(w => w.id === since)!.label}`;
+      const winActs: Act[] = WINDOWS.map(w => ({ id: `win:${w.id}`, label: w.label, tone: w.id === since ? "primary" as const : undefined, run: () => setSince(w.id) }));
+      const groupRow = (key: string, icon: ReactNode, title: string, g: { sessions: number; summary: typeof report.fleet }): Row => ({
+        key, icon, title, sub: g.summary.turns ? perfLine(g.summary) : "No turn ended in this window", meta: `${g.sessions} session${g.sessions === 1 ? "" : "s"}`,
+        detail: () => <PerfDetail icon={icon} title={title} chip={chip} s={g.summary} note={`over ${g.sessions} session${g.sessions === 1 ? "" : "s"}`} />, acts: winActs,
+      });
+      // a turn running now, against what is usual for it: the ones past it, or gone quiet, first
+      const running = p.agents.flatMap(a => {
+        const m = report.sessions[a.id];
+        if (a.state !== "working" || !m?.live) return [];
+        const at = liveNow(m.live, readAt, p.now), line = paceLine(at, m.pace);
+        return [{ a, m, at, line, r: m.pace ? at.active / m.pace.usual_ms : 0 }];
+      }).sort((x, y) => Number(y.line.warn) - Number(x.line.warn) || y.r - x.r);
+      const runRows: Row[] = running.map(({ a, m, line }) => {
+        const icon = <AgentStatusIcon status={ringOf(a.state)} size={12} />;
+        return {
+          key: `pr:${a.id}`, icon, title: a.title, sub: line.text, tone: line.warn ? "s-needs" : "",
+          detail: () => (
+            <>
+              <div className="fr-isl-dh"><AgentStatusIcon status={ringOf(a.state)} size={13} /><b>{a.title}</b><span className="fr-isl-state s-working">{STATE_TITLE[a.state]}</span></div>
+              <LiveTurnDetail live={m.live!} pace={m.pace} readAt={readAt} now={p.now} model={modelName(m.live!.model ?? p.sessionOf(a.id)?.model_name ?? "")} />
+              <SessionPerf m={m} />
+            </>
+          ),
+          acts: [
+            { id: "go", label: "Show on the map", key: "↵", run: () => { p.close(); p.onGo(a.id); } },
+            { id: "dive", label: "Dive in", key: "⌘↵", run: () => { p.close(); p.onDive(a.id); } },
+          ],
+          primary: () => { p.close(); p.onGo(a.id); }, dive: () => { p.close(); p.onDive(a.id); },
+        };
+      });
+      const all = report.agents.reduce((n, g) => n + g.sessions, 0);
+      return [
+        ...(runRows.length ? [{ title: "Running now", rows: runRows }] : []),
+        { title: chip, rows: [groupRow("pf:fleet", <LogoMark size={12} ariaLabel="" />, "The whole fleet", { sessions: all, summary: report.fleet })] },
+        ...(report.agents.length ? [{ title: "By agent", rows: report.agents.map(g => groupRow(`pa:${g.key}`, <ProviderLogo tool={g.key} size={13} />, agentName(g.key) || g.key, g)) }] : []),
+        ...(report.models.length ? [{ title: "By model", rows: report.models.map(g => groupRow(`pm:${g.key}`, <Sparkles size={13} />, g.key === "unknown" ? "Unknown model" : modelName(g.key) || g.key, g)) }] : []),
+      ];
     }
     if (sec === "providers") {
       const keyOf = (x: Session) => uv.accountOf[x.id] ?? accountKey(x, uv.defaults);
@@ -368,7 +410,7 @@ export function ControlPanel(p: PanelProps) {
     if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) { stop(); el.select(); return; }
     if (e.key === "Escape") { stop(); if (pane === "acts") setPane("list"); else if (p.query) { p.setQuery(""); setPick(null); } else p.close(); return; }
     if (e.key === "Tab") { stop(); const i = SECTIONS.findIndex(s => s.id === section); go(SECTIONS[(i + (e.shiftKey ? -1 : 1) + SECTIONS.length) % SECTIONS.length]!.id); return; }
-    if ((e.metaKey || e.ctrlKey) && /^[1-6]$/.test(e.key)) { stop(); go(SECTIONS[Number(e.key) - 1]!.id); return; }
+    if ((e.metaKey || e.ctrlKey) && /^[1-7]$/.test(e.key)) { stop(); go(SECTIONS[Number(e.key) - 1]!.id); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       stop(); const d = e.key === "ArrowDown" ? 1 : -1;
       if (pane === "acts") setActIdx(i => Math.min(acts.length - 1, Math.max(0, i + d)));
@@ -419,7 +461,7 @@ export function ControlPanel(p: PanelProps) {
       </div>
       <div className="fr-isl-body">
         <div className={`fr-isl-list${pane === "list" ? " is-active" : ""}`} ref={listRef}>
-          {!flat.length && <div className="fr-isl-none">{q ? `Nothing matches “${q}”` : section === "system" ? "Nothing to show yet" : "Nothing here"}</div>}
+          {!flat.length && <div className="fr-isl-none">{q ? `Nothing matches “${q}”` : section === "system" ? "Nothing to show yet" : section === "performance" ? "Reading the figures…" : "Nothing here"}</div>}
           {groups.map(g => (
             <div key={g.title}>
               <div className="fr-isl-h">{g.title}<em>{g.rows.length || ""}</em></div>
@@ -480,7 +522,7 @@ const rank = (pr: Project) => (pr.agents.some(a => a.state === "needs") ? 0 : pr
 
 /** The fleet at a glance: its agents by state, what it has cost, the tokens, and how it is set and running. */
 function Dashboard({ lead, counts, total, use, tokens, projects, mode, mcp, health }: {
-  lead?: ReactNode; counts: Record<NodeState, number>; total: number; use: FleetUse; tokens: { input: number; output: number } | null; projects: number;
+  lead?: ReactNode; counts: Record<NodeState, number>; total: number; use: FleetUse; tokens: { input: number; output: number; over: string } | null; projects: number;
   mode: FleetMode; mcp: { total: number; bad: number }; health: { total: number; bad: number } | null;
 }) {
   const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
@@ -491,7 +533,7 @@ function Dashboard({ lead, counts, total, use, tokens, projects, mode, mcp, heal
       <div className="fr-isl-stats">
         <div><span>Agents</span><b>{total}</b><small>{projects} project{projects === 1 ? "" : "s"}</small></div>
         <UseTile use={use} />
-        <div><span>Tokens</span><b>{tokens ? k(tokens.input + tokens.output) : "…"}</b><small>{tokens ? `${k(tokens.input)} in · ${k(tokens.output)} out` : "counting"}</small></div>
+        <div title={tokens ? `Over ${tokens.over}, as on Performance` : undefined}><span>Tokens</span><b>{tokens ? k(tokens.input + tokens.output) : "…"}</b><small>{tokens ? `${k(tokens.input)} in · ${k(tokens.output)} out` : "counting"}</small></div>
       </div>
       <div className="fr-isl-states">
         {ORDER.map(st => (
@@ -569,6 +611,7 @@ function AgentDetail({ a, d, s, now }: { a: IslandAgent; d: IslandDetail; s?: Se
         {[d.project, d.branch, d.model, d.cost, d.steps ? `${d.steps} step${d.steps === 1 ? "" : "s"}` : "", d.failed ? `${d.failed} failed` : "", d.files ? `${d.files} file${d.files === 1 ? "" : "s"}` : "", d.since ? `started ${ago(now, d.since)} ago` : ""].filter(Boolean).map((t, i) => <span key={i} className={String(t).endsWith("failed") ? "is-bad" : undefined}>{t}</span>)}
       </div>
       <LiveNow sessionId={a.id} />
+      <AgentPace a={a} s={s} now={now} />
       <div className={`fr-isl-now k-${d.now.kind}`}>
         <div className="fr-isl-label">{{ perm: "Wants to run", ask: "Asks", step: "Now", failed: "What went wrong", reply: "Last said", idle: "Now" }[d.now.kind]}</div>
         <div className={d.now.kind === "perm" || d.now.kind === "failed" ? "fr-isl-code" : "fr-isl-text"}>{d.now.text}</div>
@@ -583,6 +626,7 @@ function AgentDetail({ a, d, s, now }: { a: IslandAgent; d: IslandDetail; s?: Se
       )}
       {d.task && <div className="fr-isl-task"><div className="fr-isl-label">Asked to</div><div className="fr-isl-text is-dim">{d.task}</div></div>}
       <LastTurn sessionId={a.id} />
+      <AgentPerf id={a.id} />
       <Environment sessionId={a.id} />
       {s && (
         <div className="fr-isl-sets">
@@ -592,6 +636,18 @@ function AgentDetail({ a, d, s, now }: { a: IslandAgent; d: IslandDetail; s?: Se
       )}
     </>
   );
+}
+
+/** A working agent's turn against what is usual for it. */
+function AgentPace({ a, s, now }: { a: IslandAgent; s?: Session; now: number }) {
+  const m = useMetricsStore(st => st.report?.sessions[a.id]), readAt = useMetricsStore(st => st.at);
+  if (a.state !== "working" || !m?.live) return null;
+  return <LiveTurnDetail live={m.live} pace={m.pace} readAt={readAt} now={now} model={modelName(m.live.model ?? s?.model_name ?? "")} />;
+}
+
+/** The agent's figures over every turn it has had. */
+function AgentPerf({ id }: { id: string }) {
+  return <SessionPerf m={useMetricsStore(st => st.report?.sessions[id])} />;
 }
 
 /** How the agent's last turn went, and its recent turns at a glance: how long, how long waiting on the

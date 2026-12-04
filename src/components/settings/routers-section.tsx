@@ -36,6 +36,35 @@ const ROUTER_META: Record<string, RouterMeta> = {
     docsUrl: "https://app.notdiamond.ai/api-keys",
     managedBaseUrl: "https://api.notdiamond.ai",
   },
+  openrouter: {
+    description:
+      "Picks the model for each task with OpenRouter's Auto Router. Fleet runs the pick on your own provider of that model when you have one (Claude Code for a Claude model), and through OpenRouter otherwise. As a gateway, your API providers' calls go through OpenRouter.",
+    docsUrl: "https://openrouter.ai/settings/keys",
+    managedBaseUrl: "https://openrouter.ai/api/v1",
+  },
+  requesty: {
+    description:
+      "Picks the model for each task with Requesty's smart routing; Fleet runs it on your own provider of that model. As a gateway, your API providers' calls go through Requesty, with its fallbacks and spend limits.",
+    docsUrl: "https://app.requesty.ai/api-keys",
+    managedBaseUrl: "https://router.requesty.ai/v1",
+  },
+  portkey: {
+    description:
+      "Enterprise gateway with logs, caching, guardrails and budgets. Your API providers' calls go through Portkey with your own provider keys.",
+    docsUrl: "https://app.portkey.ai/api-keys",
+    managedBaseUrl: "https://api.portkey.ai/v1",
+  },
+  vercel: {
+    description:
+      "Vercel's AI Gateway: one key for every provider, with failover and usage in your Vercel dashboard. Your API providers' calls go through it.",
+    docsUrl: "https://vercel.com/docs/ai-gateway",
+    managedBaseUrl: "https://ai-gateway.vercel.sh/v1",
+  },
+  cloudflare: {
+    description:
+      "Cloudflare AI Gateway: logs, caching and rate limits in front of your providers. Enter your gateway URL (https://gateway.ai.cloudflare.com/v1/<account>/<gateway>) and, for an authenticated gateway, its token.",
+    docsUrl: "https://developers.cloudflare.com/ai-gateway/",
+  },
   weave: {
     description:
       "Cost-optimizing proxy with built-in routing decisions. Same key powers both Decision and Proxy capabilities when used together.",
@@ -44,7 +73,7 @@ const ROUTER_META: Record<string, RouterMeta> = {
   },
   litellm: {
     description:
-      "Self-hosted gateway with fallback chains and budget controls. Point Fleet at your LiteLLM proxy URL.",
+      "Self-hosted gateway with fallback chains and budget controls. Point Fleet at your LiteLLM proxy URL. As a decision router it asks your proxy's auto router (a model named auto_router) which model fits each task.",
     docsUrl: "https://docs.litellm.ai/docs/proxy/quick_start",
   },
   "none-proxy": {

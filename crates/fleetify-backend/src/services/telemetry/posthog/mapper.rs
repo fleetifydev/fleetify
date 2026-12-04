@@ -112,6 +112,49 @@ pub fn to_posthog_event(distinct_id: &str, fleetify: &Value) -> Option<Value> {
                 "platform": fleetify.get("platform"),
             }),
         ),
+        // Fleet missions (services/fleet_mission.rs): PostHog only, never
+        // dashboard sync. Ids are random per mission; no request, task or
+        // report text.
+        "fleet_task_dispatched" => (
+            "fleet_task_dispatched",
+            json!({
+                "mission_id": fleetify.get("mission_id"),
+                "origin": fleetify.get("origin"),
+                "task_number": fleetify.get("task_number"),
+                "provider": fleetify.get("provider"),
+                "model": fleetify.get("model"),
+            }),
+        ),
+        "fleet_task_finished" => (
+            "fleet_task_finished",
+            json!({
+                "mission_id": fleetify.get("mission_id"),
+                "origin": fleetify.get("origin"),
+                "success": fleetify.get("success"),
+                "duration_ms": fleetify.get("duration_ms"),
+                "provider": fleetify.get("provider"),
+                "model": fleetify.get("model"),
+            }),
+        ),
+        "fleet_reports_returned" => (
+            "fleet_reports_returned",
+            json!({
+                "mission_id": fleetify.get("mission_id"),
+                "origin": fleetify.get("origin"),
+                "reports": fleetify.get("reports"),
+                "succeeded": fleetify.get("succeeded"),
+                "round": fleetify.get("round"),
+            }),
+        ),
+        "fleet_mission_stopped" => (
+            "fleet_mission_stopped",
+            json!({
+                "mission_id": fleetify.get("mission_id"),
+                "origin": fleetify.get("origin"),
+                "reason": fleetify.get("reason"),
+                "running_tasks": fleetify.get("running_tasks"),
+            }),
+        ),
         "device_heartbeat" => return None,
         _ => return None,
     };

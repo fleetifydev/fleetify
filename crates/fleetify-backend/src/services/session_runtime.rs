@@ -505,7 +505,11 @@ impl TurnDriver for ChatTurnDriver {
         lock(&self.owners).insert(sid.clone(), turn);
         self.st.ask_registry.lock().await.insert(
             sid.clone(),
-            request_handler(&ctx.prompts, "ask_user_question"),
+            // Its open question counts as the turn waiting on the user.
+            crate::routers::chat::asks_user(
+                &sid,
+                request_handler(&ctx.prompts, "ask_user_question"),
+            ),
         );
         let task = tokio::spawn(crate::routers::chat::run_send_exchange(
             self.st.clone(),
@@ -554,6 +558,12 @@ impl TurnDriver for ChatTurnDriver {
     }
 
     async fn interrupt(&self, session_id: &str) {
+        // The user stopped the session's turn: the reports of the agents that
+        // turn's request gave work to stay on their cards. Its other requests
+        // go on (`fleet_mission`).
+        crate::services::fleet_mission::mute(session_id);
+        // Its live turn meter stops with it (`services::metrics`).
+        crate::services::metrics::live::stop(session_id);
         if let Some(bridge) = self.bridge(session_id).await {
             bridge.abort().await;
         }

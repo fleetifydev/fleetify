@@ -2,8 +2,8 @@
 
 Fleetify is source-available under the
 [PolyForm Noncommercial License 1.0.0](../LICENSE)
-(PolyForm-Noncommercial-1.0.0). Its licensors are Doruk Özgen and Hakan
-Karapınar, Fleetify's founders. This page explains what that means in plain
+(PolyForm-Noncommercial-1.0.0). Its licensors are Doruk Özgen, Hakan
+Karapınar and Ömer Arslan, Fleetify's founders. This page explains what that means in plain
 language. It is not legal advice, and where it and the [LICENSE](../LICENSE)
 file differ, the LICENSE file is what counts.
 
@@ -137,7 +137,7 @@ licence agreement (CLA) before they are merged. The CLA is being prepared.
 
 ## Who offers the licence
 
-Fleetify's licensors are Doruk Özgen and Hakan Karapınar, its two founders and
+Fleetify's licensors are Doruk Özgen, Hakan Karapınar and Ömer Arslan, its three founders and
 maintainers (see [CONTRIBUTING.md](../CONTRIBUTING.md#maintainers)). The
 `Required Notice:` line at the top of the LICENSE file names them.
 

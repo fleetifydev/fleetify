@@ -92,6 +92,17 @@ pub fn build(app_data_dir: &Path, user_id: Option<&str>) -> RoutingSetup {
 /// Whether `build` needs the signed-in user's id: only to read the keychain
 /// secrets of connected external routers. Most users have none, and then
 /// the backend start shouldn't wait on the sign-in server for it.
+/// How many connected external routers the config names: as many keys as
+/// a complete setup resolves.
+pub fn connected_external(app_data_dir: &Path) -> usize {
+    let cfg = config::load_config_from(app_data_dir);
+    config::routing_from(&cfg)
+        .connected_routers
+        .iter()
+        .filter(|(id, conn)| conn.connected && *id != "builtin" && *id != "none-proxy")
+        .count()
+}
+
 pub fn needs_user_id(app_data_dir: &Path) -> bool {
     let cfg = config::load_config_from(app_data_dir);
     config::routing_from(&cfg)
@@ -178,6 +189,41 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
                 "routing reload: POST failed (config + keychain still updated; next boot will pick up the change)"
             );
         }
+    }
+}
+
+/// Asks the backend to call the connected router `id` with its key (its
+/// health check), for Settings → Routers' test of a key. `Err` carries what
+/// went wrong, for the card to show.
+pub async fn test_on_backend(id: &str) -> Result<(), String> {
+    let port = crate::shell::backend_ready::bound_port()
+        .ok_or_else(|| "the app's backend isn't up yet".to_string())?;
+    let secret = fleetify_backend::services::internal_auth::shell_secret();
+    let url = crate::shell::backend_ready::backend_url(port, "/api/internal/routing/test");
+    // Never through a proxy, as the reload: the router keys stay local.
+    let client = fleetify_core::loopback::http_client_builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(&url)
+        .header("X-Fleet-Internal", secret)
+        .json(&serde_json::json!({ "id": id }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("the backend answered {}", resp.status()));
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    if body.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        Ok(())
+    } else {
+        Err(body
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("the router refused the key")
+            .to_string())
     }
 }
 

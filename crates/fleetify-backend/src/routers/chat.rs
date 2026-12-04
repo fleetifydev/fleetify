@@ -30,6 +30,8 @@ use crate::models::session::Session;
 use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
 use crate::services::cli_sessions::{self, should_auto_compact};
+use crate::services::fleet_mission::{self, AGENT_RESULTS_MARKER};
+use crate::services::metrics;
 use crate::services::session_runtime::{permission_handler, request_handler};
 
 pub fn router() -> Router<AppState> {
@@ -192,6 +194,54 @@ fn question_of(text: &str) -> &str {
         .next()
         .unwrap_or(text)
         .trim()
+}
+
+/// `handler`, counting the time its prompt is open as the session's turn waiting on the user
+/// (`services::metrics`): a turn that waits an hour for an answer is not a slow one.
+fn waits_on_user(
+    session_id: &str,
+    handler: crate::bridges::permission::PermissionHandler,
+) -> crate::bridges::permission::PermissionHandler {
+    let sid = session_id.to_string();
+    Arc::new(move |tool_name, tool_input| {
+        let (handler, sid) = (Arc::clone(&handler), sid.clone());
+        Box::pin(async move {
+            let _waiting = metrics::live::waiting(&sid);
+            handler(tool_name, tool_input).await
+        })
+    })
+}
+
+/// [`waits_on_user`] for a question or a plan put to the user.
+pub(crate) fn asks_user(
+    session_id: &str,
+    handler: crate::bridges::acp::RequestHandler,
+) -> crate::bridges::acp::RequestHandler {
+    let sid = session_id.to_string();
+    Arc::new(move |params| {
+        let (handler, sid) = (Arc::clone(&handler), sid.clone());
+        Box::pin(async move {
+            let _waiting = metrics::live::waiting(&sid);
+            handler(params).await
+        })
+    })
+}
+
+/// Whether a send is a message of the user's, which starts a request
+/// (`fleet_mission::open`), rather than one of the app's own turns.
+fn starts_a_request(text: &str) -> bool {
+    let text = text
+        .strip_prefix(RESUME_MARKER)
+        .map_or(text, |t| t.trim_start_matches('\n'));
+    ![
+        AGENT_HISTORY_MARKER,
+        AGENT_RESULTS_MARKER,
+        COMPACTION_MARKER,
+        AUTO_INTRO_MARKER,
+        ENHANCE_MARKER,
+    ]
+    .iter()
+    .any(|marker| text.starts_with(marker))
 }
 
 /// The input of the follow-up turn that hands Fleet the histories it asked
@@ -567,12 +617,43 @@ pub(crate) async fn run_send_exchange(
 ) -> TurnEnd {
     let sid = session.id.clone();
     // The user's message the exchange answers, and the follow-ups it has left.
-    let question = question_of(&text).to_string();
+    let mut question = question_of(&text).to_string();
     let mut history_rounds = MAX_HISTORY_ROUNDS;
     // The rows the exchange's earlier turns stored, which the runtime's turn
     // replays to a window that attaches mid-exchange.
     let mut replayed: Vec<String> = Vec::new();
-    loop {
+    // Each message of the user's is a request of its own, a mission, which
+    // the tasks its turns give out belong to (`fleet_mission`): Fleet runs
+    // many at once. The send that hands a session a mission's reports, which
+    // the backend made, is that mission's turn. It shows in the chat as one
+    // line, so its stored message is replayed as that frame, as a
+    // follow-up's is.
+    match fleet_mission::results_turn(&command_id) {
+        Some(mission) => {
+            fleet_mission::enter(&sid, mission);
+            let request = fleet_mission::request_of(Some(mission));
+            question = request.clone().unwrap_or_default();
+            replayed.push(command_id.clone());
+            ctx.emitter
+                .emit(json!({
+                    "type": "agent_results_injected",
+                    "session_id": sid,
+                    "count": fleet_mission::report_count(&text),
+                    "request": request,
+                }))
+                .await;
+        }
+        None if starts_a_request(&text) => {
+            fleet_mission::open(
+                &sid,
+                session.user_id.as_deref(),
+                fleet_mission::is_staff(&session),
+                &question,
+            );
+        }
+        None => {}
+    }
+    let end = loop {
         let (end, history) = run_send_flow(
             st.clone(),
             ctx.clone(),
@@ -585,7 +666,7 @@ pub(crate) async fn run_send_exchange(
         )
         .await;
         let Some(read) = history else {
-            return end;
+            break end;
         };
         let next = if ctx.is_interrupted() {
             None
@@ -602,7 +683,7 @@ pub(crate) async fn run_send_exchange(
             ctx.emitter
                 .emit(json!({"type": "status", "status": "done", "session_id": sid}))
                 .await;
-            return end;
+            break end;
         };
         history_rounds = history_rounds.saturating_sub(1);
         tracing::info!(
@@ -626,7 +707,9 @@ pub(crate) async fn run_send_exchange(
         // send's ID already names the user's message.
         command_id = uuid::Uuid::new_v4().to_string();
         replayed.push(command_id.clone());
-    }
+    };
+    fleet_mission::leave(&sid);
+    end
 }
 
 /// One turn of `session`, run by [`run_send_exchange`]: stores the user's
@@ -683,11 +766,14 @@ async fn run_send_flow(
             persist_user = false;
         }
     }
-    // The follow-up with agent histories is stored with its marker, for the
-    // renderer to leave out of the chat; the agent gets it without.
+    // The follow-ups with agent histories and with the reports of the agents
+    // the session gave work to are stored with their marker, for the
+    // renderer to show as one line; the agent gets them without.
     let stored_text = text.clone();
-    if let Some(rest) = text.strip_prefix(AGENT_HISTORY_MARKER) {
-        text = rest.trim_start_matches('\n').to_string();
+    for marker in [AGENT_HISTORY_MARKER, AGENT_RESULTS_MARKER] {
+        if let Some(rest) = text.strip_prefix(marker) {
+            text = rest.trim_start_matches('\n').to_string();
+        }
     }
     if text.starts_with(COMPACTION_MARKER) {
         // App-owned compactor — manual /compact. Streams status → progress* →
@@ -822,10 +908,29 @@ async fn run_send_flow(
         },
         budget_remaining: None,
     };
-    // Auto routes via Fleet's OWN Not Diamond key (NOTDIAMOND_API_KEY from
-    // .env), NOT the user's Settings → Routers orchestrator. A non-auto
-    // (manual / pinned) session keeps the user's orchestrator path.
-    let resolution = if is_auto {
+    // With the user's routing on (Settings → Routers), Auto runs on their
+    // router's pick among everything they can run, made once per message of
+    // theirs (`routing::fleet_pick`). Otherwise Auto routes via Fleet's OWN
+    // Not Diamond key (NOTDIAMOND_API_KEY from .env), NOT the user's
+    // orchestrator. A non-auto (manual / pinned) session keeps the user's
+    // orchestrator path.
+    let user_pick = if is_auto {
+        crate::services::routing::fleet_pick::pick_for_turn(&st, &sid, &text).await
+    } else {
+        None
+    };
+    let resolution = if let Some(p) = &user_pick {
+        crate::services::routing::persist::RoutingResolution {
+            agent: crate::services::routing::persist::str_to_agent_kind(&p.tool)
+                .unwrap_or(crate::services::routing::traits::AgentKind::Claude),
+            model: p.model.clone(),
+            decision_id: None,
+            freshly_routed: false,
+            base_url_override: None,
+            extra_headers: http::HeaderMap::new(),
+            tool_override: Some(p.tool.clone()),
+        }
+    } else if is_auto {
         crate::services::routing::persist::fleet_auto_resolve(
             &st.auth.pool,
             &route_task,
@@ -995,7 +1100,8 @@ async fn run_send_flow(
             // session; claude.rs only adds --permission-prompt-tool when a
             // handler is present.
             if !is_staff {
-                let handler = permission_handler(PromptSource::Claude, &ctx.prompts);
+                let handler =
+                    waits_on_user(&sid, permission_handler(PromptSource::Claude, &ctx.prompts));
                 st.permission_registry
                     .lock()
                     .await
@@ -1300,7 +1406,10 @@ async fn run_send_flow(
             // Live permission dialog only in `default` mode (the one mode ACP
             // routes through on_permission_request); staff sessions skip it.
             if !is_staff && session.permission_mode == "default" {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
             }
             AnyBridge::Kimi(Arc::new(b))
         }
@@ -1364,8 +1473,10 @@ async fn run_send_flow(
                     "never" | "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b
-                    .with_permission_handler(permission_handler(PromptSource::Codex, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Codex, &ctx.prompts),
+                ));
             }
             AnyBridge::Codex(Arc::new(b))
         }
@@ -1407,7 +1518,10 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
             }
             AnyBridge::OpenCode(Arc::new(b))
         }
@@ -1447,7 +1561,10 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
             }
             AnyBridge::Hermes(Arc::new(b))
         }
@@ -1476,13 +1593,22 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
                 // Cursor's blocking extension methods (ask_question / create_plan)
                 // surface to the renderer through the same per-session round-trip
                 // infrastructure as permissions (see interactive_session).
                 b = b.with_cursor_request_handlers(
-                    Some(request_handler(&ctx.prompts, "cursor_ask_question")),
-                    Some(request_handler(&ctx.prompts, "cursor_create_plan")),
+                    Some(asks_user(
+                        &sid,
+                        request_handler(&ctx.prompts, "cursor_ask_question"),
+                    )),
+                    Some(asks_user(
+                        &sid,
+                        request_handler(&ctx.prompts, "cursor_create_plan"),
+                    )),
                 );
             }
             AnyBridge::Cursor(Arc::new(b))
@@ -1513,7 +1639,10 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(permission_handler(PromptSource::Acp, &ctx.prompts));
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                ));
             }
             AnyBridge::GrokCli(Arc::new(b))
         }
@@ -1574,10 +1703,13 @@ async fn run_send_flow(
             // The dialog for the modes that can ask; the bypass modes are
             // answered by the bridge without it.
             if !is_staff && !crate::bridges::acp_agent::is_bypass(&session.permission_mode) {
-                b = b.with_permission_handler(permission_handler(
-                    // Its prompts are translated to Claude Code's tool shapes.
-                    PromptSource::Claude,
-                    &ctx.prompts,
+                b = b.with_permission_handler(waits_on_user(
+                    &sid,
+                    permission_handler(
+                        // Its prompts are translated to Claude Code's tool shapes.
+                        PromptSource::Claude,
+                        &ctx.prompts,
+                    ),
                 ));
             }
             AnyBridge::AcpAgent(Arc::new(b))
@@ -1598,10 +1730,13 @@ async fn run_send_flow(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b.permission_handler = Some(permission_handler(
-                    // Pi's own tool names: an unknown shape always asks.
-                    PromptSource::Claude,
-                    &ctx.prompts,
+                b.permission_handler = Some(waits_on_user(
+                    &sid,
+                    permission_handler(
+                        // Pi's own tool names: an unknown shape always asks.
+                        PromptSource::Claude,
+                        &ctx.prompts,
+                    ),
                 ));
             }
             if is_staff {
@@ -1761,10 +1896,23 @@ async fn run_send_flow(
         base_url_override: None,
         extra_headers: http::HeaderMap::new(),
     };
-    if st.routing.enabled() {
+    // A gateway takes an HTTP provider's calls only: a CLI agent calls its
+    // own service, so its context gets none, and the log below says where
+    // the call really goes.
+    if st.routing.enabled() && crate::services::routing::fleet_pick::is_http_provider(&session.tool)
+    {
         if let Some((url, headers)) = st.routing.proxy_for(provider_for_proxy) {
             bridge_ctx.base_url_override = Some(url);
             bridge_ctx.extra_headers = headers;
+            // A gateway that names models its own way (`openai/gpt-5`).
+            let model = bridge_ctx
+                .model_override
+                .clone()
+                .or_else(|| session.model_name.clone())
+                .filter(|m| !m.is_empty());
+            if let Some(m) = model.and_then(|m| st.routing.proxy_model(provider_for_proxy, &m)) {
+                bridge_ctx.model_override = Some(m);
+            }
         }
     }
     let decision_id_opt = resolution.decision_id.clone();
@@ -1793,6 +1941,14 @@ async fn run_send_flow(
         guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
         return (TurnEnd::Completed, None);
     }
+    // The turn is measured from here, as the request goes to the agent (services::metrics).
+    let turn = metrics::live::begin(metrics::meter::TurnMeter::start(
+        &sid,
+        &session.tool,
+        Some(resolution.model.clone())
+            .filter(|m| !m.is_empty())
+            .or_else(|| session.model_name.clone()),
+    ));
     let mut rx = match any_bridge.send_message(&effective_text, bridge_ctx).await {
         Ok(rx) => {
             // Interrupt or Stop may have come while the agent started, and
@@ -1806,6 +1962,8 @@ async fn run_send_flow(
             ctx.emitter
                 .emit(json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}))
                 .await;
+            turn.fail(format!("spawn failed: {e}"));
+            metrics::record::save(&st.auth.pool, &turn.finish()).await;
             guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
             return (
                 TurnEnd::Failed {
@@ -1855,6 +2013,7 @@ async fn run_send_flow(
         json!({"assistant_message_id": assistant_msg_id, "exchange_message_ids": replayed})
     };
     ctx.set_meta(meta).await;
+    turn.set_message(&assistant_msg_id);
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
@@ -1883,6 +2042,7 @@ async fn run_send_flow(
             ev
         };
         turn_sign_in = crate::bridges::turn_sign_in(turn_sign_in, &ev);
+        turn.observe(&ev);
 
         // The agentic loop's own permission gate: the question goes into the
         // session's prompts, whichever window answers it, and the answer
@@ -2068,6 +2228,9 @@ async fn run_send_flow(
         }
     }
 
+    // The turn ended with its stream: what follows is the app's work, not the agent's.
+    let measured = turn.finish();
+
     // The agent's own word on its sign-in feeds the agent scan, so Settings
     // and onboarding agree with what this chat just saw. Only for the System
     // account on this machine: that's the one the scan describes.
@@ -2173,6 +2336,8 @@ async fn run_send_flow(
             ),
         }
     }
+    // After the message it measured, which its derived row is keyed by (`metrics::derive`).
+    metrics::record::save(&st.auth.pool, &measured).await;
 
     if cost_usd > 0.0 {
         // Snapshot the usage counters once so the spawned telemetry task
@@ -2390,6 +2555,11 @@ async fn handle_staff_dispatch_tokens(
             .flatten();
 
     // ── DISPATCH ──
+    // The checks come first, so that every agent this response gives work
+    // to is known before any of them starts: each one's briefing names the
+    // others, the agents the response spawns, and those still on earlier
+    // tasks (`fleet_mission::briefing`).
+    let mut accepted: Vec<(crate::services::dispatch::Dispatch, Session)> = Vec::new();
     for d in parse_dispatches(text) {
         // Ownership check: untrusted LLM output could name another
         // user's session id. Refuse and tell staff so the pending
@@ -2440,13 +2610,33 @@ async fn handle_staff_dispatch_tokens(
                 .await;
             continue;
         }
-
-        let full_task = match &d.extra {
+        accepted.push((d, target));
+    }
+    // The mission of the turn that gave the work out: the user's request it
+    // serves, or the one whose reports the turn handled.
+    let mission = fleet_mission::turn_mission(staff_sid);
+    let request = fleet_mission::request_of(mission);
+    let spawned = spawn_members(st, staff_user_id, text).await;
+    let mut wave: Vec<fleet_mission::Member> = accepted
+        .iter()
+        .map(|(d, target)| fleet_mission::Member::of(target, &d.task))
+        .collect();
+    wave.extend(spawned.iter().cloned());
+    let team = fleet_mission::team_with(mission, wave);
+    for (d, target) in accepted {
+        let mut full_task = match &d.extra {
             Some(extra) if !extra.is_empty() => {
                 format!("{}\n\nAdditional context:\n{extra}", d.task)
             }
             _ => d.task.clone(),
         };
+        let neighbours = fleet_mission::neighbours(mission, staff_user_id, &target.project_path);
+        full_task.push_str(&fleet_mission::briefing(
+            request.as_deref(),
+            &fleet_mission::Member::of(&target, &d.task),
+            &team,
+            &neighbours,
+        ));
 
         // Persist the dispatched task as a normal user msg on the
         // target session — the agent's own chat reads like the user
@@ -2533,6 +2723,9 @@ async fn handle_staff_dispatch_tokens(
             // The staff agent asked for it.
             requester: crate::services::dispatch_exec::Requester::Agent,
         };
+        if let Some(m) = mission {
+            fleet_mission::expect(staff_sid, &run.task, m);
+        }
         tokio::spawn(async move {
             run_dispatched_task(pool, sm, rt, run).await;
         });
@@ -2545,9 +2738,36 @@ async fn handle_staff_dispatch_tokens(
     // provider's default model, ask-mode, and a kickoff first task — so the
     // agent is created and started immediately. The token itself is
     // stripped from the saved bubble by strip_all_tokens at the call site.
-    for raw in crate::services::spawn::parse_spawns(text) {
+    for (i, raw) in crate::services::spawn::parse_spawns(text)
+        .into_iter()
+        .enumerate()
+    {
         let known = crate::services::spawn::known_project_paths(&st.auth.pool, staff_user_id).await;
         let mut resolved = crate::services::spawn::resolve(&raw, &known);
+        // Fleet named no provider, or no model, for a task: with the user's
+        // routing on, their router picks them among what the user can run
+        // (`routing::fleet_pick`), keeping a provider Fleet did name.
+        if resolved.spec.tool.is_none() || resolved.spec.model_name.is_none() {
+            let task = resolved
+                .spec
+                .first_task
+                .clone()
+                .filter(|t| !t.trim().is_empty());
+            if let Some(task) = task {
+                if let Some(p) = crate::services::routing::fleet_pick::pick(
+                    st,
+                    &task,
+                    resolved.spec.tool.as_deref(),
+                )
+                .await
+                {
+                    resolved.spec.tool = Some(p.tool);
+                    if resolved.spec.model_name.is_none() {
+                        resolved.spec.model_name = Some(p.model);
+                    }
+                }
+            }
+        }
         if resolved.spec.tool.is_none() {
             resolved.spec.tool = Some(crate::services::spawn::auto_pick_tool(st).await);
         }
@@ -2602,10 +2822,27 @@ async fn handle_staff_dispatch_tokens(
             continue;
         }
         if resolved.gaps.is_empty() {
+            // Its first task carries the team briefing, as a dispatched one
+            // does; the card shows the task as Fleet wrote it.
+            let mut spec = resolved.spec.clone();
+            if let (Some(task), Some(me)) = (spec.first_task.as_mut(), spawned.get(i)) {
+                let neighbours = fleet_mission::neighbours(mission, staff_user_id, &me.folder);
+                task.push_str(&fleet_mission::briefing(
+                    request.as_deref(),
+                    me,
+                    &team,
+                    &neighbours,
+                ));
+            }
+            // Its run belongs to the turn's mission too.
+            let given = spec.first_task.clone().filter(|_| mission.is_some());
+            if let (Some(m), Some(given)) = (mission, given.as_deref()) {
+                fleet_mission::expect(staff_sid, given, m);
+            }
             match crate::services::spawn::create(
                 st,
                 staff_user_id,
-                &resolved.spec,
+                &spec,
                 Some(staff_sid),
                 crate::services::dispatch_exec::Requester::Agent,
             )
@@ -2626,6 +2863,9 @@ async fn handle_staff_dispatch_tokens(
                         .await;
                 }
                 Err(e) => {
+                    if let Some(given) = given.as_deref() {
+                        fleet_mission::unexpect(staff_sid, given);
+                    }
                     emitter
                         .emit(json!({
                             "type": "spawn_form",
@@ -2710,6 +2950,35 @@ async fn handle_staff_dispatch_tokens(
                 .await;
         }
     }
+}
+
+/// The agents the `[[SPAWN]]` tokens in `text` create, as the briefings of
+/// the response's tasks name them: they join the same request. A spawn is
+/// named by its place in `text` until it exists.
+async fn spawn_members(
+    st: &AppState,
+    staff_user_id: Option<&str>,
+    text: &str,
+) -> Vec<fleet_mission::Member> {
+    let raws = crate::services::spawn::parse_spawns(text);
+    if raws.is_empty() {
+        return Vec::new();
+    }
+    let known = crate::services::spawn::known_project_paths(&st.auth.pool, staff_user_id).await;
+    raws.iter()
+        .enumerate()
+        .map(|(i, raw)| {
+            let spec = crate::services::spawn::resolve(raw, &known).spec;
+            fleet_mission::Member {
+                target_id: format!("spawn:{i}"),
+                name: spec.title.unwrap_or_else(|| "new agent".to_string()),
+                folder: spec.project_path.unwrap_or_default(),
+                task: spec
+                    .first_task
+                    .unwrap_or_else(|| crate::services::spawn::DEFAULT_KICKOFF_TASK.to_string()),
+            }
+        })
+        .collect()
 }
 
 /// Fetch the most-recent `limit` messages for `target_id` and format
@@ -2870,6 +3139,9 @@ async fn run_dispatched_task(
     rt: Arc<Supervisor>,
     run: DispatchRun,
 ) {
+    // The caller hears back once its tasks are done: every end of the run
+    // persists its `dispatch_result`, which ends the task there.
+    fleet_mission::task_started(&run.caller_sid, &run.target, &run.task, &run.task_for_card);
     // A Stop of the target from here on ends the run, also one that comes
     // before the run joins the session's queue.
     let stops_at_accept = crate::services::session_runtime::stops_of(&run.target.id);
@@ -3072,7 +3344,15 @@ async fn run_dispatched_task(
     let turn_prompts = crate::services::dispatch_prompts::TurnPrompts::default();
     let _ = turn_prompts.set(ext.prompts());
     let ask = |source| {
-        crate::services::dispatch_prompts::handler(rt.clone(), &target_id, &turn_prompts, source)
+        waits_on_user(
+            &target_id,
+            crate::services::dispatch_prompts::handler(
+                rt.clone(),
+                &target_id,
+                &turn_prompts,
+                source,
+            ),
+        )
     };
     // The permission endpoint finds a dispatched Claude turn's handler while
     // this lives: from here, where the run holds the session's turn, until
@@ -3480,6 +3760,14 @@ async fn run_dispatched_task(
         ext.finish(TurnEnd::Completed).await;
         return;
     }
+    // The target's turn is measured from here, as the task goes to its agent (services::metrics).
+    let turn = metrics::live::begin(metrics::meter::TurnMeter::start(
+        &target_id,
+        &target.tool,
+        Some(routing_res.model.clone())
+            .filter(|m| !m.is_empty())
+            .or_else(|| target.model_name.clone()),
+    ));
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
         Ok(rx) => {
             // One that came while the agent started may have found nothing
@@ -3491,6 +3779,8 @@ async fn run_dispatched_task(
             rx
         }
         Err(e) => {
+            turn.fail(format!("Bridge failed to start: {e}"));
+            metrics::record::save(&pool, &turn.finish()).await;
             guard::end_turn(&pool, sm, &target_id, "error").await;
             let summary = format!("Bridge failed to start: {e}");
             persist_dispatch_result(
@@ -3561,6 +3851,7 @@ async fn run_dispatched_task(
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&pool)
     .await;
+    turn.set_message(&assistant_msg_id);
     let mut last_persist_at = std::time::Instant::now();
     let persist_throttle = std::time::Duration::from_millis(800);
 
@@ -3583,6 +3874,7 @@ async fn run_dispatched_task(
                 let Some(ev) = ev else {
                     break;
                 };
+                turn.observe(&ev);
                 // First real event from the bridge → flip the pending
                 // card's phase badge to "running" so the user knows
                 // the agent is actively producing output.
@@ -3843,6 +4135,11 @@ async fn run_dispatched_task(
     .await;
     let timed_out = stream_result.is_err();
     if timed_out {
+        turn.time_out();
+    }
+    // The turn ended with its stream (or its time limit): what follows is the app's work.
+    let measured = turn.finish();
+    if timed_out {
         bridge_for_abort.abort().await;
         tracing::warn!(
             target: "dispatch",
@@ -3920,6 +4217,8 @@ async fn run_dispatched_task(
             ),
         }
     }
+    // After the message it measured, which its derived row is keyed by (`metrics::derive`).
+    metrics::record::save(&pool, &measured).await;
     if let Some(cs) = new_claude_sid {
         if target.claude_session_id.as_deref() != Some(cs.as_str()) {
             // A terminal-linked session keeps the id it has.
@@ -4023,6 +4322,10 @@ async fn run_dispatched_task(
             p
         }
     };
+    // The card shows the run's start; the caller's report gets its end.
+    if success {
+        fleet_mission::record_report(&staff_sid, &target_id, &summary_text);
+    }
     persist_dispatch_result_with_path(
         &pool,
         &staff_sid,
@@ -4424,6 +4727,10 @@ async fn persist_dispatch_result_with_path(
     }
     let block = json!([block_entry]);
     persist_block_into(pool, staff_sid, &block).await;
+    // Every way a dispatched run ends comes through here: the caller's
+    // mission learns it, and hands the caller its reports once the last of
+    // its tasks is done.
+    fleet_mission::task_finished(staff_sid, target_id, success, summary);
 }
 
 async fn persist_block_into(pool: &sqlx::SqlitePool, staff_sid: &str, block: &Value) {

@@ -1,10 +1,11 @@
 import { createSessionsWebSocket, fetchMessages } from "@/lib/api";
 import { awaitConfigPatch } from "@/lib/session-config-sync";
 import { errorType } from "@/lib/log";
+import { messageSentProps, sessionFacts, toolKind } from "@/lib/product-facts";
 import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
 import { visibleSessionIds } from "@/lib/session-eviction";
 import { parseStoredMessages } from "@/lib/session-messages";
-import { agentHistoryStub } from "@/lib/agent-history";
+import { agentHistoryStub, agentResultsStub } from "@/lib/agent-history";
 import {
   useChatStore,
   pushChatAuthRequired,
@@ -215,6 +216,13 @@ function addNotice(sessionId: string, text: string): void {
  * The legacy per-session `createChatWebSocket(sid)` factory is kept
  * for any future debugging / fallback path but isn't used by the
  * manager today. */
+
+/**
+ * Who a send to a session comes from: the user, Fleet on its own (a
+ * session's auto-continue), or a routine's run. Only the user's counts as
+ * `message_sent`.
+ */
+export type SendOrigin = "user" | "fleet" | "routine";
 
 class WSManager {
   // Single shared socket. null when no live connection.
@@ -1951,6 +1959,38 @@ class WSManager {
         });
         break;
       }
+      case "agent_results_injected": {
+        // Every agent the session gave work to for one request is done, and
+        // the backend starts the session's turn with their reports itself:
+        // nobody typed it. The chat notes it in one line, as it shows the
+        // stored message once it is fetched (`AgentResultsNote`), and the
+        // turn streams like any other. It may come right after a turn of the
+        // user's, or start from idle.
+        this.touch(sessionId);
+        this.flushDelta(sessionId);
+        this.flushThinking(sessionId);
+        this.flushCitations(sessionId);
+        const before = useChatStore.getState().sessions[sessionId];
+        if (before && before.contentSoFar.length > 0) {
+          store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), before.contentSoFar);
+        }
+        store.addMessage(sessionId, {
+          id: `agent-results-${crypto.randomUUID()}`,
+          role: "user",
+          content: [{
+            type: "text",
+            text: agentResultsStub(data.count ?? 0, data.request ?? null),
+          }],
+          timestamp: new Date().toISOString(),
+        });
+        if (before?.isStreaming) {
+          store.continueStreaming(sessionId);
+        } else {
+          store.resetContent(sessionId);
+          store.setIsStreaming(sessionId, true);
+        }
+        break;
+      }
       case "dispatch_result": {
         // Remove the pending card for this agent, replace with result card
         const pendingId = `pending-${data.target_id}`;
@@ -2567,7 +2607,7 @@ class WSManager {
     }
   }
 
-  async send(sessionId: string, text: string, attachments?: Attachment[]) {
+  async send(sessionId: string, text: string, attachments?: Attachment[], origin: SendOrigin = "user") {
     // a fake agent from Fleet's demo has no backend session: the demo answers for it
     if (isDemo(sessionId)) { demoAct(sessionId, "message", text); return; }
     const store = useChatStore.getState();
@@ -2582,14 +2622,15 @@ class WSManager {
     // provider / model / tokens dimensions via the PostHog fan-out
     // from PR 1; this one adds the renderer-side latency / attachments
     // dimensions that the backend doesn't see.
-    void loadAnalytics().then(({ capture }) => {
-      capture("message_sent", {
-        session_id_short: sessionId.slice(0, 8),
-        text_length: text.length,
-        has_attachments: (attachments?.length ?? 0) > 0,
-        attachment_count: attachments?.length ?? 0,
+    // Where it was sent (Fleet or a session), to which agent and model, and
+    // in which Fleet co-pilot mode: read now, before the send changes them.
+    // Only a prompt the user sends counts: not Fleet's own, nor a routine's.
+    if (origin === "user") {
+      const sentProps = messageSentProps(sessionId, text, attachments?.length ?? 0);
+      void loadAnalytics().then(({ capture }) => {
+        capture("message_sent", sentProps);
       });
-    });
+    }
 
     // Build content blocks — images first, then text
     const imageBlocks: ImageBlock[] = (attachments ?? []).map(a => ({
@@ -2903,6 +2944,20 @@ class WSManager {
     always: boolean,
   ) {
     if (isDemo(sessionId)) { useChatStore.getState().setPermissionRequest(sessionId, null); demoAct(sessionId, approved ? "answer" : "stop"); return; }
+    // How long the agent waited on the user, and the answer: read before
+    // the card is cleared. The tool's kind only, never its command or path.
+    const asked = useChatStore.getState().sessions[sessionId]?.permissionRequest;
+    const sameAsk = asked?.id === id;
+    const facts = sessionFacts(sessionId);
+    void loadAnalytics().then(({ capture }) => {
+      capture("permission_answered", {
+        surface: facts.surface,
+        provider: facts.provider,
+        tool: toolKind(sameAsk ? asked?.tool_name : null),
+        decision: approved ? (always ? "allow_always" : "allow") : "deny",
+        wait_ms: sameAsk && asked?.requestedAt ? Math.max(0, Date.now() - asked.requestedAt) : null,
+      });
+    });
     useChatStore.getState().setPermissionRequest(sessionId, null);
     useAppStore.getState().updateSession(sessionId, { status: "running" });
     this.command({
@@ -3003,6 +3058,10 @@ class WSManager {
 
   async abort(sessionId: string) {
     if (isDemo(sessionId)) { demoAct(sessionId, "stop"); return; }
+    const facts = sessionFacts(sessionId);
+    void loadAnalytics().then(({ capture }) => {
+      capture("turn_stopped", { surface: facts.surface, provider: facts.provider, model: facts.model });
+    });
     this.command({ type: "abort", session_id: sessionId }, CONTROL_TTL_MS);
     this.stopCount.set(sessionId, this.stopsOf(sessionId) + 1);
     this.endTurnView(sessionId);
