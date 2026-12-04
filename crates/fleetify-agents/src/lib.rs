@@ -15,10 +15,12 @@
 //!   fails closed, and reports any attempt by the agent to change its
 //!   permission mode or approval policy without applying it.
 //! - [`claude`]: Claude Code over stream-json.
+//! - [`codex`]: Codex over its app-server's JSON-RPC.
 //! - [`usage`]: how an agent's account is billed and what its plan's
 //!   windows say, from what the agents report.
 
 pub mod claude;
+pub mod codex;
 pub mod event;
 pub mod prompt;
 pub mod transport;

@@ -1686,6 +1686,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "fleetify-core",
+ "parking_lot",
  "serde",
  "serde_json",
  "tokio",
