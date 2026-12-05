@@ -20,7 +20,7 @@ import {
   Settings, Cpu, Plug, Cable, Route, Mic,
   FileCode, Webhook, FileText, FolderOpen, Loader2, Bug,
   Check, User, ArrowUpRight, HelpCircle, ArrowLeft,
-  Copy, MessageCircle, Pencil,
+  Copy, MessageCircle, Pencil, Server,
   // Palette — icon for the Theme (appearance) settings tab.
   Palette,
   // Volume2 / playCompletionBeep / useToggle / Toggle all retired with the
@@ -32,12 +32,14 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { usesInAppTitleBar } from "@/lib/utils";
+import { escapeOwnedElsewhere } from "@/hooks/use-escape-to-stop";
 import { copyText } from "@/lib/clipboard";
 import { openExternalUrl } from "@/lib/links";
 import { getFleetRules, setFleetRules } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 import { MCPSection } from "./settings/mcp-section";
 import { IntegrationsSection } from "./settings/integrations-section";
+import { RemoteSection } from "./settings/remote-section";
 import { VoiceSection } from "./settings/voice/voice-section";
 import { RoutersSection } from "./settings/routers-section";
 import { ProvidersSection } from "./settings/providers-section";
@@ -63,6 +65,7 @@ const NAV: { id: string; icon: React.FC<{ size?: number; style?: React.CSSProper
   { id: "Providers",    icon: Cpu        },
   { id: "Plugins",      icon: Plug       },
   { id: "Integrations", icon: Cable      },
+  { id: "Remote",       icon: Server     },
   { id: "Voice",        icon: Mic        },
   { id: "Routers",      icon: Route      },
   { id: "Rules",        icon: FileCode   },
@@ -934,9 +937,10 @@ export function SettingsPage({ initialTab = "General", onClose }: SettingsProps)
 
   // Esc closes the page — same shortcut users learn from the rest of
   // the app's overlays. Owned at the page level so any focused input
-  // inside still respects it.
+  // inside still respects it. An Escape that a dialog or menu on the page
+  // took (claimed, or pressed while a modal is open) closes that alone.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !escapeOwnedElsewhere(e)) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
@@ -1011,6 +1015,7 @@ export function SettingsPage({ initialTab = "General", onClose }: SettingsProps)
             {active === "Plugins"      && <PluginsSection onClose={onClose} />}
             {active === "Rules"        && <RulesSection />}
             {active === "Integrations" && <IntegrationsSection />}
+            {active === "Remote"       && <RemoteSection />}
             {active === "Voice"        && <VoiceSection />}
             {active === "Routers"      && <RoutersSection />}
             {active === "Tools & MCPs" && <MCPSection />}

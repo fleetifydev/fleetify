@@ -6,7 +6,7 @@
 import React from "react";
 import { ChevronRight, Terminal, FileText, Globe, Search, Cpu, CheckSquare, FolderSearch, Pencil, Wrench, Brain, MoveHorizontal, Trash2 } from "lucide-react";
 import { formatTokens } from "@/lib/format";
-import { humanizeToolName } from "@/lib/tool-names";
+import { humanizeToolName, parseServerTool } from "@/lib/tool-names";
 
 /* ── Formatters ── */
 export function fmtTokens(n: number): string {
@@ -173,7 +173,23 @@ export function prettyFilePath(full: string): { dir: string; name: string } {
  *    TodoWrite  → "Updated todos"
  *    Agent      → "Dispatched: refactor auth flow"
  */
-export function rowSummary(toolName: string, input: Record<string, unknown>): string {
+export function rowSummary(
+  toolName: string,
+  input: Record<string, unknown>,
+  serverName?: (slug: string) => string,
+): string {
+  // An attached server's tool: "staging · run_command" and its key
+  // argument. Before the MCP branch, which would read it as a plain MCP
+  // server, and the "command" one, which would drop the server.
+  if (parseServerTool(toolName)) {
+    const label = humanizeToolName(toolName, serverName);
+    const arg = [input?.command, input?.path, input?.pattern, input?.remote_path].find(
+      (v): v is string => typeof v === "string" && v.length > 0,
+    );
+    if (!arg) return label;
+    const firstLine = (arg.split("\n")[0] ?? "").slice(0, 80);
+    return `${label} ${firstLine}`;
+  }
   // MCP tools (e.g. mcp__fleet_browser__read_page) get a friendly label —
   // "Browser read page" — plus a key arg, instead of the raw id. Handled
   // first so a browser-navigate's `url` doesn't fall into the "Fetched …" path.
@@ -270,6 +286,16 @@ export function getToolMeta(toolName: string, toolKind?: string): { icon: React.
     run_command: { icon: <Terminal size={11} />,     color: "var(--c-med)",          verb: "Run"    },
   };
   if (agenticTools[toolName]) return agenticTools[toolName];
+  // An attached server's tools read as their local counterparts, so a
+  // group says "ran 2 commands"; a transfer moves a file.
+  const server = parseServerTool(toolName);
+  if (server) {
+    if (server.tool === "upload" || server.tool === "download") {
+      return { icon: <MoveHorizontal size={11} />, color: "var(--c-ghost)", verb: "Move" };
+    }
+    const meta = agenticTools[server.tool];
+    if (meta) return meta;
+  }
 
   // Gemini tools — keyed by ACP `kind`
   const kindMap: Record<string, { icon: React.ReactNode; color: string; verb: string }> = {

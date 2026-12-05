@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use fleetify_session_runtime::{ControlOp, FailStage, TurnContext, TurnDriver, TurnEnd, TurnInput};
+use fleetify_session_runtime::{
+    ControlOp, FailStage, SessionState, TurnContext, TurnDriver, TurnEnd, TurnInput,
+};
 use serde_json::{json, Value};
 
 use super::prompts::request_handler;
@@ -13,6 +15,7 @@ use crate::app_state::AppState;
 use crate::bridges::permission::PermissionHandler;
 use crate::bridges::AnyBridge;
 use crate::models::session::Session;
+use crate::services::turn_scope::{self, TurnAsker};
 
 /// Every session's live bridge: the one its running turn built.
 pub(super) type Bridges = Arc<tokio::sync::Mutex<HashMap<String, AnyBridge>>>;
@@ -34,21 +37,57 @@ pub struct ChatTurnDriver {
     /// One lock per session that its controls take, so they apply in order
     /// even when a Stop has stopped waiting for one.
     controls: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The `sessions.status` moves that mirror the runtime's waiting state,
+    /// as `(session, expected, new)`, written in order by one task.
+    status_moves: tokio::sync::mpsc::UnboundedSender<(String, &'static str, &'static str)>,
 }
 
 impl ChatTurnDriver {
     pub fn new(st: AppState) -> Self {
+        let (status_moves, mut moves) =
+            tokio::sync::mpsc::unbounded_channel::<(String, &'static str, &'static str)>();
+        let (pool, sm) = (st.auth.pool.clone(), st.sm);
+        // Ends when the driver, and so the sender, is dropped.
+        tokio::spawn(async move {
+            while let Some((session_id, from, to)) = moves.recv().await {
+                if let Err(e) = sm.swap_status(&pool, &session_id, from, to).await {
+                    tracing::debug!(
+                        target: "chat",
+                        session = %session_id,
+                        "waiting status: write failed: {e:#}"
+                    );
+                }
+            }
+        });
         Self {
             st,
             bridges: Arc::default(),
             owners: Arc::default(),
             next_turn: AtomicU64::new(1),
             controls: std::sync::Mutex::default(),
+            status_moves,
         }
     }
 
     async fn bridge(&self, session_id: &str) -> Option<AnyBridge> {
         self.bridges.lock().await.get(session_id).cloned()
+    }
+}
+
+/// How a runtime state move shows in `sessions.status`, as `(expected,
+/// new)`: the runtime's `waiting_approval` is the row's `waiting`, and
+/// leaving it puts back what the turn would show. Every other move is the
+/// turn's own to write.
+fn status_move(from: SessionState, to: SessionState) -> Option<(&'static str, &'static str)> {
+    use SessionState as S;
+    match (from, to) {
+        (S::WaitingApproval, S::WaitingApproval) => None,
+        (_, S::WaitingApproval) => Some(("running", "waiting")),
+        (S::WaitingApproval, S::Running) => Some(("waiting", "running")),
+        (S::WaitingApproval, S::Idle | S::Interrupted) => Some(("waiting", "idle")),
+        (S::WaitingApproval, S::Failed) => Some(("waiting", "error")),
+        (S::WaitingApproval, S::Stopped) => Some(("waiting", "stopped")),
+        _ => None,
     }
 }
 
@@ -161,6 +200,10 @@ impl TurnDriver for ChatTurnDriver {
             // Its open question counts as the turn waiting on the user.
             crate::engine::asks_user(&sid, request_handler(&ctx.prompts, "ask_user_question")),
         );
+        // Code outside the turn's task (a server tool's endpoint, the
+        // agentic executor) asks in the turn's prompts and sees Interrupt and
+        // Stop through this, until the turn ends or is cut off.
+        let _scope = turn_scope::register(&sid, TurnAsker::Window(ctx.prompts.clone()));
         let task = tokio::spawn(crate::engine::run_send_exchange(
             self.st.clone(),
             ctx.clone(),
@@ -208,6 +251,8 @@ impl TurnDriver for ChatTurnDriver {
     }
 
     async fn interrupt(&self, session_id: &str) {
+        // A server call still waiting or running ends at once.
+        turn_scope::halt(session_id);
         // The user stopped the session's turn: the reports of the agents that
         // turn's request gave work to stay on their cards. Its other requests
         // go on.
@@ -224,6 +269,16 @@ impl TurnDriver for ChatTurnDriver {
         // is the turn's agent, which the bridge's abort ends, in a container
         // too.
         self.interrupt(session_id).await;
+    }
+
+    fn state_changed(&self, session_id: &str, from: SessionState, to: SessionState) {
+        // Compare-and-set: a move that lands after the turn's own `idle`,
+        // `stopped` or `error` write changes nothing.
+        if let Some((expected, new)) = status_move(from, to) {
+            let _ = self
+                .status_moves
+                .send((session_id.to_owned(), expected, new));
+        }
     }
 
     async fn control(&self, session_id: &str, op: ControlOp) -> Result<Option<Value>, String> {

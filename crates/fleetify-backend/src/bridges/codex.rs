@@ -203,6 +203,10 @@ pub struct CodexBridge {
     /// Builtin template id (e.g. `"reverse_engineering"`) — opts the
     /// session into extra stdio MCPs like `fleet_reveng`.
     pub agent_template: Option<String>,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// The Staff Agent's orchestrator prompt (incl. any global FLEET.md
     /// rules) or a template's system prompt. Codex has no
     /// system-prompt flag, so when set we prepend it to the turn's input item
@@ -389,6 +393,7 @@ impl CodexBridge {
             sandbox: None,
             is_staff,
             agent_template,
+            servers: Vec::new(),
             system_prompt: None,
             permission_handler: None,
             question_asker: None,
@@ -482,6 +487,7 @@ impl CodexBridge {
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),
+            &self.servers,
         );
         let launch = codex_launch(&self.effort, &mcp_map, in_container, &preflight.args);
         tracing::info!(
@@ -1145,6 +1151,7 @@ impl CodexBridge {
         let sandbox = self.sandbox.clone();
         let is_staff = self.is_staff;
         let agent_template = self.agent_template.clone();
+        let servers = self.servers.clone();
         let system_prompt = self.system_prompt.clone();
         let state = self.state.clone();
         let permission_handler = self.permission_handler.clone();
@@ -1159,6 +1166,7 @@ impl CodexBridge {
                 sandbox,
                 is_staff,
                 agent_template,
+                servers,
                 system_prompt,
                 aborted: Arc::new(AtomicBool::new(false)),
                 slash_advertised: Arc::new(AtomicBool::new(false)),

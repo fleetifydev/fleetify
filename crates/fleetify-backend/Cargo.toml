@@ -26,6 +26,7 @@ toml = "0.8"
 jsonwebtoken = "9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 sha2.workspace = true
+hmac = "0.12"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 async-stream = "0.3"

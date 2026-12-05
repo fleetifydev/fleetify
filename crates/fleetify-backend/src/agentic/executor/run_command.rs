@@ -89,9 +89,9 @@ pub(super) async fn exec_run_command(input: &Value, ws: &Workspace) -> Result<St
 /// What `run_command` keeps of one output stream: the first
 /// [`MAX_TOOL_OUTPUT`] bytes, plus a count of what it dropped after that.
 #[derive(Default)]
-struct Captured {
-    bytes: Vec<u8>,
-    dropped: usize,
+pub(crate) struct Captured {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) dropped: usize,
 }
 
 impl Captured {
@@ -116,7 +116,7 @@ async fn capture(mut pipe: impl AsyncRead + Unpin, into: Arc<Mutex<Captured>>) {
     }
 }
 
-fn render_output(stdout: &Captured, stderr: &Captured) -> String {
+pub(crate) fn render_output(stdout: &Captured, stderr: &Captured) -> String {
     let mut s = String::new();
     for (label, stream) in [("stdout", stdout), ("stderr", stderr)] {
         if stream.bytes.is_empty() && stream.dropped == 0 {

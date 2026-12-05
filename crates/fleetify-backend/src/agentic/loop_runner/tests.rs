@@ -90,6 +90,7 @@ async fn loop_terminates_when_model_emits_no_tool_calls() {
         &catalog_v1(),
         tx,
         Arc::new(AtomicBool::new(false)),
+        None,
     )
     .await
     .unwrap();
@@ -144,6 +145,7 @@ async fn loop_executes_tool_calls_and_feeds_results_back() {
         &catalog_v1(),
         tx,
         Arc::new(AtomicBool::new(false)),
+        None,
     )
     .await
     .unwrap();
@@ -214,6 +216,7 @@ async fn loop_errors_out_at_max_turns() {
         &catalog_v1(),
         tx,
         Arc::new(AtomicBool::new(false)),
+        None,
     )
     .await
     .unwrap_err();
@@ -252,6 +255,7 @@ async fn loop_surfaces_provider_error_via_sink_and_returns_err() {
         &catalog_v1(),
         tx,
         Arc::new(AtomicBool::new(false)),
+        None,
     )
     .await
     .unwrap_err();
@@ -312,6 +316,7 @@ async fn chat_mode_refused_tool_still_completes_loop() {
         &catalog_v1(),
         tx,
         Arc::new(AtomicBool::new(false)),
+        None,
     )
     .await
     .unwrap();
@@ -387,6 +392,7 @@ async fn abort_during_a_turn_skips_that_turns_tool_calls() {
         &catalog_v1(),
         tx,
         aborted,
+        None,
     )
     .await
     .unwrap_err();
@@ -443,6 +449,7 @@ async fn abort_stops_a_running_command_promptly() {
         &catalog_v1(),
         tx,
         aborted,
+        None,
     )
     .await
     .unwrap_err();

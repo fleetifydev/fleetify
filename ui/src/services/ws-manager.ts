@@ -8,7 +8,7 @@ import { onSubagentStart, onSubagentProgress, onSubagentEnd, onToolStart, onTool
 import { onEnv, onTurnStats, onLive, onRouted, onContext, onUsage, onCost } from "./ws/events/usage";
 import { onDispatchAck, onSpawnForm, onDispatchProgress, onDispatchStream } from "./ws/events/fleet-dispatch";
 import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
-import { onToolPermissionRequest, onCursorAskQuestion, onCursorCreatePlan, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
+import { onToolPermissionRequest, onCursorAskQuestion, onCursorCreatePlan, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved, offerPermissionPrompt, showNextPrompt, dropQueuedPrompt, type PermissionFrame } from "./ws/events/prompts";
 import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompactionStatus, onCompactionDone } from "./ws/events/compaction";
 import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
 import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropStreamBuffers } from "./ws/buffers";
@@ -67,6 +67,11 @@ export class WSManager {
    *  shown for. A permission prompt that can be always-allowed also keeps
    *  its always-allow key, which an "Always allow" answer names. */
   digests = new Map<string, { sessionId: string; digest: string; alwaysKey?: string }>();
+  /** Per session, the permission frames waiting behind the card shown, in
+   *  the order they came. A session's turn can ask again before its first
+   *  question is answered (a server call and the agent's own tool, say):
+   *  each waits its turn instead of hiding the one on screen. */
+  promptQueue = new Map<string, PermissionFrame[]>();
   /** Per session, the send whose turn the streaming view waits for. A send
    *  refused, expired or cancelled ends that wait. */
   awaitedSends = new Map<string, string>();
@@ -454,6 +459,23 @@ export class WSManager {
    *  it has one, for its answer. */
   noteDigest(sid: string, promptId: string, digest: string | undefined, alwaysKey?: string) {
     return noteDigest(this, sid, promptId, digest, alwaysKey);
+  }
+
+  /** Shows a permission frame, or queues it when the card shows another
+   *  prompt. */
+  offerPermissionPrompt(sid: string, data: PermissionFrame) {
+    return offerPermissionPrompt(this, sid, data);
+  }
+
+  /** Shows the session's next queued permission frame, if it has one.
+   *  Returns whether it did. */
+  showNextPrompt(sid: string): boolean {
+    return showNextPrompt(this, sid);
+  }
+
+  /** Takes prompt `id` out of the session's queue. */
+  dropQueuedPrompt(sid: string, id: string) {
+    return dropQueuedPrompt(this, sid, id);
   }
 
   /** The digest the answer to `promptId` echoes, as a frame field. */

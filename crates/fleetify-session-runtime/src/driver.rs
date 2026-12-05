@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use crate::actor::Msg;
 use crate::command::ControlOp;
 use crate::prompt::{PromptBook, PromptSpec, Resolver};
-use crate::state::FailStage;
+use crate::state::{FailStage, SessionState};
 
 /// What a turn does through its handles, as a message to the session's actor.
 pub(crate) enum TurnMsg {
@@ -167,4 +167,11 @@ pub trait TurnDriver: Send + Sync + 'static {
     /// an `error` frame. `Ok(None)`, or a control that panics, publishes
     /// nothing.
     async fn control(&self, session_id: &str, op: ControlOp) -> Result<Option<Value>, String>;
+    /// Called after every state move, once the move is recorded: the session
+    /// went from `from` to `to`. It is synchronous and called on the
+    /// session's actor's task, so it must hand the news on and return, never
+    /// block. The default does nothing.
+    fn state_changed(&self, session_id: &str, from: SessionState, to: SessionState) {
+        let _ = (session_id, from, to);
+    }
 }

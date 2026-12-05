@@ -126,7 +126,14 @@ pub(super) async fn run_send_flow(
         crate::services::exec_target::parse(&agent_cwd),
         crate::services::exec_target::ExecTarget::Container { .. }
     );
-    let any_bridge = match user_turn_bridge(&st, &ctx, &session, &agent_cwd).await {
+    // The servers attached to this session, read once per turn. A CLI
+    // bridge's own ask about one of their tools follows the one-asker rule
+    // (R48): `TurnServers::rule` wraps its permission handler. Claude's asks
+    // arrive over `fleet_permission`, which applies the rule itself. The
+    // bridges that take MCP get each server as a `server_<slug>` entry
+    // (Antigravity keeps one MCP list for every session, and Pi has none).
+    let servers = TurnServers::read(&st.auth.pool, Some(&st.remote), &session, in_container).await;
+    let any_bridge = match user_turn_bridge(&st, &ctx, &session, &agent_cwd, &servers).await {
         Ok(b) => b,
         Err(r) => {
             return fail_turn(&st, &ctx, &sid, FailStage::Preparing, r.error, r.reason).await;
@@ -156,6 +163,7 @@ pub(super) async fn run_send_flow(
     } else {
         text.clone()
     };
+    let effective_text = servers.announced(st.sm, &sid, &session.tool, effective_text);
 
     // ── Provider routing per turn ── (`user_turn_bridge_context`)
     let (bridge_ctx, login_account_id) = user_turn_bridge_context(&st, &session, &resolution).await;
@@ -277,6 +285,28 @@ pub(super) async fn run_send_flow(
             let call = call_id.clone();
             let mut fields = serde_json::Map::new();
             fields.insert("input".into(), input.clone());
+            let mut subject = input.clone();
+            // A server tool's call: the card names the server, and, as at
+            // the server's endpoint, every call asks. "Always allow" isn't
+            // offered, and the nonce keeps a decision remembered from before
+            // a crash from answering it.
+            let server = runner
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.resolve(tool_name))
+                .map(|(server, _)| crate::bridges::permission::ServerLabel::from(server));
+            if let Some(label) = server {
+                subject = json!({
+                    "connection_id": label.connection_id,
+                    "input": input,
+                    "nonce": uuid::Uuid::new_v4().to_string(),
+                });
+                fields.insert(
+                    "server".into(),
+                    serde_json::to_value(&label).unwrap_or(Value::Null),
+                );
+                fields.insert("can_always_allow".into(), Value::Bool(false));
+            }
             ctx.prompts
                 .adopt(
                     PromptSpec {
@@ -284,7 +314,7 @@ pub(super) async fn run_send_flow(
                         id: Some(call_id.clone()),
                         tool_name: tool_name.clone(),
                         fields,
-                        subject: input.clone(),
+                        subject,
                         auto_key: None,
                     },
                     Box::new(move |answer| {

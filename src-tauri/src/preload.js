@@ -123,6 +123,9 @@ document.addEventListener("mousedown", function (e) {
       minimizeWindow: function () { return invoke("window_minimize"); },
       maximizeWindow: function () { return invoke("window_maximize"); },
       closeWindow: function () { return invoke("window_close"); },
+      // Draws the user to the window (taskbar flash, Dock bounce, urgency
+      // hint) until it is focused: an agent waits for approval.
+      requestAttention: function () { return invoke("window_request_attention"); },
       setWindowSize: function (w, h, opts) {
         var o = opts || {};
         return invoke("window_set_size", {

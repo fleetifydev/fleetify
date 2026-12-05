@@ -35,12 +35,25 @@ use std::path::Path;
 
 use super::workspace::Workspace;
 
-const SYSTEM_HEADER: &str = "\
+/// The default header's first paragraph: what the tools act on.
+const SYSTEM_INTRO: &str = "\
 You are an AI coding assistant working inside Fleetify, a desktop IDE. \
 You have tools (read_file, edit_file, write_file, list_dir, grep, glob, run_command) \
 that operate inside the user's workspace. Stay scoped to the workspace; the sandbox \
 rejects paths that escape it.\n\
-\n\
+\n";
+
+/// [`SYSTEM_INTRO`] for a session with attached servers: its own tools
+/// still stay in the workspace, and the server tools act on the servers.
+const SYSTEM_INTRO_WITH_SERVERS: &str = "\
+You are an AI coding assistant working inside Fleetify, a desktop IDE. \
+You have tools (read_file, edit_file, write_file, list_dir, grep, glob, run_command) \
+that operate inside the user's workspace, where the sandbox rejects paths that escape \
+it, and server tools that act on the servers attached to this session.\n\
+\n";
+
+/// The rest of the default header: how to work.
+const SYSTEM_GUIDE: &str = "\
 Be proactive, not interrogative\n\
 - When the user gives a vague request (\"create a sample file\", \"add a README\", \
 \"refactor this\"), make reasonable defaults and DO THE WORK. Don't ping-pong \
@@ -63,12 +76,31 @@ const TREE_MAX_ENTRIES: usize = 200;
 /// Build the full system prompt for a fresh session against `workspace`.
 /// Each section is best-effort: if reading the workspace tree fails or
 /// git isn't installed, that section is omitted but the rest still ships.
-pub async fn build_system_context(workspace: &Workspace, header: Option<&str>) -> String {
+/// `servers`, the block about the attached servers
+/// (`services::remote::context`), follows `<environment>` as
+/// `<attached_servers>`; none or an empty one adds nothing.
+pub async fn build_system_context(
+    workspace: &Workspace,
+    header: Option<&str>,
+    servers: Option<&str>,
+) -> String {
+    let servers = servers.filter(|s| !s.is_empty());
     let mut out = String::with_capacity(8_192);
-    let header = header.unwrap_or(SYSTEM_HEADER);
-    out.push_str(header);
-    if !header.ends_with('\n') {
-        out.push_str("\n\n");
+    match header {
+        Some(header) => {
+            out.push_str(header);
+            if !header.ends_with('\n') {
+                out.push_str("\n\n");
+            }
+        }
+        None => {
+            out.push_str(if servers.is_some() {
+                SYSTEM_INTRO_WITH_SERVERS
+            } else {
+                SYSTEM_INTRO
+            });
+            out.push_str(SYSTEM_GUIDE);
+        }
     }
 
     out.push_str("<environment>\n");
@@ -77,6 +109,15 @@ pub async fn build_system_context(workspace: &Workspace, header: Option<&str>) -
     out.push_str(&format!("arch: {}\n", std::env::consts::ARCH));
     out.push_str(&format!("shell: {}\n", default_shell()));
     out.push_str("</environment>\n\n");
+
+    if let Some(servers) = servers {
+        out.push_str("<attached_servers>\n");
+        out.push_str(servers);
+        if !servers.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("</attached_servers>\n\n");
+    }
 
     // Onboarding docs — first match wins, don't bombard the model.
     for name in ["CLAUDE.md", "AGENTS.md", "README.md"] {
@@ -250,7 +291,7 @@ mod tests {
     async fn includes_workspace_path_and_env_block() {
         let dir = tempdir().unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
-        let prompt = build_system_context(&ws, None).await;
+        let prompt = build_system_context(&ws, None, None).await;
         assert!(prompt.contains("<environment>"));
         assert!(prompt.contains(&ws.root().to_string_lossy().to_string()));
         assert!(prompt.contains(&format!("os: {}", std::env::consts::OS)));
@@ -262,7 +303,7 @@ mod tests {
         std::fs::write(dir.path().join("CLAUDE.md"), "# Project rules\nUse TDD.\n").unwrap();
         std::fs::write(dir.path().join("README.md"), "# Public\nDon't pick me\n").unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
-        let prompt = build_system_context(&ws, None).await;
+        let prompt = build_system_context(&ws, None, None).await;
         assert!(prompt.contains("<CLAUDE.md>"));
         assert!(prompt.contains("Project rules"));
         assert!(!prompt.contains("<README.md>"));
@@ -274,7 +315,7 @@ mod tests {
         let huge = "x".repeat(README_BUDGET + 500);
         std::fs::write(dir.path().join("README.md"), huge).unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
-        let prompt = build_system_context(&ws, None).await;
+        let prompt = build_system_context(&ws, None, None).await;
         assert!(prompt.contains("<README.md>"));
         assert!(prompt.contains(&format!("[truncated at {README_BUDGET} chars")));
     }
@@ -291,7 +332,7 @@ mod tests {
         );
         std::fs::write(dir.path().join("README.md"), &readme).unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
-        let prompt = build_system_context(&ws, None).await;
+        let prompt = build_system_context(&ws, None, None).await;
         // Keeps the bytes before that letter, then the marker.
         let kept = &readme[..README_BUDGET - 1];
         assert!(prompt.contains(&format!(
@@ -307,7 +348,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("node_modules")).unwrap();
         std::fs::write(dir.path().join("node_modules/x.js"), "").unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
-        let prompt = build_system_context(&ws, None).await;
+        let prompt = build_system_context(&ws, None, None).await;
         assert!(prompt.contains("<workspace_tree>"));
         assert!(prompt.contains("src/"));
         assert!(prompt.contains("main.rs"));
@@ -318,7 +359,7 @@ mod tests {
     async fn git_state_omitted_for_non_git_dir() {
         let dir = tempdir().unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
-        let prompt = build_system_context(&ws, None).await;
+        let prompt = build_system_context(&ws, None, None).await;
         assert!(!prompt.contains("<git>"));
     }
 
@@ -326,7 +367,7 @@ mod tests {
     async fn staff_header_overrides_default_and_keeps_env_tools() {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
-        let prompt = build_system_context(&ws, Some("You ARE Fleet — orchestrator.")).await;
+        let prompt = build_system_context(&ws, Some("You ARE Fleet — orchestrator."), None).await;
         assert!(prompt.contains("You ARE Fleet"));
         assert!(!prompt.contains("You are an AI coding assistant"));
         assert!(prompt.contains("<environment>"));
@@ -337,7 +378,7 @@ mod tests {
     async fn default_header_used_when_none() {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
-        let prompt = build_system_context(&ws, None).await;
+        let prompt = build_system_context(&ws, None, None).await;
         assert!(prompt.contains("You are an AI coding assistant"));
     }
 
@@ -345,7 +386,7 @@ mod tests {
     async fn includes_tool_usage_guide() {
         let dir = tempdir().unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
-        let prompt = build_system_context(&ws, None).await;
+        let prompt = build_system_context(&ws, None, None).await;
         assert!(prompt.contains("<tool_usage>"));
         assert!(prompt.contains("edit_file"));
         assert!(prompt.contains("grep"));

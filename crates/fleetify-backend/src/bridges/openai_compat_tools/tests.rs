@@ -462,6 +462,7 @@ async fn full_loop_executes_tool_and_completes_with_text() {
         &catalog_v1(),
         tx,
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
     )
     .await
     .unwrap();

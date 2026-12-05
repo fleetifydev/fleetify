@@ -4,15 +4,16 @@
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{check_internal_secret, json_body};
+use super::{caller_session, check_internal_secret, json_body};
 use crate::access::constant_time_eq;
+use crate::routers::mcp_http::{self, McpServer, McpToolResult};
 use crate::routers::{ApiError, AppState};
+use crate::services::remote::{attachments, policy};
 
 #[derive(Deserialize)]
 struct PermissionPromptBody {
@@ -87,6 +88,16 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
         });
     }
 
+    // A server tool (`mcp__server_<slug>__<tool>`): the one-asker rule
+    // (R48). Under `ask` the server endpoint asks, so Claude's own ask is
+    // approved here; a tool the server's policy doesn't allow is turned down;
+    // otherwise the ask goes to the user as any other.
+    if policy::split_tool_name(tool).is_some() {
+        if let Some(decision) = server_tool_decision(st, sid, tool, &input).await {
+            return decision;
+        }
+    }
+
     // A running turn registers its permission handler here and removes it
     // when the turn ends; a turn the Fleet dispatched registers its own with
     // `dispatch_prompts`. Either asks every window subscribed to the session.
@@ -114,6 +125,43 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
         json!({ "behavior": "allow", "updatedInput": input })
     } else {
         json!({ "behavior": "deny", "message": "User declined this action." })
+    }
+}
+
+/// The decision for Claude's ask about server tool `tool` of session `sid`
+/// per [`policy::bridge_ask`], with the session's permission mode read now;
+/// `None` to put it to the user as any other ask.
+async fn server_tool_decision(
+    st: &AppState,
+    sid: &str,
+    tool: &str,
+    input: &Value,
+) -> Option<Value> {
+    let session = caller_session(st, sid).await.ok()?;
+    let servers = match attachments::load_for_session(
+        &st.auth.pool,
+        sid,
+        session.user_id.as_deref(),
+    )
+    .await
+    {
+        Ok(servers) => servers,
+        Err(e) => {
+            tracing::warn!(target: "perm", session_id = %sid, "attached servers unreadable: {e}");
+            return None;
+        }
+    };
+    let plan = policy::plan_mode(Some(session.permission_mode.as_str()));
+    let (server, class) = policy::server_of_request(&servers, tool, input)?;
+    match policy::bridge_ask(server.connection.policy, plan, class) {
+        policy::BridgeAsk::AutoApprove => {
+            Some(json!({ "behavior": "allow", "updatedInput": input }))
+        }
+        policy::BridgeAsk::Deny => Some(json!({
+            "behavior": "deny",
+            "message": policy::read_only_refusal(&server.connection.name, plan),
+        })),
+        policy::BridgeAsk::PassThrough => None,
     }
 }
 
@@ -205,70 +253,47 @@ fn mcp_bearer_ok(headers: &HeaderMap, secret: &str) -> bool {
     constant_time_eq(token.as_bytes(), secret.as_bytes())
 }
 
-/// One MCP JSON-RPC message → its reply, or `None` for notifications (no `id`).
-async fn mcp_permission_dispatch(st: &AppState, sid: &str, msg: &Value) -> Option<Value> {
-    let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let id = msg.get("id").cloned()?; // notifications get no response
-    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
-    let reply = match method {
-        "initialize" => json!({
-            "jsonrpc": "2.0", "id": id,
-            "result": {
-                "protocolVersion": params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("2025-06-18"),
-                "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "fleet-permission", "version": env!("CARGO_PKG_VERSION") }
+/// The `fleet_permission` server for one session: `permission_prompt` (the
+/// `--permission-prompt-tool` gate) and `ask_user`.
+struct PermissionMcp<'a> {
+    st: &'a AppState,
+    sid: &'a str,
+}
+
+#[async_trait::async_trait]
+impl McpServer for PermissionMcp<'_> {
+    fn name(&self) -> &str {
+        "fleet-permission"
+    }
+
+    async fn list_tools(&self) -> Vec<Value> {
+        vec![permission_prompt_tool(), ask_user_tool()]
+    }
+
+    async fn call_tool(&self, name: &str, args: Value) -> McpToolResult {
+        match name {
+            "permission_prompt" => {
+                let tool = args
+                    .get("tool_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let input = args.get("input").cloned().unwrap_or_else(|| json!({}));
+                let decision = if tool.is_empty() {
+                    json!({ "behavior": "deny", "message": "tool_name is required" })
+                } else {
+                    decide_permission(self.st, self.sid, tool, input).await
+                };
+                // Claude reads the decision from the first text content block.
+                McpToolResult::ok(decision.to_string())
             }
-        }),
-        "tools/list" => json!({
-            "jsonrpc": "2.0", "id": id,
-            "result": { "tools": [ permission_prompt_tool(), ask_user_tool() ] }
-        }),
-        "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
-        "tools/call" => {
-            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            match name {
-                "permission_prompt" => {
-                    let tool = args
-                        .get("tool_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    let input = args.get("input").cloned().unwrap_or_else(|| json!({}));
-                    let decision = if tool.is_empty() {
-                        json!({ "behavior": "deny", "message": "tool_name is required" })
-                    } else {
-                        decide_permission(st, sid, tool, input).await
-                    };
-                    // Claude reads the decision from the first text content block.
-                    json!({ "jsonrpc": "2.0", "id": id, "result": {
-                        "content": [{ "type": "text", "text": decision.to_string() }],
-                        "isError": false
-                    }})
-                }
-                "ask_user" => {
-                    let questions = args.get("questions").cloned().unwrap_or_else(|| json!([]));
-                    let answer = run_ask_user(st, sid, questions).await;
-                    json!({ "jsonrpc": "2.0", "id": id, "result": {
-                        "content": [{ "type": "text", "text": answer }],
-                        "isError": false
-                    }})
-                }
-                other => json!({ "jsonrpc": "2.0", "id": id, "result": {
-                    "content": [{ "type": "text", "text": format!("unknown tool: {other}") }],
-                    "isError": true
-                }}),
+            "ask_user" => {
+                let questions = args.get("questions").cloned().unwrap_or_else(|| json!([]));
+                McpToolResult::ok(run_ask_user(self.st, self.sid, questions).await)
             }
+            other => McpToolResult::error(format!("unknown tool: {other}")),
         }
-        other => json!({
-            "jsonrpc": "2.0", "id": id,
-            "error": { "code": -32601, "message": format!("method not handled: {other}") }
-        }),
-    };
-    Some(reply)
+    }
 }
 
 /// POST half of the Streamable-HTTP MCP server — handles initialize /
@@ -282,34 +307,8 @@ pub(super) async fn mcp_permission_post(
     if !mcp_bearer_ok(&headers, &st.internal_secret) {
         return (StatusCode::FORBIDDEN, "internal-secret mismatch").into_response();
     }
-    let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
-        return (StatusCode::BAD_REQUEST, "invalid json-rpc body").into_response();
-    };
-    let is_batch = parsed.is_array();
-    let msgs = if is_batch {
-        parsed.as_array().cloned().unwrap_or_default()
-    } else {
-        vec![parsed]
-    };
-    let mut replies = Vec::new();
-    for m in &msgs {
-        if let Some(r) = mcp_permission_dispatch(&st, &sid, m).await {
-            replies.push(r);
-        }
-    }
-    if replies.is_empty() {
-        return StatusCode::ACCEPTED.into_response(); // notifications only
-    }
-    let payload = if is_batch {
-        Value::Array(replies)
-    } else {
-        replies.into_iter().next().unwrap_or(Value::Null)
-    };
-    (
-        axum::response::AppendHeaders([("mcp-session-id", "fleet-permission")]),
-        Json(payload),
-    )
-        .into_response()
+    let server = PermissionMcp { st: &st, sid: &sid };
+    mcp_http::handle_post(&body, &server).await
 }
 
 /// GET half — the optional server→client SSE channel. We never push; keep it
@@ -322,10 +321,7 @@ pub(super) async fn mcp_permission_get(
     if !mcp_bearer_ok(&headers, &st.internal_secret) {
         return (StatusCode::FORBIDDEN, "internal-secret mismatch").into_response();
     }
-    let stream = futures_util::stream::pending::<Result<Event, std::convert::Infallible>>();
-    Sse::new(stream)
-        .keep_alive(KeepAlive::default())
-        .into_response()
+    mcp_http::handle_get()
 }
 
 /// Render the renderer's AskUserQuestion answer into the plain-text result

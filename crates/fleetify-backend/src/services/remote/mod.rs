@@ -1,0 +1,39 @@
+//! Remote connections: saved servers (SSH for now) that sessions run on or
+//! attach to. `model` holds the types and their validation; `store` keeps
+//! them in SQLite; `ssh_cmd` builds the `ssh` command lines; `errors` turns
+//! ssh's failures into messages for the user; `prompts` puts ssh's questions
+//! to the user, `askpass` is the program ssh runs to ask them, `state`
+//! holds the connection states and events the UI shows, and `manager` keeps
+//! one live connection per server: each connection's `link` owns its ssh
+//! processes, which `ssh_proc` runs, and `masters` stops the masters when
+//! the app quits. `probe` finds out what a server has. `attachments` keeps
+//! the servers a session running here has attached; `exec` runs commands
+//! on a server and always stops them; `server_tools` are the tools an
+//! agent gets for each attached server, `policy` decides what each
+//! server's policy lets them do, and `context` tells the agent about them.
+//! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
+//! against the fake `ssh` in `testing`.
+
+pub mod askpass;
+pub mod attachments;
+pub mod context;
+pub mod errors;
+pub mod exec;
+mod link;
+pub mod manager;
+mod masters;
+pub mod model;
+pub mod policy;
+pub mod probe;
+pub mod prompts;
+pub mod server_tools;
+pub mod ssh_cmd;
+pub mod ssh_config;
+mod ssh_proc;
+pub mod state;
+pub mod store;
+#[cfg(all(test, unix))]
+pub(crate) mod testing;
+
+pub use manager::{CmdOutput, Lease, RemoteManager, RemoteManagerConfig};
+pub use masters::shutdown_masters;

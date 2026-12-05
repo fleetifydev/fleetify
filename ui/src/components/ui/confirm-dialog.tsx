@@ -1,13 +1,56 @@
-import { useEffect, useRef } from "react";
-import { claimEscape } from "@/hooks/use-escape-to-stop";
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { claimEscape, escapeWasClaimed } from "@/hooks/use-escape-to-stop";
 
 /* In-app confirm modal — replaces the OS-native window.confirm so the
    dialog matches the rest of the theme (dark surface, app font, app
-   button shapes). Scrim-click and Escape both cancel; Enter confirms;
-   the primary action focuses on open.
+   button shapes). Scrim-click and Escape both cancel; Enter confirms,
+   except on one of the dialog's own buttons, which Enter presses as the
+   browser does (Enter on a focused Cancel cancels); the primary action
+   focuses on open, unless a field inside took focus (autoFocus). `children` go under the message: a field, a detail block.
+   `confirmOnEnter={false}` is for a choice that takes a click (trusting a
+   server's host key): Enter doesn't confirm, and Cancel has the focus.
+   `cancelOnScrimClick={false}` keeps a stray click outside from throwing
+   away what was typed.
+
+   Only the dialog on top takes Enter and Escape: one can open over
+   another (ssh's sign-in prompt over "Delete …?"), and a key meant for it
+   must not also confirm the one underneath. One listener serves every
+   open dialog and picks the top one once per key: with a listener each,
+   the top dialog's answer could render and close it between listeners,
+   and the next one would find itself on top and act on the same key.
 
    Extracted from WorkflowsPage so any destructive surface (sidebar
    session delete, routine delete, …) shares one polished confirmation. */
+
+interface OpenDialog {
+  zIndex: number;
+  /** The dialog's key handling as of its last render. */
+  onKey: RefObject<(e: KeyboardEvent) => void>;
+}
+
+/** The open dialogs, oldest first. */
+const openDialogs: OpenDialog[] = [];
+
+/** Each key goes to the dialog on top when it arrives (the highest zIndex,
+ *  the newest of those), and to no other. */
+function onKeyDown(e: KeyboardEvent) {
+  let top: OpenDialog | undefined;
+  for (const d of openDialogs) if (!top || d.zIndex >= top.zIndex) top = d;
+  top?.onKey.current(e);
+}
+
+function opened(dialog: OpenDialog) {
+  openDialogs.push(dialog);
+  if (openDialogs.length === 1) document.addEventListener("keydown", onKeyDown);
+}
+
+function closed(dialog: OpenDialog) {
+  const at = openDialogs.indexOf(dialog);
+  if (at === -1) return;
+  openDialogs.splice(at, 1);
+  if (openDialogs.length === 0) document.removeEventListener("keydown", onKeyDown);
+}
+
 export function ConfirmDialog({
   title,
   message,
@@ -17,6 +60,10 @@ export function ConfirmDialog({
   destructive,
   onConfirm,
   onCancel,
+  children,
+  zIndex = 200,
+  confirmOnEnter = true,
+  cancelOnScrimClick = true,
 }: {
   title: string;
   message?: string;
@@ -27,24 +74,52 @@ export function ConfirmDialog({
   destructive?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  children?: ReactNode;
+  /** Raised to show over another dialog. */
+  zIndex?: number;
+  /** False: Enter doesn't confirm, and Cancel takes the focus on open. */
+  confirmOnEnter?: boolean;
+  /** False: a click outside the dialog doesn't cancel it. */
+  cancelOnScrimClick?: boolean;
 }) {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { confirmRef.current?.focus(); }, []);
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      // Claim it: cancelling must not also stop a stream or deny a card.
-      if (e.key === "Escape") { claimEscape(e); onCancel(); }
-      if (e.key === "Enter")  { e.preventDefault(); onConfirm(); }
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  // Read when a key comes, so new callbacks on a re-render change nothing
+  // about which dialog hears it.
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
+  useLayoutEffect(() => {
+    onKey.current = (e) => {
+      if (e.key === "Escape") {
+        // Claim it: cancelling must not also stop a stream or deny a card.
+        if (escapeWasClaimed(e)) return;
+        claimEscape(e);
+        onCancel();
+      } else if (e.key === "Enter" && confirmOnEnter) {
+        // A focused button of this dialog takes the key itself.
+        const target = e.target instanceof Element ? e.target : null;
+        if (target?.closest("button") && panelRef.current?.contains(target)) return;
+        e.preventDefault();
+        onConfirm();
+      }
     };
-    document.addEventListener("keydown", h);
-    return () => document.removeEventListener("keydown", h);
-  }, [onCancel, onConfirm]);
+  });
+  useEffect(() => {
+    const me: OpenDialog = { zIndex, onKey };
+    opened(me);
+    return () => closed(me);
+  }, [zIndex]);
+  useEffect(() => {
+    if (panelRef.current?.contains(document.activeElement)) return;
+    (confirmOnEnter ? confirmRef : cancelRef).current?.focus();
+  }, [confirmOnEnter]);
 
   return (
     <div
-      onClick={onCancel}
+      onClick={cancelOnScrimClick ? onCancel : undefined}
       style={{
-        position: "fixed", inset: 0, zIndex: 200,
+        position: "fixed", inset: 0, zIndex,
         background: "rgba(0,0,0,0.55)",
         display: "flex", alignItems: "center", justifyContent: "center",
         padding: 20,
@@ -59,10 +134,11 @@ export function ConfirmDialog({
         }
       `}</style>
       <div
+        ref={panelRef}
         onClick={e => e.stopPropagation()}
         role="alertdialog"
         aria-modal="true"
-        aria-labelledby="rt-confirm-title"
+        aria-labelledby={titleId}
         style={{
           width: "100%", maxWidth: 380,
           background: "var(--sidebar)",
@@ -75,7 +151,7 @@ export function ConfirmDialog({
         }}
       >
         <h2
-          id="rt-confirm-title"
+          id={titleId}
           style={{
             margin: 0,
             fontSize: 14, fontWeight: 600,
@@ -91,11 +167,12 @@ export function ConfirmDialog({
             lineHeight: 1.5,
           }}>{message}</p>
         )}
+        {children}
         <div style={{
           display: "flex", justifyContent: "flex-end", gap: 6,
           marginTop: 18,
         }}>
-          {!hideCancel && <button onClick={onCancel} style={secondaryBtnStyle}>{cancelLabel}</button>}
+          {!hideCancel && <button ref={cancelRef} onClick={onCancel} style={secondaryBtnStyle}>{cancelLabel}</button>}
           <button
             ref={confirmRef}
             onClick={onConfirm}

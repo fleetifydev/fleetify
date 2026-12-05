@@ -156,6 +156,10 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // choice (default OFF for fresh installs).
     let routing = routing_setup::orchestrator(routing_setup, intelligence.as_ref());
 
+    let remote = services::remote::RemoteManager::new(
+        pool.clone(),
+        services::remote::RemoteManagerConfig::production(),
+    );
     let state = routers::AppState {
         auth: auth::AuthState {
             pool,
@@ -171,6 +175,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         agent_scan_cache: services::provider_caches::AgentScanCache::default(),
         http_health_cache: services::provider_caches::HttpHealthCache::default(),
+        remote,
         session_rt: session_rt.clone(),
         intelligence,
     };

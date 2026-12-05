@@ -31,6 +31,7 @@ use crate::services::metrics;
 use crate::services::session_runtime::{permission_handler, request_handler};
 
 mod admission;
+mod attached_servers;
 mod bridge_factory;
 mod bridge_setup;
 mod compaction;
@@ -48,6 +49,7 @@ mod stream_util;
 mod turn_cwd;
 
 use admission::*;
+use attached_servers::*;
 use bridge_factory::*;
 use bridge_setup::*;
 use compaction::*;

@@ -595,44 +595,6 @@ fn parse_session_models(result: &Value) -> (String, Vec<ModelInfo>) {
     (String::new(), Vec::new())
 }
 
-/// The `mcpServers` list this agent may be given: Fleet's merged map,
-/// filtered to the transports the agent advertised in `initialize`
-/// (`mcpCapabilities.http` / `.sse`; stdio is the baseline every agent takes
-/// — Goose, for one, refuses a session with an sse entry), every stdio entry
-/// carrying the `env` field strict agents require.
-fn mcp_servers_for(takes_servers: bool, mcp_caps: &Value, servers: Value) -> Value {
-    let Value::Array(entries) = servers else {
-        return json!([]);
-    };
-    if !takes_servers {
-        return json!([]);
-    }
-    let supports = |transport: &str| {
-        mcp_caps
-            .get(transport)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-    };
-    Value::Array(
-        entries
-            .into_iter()
-            .filter(|e| match e.get("type").and_then(|v| v.as_str()) {
-                Some("http") => supports("http"),
-                Some("sse") => supports("sse"),
-                _ => true,
-            })
-            .map(|mut e| {
-                if let Value::Object(ref mut m) = e {
-                    if m.contains_key("command") && !m.contains_key("env") {
-                        m.insert("env".to_string(), json!([]));
-                    }
-                }
-                e
-            })
-            .collect(),
-    )
-}
-
 /// The turn's prompt: a system prompt (staff orchestrator or agent
 /// template) rides in as a leading text block — ACP's `session/new` has no
 /// slot for one — then the user's message.
@@ -784,6 +746,10 @@ pub struct AcpAgentBridge {
     pub permission_handler: Option<super::permission::PermissionHandler>,
     /// Per-tool allow/deny overrides (lower-cased), checked first.
     pub tool_overrides: std::collections::HashMap<String, String>,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     aborted: Arc<AtomicBool>,
     /// Wakes a turn that has already sent its prompt when Stop comes.
     abort_notify: Arc<tokio::sync::Notify>,
@@ -814,6 +780,7 @@ impl AcpAgentBridge {
             agent_template,
             resume_session_id: None,
             system_prompt: None,
+            servers: Vec::new(),
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
@@ -996,11 +963,7 @@ impl AcpAgentBridge {
             .and_then(|c| c.get("loadSession"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let mcp_caps = init
-            .get("agentCapabilities")
-            .and_then(|c| c.get("mcpCapabilities"))
-            .cloned()
-            .unwrap_or(Value::Null);
+        let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
 
         // Fleet's MCP servers (user registry + built-ins). In a container
         // the built-ins point at host paths that don't exist inside.
@@ -1011,8 +974,9 @@ impl AcpAgentBridge {
                 &self.session_id,
                 self.is_staff,
                 self.agent_template.as_deref(),
+                &self.servers,
             );
-            mcp_servers_for(
+            crate::services::mcp_dispatch::acp_servers_for(
                 profile.mcp_servers,
                 &mcp_caps,
                 crate::services::mcp_dispatch::to_acp_servers(&map),
@@ -1451,6 +1415,7 @@ impl AcpAgentBridge {
             model_name: self.model_name.clone(),
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
+            servers: self.servers.clone(),
             resume_session_id: self.resume_session_id.clone(),
             system_prompt: self.system_prompt.clone(),
             permission_handler: self.permission_handler.clone(),

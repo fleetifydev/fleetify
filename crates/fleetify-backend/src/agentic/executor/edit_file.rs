@@ -25,6 +25,23 @@ pub(super) async fn exec_edit_file(input: &Value, ws: &Workspace) -> Result<Stri
         .await
         .map_err(|e| anyhow!("read {}: {e}", resolved.display()))?;
 
+    let (new_content, replacements) =
+        apply_edit(&content, path, old_string, new_string, replace_all)?;
+    tokio::fs::write(&resolved, &new_content)
+        .await
+        .map_err(|e| anyhow!("write {}: {e}", resolved.display()))?;
+    Ok(edited_text(path, replacements))
+}
+
+/// `edit_file`'s rules, applied to `content` (the file at `path`): the new
+/// content and how many replacements it made.
+pub(crate) fn apply_edit(
+    content: &str,
+    path: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+) -> Result<(String, usize)> {
     // An empty `old_string` matches between every pair of characters: with
     // `replace_all` it would splice `new_string` throughout the file. Only
     // an empty file has exactly one such spot, so allow it there alone.
@@ -50,13 +67,15 @@ pub(super) async fn exec_edit_file(input: &Value, ws: &Workspace) -> Result<Stri
         // Single match: replacen(_, _, 1) == replace(_, _).
         content.replacen(old_string, new_string, 1)
     };
-    tokio::fs::write(&resolved, &new_content)
-        .await
-        .map_err(|e| anyhow!("write {}: {e}", resolved.display()))?;
     let replacements = if replace_all { count } else { 1 };
-    Ok(format!(
+    Ok((new_content, replacements))
+}
+
+/// What `edit_file` says once it made `replacements` in `path`.
+pub(crate) fn edited_text(path: &str, replacements: usize) -> String {
+    format!(
         "edited {} ({replacements} replacement{})",
         path,
         if replacements == 1 { "" } else { "s" }
-    ))
+    )
 }

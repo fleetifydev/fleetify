@@ -171,6 +171,10 @@ pub struct GrokCliBridge {
     /// permission dialog (they only call read-only tools).
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// Prior Grok ACP session id to resume via `session/load` instead of
     /// `session/new`. The chat router sets this from the persisted
     /// `session.claude_session_id` (which our `Init` event populated on the
@@ -206,6 +210,7 @@ impl GrokCliBridge {
             effort,
             is_staff,
             agent_template,
+            servers: Vec::new(),
             resume_session_id: None,
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
@@ -468,7 +473,7 @@ impl GrokCliBridge {
         // the process env authenticates `session/new` (verified against grok
         // v0.2.56; protocolVersion 1 matches `AcpClient::initialize`).
         let client_caps = super::acp::fs_capabilities(&project);
-        tokio::time::timeout(
+        let init = tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
         )
@@ -485,10 +490,16 @@ impl GrokCliBridge {
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),
+            &self.servers,
         );
-        let mcp_servers = Value::Array(grok_acceptable_mcp(
-            &crate::services::mcp_dispatch::to_acp_servers(&mcp_map),
-        ));
+        // The attached servers' entries go only to a Grok that advertises
+        // http MCP in `initialize`.
+        let mcp_servers = crate::services::mcp_dispatch::acp_server_entries_for(
+            &crate::services::mcp_dispatch::acp_mcp_caps(&init),
+            Value::Array(grok_acceptable_mcp(
+                &crate::services::mcp_dispatch::to_acp_servers(&mcp_map),
+            )),
+        );
         let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
 
         // Resume a prior Grok session via `session/load` when we have its id,
@@ -782,6 +793,7 @@ impl GrokCliBridge {
             effort: self.effort.clone(),
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
+            servers: self.servers.clone(),
             resume_session_id: self.resume_session_id.clone(),
             permission_handler: self.permission_handler.clone(),
             tool_overrides: self.tool_overrides.clone(),

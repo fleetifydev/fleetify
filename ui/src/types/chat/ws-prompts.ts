@@ -1,4 +1,12 @@
 /** WebSocket frames that ask the user something: permission requests and the agents' question and plan cards. */
+
+/** The attached server a permission request is for (a `server_*` tool). */
+export interface PermissionServer {
+  connection_id: string;
+  name: string;
+  policy: "read_only" | "ask" | "full";
+}
+
 export interface WSPermissionRequest {
   type: "tool_permission_request";
   id: string;
@@ -13,10 +21,13 @@ export interface WSPermissionRequest {
   /** The input the tool runs with, for the card's full view: Claude's tool
    *  input, Codex's approval params, an ACP tool call's `rawInput`. */
   input?: unknown;
+  /** Set for an attached server's tool, asked by its MCP endpoint. */
+  server?: PermissionServer;
   /** Whether the card offers "Always allow", as the backend decided: false
    *  for the browser's eval, for a name that is only a tool kind or a
-   *  protocol method, and for a prompt with nothing narrow enough to scope
-   *  one "Always allow" to. */
+   *  protocol method, for a prompt with nothing narrow enough to scope
+   *  one "Always allow" to, and for a server under the `ask` policy, which
+   *  asks every call. */
   can_always_allow?: boolean;
   /** What one "Always allow" covers (the tool plus the command, path or raw
    *  input the card shows), when the card offers it. An "Always allow"
@@ -36,6 +47,8 @@ export interface WSAgenticPermissionRequest {
   digest?: string;
   tool_name: string;
   input: Record<string, unknown>;
+  server?: PermissionServer;
+  can_always_allow?: boolean;
 }
 
 /** Cursor's blocking `cursor/ask_question` extension request. The renderer

@@ -115,6 +115,10 @@ pub async fn app_state() -> crate::routers::AppState {
         .expect("open in-memory db");
     let cfg = Arc::new(AuthConfig::from_env());
     let jwks = crate::auth::default_jwks_cache(&cfg.jwks_url);
+    let remote = crate::services::remote::RemoteManager::new(
+        pool.clone(),
+        crate::services::remote::RemoteManagerConfig::for_tests(),
+    );
     crate::routers::AppState {
         auth: AuthState { pool, cfg, jwks },
         app_cfg: Arc::new(crate::config::AppConfig::load(None).expect("the built-in config")),
@@ -126,6 +130,7 @@ pub async fn app_state() -> crate::routers::AppState {
         ask_registry: Default::default(),
         agent_scan_cache: Default::default(),
         http_health_cache: Default::default(),
+        remote,
         session_rt: session_rt().await,
         intelligence: crate::intelligence::installed(),
     }

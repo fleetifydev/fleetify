@@ -5,7 +5,6 @@
  */
 export { apiFetch, backendFetch, clearToken, type AuthUser } from "./api/client";
 export * from "./api/preload";
-export * from "./api/ssh";
 export * from "./api/catalog";
 export * from "./api/docker";
 export * from "./api/scan";

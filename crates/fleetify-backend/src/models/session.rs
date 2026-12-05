@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+/// The `sessions.status` values of a Fleetify turn in flight, as an SQL
+/// list: `running`, and `waiting` while the turn waits for approval.
+pub const TURN_STATUSES_SQL: &str = "('running','waiting')";
+
+/// Whether `status` is one of [`TURN_STATUSES_SQL`].
+pub fn is_turn_status(status: &str) -> bool {
+    matches!(status, "running" | "waiting")
+}
+
 /// `sessions` row. Mirrors `backend/app/models/session.py::Session` exactly.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Session {

@@ -126,4 +126,34 @@ impl SessionManager {
         self.report_status_change(pool, session_id, status).await;
         Ok(())
     }
+
+    /// Compare-and-set a session's status: `from` becomes `to` only when
+    /// the row still holds `from`. A changed row is pushed to the status
+    /// SSE, but never reported as `status_change` telemetry: the
+    /// `waiting` moves this carries aren't in the documented set.
+    /// Returns whether a row changed.
+    pub async fn swap_status(
+        &self,
+        pool: &SqlitePool,
+        session_id: &str,
+        from: &str,
+        to: &str,
+    ) -> anyhow::Result<bool> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let changed = sqlx::query(
+            "UPDATE sessions SET status = ?, last_accessed = ? WHERE id = ? AND status = ?",
+        )
+        .bind(to)
+        .bind(&now)
+        .bind(session_id)
+        .bind(from)
+        .execute(pool)
+        .await?
+        .rows_affected()
+            > 0;
+        if changed {
+            self.emit_status(session_id, to);
+        }
+        Ok(changed)
+    }
 }

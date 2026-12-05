@@ -9,7 +9,8 @@ import { useState, useEffect } from "react";
 import { useChatStore, selectSession } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
 import { useTypewriter } from "@/hooks/use-typewriter";
-import { humanizeToolName } from "@/lib/tool-names";
+import { humanizeToolName, parseServerTool } from "@/lib/tool-names";
+import { useServerNames } from "@/stores/remote-store";
 import { countSpawnTokens, stripDispatch, stripStreamingTokens } from "./directive-text";
 import { MarkdownBody } from "./markdown-body";
 import { ToolCallRow } from "./tool-rows";
@@ -18,7 +19,13 @@ import { fmtDuration } from "./tool-format";
 /* Present-tense verb for the live activity line — "editing products.py",
  * "reading config", "running command"… Mirrors the tool-name → action
  * mapping used elsewhere; falls back to a generic verb for unknown tools. */
-function liveVerb(name: string, input: Record<string, unknown> | undefined): string {
+function liveVerb(
+  name: string,
+  input: Record<string, unknown> | undefined,
+  serverName?: (slug: string) => string,
+): string {
+  // An attached server's tool, first: its name may hold "test" or "build".
+  if (parseServerTool(name)) return `using ${humanizeToolName(name, serverName)}`;
   const n = (name || "").toLowerCase();
   const base = (p: unknown) =>
     typeof p === "string" && p ? p.split(/[\\/]/).pop() || "" : "";
@@ -72,6 +79,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
   const staffSessionId = useAppStore(s => s.staffSessionId);
   // a caller that shows a given session (a card on Fleet's map) names it: the active one is someone else's
   const sid = sessionId ?? (activeSessionId || staffSessionId);
+  const serverName = useServerNames(sid);
   const { activeToolCalls, streamStartTime, isStreaming, contentSoFar } = useChatStore(selectSession(sid));
   const toolCallList = Object.entries(activeToolCalls);
   // Smoothly reveal the trailing (still-streaming) text block so the live
@@ -130,7 +138,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
   // label is where the user sees what's happening ("creating 3 agents").
   const spawnCount = countSpawnTokens(text);
   const liveLabel = activeTool
-    ? liveVerb(activeTool.name, activeTool.input)
+    ? liveVerb(activeTool.name, activeTool.input, serverName)
     : spawnCount > 1 ? `creating ${spawnCount} agents`
     : spawnCount === 1 ? "creating agent"
     : showLiveThinking ? "thinking"

@@ -231,6 +231,7 @@ impl Actor {
     /// What [`Self::reconcile`] records for a session it marks.
     async fn mark_interrupted(&mut self) {
         let recorded = self.decisions_of_the_turn().await;
+        let from = self.state();
         let meta = self.writer.meta_mut();
         meta.remembered = remember_again(std::mem::take(&mut meta.remembered), recorded);
         meta.turn_start_seq = None;
@@ -241,6 +242,9 @@ impl Actor {
         let payload =
             wire::state_payload(SessionState::Interrupted, None, Some("process_restarted"));
         self.append(RecordKind::State, payload).await;
+        // Not a move of the transition table, so `set_state` doesn't report
+        // it: the driver hears of it here.
+        self.report_state(from, SessionState::Interrupted);
     }
 
     /// The decisions recorded since the turn in flight started, oldest first,

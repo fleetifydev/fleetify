@@ -40,7 +40,7 @@ async fn delete_children(conn: &mut sqlx::SqliteConnection, id: &str) -> Result<
     ] {
         sqlx::query(sql).bind(id).execute(&mut *conn).await?;
     }
-    Ok(())
+    crate::services::remote::attachments::delete_for_session(conn, id).await
 }
 
 /// The Delete of a row that has to stay as a dismissal

@@ -25,7 +25,7 @@
  *     the existing per-session worktree creation on PATCH).
  */
 import { useState, useEffect, useRef, useCallback } from "react";
-import { claimEscape } from "@/hooks/use-escape-to-stop";
+import { claimEscape, modalOpen } from "@/hooks/use-escape-to-stop";
 import {
   FolderOpen, Monitor, History, Plus, Check, ChevronDown,
   GitBranch, Search as SearchIcon,
@@ -42,6 +42,7 @@ import type { Session } from "@/types/session";
 import { RemoteSshPanel } from "./remote-ssh-panel";
 import { DockerContainerPanel } from "./docker-container-panel";
 import { SessionRulesChip } from "./session-rules-chip";
+import { attachServer, ServersChip, useServersRefusal } from "@/components/remote/servers-chip";
 import { folderName as folderNameUtil } from "@/lib/utils";
 import { isTerminalLinked, LINKED_REFUSAL } from "@/lib/cli-sessions";
 import { formatAgo } from "@/lib/format";
@@ -133,6 +134,8 @@ export function SessionToolbar({
   const execMode: ExecMode =
     (isDraft ? composerExecMode : session?.exec_mode) ??
     (projectPath?.startsWith("docker://") ? "docker-attach" : "host");
+  // Why the source picker's "Attach this folder" is off; null when it isn't.
+  const serversRefusal = useServersRefusal(tool, execMode);
   const containerId = session?.container_id ?? containerIdFromPath(projectPath);
   const [openMenu, setOpenMenu] = useState<MenuId>(null);
   // The source picker is asked for from outside its chip too (the container
@@ -318,20 +321,24 @@ export function SessionToolbar({
     };
   }, [projectPath, tool, historyScope]);
   // Source tab — Local (browse), Git (repo list + clone-by-URL),
-  // Remote (SSH host management), Container (running Docker containers).
+  // Remote (saved servers), Container (running Docker containers).
   // The Git tab's repo-list state lives inside <GitSourceTab/>.
   const [sourceTab,   setSourceTab]   = useState<"local" | "git" | "remote" | "container">("local");
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!openMenu) return;
+    // While a modal is open above the toolbar (ssh's sign-in prompt while
+    // the Remote tab connects, a confirm), every click and key is the
+    // modal's, wherever focus is: the open menu under it stays open.
     const onDoc = (e: MouseEvent) => {
+      if (modalOpen()) return;
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || modalOpen()) return;
       // Claim the key so closing this does nothing else: no stop, no back
       // to Fleet, no permission deny. This document listener runs before
       // those window ones.
@@ -669,17 +676,19 @@ export function SessionToolbar({
               <GitSourceTab onPick={(url) => void pickRepo(url)} />
             )}
 
-            {/* ── Remote tab — SSH host management.
-                MVP: register hosts, test the connection, browse the
-                remote filesystem, commit a workspace path. The
-                project_path lands as `ssh://user@host:port/abs/path`
-                so the rest of the app can recognise it as remote and
-                gate behaviour later (agent execution over SSH is
-                still on the roadmap — "sonrasında genişleteceğiz"). */}
+            {/* ── Remote tab — the saved servers (Settings → Remote).
+                Pick a server, connect it if need be, and browse its
+                folders. A picked folder attaches the server to this
+                session; project_path is left alone until sessions can
+                run on a server. */}
             {sourceTab === "remote" && (
               <RemoteSshPanel
-                onPick={(remoteUrl) => {
-                  void patch({ project_path: remoteUrl });
+                attachRefusal={serversRefusal}
+                onPick={async ({ connectionId, path }) => {
+                  // Attaches the server with its tools starting in the
+                  // folder, beside the session's other servers. The
+                  // session's own folder stays as it is.
+                  await attachServer(isDraft ? null : sessionId, connectionId, path);
                   setOpenMenu(null);
                 }}
               />
@@ -1496,6 +1505,10 @@ export function SessionToolbar({
             session's working-dir rule file. Only for a committed session;
             a draft has no row or working dir to materialize into yet. ── */}
       {!isDraft && <SessionRulesChip sessionId={sessionId} />}
+
+      {/* ── Attached servers. A draft keeps them in the composer until
+            its first message creates the session. ── */}
+      <ServersChip sessionId={isDraft ? null : sessionId} providerId={tool} variant="toolbar" />
 
       {/* ── Add slot — placeholder for future "add another worktree /
             additional folder" affordance. Visible but inert for now

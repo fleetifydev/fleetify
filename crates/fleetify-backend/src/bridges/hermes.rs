@@ -311,6 +311,10 @@ pub struct HermesBridge {
     /// permission dialog (they only call read-only tools).
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// Prior Hermes ACP session id to resume via `session/load` instead of
     /// `session/new`. The chat router sets this from the persisted
     /// `session.claude_session_id` (which our `Init` event populated on the
@@ -347,6 +351,7 @@ impl HermesBridge {
             effort,
             is_staff,
             agent_template,
+            servers: Vec::new(),
             resume_session_id: None,
             system_prompt: None,
             permission_handler: None,
@@ -602,7 +607,7 @@ impl HermesBridge {
         // Handshake. Hermes needs NO `authenticate` — creds resolved from
         // ~/.hermes/ out of band.
         let client_caps = super::acp::fs_capabilities(&project);
-        tokio::time::timeout(
+        let init = tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
         )
@@ -619,8 +624,14 @@ impl HermesBridge {
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),
+            &self.servers,
         );
-        let mcp_servers = ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map));
+        // The attached servers' entries go only to an agent that advertises
+        // http MCP in `initialize`; the turn runs without them otherwise.
+        let mcp_servers = crate::services::mcp_dispatch::acp_server_entries_for(
+            &crate::services::mcp_dispatch::acp_mcp_caps(&init),
+            ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map)),
+        );
         let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
 
         // Resume a prior Hermes session via `session/load` when we have its
@@ -890,6 +901,7 @@ impl HermesBridge {
             effort: self.effort.clone(),
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
+            servers: self.servers.clone(),
             resume_session_id: self.resume_session_id.clone(),
             system_prompt: self.system_prompt.clone(),
             permission_handler: self.permission_handler.clone(),

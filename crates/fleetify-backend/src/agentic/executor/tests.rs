@@ -15,7 +15,7 @@ fn call(name: &str, input: serde_json::Value) -> ToolCall {
 /// proceed. Tests that exercise the Ask + Deny path use the explicit
 /// `execute(...)` call with their own `StaticGate(false)`.
 async fn ex(call: &ToolCall, ws: &Workspace, mode: Mode) -> ToolResult {
-    execute(call, ws, mode, &StaticGate(true)).await
+    execute(call, ws, mode, &StaticGate(true), None).await
 }
 
 #[tokio::test]
@@ -32,6 +32,7 @@ async fn chat_mode_write_blocked_when_gate_denies() {
         &ws,
         Mode::Chat,
         &StaticGate(false),
+        None,
     )
     .await;
     assert!(r.is_error);
@@ -56,6 +57,7 @@ async fn chat_mode_write_succeeds_when_gate_approves() {
         &ws,
         Mode::Chat,
         &StaticGate(true),
+        None,
     )
     .await;
     assert!(!r.is_error, "got: {}", r.content);
@@ -94,7 +96,7 @@ async fn writes_into_git_and_agent_config_folders_need_autonomous_mode() {
                 "write_file",
                 serde_json::json!({"path": path, "content": "new\n"}),
             );
-            let r = execute(&write, &ws, mode, &StaticGate(true)).await;
+            let r = execute(&write, &ws, mode, &StaticGate(true), None).await;
             assert!(r.is_error, "{mode:?} wrote {path}: {}", r.content);
             assert!(r.content.contains("Autonomous"), "{}", r.content);
         }
@@ -102,7 +104,7 @@ async fn writes_into_git_and_agent_config_folders_need_autonomous_mode() {
             "edit_file",
             serde_json::json!({"path": ".git/config", "old_string": "old", "new_string": "new"}),
         );
-        let r = execute(&edit, &ws, mode, &StaticGate(true)).await;
+        let r = execute(&edit, &ws, mode, &StaticGate(true), None).await;
         assert!(r.is_error, "{mode:?} edited .git/config: {}", r.content);
     }
     for sub in [".git", ".claude", ".codex", ".gemini", "pkg/.git"] {
@@ -121,7 +123,7 @@ async fn writes_into_git_and_agent_config_folders_need_autonomous_mode() {
             "write_file",
             serde_json::json!({"path": path, "content": "x"}),
         );
-        let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+        let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true), None).await;
         assert!(!r.is_error, "{path}: {}", r.content);
     }
     // Autonomous mode may.
@@ -129,7 +131,7 @@ async fn writes_into_git_and_agent_config_folders_need_autonomous_mode() {
         "write_file",
         serde_json::json!({"path": ".git/config", "content": "new\n"}),
     );
-    let r = execute(&write, &ws, Mode::Autonomous, &StaticGate(true)).await;
+    let r = execute(&write, &ws, Mode::Autonomous, &StaticGate(true), None).await;
     assert!(!r.is_error, "{}", r.content);
 }
 
@@ -153,7 +155,7 @@ async fn writes_into_other_agent_config_need_autonomous_mode() {
             "write_file",
             serde_json::json!({"path": path, "content": "{}"}),
         );
-        let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+        let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true), None).await;
         assert!(r.is_error, "wrote {path}: {}", r.content);
         assert!(r.content.contains("Autonomous"), "{}", r.content);
         assert!(!dir.path().join(path).exists(), "{path} was written");
@@ -194,7 +196,7 @@ async fn writes_into_the_repos_hooks_folder_need_autonomous_mode() {
                 "write_file",
                 serde_json::json!({"path": path, "content": "x"}),
             );
-            let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+            let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true), None).await;
             assert!(r.is_error, "{hooks_path}: wrote {path}: {}", r.content);
             assert!(!dir.path().join(path).exists(), "{path} was written");
         }
@@ -202,7 +204,7 @@ async fn writes_into_the_repos_hooks_folder_need_autonomous_mode() {
             "write_file",
             serde_json::json!({"path": allowed, "content": "x"}),
         );
-        let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+        let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true), None).await;
         assert!(!r.is_error, "{hooks_path}: {allowed}: {}", r.content);
     }
 }
@@ -219,7 +221,7 @@ async fn a_link_to_the_git_folder_gets_no_write_into_it() {
         "write_file",
         serde_json::json!({"path": "gitdir/config", "content": "x"}),
     );
-    let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true)).await;
+    let r = execute(&write, &ws, Mode::AcceptEdits, &StaticGate(true), None).await;
     assert!(r.is_error, "{}", r.content);
     assert!(!dir.path().join(".git/config").exists());
 }

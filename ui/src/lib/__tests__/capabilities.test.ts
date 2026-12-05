@@ -34,6 +34,7 @@ function makeTile(id: string, cap: PermissionCapability): ProviderTile {
       tool_matrix: null,
       timing: { permission: "spawn", effort: "spawn" },
       model_efforts: [],
+      server_tools: { kind: "none", reason: "" },
     },
   };
 }
@@ -164,6 +165,7 @@ function makeTileWithMatrix(id: string, matrix: ToolMatrixCapability | null): Pr
       tool_matrix: matrix,
       timing: { permission: "spawn", effort: "spawn" },
       model_efforts: [],
+      server_tools: { kind: "none", reason: "" },
     },
   };
 }

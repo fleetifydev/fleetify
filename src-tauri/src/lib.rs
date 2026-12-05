@@ -185,6 +185,7 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
             shell::ipc::window::window_minimize,
             shell::ipc::window::window_maximize,
             shell::ipc::window::window_close,
+            shell::ipc::window::window_request_attention,
             shell::ipc::window::window_set_size,
             shell::ipc::window::window_set_taskbar_icon,
             shell::ipc::window::window_can_keep_running,

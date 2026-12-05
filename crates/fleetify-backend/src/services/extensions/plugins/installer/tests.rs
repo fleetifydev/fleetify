@@ -527,7 +527,7 @@ async fn turning_a_plugin_off_takes_its_components_out() {
     let skill = home.path().join(".claude/skills/demo-s");
     let command = home.path().join(".claude/commands/demo-go.md");
     let mounted =
-        || mcp::spawn_config::build_merged_map("sess", true, None).contains_key("demo_srv");
+        || mcp::spawn_config::build_merged_map("sess", true, None, &[]).contains_key("demo_srv");
     let persona = || {
         templates::list_all_specs()
             .iter()
@@ -1673,7 +1673,7 @@ async fn an_install_starts_from_fresh_state() {
     assert!(st.master_enabled);
     assert_eq!(st.mcp_servers, Some(vec!["demo_srv".to_string()]));
     assert!(
-        crate::services::mcp::spawn_config::build_merged_map("s", true, None)
+        crate::services::mcp::spawn_config::build_merged_map("s", true, None, &[])
             .contains_key("demo_srv")
     );
 }

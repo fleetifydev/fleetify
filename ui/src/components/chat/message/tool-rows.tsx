@@ -3,10 +3,12 @@
  * the collapsible group a turn's calls fold into.
  */
 import { usePaneSessionId } from "../pane-session-context";
-import { ChevronRight, Check, X } from "lucide-react";
+import { ChevronRight, Check, X, Server } from "lucide-react";
 import { useState, useMemo } from "react";
 import { useChatStore, selectSession } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
+import { parseServerTool } from "@/lib/tool-names";
+import { useServerNames } from "@/stores/remote-store";
 import { getToolMeta, rowSummary } from "./tool-format";
 import { renderToolDetail } from "./tool-detail";
 
@@ -33,7 +35,10 @@ export function ToolCallRow({ toolName, toolKind, input, output, isError, done, 
   const [openLocal, setOpen] = useState(false);
   const open = forceOpen || openLocal;
   void toolKind; // legacy plumbing — kept on the prop for ToolGroup callers
-  const summary = rowSummary(toolName, input);
+  const activeSessionId = useAppStore(s => s.activeSessionId);
+  const serverName = useServerNames(activeSessionId);
+  const summary = rowSummary(toolName, input, serverName);
+  const server = parseServerTool(toolName);
 
   // Claude Code Desktop pattern: each tool action is a single line of
   // body-color text with the chevron at the END (not the start) and no
@@ -53,6 +58,23 @@ export function ToolCallRow({ toolName, toolKind, input, output, isError, done, 
           color: "inherit",
         }}
       >
+        {/* An attached server's tool: a small badge says the call ran
+            on a server, not here. */}
+        {server && (
+          <span
+            role="img"
+            aria-label={`Server ${serverName(server.slug)}`}
+            title={serverName(server.slug)}
+            style={{
+              display: "inline-flex", alignItems: "center", justifyContent: "center",
+              width: 16, height: 16, borderRadius: 4, flexShrink: 0,
+              background: "var(--c-srf)", border: "1px solid var(--c-brd)",
+              color: "var(--c-dim)",
+            }}
+          >
+            <Server size={9} aria-hidden />
+          </span>
+        )}
         <span style={{
           fontSize: 13, fontWeight: 400,
           color: "var(--c-low)",

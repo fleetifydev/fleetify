@@ -13,6 +13,9 @@ import { providers } from "@/lib/providers-api";
 import { buildPickerGroups } from "@/lib/picker-groups";
 import { lastUsedSession } from "@/lib/last-used-session";
 import { folderName } from "@/lib/utils";
+import { registerConfigPatch } from "@/lib/session-config-sync";
+import type { AttachmentInput } from "@/lib/remote-api";
+import { useRemoteStore } from "@/stores/remote-store";
 
 /** Compose-mode welcome line. Names the picked project so the greeting
  *  reflects the current folder; falls back to the "pick a folder" nudge
@@ -166,6 +169,8 @@ export interface ComposerState {
   containerSource: "image" | "dockerfile" | "compose";
   containerFile: string | null;
   containerService: string | null;
+  /** Servers picked in the Servers chip, attached once the session exists. */
+  remoteAttachments: AttachmentInput[];
 }
 
 /** @deprecated kept only so external imports (tests, callers that
@@ -496,6 +501,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     containerSource: "image",
     containerFile: null,
     containerService: null,
+    remoteAttachments: [],
   },
 
   setSessions: (sessions) => set({ sessions }),
@@ -993,6 +999,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         containerSource: "image",
         containerFile: null,
         containerService: null,
+        // Nor do the last draft's servers.
+        remoteAttachments: [],
       },
       activeSessionId: null,   // chat-view + composer.open == compose surface
       mainView: "fleet",
@@ -1164,6 +1172,17 @@ export const useAppStore = create<AppState>((set, get) => ({
             ...(c.toolOverrides != null ? { tool_overrides: c.toolOverrides } : {}),
             ...(c.effort && c.effort !== "high" ? { effort: c.effort } : {}),
           }).catch(() => {}),
+        );
+      }
+      // The servers picked in the draft. Registered as a config patch so the
+      // first message waits for them: its turn is the first to get their tools.
+      // A container session takes none (the chip is off for one).
+      if (c.remoteAttachments.length > 0 && c.execMode === "host") {
+        registerConfigPatch(
+          session.id,
+          useRemoteStore.getState().saveAttachments(session.id, c.remoteAttachments).catch((e: unknown) => {
+            console.warn("attaching the draft's servers failed:", e);
+          }),
         );
       }
       // Wipe compose-time messages (welcome typewriter, folder
