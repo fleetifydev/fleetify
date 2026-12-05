@@ -25,7 +25,9 @@ use serde_json::{json, Value};
 
 use crate::bridges::permission::{PermissionHandler, PromptSource};
 use crate::bridges::questions::{Asker, Question};
-use crate::services::session_runtime::{answers_of, permission_prompt, question_prompt};
+use crate::services::session_runtime::{
+    answers_of, permission_prompt, question_prompt, without_always,
+};
 use crate::services::turn_scope::TurnScope;
 
 /// How long a dispatched turn's prompt waits for an answer.
@@ -61,10 +63,12 @@ pub fn handler(session_id: &str, prompts: &TurnPrompts, source: PromptSource) ->
                 tracing::warn!(target: "perm", session = %sid, "a dispatched turn asked before it held its session; refused");
                 return false;
             };
-            scope
-                .ask(permission_prompt(source, &tool_name, input))
-                .await
-                .is_some_and(|a| a["approved"] == true)
+            let mut spec = permission_prompt(source, &tool_name, input);
+            // On an `ask` server, every call asks.
+            if crate::services::remote::run::forbids_always(&sid) {
+                spec = without_always(spec);
+            }
+            scope.ask(spec).await.is_some_and(|a| a["approved"] == true)
         })
     })
 }

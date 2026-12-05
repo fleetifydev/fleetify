@@ -88,6 +88,18 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
         });
     }
 
+    // A session that runs on a read-only server stays in plan mode: Claude's
+    // ask to leave it is turned down.
+    if tool == "ExitPlanMode"
+        && crate::services::remote::run::policy_of(sid)
+            == Some(crate::services::remote::model::Policy::ReadOnly)
+    {
+        return json!({
+            "behavior": "deny",
+            "message": "This server is read only, so this session stays in plan mode.",
+        });
+    }
+
     // A server tool (`mcp__server_<slug>__<tool>`): the one-asker rule
     // (R48). Under `ask` the server endpoint asks, so Claude's own ask is
     // approved here; a tool the server's policy doesn't allow is turned down;

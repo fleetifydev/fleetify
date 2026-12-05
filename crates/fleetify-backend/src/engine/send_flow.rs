@@ -114,12 +114,42 @@ pub(super) async fn run_send_flow(
     // ── Reseed after /compact ── (`reseed_after_compaction`)
     let text = reseed_after_compaction(&session, text);
 
-    let agent_cwd = match user_turn_cwd(&st, &ctx, &session).await {
-        Ok(cwd) => cwd,
-        Err(e) => {
-            return fail_turn(&st, &ctx, &sid, FailStage::Container, e.clone(), e).await;
+    // A session on a server checks the server first and gets its turn's
+    // `sshrun://` marker, which it holds (with its agents) to the end of
+    // this function. It never falls back to running here.
+    let mut remote_turn: Option<RemoteTurn> = None;
+    let agent_cwd = if session.runs_on_server() {
+        let scope = crate::services::turn_scope::current(&sid);
+        let prepared = match prepare(&st.auth.pool, &st.remote, &mut session, true, scope).await {
+            Ok(Some(prepared)) => Ok(prepared),
+            Ok(None) => Err(not_ready_refusal(&session)),
+            Err(r) => Err(r),
+        };
+        match prepared {
+            Ok(prepared) => {
+                let marker = prepared.marker.clone();
+                remote_turn = Some(prepared);
+                marker
+            }
+            // Stopped while it got ready: the turn just ends.
+            Err(r) if r.reason == STOPPED || ctx.is_interrupted() => {
+                ctx.emitter
+                    .emit(json!({"type":"status","status":"done"}))
+                    .await;
+                guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
+                return (TurnEnd::Completed, None);
+            }
+            Err(r) => return fail_turn_refused(&st, &ctx, &sid, &r).await,
+        }
+    } else {
+        match user_turn_cwd(&st, &ctx, &session).await {
+            Ok(cwd) => cwd,
+            Err(e) => {
+                return fail_turn(&st, &ctx, &sid, FailStage::Container, e.clone(), e).await;
+            }
         }
     };
+    let on_server = remote_turn.is_some();
     // A container's agent keeps its own login, so what it says about signing
     // in doesn't describe this machine's (see the sign-in verdict below).
     let in_container = matches!(
@@ -166,7 +196,14 @@ pub(super) async fn run_send_flow(
     let effective_text = servers.announced(st.sm, &sid, &session.tool, effective_text);
 
     // ── Provider routing per turn ── (`user_turn_bridge_context`)
-    let (bridge_ctx, login_account_id) = user_turn_bridge_context(&st, &session, &resolution).await;
+    let (mut bridge_ctx, login_account_id) =
+        user_turn_bridge_context(&st, &session, &resolution).await;
+    if on_server {
+        // A server session uses no router: its agent talks to its provider
+        // from the server.
+        bridge_ctx.base_url_override = None;
+        bridge_ctx.extra_headers.clear();
+    }
     let decision_id_opt = resolution.decision_id.clone();
 
     // Interrupt or Stop may have come while the turn was preparing (a
@@ -196,8 +233,16 @@ pub(super) async fn run_send_flow(
             rx
         }
         Err(e) => {
+            // On a server whose connection dropped: the lost-connection
+            // line, not ssh's words.
+            let lost = if on_server {
+                lost_connection_message(&sid).await
+            } else {
+                None
+            };
+            let shown = lost.unwrap_or_else(|| format!("spawn failed: {e}"));
             ctx.emitter
-                .emit(json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}))
+                .emit(json!({"type":"error","session_id":sid,"error":shown}))
                 .await;
             turn.fail(format!("spawn failed: {e}"));
             metrics::record::save(&st.auth.pool, &turn.finish()).await;
@@ -324,6 +369,16 @@ pub(super) async fn run_send_flow(
                 )
                 .await;
             continue;
+        }
+
+        // On a server, a sign-in the agent asks for is the server's sign-in
+        // card, and an error once the connection is down is the
+        // lost-connection line.
+        if on_server {
+            if let Some(frame) = rewrite(&sid, &ev).await {
+                ctx.emitter.emit(frame).await;
+                continue;
+            }
         }
 
         // Forward with session_id injected (renderer demuxes on it).
@@ -475,7 +530,7 @@ pub(super) async fn run_send_flow(
     // The agent's own word on its sign-in feeds the agent scan, so Settings
     // and onboarding agree with what this chat just saw. Only for the System
     // account on this machine: that's the one the scan describes.
-    if login_account_id.is_none() && !in_container {
+    if login_account_id.is_none() && !in_container && !on_server {
         match turn_sign_in {
             Some(false) => crate::providers::cli_auth::note_sign_in_rejected(&session.tool),
             Some(true) => crate::providers::cli_auth::note_signed_in(&session.tool),

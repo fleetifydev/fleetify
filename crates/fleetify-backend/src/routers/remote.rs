@@ -329,6 +329,9 @@ async fn disconnect(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     owned(&st, &user.id, &id).await?;
+    // The agents running there stop first: their kills ride the master
+    // while it is still up.
+    crate::services::remote::run::stop_runs_on(&id).await;
     st.remote.disconnect(&id).await;
     Ok(Json(json!({ "state": st.remote.state(&id).await })))
 }

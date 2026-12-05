@@ -29,7 +29,7 @@ mod stop;
 pub use boot::reconcile_at_boot;
 pub use driver::ChatTurnDriver;
 pub use log_store::{open_log_store, runtime_db_path};
-pub(crate) use prompts::{answers_of, permission_prompt, question_prompt};
+pub(crate) use prompts::{answers_of, permission_prompt, question_prompt, without_always};
 pub use prompts::{permission_handler, question_asker, request_handler};
 pub use stop::stop_session;
 pub(crate) use stop::{stop_turn_then_session, stops_of};

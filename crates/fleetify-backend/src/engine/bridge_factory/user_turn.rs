@@ -54,8 +54,10 @@ pub(in crate::engine) async fn user_turn_bridge(
             // session; claude.rs only adds --permission-prompt-tool when a
             // handler is present.
             if !is_staff {
-                let handler =
-                    waits_on_user(&sid, permission_handler(PromptSource::Claude, &ctx.prompts));
+                let handler = waits_on_user(
+                    &sid,
+                    permission_handler(&sid, PromptSource::Claude, &ctx.prompts),
+                );
                 st.permission_registry
                     .lock()
                     .await
@@ -299,7 +301,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             if !is_staff && session.permission_mode == "default" {
                 b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                    permission_handler(&sid, PromptSource::Acp, &ctx.prompts),
                 )));
             }
             b.system_prompt = with_servers_block(b.system_prompt.take(), servers_block);
@@ -344,7 +346,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             {
                 b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Codex, &ctx.prompts),
+                    permission_handler(&sid, PromptSource::Codex, &ctx.prompts),
                 )));
             }
             // Its own questions (request_user_input), on the session's card.
@@ -388,7 +390,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             {
                 b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                    permission_handler(&sid, PromptSource::Acp, &ctx.prompts),
                 )));
             }
             AnyBridge::OpenCode(Arc::new(b))
@@ -421,7 +423,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             {
                 b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                    permission_handler(&sid, PromptSource::Acp, &ctx.prompts),
                 )));
             }
             b.system_prompt = with_servers_block(b.system_prompt.take(), servers_block);
@@ -455,7 +457,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             {
                 b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                    permission_handler(&sid, PromptSource::Acp, &ctx.prompts),
                 )));
                 // Cursor's blocking extension methods (ask_question / create_plan)
                 // surface to the renderer through the same per-session round-trip
@@ -502,7 +504,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             {
                 b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
+                    permission_handler(&sid, PromptSource::Acp, &ctx.prompts),
                 )));
             }
             AnyBridge::GrokCli(Arc::new(b))
@@ -564,6 +566,7 @@ pub(in crate::engine) async fn user_turn_bridge(
                 b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
                     permission_handler(
+                        &sid,
                         // Its prompts are translated to Claude Code's tool shapes.
                         PromptSource::Claude,
                         &ctx.prompts,
@@ -592,6 +595,7 @@ pub(in crate::engine) async fn user_turn_bridge(
                 b.permission_handler = Some(server_rule(waits_on_user(
                     &sid,
                     permission_handler(
+                        &sid,
                         // Pi's own tool names: an unknown shape always asks.
                         PromptSource::Claude,
                         &ctx.prompts,
