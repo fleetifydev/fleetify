@@ -86,6 +86,36 @@ export function onAgentResultsInjected(mgr: WSManager, sessionId: string, data: 
   }
 }
 
+/** `agent_message_injected` */
+export function onAgentMessageInjected(mgr: WSManager, sessionId: string, data: Extract<WSServerMessage, { type: "agent_message_injected" }>, store: ChatStore): void {
+  // Another agent wrote to this session with its `send_message` tool, and
+  // the backend starts the session's turn with the message: nobody typed
+  // it here. The chat shows it as that agent's message (`AgentMessageCard`),
+  // as it shows the stored one once it is fetched, and the turn streams
+  // like any other. It may come right after another turn, or start from
+  // idle.
+  mgr.touch(sessionId);
+  mgr.flushDelta(sessionId);
+  mgr.flushThinking(sessionId);
+  mgr.flushCitations(sessionId);
+  const before = useChatStore.getState().sessions[sessionId];
+  if (before && before.contentSoFar.length > 0) {
+    store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), before.contentSoFar);
+  }
+  store.addMessage(sessionId, {
+    id: data.message_id || `agent-message-${crypto.randomUUID()}`,
+    role: "user",
+    content: [{ type: "text", text: data.text }],
+    timestamp: new Date().toISOString(),
+  });
+  if (before?.isStreaming) {
+    store.continueStreaming(sessionId);
+  } else {
+    store.resetContent(sessionId);
+    store.setIsStreaming(sessionId, true);
+  }
+}
+
 /** `dispatch_result` */
 export function onDispatchResult(mgr: WSManager, sessionId: string, data: Extract<WSServerMessage, { type: "dispatch_result" }>, store: ChatStore): void {
   // Remove the pending card for this agent, replace with result card

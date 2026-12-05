@@ -59,14 +59,51 @@ export function agentResultsNote(count: number, request?: string | null): string
   return `${who} on “${short}”`;
 }
 
+/** The hidden marker on the message that hands a session a message from
+ *  another agent, sent with its `send_message` tool (the backend's
+ *  `AGENT_MESSAGE_MARKER`, written by `services::agent_messages::compose`).
+ *  Nobody typed it here: the chat shows it as that agent's. */
+export const AGENT_MESSAGE_MARKER = "[fleet:agent-message]";
+
+/** The line after the marker, which names the sender for the agent. */
+const AGENT_MESSAGE_FROM_RE = /^A message from "(.*)", another of the user's agents \(session ([^)\s]+)\)\./;
+
+/** A message from another agent, as the backend stored it. */
+export interface AgentMessage {
+  /** The sending session's id. */
+  fromId: string | null;
+  /** Its title when it sent the message. */
+  fromTitle: string;
+  /** What it wrote. */
+  body: string;
+}
+
+/** The message `text` holds when it is one from another agent; null for any
+ *  other text. */
+export function parseAgentMessage(text: string): AgentMessage | null {
+  if (!text.startsWith(AGENT_MESSAGE_MARKER)) return null;
+  const rest = text.slice(AGENT_MESSAGE_MARKER.length).replace(/^\n/, "");
+  const nl = rest.indexOf("\n");
+  const head = nl === -1 ? rest : rest.slice(0, nl);
+  const m = AGENT_MESSAGE_FROM_RE.exec(head);
+  if (!m) return { fromId: null, fromTitle: "Another agent", body: rest.trim() };
+  return {
+    fromId: m[2] ?? null,
+    fromTitle: m[1] || "Another agent",
+    body: (nl === -1 ? "" : rest.slice(nl + 1)).trim(),
+  };
+}
+
 /** Whether `m` is input Fleetify gave the agent, not something the user said:
- *  the agent histories Fleet read, or the reports of the agents a session
- *  gave work to. The chat shows each as a one-line note. */
+ *  the agent histories Fleet read, the reports of the agents a session gave
+ *  work to, or a message from another agent. The chat shows the first two
+ *  as a one-line note and the last as that agent's message. */
 export function isFleetInputMessage(m: Pick<ChatMessage, "role" | "content">): boolean {
   if (m.role !== "user") return false;
   const first = m.content.find(b => b.type === "text") as { text?: string } | undefined;
   const text = first?.text ?? "";
-  return agentHistoryCount(text) !== null || agentResultsCount(text) !== null;
+  return agentHistoryCount(text) !== null || agentResultsCount(text) !== null
+    || text.startsWith(AGENT_MESSAGE_MARKER);
 }
 
 /** The message the live chat holds for the histories Fleet read while its

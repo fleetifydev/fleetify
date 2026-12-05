@@ -22,7 +22,9 @@ use crate::bridges::claude::ClaudeBridge;
 use crate::bridges::codex::CodexBridge;
 use crate::bridges::permission::PromptSource;
 use crate::bridges::{AnyBridge, BridgeEvent};
-use crate::intelligence::{FollowUp, AGENT_HISTORY_MARKER, AGENT_RESULTS_MARKER};
+use crate::intelligence::{
+    FollowUp, AGENT_HISTORY_MARKER, AGENT_MESSAGE_MARKER, AGENT_RESULTS_MARKER,
+};
 use crate::models::session::Session;
 use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};

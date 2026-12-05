@@ -265,6 +265,9 @@ impl Conn {
                     self.writer.send(frame).await;
                     return;
                 }
+                // The user spoke here: the agents' messages to this session
+                // count from zero again.
+                crate::services::agent_messages::user_spoke(&sid);
                 self.command(&sid, &frame, Op::Send { text }).await;
             }
             kind @ ("abort"

@@ -70,6 +70,20 @@ pub(crate) async fn run_send_exchange(
             }))
             .await;
     }
+    // A message from another agent, which nobody typed here either: the
+    // chat shows it as that agent's, and replays it so to a window that
+    // attaches mid-turn.
+    if text.starts_with(AGENT_MESSAGE_MARKER) {
+        replayed.push(command_id.clone());
+        ctx.emitter
+            .emit(json!({
+                "type": "agent_message_injected",
+                "session_id": sid,
+                "message_id": command_id,
+                "text": text,
+            }))
+            .await;
+    }
     let end = loop {
         let (end, history) = run_send_flow(
             st.clone(),

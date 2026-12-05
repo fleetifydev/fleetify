@@ -11,8 +11,11 @@ import { AuthRequiredCard } from "./auth-required-card";
 import { CliLoginCard } from "./cli-login-card";
 import { SpawnFormCard } from "./spawn-form-card";
 import { ChatError } from "./chat-error";
-import { ArrowRightLeft, CheckCircle2, BookOpen, Inbox } from "lucide-react";
-import { agentHistoryCount, agentHistoryNote, agentResultsCount, agentResultsNote, agentResultsRequest } from "@/lib/agent-history";
+import { ArrowRightLeft, CheckCircle2, BookOpen, Inbox, MessagesSquare } from "lucide-react";
+import { agentHistoryCount, agentHistoryNote, agentResultsCount, agentResultsNote, agentResultsRequest, parseAgentMessage, type AgentMessage } from "@/lib/agent-history";
+import { useAppStore } from "@/stores/app-store";
+import { folderName } from "@/lib/utils";
+import { MarkdownBody } from "./message/markdown-body";
 import { CompactSummaryCard, UserMessage } from "./message/user-message";
 import { AgentReportCard, DispatchPendingCard, DispatchPermissionCard } from "./message/dispatch-cards";
 import { DispatchResultCard } from "./message/dispatch-result-card";
@@ -61,6 +64,41 @@ function AgentResultsNote({ count, request }: { count: number; request: string |
   );
 }
 
+/** A message another agent sent this session with its `send_message` tool,
+ *  as the chat shows it: the sender, then what it wrote. The sender's name
+ *  is its title now, else the one it had when it wrote. */
+function AgentMessageCard({ message }: { message: AgentMessage }) {
+  const sender = useAppStore(s => (message.fromId ? s.sessions.find(x => x.id === message.fromId) : undefined));
+  const name = sender?.title?.trim() || message.fromTitle;
+  const folder = folderName(sender?.project_path) || null;
+  return (
+    <div className="fade-in" style={{
+      margin: "4px 0 14px",
+      borderRadius: 10,
+      border: "1px solid var(--c-brd)",
+      background: "var(--c-srf)",
+      overflow: "hidden",
+    }}>
+      <div style={{
+        display: "flex", alignItems: "center", gap: 7,
+        padding: "8px 12px 7px",
+        borderBottom: "1px solid var(--c-brd)",
+        fontSize: 11.5, color: "var(--c-dim)",
+      }}>
+        <MessagesSquare size={12} strokeWidth={2} />
+        <span>Message from</span>
+        <span style={{ fontWeight: 600, color: "var(--c-high)" }}>{name}</span>
+        {folder && (
+          <span style={{ color: "var(--c-ghost)", fontFamily: "var(--font-mono)", fontSize: 11 }}>{folder}</span>
+        )}
+      </div>
+      <div style={{ padding: "9px 12px 10px", fontSize: 13, color: "var(--c-high)", lineHeight: 1.6 }}>
+        <MarkdownBody text={message.body} />
+      </div>
+    </div>
+  );
+}
+
 function MessageContentInner({ message, msgRef }: { message: ChatMessage; msgRef?: React.RefObject<HTMLDivElement | null> }) {
   if (message.role === "user") {
     const firstText = message.content.find(b => b.type === "text") as { text?: string } | undefined;
@@ -69,6 +107,8 @@ function MessageContentInner({ message, msgRef }: { message: ChatMessage; msgRef
     if (count !== null) return <AgentHistoryNote count={count} />;
     const reports = agentResultsCount(text);
     if (reports !== null) return <AgentResultsNote count={reports} request={agentResultsRequest(text)} />;
+    const fromAgent = parseAgentMessage(text);
+    if (fromAgent) return <AgentMessageCard message={fromAgent} />;
   }
   // Compact-summary card short-circuit. The backend persists the
   // summary as a normal assistant row, but the body opens with the

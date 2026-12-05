@@ -141,9 +141,10 @@ hint resolves to is then clamped like any other (below).
 
 ## Spawn and dispatch clamp
 
-An agent can start another agent (`spawn_agent`, or a spawn by Fleet) or hand one
-a task (`dispatch_to_agent`, or a dispatch by Fleet). Neither may produce an agent
-that runs with more permissions than the one that asked. Each mode has a **rank**, set per
+An agent can start another agent (`spawn_agent`, or a spawn by Fleet), hand one
+a task (`dispatch_to_agent`, or a dispatch by Fleet) or send one a message
+(`send_message`, which starts the other agent's turn). None of them may make an agent
+that runs with more permissions than the one that asked act. Each mode has a **rank**, set per
 provider in `capabilities.rs` (`PermMode::rank`, `permission_rank`), by what that provider's
 bridge does with it:
 

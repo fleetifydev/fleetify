@@ -7,7 +7,7 @@ import { onInit, onAvailableModelsUpdate, onSlashCommandsUpdate, onMessageDelta,
 import { onSubagentStart, onSubagentProgress, onSubagentEnd, onToolStart, onToolUpdate, onToolEnd } from "./ws/events/tools";
 import { onEnv, onTurnStats, onLive, onRouted, onContext, onUsage, onCost } from "./ws/events/usage";
 import { onDispatchAck, onSpawnForm, onDispatchProgress, onDispatchStream } from "./ws/events/fleet-dispatch";
-import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
+import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onAgentMessageInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
 import { onToolPermissionRequest, onCursorAskQuestion, onCursorCreatePlan, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
 import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompactionStatus, onCompactionDone } from "./ws/events/compaction";
 import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
@@ -628,6 +628,9 @@ export class WSManager {
         break;
       case "agent_results_injected":
         onAgentResultsInjected(this, sessionId, data, store);
+        break;
+      case "agent_message_injected":
+        onAgentMessageInjected(this, sessionId, data, store);
         break;
       case "dispatch_result":
         onDispatchResult(this, sessionId, data, store);

@@ -30,6 +30,7 @@ use axum::Router;
 
 use self::fleet_ops::{dispatch, spawn};
 use self::memory::{memory_create, memory_list};
+use self::messages::{agents_list, message_send};
 use self::permission_mcp::{mcp_permission_get, mcp_permission_post, permission_prompt};
 use self::shell_ops::{
     http_accounts, providers_reload, providers_warm_health, routing_reload, routing_test,
@@ -42,6 +43,7 @@ pub fn router() -> Router<AppState> {
     // Mounted at `/api/internal` by `http::app`; this router just
     // adds the leaf routes so the final paths are
     // `POST /api/internal/dispatch`,
+    // `GET /api/internal/agents`, `POST /api/internal/message`,
     // `GET`/`POST /api/internal/memory`,
     // `POST /api/internal/permission_prompt`,
     // `POST /api/internal/routing/reload`, and
@@ -49,6 +51,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/dispatch", post(dispatch))
         .route("/spawn", post(spawn))
+        .route("/agents", get(agents_list))
+        .route("/message", post(message_send))
         .route("/memory", get(memory_list).post(memory_create))
         .route("/permission_prompt", post(permission_prompt))
         // In-process MCP-over-HTTP permission server. Claude connects here as
@@ -105,6 +109,7 @@ async fn caller_session(st: &AppState, caller_session_id: &str) -> Result<Sessio
 
 mod fleet_ops;
 mod memory;
+mod messages;
 mod permission_mcp;
 mod shell_ops;
 

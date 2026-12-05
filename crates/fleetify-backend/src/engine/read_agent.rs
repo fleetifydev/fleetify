@@ -61,6 +61,7 @@ pub(super) fn starts_a_request(text: &str) -> bool {
     ![
         AGENT_HISTORY_MARKER,
         AGENT_RESULTS_MARKER,
+        AGENT_MESSAGE_MARKER,
         COMPACTION_MARKER,
         AUTO_INTRO_MARKER,
         ENHANCE_MARKER,

@@ -48,9 +48,14 @@ pub(super) async fn run_send_flow(
     let (mut text, persist_user) = unwrap_hidden_markers(user_text);
     // The follow-ups with agent histories and with the reports of the agents
     // the session gave work to are stored with their marker, for the
-    // renderer to show as one line; the agent gets them without.
+    // renderer to show as one line; the agent gets them without. So is a
+    // message from another agent, which the renderer shows as that agent's.
     let stored_text = text.clone();
-    for marker in [AGENT_HISTORY_MARKER, AGENT_RESULTS_MARKER] {
+    for marker in [
+        AGENT_HISTORY_MARKER,
+        AGENT_RESULTS_MARKER,
+        AGENT_MESSAGE_MARKER,
+    ] {
         if let Some(rest) = text.strip_prefix(marker) {
             text = rest.trim_start_matches('\n').to_string();
         }
