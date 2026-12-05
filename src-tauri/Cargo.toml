@@ -74,7 +74,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 # on-device Whisper engine (whisper.cpp via whisper-rs, optional) +
 # WAV decode for local engine (hound, optional). cpal uses WASAPI on
 # Windows (no extra system deps); ALSA/PulseAudio headers needed on Linux.
-cpal = "0.15"
+cpal = "0.18"
 whisper-rs = { version = "0.16.0", optional = true }
 hound = { version = "3.5.1", optional = true }
 
