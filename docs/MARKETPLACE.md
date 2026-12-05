@@ -71,7 +71,7 @@ never half-applies a plugin.
 
 ## 3. The provider registry — where each agent reads its components
 
-`services/plugins/providers.rs` is the single source of truth. Homes are **not**
+`services/extensions/plugins/providers.rs` is the single source of truth. Homes are **not**
 naive `~/.{id}`:
 
 | id | home | skills | command/prompt | sub-agents | hooks |
@@ -140,7 +140,7 @@ POST /api/plugins/{id}/uninstall
      (and their stored sign-ins) → rm the install dir
 ```
 
-**What the user was shown.** `services/plugins/inventory.rs` reads a plugin's
+**What the user was shown.** `services/extensions/plugins/inventory.rs` reads a plugin's
 real inventory from its files (MCP servers with their commands, URLs, the
 settings that name a command an agent runs for them such as `headersHelper`, and
 the names of their env vars, headers and sign-in settings; hooks, commands, skills,
@@ -213,7 +213,7 @@ Four agents register hooks by **merging into a user's live config** rather than
 a standalone file: Claude (`settings.json`), Kimi (`config.toml`), Cursor and
 agy (`hooks.json`). `providers::hook_strategy` already classifies these as
 `MergeJson` / `MergeToml`. Library hook items already merge into them, with a
-recorded, reversible merge (`services/plugins/hook_merge.rs`, see
+recorded, reversible merge (`services/extensions/plugins/hook_merge.rs`, see
 [`LIBRARY.md`](LIBRARY.md) §7), but the plugin materializer still skips them.
 Wiring plugin installs into the merger is the next step — it needs: backup the
 target → inject **namespaced** entries → parse-fail-skip (never corrupt) →

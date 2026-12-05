@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The icon's two marks, white and dark, at 32 px: scripts/icons.mjs makes
-/// them from public/logo-mark-light.svg and public/logo-mark-dark.svg.
+/// them from ui/public/logo-mark-light.svg and ui/public/logo-mark-dark.svg.
 /// Windows draws the icon at 16 to 24 px on most screens, and a 32 px image
 /// scales down to that more cleanly than the 256 px taskbar glyphs.
 const TRAY_LIGHT_PNG: &[u8] = include_bytes!("../../icons/tray-mark-light.png");

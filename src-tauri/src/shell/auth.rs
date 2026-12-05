@@ -1,5 +1,4 @@
-//! OAuth2 Authorization-Code + PKCE(S256) against the Fleetify IdP —
-//! faithful port of `frontend/electron/fleetify-auth.cjs`. Refresh token
+//! OAuth2 Authorization-Code + PKCE(S256) against the Fleetify IdP. Refresh token
 //! lives in the OS keychain (service "Fleetify"); access tokens are cached
 //! in-process. Dev/prod URL gating mirrors `app.isPackaged` via the build
 //! profile (release ⇒ prod pinned; debug ⇒ env-overridable).
@@ -519,8 +518,8 @@ async fn refresh_if_needed(force: bool) -> Result<Tokens, AuthError> {
 }
 
 /// `sub` from the cached/fetched OIDC userinfo. Cached after first
-/// success in `cached_uid()`; cleared on sign_out (parity with the
-/// Electron `auth.getUserId()` used as the GitHub-link keychain key).
+/// success in `cached_uid()`; cleared on sign_out. It is the GitHub-link
+/// keychain key.
 pub async fn get_user_id() -> Option<String> {
     if is_no_auth() {
         return Some(NOAUTH_SUB.to_string());
@@ -790,7 +789,7 @@ mod tests {
     }
 
     /// The renderer raises its keychain warning banner on exactly this
-    /// payload (`src/lib/auth-events.ts`).
+    /// payload (`ui/src/lib/auth-events.ts`).
     #[test]
     fn keychain_failure_event_is_the_payload_the_renderer_handles() {
         assert_eq!(

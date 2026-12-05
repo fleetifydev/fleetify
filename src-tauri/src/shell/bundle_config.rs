@@ -35,10 +35,10 @@ fn base() -> Value {
 #[test]
 fn the_bundle_ships_the_licences_and_notice() {
     // Every bundle carries, in a `legal` folder of its resources, Fleetify's
-    // licence and the NOTICE file, which both carry its `Required Notice:`
-    // line, and the texts of the licences earlier code came under: the Apache
-    // License 2.0, the MIT License and FSL-1.1-ALv2 ask a redistribution to
-    // carry them with that code.
+    // licence and the NOTICE file, which both carry its copyright notice, and
+    // the texts of the licences earlier code came under: the Apache License
+    // 2.0, the MIT License and FSL-1.1-ALv2 ask a redistribution to carry them
+    // with that code.
     let resources = &base()["bundle"]["resources"];
     assert_eq!(
         resources,

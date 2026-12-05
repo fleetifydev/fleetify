@@ -106,6 +106,21 @@ impl StderrTail {
     }
 }
 
+/// Read `stderr` line by line in the background, handing each line to `log`,
+/// so an agent that writes a lot there never blocks on a full pipe. The drain
+/// stops at the end of the stream, or at a line that isn't UTF-8.
+pub fn drain_lines<R>(stderr: R, log: impl Fn(&str) + Send + 'static)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            log(&line);
+        }
+    });
+}
+
 fn pick_reason<'a>(lines: impl Iterator<Item = &'a str> + Clone) -> Option<String> {
     lines
         .clone()
@@ -227,6 +242,55 @@ mod tests {
             .explain(anyhow::anyhow!("Pi exited"), "Pi exited")
             .await;
         assert_eq!(e.to_string(), "fatal: the real reason");
+    }
+
+    /// An agent that writes far more stderr than a pipe holds must never
+    /// block on it: every line is read, in order, while it writes.
+    #[tokio::test]
+    async fn a_chatty_agent_never_blocks_on_its_stderr() {
+        use tokio::io::AsyncWriteExt;
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (mut w, r) = tokio::io::duplex(64);
+        let sink = seen.clone();
+        drain_lines(r, move |line| {
+            sink.lock().unwrap().push(line.to_string());
+        });
+        let write_all = async {
+            for i in 0..2000 {
+                w.write_all(format!("line {i}\n").as_bytes()).await.unwrap();
+            }
+            drop(w);
+        };
+        tokio::time::timeout(Duration::from_secs(10), write_all)
+            .await
+            .expect("the writer blocked on a full stderr pipe");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while seen.lock().unwrap().len() < 2000 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2000);
+        assert_eq!(seen[0], "line 0");
+        assert_eq!(seen[1999], "line 1999");
+    }
+
+    /// The line drain stops at a line that isn't UTF-8, as the per-agent
+    /// loops it replaced did.
+    #[tokio::test]
+    async fn the_line_drain_stops_at_a_line_that_is_not_utf8() {
+        use tokio::io::AsyncWriteExt;
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (mut w, r) = tokio::io::duplex(256);
+        let sink = seen.clone();
+        drain_lines(r, move |line| {
+            sink.lock().unwrap().push(line.to_string());
+        });
+        w.write_all(b"first\nbad \xff\xfe bytes\nlast\n")
+            .await
+            .unwrap();
+        drop(w);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(*seen.lock().unwrap(), vec!["first".to_string()]);
     }
 
     #[tokio::test]

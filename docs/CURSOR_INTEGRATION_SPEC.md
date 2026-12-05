@@ -248,25 +248,25 @@ of `PermissionSession` but resolving with an arbitrary `serde_json::Value`
 Catalog-driven, so the Settings tile + agent card + composer picker render
 automatically (using the already-present `CursorLogo`). Required edits:
 
-**5.8 `src/types/session.ts`** — add `| "cursor"` to the `AgentTool` union.
+**5.8 `ui/src/types/session.ts`** — add `| "cursor"` to the `AgentTool` union.
 
-**5.9 `src/components/chat/session-toolbar.tsx`** — live-model agent, so broaden
+**5.9 `ui/src/components/chat/session-toolbar.tsx`** — live-model agent, so broaden
 the three hardcoded `"opencode"` gates (~`:367`/`:668`/`:675`) and the
 `dynamicCliModels` builder key (~`:366`) to include `"cursor"` (so model/mode
 switches call `switchModel`/`switchConfig`, not just PATCH the session).
 
-**5.10 `src/lib/picker-groups.ts`** — add `cursor: "Cursor CLI"` to
+**5.10 `ui/src/lib/picker-groups.ts`** — add `cursor: "Cursor CLI"` to
 `CLI_FALLBACK_LABELS` (blank-rail fallback; models arrive live so `CLI_MODELS`
 is optional). Update the explicit-id expectations in `picker-groups.test.ts`.
 
-**5.11 Cursor extension UI** — `src/services/ws-manager.ts` + `src/stores/chat-store.ts`
-+ `src/types/chat.ts`: store `cursor_ask_question` / `cursor_create_plan` events
+**5.11 Cursor extension UI** — `ui/src/services/ws-manager.ts` + `ui/src/stores/chat-store.ts`
++ `ui/src/types/chat.ts`: store `cursor_ask_question` / `cursor_create_plan` events
 per session + add `sendQuestionResponse` / `sendPlanResponse`. Two new renderer
 cards modeled on the existing permission dialog + plan-mode cards: a
 **multiple-choice question card** (honors `allowMultiple`) and a **plan-approval
 card** (markdown + todos/phases + Accept/Reject).
 
-**5.12 `src/components/ui/__tests__/provider-logo.test.tsx`** — add a Cursor
+**5.12 `ui/src/components/ui/__tests__/provider-logo.test.tsx`** — add a Cursor
 icon assertion. (Do NOT touch `provider-logo.tsx` — `CursorLogo` + `case "cursor"`
 + `providerName.cursor` already exist; re-adding is a TS/lint error.)
 

@@ -1,4 +1,4 @@
-//! Real-time `.git/HEAD` watcher = the Electron `git:watchHead` IPC.
+//! Real-time `.git/HEAD` watcher behind the `git_watch_head` command.
 //!
 //! Each subscriber picks a unique `key` (typically
 //! `"branchstrip:<folder>"`); `watch(folder, key)` is idempotent for the
@@ -9,8 +9,7 @@
 //! `<repo>/.git/worktrees/<name>/HEAD`).
 //!
 //! `notify-debouncer-mini` collapses the double-write `git checkout`
-//! produces into a single UI event (200 ms window is faithful with the
-//! Electron version's `fs.watch` semantics, which already coalesces).
+//! produces into a single UI event (200 ms window).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -107,7 +106,7 @@ pub async fn watch(app: AppHandle, folder: &str, key: &str) -> serde_json::Value
 }
 
 /// Stop watching the subscriber identified by `key`. Always returns
-/// `{ ok: true }` (matching the Electron contract — quiet by design).
+/// `{ ok: true }` (quiet by design).
 pub fn unwatch(key: &str) -> serde_json::Value {
     if !key.is_empty() {
         let _ = watchers().lock().unwrap().remove(key);

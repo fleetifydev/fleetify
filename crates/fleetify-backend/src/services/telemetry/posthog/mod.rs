@@ -99,7 +99,7 @@ pub fn project_key() -> Option<String> {
 }
 
 /// The default PostHog host: PostHog Cloud's EU region. The renderer
-/// keeps the same default in `src/lib/posthog.ts`.
+/// keeps the same default in `ui/src/lib/posthog.ts`.
 pub const DEFAULT_HOST: &str = "https://eu.i.posthog.com";
 
 /// PostHog host: `POSTHOG_HOST` from the process environment at call

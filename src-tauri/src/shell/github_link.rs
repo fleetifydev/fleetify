@@ -1,4 +1,4 @@
-//! GitHub link manager = the Electron `github-link.cjs`.
+//! GitHub link manager.
 //!
 //! Per-Fleetify-user OAuth fallback for PR creation when the `gh` CLI
 //! isn't on the machine. Keychain entries are scoped to the current
@@ -16,7 +16,7 @@
 //!   - events: `github-link-changed { link }`,
 //!     `github-link-browser-fallback { url }`
 //!
-//! Faithful with the Electron flow: ping `/api/integrations/github/
+//! The flow: ping `/api/integrations/github/
 //! link/{begin,poll,refresh}` on the Fleetify cloud, supersede earlier
 //! beginOAuth attempts via an AbortHandle, copy-URL fallback if the
 //! browser can't launch, and stable per-device id at
@@ -156,7 +156,7 @@ pub fn public_link(link: &Value) -> Value {
     link
 }
 
-// ── Broadcast (Tauri emit ≡ Electron broadcastLinkChanged) ────────
+// ── Broadcast ─────────────────────────────────────────────────────
 fn broadcast_link_changed(app: &AppHandle, link: Option<&Value>) {
     let _ = app.emit(
         "github-link-changed",
@@ -889,10 +889,10 @@ pub async fn list_repos(app: AppHandle) -> Value {
     json!({ "ok": false, "code": "NOT_CONNECTED" })
 }
 
-// Tiny percent-encoder for the poll state param. Faithful with
-// encodeURIComponent's safe set (A–Z, a–z, 0–9, `-._~`). Avoids pulling
-// the full `urlencoding` crate.
-fn urlencoding_minimal(s: &str) -> String {
+// Tiny percent-encoder for the poll state param and the GitHub REST query
+// values (github_pr). Keeps encodeURIComponent's safe set (A–Z, a–z, 0–9,
+// `-._~`). Avoids pulling the full `urlencoding` crate.
+pub(crate) fn urlencoding_minimal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         let safe = matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~');

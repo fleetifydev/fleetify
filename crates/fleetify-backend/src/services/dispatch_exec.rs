@@ -1,9 +1,6 @@
 //! Shared dispatch *execution* core — the resolve + guard + spawn path used by
 //! both the loopback `/api/internal/dispatch` endpoint and the Fleet Hub
-//! delegation batches (`services::fleet_delegate`).
-//!
-//! NB: `services::dispatch` (no `_exec`) owns the `[[DISPATCH:…]]` *token
-//! grammar*; this module owns the *execution*. Keep them separate.
+//! delegation batches.
 //!
 //! `dispatch_one` is a faithful extraction of the body of
 //! `routers::internal::dispatch` (everything after the loopback-secret check):
@@ -17,9 +14,9 @@
 use serde::Serialize;
 use tokio::task::JoinHandle;
 
+use crate::app_state::AppState;
+use crate::intelligence::{MissionId, TeamMember};
 use crate::models::session::Session;
-use crate::routers::AppState;
-use crate::services::fleet_mission;
 
 /// What this task is — a target reference (UUID or title) plus the verbatim task.
 pub struct DispatchSpec {
@@ -28,7 +25,7 @@ pub struct DispatchSpec {
 }
 
 /// Terminal result of a single dispatched task, read back from the persisted
-/// `dispatch_result` message after the run completes. Used by fleet_delegate to
+/// `dispatch_result` message after the run completes. Used by the Fleet Hub's batches to
 /// record a batch dispatch's outcome without touching the dispatch engine.
 #[derive(Debug, Clone, Serialize)]
 pub struct DispatchOutcome {
@@ -37,7 +34,7 @@ pub struct DispatchOutcome {
 }
 
 /// Why a dispatch could not be started. Maps to `ApiError` at the internal
-/// endpoint and to a `Failed` batch dispatch in fleet_delegate.
+/// endpoint and to a `Failed` batch dispatch of the Fleet Hub's.
 #[derive(Debug)]
 pub enum DispatchError {
     CallerNotFound,
@@ -74,17 +71,16 @@ pub async fn dispatch_one(
 }
 
 /// [`dispatch_one`] for one task of several the caller gives out at once
-/// for one request (a Fleet Hub batch), `mission`: a task from Fleet names
-/// `team`, the agents on the others, in its briefing
-/// (`fleet_mission::briefing`). Without a mission, the task belongs to the
-/// one of the turn the caller runs now, if any.
+/// for one request (a Fleet Hub batch), `mission`: its briefing may name
+/// `team`, the agents on the others. Without a mission, the task belongs to
+/// the request of the turn the caller runs now, if any.
 pub async fn dispatch_one_in_team(
     st: &AppState,
     caller_session_id: &str,
     spec: &DispatchSpec,
     requester: Requester,
-    team: &[fleet_mission::Member],
-    mission: Option<u64>,
+    team: &[TeamMember],
+    mission: Option<MissionId>,
 ) -> Result<(Session, JoinHandle<()>), DispatchError> {
     let caller = caller_session_id.trim();
     let agent_ref = spec.agent_ref.trim();
@@ -127,23 +123,12 @@ pub async fn dispatch_one_in_team(
         return Err(DispatchError::DepthExceeded(caller_chain.len()));
     }
 
-    // What the target is given: the task, and whom it works with. A task
-    // from Fleet carries the team briefing; one from another agent says its
-    // report goes back to that agent (`fleet_mission`).
-    let mission = mission.or_else(|| fleet_mission::turn_mission(caller));
-    let given = if fleet_mission::is_staff(&caller_row) {
-        let team = fleet_mission::team_with(mission, team.to_vec());
-        let me = fleet_mission::Member::of(&target, task);
-        let request = fleet_mission::request_of(mission);
-        let neighbours =
-            fleet_mission::neighbours(mission, caller_row.user_id.as_deref(), &target.project_path);
-        format!(
-            "{task}{}",
-            fleet_mission::briefing(request.as_deref(), &me, &team, &neighbours)
-        )
-    } else {
-        format!("{task}{}", fleet_mission::caller_note(&caller_row.title))
-    };
+    // What the target is given: the task, with its briefing, and the
+    // request it belongs to.
+    let briefed = st
+        .intelligence
+        .brief_task(&caller_row, &target, task, team, mission);
+    let given = briefed.given;
 
     // Persist the task on the target so its own chat reads like the user typed it.
     // Its id goes along with the run, which takes the message back if the
@@ -178,13 +163,13 @@ pub async fn dispatch_one_in_team(
     )
     .await;
 
-    if let Some(m) = mission {
-        fleet_mission::expect(caller, &given, m);
+    if let Some(m) = briefed.mission {
+        st.intelligence.expect_task(caller, &given, m);
     }
     let pool = st.auth.pool.clone();
     let sm = st.sm;
     let rt = st.session_rt.clone();
-    let run = crate::routers::chat::DispatchRun {
+    let run = crate::engine::DispatchRun {
         caller_sid: caller.to_string(),
         target: target.clone(),
         task: given,
@@ -195,7 +180,7 @@ pub async fn dispatch_one_in_team(
     };
     sm.set_dispatch_chain(&target.id, target_chain);
     let join = tokio::spawn(async move {
-        crate::routers::chat::run_dispatched_task_internal(pool, sm, rt, run).await;
+        crate::engine::run_dispatched_task_internal(pool, sm, rt, run).await;
     });
     Ok((target, join))
 }

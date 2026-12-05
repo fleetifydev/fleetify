@@ -1,66 +1,85 @@
 # Licensing
 
 Fleetify is source-available under the
-[PolyForm Noncommercial License 1.0.0](../LICENSE)
-(PolyForm-Noncommercial-1.0.0). Its licensors are Doruk Özgen, Hakan
-Karapınar and Ömer Arslan, Fleetify's founders. This page explains what that means in plain
+[Functional Source License, Version 1.1, ALv2 Future License](../LICENSE)
+(FSL-1.1-ALv2). Its licensors are Doruk Özgen, Hakan Karapınar and Ömer
+Arslan, Fleetify's founders. This page explains what that means in plain
 language. It is not legal advice, and where it and the [LICENSE](../LICENSE)
 file differ, the LICENSE file is what counts.
 
 ## The short version
 
-- Anyone can read the code, build it, change it and share it, for a
-  noncommercial purpose.
+- Anyone can read the code, build it, change it and share it.
+- You can use it for any purpose except a Competing Use. A Competing Use is
+  making Fleetify, or a modified version of it, available as a commercial
+  product or service that substitutes for Fleetify, or that offers
+  substantially similar functionality. Using it for your own work, inside
+  your company, for education or for research is not a Competing Use.
+- Each version becomes available under the Apache License 2.0 on the second
+  anniversary of the date it was made available, with no further conditions.
+- Fleetify's intelligence is closed source. The Fleet orchestration and the
+  Auto routing that the official Fleetify app adds to this code are not part
+  of this repository and are not under this licence: see
+  [What is not in this repository](#what-is-not-in-this-repository).
 - Individuals and small businesses can use the official Fleetify app free
   for their own internal work. The
   [Terms of Service](https://fleetify.dev/legal/terms) grant this, separately
   from the licence: see [Free use of the official app](#free-use-of-the-official-app).
-- Every other commercial use needs a commercial licence from the licensors:
-  write to [sales@fleetify.dev](mailto:sales@fleetify.dev).
-- Only Fleetify's licensors may sell Fleetify or otherwise exploit it
-  commercially. Nobody else may sell or resell it, sublicense it for a fee,
-  host it for others, or build a competing product from it.
+- Use of the official app beyond that, and any use the licence doesn't
+  permit, needs a commercial licence from the licensors: write to
+  [sales@fleetify.dev](mailto:sales@fleetify.dev).
 - Company features, such as Cloud Agents, are paid in any case.
-- Earlier versions keep the licence they were published under: up to and
-  including 0.4.0, the Apache License 2.0; from 1 December 2026 until this
-  change, the Functional Source License (FSL-1.1-ALv2).
+- Earlier versions keep the licence they were published under: see
+  [Earlier versions](#earlier-versions).
 
 ## Is Fleetify open source?
 
 No. An open source licence lets anyone use the code for any purpose, and the
-PolyForm Noncommercial License allows noncommercial purposes only. Fleetify
-is source-available instead: the code is public, and you can read, change and
-share it within the licence's terms.
+FSL doesn't: it keeps one thing back, building a competing product from the
+code. Fleetify is source-available instead: the code is public, and you can
+read, change and share it within the licence's terms. The Apache License 2.0
+that each version converts to after two years is an open source licence.
 
 ## What the licence allows
 
-The licence lets you use, change and share Fleetify for any noncommercial
-purpose. It names these as permitted purposes:
+The licence lets you use, copy, change, create derivative works from, publicly
+perform, publicly display and redistribute the code for any Permitted Purpose,
+which is any purpose other than a Competing Use. It names these as permitted:
 
-- **Personal use** for research, experiment and testing for the benefit of
-  public knowledge, personal study, private entertainment, hobby projects,
-  amateur pursuits or religious observance, without any anticipated
-  commercial application.
-- **Use by noncommercial organizations:** a charitable organization, an
-  educational institution, a public research organization, a public safety or
-  health organization, an environmental protection organization or a
-  government institution, however it is funded.
+- **Internal use.** Run Fleetify, or a version you built, for your own work,
+  at any size of company.
+- **Non-commercial education and research.**
+- **Professional services** that you provide to others who are licensed under
+  the same terms, such as helping a team set Fleetify up.
 
 Within those purposes you can:
 
 - **Change it.** Build Fleetify from source, modify it, and run your modified
   version.
 - **Share it.** Give copies, with or without your changes, to others. Anyone
-  who gets a copy from you must also get the licence, or its URL, and the
-  `Required Notice:` line at the top of the LICENSE file. A modified version
-  you distribute needs its own name and logo: see
-  [TRADEMARKS.md](../TRADEMARKS.md).
+  who gets a copy from you must also get the licence, or a link to it, and the
+  copyright notices in it. A modified version you distribute needs its own
+  name and logo: see [TRADEMARKS.md](../TRADEMARKS.md).
 - **Contribute.** Fork the repository, change it and send pull requests: see
   [CONTRIBUTING.md](../CONTRIBUTING.md).
 
+The licence also gives a patent licence for what your permitted use needs; it
+ends if you sue anyone claiming the code infringes a patent.
+
+## What is not in this repository
+
+Fleetify's intelligence is closed source. That is the Fleet orchestration
+and the Auto routing that the official Fleetify app adds to the code in this
+repository. They are not published and not under this licence; the official
+app is under the [Terms of Service](https://fleetify.dev/legal/terms).
+
+A build made from this repository runs every agent, provider and tool:
+sessions, worktrees, terminals, Library and Routines. Fleet and Auto routing
+come with the official app, and the Fleet panel points to it.
+
 ## Free use of the official app
 
-The licence alone doesn't cover commercial work. The
+The licence alone doesn't cover the official app's closed parts. The
 [Terms of Service](https://fleetify.dev/legal/terms) add a separate grant for
 the official Fleetify app: individuals, and businesses with fewer than 100
 people (employees and contractors) and less than 1,000,000 USD in revenue in
@@ -69,22 +88,20 @@ work.
 
 The grant covers the official builds that Fleetify publishes, as the Terms
 define them. It doesn't cover a build you make from source or a modified
-version: for commercial work, those are under the licence alone. Where this
-page and the Terms differ, the Terms are what count.
+version: those are under the licence alone. Where this page and the Terms
+differ, the Terms are what count.
 
 ## What needs a commercial licence
 
 Without a commercial licence from the licensors, you can't:
 
-- use Fleetify for commercial work, unless the Terms' free-use grant covers
-  you: a business with 100 or more people, or 1,000,000 USD or more in
-  revenue in the prior year, needs a licence for its internal use too;
-- sell or resell Fleetify, or a modified version of it, or sublicense it for
-  a fee;
-- host Fleetify, or a modified version of it, for others, or offer it as a
-  managed service;
-- build Fleetify, or part of its code, into a product or service you offer,
-  or a competing product.
+- use the official app beyond the Terms' free-use grant: a business with 100
+  or more people, or 1,000,000 USD or more in revenue in the prior year,
+  needs a licence for its use of the official app too;
+- sell or host Fleetify, or a modified version of it, as a commercial product
+  or service that substitutes for Fleetify or offers substantially similar
+  functionality;
+- build Fleetify, or part of its code, into a competing product or service.
 
 Company features, such as Cloud Agents, are paid in any case, whatever the
 size of the company.
@@ -95,8 +112,7 @@ you start: see [Commercial licences](#commercial-licences).
 ## What the licence doesn't cover
 
 - **What you make with Fleetify.** The licence covers Fleetify's own code, not
-  the software you build with it or what your agents produce. Whether your use
-  of Fleetify itself is allowed is a separate question, answered above.
+  the software you build with it or what your agents produce.
 - **Your plugins and integrations.** Plugins, MCP servers, agent templates
   and integrations that work with Fleetify, and don't copy its code, are your
   own work, under the licence you choose.
@@ -107,14 +123,21 @@ you start: see [Commercial licences](#commercial-licences).
 
 ## Earlier versions
 
-Everything Fleetify published before the change to the PolyForm
-Noncommercial License keeps the licence it was published under:
+Everything Fleetify published before the change to FSL-1.1-ALv2 in its
+current form keeps the licence it was published under:
 
-- **From 1 December 2026 until this change,** the repository carried the
+- **From 1 December 2026 until the change to the PolyForm Noncommercial
+  License 1.0.0,** the repository carried the
   [Functional Source License, Version 1.1, ALv2 Future License](../LICENSES/FSL-1.1-ALv2.txt)
-  (FSL-1.1-ALv2). The code published in that time remains available under it,
-  and each such version becomes available under the Apache License 2.0 on the
-  second anniversary of the date it was made available.
+  (FSL-1.1-ALv2), with the notice "Copyright 2026 The Fleetify Authors". The
+  code published in that time remains available under it, and each such
+  version becomes available under the Apache License 2.0 on the second
+  anniversary of the date it was made available.
+- **For a short time after that,** the repository carried the PolyForm
+  Noncommercial License 1.0.0, which allows noncommercial purposes only. The
+  code published under it remains available under it. Its text is at
+  [polyformproject.org](https://polyformproject.org/licenses/noncommercial/1.0.0)
+  and in the repository's git history.
 - **Up to and including 0.4.0:** releases v0.2.0 to v0.4.0, and the repository
   from 18 November 2026 until 1 December 2026, came under the Apache License
   2.0 and remain available under it, forever. So does the code contributed
@@ -123,8 +146,8 @@ Noncommercial License keeps the licence it was published under:
 - **From 21 June to 18 November 2026,** the repository carried the MIT License.
   [LICENSES/MIT.txt](../LICENSES/MIT.txt) holds it, with its notice.
 
-Every bundle carries these three texts in its `legal` folder, with the LICENSE
-and NOTICE files.
+Every bundle carries the Apache, MIT and FSL texts in its `legal` folder, with
+the LICENSE and NOTICE files.
 
 ## Contributions
 
@@ -137,15 +160,15 @@ licence agreement (CLA) before they are merged. The CLA is being prepared.
 
 ## Who offers the licence
 
-Fleetify's licensors are Doruk Özgen, Hakan Karapınar and Ömer Arslan, its three founders and
-maintainers (see [CONTRIBUTING.md](../CONTRIBUTING.md#maintainers)). The
-`Required Notice:` line at the top of the LICENSE file names them.
+Fleetify's licensors are Doruk Özgen, Hakan Karapınar and Ömer Arslan, its
+three founders and maintainers (see
+[CONTRIBUTING.md](../CONTRIBUTING.md#maintainers)). The copyright notice at the
+top of the LICENSE file names them.
 
 ## Commercial licences
 
-For a use the licence and the Terms don't cover, such as using Fleetify at a
-larger company, building it into a product or offering it as a service, or to
-ask whether a use is allowed, write to
+For a use the licence and the Terms don't cover, such as using the official
+app at a larger company, or to ask whether a use is allowed, write to
 [sales@fleetify.dev](mailto:sales@fleetify.dev).
 
 ## The account and the cloud service
@@ -155,9 +178,7 @@ with, and the fleetify.dev services behind it, are governed by the
 [Terms of Service](https://fleetify.dev/legal/terms) and the
 [Privacy Policy](https://fleetify.dev/legal/privacy).
 
-## More about PolyForm
+## More about the FSL
 
-The PolyForm Noncommercial License is a standard licence, published by the
-PolyForm Project at
-[polyformproject.org](https://polyformproject.org/licenses/noncommercial/1.0.0).
-Its SPDX identifier is `PolyForm-Noncommercial-1.0.0`.
+The Functional Source License is a standard licence, published at
+[fsl.software](https://fsl.software). Its SPDX identifier is `FSL-1.1-ALv2`.

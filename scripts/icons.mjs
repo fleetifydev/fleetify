@@ -6,8 +6,8 @@
 // icon grid (an 824 px body on the 1024 px canvas). It also makes the Windows
 // notification-area icon's two marks, tray-mark-light.png (white, for a dark
 // taskbar) and tray-mark-dark.png, at 32 px, which Windows scales down to the
-// notification area's 16 to 24 px, from public/logo-mark-light.svg and
-// public/logo-mark-dark.svg. The taskbar glyphs, logo-mark-light.png and
+// notification area's 16 to 24 px, from ui/public/logo-mark-light.svg and
+// ui/public/logo-mark-dark.svg. The taskbar glyphs, logo-mark-light.png and
 // logo-mark-dark.png, aren't generated here.
 //
 //   npm run icons
@@ -44,10 +44,10 @@ try {
 for (const mark of ["light", "dark"]) {
   const tray = mkdtempSync(join(tmpdir(), "fleetify-tray-"));
   try {
-    tauriIcon(join(root, "public", `logo-mark-${mark}.svg`), tray, ["--png", "32"]);
+    tauriIcon(join(root, "ui", "public", `logo-mark-${mark}.svg`), tray, ["--png", "32"]);
     copyFileSync(join(tray, "32x32.png"), join(icons, `tray-mark-${mark}.png`));
   } finally {
     rmSync(tray, { recursive: true, force: true });
   }
 }
-console.log("icons: regenerated src-tauri/icons from src-tauri/icons/source and public/logo-mark-*.svg");
+console.log("icons: regenerated src-tauri/icons from src-tauri/icons/source and ui/public/logo-mark-*.svg");

@@ -36,14 +36,15 @@ plus cloud HTTP model providers (OpenAI, OpenRouter, …).
 | `crates/dispatch-mcp` | bin `fleet-dispatch-mcp` | stdio MCP: `dispatch_to_agent` |
 | `crates/reveng-mcp` | bin `fleet-reveng-mcp` | stdio MCP: `fetch_url` + `discover_assets` + … |
 | `crates/browser-mcp` | bin `fleet-browser-mcp` | stdio MCP: `navigate` + `read_page` + `click` + … on the backend's shared headless browser (Chromium starts on first use) |
+| `crates/mcp-stdio` | library | what the four MCP sidecars share: the stdio JSON-RPC loop, and the backend's address and internal secret from their environment |
 | `crates/fleet-wipe` | bin `fleet-wipe` | development helper: removes Fleetify's entries from the OS credential store (`npm run wipe` calls it on Linux); not bundled |
 | `src-tauri` | bin `fleetify-app` | Tauri shell; embeds the backend (incl. the in-process permission MCP, served over HTTP — no sidecar) |
 
 The installers ship the four `fleet-*-mcp` sidecars next to `fleetify-app`
 (`bundle.externalBin` in `src-tauri/tauri.conf.json`).
 
-`src/` is the React + Vite renderer. State lives in Zustand stores
-(`src/stores/*`); the WebSocket client is `src/services/ws-manager.ts`.
+`ui/src/` is the React + Vite renderer. State lives in Zustand stores
+(`ui/src/stores/*`); the WebSocket client is `ui/src/services/ws-manager.ts`.
 
 ---
 
@@ -125,13 +126,13 @@ Fleetify keeps data, this folder included.
   WebSocket protocol.
 - **[MCP_INTEGRATION.md](MCP_INTEGRATION.md)** — where MCP servers are kept (user
   registry + built-in sidecars) and how they're materialized into each agent's
-  native config (`mcp_dispatch` + the per-format emitters).
+  native config (`mcp::spawn_config` + the per-format emitters).
 - **[MODEL_DISCOVERY.md](MODEL_DISCOVERY.md)** — how the model list is sourced
   (catalog / live CLI probe / `/models`), the dual toolbar+composer feed, and the
   unified picker (including Hermes' per-provider dropdown).
 - **[REMOTE_MODEL_CATALOG.md](REMOTE_MODEL_CATALOG.md)** — the published model
   catalog the app fetches at runtime, so new models ship without an app release.
-- **[ROUTING.md](ROUTING.md)** — the "Auto" model-routing engine.
+- **[ROUTING.md](ROUTING.md)** — the routers you connect and the proxy gateways; Auto is part of the official app.
 - **[ANALYTICS.md](ANALYTICS.md)** — the two telemetry channels (Fleetify cloud +
   PostHog) and every event/property.
 

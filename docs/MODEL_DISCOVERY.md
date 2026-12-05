@@ -12,7 +12,7 @@ remote catalog — and how those feed the unified picker.
 
 ## 1. Three sources, one precedence
 
-For any provider tile, `buildPickerGroups` (`src/lib/picker-groups.ts`) resolves
+For any provider tile, `buildPickerGroups` (`ui/src/lib/picker-groups.ts`) resolves
 the model list with this precedence:
 
 ```
@@ -33,7 +33,7 @@ dynamicModels[id]  (runtime-discovered)   ▶  highest
 
 ---
 
-## 2. Backend discovery endpoints (`routers/providers.rs`)
+## 2. Backend discovery endpoints (`routers/providers/`)
 
 ### `GET /agents/{id}/models?cwd=…` — live-model CLI agents
 
@@ -98,7 +98,7 @@ which becomes the WS `available_models_update` message. The renderer stores it i
 
 The picker is fed from **both** paths, which must be reconciled:
 
-1. **HTTP discovery** — `src/stores/discovered-models-store.ts` keeps one
+1. **HTTP discovery** — `ui/src/stores/discovered-models-store.ts` keeps one
    app-wide cache. `hydrate` runs once per app run for the remote-catalog
    agents (`claude-code`, `codex-cli`, `kimi-code`) and the connected HTTP
    providers; `discoverLive` runs when a picker opens and adds the live-probe
@@ -120,10 +120,10 @@ running session.)
 
 ## 5. The unified picker
 
-`src/components/chat/unified-model-picker.tsx` renders three columns —
+`ui/src/components/chat/unified-model-picker.tsx` renders three columns —
 **Providers | Models | Effort** — from `buildPickerGroups`'s output:
 
-- **Auto** is always the first rail (a routing sentinel; see [`ROUTING.md`](ROUTING.md)).
+- In the official app, **Auto** is the first rail (see [`ROUTING.md`](ROUTING.md)).
 - **CLI agents** use `display_name` verbatim; **HTTP providers** use short brand
   labels. Large catalogs (OpenRouter) get a search box.
 - **Effort** is enabled only when the active model's `supports_effort` is true.
@@ -161,11 +161,11 @@ disagree.
 
 | Concern | File |
 |---|---|
-| Picker group builder + precedence + Hermes providers | `src/lib/picker-groups.ts` |
-| The 3-column picker + provider dropdown | `src/components/chat/unified-model-picker.tsx` |
-| Discovery endpoints + pre-warm | `crates/fleetify-backend/src/routers/providers.rs`, `crates/fleetify-backend/src/lib.rs` |
+| Picker group builder + precedence + Hermes providers | `ui/src/lib/picker-groups.ts` |
+| The 3-column picker + provider dropdown | `ui/src/components/chat/unified-model-picker.tsx` |
+| Discovery endpoints + pre-warm | `crates/fleetify-backend/src/routers/providers/`, `crates/fleetify-backend/src/lib.rs` |
 | Hermes multi-provider inventory | `crates/fleetify-backend/src/bridges/hermes.rs` |
-| WS `available_models_update` | `crates/fleetify-backend/src/bridges/mod.rs`, `src/services/ws-manager.ts` |
-| Remote catalog fetch + disk cache | `crates/fleetify-backend/src/routers/providers.rs` (`fetch_remote_catalog`) |
-| App-wide discovered-models cache | `src/stores/discovered-models-store.ts` |
-| Toolbar / composer discovery + merge | `src/components/chat/session-toolbar.tsx`, `src/components/chat/chat-input.tsx` |
+| WS `available_models_update` | `crates/fleetify-backend/src/bridges/mod.rs`, `ui/src/services/ws-manager.ts` |
+| Remote catalog fetch + disk cache | `crates/fleetify-backend/src/services/model_catalog/remote.rs` (`fetch_remote_catalog`) |
+| App-wide discovered-models cache | `ui/src/stores/discovered-models-store.ts` |
+| Toolbar / composer discovery + merge | `ui/src/components/chat/session-toolbar.tsx`, `ui/src/components/chat/chat-input.tsx` |

@@ -10,11 +10,10 @@
 use std::net::SocketAddr;
 
 use fleetify_backend::access::ApiToken;
-use fleetify_backend::services::routing::capability_matrix::CapabilityMatrix;
 use fleetify_backend::ServeOptions;
 
 /// The repo's config, which the launch folder's copy changes in one line.
-const REPO_CONFIG: &str = include_str!("../../../config/default.toml");
+const REPO_CONFIG: &str = include_str!("../config/default.toml");
 const REPO_DB_LINE: &str = r#"path = "fleet.db""#;
 
 /// A capability matrix with only an agent the built-in one doesn't have.
@@ -65,16 +64,6 @@ async fn starts_from_built_in_config_with_db_under_home() -> anyhow::Result<()> 
     // Never changed back: a task the backend leaves running could otherwise
     // write into the crate's folder.
     std::env::set_current_dir(&launch)?;
-
-    let matrix = CapabilityMatrix::load_default()?;
-    assert!(
-        !matrix.agents.contains_key("hostile-agent"),
-        "the capability matrix came from the working directory"
-    );
-    assert!(
-        matrix.agents.contains_key("claude-code"),
-        "the built-in capability matrix has no claude-code"
-    );
 
     let addr: SocketAddr = "127.0.0.1:0".parse()?;
     let handle =

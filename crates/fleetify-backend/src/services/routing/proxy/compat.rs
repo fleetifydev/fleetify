@@ -17,7 +17,7 @@
 //! Cloudflare pass it on with the provider's own key, which the bridge
 //! still sends in `Authorization`.
 //!
-//! The vendor of a model comes from its name (`routing::fleet_pick`), and
+//! The vendor of a model comes from its name (`routing::vendor`), and
 //! each gateway's vendor names are best effort; a model id that already
 //! names its vendor (`x/y`) is kept as it is.
 //!
@@ -29,8 +29,8 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Client;
 use std::time::Duration;
 
-use crate::services::routing::fleet_pick::{dotted_version, vendor_of};
 use crate::services::routing::traits::{ProviderKind, ProxyGateway, RouterError};
+use crate::services::routing::vendor::{dotted_version, vendor_of};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {

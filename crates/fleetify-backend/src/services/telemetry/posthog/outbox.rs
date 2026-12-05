@@ -8,12 +8,16 @@
 //!     POST, not WS frames. The worker handles that fan-in.
 
 use std::path::PathBuf;
-use std::str::FromStr;
 use std::sync::OnceLock;
 
 use anyhow::Result;
 use serde_json::Value;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
+
+use super::super::sqlite_outbox;
+
+/// The outbox's one table.
+const TABLE: &str = "posthog_events";
 
 const DDL: &str = "
 CREATE TABLE IF NOT EXISTS posthog_events (
@@ -52,16 +56,7 @@ pub async fn init_at(path: PathBuf) -> Result<()> {
     ) {
         tracing::warn!(target: "posthog", path = %path.display(), "can't make the outbox private: {e}");
     }
-    let url = format!("sqlite://{}", path.to_string_lossy().replace('\\', "/"));
-    let opts = SqliteConnectOptions::from_str(&url)?
-        .create_if_missing(true)
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(2)
-        .connect_with(opts)
-        .await?;
-    sqlx::query(DDL).execute(&pool).await?;
+    let pool = sqlite_outbox::connect(&path, DDL).await?;
     let _ = POOL.set(pool);
     Ok(())
 }
@@ -71,36 +66,13 @@ fn pool_or_err() -> Result<&'static SqlitePool> {
         .ok_or_else(|| anyhow::anyhow!("posthog outbox not initialised"))
 }
 
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 pub async fn enqueue(event_id: &str, payload: &Value) -> Result<()> {
     let blob = serde_json::to_string(payload)?;
-    sqlx::query("INSERT OR IGNORE INTO posthog_events (id, payload, enqueued_at) VALUES (?, ?, ?)")
-        .bind(event_id)
-        .bind(blob)
-        .bind(now_ms())
-        .execute(pool_or_err()?)
-        .await?;
-    Ok(())
+    sqlite_outbox::enqueue(pool_or_err()?, TABLE, event_id, blob).await
 }
 
 pub async fn peek_pending(limit: i64) -> Result<Vec<(String, Value)>> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, payload FROM posthog_events \
-         ORDER BY enqueued_at ASC, id ASC LIMIT ?",
-    )
-    .bind(limit)
-    .fetch_all(pool_or_err()?)
-    .await?;
-    rows.into_iter()
-        .map(|(id, blob)| Ok((id, serde_json::from_str(&blob)?)))
-        .collect()
+    sqlite_outbox::peek_pending(pool_or_err()?, TABLE, limit).await
 }
 
 pub async fn mark_acked(event_ids: &[String]) -> Result<()> {
@@ -151,17 +123,11 @@ pub async fn drop_poison(threshold: i64) -> Result<u64> {
 }
 
 pub async fn count() -> Result<i64> {
-    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM posthog_events")
-        .fetch_one(pool_or_err()?)
-        .await?;
-    Ok(n)
+    sqlite_outbox::count(pool_or_err()?, TABLE).await
 }
 
 pub async fn reset() -> Result<()> {
-    sqlx::query("DELETE FROM posthog_events")
-        .execute(pool_or_err()?)
-        .await?;
-    Ok(())
+    sqlite_outbox::clear(pool_or_err()?, TABLE).await
 }
 
 #[cfg(test)]

@@ -84,7 +84,7 @@ The current priority is feature delivery. Testing is intentionally deferred unle
 - Do not create new tests, test cases or test files unless explicitly requested by the user.
 - Do not enter automatic test-fix-rerun loops.
 - If existing tests appear incompatible with the changes, report the issue instead of modifying them.
-- CI's hard gates (`cargo fmt`, clippy, eslint, `tsc`, the script tests) are checks, not tests, and still block a merge. Before you push, run `cargo fmt -p <crate>` and a compile check (`cargo check -p <crate>`, `npx tsc -b tsconfig.build.json --noEmit`) on what you changed, and fix what CI reports from its output.
+- CI's hard gates (`cargo fmt`, clippy, eslint, `tsc`, the script tests) are checks, not tests, and still block a merge. Before you push, run `cargo fmt -p <crate>` and a compile check (`cargo check -p <crate>`, `npx tsc -b ui/tsconfig.build.json --noEmit`) on what you changed, and fix what CI reports from its output.
 
 When tests are requested, or this policy is lifted, follow [docs/TESTING.md](docs/TESTING.md): the gates CI runs, in its order, an end-to-end run of the real app, and the regression-test rule.
 
@@ -102,10 +102,11 @@ crates/
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …
 ├── browser-mcp/           # stdio MCP: headless Chromium browsing (lazy launch)
+├── mcp-stdio/             # the stdio JSON-RPC loop the MCP sidecars share
 └── fleet-wipe/            # uninstall / reset helper
 
 src-tauri/                 # Tauri v2 shell, embeds fleetify-backend in setup()
-src/                       # React + Vite renderer
+ui/                        # React + Vite renderer (src/, public/, index.html, the Vite/Vitest/ESLint/tsconfig configs); builds to dist/
 scripts/                   # build-sidecars.mjs, dev-tauri-wt.mjs, wipe.mjs, ci/ + release/ checks
 docs/                      # ARCHITECTURE.md, RUNNING.md, INSTALL.md, ANALYTICS.md, etc.
 ```
@@ -212,7 +213,7 @@ each one sends.
 
 ### PostHog integration
 
-- **Code:** backend module at `crates/fleetify-backend/src/services/telemetry/posthog/`; frontend wrapper at `src/lib/posthog.ts`.
+- **Code:** backend module at `crates/fleetify-backend/src/services/telemetry/posthog/`; frontend wrapper at `ui/src/lib/posthog.ts`.
 - **Fan-out:** the existing `services/telemetry/emitters.rs::enqueue_payload` writes to both the Fleetify cloud outbox AND the PostHog outbox (the latter via `posthog::enqueue_if_enabled`, gated on a runtime `AtomicBool`).
 - **distinct_id:** the persisted `device_id` from `device.json` is reused on both sides. Frontend `posthog.identify(user_id)` runs at sign-in, at each launch while signed in, and at opt-in, and only while product analytics is on; it merges the anonymous person into the authenticated one via `$anon_distinct_id`, with the id only (`before_send` strips `$set` / `$set_once`).
 - **Env keys:** `POSTHOG_API_KEY` / `POSTHOG_HOST` (Rust: runtime `std::env::var`, else the value compiled in with `option_env!`) and `VITE_POSTHOG_KEY` / `VITE_POSTHOG_HOST` (Vite, `import.meta.env`, inlined at build time). CI release builds compile all four in from the repository variables, so they carry the public, write-only `phc_` project key (the backend build fails on any other kind of key); product analytics still stays off until the user turns it on. A local build carries a key only if its environment (or, for the renderer, `.env`) sets one while it builds. No key → backend `init` short-circuits and the renderer wrapper no-ops. Both hosts default to `https://eu.i.posthog.com`.
@@ -234,4 +235,4 @@ Then just run `npm run dev:tauri:wt` — no shell env juggling, no `cargo clean`
 
 ### Full event list
 
-`docs/ANALYTICS.md` lists every event we emit, every property we drop, and the exact opt-out steps. Keep it in sync with the mapper (`crates/fleetify-backend/src/services/telemetry/posthog/mapper.rs`) and the `capture(...)` callers in `src/`.
+`docs/ANALYTICS.md` lists every event we emit, every property we drop, and the exact opt-out steps. Keep it in sync with the mapper (`crates/fleetify-backend/src/services/telemetry/posthog/mapper.rs`) and the `capture(...)` callers in `ui/src/`.

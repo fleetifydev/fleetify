@@ -15,7 +15,7 @@ sits among the model sources.
 
 When a provider or agent has no live model list of its own, or its live source
 comes back empty, `fetch_remote_catalog`
-(`crates/fleetify-backend/src/routers/providers.rs`) tries, in order:
+(`crates/fleetify-backend/src/services/model_catalog/remote.rs`) tries, in order:
 
 1. **The serving API:** `GET {FLEETIFY_MODELS_API}/providers/{id}/models`, by
    default on `https://fleetify.dev/api`.
@@ -65,10 +65,10 @@ curl -fsSL "https://cdn.jsdelivr.net/gh/fleetifydev/models@$SHA/dist/models.json
 
 The snapshot supplies effort, not model lists: a first launch that reaches no
 catalog takes its models from defaults built into the app. The snapshot does
-record each provider's default, and `src/lib/__tests__/offline-defaults.test.ts`
+record each provider's default, and `ui/src/lib/__tests__/offline-defaults.test.ts`
 holds the built-in defaults to it. For Claude Code it checks the fallback
-default in `src/lib/picker-groups.ts`, the default row in
-`src/components/chat/chat-input.tsx`, the New Agent dialog's `most_capable`
+default in `ui/src/lib/picker-groups.ts`, the default row in
+`ui/src/components/chat/chat-input.tsx`, the New Agent dialog's `most_capable`
 tier, the welcome card's labels and the `/compact` summariser in
 `services/compactor.rs`. For the Anthropic API it checks the first model of its
 list in `providers/catalog.rs`. A refresh that moves one of those defaults

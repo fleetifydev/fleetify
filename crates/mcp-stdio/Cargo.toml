@@ -1,0 +1,19 @@
+[package]
+name = "mcp-stdio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Trimmed tokio, as in the sidecars that use this crate: the loop reads stdin
+# and writes stdout, and the sidecars bring their own runtime.
+tokio = { version = "1", default-features = false, features = ["io-std", "io-util"] }
+serde_json.workspace = true
+anyhow.workspace = true
+# `HeaderValue` for the internal secret. No features: each sidecar brings its
+# own TLS and json features.
+reqwest = { version = "0.12", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-util"] }
