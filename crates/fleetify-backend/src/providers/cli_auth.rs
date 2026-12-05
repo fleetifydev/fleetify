@@ -39,7 +39,10 @@ pub use install::{
     detect_install, python_module_installed, resolve_agy_bin, resolve_bin, resolve_copilot_bin,
     resolve_cursor_bin, resolve_grok_bin, resolve_hermes_bin, terminal_login_hint, PythonProbe,
 };
-pub use login::{hermes_key_argv, login_spec, LoginKind, LoginSpec, HERMES_KEY_PROVIDERS};
+pub use login::{
+    hermes_key_var, login_spec, save_hermes_key, HermesKeyError, LoginKind, LoginSpec,
+    HERMES_KEY_PROVIDERS,
+};
 pub use refusals::{
     apply_sign_in_verdicts, note_sign_in_rejected, note_signed_in, sign_in_rejected,
 };

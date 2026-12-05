@@ -1,5 +1,5 @@
-//! Signing in: the login commands Fleetify runs for the user, and the
-//! Hermes key-saving argv.
+//! Signing in: the login commands Fleetify runs for the user, and saving
+//! a Hermes provider key.
 
 use super::*;
 
@@ -46,8 +46,10 @@ pub struct LoginSpec {
 /// run prints its Google sign-in URL, waits 60 s for the browser callback,
 /// and otherwise asks for the authorization code ("Or, paste the
 /// authorization code here and press Enter:"); Hermes' `hermes model` is an
-/// interactive menu, while `hermes auth add <provider> --api-key` is its
-/// documented non-interactive path. Every browser login here opens the
+/// interactive menu, and its non-interactive `hermes auth add <provider>
+/// --api-key <key>` takes the key on its command line, so Fleetify writes
+/// the key to Hermes' `.env` itself ([`save_hermes_key`]); the argv here
+/// only names the program. Every browser login here opens the
 /// sign-in page itself (agy too, in its terminal; checked 2026-11-29).
 pub fn login_spec(id: &str) -> Option<LoginSpec> {
     let (kind, argv, tty): (LoginKind, &'static [&'static str], bool) = match id {
@@ -119,20 +121,133 @@ pub const HERMES_KEY_PROVIDERS: &[(&str, &str)] = &[
     ("huggingface", "Hugging Face"),
 ];
 
-/// The argv that adds `key` for Hermes provider `provider`, or `None` when
-/// the provider isn't one we offer. `hermes auth add` takes the key as an
-/// argument (its documented non-interactive form); the process lives for
-/// a moment and is never logged.
-pub fn hermes_key_argv(provider: &str, key: &str) -> Option<Vec<String>> {
+/// The variable Hermes reads `provider`'s key from, for the providers in
+/// [`HERMES_KEY_PROVIDERS`]: the first name Hermes checks for each (the
+/// catalog's `HERMES_PROVIDER_KEYS` lists every name it accepts).
+pub fn hermes_key_var(provider: &str) -> Option<&'static str> {
+    Some(match provider {
+        "openrouter" => "OPENROUTER_API_KEY",
+        "anthropic" => "ANTHROPIC_API_KEY",
+        "openai-api" => "OPENAI_API_KEY",
+        "deepseek" => "DEEPSEEK_API_KEY",
+        "xai" => "XAI_API_KEY",
+        "zai" => "GLM_API_KEY",
+        "kimi-coding" => "KIMI_API_KEY",
+        "nvidia" => "NVIDIA_API_KEY",
+        "huggingface" => "HF_TOKEN",
+        _ => return None,
+    })
+}
+
+/// Why [`save_hermes_key`] didn't save a key.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HermesKeyError {
+    /// Not a provider Fleetify offers, or no key.
+    BadProvider,
+    /// The key has a character outside ASCII letters, digits and
+    /// `. _ ~ + / = : -`.
+    BadKey,
+    /// Hermes' `.env` couldn't be read or written.
+    Io(String),
+}
+
+/// Save `key` for Hermes provider `provider` in Hermes' `.env`, the file
+/// `hermes model` keeps keys in and Hermes loads them from (under
+/// `$HERMES_HOME`, else Hermes' home dir in `ctx`'s home): the file the
+/// sign-in check reads. The variable's line is replaced, or added; every
+/// other line stays. The file is this user's only (0600) and replaced in
+/// one step. Only keys made of ASCII letters, digits and `. _ ~ + / = : -`
+/// are written. Returns the file.
+///
+/// Hermes' own non-interactive form, `hermes auth add <provider> --api-key
+/// <key>`, takes the key on its command line, which every local user can
+/// read while it runs; whether it would read the key from stdin or the
+/// environment instead couldn't be checked. Writing the file Hermes reads
+/// keeps the key off every command line.
+pub fn save_hermes_key(
+    ctx: &AuthCtx,
+    provider: &str,
+    key: &str,
+) -> Result<PathBuf, HermesKeyError> {
     let key = key.trim();
-    if key.is_empty() || !HERMES_KEY_PROVIDERS.iter().any(|(id, _)| *id == provider) {
-        return None;
+    let var = hermes_key_var(provider).ok_or(HermesKeyError::BadProvider)?;
+    if key.is_empty() {
+        return Err(HermesKeyError::BadProvider);
     }
-    Some(vec![
-        "auth".into(),
-        "add".into(),
-        provider.into(),
-        "--api-key".into(),
-        key.into(),
-    ])
+    if !key.chars().all(is_key_char) {
+        return Err(HermesKeyError::BadKey);
+    }
+    let path = hermes_env_file(ctx)
+        .ok_or_else(|| HermesKeyError::Io("Hermes' key file isn't known".into()))?;
+    let io = |e: std::io::Error| HermesKeyError::Io(e.to_string());
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir).map_err(io)?;
+    }
+    let existing = crate::services::fs::atomic_file::read_existing(&path).map_err(io)?;
+    let body = set_dotenv_var(existing.as_deref().unwrap_or(""), var, key);
+    crate::services::fs::atomic_file::write(
+        &path,
+        body.as_bytes(),
+        crate::services::fs::atomic_file::Access::Private,
+    )
+    .map_err(io)?;
+    Ok(path)
+}
+
+/// What a provider key is made of: ASCII letters and digits and
+/// `. _ ~ + / = : -`. Nothing a `.env` line would read differently (quotes,
+/// `#`, `$`, spaces, backslashes) or that a key never holds.
+fn is_key_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '+' | '/' | '=' | ':' | '-')
+}
+
+/// Hermes' `.env` for `ctx`: the file its provider-key indicator reads.
+fn hermes_env_file(ctx: &AuthCtx) -> Option<PathBuf> {
+    crate::providers::find_agent("hermes-agent")?
+        .auth_indicators
+        .iter()
+        .find_map(|ind| match ind {
+            AuthIndicator::ProviderKey { .. } => super::refusals::indicator_file(ctx, ind),
+            _ => None,
+        })
+}
+
+/// `dir` and its missing parents, new ones this user's only (0700 on Unix).
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// `text` (a `.env` file) with `name` set to `value`: each line assigning
+/// `name` (`export` or not) replaced, or one appended. Ends in a newline.
+fn set_dotenv_var(text: &str, name: &str, value: &str) -> String {
+    let assigns = |line: &str| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        line.split_once('=')
+            .is_some_and(|(key, _)| key.trim() == name)
+    };
+    let assignment = format!("{name}={value}");
+    let mut found = false;
+    let mut out: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if assigns(line) {
+            found = true;
+            out.push(&assignment);
+        } else {
+            out.push(line);
+        }
+    }
+    if !found {
+        out.push(&assignment);
+    }
+    let mut body = out.join("\n");
+    body.push('\n');
+    body
 }
