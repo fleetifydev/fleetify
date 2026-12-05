@@ -307,20 +307,33 @@ pub(super) async fn mcp_permission_post(
     if !mcp_bearer_ok(&headers, &st.internal_secret) {
         return (StatusCode::FORBIDDEN, "internal-secret mismatch").into_response();
     }
-    let server = PermissionMcp { st: &st, sid: &sid };
-    mcp_http::handle_post(&body, &server).await
+    serve_permission_post(&st, &sid, body).await
 }
 
 /// GET half — the optional server→client SSE channel. We never push; keep it
 /// open with keep-alives. All tool replies travel on the POST responses.
 pub(super) async fn mcp_permission_get(
     State(st): State<AppState>,
-    Path(_sid): Path<String>,
+    Path(sid): Path<String>,
     headers: HeaderMap,
 ) -> Response {
     if !mcp_bearer_ok(&headers, &st.internal_secret) {
         return (StatusCode::FORBIDDEN, "internal-secret mismatch").into_response();
     }
+    serve_permission_get(&st, &sid).await
+}
+
+/// The permission server's answer to a `POST` for session `sid`, once the
+/// caller is authenticated: here with the internal secret, on the tunnel
+/// (`routers::remote_tunnel`) with the session's permission token.
+pub(crate) async fn serve_permission_post(st: &AppState, sid: &str, body: Bytes) -> Response {
+    let server = PermissionMcp { st, sid };
+    mcp_http::handle_post(&body, &server).await
+}
+
+/// The permission server's answer to a `GET` for session `sid`, once the
+/// caller is authenticated ([`serve_permission_post`]).
+pub(crate) async fn serve_permission_get(_st: &AppState, _sid: &str) -> Response {
     mcp_http::handle_get()
 }
 

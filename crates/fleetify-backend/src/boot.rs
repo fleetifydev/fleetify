@@ -260,12 +260,20 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         services::mcp_secrets::bind_unbound(&registry, &plugin_owned);
     }
 
+    // The tunnel's listener: agents on servers reach the token-checked MCP
+    // routes through it, over each connection's reverse forward
+    // (`routers::remote_tunnel`). Without it, run sessions that must ask
+    // first are refused, as a server that refuses forwarding is.
+    let (tunnel_stop_tx, tunnel_stop_rx) = oneshot::channel::<()>();
+    serve_tunnel(state.clone(), tunnel_stop_rx).await;
+
     let router = app(state, ui, policy);
     tokio::spawn(http::serve_connections(
         listener,
         router,
         async move {
             let _ = shutdown_rx.await;
+            let _ = tunnel_stop_tx.send(());
             // Writes what every session holds. A turn in flight is left as
             // the log shows it, for the next start to reconcile.
             session_rt.shutdown().await;
@@ -298,6 +306,32 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         local_addr,
         shutdown_tx: Some(shutdown_tx),
     })
+}
+
+/// Binds the tunnel's listener on a loopback port of its own and serves
+/// `routers::remote_tunnel` on it until `stop` resolves. A failed bind
+/// leaves `tunnel::port` unset.
+async fn serve_tunnel(state: routers::AppState, stop: oneshot::Receiver<()>) {
+    let bound = match TcpListener::bind(("127.0.0.1", 0)).await {
+        Ok(listener) => listener.local_addr().map(|addr| (listener, addr)),
+        Err(e) => Err(e),
+    };
+    let (listener, addr) = match bound {
+        Ok(bound) => bound,
+        Err(e) => {
+            tracing::warn!(error = %e, "remote: the tunnel's listener couldn't bind");
+            return;
+        }
+    };
+    services::remote::tunnel::set_port(addr.port());
+    tokio::spawn(http::serve_connections(
+        listener,
+        routers::remote_tunnel::router(state),
+        async move {
+            let _ = stop.await;
+        },
+        http::HEADER_READ_TIMEOUT,
+    ));
 }
 
 #[cfg(test)]

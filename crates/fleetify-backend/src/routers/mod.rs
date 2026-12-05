@@ -27,6 +27,7 @@ pub mod providers;
 pub mod remote;
 mod remote_live;
 mod remote_mcp;
+pub(crate) mod remote_tunnel;
 pub mod routing;
 pub mod runtime;
 pub mod sessions;

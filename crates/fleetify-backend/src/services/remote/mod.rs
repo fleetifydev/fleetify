@@ -14,7 +14,9 @@
 //! `profiles` says which agents may run on a server and how each signs in
 //! there, and `run_target` writes which server and folder a session runs
 //! in. `agent_run` starts an agent on a server and always stops it, and
-//! `run` keeps each session's turn on a server and the agents it started.
+//! `run` keeps each session's turn on a server and the agents it started;
+//! `tunnel` is the end here of the forward those agents reach Fleetify
+//! through.
 //! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
 //! against the fake `ssh` in `testing`.
 
@@ -42,6 +44,7 @@ pub mod state;
 pub mod store;
 #[cfg(all(test, unix))]
 pub(crate) mod testing;
+pub mod tunnel;
 
 pub use manager::{CmdOutput, Lease, RemoteManager, RemoteManagerConfig};
 pub use masters::shutdown_masters;

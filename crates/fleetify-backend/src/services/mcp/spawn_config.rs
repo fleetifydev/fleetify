@@ -43,6 +43,27 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
     builtin_sidecar_config(name, session_id, registry::resolve_builtin_path)
 }
 
+/// The `fleet_permission` entry of session `session_id` for an agent on a
+/// server, which reaches it through `base` (the tunnel's address there):
+/// the session's permission token
+/// ([`permission_token`](crate::services::remote::tunnel::permission_token)),
+/// never the internal secret.
+pub fn permission_entry_at(session_id: &str, base: &str) -> Value {
+    let token = crate::services::remote::tunnel::permission_token(
+        internal_auth::internal_secret(),
+        session_id,
+    );
+    json!({
+        "type": "http",
+        "url": format!(
+            "{}/api/internal/mcp/permission/{session_id}",
+            base.trim_end_matches('/')
+        ),
+        "headers": { "Authorization": format!("Bearer {token}") },
+        "builtin": true,
+    })
+}
+
 /// [`builtin_mcp_config`] for a stdio sidecar, found with `resolve`.
 fn builtin_sidecar_config(
     name: &str,
@@ -232,6 +253,21 @@ impl ServerEntry {
     /// `server_<slug>`, the MCP server name its tools are listed under.
     pub fn name(&self) -> String {
         format!("{SERVER_ENTRY_PREFIX}{}", self.slug)
+    }
+
+    /// This entry reached through `base` (the tunnel's address on a
+    /// server, `http://127.0.0.1:<port>`): everything before
+    /// `/api/internal/` is swapped for it, and the token stays.
+    pub fn via(&self, base: &str) -> ServerEntry {
+        let path = self
+            .url
+            .find("/api/internal/")
+            .map_or("", |at| &self.url[at..]);
+        ServerEntry {
+            slug: self.slug.clone(),
+            url: format!("{}{path}", base.trim_end_matches('/')),
+            token: self.token.clone(),
+        }
     }
 
     /// The entry as an http MCP server, with the long tool timeout Codex

@@ -83,8 +83,9 @@ fn local_workspace(session: &Session) -> Option<Workspace> {
     Workspace::new(folder).ok()
 }
 
-/// `POST`: one JSON-RPC message or a batch, for this attachment.
-async fn server_post(
+/// `POST`: one JSON-RPC message or a batch, for this attachment. Also
+/// mounted on the tunnel (`routers::remote_tunnel`), as it is.
+pub(crate) async fn server_post(
     State(st): State<AppState>,
     Path((sid, connection_id)): Path<(String, String)>,
     req: Request,
@@ -149,7 +150,7 @@ async fn server_post(
 }
 
 /// `GET`: the keep-alive SSE channel.
-async fn server_get(
+pub(crate) async fn server_get(
     State(st): State<AppState>,
     Path((sid, connection_id)): Path<(String, String)>,
     headers: HeaderMap,

@@ -31,6 +31,9 @@ use axum::Router;
 use self::fleet_ops::{dispatch, spawn};
 use self::memory::{memory_create, memory_list};
 use self::permission_mcp::{mcp_permission_get, mcp_permission_post, permission_prompt};
+/// The permission server behind its auth check, for the tunnel's routes
+/// (`routers::remote_tunnel`).
+pub(crate) use self::permission_mcp::{serve_permission_get, serve_permission_post};
 use self::shell_ops::{
     http_accounts, providers_reload, providers_warm_health, routing_reload, routing_test,
 };
