@@ -50,13 +50,13 @@ use super::ssh_proc::SSH_FAILED;
 /// input.
 pub const TRANSFER_CAP: usize = 16 * 1024 * 1024;
 /// Where runs keep their files, under the server's home.
-const RUN_DIR: &str = ".fleetify/run";
+pub(super) const RUN_DIR: &str = ".fleetify/run";
 /// Longest an upload of a launch script may take.
 const SCRIPT_UPLOAD_WAIT: Duration = Duration::from_secs(30);
 /// Longest a transfer of up to [`TRANSFER_CAP`] bytes may take.
 const TRANSFER_WAIT: Duration = Duration::from_secs(300);
 /// Longest the kill guard's ssh may take.
-const KILL_WAIT: Duration = Duration::from_secs(20);
+pub(super) const KILL_WAIT: Duration = Duration::from_secs(20);
 /// How long the pipes may stay open after ssh exited.
 const SETTLE: Duration = Duration::from_secs(1);
 /// How long a timed-out run's pipes get to deliver what is left.
@@ -333,6 +333,8 @@ fn launch_script(run_id: &str, body: &str, path: Option<&str>, staged: bool) -> 
     } else {
         "exec 3</dev/null\n"
     });
+    script.push_str(LAUNCH_HEAD);
+    script.push_str(GROUP_START);
     script.push_str(LAUNCH_REST);
     script
 }
@@ -343,31 +345,43 @@ const STAGED_INPUT: &str = r#"exec 3<"$fl_d/$fl_id.in" || exit 126
 rm -f "$fl_d/$fl_id.in"
 "#;
 
-/// The rest of the launch script, after `fl_d`, `fl_id`, `PATH`, `fl_body`
-/// and fd 3 (the body's stdin) are set. fd 4 keeps the ssh channel for the
-/// watchdog: a background job's stdin is `/dev/null` unless redirected.
-/// The group: the script's own when it leads one (`fl_pg` is `-pgid`),
-/// else a new one for the body; a bare pid when neither works. The
-/// watchdog ignores TERM, as it may be in the group it stops, and reads
-/// with the `read` builtin, so killing it leaves no child behind; stderr
-/// is closed first, as bash reports the killed job there.
-const LAUNCH_REST: &str = r#"exec 4<&0
+/// The launch script after `fl_d`, `fl_id`, `PATH`, `fl_body` and fd 3
+/// (the body's stdin) are set, up to the group's start. fd 4 keeps the ssh
+/// channel for the watchdog: a background job's stdin is `/dev/null` unless
+/// redirected. The body becomes the positional parameters
+/// [`GROUP_START`] runs.
+const LAUNCH_HEAD: &str = r#"exec 4<&0
 printf '@@FLEETIFY-RUN %s\n' "$fl_id"
 printf '@@FLEETIFY-RUN %s\n' "$fl_id" >&2
-if kill -0 -$$ 2>/dev/null; then
-	/bin/sh -c "$fl_body" <&3 3<&- 4<&- &
+set -- /bin/sh -c "$fl_body"
+"#;
+
+/// Starts `"$@"` in the background in a process group of its own, with fd
+/// 3 as its stdin, and sets `fl_pid` and `fl_pg`. The group: the script's
+/// own when it leads one (`fl_pg` is `-pgid`), else a new one; a bare pid
+/// when neither works. The command must not start with `-`: `setsid` and
+/// `perl` would read it as an option. An agent's launch script
+/// (`agent_run`) starts its agent with it too.
+pub(super) const GROUP_START: &str = r#"if kill -0 -$$ 2>/dev/null; then
+	"$@" <&3 3<&- 4<&- &
 	fl_pid=$! fl_pg=-$$
 elif command -v setsid >/dev/null 2>&1; then
-	setsid /bin/sh -c "$fl_body" <&3 3<&- 4<&- &
+	setsid "$@" <&3 3<&- 4<&- &
 	fl_pid=$! fl_pg=-$!
 elif command -v perl >/dev/null 2>&1; then
-	perl -e 'setpgrp(0, 0); exec @ARGV or die' /bin/sh -c "$fl_body" <&3 3<&- 4<&- &
+	perl -e 'setpgrp(0, 0); exec @ARGV or die' "$@" <&3 3<&- 4<&- &
 	fl_pid=$! fl_pg=-$!
 else
-	/bin/sh -c "$fl_body" <&3 3<&- 4<&- &
+	"$@" <&3 3<&- 4<&- &
 	fl_pid=$! fl_pg=$!
 fi
-exec 3<&-
+"#;
+
+/// The rest of the launch script, once the body runs. The watchdog ignores
+/// TERM, as it may be in the group it stops, and reads with the `read`
+/// builtin, so killing it leaves no child behind; stderr is closed first,
+/// as bash reports the killed job there.
+const LAUNCH_REST: &str = r#"exec 3<&-
 fl_pidf="$fl_d/$fl_id.pid"
 printf '%s\n' "$fl_pg" >"$fl_pidf"
 (
@@ -390,8 +404,9 @@ exit "$fl_rc"
 
 /// What the kill guard runs (with `sh -s`) for run `run_id`: waits up to
 /// 3 s for the pidfile of a run that is still starting, removes the run's
-/// files, sends its group TERM and, if anything is left 2 s later, KILL.
-fn kill_script(run_id: &str) -> String {
+/// files (`<run_id>.*`), sends its group TERM and, if anything is left 2 s
+/// later, KILL. An agent's run (`agent_run`) is stopped with it too.
+pub(super) fn kill_script(run_id: &str) -> String {
     format!(
         "fl_d=\"$HOME/{RUN_DIR}\" fl_id={}\n{KILL_REST}",
         sh_quote(run_id)
@@ -402,7 +417,7 @@ const KILL_REST: &str = r#"fl_f="$fl_d/$fl_id.pid"
 fl_n=0
 while [ ! -s "$fl_f" ] && [ "$fl_n" -lt 3 ]; do sleep 1; fl_n=$((fl_n + 1)); done
 fl_pg=$(cat "$fl_f" 2>/dev/null)
-rm -f "$fl_f" "$fl_d/$fl_id.sh" "$fl_d/$fl_id.in"
+rm -f "$fl_d/$fl_id".*
 case $fl_pg in
 -[0-9]*|[0-9]*) ;;
 *) exit 0 ;;
@@ -417,7 +432,7 @@ exit 0
 "#;
 
 /// Writes `bytes` to `~/.fleetify/run/<name>` (mode 0600).
-async fn upload(
+pub(super) async fn upload(
     mgr: &Arc<RemoteManager>,
     lease: &Lease,
     name: &str,

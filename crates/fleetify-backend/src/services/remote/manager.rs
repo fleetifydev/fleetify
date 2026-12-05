@@ -481,6 +481,25 @@ impl RemoteManager {
         Ok(lease)
     }
 
+    /// A lease on connection `id` while it is connected, asking nothing;
+    /// none otherwise. For work on a connection that just came up, such as
+    /// stopping what ran on it before it dropped ([`super::run`]).
+    pub(super) async fn lease_connected(&self, id: &str) -> Option<Lease> {
+        let entries = self.entries.lock().await;
+        let entry = entries
+            .get(id)
+            .filter(|e| matches!(e.state, ConnState::Connected { .. }))?;
+        let usage = Arc::clone(&entry.usage);
+        usage.leases.fetch_add(1, Ordering::SeqCst);
+        usage.touch();
+        Some(Lease {
+            id: id.to_owned(),
+            dest: entry.dest.clone(),
+            interactive: false,
+            usage,
+        })
+    }
+
     /// Runs `remote_cmd` on the lease's server (through its master when
     /// there is one), feeding it `stdin`. Killed after `timeout`.
     pub async fn run(

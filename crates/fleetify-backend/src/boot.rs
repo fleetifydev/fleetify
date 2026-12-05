@@ -160,6 +160,11 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         pool.clone(),
         services::remote::RemoteManagerConfig::production(),
     );
+    // Bridges and dispatched turns, which have no `AppState`, start agents
+    // on servers through it. A kill a dropped connection missed is sent
+    // once that connection is back.
+    remote.install_global();
+    services::remote::run::finish_kills_on_connect(&remote);
     let state = routers::AppState {
         auth: auth::AuthState {
             pool,

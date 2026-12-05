@@ -1,0 +1,330 @@
+//! The server runs of each session's turn: what a turn that runs on a
+//! server ([`RunContext`]) settled before its agent starts, and the agents
+//! it started there ([`AgentRun`]).
+//!
+//! The registry is process-wide, as `turn_scope`'s is: a bridge and a
+//! dispatched turn have no `AppState` at hand.
+//!
+//! - **Register.** A turn on a server registers its context before its
+//!   bridge is built ([`register`]); the bridge finds it with [`current`]
+//!   and starts its agent through [`spawn_agent`]. A marker in a
+//!   session's folder alone runs nothing.
+//! - **Stop.** The runs follow the turn's [`TurnScope`]: Stop, Interrupt
+//!   and the scope guard's drop at the turn's end all halt it, which stops
+//!   them, with no change to the interrupt paths. Dropping the
+//!   [`RunTurnGuard`] stops them too, and Disconnect in Settings stops
+//!   every run on that server first ([`stop_runs_on`]).
+//! - **Pending kills.** A kill that couldn't reach the server (it dropped)
+//!   is kept, and finished before the next launch on that server
+//!   ([`finish_pending_kills`]) and whenever the connection comes back
+//!   ([`finish_kills_on_connect`]).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
+
+use tokio::process::Command;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinHandle;
+
+use super::agent_run::{self, AgentLaunch, AgentRun};
+use super::exec::{kill_script, KILL_WAIT};
+use super::manager::{Lease, RemoteManager};
+use super::model::{Policy, RemoteConnection};
+use super::profiles::RemoteProfile;
+use super::state::{ConnState, RemoteEvent};
+use crate::services::turn_scope::TurnScope;
+
+/// What a bridge says when it finds no context for its server turn.
+pub const NOT_READY: &str = "This session's server isn't ready. Send your message again.";
+/// Longest [`stop_runs_on`] waits for its kills.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+/// Most pending kills kept per server; the oldest go first.
+const PENDING_MAX: usize = 64;
+
+/// What a turn on a server settled before its agent starts. No `Debug`
+/// (`forwarded_env` holds a secret) and no `Clone` (it holds the turn's
+/// lease).
+pub struct RunContext {
+    pub session_id: String,
+    pub connection: RemoteConnection,
+    /// The folder on the server the agent runs in.
+    pub workdir: String,
+    /// The server's home and login `PATH`, from the turn's check.
+    pub home: String,
+    pub path: String,
+    /// None for an API agent, which runs here.
+    pub profile: Option<&'static RemoteProfile>,
+    /// The agent's binary on the server.
+    pub binary: Option<String>,
+    /// The server side of the reverse forward to the tunnel listener, when
+    /// it is open.
+    pub tunnel_port: Option<u16>,
+    /// The API key the agent gets from this machine (§9.4), when any.
+    pub forwarded_env: Vec<(String, String)>,
+    pub lease: Lease,
+}
+
+struct Entry {
+    ctx: Arc<RunContext>,
+    runs: Vec<AgentRun>,
+    generation: u64,
+    /// The turn was stopped: no agent starts any more.
+    halted: bool,
+}
+
+/// session id → its turn on a server.
+fn entries() -> MutexGuard<'static, HashMap<String, Entry>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// connection id → the runs whose kill didn't reach it.
+fn pending() -> MutexGuard<'static, HashMap<String, Vec<String>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Holds a turn's context registered. Dropping it stops the turn's runs
+/// and takes the context out, unless a later turn's has taken its place.
+pub struct RunTurnGuard {
+    session_id: String,
+    generation: u64,
+    watcher: Option<JoinHandle<()>>,
+}
+
+impl Drop for RunTurnGuard {
+    fn drop(&mut self) {
+        if let Some(watcher) = self.watcher.take() {
+            watcher.abort();
+        }
+        let removed = {
+            let mut map = entries();
+            if map
+                .get(&self.session_id)
+                .is_some_and(|e| e.generation == self.generation)
+            {
+                map.remove(&self.session_id)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = removed {
+            stop_all(entry.runs);
+        }
+    }
+}
+
+/// Registers `ctx` as its session's turn on a server, in place of (and
+/// stopping) any earlier one, until the guard is dropped. With `scope`,
+/// the turn's runs stop once it halts.
+pub fn register(ctx: RunContext, scope: Option<TurnScope>) -> RunTurnGuard {
+    let session_id = ctx.session_id.clone();
+    let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+    let old = entries().insert(
+        session_id.clone(),
+        Entry {
+            ctx: Arc::new(ctx),
+            runs: Vec::new(),
+            generation,
+            halted: false,
+        },
+    );
+    if let Some(old) = old {
+        stop_all(old.runs);
+    }
+    let watcher = scope.and_then(|scope| {
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let sid = session_id.clone();
+        Some(runtime.spawn(async move {
+            scope.halted().await;
+            halt(&sid, generation);
+        }))
+    });
+    RunTurnGuard {
+        session_id,
+        generation,
+        watcher,
+    }
+}
+
+/// The context of `session_id`'s turn on a server, if it has one.
+pub fn current(session_id: &str) -> Option<Arc<RunContext>> {
+    entries().get(session_id).map(|e| Arc::clone(&e.ctx))
+}
+
+/// Stages and starts the agent of `session_id`'s turn on its server
+/// ([`agent_run::start`]): its ssh, for the bridge to spawn. The run stops
+/// with the turn. Fails with [`NOT_READY`] when the session has no turn on
+/// a server, or it was stopped.
+pub async fn spawn_agent(session_id: &str, launch: AgentLaunch<'_>) -> anyhow::Result<Command> {
+    let not_ready = || anyhow::anyhow!(NOT_READY);
+    let (ctx, generation) = {
+        let map = entries();
+        let entry = map
+            .get(session_id)
+            .filter(|e| !e.halted)
+            .ok_or_else(not_ready)?;
+        (Arc::clone(&entry.ctx), entry.generation)
+    };
+    let mgr = RemoteManager::global().ok_or_else(not_ready)?;
+    let lease = ctx.lease.another();
+    let (cmd, run) = agent_run::start(&mgr, &lease, launch)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let mut map = entries();
+    match map
+        .get_mut(session_id)
+        .filter(|e| e.generation == generation && !e.halted)
+    {
+        Some(entry) => {
+            entry.runs.push(run);
+            Ok(cmd)
+        }
+        None => {
+            // The turn ended or was stopped while the run was staged.
+            drop(map);
+            drop(run);
+            Err(not_ready())
+        }
+    }
+}
+
+/// Stops the runs of `session_id`'s turn; the turn stays registered.
+pub fn stop_runs(session_id: &str) {
+    let runs = entries()
+        .get_mut(session_id)
+        .map(|e| std::mem::take(&mut e.runs))
+        .unwrap_or_default();
+    stop_all(runs);
+}
+
+/// Stops every run on connection `connection_id` and waits for their kills,
+/// 10 s at most: Disconnect sends them before it closes the master. How
+/// many it stopped.
+pub async fn stop_runs_on(connection_id: &str) -> usize {
+    let runs: Vec<AgentRun> = entries()
+        .values_mut()
+        .filter(|e| e.ctx.connection.id == connection_id)
+        .flat_map(|e| std::mem::take(&mut e.runs))
+        .collect();
+    let stopped = runs.len();
+    let kills: Vec<JoinHandle<()>> = runs
+        .into_iter()
+        .filter_map(|mut run| run.stop_task())
+        .collect();
+    let _ = tokio::time::timeout(STOP_WAIT, futures_util::future::join_all(kills)).await;
+    stopped
+}
+
+/// Whether `session_id`'s turn runs under an `ask` server, where "Always
+/// allow" is neither offered nor honoured.
+pub fn forbids_always(session_id: &str) -> bool {
+    policy_of(session_id) == Some(Policy::Ask)
+}
+
+/// The policy of the server `session_id`'s turn runs on.
+pub fn policy_of(session_id: &str) -> Option<Policy> {
+    entries().get(session_id).map(|e| e.ctx.connection.policy)
+}
+
+/// Notes run `run_id` on `connection_id` as one whose kill didn't reach the
+/// server.
+pub(super) fn note_pending_kill(connection_id: &str, run_id: &str) {
+    let mut map = pending();
+    let runs = map.entry(connection_id.to_owned()).or_default();
+    if !runs.iter().any(|r| r == run_id) {
+        runs.push(run_id.to_owned());
+    }
+    let excess = runs.len().saturating_sub(PENDING_MAX);
+    runs.drain(..excess);
+}
+
+/// Whether a kill on `connection_id` is still to be done.
+pub fn has_pending_kills(connection_id: &str) -> bool {
+    pending()
+        .get(connection_id)
+        .is_some_and(|runs| !runs.is_empty())
+}
+
+/// Sends the kills still pending on the lease's server; one that fails
+/// again stays pending.
+pub async fn finish_pending_kills(mgr: &Arc<RemoteManager>, lease: &Lease) {
+    let run_ids = pending().remove(lease.connection_id()).unwrap_or_default();
+    if run_ids.is_empty() {
+        return;
+    }
+    let kills = run_ids.into_iter().map(|run_id| async move {
+        let script = kill_script(&run_id);
+        let done = mgr
+            .run_quiet(lease, "sh -s", Some(script.into_bytes()), KILL_WAIT)
+            .await;
+        if !matches!(&done, Ok(out) if !out.ssh_failed()) {
+            note_pending_kill(lease.connection_id(), &run_id);
+        }
+    });
+    futures_util::future::join_all(kills).await;
+}
+
+/// Finishes a server's pending kills each time its connection comes up,
+/// for as long as `mgr` lives.
+pub fn finish_kills_on_connect(mgr: &Arc<RemoteManager>) {
+    let mut events = mgr.subscribe();
+    let weak = Arc::downgrade(mgr);
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(RemoteEvent::State {
+                    id,
+                    state: ConnState::Connected { .. },
+                }) => {
+                    if !has_pending_kills(&id) {
+                        continue;
+                    }
+                    let Some(mgr) = weak.upgrade() else {
+                        return;
+                    };
+                    tokio::spawn(async move {
+                        if let Some(lease) = mgr.lease_connected(&id).await {
+                            finish_pending_kills(&mgr, &lease).await;
+                        }
+                    });
+                }
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
+/// The turn `generation` of `session_id` was stopped: its runs stop, and
+/// no agent starts any more.
+fn halt(session_id: &str, generation: u64) {
+    let runs = {
+        let mut map = entries();
+        match map
+            .get_mut(session_id)
+            .filter(|e| e.generation == generation)
+        {
+            Some(entry) => {
+                entry.halted = true;
+                std::mem::take(&mut entry.runs)
+            }
+            None => Vec::new(),
+        }
+    };
+    stop_all(runs);
+}
+
+fn stop_all(runs: Vec<AgentRun>) {
+    for mut run in runs {
+        run.stop();
+    }
+}
