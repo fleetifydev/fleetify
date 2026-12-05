@@ -14,13 +14,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use keyring::Entry;
+use crate::shell::keychain::{self, SecretStore};
 
-const SERVICE_PREFIX: &str = "Fleetify-Provider-";
-
-fn entry_for(provider_id: &str, account: &str) -> keyring::Result<Entry> {
-    Entry::new(&format!("{SERVICE_PREFIX}{provider_id}"), account)
-}
+const STORE: SecretStore = SecretStore::new("Fleetify-Provider-");
 
 /// What this process knows about one (provider, account) entry: whether it
 /// holds a key, if known, and how many saves and deletes have gone to it.
@@ -97,8 +93,8 @@ fn has_secret_with(
 /// since we don't need to round-trip additional metadata through the
 /// keychain.
 pub fn store_secret(provider_id: &str, account: &str, secret: &str) -> Result<(), String> {
-    let e = entry_for(provider_id, account).map_err(|e| e.to_string())?;
-    let saved = e.set_password(secret).map_err(|e| e.to_string());
+    let e = STORE.entry(provider_id, account)?;
+    let saved = keychain::set(&e, secret);
     note_write(provider_id, account, saved.is_ok().then_some(true));
     saved
 }
@@ -107,24 +103,15 @@ pub fn store_secret(provider_id: &str, account: &str, secret: &str) -> Result<()
 /// (distinguished from genuine errors so callers can branch on the
 /// "not connected yet" case without parsing error strings).
 pub fn read_secret(provider_id: &str, account: &str) -> Result<Option<String>, String> {
-    let e = entry_for(provider_id, account).map_err(|e| e.to_string())?;
-    match e.get_password() {
-        Ok(s) => Ok(Some(s)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+    STORE.read(provider_id, account)
 }
 
 /// Remove a stored secret. Treat "no entry" as success — disconnect
 /// should be idempotent so the renderer can retry a failed disconnect
 /// without surfacing a phantom error.
 pub fn delete_secret(provider_id: &str, account: &str) -> Result<(), String> {
-    let e = entry_for(provider_id, account).map_err(|e| e.to_string())?;
-    let deleted = match e.delete_credential() {
-        Ok(_) => Ok(()),
-        Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    };
+    let e = STORE.entry(provider_id, account)?;
+    let deleted = keychain::remove(&e);
     note_write(provider_id, account, deleted.is_ok().then_some(false));
     deleted
 }

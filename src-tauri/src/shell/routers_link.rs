@@ -4,41 +4,26 @@
 //! (matches the GitHub-link tile pattern). Secrets never leave the Tauri
 //! main process — renderer hits IPC commands only (Task 19).
 
-use keyring::Entry;
+use crate::shell::keychain::SecretStore;
 
-const SERVICE_PREFIX: &str = "Fleetify-Router-";
-
-fn entry_for(router_id: &str, account: &str) -> keyring::Result<Entry> {
-    Entry::new(&format!("{SERVICE_PREFIX}{router_id}"), account)
-}
+const STORE: SecretStore = SecretStore::new("Fleetify-Router-");
 
 /// Persist a router secret (API key, JSON blob — caller decides shape).
 pub fn store_secret(router_id: &str, account: &str, secret: &str) -> Result<(), String> {
-    let e = entry_for(router_id, account).map_err(|e| e.to_string())?;
-    e.set_password(secret).map_err(|e| e.to_string())
+    STORE.store(router_id, account, secret)
 }
 
 /// Retrieve a stored secret. Returns `Ok(None)` when no entry exists
 /// (distinguished from genuine errors so callers can branch on the
 /// "not connected yet" case).
 pub fn read_secret(router_id: &str, account: &str) -> Result<Option<String>, String> {
-    let e = entry_for(router_id, account).map_err(|e| e.to_string())?;
-    match e.get_password() {
-        Ok(s) => Ok(Some(s)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+    STORE.read(router_id, account)
 }
 
 /// Remove a stored secret. Treat "no entry" as success — disconnect
 /// should be idempotent.
 pub fn delete_secret(router_id: &str, account: &str) -> Result<(), String> {
-    let e = entry_for(router_id, account).map_err(|e| e.to_string())?;
-    match e.delete_credential() {
-        Ok(_) => Ok(()),
-        Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+    STORE.delete(router_id, account)
 }
 
 #[cfg(test)]

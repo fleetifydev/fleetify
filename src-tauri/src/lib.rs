@@ -1,6 +1,7 @@
-//! Tauri v2 shell. `shell/` reimplements the Electron main process
-//! (Phase 1b: auth + auth IPC). `setup` starts the embedded backend and the
-//! main window.
+//! Tauri v2 shell. `shell/` holds the desktop side of the app: sign-in, the
+//! Tauri commands the renderer calls, git and GitHub, the PTYs, voice,
+//! updates and the window. `setup` starts the embedded backend and the main
+//! window.
 
 // Every `unsafe` block says why it is sound.
 #![warn(clippy::undocumented_unsafe_blocks)]
@@ -21,15 +22,15 @@ use tauri::LogicalPosition;
 use tauri::TitleBarStyle;
 use tauri::{Manager, WebviewUrl};
 
-/// Boot shim reconstructing `window.electronAPI` / `window.fleetify`.
+/// Boot script that defines `window.electronAPI` / `window.fleetify`.
 const PRELOAD: &str = include_str!("preload.js");
 
 /// The main window's size on a first launch: the onboarding size, which
-/// `ONBOARDING_SIZE` in src/App.tsx matches. Later launches open at the last
-/// size the window had (shell::ipc::startup_window_size).
+/// `ONBOARDING_SIZE` in ui/src/App.tsx matches. Later launches open at the last
+/// size the window had (shell::window_size::startup_window_size).
 const STARTUP_SIZE: (f64, f64) = (760.0, 740.0);
 
-/// Parse `VITE_PORT` with a 3000 fallback, as `vite.config.ts` does. Debug
+/// Parse `VITE_PORT` with a 3000 fallback, as `ui/vite.config.ts` does. Debug
 /// builds load the app from the Vite dev server on this port (see
 /// `shell::startup_window::app_origin`).
 fn vite_port() -> u16 {
@@ -42,8 +43,20 @@ fn vite_port() -> u16 {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+/// The mobile entry point, which Tauri's mobile targets call without
+/// arguments: the app with the basic intelligence.
+#[cfg(mobile)]
+#[tauri::mobile_entry_point]
+fn mobile_main() {
+    run(std::sync::Arc::new(
+        fleetify_backend::intelligence::BasicIntelligence,
+    ));
+}
+
+/// Starts the app. `intelligence` is the Fleet logic the embedded backend
+/// runs with (`fleetify_backend::ServeOptions::intelligence`); the binary
+/// that calls this picks it.
+pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::FleetIntelligence>) {
     // WebKitGTK sends even the app's own page loads through the proxy in
     // `http_proxy`/`HTTP_PROXY`, so the loopback hosts join `NO_PROXY` (read
     // first by hyper-util) and `no_proxy` (read first by curl).
@@ -142,145 +155,141 @@ pub fn run() {
 
     builder
         .invoke_handler(tauri::generate_handler![
-            shell::ipc::auth_sign_in,
-            shell::ipc::auth_sign_out,
-            shell::ipc::auth_userinfo,
-            shell::ipc::auth_get_access_token,
-            shell::ipc::auth_get_state,
-            shell::ipc::backend_api_token,
-            shell::ipc::config_get,
-            shell::ipc::config_set,
-            shell::ipc::telemetry_get_config,
-            shell::ipc::telemetry_set_posthog_enabled,
-            shell::ipc::telemetry_set_cloud_enabled,
-            shell::ipc::shell_open_external,
-            shell::ipc::shell_show_item_in_folder,
-            shell::ipc::shell_open_path,
-            shell::ipc::detect_editors,
-            shell::ipc::open_in_editor,
-            shell::ipc::clipboard_write,
-            shell::ipc::browser_embed_create,
-            shell::ipc::browser_embed_navigate,
-            shell::ipc::browser_embed_set_bounds,
-            shell::ipc::browser_embed_set_select,
-            shell::ipc::browser_embed_nav,
-            shell::ipc::browser_embed_devtools,
-            shell::ipc::browser_embed_clear_data,
-            shell::ipc::browser_embed_close,
-            shell::ipc::browser_url_app_ports,
-            shell::ipc::window_start_dragging,
-            shell::ipc::window_minimize,
-            shell::ipc::window_maximize,
-            shell::ipc::window_close,
-            shell::ipc::window_request_attention,
-            shell::ipc::window_set_size,
-            shell::ipc::window_set_taskbar_icon,
-            shell::ipc::window_can_keep_running,
-            shell::ipc::fs_read_directory,
-            shell::ipc::fs_read_file,
-            shell::ipc::fs_get_extension,
-            shell::ipc::fs_get_project_root,
-            shell::ipc::fs_scaffold_plugin,
-            shell::ipc::dialog_open_folder,
-            shell::ipc::dialog_open_file,
-            shell::ipc::git_get_context,
-            shell::ipc::git_working_diff,
-            shell::ipc::git_has_gh_cli,
-            shell::ipc::git_has_git,
-            shell::ipc::git_list_branches,
-            shell::ipc::git_set_base_branch,
-            shell::ipc::git_checkout,
-            shell::ipc::git_commit,
-            shell::ipc::git_snapshot,
-            shell::ipc::git_push,
-            shell::ipc::pty_spawn,
-            shell::ipc::pty_write,
-            shell::ipc::pty_resize,
-            shell::ipc::pty_kill,
-            shell::ipc::pty_buffer,
-            shell::ipc::git_ensure_repo,
-            shell::ipc::git_pull_latest,
-            shell::ipc::git_diff_summary,
-            shell::ipc::git_open_pr,
-            shell::ipc::git_create_pr,
-            shell::ipc::git_get_pr_status,
-            shell::ipc::git_list_prs,
-            shell::ipc::git_merge_pr,
-            shell::ipc::git_rerun_check_job,
-            shell::ipc::git_rerun_failed_checks,
-            shell::ipc::git_delete_remote_branch,
-            shell::ipc::git_pr_ready,
-            shell::ipc::git_sync_main,
-            shell::ipc::git_fetch_base,
-            shell::ipc::git_carve_next_round,
-            shell::ipc::git_preflight_check,
-            shell::ipc::shell_check_github_auth,
-            shell::ipc::gh_auth_login_launch,
-            shell::ipc::gh_auth_login_capture,
-            shell::ipc::gh_auth_login_cancel,
-            shell::ipc::shell_install_provider,
-            shell::ipc::shell_check_python_runtime,
-            shell::ipc::shell_install_ollama,
-            shell::ipc::git_watch_head,
-            shell::ipc::git_unwatch_head,
-            shell::ipc::github_get_link,
-            shell::ipc::github_begin_oauth,
-            shell::ipc::github_cancel_oauth,
-            shell::ipc::github_refresh_link,
-            shell::ipc::github_disconnect,
-            shell::ipc::github_open_installation,
-            shell::ipc::github_list_repos,
-            shell::ipc::github_list_installations,
-            shell::ipc::voice_list_devices,
-            shell::ipc::voice_start_recording,
-            shell::ipc::voice_stop_recording,
-            shell::ipc::voice_transcribe,
-            shell::ipc::voice_set_byok_key,
-            shell::ipc::voice_has_byok_key,
-            shell::ipc::voice_list_models,
-            shell::ipc::voice_download_model,
-            shell::ipc::voice_cancel_download,
-            shell::ipc::routers_list_routers,
-            shell::ipc::routers_connect,
-            shell::ipc::routers_disconnect,
-            shell::ipc::routers_set_active,
-            shell::ipc::routers_set_master_toggle,
-            shell::ipc::routers_test_router,
-            shell::ipc::routers_get_key_preview,
-            shell::ipc::providers_list_catalog,
-            shell::ipc::providers_set_key,
-            shell::ipc::providers_get_key_preview,
-            shell::ipc::providers_delete_key,
-            shell::ipc::providers_set_enabled,
-            shell::ipc::providers_set_default,
-            shell::ipc::providers_set_connected_bulk,
-            shell::ipc::providers_test_connection,
-            shell::ipc::providers_ollama_probe,
-            shell::ipc::providers_ollama_ps,
-            shell::ipc::providers_ollama_pull,
-            shell::ipc::providers_ollama_pull_cancel,
-            shell::ipc::providers_ollama_delete,
-            shell::ipc::providers_set_enabled_models,
-            shell::ipc::providers_set_ollama_base_url,
-            shell::ipc::providers_set_ollama_cloud_base_url,
-            shell::ipc::providers_set_cloudflare_account_id,
-            shell::ipc::providers_set_account_key,
-            shell::ipc::providers_get_account_key_preview,
-            shell::ipc::providers_delete_account_key,
-            shell::ipc::agent_login_default,
-            shell::ipc::agent_login_submit,
-            shell::ipc::agent_add_provider_key,
-            shell::ipc::git_generate_commit_message,
-            shell::ipc::git_generate_pr_summary,
-            shell::ipc::git_review_diff,
-            shell::ipc::git_diagnose_failure,
-            shell::ipc::git_apply_recovery,
-            shell::ipc::git_apply_preflight_fix,
-            shell::ipc::git_diff_summary_simple,
-            shell::ipc::app_log,
-            shell::ipc::logs_export,
-            shell::ipc::logs_open_folder,
-            shell::ipc::feedback_send,
+            shell::ipc::auth::auth_sign_in,
+            shell::ipc::auth::auth_sign_out,
+            shell::ipc::auth::auth_userinfo,
+            shell::ipc::auth::auth_get_access_token,
+            shell::ipc::auth::auth_get_state,
+            shell::ipc::auth::backend_api_token,
+            shell::ipc::settings::config_get,
+            shell::ipc::settings::config_set,
+            shell::ipc::settings::telemetry_get_config,
+            shell::ipc::settings::telemetry_set_posthog_enabled,
+            shell::ipc::settings::telemetry_set_cloud_enabled,
+            shell::ipc::system::shell_open_external,
+            shell::ipc::system::shell_show_item_in_folder,
+            shell::ipc::system::shell_open_path,
+            shell::ipc::system::detect_editors,
+            shell::ipc::system::open_in_editor,
+            shell::ipc::system::clipboard_write,
+            shell::browser_embed::browser_embed_create,
+            shell::browser_embed::browser_embed_navigate,
+            shell::browser_embed::browser_embed_set_bounds,
+            shell::browser_embed::browser_embed_set_select,
+            shell::browser_embed::browser_embed_nav,
+            shell::browser_embed::browser_embed_devtools,
+            shell::browser_embed::browser_embed_clear_data,
+            shell::browser_embed::browser_embed_close,
+            shell::browser_embed::browser_url_app_ports,
+            shell::ipc::window::window_start_dragging,
+            shell::ipc::window::window_minimize,
+            shell::ipc::window::window_maximize,
+            shell::ipc::window::window_close,
+            shell::ipc::window::window_request_attention,
+            shell::ipc::window::window_set_size,
+            shell::ipc::window::window_set_taskbar_icon,
+            shell::ipc::window::window_can_keep_running,
+            shell::ipc::fs::fs_get_project_root,
+            shell::ipc::fs::fs_scaffold_plugin,
+            shell::ipc::system::dialog_open_folder,
+            shell::ipc::system::dialog_open_file,
+            shell::ipc::git::git_get_context,
+            shell::ipc::git::git_working_diff,
+            shell::ipc::git::git_has_gh_cli,
+            shell::ipc::git::git_has_git,
+            shell::ipc::git::git_list_branches,
+            shell::ipc::git::git_set_base_branch,
+            shell::ipc::git::git_checkout,
+            shell::ipc::git::git_commit,
+            shell::ipc::git::git_snapshot,
+            shell::ipc::git::git_push,
+            shell::ipc::pty::pty_spawn,
+            shell::ipc::pty::pty_write,
+            shell::ipc::pty::pty_resize,
+            shell::ipc::pty::pty_kill,
+            shell::ipc::pty::pty_buffer,
+            shell::ipc::git::git_ensure_repo,
+            shell::ipc::git::git_pull_latest,
+            shell::ipc::git::git_diff_summary,
+            shell::ipc::git::git_open_pr,
+            shell::ipc::git::git_create_pr,
+            shell::ipc::git::git_get_pr_status,
+            shell::ipc::git::git_list_prs,
+            shell::ipc::git::git_merge_pr,
+            shell::ipc::git::git_rerun_check_job,
+            shell::ipc::git::git_rerun_failed_checks,
+            shell::ipc::git::git_delete_remote_branch,
+            shell::ipc::git::git_pr_ready,
+            shell::ipc::git::git_sync_main,
+            shell::ipc::git::git_fetch_base,
+            shell::ipc::git::git_carve_next_round,
+            shell::ipc::git::git_preflight_check,
+            shell::ipc::github::shell_check_github_auth,
+            shell::ipc::github::gh_auth_login_launch,
+            shell::ipc::github::gh_auth_login_capture,
+            shell::ipc::github::gh_auth_login_cancel,
+            shell::ipc::installers::shell_install_provider,
+            shell::ipc::installers::shell_check_python_runtime,
+            shell::ipc::installers::shell_install_ollama,
+            shell::ipc::git::git_watch_head,
+            shell::ipc::git::git_unwatch_head,
+            shell::ipc::github::github_get_link,
+            shell::ipc::github::github_begin_oauth,
+            shell::ipc::github::github_cancel_oauth,
+            shell::ipc::github::github_refresh_link,
+            shell::ipc::github::github_disconnect,
+            shell::ipc::github::github_open_installation,
+            shell::ipc::github::github_list_repos,
+            shell::ipc::github::github_list_installations,
+            shell::ipc::voice::voice_list_devices,
+            shell::ipc::voice::voice_start_recording,
+            shell::ipc::voice::voice_stop_recording,
+            shell::ipc::voice::voice_transcribe,
+            shell::ipc::voice::voice_set_byok_key,
+            shell::ipc::voice::voice_has_byok_key,
+            shell::ipc::voice::voice_list_models,
+            shell::ipc::voice::voice_download_model,
+            shell::ipc::voice::voice_cancel_download,
+            shell::ipc::routers::routers_list_routers,
+            shell::ipc::routers::routers_connect,
+            shell::ipc::routers::routers_disconnect,
+            shell::ipc::routers::routers_set_active,
+            shell::ipc::routers::routers_set_master_toggle,
+            shell::ipc::routers::routers_test_router,
+            shell::ipc::routers::routers_get_key_preview,
+            shell::ipc::providers::providers_list_catalog,
+            shell::ipc::providers::providers_set_key,
+            shell::ipc::providers::providers_get_key_preview,
+            shell::ipc::providers::providers_delete_key,
+            shell::ipc::providers::providers_set_enabled,
+            shell::ipc::providers::providers_set_default,
+            shell::ipc::providers::providers_set_connected_bulk,
+            shell::ipc::providers::providers_test_connection,
+            shell::ipc::ollama::providers_ollama_probe,
+            shell::ipc::ollama::providers_ollama_ps,
+            shell::ipc::ollama::providers_ollama_pull,
+            shell::ipc::ollama::providers_ollama_pull_cancel,
+            shell::ipc::ollama::providers_ollama_delete,
+            shell::ipc::providers::providers_set_enabled_models,
+            shell::ipc::ollama::providers_set_ollama_base_url,
+            shell::ipc::ollama::providers_set_ollama_cloud_base_url,
+            shell::ipc::providers::providers_set_cloudflare_account_id,
+            shell::ipc::providers::providers_set_account_key,
+            shell::ipc::providers::providers_get_account_key_preview,
+            shell::ipc::providers::providers_delete_account_key,
+            shell::ipc::providers::agent_login_default,
+            shell::ipc::providers::agent_login_submit,
+            shell::ipc::providers::agent_add_provider_key,
+            shell::ipc::git_ai::git_generate_commit_message,
+            shell::ipc::git_ai::git_generate_pr_summary,
+            shell::ipc::git_ai::git_review_diff,
+            shell::ipc::git_ai::git_diagnose_failure,
+            shell::ipc::git_ai::git_apply_recovery,
+            shell::ipc::git_ai::git_apply_preflight_fix,
+            shell::ipc::diagnostics::app_log,
+            shell::ipc::diagnostics::logs_export,
+            shell::ipc::diagnostics::logs_open_folder,
+            shell::ipc::diagnostics::feedback_send,
             shell::updater::updater_status,
             shell::updater::updater_check,
             shell::updater::updater_restart,
@@ -475,7 +484,7 @@ pub fn run() {
                 .parse()
                 .expect("valid webview url");
             let app_page_loaded = std::sync::Arc::new(tokio::sync::Notify::new());
-            let (open_width, open_height) = shell::ipc::startup_window_size(STARTUP_SIZE);
+            let (open_width, open_height) = shell::window_size::startup_window_size(STARTUP_SIZE);
             let builder = WebviewWindowBuilder::new(
                 app,
                 shell::startup_window::MAIN_WINDOW,
@@ -498,7 +507,7 @@ pub fn run() {
             // launch opens at the ONBOARDING size (760×740), so new users
             // (splash → welcome → onboarding-chat) never see a large frame
             // that then shrinks. Both sizes are kept in sync with
-            // ONBOARDING_SIZE / MAIN_SIZE in src/App.tsx.
+            // ONBOARDING_SIZE / MAIN_SIZE in ui/src/App.tsx.
             .inner_size(open_width, open_height)
             .visible(false)
             // Required for HTML5 drag-and-drop on Windows/WebView2. With Tauri's
@@ -519,7 +528,7 @@ pub fn run() {
             // change (window_set_size), so the first frame doesn't jump.
             let builder = match app.handle().primary_monitor() {
                 Ok(Some(monitor)) => {
-                    let pos = shell::ipc::centered_on(&monitor, open_width, open_height);
+                    let pos = shell::window_size::centered_on(&monitor, open_width, open_height);
                     builder.position(pos.x, pos.y)
                 }
                 _ => builder.center(),
@@ -664,6 +673,7 @@ pub fn run() {
                     // backend's own in release, the Vite dev server's in
                     // debug. The access guard allows it as an Origin.
                     app_origins: vec![app_origin],
+                    intelligence,
                 };
                 match fleetify_backend::serve(addr, opts).await {
                     Ok(handle) => {
@@ -730,12 +740,12 @@ pub fn run() {
                 let reader_handle = app.handle().clone();
                 fleetify_backend::services::browser::set_embedded_reader(Box::new(move || {
                     let app = reader_handle.clone();
-                    Box::pin(crate::shell::ipc::read_embedded_page(app))
+                    Box::pin(crate::shell::browser_embed::read_embedded_page(app))
                 }));
                 let nav_handle = app.handle().clone();
                 fleetify_backend::services::browser::set_embedded_navigator(Box::new(move |url| {
                     let app = nav_handle.clone();
-                    Box::pin(crate::shell::ipc::navigate_embedded_page(app, url))
+                    Box::pin(crate::shell::browser_embed::navigate_embedded_page(app, url))
                 }));
             }
 
@@ -832,7 +842,7 @@ pub fn run() {
                         .is_ok_and(|dir| {
                             crate::shell::config::saved_cloud_choice(&dir) == Some(true)
                         });
-                crate::shell::ipc::finish_cloud_sync_restore(saved_on).await;
+                crate::shell::telemetry::finish_cloud_sync_restore(saved_on).await;
             });
 
             // Prime the integrations cache in parallel — only needs the

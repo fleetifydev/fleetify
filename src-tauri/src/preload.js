@@ -1,6 +1,6 @@
-// Reconstructs the Electron preload surface on Tauri. Phase 1b: real
-// `window.fleetify` (auth) → Tauri commands/events. `window.electronAPI`
-// stays a boot-safe no-op Proxy until Phase 1c wires its ~51 channels.
+// Defines the renderer's `window.fleetify` (auth, updater, feedback) and
+// `window.electronAPI` (everything else) on top of the app's Tauri commands
+// and events.
 // __TAURI__ is referenced lazily (withGlobalTauri injects it).
 
 // Enable window dragging for elements with the .drag-region class by
@@ -57,8 +57,7 @@ document.addEventListener("mousedown", function (e) {
       return function () { if (unlisten) unlisten(); };
     },
     // Feedback bridge — POST <issuer>/api/feedback (multipart) via the
-    // `feedback_send` Tauri command. Mirrors the Electron build's
-    // payload shape: { comment, email?, attachments? } where each
+    // `feedback_send` Tauri command. Payload shape: { comment, email?, attachments? } where each
     // attachment is { name, data_url } with a `data:image/…;base64,…`
     // URL. Resolves to { ok: true, data } on 2xx, { ok: false, error,
     // code, status, requestId? } on every failure (including the
@@ -99,13 +98,13 @@ document.addEventListener("mousedown", function (e) {
     },
   };
 
-  // window.electronAPI: boot-safe until Phase 1c. Async no-op for unknown
-  // methods, evNoop for on* listeners.
+  // window.electronAPI: an async no-op for unknown methods, evNoop for on*
+  // listeners, so a renderer call to a method that isn't here can't throw.
   var asyncNoop = function () { return Promise.resolve(undefined); };
   var evNoop = function () { return function () {}; };
   window.electronAPI = new Proxy(
     {
-      // Real-backed by Tauri commands (Phase 2 increments).
+      // Backed by Tauri commands.
       getConfig: function () { return invoke("config_get"); },
       setConfig: function (c) { return invoke("config_set", { config: c || {} }); },
       telemetryGetConfig: function () { return invoke("telemetry_get_config"); },
@@ -148,9 +147,6 @@ document.addEventListener("mousedown", function (e) {
       // Whether closing the window keeps Fleetify running here (Windows:
       // only while its notification-area icon is there; macOS: always).
       windowCanKeepRunning: function () { return invoke("window_can_keep_running"); },
-      readDirectory: function (p) { return invoke("fs_read_directory", { dirPath: String(p || "") }); },
-      readFile: function (p) { return invoke("fs_read_file", { filePath: String(p || "") }); },
-      getExtension: function (p) { return invoke("fs_get_extension", { filePath: String(p || "") }); },
       getProjectRoot: function () { return invoke("fs_get_project_root"); },
       scaffoldPlugin: function (opts) {
         var o = opts || {};
@@ -243,13 +239,6 @@ document.addEventListener("mousedown", function (e) {
           folder: String(folder || ""),
           action: String(o.action || ""),
           data: o.data || null,
-        });
-      },
-      diffSummary: function (folder, opts) {
-        var o = opts || {};
-        return invoke("git_diff_summary_simple", {
-          folder: String(folder || ""),
-          baseBranch: o.baseBranch || null,
         });
       },
       watchHead: function (folder, key) { return invoke("git_watch_head", { folder: String(folder || ""), key: String(key || "") }); },
@@ -422,9 +411,8 @@ document.addEventListener("mousedown", function (e) {
           return function () { try { unsub && unsub(); } catch (_) {} };
         },
       },
-      // ── github (mirrors window.electronAPI.github in the Electron build) ──
-      // Token never crosses IPC; only `link` envelopes do. Faithful with
-      // the original `electron/github-link.cjs` surface.
+      // ── github ──
+      // Token never crosses IPC; only `link` envelopes do.
       github: {
         getLink:          function () { return invoke("github_get_link"); },
         beginOAuth:       function (mode) { return invoke("github_begin_oauth", { mode: mode || "connect" }); },

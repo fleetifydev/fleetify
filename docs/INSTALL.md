@@ -163,7 +163,7 @@ gh release verify v<version> --repo fleetifydev/fleetify
 gh release verify-asset v<version> <file> --repo fleetifydev/fleetify
 ```
 
-The first checks GitHub's attestation of the release and lists the files it holds, with their checksums; the second checks that your file is one of them, unchanged. [SECURITY.md](../SECURITY.md#verifying-a-release) covers the same checks.
+The first checks GitHub's attestation of the release and lists the files it holds, with their checksums; the second checks that your file is one of them, unchanged. [SECURITY.md](../.github/SECURITY.md#verifying-a-release) covers the same checks.
 
 ## Uninstall
 

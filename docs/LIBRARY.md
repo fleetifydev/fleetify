@@ -18,9 +18,9 @@ A flat collection of **items**, each one a single authored artifact. Items are
 NOT plugins: no manifest, no git repo, no versioning — you type a body, pick the
 agents it targets, and it lands on disk. Source of truth is the backend store
 (`~/.fleetify/library/`); the renderer mirrors it in a Zustand store
-(`src/stores/library-store.ts`) that re-fetches after every mutation.
+(`ui/src/stores/library-store.ts`) that re-fetches after every mutation.
 
-The Library page (`src/components/library-page.tsx`) shows eight sections, but
+The Library page (`ui/src/components/library-page.tsx`) shows eight sections, but
 only six are **authorable** here; the other two are surfaced for navigation and
 delegate elsewhere:
 
@@ -42,8 +42,8 @@ delegate elsewhere:
 
 ## 2. The six authorable kinds
 
-`LibraryKind` (`crates/fleetify-backend/src/services/library/types.rs`, mirrored
-in `src/lib/library-api.ts`):
+`LibraryKind` (`crates/fleetify-backend/src/services/extensions/library/types.rs`, mirrored
+in `ui/src/lib/library-api.ts`):
 
 | Kind | Payload (authored body) | Provider-scoped? | Materializes to |
 |---|---|---|---|
@@ -59,7 +59,7 @@ shows the provider multi-select and the backend **400s** an empty list.
 
 ## 3. On-disk store layout
 
-`services/library/store.rs` — each item is a directory keyed by a UUID:
+`services/extensions/library/store.rs` — each item is a directory keyed by a UUID:
 
 ```
 ~/.fleetify/library/items/<uuid>/
@@ -77,7 +77,7 @@ reverse** — never a guess (§11).
 
 ## 4. Authoring flow & validation
 
-Create/edit happens in `src/components/library/create-item-dialog.tsx`:
+Create/edit happens in `ui/src/components/library/create-item-dialog.tsx`:
 
 1. **Name → slug.** The slug auto-derives from the name via `slugify()` until you
    hand-edit it. Rule (`SLUG_RE` / backend `is_valid_slug`): `^[a-z0-9][a-z0-9-]*$`
@@ -106,7 +106,7 @@ required** fields are `name` (= the directory name; ≤64; lowercase-hyphen) and
 is inherently portable — Fleetify's job is to write a spec-valid SKILL.md into
 each location an agent reads.
 
-**What the materializer writes** (`services/plugins/materializers.rs`):
+**What the materializer writes** (`services/extensions/plugins/materializers.rs`):
 
 - Copies the authored `skill/` dir (SKILL.md + any `scripts/`, `references/`,
   `assets/`) into the target.
@@ -172,7 +172,7 @@ A hook item is authored as `{ "event": "...", "matcher": "...", "command": "..."
 and **merged** into each selected provider's live hook config rather than copied
 as a standalone file — so it co-exists with the user's existing hooks and
 **un-merges** cleanly on delete. The merge strategies live in
-`services/plugins/hook_merge.rs`:
+`services/extensions/plugins/hook_merge.rs`:
 
 - **Claude Code** → `~/.claude/settings.json` (`hooks` object)
 - **Kimi** → `~/.kimi/config.toml` (`[[hooks]]`)
@@ -191,7 +191,7 @@ that a provider reads from its instruction file. There are two scopes:
 
 A Library `rule` item fans out to every selected provider's **user-global** rule
 file as a slug-fenced marked block, so it coexists with the user's own
-instructions and un-merges precisely on delete (`services/plugins/rule_merge.rs`).
+instructions and un-merges precisely on delete (`services/extensions/plugins/rule_merge.rs`).
 The block looks like:
 
 ```
@@ -215,7 +215,7 @@ path). Cursor is the outlier — its [rules](https://cursor.com/docs/rules) are
 ### 8.2 Session rules — per-session
 
 A session can also carry its own rules, edited from the **Rules chip** in the
-session toolbar (`src/components/chat/session-rules-chip.tsx`). These are written
+session toolbar (`ui/src/components/chat/session-rules-chip.tsx`). These are written
 into the session's **working-directory** rule file (the worktree checkout when
 present, else `project_path`) for the session's provider, so the CLI reads them
 automatically on its next spawn — exactly the file the provider already looks for,
@@ -224,7 +224,7 @@ no system-prompt injection.
 - Persisted on the session row (`sessions.session_rules`, migration
   `0008_session_rules.sql`).
 - Endpoint: `GET` / `PUT /api/sessions/{id}/rules`
-  (`routers/sessions.rs::get_session_rules` / `set_session_rules`).
+  (`routers/sessions/rules_budget.rs::get_session_rules` / `set_session_rules`).
 - The block is keyed `fleetify:rule:session-<id>` so it coexists with the user's
   own project rule file **and** any sibling session sharing the same in-place
   project directory. Cursor sessions get a project `.cursor/rules/session-<id>.mdc`.
@@ -238,12 +238,13 @@ no system-prompt injection.
 - **Templates** are app-level agent presets. The authored `system_prompt.md` is
   stored but **not** written to any provider — it's surfaced by the runtime
   templates endpoint and shown in the New-Agent dialog. (`materialize_item` is a
-  no-op for `Template`.)
+  no-op for `Template`.) The official app's built-in personas, the ready-made roles in the
+  New-Agent dialog, ship with the app and are not part of this repository.
 
 ## 10. HTTP API
 
 `/api/library/*` (`crates/fleetify-backend/src/routers/library.rs`), wrapped by
-`src/lib/library-api.ts`:
+`ui/src/lib/library-api.ts`:
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -258,14 +259,14 @@ no system-prompt injection.
 
 Session rules live on the **sessions** router (they're per-session, not Library
 items): `GET` / `PUT /api/sessions/{id}/rules` (§8.2), wrapped by
-`getSessionRules` / `setSessionRules` in `src/lib/api.ts`.
+`getSessionRules` / `setSessionRules` in `ui/src/lib/api.ts`.
 
 List rows carry `source` (`"user"` or the plugin name) and `editable` — the
 renderer hides edit/delete on plugin-contributed (read-only) rows.
 
 ## 11. Materialization, edit & cleanup
 
-`services/library/materialize.rs` is the orchestrator:
+`services/extensions/library/materialize.rs` is the orchestrator:
 
 - **Create** writes the payload, dispatches per `kind` to the shared
   `services::plugins::materializers` / `rule_merge` writers, and persists the
@@ -285,35 +286,35 @@ correct even if the provider registry later changes.
 
 The list endpoint also enumerates items a plugin install contributes, so the
 Library shows them alongside your own — but read-only (`editable: false`).
-`services/library/enumerate.rs::plugin_items` scans installed plugins under
+`services/extensions/library/enumerate.rs::plugin_items` scans installed plugins under
 `~/.fleetify/plugins/` for **skills** (`.<provider>/skills/<name>/SKILL.md`,
 deduped across providers), **subagents** (`.<provider>/agents/<name>.{md,agent.md,toml}`,
 deduped by agent name) and **templates** (`templates/*.json`). It does **not**
 enumerate prompts/hooks/rules.
 
-> Plugin command *installation* is unaffected: `services/plugins/materializers.rs::materialize`
+> Plugin command *installation* is unaffected: `services/extensions/plugins/materializers.rs::materialize`
 > still writes a plugin's `.<provider>/commands/` via `commands_dir` — only the
 > Library command *authoring* surface and the marketplace commands *category* were
 > removed.
 
 ## 13. Frontend
 
-- **`src/components/library-page.tsx`** — the page shell: the section nav
+- **`ui/src/components/library-page.tsx`** — the page shell: the section nav
   (`NAV`), `SECTION_KIND` / `KIND_SECTION` maps, and `countForSection` (which
   mirrors the marketplace's component-count rules). Plugin skills/subagents/
   templates are enumerated as items, so their declares are skipped from the
   section totals to avoid double-counting (`ENUMERATED`).
-- **`src/components/library/create-item-dialog.tsx`** — the create/edit modal
+- **`ui/src/components/library/create-item-dialog.tsx`** — the create/edit modal
   (name→slug, description, the provider multi-select, body + import-from-file).
   `descriptionRequired(kind)` gates the mandatory-description kinds (skill,
   subagent).
-- **`src/components/chat/session-rules-chip.tsx`** — the per-session Rules chip in
+- **`ui/src/components/chat/session-rules-chip.tsx`** — the per-session Rules chip in
   the session toolbar (load-on-open, save-on-demand; §8.2). Only mounted for a
   committed session.
-- **`src/stores/library-store.ts`** — Zustand store; `refresh` / `create` /
+- **`ui/src/stores/library-store.ts`** — Zustand store; `refresh` / `create` /
   `update` / `remove` all re-fetch after mutating so the UI never shows stale
   state. `create`/`update` re-throw so the dialog can surface 400/409 inline.
-- **`src/lib/library-api.ts`** — types (`LibraryKind`, `LibraryItem`,
+- **`ui/src/lib/library-api.ts`** — types (`LibraryKind`, `LibraryItem`,
   `CreateLibraryItem`), `PROVIDERS_FOR_KIND`, `SLUG_RE` / `slugify`, and the
   HTTP client (`LibraryHttpError` carries `.status` so the dialog branches on
   400 vs 409).

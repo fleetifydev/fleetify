@@ -13,11 +13,10 @@ cargo fmt --all -- --check                              # format check          
 cargo clippy --workspace --all-targets -- -D warnings   # compile + lint, deny-warnings (HARD gate)
 cargo test --workspace --no-fail-fast                   # rust unit + integration       (advisory)
 npm run lint                                            # eslint                        (HARD gate)
-npx tsc -b tsconfig.build.json --noEmit                 # type-check                    (HARD gate)
+npx tsc -b ui/tsconfig.build.json --noEmit                 # type-check                    (HARD gate)
 npm test                                                # vitest (renderer)             (advisory)
 python3 -c "import yaml"                                # PyYAML for the script tests   (HARD gate)
 node --test "scripts/ci/*.test.mjs" "scripts/release/*.test.mjs"   # script tests (HARD gate)
-node scripts/release/check-versions.mjs                 # the version sources agree     (HARD gate)
 actionlint                                              # workflow lint (+ shellcheck)  (HARD gate)
 ```
 
@@ -26,10 +25,6 @@ plus `cargo audit` and `npm audit --omit=dev`, both advisory. The Rust steps run
 on Windows in CI, and clippy runs on Linux and macOS as well, so code behind one
 OS's `cfg`, such as `cfg(windows)`, is compiled and linted even when your machine
 skips it.
-
-A PR that changes what a release build reads (the paths in
-`.github/workflows/release-dry-run.yml`) also runs the release dry run, advisory:
-it builds, assembles and smoke-tests the bundles on every platform.
 
 The script tests read YAML with Python 3 and PyYAML (`python3-yaml` on Debian and
 Ubuntu, `pip install pyyaml` elsewhere). Without PyYAML those checks skip on your

@@ -249,7 +249,10 @@ impl Conn {
                     }
                     self.follow(&sid, None).await;
                 }
-                let text = str_field(&frame, "message").trim().to_owned();
+                let text =
+                    crate::intelligence::send_text(&*crate::intelligence::installed(), &frame)
+                        .trim()
+                        .to_owned();
                 if text.is_empty() {
                     // Nothing an agent takes: a send's images don't reach
                     // it. Refused, so the window isn't left waiting.

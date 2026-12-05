@@ -153,7 +153,7 @@ fn sidecar_command(
 /// across CLI + HTTP + SDK providers as the tool-autonomy knob) into
 /// the wire value the SDK sidecar understands.
 ///
-/// Mirrors the HTTP-agentic mapping in `routers::chat` so a user's
+/// Mirrors the HTTP-agentic mapping in `engine` so a user's
 /// Perms chip selection has the same meaning regardless of which
 /// provider their session targets:
 ///

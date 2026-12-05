@@ -3,11 +3,8 @@
 //! depend on these exact names.
 
 pub mod account;
-pub mod activity;
-pub mod cost;
 pub mod memory;
 pub mod message;
-pub mod plugin;
 pub mod session;
 pub mod user;
 pub mod user_memory;

@@ -296,7 +296,7 @@ pub(super) async fn upsert_derived(
     bind(sqlx::query(&sql), r).execute(conn).await.map(|_| ())
 }
 
-fn from_row(row: &sqlx::sqlite::SqliteRow) -> Option<TurnRecord> {
+pub fn from_row(row: &sqlx::sqlite::SqliteRow) -> Option<TurnRecord> {
     let u = |k: &str| {
         row.try_get::<Option<i64>, _>(k)
             .ok()

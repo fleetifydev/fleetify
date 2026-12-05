@@ -1,0 +1,56 @@
+wire_type: ask_user_question
+id: None
+tool_name: 
+auto_key: None
+fields: {
+  "questions": [
+    {
+      "allowOther": true,
+      "header": "Agent",
+      "options": [
+        {
+          "description": "Fast",
+          "label": "Codex"
+        },
+        {
+          "label": "Other"
+        }
+      ],
+      "question": "Which agent takes it?"
+    },
+    {
+      "allowOther": true,
+      "multiSelect": true,
+      "options": [],
+      "placeholder": "Write it here",
+      "prefill": "No",
+      "question": "Anything else?"
+    }
+  ]
+}
+subject: {
+  "questions": [
+    {
+      "allowOther": true,
+      "header": "Agent",
+      "options": [
+        {
+          "description": "Fast",
+          "label": "Codex"
+        },
+        {
+          "label": "Other"
+        }
+      ],
+      "question": "Which agent takes it?"
+    },
+    {
+      "allowOther": true,
+      "multiSelect": true,
+      "options": [],
+      "placeholder": "Write it here",
+      "prefill": "No",
+      "question": "Anything else?"
+    }
+  ]
+}

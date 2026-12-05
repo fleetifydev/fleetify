@@ -24,7 +24,8 @@ use fleetify_session_runtime::{request_digest, Command, Op, PromptBook, PromptSp
 use serde_json::{json, Value};
 
 use crate::bridges::permission::{PermissionHandler, PromptSource};
-use crate::services::session_runtime::permission_prompt;
+use crate::bridges::questions::{Asker, Question};
+use crate::services::session_runtime::{answers_of, permission_prompt, question_prompt};
 use crate::services::turn_scope::TurnScope;
 
 /// How long a dispatched turn's prompt waits for an answer.
@@ -68,18 +69,25 @@ pub fn handler(session_id: &str, prompts: &TurnPrompts, source: PromptSource) ->
     })
 }
 
+/// The answer an unanswered permission prompt of a dispatched turn is
+/// refused with.
+pub(crate) fn expired_refusal() -> Value {
+    json!({ "approved": false, "expired": true })
+}
+
 /// Puts `spec` to the person in a dispatched turn's prompts (`book`, of
 /// `session_id`) and waits for the answer. A prompt nobody answers within
-/// [`PROMPT_TIMEOUT`] is refused through the answer path, so its card closes
-/// in every window, and the refusal (or an answer that came just before it)
-/// is what this returns. `None` means cancelled with the turn.
+/// [`PROMPT_TIMEOUT`] is closed with `expired` through the answer path, so
+/// its card closes in every window, and that answer (or one that came just
+/// before it) is what this returns. `None` means cancelled with the turn.
 pub(crate) async fn ask_expiring(
     rt: &Supervisor,
     session_id: &str,
     book: &PromptBook,
     mut spec: PromptSpec,
+    expired: Value,
 ) -> Option<Value> {
-    // Its own ID, so the refusal below can name it.
+    // Its own ID, so the closing answer below can name it.
     let id = spec
         .id
         .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
@@ -90,9 +98,9 @@ pub(crate) async fn ask_expiring(
     match tokio::time::timeout(PROMPT_TIMEOUT, &mut asked).await {
         Ok(answer) => answer,
         Err(_) => {
-            tracing::warn!(target: "perm", session = %session_id, prompt = %id, "a dispatched turn's prompt went unanswered; refused");
-            refuse(rt, session_id, &id, &digest).await;
-            // The refusal, or an answer that came just before it.
+            tracing::warn!(target: "perm", session = %session_id, prompt = %id, "a dispatched turn's prompt went unanswered; closed");
+            close(rt, session_id, &id, &digest, expired).await;
+            // The closing answer, or an answer that came just before it.
             tokio::time::timeout(REFUSAL_WAIT, asked)
                 .await
                 .ok()
@@ -101,9 +109,36 @@ pub(crate) async fn ask_expiring(
     }
 }
 
-/// Refuses the open prompt `prompt_id` of `session_id`, as a window's denial
-/// would: the decision is logged and every window's card closes.
-async fn refuse(rt: &Supervisor, session_id: &str, prompt_id: &str, digest: &str) {
+/// The question card of a dispatched turn's session, for its bridge's own
+/// questions (`bridges::questions`), asked in the turn's scope. Unanswered
+/// after [`PROMPT_TIMEOUT`], it is closed as skipped, as an unanswered
+/// permission prompt is refused.
+pub fn question_asker(session_id: &str, prompts: &TurnPrompts) -> Asker {
+    let sid = session_id.to_owned();
+    let prompts = Arc::clone(prompts);
+    Arc::new(move |questions: Vec<Question>| {
+        let (sid, prompts) = (sid.clone(), Arc::clone(&prompts));
+        Box::pin(async move {
+            let Some(scope) = prompts.get().cloned() else {
+                tracing::warn!(target: "perm", session = %sid, "a dispatched turn asked before it held its session; skipped");
+                return None;
+            };
+            let _waiting = crate::services::metrics::live::waiting(&sid);
+            let answer = scope
+                .ask_or(
+                    question_prompt(&questions),
+                    json!({ "answered": false, "expired": true }),
+                )
+                .await;
+            answers_of(answer)
+        })
+    })
+}
+
+/// Answers the open prompt `prompt_id` of `session_id` with `answer`, as a
+/// window would (a denial, a skipped question): the answer is logged and
+/// every window's card closes.
+async fn close(rt: &Supervisor, session_id: &str, prompt_id: &str, digest: &str, answer: Value) {
     let expires_at_ms = chrono::Utc::now().timestamp_millis() + REFUSAL_WAIT.as_millis() as i64;
     let cmd = Command {
         id: uuid::Uuid::new_v4().to_string(),
@@ -112,12 +147,12 @@ async fn refuse(rt: &Supervisor, session_id: &str, prompt_id: &str, digest: &str
         op: Op::Answer {
             prompt_id: prompt_id.to_owned(),
             digest: digest.to_owned(),
-            answer: json!({ "approved": false, "expired": true }),
+            answer,
             always_tool: None,
         },
     };
     let outcome = rt.command(session_id, cmd).await;
-    tracing::debug!(target: "perm", session = %session_id, prompt = %prompt_id, ?outcome, "unanswered prompt refused");
+    tracing::debug!(target: "perm", session = %session_id, prompt = %prompt_id, ?outcome, "unanswered prompt closed");
 }
 
 /// Makes `handler` the one the permission endpoint finds for `session_id`'s

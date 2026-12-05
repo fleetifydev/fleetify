@@ -97,8 +97,8 @@ exceptions = [
   { allow = ["Unlicense"], crate = "whisper-rs-sys" },
 ]
 
-# Fleetify's own crates are under Fleetify's licence (LICENSE), not one this
-# policy covers: the policy is for the crates Fleetify depends on. They are
+# Fleetify's own crates are under Fleetify's licence (LICENSE, FSL-1.1-ALv2),
+# not one this policy covers: the policy is for the crates Fleetify depends on. They are
 # all publish = false (Cargo.toml's [workspace.package]), which is what this
 # setting skips.
 [licenses.private]

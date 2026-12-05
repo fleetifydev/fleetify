@@ -151,7 +151,7 @@ you believe the work is contained.
 
 Every value below is from the vendor's own documentation. None of it is
 guessable from Fleetify's host code, which is why the same table lives in
-`crates/fleetify-backend/src/services/container/providers.rs` with the reasons
+`crates/fleetify-backend/src/services/execution/container/providers.rs` with the reasons
 inline.
 
 | Agent | Binary inside the container | Non-interactive credential | Notes |
@@ -301,11 +301,11 @@ that channel.
 
 | Concern | File |
 |---|---|
-| Where a turn runs (parser) | `services/exec_target.rs` |
-| Per-provider container facts | `services/container/providers.rs` |
-| The one spawn path | `services/container/spawn.rs` |
-| Credential tiers + loopback rewriting | `services/container/credentials.rs` |
-| Provisioning, probes, abort, teardown | `services/container/lifecycle.rs` |
+| Where a turn runs (parser) | `services/execution/target.rs` |
+| Per-provider container facts | `services/execution/container/providers.rs` |
+| The one spawn path | `services/execution/container/spawn.rs` |
+| Credential tiers + loopback rewriting | `services/execution/container/credentials.rs` |
+| Provisioning, probes, abort, teardown | `services/execution/container/lifecycle/` |
 | Docker CLI wrappers | `routers/docker.rs` |
 | Persistence | migration `0014_session_exec_target.sql` |
-| UI | `src/components/chat/docker-container-panel.tsx`, `session-toolbar.tsx` |
+| UI | `ui/src/components/chat/docker-container-panel.tsx`, `session-toolbar.tsx` |

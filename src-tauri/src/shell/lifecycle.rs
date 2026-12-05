@@ -70,7 +70,7 @@ pub fn keep_running_from(cfg: &Value) -> bool {
 /// whether something would open a hidden window again, and quit. On Windows
 /// only while the notification-area icon is there (`tray_ready`); on macOS
 /// always, as the Dock does both; on Linux never. Settings → General →
-/// Window asks it (shell::ipc::window_can_keep_running), to say where
+/// Window asks it (shell::ipc::window::window_can_keep_running), to say where
 /// Fleetify stays, or that closing the window quits.
 pub fn can_keep_running(platform: Platform, tray_ready: bool) -> bool {
     match platform {

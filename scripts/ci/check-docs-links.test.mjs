@@ -43,13 +43,12 @@ const DOCS = [
   { file: "README.md" },
   { file: "README.tr.md" },
   { file: "CONTRIBUTING.md" },
-  { file: "SECURITY.md" },
-  { file: "SUPPORT.md" },
-  { file: "CODE_OF_CONDUCT.md" },
+  { file: ".github/SECURITY.md" },
+  { file: ".github/SUPPORT.md" },
+  { file: ".github/CODE_OF_CONDUCT.md" },
   { file: "TRADEMARKS.md" },
   { file: "docs/INSTALL.md" },
   { file: "docs/LICENSING.md" },
-  { file: "docs/RELEASE.md" },
 ];
 
 /** The only email addresses the docs may show: security reports, the code of conduct, business, commercial licences. */
@@ -373,25 +372,25 @@ describe("contact points", () => {
   }
 
   test("SECURITY.md takes reports through private vulnerability reporting and security@fleetify.dev", () => {
-    assertMentions("SECURITY.md", [
+    assertMentions(".github/SECURITY.md", [
       "https://github.com/fleetifydev/fleetify/security/advisories/new",
       "security@fleetify.dev",
     ]);
   });
 
   test("CODE_OF_CONDUCT.md names conduct@fleetify.dev for reports and keeps no placeholder", () => {
-    assertMentions("CODE_OF_CONDUCT.md", ["conduct@fleetify.dev"]);
-    assert.ok(!read("CODE_OF_CONDUCT.md").includes("[INSERT CONTACT METHOD]"), "the contact placeholder is still there");
+    assertMentions(".github/CODE_OF_CONDUCT.md", ["conduct@fleetify.dev"]);
+    assert.ok(!read(".github/CODE_OF_CONDUCT.md").includes("[INSERT CONTACT METHOD]"), "the contact placeholder is still there");
   });
 
   test("SUPPORT.md routes questions, bugs, vulnerabilities and business to their channels", () => {
-    assertMentions("SUPPORT.md", [
+    assertMentions(".github/SUPPORT.md", [
       "https://github.com/fleetifydev/fleetify/discussions",
       "https://github.com/fleetifydev/fleetify/issues/new/choose",
       "hello@fleetify.dev",
     ]);
-    const linksSecurity = linkTargets(read("SUPPORT.md")).some(
-      ({ target }) => inRepo("SUPPORT.md", target)?.file === "SECURITY.md",
+    const linksSecurity = linkTargets(read(".github/SUPPORT.md")).some(
+      ({ target }) => inRepo(".github/SUPPORT.md", target)?.file.replaceAll("\\", "/") === ".github/SECURITY.md",
     );
     assert.ok(linksSecurity, "SUPPORT.md doesn't link SECURITY.md for vulnerabilities");
   });

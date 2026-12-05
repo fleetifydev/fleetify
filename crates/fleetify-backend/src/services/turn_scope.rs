@@ -53,12 +53,26 @@ impl TurnScope {
     /// on a dispatched turn, refused. The turn's wait clock counts the ask
     /// open while it waits, also when the ask is dropped midway.
     pub async fn ask(&self, spec: PromptSpec) -> Option<Value> {
+        self.ask_or(spec, crate::services::dispatch_prompts::expired_refusal())
+            .await
+    }
+
+    /// [`Self::ask`], where a dispatched turn's prompt nobody answers in
+    /// time is closed with `expired` (a skipped question, say) instead of
+    /// a refusal.
+    pub async fn ask_or(&self, spec: PromptSpec, expired: Value) -> Option<Value> {
         let _open = self.waits.open();
         match &self.asker {
             TurnAsker::Window(book) => book.ask(spec).await,
             TurnAsker::Dispatched { rt, book } => {
-                crate::services::dispatch_prompts::ask_expiring(rt, &self.session_id, book, spec)
-                    .await
+                crate::services::dispatch_prompts::ask_expiring(
+                    rt,
+                    &self.session_id,
+                    book,
+                    spec,
+                    expired,
+                )
+                .await
             }
         }
     }

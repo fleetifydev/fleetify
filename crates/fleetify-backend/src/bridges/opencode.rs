@@ -30,291 +30,18 @@ use serde_json::{json, Value};
 use tokio::process::Child;
 use tokio::sync::{mpsc, Mutex};
 
+pub use super::acp::forks::{models_to_json, ModelInfo};
+use super::acp::forks::{
+    parse_session_models, permission_mode_to_session_mode, pick_permission_option,
+    select_model_to_apply, tokens_from_prompt_result, translate_session_update,
+};
 use super::acp::AcpClient;
+use super::mcp::ensure_stdio_env;
 use super::{BridgeContext, BridgeEvent};
 
 /// Seconds to wait for the ACP `initialize` response before declaring the
 /// subprocess hung (parity with the Gemini bridge).
 const INIT_TIMEOUT_SECS: u64 = 30;
-
-/// One selectable model surfaced by OpenCode's session config.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelInfo {
-    pub id: String,
-    pub name: String,
-}
-
-/// Serialize a model list to the `[{id, label}]` array the renderer's model
-/// picker consumes (mirrors the catalog `ModelSpec` shape's id/label).
-pub fn models_to_json(models: &[ModelInfo]) -> Value {
-    Value::Array(
-        models
-            .iter()
-            .map(|m| json!({ "id": m.id, "label": m.name }))
-            .collect(),
-    )
-}
-
-/// Normalize an ACP `mcpServers` array so every **stdio** entry (one with a
-/// `command`) carries an `env` field. OpenCode rejects stdio MCP entries that
-/// omit `env` with `-32602 Invalid params` (verified against `opencode acp
-/// 1.15.11`), even though the ACP spec marks stdio as the mandatory baseline
-/// transport. http/sse entries (no `command`) pass through untouched.
-fn ensure_stdio_env(servers: Value) -> Value {
-    let Value::Array(arr) = servers else {
-        return servers;
-    };
-    Value::Array(
-        arr.into_iter()
-            .map(|mut entry| {
-                if let Value::Object(ref mut m) = entry {
-                    if m.contains_key("command") && !m.contains_key("env") {
-                        m.insert("env".to_string(), Value::Array(Vec::new()));
-                    }
-                }
-                entry
-            })
-            .collect(),
-    )
-}
-
-/// Map Fleet's `permission_mode` onto an OpenCode ACP session *mode*
-/// (`session/set_config_option` configId `"mode"`). Only `plan` needs a
-/// non-default mode; everything else stays on OpenCode's default `build`
-/// mode, so we return `None` (don't issue a set) for those.
-fn permission_mode_to_session_mode(mode: &str) -> Option<&'static str> {
-    match mode {
-        "plan" => Some("plan"),
-        _ => None,
-    }
-}
-
-/// Decide whether to issue a `session/set_config_option` for the model.
-/// Returns `Some(model)` only when a model was requested, differs from the
-/// session's current model, and is actually offered by OpenCode.
-fn select_model_to_apply(
-    requested: Option<&str>,
-    current: &str,
-    available: &[ModelInfo],
-) -> Option<String> {
-    match requested {
-        // Apply when a model is requested, differs from current, and is
-        // either offered OR the list is unknown yet (the `session/load`
-        // resume path returns no model list — apply best-effort).
-        Some(m)
-            if m != current && (available.is_empty() || available.iter().any(|x| x.id == m)) =>
-        {
-            Some(m.to_string())
-        }
-        _ => None,
-    }
-}
-
-/// Extract `(currentModelId, availableModels)` from a `session/new` (or
-/// `session/set_config_option`) result. Prefers the dedicated `models` field,
-/// falling back to the `configOptions` entry whose `category`/`id` is
-/// `"model"`.
-fn parse_session_models(result: &Value) -> (String, Vec<ModelInfo>) {
-    // Preferred: the dedicated `models` field.
-    if let Some(models) = result.get("models") {
-        let cur = models
-            .get("currentModelId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let list: Vec<ModelInfo> = models
-            .get("availableModels")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|m| {
-                        let id = m.get("modelId").and_then(|v| v.as_str())?;
-                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-                        Some(ModelInfo {
-                            id: id.to_string(),
-                            name: name.to_string(),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !cur.is_empty() || !list.is_empty() {
-            return (cur, list);
-        }
-    }
-    // Fallback: the `configOptions` entry categorised as `model`.
-    if let Some(opts) = result.get("configOptions").and_then(|v| v.as_array()) {
-        for opt in opts {
-            let is_model = opt.get("id").and_then(|v| v.as_str()) == Some("model")
-                || opt.get("category").and_then(|v| v.as_str()) == Some("model");
-            if is_model {
-                let cur = opt
-                    .get("currentValue")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let list: Vec<ModelInfo> = opt
-                    .get("options")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|m| {
-                                let id = m.get("value").and_then(|v| v.as_str())?;
-                                let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-                                Some(ModelInfo {
-                                    id: id.to_string(),
-                                    name: name.to_string(),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                return (cur, list);
-            }
-        }
-    }
-    (String::new(), Vec::new())
-}
-
-/// Per-turn `(input_tokens, output_tokens)` from a `session/prompt` response.
-/// OpenCode reports `usage: {inputTokens, outputTokens, thoughtTokens, ...}`;
-/// thinking tokens are billed as output, so they fold into the output count.
-fn tokens_from_prompt_result(result: &Value) -> (u64, u64) {
-    let u = result.get("usage").unwrap_or(result);
-    let input = u.get("inputTokens").and_then(|v| v.as_u64()).unwrap_or(0);
-    let output = u.get("outputTokens").and_then(|v| v.as_u64()).unwrap_or(0);
-    let thought = u.get("thoughtTokens").and_then(|v| v.as_u64()).unwrap_or(0);
-    (input, output + thought)
-}
-
-/// OpenCode's own cumulative cost in USD from a `usage_update` event
-/// (`update.cost.amount`). `None` when absent.
-fn cost_from_usage_update(update: &Value) -> Option<f64> {
-    update
-        .get("cost")
-        .and_then(|c| c.get("amount"))
-        .and_then(|v| v.as_f64())
-}
-
-/// Translate an ACP `tool_call` / `tool_call_update` into a Claude-style
-/// `(name, input)` pair the renderer's Process Viewer already classifies.
-/// Protocol-level (kind→name) — same mapping the Gemini bridge uses.
-fn translate_acp_tool_call(update: &Value) -> (String, Value) {
-    let raw_kind = update
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("other");
-    let raw_input = update
-        .get("rawInput")
-        .cloned()
-        .unwrap_or(Value::Object(Default::default()));
-    let locations: Vec<Value> = update
-        .get("locations")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let tool_name = match raw_kind {
-        "read" => "Read",
-        "edit" => "Edit",
-        "delete" => "Delete",
-        "move" => "Move",
-        "search" => "Grep",
-        "execute" => "Bash",
-        "think" => "Think",
-        "fetch" => "WebFetch",
-        _ => "Tool",
-    }
-    .to_string();
-
-    let mut input = if raw_input.is_object() {
-        raw_input
-    } else {
-        json!({})
-    };
-    if input.get("file_path").is_none() {
-        if let Some(p) = locations
-            .first()
-            .and_then(|l| l.get("path"))
-            .and_then(|p| p.as_str())
-        {
-            input["file_path"] = Value::String(p.to_string());
-        }
-    }
-    (tool_name, input)
-}
-
-/// Pick the `optionId` to return for a `session/request_permission`, by
-/// matching the option `kind` rather than assuming a literal id. The ACP
-/// permission request carries `options: [{optionId, name, kind}]` where kind
-/// is `allow_once|allow_always|reject_once|reject_always`. For `approve` we
-/// prefer `allow_once` (fall back to any `allow_*`); for deny we prefer
-/// `reject_once` (fall back to any `reject_*`). `None` if no option matches.
-fn pick_permission_option(options: &Value, approve: bool) -> Option<String> {
-    let arr = options.as_array()?;
-    let (exact, prefix) = if approve {
-        ("allow_once", "allow")
-    } else {
-        ("reject_once", "reject")
-    };
-    let chosen = arr
-        .iter()
-        .find(|o| o.get("kind").and_then(|v| v.as_str()) == Some(exact))
-        .or_else(|| {
-            arr.iter().find(|o| {
-                o.get("kind")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|k| k.starts_with(prefix))
-            })
-        })?;
-    chosen
-        .get("optionId")
-        .and_then(|v| v.as_str())
-        .map(String::from)
-}
-
-/// Flatten an ACP tool `content` block array into display text for `ToolEnd`.
-fn extract_tool_output(content: &Value) -> String {
-    let Some(arr) = content.as_array() else {
-        return String::new();
-    };
-    let mut buf = String::new();
-    for block in arr {
-        let kind = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        match kind {
-            "content" => {
-                if let Some(text) = block
-                    .get("content")
-                    .and_then(|inner| inner.get("text"))
-                    .and_then(|v| v.as_str())
-                {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(text);
-                }
-            }
-            "text" => {
-                if let Some(text) = block.get("text").and_then(|v| v.as_str()) {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(text);
-                }
-            }
-            "diff" => {
-                if let Some(p) = block.get("path").and_then(|v| v.as_str()) {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(&format!("[diff: {p}]"));
-                }
-            }
-            _ => {}
-        }
-    }
-    buf
-}
 
 // ── Bridge state (Arc'd so handlers can hold a reference) ────────
 struct State {
@@ -358,6 +85,11 @@ pub struct OpenCodeBridge {
     /// Per-tool allow/deny overlay from `session.tool_overrides`. Keys and
     /// values are lowercased. Empty (the default) means no overrides apply.
     pub tool_overrides: std::collections::HashMap<String, String>,
+    /// The Staff Agent's orchestrator prompt.
+    /// ACP has no system-prompt slot, so each turn sends it as a leading text
+    /// block ahead of the user's text, as the Hermes bridge does. `None` for
+    /// every other session.
+    pub system_prompt: Option<String>,
     aborted: Arc<AtomicBool>,
     state: Arc<Mutex<Option<State>>>,
 }
@@ -385,6 +117,7 @@ impl OpenCodeBridge {
             resume_session_id: None,
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
+            system_prompt: None,
             aborted: Arc::new(AtomicBool::new(false)),
             state: Arc::new(Mutex::new(None)),
         }
@@ -461,26 +194,13 @@ impl OpenCodeBridge {
         if guard.is_some() {
             return Ok(());
         }
-        // Where this turn runs. `Unsupported` fails cold_start with the
-        // reason rather than falling through to a host spawn.
-        let target = crate::services::exec_target::parse(&self.project_path);
-        if let crate::services::exec_target::ExecTarget::Unsupported(reason) = &target {
-            anyhow::bail!("{reason}");
-        }
-        let in_container = matches!(
+        // Where this turn runs, and what must hold before a container turn
+        // is worth spawning (see `bridges::spawn`).
+        let super::spawn::SpawnPlan {
             target,
-            crate::services::exec_target::ExecTarget::Container { .. }
-        );
-
-        // Everything that must hold before a container turn is worth
-        // spawning: the CLI is actually installed inside (cached — the
-        // picker's answer goes stale the moment the container is stopped or
-        // replaced, but re-asking uncached cost a docker round trip on every
-        // message), and a credential can reach it. Refusing here names the
-        // fix; the alternative is the CLI's own opaque failure mid-stream.
-        let preflight =
-            crate::services::container::spawn::preflight(&target, "opencode", mount_credentials)
-                .await?;
+            in_container,
+            preflight,
+        } = super::spawn::prepare(&self.project_path, "opencode", mount_credentials).await?;
 
         let bin = which::which("opencode")
             .map(|p| p.to_string_lossy().to_string())
@@ -540,12 +260,8 @@ impl OpenCodeBridge {
             .take()
             .ok_or_else(|| anyhow!("no stdout for opencode acp"))?;
         if let Some(stderr) = proc.stderr.take() {
-            tokio::spawn(async move {
-                use tokio::io::{AsyncBufReadExt, BufReader};
-                let mut r = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = r.next_line().await {
-                    tracing::debug!(target: "opencode.stderr", "{line}");
-                }
+            super::stderr_tail::drain_lines(stderr, |line| {
+                tracing::debug!(target: "opencode.stderr", "{line}");
             });
         }
 
@@ -681,23 +397,7 @@ impl OpenCodeBridge {
             &crate::services::mcp_dispatch::acp_mcp_caps(&init),
             ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map)),
         );
-        // In a container the fleet sidecars are unavailable: mcp_registry
-        // resolves them to an absolute HOST path next to the running exe,
-        // which does not exist inside, and mcp_dispatch's
-        // FLEETIFY_BACKEND_URL points at 127.0.0.1 — the container itself.
-        // Advertising servers that cannot start is how the model ends up
-        // calling a tool that never answers, so drop them and let the UI say
-        // which are missing instead.
-        let mcp_servers = if in_container {
-            tracing::info!(
-                target: "fleetify::container",
-                session_id = %self.session_id,
-                "fleet MCP servers dropped for this container turn (host sidecar paths are unreachable inside)"
-            );
-            serde_json::Value::Array(Vec::new())
-        } else {
-            mcp_servers
-        };
+        let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
 
         // Resume a prior OpenCode session via `session/load` when we have its
         // id, falling back to `session/new` if the load fails (e.g. the
@@ -822,6 +522,7 @@ impl OpenCodeBridge {
         let state_mu = self.state.clone();
         let aborted = self.aborted.clone();
         let msg_owned = msg.to_string();
+        let system_prompt = self.system_prompt.clone();
         let needs_cold_start = state_mu.lock().await.is_none();
         let cold_starter = if needs_cold_start {
             Some(self.cold_start_fut(ctx.account_env.clone(), ctx.container_mount_credentials))
@@ -917,7 +618,11 @@ impl OpenCodeBridge {
                 }))
                 .await;
 
-            let content = json!([{ "type": "text", "text": msg_owned }]);
+            let content = super::prompt::acp_blocks(
+                system_prompt.as_deref(),
+                &msg_owned,
+                super::prompt::Given::NotEmpty,
+            );
             let prompt_res = client.session_prompt(&acp_sid, content).await;
 
             if let Ok(result) = &prompt_res {
@@ -984,6 +689,7 @@ impl OpenCodeBridge {
             resume_session_id: self.resume_session_id.clone(),
             permission_handler: self.permission_handler.clone(),
             tool_overrides: self.tool_overrides.clone(),
+            system_prompt: self.system_prompt.clone(),
             aborted: Arc::new(AtomicBool::new(false)),
             state: self.state.clone(),
         };
@@ -991,370 +697,8 @@ impl OpenCodeBridge {
     }
 }
 
-// ── session/update → BridgeEvent translation ─────────────────────
-async fn translate_session_update(
-    params: Value,
-    tx: &mpsc::Sender<BridgeEvent>,
-    cost_acc: &Arc<Mutex<Option<f64>>>,
-    aborted: &Arc<AtomicBool>,
-) {
-    if aborted.load(Ordering::SeqCst) {
-        return;
-    }
-    let update = params.get("update").cloned().unwrap_or(Value::Null);
-    let kind = update
-        .get("sessionUpdate")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    match kind {
-        "agent_message_chunk" => {
-            let content = update.get("content").cloned().unwrap_or(Value::Null);
-            let text = content.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let is_thought = content
-                .get("annotations")
-                .and_then(|a| a.get("thought"))
-                .and_then(|t| t.as_bool())
-                .unwrap_or(false);
-            if !text.is_empty() {
-                let event = if is_thought {
-                    BridgeEvent::Thinking { text: text.into() }
-                } else {
-                    BridgeEvent::MessageDelta { text: text.into() }
-                };
-                let _ = tx.send(event).await;
-            }
-        }
-        "agent_thought_chunk" => {
-            let text = update
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if !text.is_empty() {
-                let _ = tx.send(BridgeEvent::Thinking { text: text.into() }).await;
-            }
-        }
-        "tool_call" => {
-            let (name, input) = translate_acp_tool_call(&update);
-            let tool_id = update
-                .get("toolCallId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let _ = tx
-                .send(BridgeEvent::ToolStart {
-                    tool_id,
-                    name,
-                    input,
-                })
-                .await;
-        }
-        "tool_call_update" => {
-            let status = update
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let tool_id = update
-                .get("toolCallId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-
-            let mut input_patch = serde_json::Map::new();
-            if update.get("rawInput").is_some() || update.get("locations").is_some() {
-                let (_, translated) = translate_acp_tool_call(&update);
-                if let Some(obj) = translated.as_object() {
-                    for (k, v) in obj {
-                        input_patch.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-            if let Some(content) = update.get("content").and_then(|v| v.as_array()) {
-                for block in content {
-                    if block.get("type").and_then(|v| v.as_str()) == Some("diff") {
-                        if let Some(old) = block.get("oldText").and_then(|v| v.as_str()) {
-                            input_patch.insert("old_string".into(), Value::String(old.into()));
-                        }
-                        if let Some(new) = block.get("newText").and_then(|v| v.as_str()) {
-                            input_patch.insert("new_string".into(), Value::String(new.into()));
-                        }
-                        if !input_patch.contains_key("file_path") {
-                            if let Some(p) = block.get("path").and_then(|v| v.as_str()) {
-                                input_patch.insert("file_path".into(), Value::String(p.into()));
-                            }
-                        }
-                    }
-                }
-            }
-            if !input_patch.is_empty() {
-                let _ = tx
-                    .send(BridgeEvent::ToolUpdate {
-                        tool_id: tool_id.clone(),
-                        input: Value::Object(input_patch),
-                    })
-                    .await;
-            }
-            if status == "completed" || status == "failed" {
-                let output = extract_tool_output(update.get("content").unwrap_or(&Value::Null));
-                let _ = tx
-                    .send(BridgeEvent::ToolEnd {
-                        tool_id,
-                        output,
-                        is_error: status == "failed",
-                    })
-                    .await;
-            }
-        }
-        "usage_update" => {
-            if let Some(c) = cost_from_usage_update(&update) {
-                *cost_acc.lock().await = Some(c);
-            }
-        }
-        "available_commands_update" => {
-            let commands = update
-                .get("availableCommands")
-                .cloned()
-                .unwrap_or(Value::Array(Vec::new()));
-            let _ = tx.send(BridgeEvent::SlashCommands { commands }).await;
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plan_maps_to_plan_mode_others_none() {
-        assert_eq!(permission_mode_to_session_mode("plan"), Some("plan"));
-        assert_eq!(permission_mode_to_session_mode("default"), None);
-        assert_eq!(permission_mode_to_session_mode("acceptEdits"), None);
-        assert_eq!(permission_mode_to_session_mode("bypassPermissions"), None);
-        assert_eq!(permission_mode_to_session_mode("dontAsk"), None);
-    }
-
-    fn models() -> Vec<ModelInfo> {
-        vec![
-            ModelInfo {
-                id: "opencode/big-pickle".into(),
-                name: "Big Pickle".into(),
-            },
-            ModelInfo {
-                id: "opencode/deepseek-v4-flash-free".into(),
-                name: "DeepSeek".into(),
-            },
-        ]
-    }
-
-    #[test]
-    fn select_model_only_when_requested_differs_and_available() {
-        let av = models();
-        // requested, available, differs from current → apply.
-        assert_eq!(
-            select_model_to_apply(
-                Some("opencode/deepseek-v4-flash-free"),
-                "opencode/big-pickle",
-                &av
-            ),
-            Some("opencode/deepseek-v4-flash-free".into())
-        );
-        // requested == current → no-op.
-        assert_eq!(
-            select_model_to_apply(Some("opencode/big-pickle"), "opencode/big-pickle", &av),
-            None
-        );
-        // requested not offered → no-op (don't send a value OpenCode rejects).
-        assert_eq!(
-            select_model_to_apply(Some("anthropic/claude-x"), "opencode/big-pickle", &av),
-            None
-        );
-        // nothing requested → keep OpenCode's default.
-        assert_eq!(
-            select_model_to_apply(None, "opencode/big-pickle", &av),
-            None
-        );
-        // list unknown (resume via session/load) + differs → apply best-effort.
-        assert_eq!(
-            select_model_to_apply(Some("opencode/big-pickle"), "", &[]),
-            Some("opencode/big-pickle".into())
-        );
-    }
-
-    #[test]
-    fn parse_models_from_models_field() {
-        let r = json!({
-            "sessionId": "ses_x",
-            "models": {
-                "currentModelId": "opencode/big-pickle",
-                "availableModels": [
-                    {"modelId": "opencode/big-pickle", "name": "Big Pickle"},
-                    {"modelId": "opencode/deepseek-v4-flash-free", "name": "DeepSeek"}
-                ]
-            }
-        });
-        let (cur, list) = parse_session_models(&r);
-        assert_eq!(cur, "opencode/big-pickle");
-        assert_eq!(list, models());
-    }
-
-    #[test]
-    fn parse_models_falls_back_to_config_options() {
-        let r = json!({
-            "configOptions": [
-                {"id": "mode", "category": "mode", "type": "select", "currentValue": "build",
-                 "options": [{"value": "build", "name": "build"}]},
-                {"id": "model", "category": "model", "type": "select",
-                 "currentValue": "opencode/big-pickle",
-                 "options": [
-                    {"value": "opencode/big-pickle", "name": "Big Pickle"},
-                    {"value": "opencode/deepseek-v4-flash-free", "name": "DeepSeek"}
-                 ]}
-            ]
-        });
-        let (cur, list) = parse_session_models(&r);
-        assert_eq!(cur, "opencode/big-pickle");
-        assert_eq!(list, models());
-    }
-
-    #[test]
-    fn tokens_fold_thought_into_output() {
-        let r = json!({
-            "stopReason": "end_turn",
-            "usage": { "totalTokens": 12713, "inputTokens": 12695, "outputTokens": 3, "thoughtTokens": 15 }
-        });
-        let (i, o) = tokens_from_prompt_result(&r);
-        assert_eq!(i, 12695);
-        assert_eq!(o, 18); // 3 output + 15 thinking
-    }
-
-    #[test]
-    fn cost_extracted_from_usage_update() {
-        let u = json!({ "sessionUpdate": "usage_update", "used": 12695, "size": 200000,
-                        "cost": { "amount": 0.0123, "currency": "USD" } });
-        assert_eq!(cost_from_usage_update(&u), Some(0.0123));
-        let none = json!({ "sessionUpdate": "usage_update", "used": 1 });
-        assert_eq!(cost_from_usage_update(&none), None);
-    }
-
-    #[test]
-    fn tool_call_kinds_map_to_names() {
-        let (n, i) =
-            translate_acp_tool_call(&json!({"kind": "read", "rawInput": {"file_path": "/x"}}));
-        assert_eq!(n, "Read");
-        assert_eq!(i["file_path"], "/x");
-        assert_eq!(translate_acp_tool_call(&json!({"kind": "edit"})).0, "Edit");
-        assert_eq!(
-            translate_acp_tool_call(&json!({"kind": "execute"})).0,
-            "Bash"
-        );
-        assert_eq!(
-            translate_acp_tool_call(&json!({"kind": "search"})).0,
-            "Grep"
-        );
-        assert_eq!(
-            translate_acp_tool_call(&json!({"kind": "weird-new-kind"})).0,
-            "Tool"
-        );
-        // locations[0].path lifts into file_path when rawInput is empty.
-        let (_, i) =
-            translate_acp_tool_call(&json!({"kind": "read", "locations": [{"path": "/y"}]}));
-        assert_eq!(i["file_path"], "/y");
-    }
-
-    #[test]
-    fn picks_permission_option_by_kind() {
-        let opts = json!([
-            {"optionId": "always", "name": "Allow always", "kind": "allow_always"},
-            {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
-            {"optionId": "no", "name": "Reject", "kind": "reject_once"}
-        ]);
-        assert_eq!(pick_permission_option(&opts, true), Some("once".into()));
-        assert_eq!(pick_permission_option(&opts, false), Some("no".into()));
-
-        // No allow_once → fall back to any allow_*.
-        let only_always = json!([
-            {"optionId": "a", "kind": "allow_always"},
-            {"optionId": "r", "kind": "reject_always"}
-        ]);
-        assert_eq!(pick_permission_option(&only_always, true), Some("a".into()));
-        assert_eq!(
-            pick_permission_option(&only_always, false),
-            Some("r".into())
-        );
-
-        // Empty / missing → None.
-        assert_eq!(pick_permission_option(&json!([]), true), None);
-        assert_eq!(pick_permission_option(&Value::Null, false), None);
-    }
-
-    #[test]
-    fn ensure_stdio_env_adds_env_only_to_stdio_without_it() {
-        let input = json!([
-            { "name": "a", "command": "node", "args": ["x"] },          // stdio, no env → add
-            { "name": "b", "command": "py", "env": [{"name":"K","value":"V"}] }, // keep
-            { "name": "c", "type": "http", "url": "http://x", "headers": [] },   // http → untouched
-        ]);
-        let out = ensure_stdio_env(input);
-        let arr = out.as_array().unwrap();
-        assert_eq!(arr[0]["env"], json!([])); // injected
-        assert_eq!(arr[1]["env"], json!([{"name":"K","value":"V"}])); // preserved
-        assert!(arr[2].get("env").is_none()); // http untouched
-                                              // Non-array passes through.
-        assert_eq!(ensure_stdio_env(json!({})), json!({}));
-    }
-
-    #[test]
-    fn models_to_json_emits_id_label_array() {
-        let v = models_to_json(&models());
-        assert_eq!(
-            v,
-            json!([
-                {"id": "opencode/big-pickle", "label": "Big Pickle"},
-                {"id": "opencode/deepseek-v4-flash-free", "label": "DeepSeek"}
-            ])
-        );
-        assert_eq!(models_to_json(&[]), json!([]));
-    }
-
-    #[test]
-    fn tool_output_concatenates_blocks() {
-        let v = json!([
-            {"type": "text", "text": "first"},
-            {"type": "content", "content": {"text": "second"}},
-            {"type": "diff", "path": "src/x.rs"}
-        ]);
-        let s = extract_tool_output(&v);
-        assert!(s.contains("first"));
-        assert!(s.contains("second"));
-        assert!(s.contains("[diff: src/x.rs]"));
-    }
-
-    #[test]
-    fn tool_overrides_field_stored_and_queryable() {
-        let mut b = OpenCodeBridge::new("s", "/tmp", "default", None, None, false, None);
-        // Default: empty map — no override for any tool.
-        assert!(b.tool_overrides.is_empty());
-        // Set an override map and confirm lookup works.
-        b.tool_overrides =
-            super::super::parse_tool_overrides(Some(r#"{"bash":"deny","read":"allow"}"#));
-        let call = |kind: &str| json!({"title": "x", "kind": kind});
-        assert_eq!(
-            super::super::acp_override_decision(&b.tool_overrides, Some(&call("execute"))),
-            Some(false)
-        );
-        assert_eq!(
-            super::super::acp_override_decision(&b.tool_overrides, Some(&call("read"))),
-            Some(true)
-        );
-        assert_eq!(
-            super::super::acp_override_decision(&b.tool_overrides, Some(&call("fetch"))),
-            None
-        );
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod container_tests {

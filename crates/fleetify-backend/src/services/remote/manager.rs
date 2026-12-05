@@ -100,8 +100,9 @@ impl RemoteManagerConfig {
     }
 
     /// A manager that never runs ssh unless a test points it at a fake, with
-    /// short timings.
-    #[cfg(test)]
+    /// short timings. Also for a dependent crate's tests (`test-util`),
+    /// whose `test_support::app_state` builds one.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn for_tests() -> Self {
         Self {
             ssh_program: "ssh-not-used".into(),

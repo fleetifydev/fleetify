@@ -196,22 +196,6 @@ async fn phase4_apis_smoke() {
     assert_eq!(r.status(), 404);
     assert!(r.text().await.unwrap().contains("not found"));
 
-    // ── /api/workflows lists 0 (no plugins installed in test home) ──
-    let r = client
-        .get(format!("{base}/api/workflows"))
-        .header("Authorization", &auth)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
-    assert!(r
-        .json::<serde_json::Value>()
-        .await
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .is_empty());
-
     // ── /api/mcp/auth/callback rejects missing params ──
     let r = client
         .get(format!("{base}/api/mcp/auth/callback"))

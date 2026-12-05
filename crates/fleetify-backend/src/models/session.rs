@@ -136,7 +136,23 @@ pub struct Session {
     pub transcript_leaf: Option<String>,
 }
 
+/// The title of the Fleet hub's own session. Until sessions carry a kind,
+/// the title is what tells Fleet's session from an agent's.
+pub const FLEET_TITLE: &str = "Staff Agent";
+
+/// Whether a session titled `title` is the Fleet hub's own session. Every
+/// check uses this rule (surrounding spaces ignored, case kept); the SQL
+/// queries spell it `TRIM(title) = 'Staff Agent'`.
+pub fn is_fleet_title(title: &str) -> bool {
+    title.trim() == FLEET_TITLE
+}
+
 impl Session {
+    /// Whether this is the Fleet hub's own session ([`is_fleet_title`]).
+    pub fn is_fleet(&self) -> bool {
+        is_fleet_title(&self.title)
+    }
+
     /// Where this session's agent runs.
     ///
     /// Reads the columns first and falls back to parsing `project_path`, so a
@@ -339,6 +355,15 @@ fn default_true() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fleet_title_ignores_surrounding_spaces_but_not_case() {
+        assert!(is_fleet_title("Staff Agent"));
+        assert!(is_fleet_title("  Staff Agent "));
+        assert!(!is_fleet_title("staff agent"));
+        assert!(!is_fleet_title("Staff Agent 2"));
+        assert!(!is_fleet_title(""));
+    }
 
     #[test]
     fn session_create_defaults_match_python() {

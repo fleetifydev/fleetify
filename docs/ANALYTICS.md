@@ -60,7 +60,7 @@ couldn't be read is moved aside, whole, as
 ### What dashboard sync sends
 
 Six event kinds, built in
-`crates/fleetify-backend/src/services/telemetry/emitters.rs`. Before an
+`crates/fleetify-backend/src/services/telemetry/emitters/`. Before an
 event is queued, and again just before it is sent, `cloud_view` deletes
 its `activity_summary` and cuts its `project_path` down to the folder
 name (`~` for your home folder itself). What is left is everything that
@@ -192,7 +192,7 @@ sends no name, email or other person property.
 
 ### Backend events (Rust)
 
-These flow from `crates/fleetify-backend/src/services/telemetry/emitters.rs`
+These flow from `crates/fleetify-backend/src/services/telemetry/emitters/`
 through the `enqueue_payload` fan-out, get translated by
 `posthog/mapper.rs` and queued in `~/.fleetify/posthog-outbox.sqlite`.
 The worker sends each event as soon as it is queued: it wakes and POSTs
@@ -241,7 +241,7 @@ chew through the free-tier quota for no analytical gain).
 
 ### Frontend events (TypeScript)
 
-These fire from `src/lib/posthog.ts` callers in the renderer.
+These fire from `ui/src/lib/posthog.ts` callers in the renderer.
 
 | Event | Trigger | Properties |
 |---|---|---|

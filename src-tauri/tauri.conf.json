@@ -23,10 +23,7 @@
     },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ0QzY5NDcxM0EyMEQ3NTEKUldSUjF5QTZjWlRHUkxYS3dMTUVIK00yM0pVWEpUMDhMYmF6SUFCRHEvcklrNVBha0ZhcWRsb00K",
-      "endpoints": [
-        "https://fleetify.dev/api/desktop/update/{{target}}/{{arch}}/{{current_version}}?bundle_type={{bundle_type}}",
-        "https://github.com/fleetifydev/fleetify/releases/latest/download/latest.json"
-      ],
+      "endpoints": [],
       "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
@@ -65,7 +62,7 @@
     ],
     "publisher": "Fleetify",
     "copyright": "Copyright © 2026 The Fleetify Authors",
-    "license": "PolyForm-Noncommercial-1.0.0",
+    "license": "FSL-1.1-ALv2",
     "category": "DeveloperTool",
     "shortDescription": "A command center for AI agents.",
     "longDescription": "Run Claude Code, Codex, OpenCode and other AI coding agents side by side from one desktop app. Give each session its own git worktree, follow every session's status and spend in the Fleet hub, and open pull requests without leaving Fleetify.",

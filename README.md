@@ -1,9 +1,9 @@
 <p align="center">
   <a href="https://fleetify.dev">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="public/logo-mark-light.svg">
-      <source media="(prefers-color-scheme: light)" srcset="public/logo-mark-dark.svg">
-      <img src="public/logo-mark-dark.svg" alt="Fleetify logo" width="96" height="96">
+      <source media="(prefers-color-scheme: dark)" srcset="ui/public/logo-mark-light.svg">
+      <source media="(prefers-color-scheme: light)" srcset="ui/public/logo-mark-dark.svg">
+      <img src="ui/public/logo-mark-dark.svg" alt="Fleetify logo" width="96" height="96">
     </picture>
   </a>
 </p>
@@ -20,7 +20,7 @@
   <a href="https://github.com/fleetifydev/fleetify/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/fleetifydev/fleetify/total"></a>
   <a href="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/fleetifydev/fleetify"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/fleetifydev/fleetify/badge"></a>
-  <a href="docs/LICENSING.md"><img alt="License: PolyForm Noncommercial 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue"></a>
+  <a href="docs/LICENSING.md"><img alt="License: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 
 ## What Fleetify does
 
-Running several coding agents means juggling terminals, branches and dashboards, and routing work between them yourself. Fleetify brings all of it into one window. The Fleet hub shows every session's status and spend, and Fleet takes the routing off your hands: tell it what you need, and it picks the right session or starts a new one, briefs it, runs several in parallel and brings the results back to the same chat. Every session stays a normal session you can open, and you can give a session its own git worktree to keep parallel work apart.
+Running several coding agents means juggling terminals, branches and dashboards, and routing work between them yourself. Fleetify brings all of it into one window. The Fleet hub shows every session's status and spend, and Fleet takes the routing off your hands: tell it what you need, and it picks the right session or starts a new one, briefs it, runs several in parallel and brings the results back to the same chat. Every session stays a normal session you can open, and you can give a session its own git worktree to keep parallel work apart. Fleet is part of the official Fleetify app; its intelligence is closed source.
 
 | Feature | What it does |
 |---|---|
@@ -132,14 +132,14 @@ Fleetify is a single Tauri v2 process. Its Rust shell embeds an axum backend on 
 | Ask a question | [Discussions → Q&A](https://github.com/fleetifydev/fleetify/discussions/categories/q-a) |
 | Suggest a feature | [Discussions → Ideas](https://github.com/fleetifydev/fleetify/discussions/categories/ideas) |
 | Report a bug | [Open an issue](https://github.com/fleetifydev/fleetify/issues/new/choose) |
-| Report a vulnerability | [SECURITY.md](SECURITY.md): privately, never in a public issue |
+| Report a vulnerability | [SECURITY.md](.github/SECURITY.md): privately, never in a public issue |
 | Talk business | [hello@fleetify.dev](mailto:hello@fleetify.dev) |
 | Buy a commercial licence | [sales@fleetify.dev](mailto:sales@fleetify.dev) |
 
-Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first and sign off every commit (`git commit -s`). Everyone in the project follows the [Code of Conduct](CODE_OF_CONDUCT.md), and [SUPPORT.md](SUPPORT.md) lists where to get help.
+Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first and sign off every commit (`git commit -s`). Everyone in the project follows the [Code of Conduct](.github/CODE_OF_CONDUCT.md), and [SUPPORT.md](.github/SUPPORT.md) lists where to get help.
 
 ## Licence
 
-Fleetify is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE) (PolyForm-Noncommercial-1.0.0); see [NOTICE](NOTICE). Anyone can read the code, build it, change it and share it for a noncommercial purpose. Individuals, and businesses with fewer than 100 people (employees and contractors) and less than 1,000,000 USD in revenue in the prior year, can use the official Fleetify app free for their own internal work, under the [Terms of Service](https://fleetify.dev/legal/terms). Every other commercial use, such as use at a larger company, selling or hosting Fleetify, or building it into a product, needs a commercial licence: write to [sales@fleetify.dev](mailto:sales@fleetify.dev). Company features, such as Cloud Agents, are paid. Earlier versions keep their licences: up to and including 0.4.0, the Apache License 2.0; from 1 December 2026 until the change to PolyForm, the Functional Source License (FSL-1.1-ALv2). [docs/LICENSING.md](docs/LICENSING.md) explains what the licence allows, in plain language.
+Fleetify is source-available under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (FSL-1.1-ALv2); see [NOTICE](NOTICE). Anyone can read the code, build it, change it and share it, and use it for their own work, for any purpose except a competing use: a commercial product or service that substitutes for Fleetify or offers substantially similar functionality. Each version becomes available under the Apache License 2.0 two years after its release. Fleetify's intelligence, the Fleet orchestration and Auto routing in the official app, is closed source and is not part of this repository; a build from this repository runs every agent, provider and tool, and its Fleet panel points to the official app. Individuals, and businesses with fewer than 100 people (employees and contractors) and less than 1,000,000 USD in revenue in the prior year, can use the official Fleetify app free for their own internal work, under the [Terms of Service](https://fleetify.dev/legal/terms); use of the official app beyond that, and any use the FSL does not permit, needs a commercial licence: write to [sales@fleetify.dev](mailto:sales@fleetify.dev). Company features, such as Cloud Agents, are paid. Earlier versions keep their licences: up to and including 0.4.0, the Apache License 2.0; for a short time after 1 December 2026, FSL-1.1-ALv2 under an earlier notice and then the PolyForm Noncommercial License 1.0.0. [docs/LICENSING.md](docs/LICENSING.md) explains what the licence allows, in plain language.
 
 The Fleetify name and logo are not covered by these licences: see [TRADEMARKS.md](TRADEMARKS.md). Claude Code, Codex and the other agents and services named here are trademarks of their owners, and Fleetify is not affiliated with them.
