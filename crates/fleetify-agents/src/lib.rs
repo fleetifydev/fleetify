@@ -16,9 +16,12 @@
 //!   host's [`prompt::PromptHost`] through a [`prompt::Prompter`], which
 //!   fails closed, and reports any attempt by the agent to change its
 //!   permission mode or approval policy without applying it.
+//! - [`usage`]: how an agent's account is billed and what its plan's
+//!   windows say, from what the agents report.
 
 pub mod event;
 pub mod prompt;
 pub mod transport;
+pub mod usage;
 
 pub use event::BridgeEvent;
