@@ -64,6 +64,13 @@ pub trait FleetIntelligence: Send + Sync + 'static {
         Features::default()
     }
 
+    /// The plan Fleet is offered under, which the renderer shows beside it:
+    /// `"early_access"` for free for now, ahead of a paid plan. `None`, the
+    /// default, shows nothing.
+    fn fleet_plan(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The API routes this build adds under `/api` (the Fleet hub's
     /// analyze, chat, plan and delegate; workflows; studio). Empty in the
     /// basic build, where those paths answer 404.
