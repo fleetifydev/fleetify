@@ -38,8 +38,8 @@ impl SessionManager {
              (id,title,project_path,group_path,tool,command,status,use_worktree,\
               claude_session_id,model_name,permission_mode,session_mode,\
               agent_template,account_id,origin,user_id,pinned,order_idx,created_at,notes,effort,budget_used,\
-              exec_mode,container_id,container_workdir,container_image,container_mount_credentials,\n              container_source,container_file,container_service) \
-             VALUES (?,?,?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,0,0,?,?,?,0.0,?,?,?,?,?,?,?,?)",
+              exec_mode,container_id,container_workdir,container_image,container_mount_credentials,\n              container_source,container_file,container_service,remote_connection_id,remote_workdir) \
+             VALUES (?,?,?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,0,0,?,?,?,0.0,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(&id)
         .bind(&data.title)
@@ -71,6 +71,8 @@ impl SessionManager {
         .bind(&container_source)
         .bind(&data.container_file)
         .bind(&data.container_service)
+        .bind(&exec.remote_connection_id)
+        .bind(&exec.remote_workdir)
         .execute(pool)
         .await?;
 

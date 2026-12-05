@@ -290,6 +290,12 @@ pub struct SessionCreate {
     pub container_file: Option<String>,
     #[serde(default)]
     pub container_service: Option<String>,
+    /// With `exec_mode` `ssh`: the saved server the agent runs on.
+    #[serde(default)]
+    pub remote_connection_id: Option<String>,
+    /// With `exec_mode` `ssh`: the absolute folder on that server.
+    #[serde(default)]
+    pub remote_workdir: Option<String>,
 }
 
 /// PATCH /api/sessions/{id} body. All optional (partial update).
@@ -327,6 +333,12 @@ pub struct SessionUpdate {
     pub container_file: Option<Option<String>>,
     #[serde(default, deserialize_with = "nullable")]
     pub container_service: Option<Option<String>>,
+    // The server a session runs on, set with `exec_mode` `ssh`. Leaving
+    // `ssh` clears both, whatever the body says.
+    #[serde(default, deserialize_with = "nullable")]
+    pub remote_connection_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub remote_workdir: Option<Option<String>>,
 }
 
 impl SessionUpdate {

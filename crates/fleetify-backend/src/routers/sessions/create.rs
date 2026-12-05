@@ -1,6 +1,39 @@
 //! `POST /sessions`: creating a session, with the one-Fleet-session-per-user rule.
 
 use super::*;
+use crate::services::remote::run_target::{self, RunTarget, RunTargetError};
+
+/// The server and folder a create or a move onto a server names, checked:
+/// the agent may run on a server, the server is one of the user's, the
+/// folder is absolute there, and the server isn't a Windows one as far as
+/// its last probe knows.
+pub(super) async fn checked_run_target(
+    st: &AppState,
+    user_id: &str,
+    tool: &str,
+    connection_id: Option<&str>,
+    workdir: Option<&str>,
+) -> Result<RunTarget, ApiError> {
+    crate::services::remote::profiles::check_tool(tool).map_err(ApiError::BadRequest)?;
+    let Some(connection_id) = connection_id.filter(|id| !id.trim().is_empty()) else {
+        return Err(ApiError::BadRequest(
+            crate::services::exec_target::SSH_UNTIED.into(),
+        ));
+    };
+    let probe = st.remote.last_probe(connection_id).await;
+    run_target::resolve_for_write(
+        &st.auth.pool,
+        Some(user_id),
+        connection_id,
+        workdir.unwrap_or(""),
+        probe.as_ref(),
+    )
+    .await
+    .map_err(|e| match e {
+        RunTargetError::Invalid(message) => ApiError::BadRequest(message),
+        RunTargetError::Db(e) => e.into(),
+    })
+}
 
 pub(super) async fn create_session(
     State(st): State<AppState>,
@@ -15,6 +48,10 @@ pub(super) async fn create_session(
     }
     let is_staff = crate::models::session::is_fleet_title(&data.title);
     let is_studio = st.intelligence.is_studio_tool(&data.tool);
+    let runs_on_server = data.exec_mode.as_deref() == Some("ssh");
+    if runs_on_server && is_staff {
+        return Err(ApiError::BadRequest(run_target::FLEET_HERE.into()));
+    }
 
     // Staff session is unique per user. Returning the existing row keeps
     // the renderer's lazy "create on first send" path idempotent across
@@ -56,7 +93,30 @@ pub(super) async fn create_session(
         data.container_service.as_deref(),
     )
     .map_err(ApiError::BadRequest)?;
-    if !raw.is_empty() {
+    if runs_on_server {
+        // The folder lives on the server: `project_path` holds a display
+        // marker, stored as it is and never checked as a host path. No
+        // worktree, and the mode starts within the server's policy.
+        let target = checked_run_target(
+            &st,
+            &user.id,
+            &data.tool,
+            data.remote_connection_id.as_deref(),
+            data.remote_workdir.as_deref(),
+        )
+        .await?;
+        data.project_path = run_target::display_marker(&target.connection.name, &target.workdir);
+        data.use_worktree = false;
+        if let Some(mode) = crate::services::remote::policy::cap_mode(
+            target.connection.policy,
+            &data.tool,
+            &data.permission_mode,
+        ) {
+            data.permission_mode = mode.to_string();
+        }
+        data.remote_connection_id = Some(target.connection.id);
+        data.remote_workdir = Some(target.workdir);
+    } else if !raw.is_empty() {
         // Target-aware: a host path is canonicalised (and stripped of the
         // Windows verbatim `\\?\` prefix, which some ACP agents reject with
         // `EISDIR: illegal operation on a directory, lstat 'C:'`), while a
@@ -108,7 +168,9 @@ pub(super) async fn create_session(
     let model_owned = s.model_name.clone();
     let status_owned = s.status.clone();
     let title_owned = s.title.clone();
-    let project_owned = s.project_path.clone();
+    // A server session's marker names the server and a folder on it, so
+    // telemetry gets no folder for it.
+    let project_owned = (!s.runs_on_server()).then(|| s.project_path.clone());
     let started_at = chrono::DateTime::parse_from_rfc3339(&s.created_at)
         .map(|dt| dt.with_timezone(&chrono::Utc))
         .unwrap_or_else(|_| chrono::Utc::now());
@@ -119,7 +181,7 @@ pub(super) async fn create_session(
             model_owned.as_deref(),
             &status_owned,
             Some(&title_owned),
-            Some(&project_owned),
+            project_owned.as_deref(),
             started_at,
         )
         .await;

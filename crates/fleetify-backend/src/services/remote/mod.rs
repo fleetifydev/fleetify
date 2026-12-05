@@ -12,7 +12,8 @@
 //! agent gets for each attached server, `policy` decides what each
 //! server's policy lets them do, and `context` tells the agent about them.
 //! `profiles` says which agents may run on a server and how each signs in
-//! there.
+//! there, and `run_target` writes which server and folder a session runs
+//! in.
 //! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
 //! against the fake `ssh` in `testing`.
 
@@ -29,6 +30,7 @@ pub mod policy;
 pub mod probe;
 pub mod profiles;
 pub mod prompts;
+pub mod run_target;
 pub mod server_tools;
 pub mod ssh_cmd;
 pub mod ssh_config;

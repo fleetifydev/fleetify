@@ -633,6 +633,8 @@ fn new_row(live: &LiveSession, title: String) -> SessionCreate {
         container_source: None,
         container_file: None,
         container_service: None,
+        remote_connection_id: None,
+        remote_workdir: None,
     }
 }
 

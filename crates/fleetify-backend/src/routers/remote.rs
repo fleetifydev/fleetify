@@ -23,6 +23,7 @@ use crate::services::remote::model::{
     alias_re, ConnKind, ConnectionInput, ConnectionPatch, RemoteConnection, BAD_PORT,
 };
 use crate::services::remote::probe::ProbeResult;
+use crate::services::remote::run_target;
 use crate::services::remote::ssh_cmd::{sh_quote, SshDest};
 use crate::services::remote::ssh_config::{config_hosts, ConfigHost};
 use crate::services::remote::state::ConnState;
@@ -234,6 +235,14 @@ async fn update(
         .ok_or_else(not_found)?;
     if SshDest::from_connection(&before) != SshDest::from_connection(&after) {
         st.remote.forget(&id).await;
+    }
+    // The sessions that run on it follow: their markers show the new name,
+    // and their modes stay within the new policy.
+    if before.name != after.name {
+        run_target::rename_markers(&st.auth.pool, &id, &after.name).await?;
+    }
+    if before.policy != after.policy {
+        run_target::reclamp_sessions(&st.auth.pool, &after).await?;
     }
     Ok(Json(view(&st, after).await))
 }

@@ -51,6 +51,11 @@ impl SessionManager {
             );
             return;
         }
+        // A server session's files live on the server, out of host git's
+        // reach.
+        if session.runs_on_server() {
+            return;
+        }
         // Host git can only act on a host checkout.
         //
         // This is NOT simply "skip when containerised". A `docker-run`
