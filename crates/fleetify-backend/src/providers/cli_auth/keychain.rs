@@ -31,6 +31,7 @@ pub(super) fn os_credential_exists(service: &str, user: &str) -> bool {
 #[cfg(target_os = "linux")]
 pub(super) fn os_credential_exists_impl(service: &str, user: &str) -> bool {
     use dbus_secret_service::{EncryptionType, SecretService};
+    use std::collections::HashMap;
     let Ok(ss) = SecretService::connect(EncryptionType::Plain) else {
         return false;
     };

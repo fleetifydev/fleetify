@@ -1,6 +1,8 @@
 use super::install::{
     hint_with_path, installer_paths, module_probe_command, shell_word_for, working_python_path,
 };
+#[cfg(unix)]
+use super::install::{is_runnable, runs_version, VERSION_PROBE_TIMEOUT};
 use super::*;
 
 /// Run from a folder that holds a `json.py` of its own, the probe for

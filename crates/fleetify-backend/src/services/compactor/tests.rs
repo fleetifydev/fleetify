@@ -3,6 +3,8 @@ use serde_json::Value;
 use super::events::summarize_pct;
 use super::history::{is_compact_summary_message, render_history, transcript_metrics};
 use super::*;
+#[cfg(unix)]
+use sqlx::SqlitePool;
 
 #[test]
 fn is_compact_summary_message_detects_marker_in_text_block() {
