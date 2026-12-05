@@ -94,10 +94,12 @@ When tests are requested, or this policy is lifted, follow [docs/TESTING.md](doc
 
 ```
 crates/
-├── fleetify-core/         # shared types (Session, Message, BridgeEvent), I/O-free
-│                          # also: user_home() + fleetify_home() helpers
+├── fleetify-core/         # shared I/O-free helpers: user_home() + fleetify_home(),
+│                          # process constructors, loopback/TLS clients, git calls
 ├── fleetify-backend/      # embedded axum server (library, no main.rs)
 ├── fleetify-session-runtime/ # one actor per session, the event log, commands (SQLite)
+├── fleetify-agents/       # agent drivers (Claude Code, Codex), BridgeEvent, the
+│                          # launch/transport and prompt seams; no axum, no backend
 ├── memory-mcp/            # stdio MCP: remember + recall
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …

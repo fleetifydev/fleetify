@@ -1682,6 +1682,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetify-agents"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "fleetify-core",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "fleetify-app"
 version = "0.4.0"
 dependencies = [
@@ -1742,6 +1757,7 @@ dependencies = [
  "chrono",
  "dbus-secret-service",
  "dotenvy",
+ "fleetify-agents",
  "fleetify-core",
  "fleetify-session-runtime",
  "futures-util",
