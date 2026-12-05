@@ -36,19 +36,24 @@ impl ClaudeInput {
     }
 
     /// Writes `message` as one line of JSON and flushes it. Fails once the
-    /// input is closed, or when the CLI has stopped reading.
+    /// input is closed, or when the CLI has stopped reading. A write that
+    /// fails or is cancelled part-way closes the input, so no later line is
+    /// joined to the part already written.
     pub async fn send(&self, message: &Value) -> io::Result<()> {
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
         let mut pipe = self.pipe.lock().await;
-        let Some(stdin) = pipe.as_mut() else {
+        // Out of the slot while it writes: only a whole line puts it back.
+        let Some(mut stdin) = pipe.take() else {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "the CLI's input is closed",
             ));
         };
         stdin.write_all(&line).await?;
-        stdin.flush().await
+        stdin.flush().await?;
+        *pipe = Some(stdin);
+        Ok(())
     }
 
     /// Ends the input, so the CLI reads its end. Later sends fail; closing
