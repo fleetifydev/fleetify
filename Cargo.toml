@@ -4,6 +4,7 @@ members = [
   "crates/browser-mcp",
   "crates/dispatch-mcp",
   "crates/fleet-wipe",
+  "crates/fleetify-agents",
   "crates/fleetify-core",
   "crates/fleetify-backend",
   "crates/fleetify-session-runtime",
@@ -24,6 +25,7 @@ license = "FSL-1.1-ALv2"
 publish = false
 
 [workspace.dependencies]
+fleetify-agents = { path = "crates/fleetify-agents" }
 fleetify-core = { path = "crates/fleetify-core" }
 fleetify-backend = { path = "crates/fleetify-backend" }
 fleetify-session-runtime = { path = "crates/fleetify-session-runtime" }

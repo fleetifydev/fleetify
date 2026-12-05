@@ -1,0 +1,13 @@
+[package]
+name = "fleetify-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The agent drivers the app's hosts share: the events a turn produces and the
+# protocol code of the Claude Code and Codex drivers. No HTTP server and no
+# app state: a host brings its own.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
