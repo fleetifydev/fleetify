@@ -15,13 +15,21 @@ pub(crate) struct SpawnPlan {
     pub preflight: Preflight,
 }
 
-/// Where a turn for `project_path` runs. A target the agent can't run in
-/// (a remote SSH project, an unknown scheme, a bad container id) fails with
-/// its reason rather than falling through to a host spawn.
-pub(crate) fn locate(project_path: &str) -> anyhow::Result<(ExecTarget, bool)> {
+/// Where a turn of `provider_id` for `project_path` runs. A target the
+/// agent can't run in (an `ssh://` folder, an unknown scheme, a bad
+/// container id) fails with its reason rather than falling through to a
+/// host spawn. So does a server target: the bridges that run on a server
+/// start their agent through the connection, and every other one is
+/// refused here, naming the agent.
+pub(crate) fn locate(project_path: &str, provider_id: &str) -> anyhow::Result<(ExecTarget, bool)> {
     let target = exec_target::parse(project_path);
-    if let ExecTarget::Unsupported(reason) = &target {
-        anyhow::bail!("{reason}");
+    match &target {
+        ExecTarget::Unsupported(reason) => anyhow::bail!("{reason}"),
+        ExecTarget::Ssh { .. } => anyhow::bail!(
+            "{}",
+            crate::services::remote::profiles::unsupported_reason(provider_id)
+        ),
+        ExecTarget::Local | ExecTarget::Container { .. } => {}
     }
     let in_container = matches!(target, ExecTarget::Container { .. });
     Ok((target, in_container))
@@ -38,7 +46,7 @@ pub(crate) async fn prepare(
     provider_id: &str,
     mount_credentials: bool,
 ) -> anyhow::Result<SpawnPlan> {
-    let (target, in_container) = locate(project_path)?;
+    let (target, in_container) = locate(project_path, provider_id)?;
     let preflight =
         crate::services::container::spawn::preflight(&target, provider_id, mount_credentials)
             .await?;
@@ -62,6 +70,10 @@ pub(crate) fn refuse_non_host_target(project_path: &str) -> anyhow::Result<()> {
     match parse(project_path) {
         ExecTarget::Local => Ok(()),
         ExecTarget::Unsupported(reason) => anyhow::bail!("{reason}"),
+        ExecTarget::Ssh { .. } => anyhow::bail!(
+            "{}",
+            crate::services::remote::profiles::unsupported_reason("antigravity-sdk")
+        ),
         ExecTarget::Container { .. } => {
             // Provider id is not threaded down here, and the caller is the
             // Antigravity SDK, so read the reason off the CLI entry: the

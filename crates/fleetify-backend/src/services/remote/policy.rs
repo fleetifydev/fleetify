@@ -84,6 +84,51 @@ pub fn split_tool_name(name: &str) -> Option<(&str, &str)> {
     (!slug.is_empty() && !tool.is_empty()).then_some((slug, tool))
 }
 
+/// The permission mode a session running on a server with `policy` must
+/// drop to, or None when `mode` is within the policy (spec §9.3):
+///
+/// - `read_only`: plan mode.
+/// - `ask`: the agent's asking mode (`default`) when `mode` would let it
+///   act without asking. Plan mode stays: it acts less than asking does,
+///   whatever rank a CLI gives it (Codex runs plan as approval `never` in
+///   a read-only sandbox).
+/// - `full`: no cap.
+pub fn cap_mode(policy: Policy, tool: &str, mode: &str) -> Option<&'static str> {
+    use crate::providers::capabilities::{permission_rank, PermissionRank};
+    match policy {
+        Policy::ReadOnly => (mode != "plan").then_some("plan"),
+        Policy::Ask => (mode != "plan" && permission_rank(tool, mode) > PermissionRank::Ask)
+            .then_some("default"),
+        Policy::Full => None,
+    }
+}
+
+/// The sandbox override a server session with `policy` must take, or None
+/// when `sandbox` may stay: `read_only` forces `read-only`, and `ask` turns
+/// `danger-full-access` into `workspace-write`. `Some(None)` would clear
+/// the override; no policy asks for that today.
+pub fn cap_sandbox(policy: Policy, sandbox: Option<&str>) -> Option<Option<&'static str>> {
+    match policy {
+        Policy::ReadOnly => (sandbox != Some("read-only")).then_some(Some("read-only")),
+        Policy::Ask => (sandbox == Some("danger-full-access")).then_some(Some("workspace-write")),
+        Policy::Full => None,
+    }
+}
+
+/// What the user is told when a server's policy caps a session's mode:
+/// none for a `full` server.
+pub fn cap_reason(policy: Policy, server: &str) -> Option<String> {
+    match policy {
+        Policy::ReadOnly => Some(format!(
+            "{server} is read only, so this session stays in plan mode."
+        )),
+        Policy::Ask => Some(format!(
+            "Commands on {server} ask first, so this session can't skip approvals."
+        )),
+        Policy::Full => None,
+    }
+}
+
 /// Whether a session's permission mode is plan mode.
 pub fn plan_mode(permission_mode: Option<&str>) -> bool {
     permission_mode == Some("plan")

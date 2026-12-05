@@ -11,6 +11,8 @@
 //! on a server and always stops them; `server_tools` are the tools an
 //! agent gets for each attached server, `policy` decides what each
 //! server's policy lets them do, and `context` tells the agent about them.
+//! `profiles` says which agents may run on a server and how each signs in
+//! there.
 //! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
 //! against the fake `ssh` in `testing`.
 
@@ -25,6 +27,7 @@ mod masters;
 pub mod model;
 pub mod policy;
 pub mod probe;
+pub mod profiles;
 pub mod prompts;
 pub mod server_tools;
 pub mod ssh_cmd;

@@ -432,7 +432,7 @@ impl GitHubCopilotBridge {
     ) -> Result<(Arc<AcpClient>, String)> {
         // Where this turn runs (see `bridges::spawn`). Copilot runs no
         // container preflight.
-        let (target, in_container) = super::spawn::locate(&self.project_path)?;
+        let (target, in_container) = super::spawn::locate(&self.project_path, "github-copilot")?;
 
         let cwd = self.host_cwd();
         // `--add-dir` names a directory in copilot's OWN filesystem, so it

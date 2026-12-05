@@ -57,10 +57,10 @@ pub struct Session {
     /// Claude Code session it found open in a terminal, or under Claude's
     /// background supervisor.
     pub origin: Option<String>,
-    /// Where this session's agent process runs: `host`, `docker-attach` or
-    /// `docker-run`. A discriminator rather than a boolean so `ssh`/`podman`/
-    /// `wsl` land later without another migration. Read through
-    /// [`Session::exec_target`], never directly.
+    /// Where this session's agent process runs: `host`, `docker-attach`,
+    /// `docker-run` or `ssh` (on a saved server). A discriminator rather
+    /// than a boolean so `podman`/`wsl` land later without another
+    /// migration. Read through [`Session::exec_target`], never directly.
     pub exec_mode: String,
     /// Container the agent execs into. Set for both docker modes; for
     /// `docker-run` it is the container Fleetify provisioned and therefore
@@ -134,6 +134,14 @@ pub struct Session {
     /// A later prompt that hangs off any other entry is a rewind.
     #[serde(default)]
     pub transcript_leaf: Option<String>,
+    /// The saved server (`remote_connections.id`) an `ssh` session runs
+    /// on. NULL for any other session.
+    #[serde(default)]
+    pub remote_connection_id: Option<String>,
+    /// The folder on that server the agent works in. For an `ssh` session
+    /// `project_path` holds only the display marker `ssh://<name><workdir>`.
+    #[serde(default)]
+    pub remote_workdir: Option<String>,
 }
 
 /// The title of the Fleet hub's own session. Until sessions carry a kind,
@@ -177,8 +185,29 @@ impl Session {
                  Re-pick the container from the session toolbar."
                     .into(),
             ),
+            // A server session runs only where its columns say. Without
+            // them it refuses: its `project_path` is a display marker, not a
+            // place to run.
+            ("ssh", _) => match (
+                self.remote_connection_id.as_deref(),
+                self.remote_workdir.as_deref(),
+            ) {
+                (Some(id), Some(workdir)) if !id.is_empty() && !workdir.is_empty() => {
+                    ExecTarget::Ssh {
+                        connection_id: id.to_string(),
+                        workdir: workdir.to_string(),
+                    }
+                }
+                _ => ExecTarget::Unsupported(crate::services::exec_target::SSH_UNTIED.into()),
+            },
             _ => crate::services::exec_target::parse(&self.project_path),
         }
+    }
+
+    /// Whether this session's agent runs on a saved server (`exec_mode`
+    /// `ssh`), whether or not its target resolves.
+    pub fn runs_on_server(&self) -> bool {
+        self.exec_mode == "ssh"
     }
 
     /// True when host-side filesystem work — git, worktree carving, rule-file
