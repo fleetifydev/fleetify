@@ -1,9 +1,24 @@
 //! The agent drivers the open app runs: the code that speaks the Claude Code
 //! and Codex CLIs' protocols, apart from the app that hosts them.
 //!
+//! A driver describes how its CLI is started, reads what the CLI prints into
+//! [`BridgeEvent`]s, and answers what the CLI asks. A host runs it: it starts
+//! the process its own way, decides each permission prompt, and does what it
+//! likes with the events.
+//!
 //! - [`event`]: [`BridgeEvent`], the normalized event every turn produces,
 //!   and its wire shape.
+//! - [`transport`]: the launch and transport seam. A driver describes the
+//!   process in a [`transport::Launch`]; the host starts it and hands back
+//!   its streams and a handle to kill and wait on it
+//!   ([`transport::Started`]).
+//! - [`prompt`]: the prompt seam. A driver hands every approval to the
+//!   host's [`prompt::PromptHost`] through a [`prompt::Prompter`], which
+//!   fails closed, and reports any attempt by the agent to change its
+//!   permission mode or approval policy without applying it.
 
 pub mod event;
+pub mod prompt;
+pub mod transport;
 
 pub use event::BridgeEvent;
