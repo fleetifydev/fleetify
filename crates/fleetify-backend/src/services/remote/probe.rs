@@ -5,7 +5,12 @@
 //! status command where it has one ([`cli_auth::status_probe_for`]).
 //!
 //! Every value comes back on a line of its own as `@@FLEETIFY key=value`;
-//! anything else the server prints (a MOTD, a chatty `.bashrc`) is ignored.
+//! anything else the server prints (a MOTD, a chatty `.bashrc`) is ignored,
+//! but text the login shell prints before the script starts is noted
+//! (`login_noise`): it would reach an agent's stdout too.
+//!
+//! Before each turn on a server, a shorter run of the same script checks
+//! one agent and the session's folder ([`check_script`], [`TurnCheck`]).
 //! The login shell only parses `sh -s`, so a csh or fish login shell
 //! doesn't matter, and a Windows server answers that `sh` "is not
 //! recognized".
@@ -16,7 +21,7 @@ use serde::Serialize;
 
 use super::errors::RemoteError;
 use super::manager::CmdOutput;
-use super::ssh_cmd::SshDest;
+use super::ssh_cmd::{sh_quote, SshDest};
 use super::ssh_proc::{Ssh, SSH_FAILED};
 use crate::providers::cli_auth::{self, StatusProbe};
 use crate::providers::list_cli_agents;
@@ -25,6 +30,8 @@ use crate::providers::list_cli_agents;
 const PROBE_CMD: &str = "sh -s";
 /// What starts every line that carries a value.
 const VALUE_MARK: &str = "@@FLEETIFY ";
+/// The line the script's own output starts with.
+const START_MARK: &str = "@@FLEETIFY start=1";
 /// Catalog agents left out: the Antigravity SDK's binary is `python3`,
 /// which says nothing about the SDK.
 const NOT_PROBED: &[&str] = &["antigravity-sdk"];
@@ -44,7 +51,9 @@ const BUDGET_SECS: u32 = 15;
 /// after the TERM in case it ignores that: through `timeout` where it
 /// exists (busybox's `command -v` names its applet, not a file), else with
 /// a watchdog of its own (macOS has no `timeout`), which takes its `sleep`
-/// with it when it is called off. `fl_time` says whether `fl_budget`
+/// with it when it is called off. `fl_say start 1` marks where the script's
+/// own output begins: anything but whitespace before it is the login
+/// shell's. `fl_time` says whether `fl_budget`
 /// seconds have yet to pass since the start; without a usable `date` there
 /// is no budget.
 ///
@@ -57,6 +66,7 @@ const BUDGET_SECS: u32 = 15;
 const SCRIPT_START: &str = r#"{
 printf '\n'
 fl_say() { printf '@@FLEETIFY %s=%s\n' "$1" "$2"; }
+fl_say start 1
 fl_line() { LC_ALL=C tr '\r\n' '  '; }
 fl_start=$(date +%s 2>/dev/null)
 case $fl_start in ''|*[!0-9]*) fl_start= ;; esac
@@ -175,6 +185,10 @@ pub struct ProbeResult {
     pub path: String,
     pub agents: Vec<AgentProbe>,
     pub probed_at: String,
+    /// The login shell printed text before the script started, which would
+    /// garble an agent's output. Left out of the JSON when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub login_noise: bool,
 }
 
 impl ProbeResult {
@@ -189,8 +203,23 @@ impl ProbeResult {
             path: String::new(),
             agents: Vec::new(),
             probed_at,
+            login_noise: false,
         }
     }
+}
+
+/// What the check before a turn found ([`check_script`]): the server, its
+/// login `PATH`, the turn's agent (none when it has no CLI, or the check
+/// had no time left for it), and whether the folder exists (none when the
+/// server didn't say).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnCheck {
+    pub platform: Platform,
+    pub login_noise: bool,
+    pub home: String,
+    pub path: String,
+    pub agent: Option<AgentProbe>,
+    pub workdir_exists: Option<bool>,
 }
 
 /// `(provider_id, binary)` for every CLI agent in the catalog the probe
@@ -212,9 +241,30 @@ pub fn probe_script(agents: &[(&str, &str)]) -> String {
     script_with(agents, CALL_SECS, BUDGET_SECS)
 }
 
+/// The check before a turn: the probe's script for `agent` alone
+/// (`(provider_id, binary)`; none for an agent without a CLI), which also
+/// says whether `workdir` is a folder on the server.
+pub fn check_script(agent: Option<(&str, &str)>, workdir: &str) -> String {
+    let agents: Vec<(&str, &str)> = agent.into_iter().collect();
+    let mut script = script_body(&agents, CALL_SECS, BUDGET_SECS);
+    script.push_str(&format!(
+        "[ -d {} ] && fl_say dir yes || fl_say dir no\n",
+        sh_quote(workdir)
+    ));
+    script.push_str(SCRIPT_END);
+    script
+}
+
 /// [`probe_script`] with each CLI call stopped after `call_secs` and calls
 /// starting only in the first `budget_secs` of the probe.
 fn script_with(agents: &[(&str, &str)], call_secs: u32, budget_secs: u32) -> String {
+    let mut script = script_body(agents, call_secs, budget_secs);
+    script.push_str(SCRIPT_END);
+    script
+}
+
+/// [`script_with`] without its end, for a caller that adds lines.
+fn script_body(agents: &[(&str, &str)], call_secs: u32, budget_secs: u32) -> String {
     let mut script = format!("fl_call={call_secs} fl_budget={budget_secs}\n{SCRIPT_START}");
     for &(id, bin) in agents {
         let status = cli_auth::status_probe_for(id).map_or(&[][..], |probe| status_args(&probe));
@@ -230,7 +280,6 @@ fn script_with(agents: &[(&str, &str)], call_secs: u32, budget_secs: u32) -> Str
         }
         script.push('\n');
     }
-    script.push_str(SCRIPT_END);
     script
 }
 
@@ -246,11 +295,7 @@ pub fn parse_probe(
     if status != 0 && stderr.contains("is not recognized") {
         return ProbeResult::bare(Platform::Windows, probed_at);
     }
-    let values: HashMap<&str, &str> = stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix(VALUE_MARK)?.split_once('='))
-        .map(|(key, value)| (key, value.trim()))
-        .collect();
+    let values = values_of(stdout);
     if values.is_empty() {
         return ProbeResult::bare(Platform::Unknown, probed_at);
     }
@@ -284,6 +329,49 @@ pub fn parse_probe(
         path: value("path"),
         agents,
         probed_at,
+        login_noise: login_noise(stdout),
+    }
+}
+
+/// Each `@@FLEETIFY key=value` line of `stdout`, by key.
+fn values_of(stdout: &str) -> HashMap<&str, &str> {
+    stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix(VALUE_MARK)?.split_once('='))
+        .map(|(key, value)| (key, value.trim()))
+        .collect()
+}
+
+/// Whether anything but whitespace comes before the script's start mark:
+/// the login shell printed it. False when there is no mark.
+pub fn login_noise(stdout: &str) -> bool {
+    stdout
+        .find(START_MARK)
+        .is_some_and(|at| stdout[..at].chars().any(|c| !c.is_whitespace()))
+}
+
+/// What the check before a turn left: the exit `status`, its output and
+/// its errors. `agent`: the one [`check_script`] got.
+pub fn parse_check(
+    status: i32,
+    stdout: &str,
+    stderr: &str,
+    agent: Option<(&str, &str)>,
+) -> TurnCheck {
+    let agents: Vec<(&str, &str)> = agent.into_iter().collect();
+    let probe = parse_probe(status, stdout, stderr, &agents);
+    let workdir_exists = match values_of(stdout).get("dir").copied() {
+        Some("yes") => Some(true),
+        Some("no") => Some(false),
+        _ => None,
+    };
+    TurnCheck {
+        platform: probe.platform,
+        login_noise: probe.login_noise,
+        home: probe.home,
+        path: probe.path,
+        agent: probe.agents.into_iter().next(),
+        workdir_exists,
     }
 }
 
@@ -304,6 +392,27 @@ pub(super) async fn run_probe(
         .exec(id, dest, PROBE_CMD, Some(script), limit, interactive)
         .await?;
     read_output(&out, dest, &agents)
+}
+
+/// The check before a turn on `dest`, over connection `id`'s master,
+/// asking nothing ([`check_script`]). Only ssh failing is an error.
+pub(super) async fn run_check(
+    ssh: &Ssh,
+    id: &str,
+    dest: &SshDest,
+    agent: Option<(&str, &str)>,
+    workdir: &str,
+) -> Result<TurnCheck, RemoteError> {
+    let script = check_script(agent, workdir).into_bytes();
+    let limit = ssh.cfg.probe_wait;
+    let out = ssh
+        .exec(id, dest, PROBE_CMD, Some(script), limit, false)
+        .await?;
+    if out.status == SSH_FAILED {
+        return Err(RemoteError::from_ssh(&out.stderr, &dest.label()));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Ok(parse_check(out.status, &stdout, &out.stderr, agent))
 }
 
 /// [`run_probe`] with ssh's questions put to the user under `id`

@@ -150,6 +150,8 @@ impl Link {
             let current = self
                 .with_entry(|e, m| {
                     e.attempt = None;
+                    // A new master holds no forward yet.
+                    e.forward = None;
                     e.set(
                         &m.events,
                         ConnState::Connected {
@@ -376,6 +378,8 @@ impl Link {
             };
             let retry = gone.error_kind().is_none_or(ErrorKind::retries);
             let reconnect = self.with_entry(|e, m| {
+                // The forward went with the master.
+                e.forward = None;
                 let reconnect = retry && e.wanted();
                 let mut gone = gone;
                 if let ConnState::Error { retrying, .. } = &mut gone {

@@ -30,16 +30,21 @@ use sqlx::SqlitePool;
 use tokio::sync::{broadcast, oneshot, watch, Mutex};
 use tokio::time::Instant;
 
-use super::errors::{ErrorKind, RemoteError};
+use super::errors::{stderr_tail, ErrorKind, RemoteError};
 use super::link::Link;
 use super::model::RemoteConnection;
-use super::probe::{run_probe, run_probe_asking, ProbeResult};
+use super::probe::{probe_agents, run_check, run_probe, run_probe_asking, ProbeResult, TurnCheck};
 use super::prompts::PromptBroker;
-use super::ssh_cmd::SshDest;
+use super::ssh_cmd::{common_options, no_master_options, SshDest};
 use super::ssh_proc::{ssh_error, Ssh, SSH_FAILED};
 use super::state::{ConnState, RemoteEvent};
 
 const EVENT_CAPACITY: usize = 256;
+
+/// The app's manager, for code with no `AppState`
+/// ([`RemoteManager::global`]). Held weakly: dropping the manager still
+/// stops its links.
+static GLOBAL: std::sync::OnceLock<Weak<RemoteManager>> = std::sync::OnceLock::new();
 
 /// What the manager runs, where, and how often.
 #[derive(Clone, Debug)]
@@ -233,6 +238,10 @@ pub(super) struct Entry {
     done: Option<Done>,
     /// The last probe, kept while disconnected, until a `forget`.
     probe: Option<ProbeResult>,
+    /// The reverse forward open on the current master, `(local port,
+    /// remote port)`: it lives as long as that master, and the link clears
+    /// it when the master ends.
+    pub(super) forward: Option<(u16, u16)>,
 }
 
 impl Entry {
@@ -251,6 +260,7 @@ impl Entry {
             stop: None,
             done: None,
             probe: None,
+            forward: None,
         }
     }
 
@@ -310,6 +320,7 @@ impl Entry {
         self.gen = gen;
         self.stop = None;
         self.attempt = None;
+        self.forward = None;
         self.set(events, ConnState::Disconnected);
         self.done.clone()
     }
@@ -528,6 +539,162 @@ impl RemoteManager {
             entry.set_probe(&self.events, result.clone());
         }
         Ok(result)
+    }
+
+    /// The quick check before a turn on the lease's server ([`TurnCheck`]):
+    /// the server, agent `provider_id` (none for an agent without a CLI)
+    /// and whether `workdir` exists. It asks nothing: the lease connected
+    /// already. What it learns of the agent goes into the last probe,
+    /// announced as [`RemoteEvent::Probe`].
+    pub async fn check(
+        &self,
+        lease: &Lease,
+        provider_id: Option<&str>,
+        workdir: &str,
+    ) -> Result<TurnCheck, RemoteError> {
+        let agent = provider_id.and_then(|id| probe_agents().into_iter().find(|(p, _)| *p == id));
+        let check = run_check(&self.ssh, &lease.id, &lease.dest, agent, workdir).await?;
+        if let Some(found) = &check.agent {
+            let mut entries = self.entries.lock().await;
+            // Not once the connection was forgotten, as in `probe`.
+            let entry = entries
+                .get_mut(&lease.id)
+                .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage));
+            if let Some(entry) = entry {
+                if let Some(mut probe) = entry.probe.clone() {
+                    match probe
+                        .agents
+                        .iter_mut()
+                        .find(|a| a.provider_id == found.provider_id)
+                    {
+                        Some(slot) => *slot = found.clone(),
+                        None => probe.agents.push(found.clone()),
+                    }
+                    probe.login_noise = check.login_noise;
+                    entry.set_probe(&self.events, probe);
+                }
+            }
+        }
+        Ok(check)
+    }
+
+    /// The ssh that runs an agent's `remote_cmd` on the lease's server,
+    /// through its master, with stdin, stdout and stderr piped, killed
+    /// when dropped. It asks nothing.
+    pub fn agent_command(&self, lease: &Lease, remote_cmd: &str) -> tokio::process::Command {
+        self.ssh.agent_command(&lease.id, &lease.dest, remote_cmd)
+    }
+
+    /// A reverse forward on the lease's master from a port sshd picks on
+    /// the server's loopback to `local_port` on this machine's: the port on
+    /// the server. One per master, reused while it lives. Without masters
+    /// there is none to forward on; a server that refuses forwarding fails
+    /// with ssh's words.
+    pub async fn forward_remote(&self, lease: &Lease, local_port: u16) -> Result<u16, RemoteError> {
+        let Some(sock) = self.ssh.socket(&lease.id, &lease.dest) else {
+            return Err(RemoteError::Io(
+                "Port forwarding needs a shared connection, which this platform doesn't have."
+                    .into(),
+            ));
+        };
+        {
+            let entries = self.entries.lock().await;
+            let open = entries
+                .get(&lease.id)
+                .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage))
+                .filter(|e| matches!(e.state, ConnState::Connected { .. }))
+                .and_then(|e| e.forward);
+            if let Some((local, remote)) = open {
+                if local == local_port {
+                    return Ok(remote);
+                }
+            }
+        }
+        let spec = format!("127.0.0.1:0:127.0.0.1:{local_port}");
+        let out = self
+            .ssh
+            .control_with(
+                &lease.id,
+                &sock,
+                &lease.dest,
+                "forward",
+                &["-R".to_string(), spec],
+            )
+            .await
+            .ok_or_else(|| {
+                RemoteError::Io(format!(
+                    "Couldn't open a port forward to {}.",
+                    lease.dest.label()
+                ))
+            })?;
+        if !out.status.success() {
+            return Err(RemoteError::Io(stderr_tail(&String::from_utf8_lossy(
+                &out.stderr,
+            ))));
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let remote = stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|line| line.parse::<u16>().ok())
+            .filter(|port| *port != 0)
+            .ok_or_else(|| {
+                RemoteError::Io(format!(
+                    "{} didn't say which port it forwards.",
+                    lease.dest.label()
+                ))
+            })?;
+        let mut entries = self.entries.lock().await;
+        if let Some(entry) = entries
+            .get_mut(&lease.id)
+            .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage))
+        {
+            entry.forward = Some((local_port, remote));
+        }
+        Ok(remote)
+    }
+
+    /// The argv of a terminal on `conn` (`ssh -t …`), running `remote_cmd`
+    /// when given, else the login shell, and forwarding `local_forward` on
+    /// this machine's loopback to the same port on the server's (a
+    /// sign-in's browser callback). It signs in by itself, off every
+    /// master: a master may close while the terminal is open, and in a
+    /// terminal ssh asks its questions there, so no askpass is set.
+    pub fn terminal_argv(
+        &self,
+        conn: &RemoteConnection,
+        remote_cmd: Option<&str>,
+        local_forward: Option<u16>,
+    ) -> Vec<String> {
+        let mut argv = vec![
+            self.ssh.cfg.ssh_program.to_string_lossy().into_owned(),
+            "-t".to_string(),
+        ];
+        argv.extend(no_master_options());
+        argv.extend(common_options());
+        if let Some(port) = local_forward {
+            argv.push("-L".into());
+            argv.push(format!("127.0.0.1:{port}:127.0.0.1:{port}"));
+        }
+        argv.extend(SshDest::from_connection(conn).args(&self.ssh.cfg.home));
+        if let Some(cmd) = remote_cmd {
+            argv.push("--".into());
+            argv.push(cmd.to_string());
+        }
+        argv
+    }
+
+    /// Makes this the manager [`global`](Self::global) hands out, for code
+    /// with no `AppState` (dispatched turns, bridges). The first call wins.
+    pub fn install_global(self: &Arc<Self>) {
+        let _ = GLOBAL.set(Arc::downgrade(self));
+    }
+
+    /// The manager [`install_global`](Self::install_global) installed,
+    /// while it lives.
+    pub fn global() -> Option<Arc<RemoteManager>> {
+        GLOBAL.get().and_then(Weak::upgrade)
     }
 
     /// Connection `id`'s last probe, until it is forgotten.

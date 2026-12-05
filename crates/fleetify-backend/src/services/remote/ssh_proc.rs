@@ -132,11 +132,26 @@ impl Ssh {
         dest: &SshDest,
         op: &str,
     ) -> Option<Output> {
+        self.control_with(id, sock, dest, op, &[]).await
+    }
+
+    /// [`control`](Self::control) with `extra` options before the
+    /// destination (`-O forward -R …`), stdout and stderr kept.
+    pub(super) async fn control_with(
+        &self,
+        id: &str,
+        sock: &Path,
+        dest: &SshDest,
+        op: &str,
+        extra: &[String],
+    ) -> Option<Output> {
         let token = self.token(id, false);
         let mut cmd = self.command(&token);
         cmd.args(control_options(sock, false))
             .args(["-O", op])
+            .args(extra)
             .args(dest.args(&self.cfg.home))
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         timeout(CHECK_TIMEOUT, cmd.output()).await.ok()?.ok()
     }
@@ -260,10 +275,25 @@ impl Ssh {
         dest: &SshDest,
         remote_cmd: &str,
     ) -> Result<tokio::process::Child, RemoteError> {
+        self.agent_command(id, dest, remote_cmd)
+            .spawn()
+            .map_err(|e| spawn_error(&e, &dest.label()))
+    }
+
+    /// The ssh that runs `remote_cmd` on `dest` for a caller that streams
+    /// (an agent on the server): through connection `id`'s master, stdin,
+    /// stdout and stderr piped, killed when dropped. It asks nothing
+    /// (`BatchMode=yes`), as [`spawn`](Self::spawn) explains.
+    pub(super) fn agent_command(
+        &self,
+        id: &str,
+        dest: &SshDest,
+        remote_cmd: &str,
+    ) -> tokio::process::Command {
         let token = self.token(id, false);
         let mut cmd = self.remote_command(id, &token, dest, remote_cmd, true);
-        cmd.stdin(Stdio::piped());
-        cmd.spawn().map_err(|e| spawn_error(&e, &dest.label()))
+        cmd.stdin(Stdio::piped()).kill_on_drop(true);
+        cmd
     }
 
     /// The ssh that runs `remote_cmd` on `dest`: through connection `id`'s
