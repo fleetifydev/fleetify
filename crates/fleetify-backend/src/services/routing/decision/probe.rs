@@ -15,7 +15,7 @@
 //! | LiteLLM | the user's proxy | the auto router its config names, `auto_router` by default |
 //!
 //! The pick names a vendor and a model, not one of Fleetify's agents:
-//! `routing::fleet_pick` runs it on the user's own provider of that vendor
+//! Auto routing runs it on the user's own provider of that vendor
 //! when there is one (Claude Code for `anthropic/…`). For the per-session
 //! routing ([`DecisionRouter`]), the vendor maps to an [`AgentKind`] among
 //! the candidates, or the orchestrator falls back to the built-in router.
@@ -29,11 +29,11 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-use crate::services::routing::fleet_pick::{canonical_vendor, vendor_of};
 use crate::services::routing::traits::{
     AgentCandidate, AgentKind, DecisionRouter, DecisionSource, RouterDecision, RouterError,
     RoutingTask, TaskFlow,
 };
+use crate::services::routing::vendor::{canonical_vendor, vendor_of};
 
 /// The most of a task a probe sends: enough to judge it by, little to pay.
 const PROBE_CHARS: usize = 6_000;

@@ -1,8 +1,8 @@
 <p align="center">
   <a href="https://fleetify.dev"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="public/logo-mark-light.svg">
-    <source media="(prefers-color-scheme: light)" srcset="public/logo-mark-dark.svg">
-    <img src="public/logo-mark-dark.svg" alt="Fleetify logosu" width="96" height="96">
+    <source media="(prefers-color-scheme: dark)" srcset="ui/public/logo-mark-light.svg">
+    <source media="(prefers-color-scheme: light)" srcset="ui/public/logo-mark-dark.svg">
+    <img src="ui/public/logo-mark-dark.svg" alt="Fleetify logosu" width="96" height="96">
   </picture></a>
 </p>
 
@@ -18,7 +18,7 @@
   <a href="https://github.com/fleetifydev/fleetify/releases"><img alt="İndirme" src="https://img.shields.io/github/downloads/fleetifydev/fleetify/total"></a>
   <a href="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/fleetifydev/fleetify"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/fleetifydev/fleetify/badge"></a>
-  <a href="docs/LICENSING.md"><img alt="Lisans: PolyForm Noncommercial 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue"></a><br><br>
+  <a href="docs/LICENSING.md"><img alt="Lisans: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a><br><br>
   <a href="https://fleetify.dev/tr/download"><b>İndir</b></a> · <a href="https://fleetify.dev">Web sitesi</a> · <a href="#kaynaktan-derleme">Kaynaktan derleme</a> · <a href="https://github.com/fleetifydev/fleetify/discussions">Discussions</a> · <a href="CONTRIBUTING.md">Katkıda bulunma</a><br>
   <a href="README.md">English</a> · <b>Türkçe</b>
 </p>
@@ -81,9 +81,9 @@ npm run dev:tauri:wt   # debug derlemesi: ayrı veri klasörü, giriş adımı y
 ## Topluluk ve lisans
 
 - Sorular için [Discussions → Q&A](https://github.com/fleetifydev/fleetify/discussions/categories/q-a), öneriler için [Discussions → Ideas](https://github.com/fleetifydev/fleetify/discussions/categories/ideas); hata bildirmek için [bir issue açın](https://github.com/fleetifydev/fleetify/issues/new/choose).
-- Güvenlik açıklarını herkese açık bir issue'da değil, [SECURITY.md](SECURITY.md)'de anlatıldığı gibi gizlice bildirin.
+- Güvenlik açıklarını herkese açık bir issue'da değil, [SECURITY.md](.github/SECURITY.md)'de anlatıldığı gibi gizlice bildirin.
 - İş birliği, basın ve kurumsal konular için: [hello@fleetify.dev](mailto:hello@fleetify.dev).
 - Ticari lisans almak için: [sales@fleetify.dev](mailto:sales@fleetify.dev).
-- Katkıya açığız: önce [CONTRIBUTING.md](CONTRIBUTING.md)'yi okuyun ve her commit'inize `git commit -s` ile sign-off ekleyin. Projede herkes [Davranış Kuralları](CODE_OF_CONDUCT.md)'na uyar.
+- Katkıya açığız: önce [CONTRIBUTING.md](CONTRIBUTING.md)'yi okuyun ve her commit'inize `git commit -s` ile sign-off ekleyin. Projede herkes [Davranış Kuralları](.github/CODE_OF_CONDUCT.md)'na uyar.
 
-Fleetify, kaynak kodu erişilebilir (source-available) bir yazılımdır ve [PolyForm Noncommercial License 1.0.0](LICENSE) (PolyForm-Noncommercial-1.0.0) ile lisanslanmıştır ([NOTICE](NOTICE)). Kodu herkes ticari olmayan bir amaçla okuyabilir, derleyebilir, değiştirebilir ve paylaşabilir. Bireyler ile çalışan ve yüklenici sayısı 100'ün, bir önceki yılki geliri 1.000.000 USD'nin altında olan işletmeler, resmî Fleetify uygulamasını [Kullanım Koşulları](https://fleetify.dev/legal/terms) kapsamında kendi iç işleri için ücretsiz kullanabilir. Bunun dışındaki her ticari kullanım (daha büyük bir şirkette kullanmak, Fleetify'ı satmak, başkalarına barındırılan bir hizmet olarak sunmak ya da bir ürünün içine yerleştirmek gibi) ticari lisans gerektirir: [sales@fleetify.dev](mailto:sales@fleetify.dev) adresine yazın. Cloud Agents gibi şirketlere yönelik özellikler ücretlidir. Önceki sürümler kendi lisanslarını korur: 0.4.0 ve önceki sürümler Apache License 2.0 ile, 1 Aralık 2026'dan PolyForm'a geçişe kadar yayımlanan kod ise Functional Source License (FSL-1.1-ALv2) ile kullanılabilir olmaya devam eder. Lisansın neye izin verdiğini [docs/LICENSING.md](docs/LICENSING.md) sade bir dille anlatır (İngilizce). Fleetify adı ve logosu bu lisansların kapsamında değildir: [TRADEMARKS.md](TRADEMARKS.md). Burada adı geçen Claude Code, Codex ve diğer ajan ve hizmetler, sahiplerinin ticari markalarıdır; Fleetify'ın bunlarla bir bağlantısı yoktur.
+Fleetify, kaynak kodu erişilebilir (source-available) bir yazılımdır ve [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (FSL-1.1-ALv2) ile lisanslanmıştır ([NOTICE](NOTICE)). Kodu herkes okuyabilir, derleyebilir, değiştirebilir, paylaşabilir ve kendi işinde kullanabilir; yasak olan tek şey rakip kullanımdır: Fleetify'ın yerini alan ya da büyük ölçüde benzer işlevler sunan ticari bir ürün ya da hizmet. Her sürüm, yayımlanmasından iki yıl sonra Apache License 2.0 ile de kullanılabilir hale gelir. Fleetify'ın zekâsı, yani resmî uygulamadaki Fleet orkestrasyonu ve Auto yönlendirme, kapalı kaynaktır ve bu depoda yer almaz; bu depodan derlenen sürüm bütün ajanları, sağlayıcıları ve araçları çalıştırır; Fleet paneli resmî uygulamaya yönlendirir. Bireyler ile çalışan ve yüklenici sayısı 100'ün, bir önceki yılki geliri 1.000.000 USD'nin altında olan işletmeler, resmî Fleetify uygulamasını [Kullanım Koşulları](https://fleetify.dev/legal/terms) kapsamında kendi iç işleri için ücretsiz kullanabilir. Bunun ötesinde resmî uygulamanın kullanımı ve FSL'in izin vermediği her kullanım ticari lisans gerektirir: [sales@fleetify.dev](mailto:sales@fleetify.dev) adresine yazın. Cloud Agents gibi şirketlere yönelik özellikler ücretlidir. Önceki sürümler kendi lisanslarını korur: 0.4.0 ve önceki sürümler Apache License 2.0 ile, 1 Aralık 2026'dan sonra kısa bir süre yayımlanan kod ise önceki bildirimiyle FSL-1.1-ALv2 ile, ardından PolyForm Noncommercial License 1.0.0 ile kullanılabilir olmaya devam eder. Lisansın neye izin verdiğini [docs/LICENSING.md](docs/LICENSING.md) sade bir dille anlatır (İngilizce). Fleetify adı ve logosu bu lisansların kapsamında değildir: [TRADEMARKS.md](TRADEMARKS.md). Burada adı geçen Claude Code, Codex ve diğer ajan ve hizmetler, sahiplerinin ticari markalarıdır; Fleetify'ın bunlarla bir bağlantısı yoktur.

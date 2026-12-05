@@ -308,10 +308,7 @@ mod tests {
         // The bundler puts `license` in the rpm License header.
         let config = tauri_conf();
         let bundle = &config["bundle"];
-        assert_eq!(
-            bundle["license"], "PolyForm-Noncommercial-1.0.0",
-            "bundle: {bundle}"
-        );
+        assert_eq!(bundle["license"], "FSL-1.1-ALv2", "bundle: {bundle}");
         // No licenseFile: the bundles show no click-through (NSIS "I Agree" page, DMG prompt).
         for key in ["licenseFile", "license-file"] {
             assert!(bundle.get(key).is_none(), "bundle.{key}: {bundle}");

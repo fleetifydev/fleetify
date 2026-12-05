@@ -28,7 +28,9 @@ use serde_json::{json, Value};
 use tokio::process::Child;
 use tokio::sync::{mpsc, Mutex};
 
+use super::acp::forks::{extract_tool_output, translate_acp_tool_call};
 use super::acp::AcpClient;
+use super::mcp::ensure_stdio_env;
 use super::BridgeEvent;
 
 /// Seconds to wait for the ACP `initialize` response. If the handshake
@@ -42,135 +44,14 @@ fn kimi_is_bypass(mode: &str) -> bool {
     matches!(mode, "bypassPermissions" | "dontAsk" | "yolo")
 }
 
-/// Normalize an ACP `mcpServers` array so every **stdio** entry (one with a
-/// `command`) carries an `env` field. ACP agents with a strict
-/// `zMcpServerStdio` schema reject an env-less stdio entry with
-/// `-32602 Invalid params`, which would take EVERY MCP (fleet built-ins
-/// included) down with it. Backfilling `env: []` keeps one env-less user
-/// entry from sinking the rest. http/sse entries pass through untouched.
-/// Mirrors the same helper in the opencode / cursor ACP bridges.
-fn ensure_stdio_env(servers: Value) -> Value {
-    let Value::Array(arr) = servers else {
-        return servers;
-    };
-    Value::Array(
-        arr.into_iter()
-            .map(|mut entry| {
-                if let Value::Object(ref mut m) = entry {
-                    if m.contains_key("command") && !m.contains_key("env") {
-                        m.insert("env".to_string(), Value::Array(Vec::new()));
-                    }
-                }
-                entry
-            })
-            .collect(),
-    )
-}
-
 /// Compose the ACP `session/prompt` content for one turn. ACP `session/new`
 /// carries no system-prompt slot, so a present system prompt (the staff
-/// orchestrator roster + `[[DISPATCH]]` protocol, or an agent template) rides
+/// session's Fleet prompt, or an agent template) rides
 /// in as a leading text block ahead of the user's text. Additive — it layers
 /// onto Kimi's built-in tool-use prompt. An absent/empty prompt yields a
 /// single user-text block.
 fn compose_prompt_content(system_prompt: Option<&str>, msg: &str) -> Value {
-    match system_prompt {
-        Some(sp) if !sp.is_empty() => json!([
-            { "type": "text", "text": sp },
-            { "type": "text", "text": msg },
-        ]),
-        _ => json!([{ "type": "text", "text": msg }]),
-    }
-}
-
-/// Translate an ACP tool_call / tool_call_update update to a Claude-style
-/// (name, input) pair the Process Viewer already classifies.
-fn translate_acp_tool_call(update: &Value) -> (String, Value) {
-    let raw_kind = update
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("other");
-    let raw_input = update
-        .get("rawInput")
-        .cloned()
-        .unwrap_or(Value::Object(Default::default()));
-    let locations: Vec<Value> = update
-        .get("locations")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let tool_name = match raw_kind {
-        "read" => "Read",
-        "edit" => "Edit",
-        "delete" => "Delete",
-        "move" => "Move",
-        "search" => "Grep",
-        "execute" => "Bash",
-        "think" => "Think",
-        "fetch" => "WebFetch",
-        _ => "Tool",
-    }
-    .to_string();
-
-    let mut input = if raw_input.is_object() {
-        raw_input
-    } else {
-        json!({})
-    };
-    if input.get("file_path").is_none() {
-        if let Some(p) = locations
-            .first()
-            .and_then(|l| l.get("path"))
-            .and_then(|p| p.as_str())
-        {
-            input["file_path"] = Value::String(p.to_string());
-        }
-    }
-    (tool_name, input)
-}
-
-/// Extract a text representation of a tool's `content` blocks for `tool_end`.
-fn extract_tool_output(content: &Value) -> String {
-    let Some(arr) = content.as_array() else {
-        return String::new();
-    };
-    let mut buf = String::new();
-    for block in arr {
-        let kind = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        match kind {
-            "content" => {
-                if let Some(text) = block
-                    .get("content")
-                    .and_then(|inner| inner.get("text"))
-                    .and_then(|v| v.as_str())
-                {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(text);
-                }
-            }
-            "text" => {
-                if let Some(text) = block.get("text").and_then(|v| v.as_str()) {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(text);
-                }
-            }
-            "diff" => {
-                if let Some(p) = block.get("path").and_then(|v| v.as_str()) {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(&format!("[diff: {p}]"));
-                }
-            }
-            _ => {}
-        }
-    }
-    buf
+    super::prompt::acp_blocks(system_prompt, msg, super::prompt::Given::NotEmpty)
 }
 
 // ── Bridge state (Arc'd so handlers can hold a reference) ────────
@@ -251,26 +132,13 @@ impl KimiBridge {
         if guard.is_some() {
             return Ok(());
         }
-        // Where this turn runs. `Unsupported` fails cold_start with the
-        // reason rather than falling through to a host spawn.
-        let target = crate::services::exec_target::parse(&self.project_path);
-        if let crate::services::exec_target::ExecTarget::Unsupported(reason) = &target {
-            anyhow::bail!("{reason}");
-        }
-        let in_container = matches!(
+        // Where this turn runs, and what must hold before a container turn
+        // is worth spawning (see `bridges::spawn`).
+        let super::spawn::SpawnPlan {
             target,
-            crate::services::exec_target::ExecTarget::Container { .. }
-        );
-
-        // Everything that must hold before a container turn is worth
-        // spawning: the CLI is actually installed inside (cached — the
-        // picker's answer goes stale the moment the container is stopped or
-        // replaced, but re-asking uncached cost a docker round trip on every
-        // message), and a credential can reach it. Refusing here names the
-        // fix; the alternative is the CLI's own opaque failure mid-stream.
-        let preflight =
-            crate::services::container::spawn::preflight(&target, "kimi-code", mount_credentials)
-                .await?;
+            in_container,
+            preflight,
+        } = super::spawn::prepare(&self.project_path, "kimi-code", mount_credentials).await?;
 
         let bin = which::which("kimi")
             .map(|p| p.to_string_lossy().to_string())
@@ -337,12 +205,8 @@ impl KimiBridge {
         // Drain stderr so MCP-server startup failures don't backpressure the
         // subprocess.
         if let Some(stderr) = proc.stderr.take() {
-            tokio::spawn(async move {
-                use tokio::io::{AsyncBufReadExt, BufReader};
-                let mut r = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = r.next_line().await {
-                    tracing::debug!(target: "kimi.stderr", "{line}");
-                }
+            super::stderr_tail::drain_lines(stderr, |line| {
+                tracing::debug!(target: "kimi.stderr", "{line}");
             });
         }
 
@@ -486,23 +350,7 @@ impl KimiBridge {
             self.agent_template.as_deref(),
         );
         let mcp_servers = ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map));
-        // In a container the fleet sidecars are unavailable: mcp_registry
-        // resolves them to an absolute HOST path next to the running exe,
-        // which does not exist inside, and mcp_dispatch's
-        // FLEETIFY_BACKEND_URL points at 127.0.0.1 — the container itself.
-        // Advertising servers that cannot start is how the model ends up
-        // calling a tool that never answers, so drop them and let the UI say
-        // which are missing instead.
-        let mcp_servers = if in_container {
-            tracing::info!(
-                target: "fleetify::container",
-                session_id = %self.session_id,
-                "fleet MCP servers dropped for this container turn (host sidecar paths are unreachable inside)"
-            );
-            serde_json::Value::Array(Vec::new())
-        } else {
-            mcp_servers
-        };
+        let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
         tracing::info!(
             target: "kimi",
             session_id = %self.session_id,

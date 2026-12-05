@@ -11,8 +11,12 @@ use std::sync::OnceLock;
 
 use anyhow::Result;
 use serde_json::Value;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
-use std::str::FromStr;
+use sqlx::sqlite::SqlitePool;
+
+use super::sqlite_outbox;
+
+/// The outbox's one table.
+const TABLE: &str = "telemetry_outbox";
 
 const DDL: &str = "
 CREATE TABLE IF NOT EXISTS telemetry_outbox (
@@ -102,16 +106,7 @@ async fn open(path: &Path) -> Result<SqlitePool> {
     ) {
         tracing::warn!(target: "telemetry", path = %path.display(), "can't make the outbox private: {e}");
     }
-    let url = format!("sqlite://{}", path.to_string_lossy().replace('\\', "/"));
-    let opts = SqliteConnectOptions::from_str(&url)?
-        .create_if_missing(true)
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(2)
-        .connect_with(opts)
-        .await?;
-    sqlx::query(DDL).execute(&pool).await?;
+    let pool = sqlite_outbox::connect(path, DDL).await?;
 
     // One-time self-heal: an earlier build enqueued `routing_decision`,
     // `routing_failure`, and `router_health_change` events into the
@@ -153,41 +148,16 @@ fn pool_or_err() -> Result<&'static SqlitePool> {
         .ok_or_else(|| anyhow::anyhow!("telemetry outbox not initialised"))
 }
 
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// Persist a new event. Idempotent on duplicate id (no-op).
 pub async fn enqueue(event_id: &str, payload: &Value) -> Result<()> {
     let blob = serde_json::to_string(payload)?;
-    sqlx::query(
-        "INSERT OR IGNORE INTO telemetry_outbox (id, payload, enqueued_at) VALUES (?, ?, ?)",
-    )
-    .bind(event_id)
-    .bind(blob)
-    .bind(now_ms())
-    .execute(pool_or_err()?)
-    .await?;
-    Ok(())
+    sqlite_outbox::enqueue(pool_or_err()?, TABLE, event_id, blob).await
 }
 
 /// Read up to `limit` un-acked events in FIFO order. Doesn't mark them —
 /// the WS client only deletes via `mark_acked` after a server ack lands.
 pub async fn peek_pending(limit: i64) -> Result<Vec<(String, Value)>> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, payload FROM telemetry_outbox \
-         ORDER BY enqueued_at ASC, id ASC LIMIT ?",
-    )
-    .bind(limit)
-    .fetch_all(pool_or_err()?)
-    .await?;
-    rows.into_iter()
-        .map(|(id, blob)| Ok((id, serde_json::from_str(&blob)?)))
-        .collect()
+    sqlite_outbox::peek_pending(pool_or_err()?, TABLE, limit).await
 }
 
 pub async fn mark_acked(event_id: &str) -> Result<()> {
@@ -210,10 +180,7 @@ pub async fn bump_attempt(event_id: &str) -> Result<i64> {
 }
 
 pub async fn count() -> Result<i64> {
-    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM telemetry_outbox")
-        .fetch_one(pool_or_err()?)
-        .await?;
-    Ok(n)
+    sqlite_outbox::count(pool_or_err()?, TABLE).await
 }
 
 /// Drop every queued event, unacked ones included. Serves opt-out:
@@ -221,16 +188,14 @@ pub async fn count() -> Result<i64> {
 /// nothing stays queued to be sent later. Tests and diagnostics use it
 /// too. Anywhere else, losing the outbox loses unacked events.
 pub async fn reset() -> Result<()> {
-    sqlx::query("DELETE FROM telemetry_outbox")
-        .execute(pool_or_err()?)
-        .await?;
-    Ok(())
+    sqlite_outbox::clear(pool_or_err()?, TABLE).await
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use tokio::sync::Mutex;
 
     // Every telemetry test that touches the process-wide

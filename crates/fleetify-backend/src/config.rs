@@ -1,5 +1,5 @@
 //! Application config — mirrors the original `backend/app/config.py`
-//! dataclasses. The defaults are `config/default.toml`, compiled into the
+//! dataclasses. The defaults are `config/default.toml` (in this crate), compiled into the
 //! binary: an installed app's working directory is wherever it was launched
 //! from, so no build reads its config from there.
 
@@ -9,8 +9,8 @@ use std::path::Path;
 use anyhow::Context;
 use serde::Deserialize;
 
-/// `config/default.toml`, built in.
-pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../../config/default.toml");
+/// `config/default.toml` (in this crate), built in.
+pub const DEFAULT_CONFIG_TOML: &str = include_str!("../config/default.toml");
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServerConfig {

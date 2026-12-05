@@ -7,36 +7,15 @@
 //! refused the first command that needed an approval and cancelled the whole
 //! turn, so Request review sessions answered nothing.
 //!
-//! What stays here is agy-specific: finding the binary, trusting a session's
-//! folder before agy starts there, and undoing the MCP config changes the
-//! `-p` bridge could leave behind.
+//! What stays here is agy-specific: trusting a session's folder before agy
+//! starts there, and undoing the MCP config changes the `-p` bridge could
+//! leave behind. Finding the binary is `providers::cli_auth`'s.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use crate::services::plugins::atomic_file;
-use fleetify_core::user_home;
-
-/// Resolve the `agy` binary: PATH first, then where the official installers
-/// put it without updating a running GUI's PATH (`~/.local/bin/agy` from
-/// install.sh, `%LOCALAPPDATA%\agy\bin\agy.exe` from install.ps1). Shared
-/// with the Settings scan, so detection and spawn agree.
-pub fn resolve_agy_bin() -> Option<String> {
-    if let Ok(p) = which::which("agy") {
-        return Some(p.to_string_lossy().into_owned());
-    }
-    let candidate = if cfg!(windows) {
-        std::env::var("LOCALAPPDATA")
-            .ok()
-            .map(|d| PathBuf::from(d).join("agy").join("bin").join("agy.exe"))
-    } else {
-        Some(user_home().join(".local").join("bin").join("agy"))
-    };
-    candidate
-        .filter(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
-}
 
 /// `path` in this OS's separators. agy compares its working directory with
 /// its `trustedWorkspaces` entries as plain strings, always in native form,

@@ -1,4 +1,4 @@
-//! PTY bridge — faithful with the Electron `node-pty` wrapper in main.cjs.
+//! PTY bridge.
 //! Per-id `pty:data:<id>` / `pty:exit:<id>` events, write/resize/kill
 //! commands. portable-pty handles the win/mac/linux backends.
 
@@ -678,7 +678,7 @@ mod tests {
         // `spawn_command`, applies the defaults. Test modules left out.
         for (file, source) in [
             ("pty.rs", include_str!("pty.rs")),
-            ("ipc/mod.rs", include_str!("ipc/mod.rs")),
+            ("ipc/github.rs", include_str!("ipc/github.rs")),
         ] {
             let code = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
             let mut rest = code;

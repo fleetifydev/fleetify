@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::auth::AuthUser;
 use crate::routers::{ApiError, AppState};
-use crate::services::plugins::types::PluginManifest;
+use crate::services::extensions::plugins::types::PluginManifest;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -254,7 +254,7 @@ async fn refresh_source(
     let Some((repo_url,)) = row else {
         return Err(ApiError::NotFound(format!("source {id} not found")));
     };
-    use crate::services::plugins::marketplace_fetch;
+    use crate::services::extensions::plugins::marketplace_fetch;
     match marketplace_fetch::load_source(&id, &repo_url, /* force */ true).await {
         Ok(entries) => Ok(Json(json!({
             "ok": true,
@@ -284,7 +284,7 @@ async fn catalog_plugins(
     AuthUser(user): AuthUser,
     Query(q): Query<CatalogQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    use crate::services::plugins::marketplace_fetch;
+    use crate::services::extensions::plugins::marketplace_fetch;
     let force = q.refresh.unwrap_or(false);
     // Same fresh-user seed as the sources endpoint — if the renderer
     // hits /plugins before /sources, we still get the official rows.
@@ -346,7 +346,7 @@ async fn catalog_plugins(
 }
 
 /// The renderer's `PluginDetail` envelope (mirror of the TS interface in
-/// `src/types/plugin.ts`). The detail endpoint MUST return this shape:
+/// `ui/src/types/plugin.ts`). The detail endpoint MUST return this shape:
 /// the manifest sits **nested** under `manifest`, alongside the source
 /// context + repo docs. Returning the bare manifest (as this handler
 /// historically did) left the client's `detail.manifest` undefined, which
@@ -395,7 +395,7 @@ async fn catalog_plugin_detail(
     if plugin_path.contains("..") || plugin_path.starts_with('/') {
         return Err(ApiError::BadRequest("invalid plugin_path".into()));
     }
-    use crate::services::plugins::marketplace_fetch;
+    use crate::services::extensions::plugins::marketplace_fetch;
     let entries = marketplace_fetch::load_source(&source_id, &repo_url, false)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -440,7 +440,7 @@ async fn catalog_plugin_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::plugins::types::Declares;
+    use crate::services::extensions::plugins::types::Declares;
 
     fn sample_manifest() -> PluginManifest {
         PluginManifest {

@@ -1,6 +1,5 @@
 //! Feedback bridge — renderer-triggered POST to the Fleetify dashboard
-//! API. Faithful port of `frontend/electron/feedback.cjs` from the
-//! reference Electron build.
+//! API.
 //!
 //!   POST <ISSUER>/api/feedback           (multipart/form-data)
 //!   ── form fields ──
@@ -62,8 +61,7 @@ pub struct AttachmentBody {
     pub name: Option<String>,
     /// `data:<mime>;base64,<payload>` URL. Anything that doesn't
     /// match an image/* mime or that decodes outside the 0…5 MB
-    /// range is silently dropped (matches the Electron build's
-    /// "best-effort attach what we can" stance).
+    /// range is silently dropped (best effort: attach what we can).
     #[serde(default)]
     pub data_url: Option<String>,
 }
@@ -176,7 +174,7 @@ pub async fn send_feedback(body: FeedbackBody) -> Value {
             return json!({ "ok": true, "data": null });
         }
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        // The Electron `apiFetch` returns `body.data ?? body`; mirror.
+        // The answer is `body.data`, or the whole body without one.
         let data = parsed.get("data").cloned().unwrap_or(parsed);
         return json!({ "ok": true, "data": data });
     }
@@ -228,7 +226,7 @@ fn clip(s: &str, max: usize) -> String {
 /// Sanitise a filename for the multipart Content-Disposition header.
 /// Strips control chars + path separators; keeps the original
 /// extension so the dashboard / R2 viewer can still infer the file
-/// type. Mirrors `frontend/electron/feedback.cjs::safeName`.
+/// type.
 fn safe_name(name: &str) -> String {
     if name.is_empty() {
         return "image".into();

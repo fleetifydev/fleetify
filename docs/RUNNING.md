@@ -16,7 +16,7 @@ release build serves the UI from files embedded in the binary, on the
 same origin and under a Content-Security-Policy, so there's no CORS in
 prod and no port forwarding anywhere. A debug build loads the UI from the
 Vite dev server, which sends it with the same policy plus what hot reload
-needs (`src/lib/dev-csp.ts`).
+needs (`ui/src/lib/dev-csp.ts`).
 
 ```
 fleetify-app (single Tauri binary)
@@ -76,7 +76,7 @@ run one part of the Rust suite:
 ```bash
 npm run build:sidecars                 # once: Tauri's build script needs the staged sidecars
 cargo test -p fleetify-backend --lib   # backend unit tests (sqlx + bridges + services)
-cargo test -p fleetify-app --lib       # Tauri shell unit tests (auth, config, git, ai_git, …)
+cargo test -p fleetify-app --lib       # Tauri shell unit tests (auth, config, git, git_ai, …)
 ```
 
 The suite is in-memory sqlx + duplex-pipe mocks for the bridges, so it

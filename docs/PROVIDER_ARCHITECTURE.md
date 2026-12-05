@@ -136,7 +136,7 @@ providers::keys::set_keys(map)   →   in-memory RwLock cache (PROVIDER_KEYS)
 ## 3. Detecting installed CLI agents — the scan
 
 `Settings → Agents` renders from `GET /api/agents/scan`
-(`routers/providers.rs::scan_all_agents`). For each CLI provider it picks a probe
+(`routers/providers/scan.rs::scan_all_agents`). For each CLI provider it picks a probe
 strategy (`scan_probe_for`):
 
 ```rust
@@ -208,8 +208,8 @@ any_bridge.send_message(text, BridgeContext) -> mpsc::Receiver<BridgeEvent>
 
 ## 5. The renderer's view
 
-`src/lib/providers-api.ts` fetches the catalog (`/providers/catalog`), the HTTP
-health snapshot, and the agent scan; `src/lib/picker-groups.ts::buildPickerGroups`
+`ui/src/lib/providers-api.ts` fetches the catalog (`/providers/catalog`), the HTTP
+health snapshot, and the agent scan; `ui/src/lib/picker-groups.ts::buildPickerGroups`
 turns connected tiles + discovered models into the model-picker rails. The chip a
 user sees and the dispatch `tool` are reconciled by `resolveModelChip` /
 `resolveDispatchTool`. The full model-sourcing story is in
@@ -225,7 +225,7 @@ user sees and the dispatch `tool` are reconciled by `resolveModelChip` /
 2. **HTTP provider** (`kind: Api`): usually nothing else — the OpenAI-compat
    bridge + agentic runner handle it. Add a key-input tile (automatic from the
    spec) and, if it has a `/models` endpoint, wire live discovery in
-   `routers/providers.rs::discover_provider_models`.
+   `routers/providers/provider_models.rs::discover_provider_models`.
 3. **CLI agent** (`kind: Cli`): if it speaks ACP the standard way, add an
    `AcpProfile` to `bridges/acp_agent.rs::PROFILES` — dispatch, model discovery
    and the scan pick it up by id. Otherwise add a bridge in
@@ -233,10 +233,10 @@ user sees and the dispatch `tool` are reconciled by `resolveModelChip` /
    See [`AGENTS.md`](AGENTS.md#adding-a-new-cli-agent) for detection, sign-in and
    install.
 4. **Onboarding parity**: add the id to the hardcoded `PROVIDERS` list in
-   `src/components/onboarding/onboarding-chat.tsx` (a mount-time drift guard
+   `ui/src/components/onboarding/onboarding-chat.tsx` (a mount-time drift guard
    `console.warn`s if the catalog gains an id the onboarding list lacks), and add
-   a `ProviderLogo` case in `src/components/ui/provider-logo.tsx`.
-5. **Picker bucket**: list CLI ids in `src/components/chat/unified-model-picker.tsx`
+   a `ProviderLogo` case in `ui/src/components/ui/provider-logo.tsx`.
+5. **Picker bucket**: list CLI ids in `ui/src/components/chat/unified-model-picker.tsx`
    (`CLI_IDS`) so the rail divider buckets it correctly.
 
 ---
@@ -248,8 +248,8 @@ user sees and the dispatch `tool` are reconciled by `resolveModelChip` /
 | Catalog / specs | `crates/fleetify-backend/src/providers/catalog.rs` |
 | Key cache | `crates/fleetify-backend/src/providers/keys.rs` |
 | Lookups (`find_provider`, `list_cli_agents`, …) | `crates/fleetify-backend/src/providers/helpers.rs` |
-| Scan + model discovery endpoints | `crates/fleetify-backend/src/routers/providers.rs` |
+| Scan + model discovery endpoints | `crates/fleetify-backend/src/routers/providers/` |
 | Key reload (internal) | `crates/fleetify-backend/src/routers/internal.rs` |
 | Bridge enum + events | `crates/fleetify-backend/src/bridges/mod.rs` |
 | Dispatch | `crates/fleetify-backend/src/routers/chat.rs` |
-| Renderer catalog/picker | `src/lib/providers-api.ts`, `src/lib/picker-groups.ts` |
+| Renderer catalog/picker | `ui/src/lib/providers-api.ts`, `ui/src/lib/picker-groups.ts` |

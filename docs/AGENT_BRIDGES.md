@@ -71,7 +71,7 @@ socket that follows the session.
 
 ## 3. The WebSocket protocol
 
-One multiplexed socket (`src/services/ws-manager.ts`) carries all sessions.
+One multiplexed socket (`ui/src/services/ws-manager.ts`) carries all sessions.
 
 A turn belongs to the session's actor, not to the socket. A closed socket ends
 nothing. A socket only subscribes to sessions and sends them commands: the
@@ -113,7 +113,7 @@ allow" covers), plus the
 **dispatch** family for Fleet's agent-to-agent protocol (`dispatch_ack`,
 `dispatch_incoming`, `dispatch_stream`, `dispatch_progress`, `dispatch_result`),
 the **subagent** family (`subagent_start/progress/end`), and Cursor's
-`cursor_ask_question` / `cursor_create_plan`. Full union: `src/types/chat.ts`.
+`cursor_ask_question` / `cursor_create_plan`. Full union: `ui/src/types/chat.ts`.
 
 Every frame the runtime logs for a session carries that record's `seq`, its
 position in the session's event log; the renderer drops one it already has.
@@ -131,17 +131,9 @@ The prompt frames (`tool_permission_request`, `permission_request`,
 | `prompt_resolved` | A prompt (`id`) was answered, in this window or another. |
 | `runtime_state` | The session's state changed (`state`, and `stage` and `reason` for a failure). |
 
-Dispatched work is grouped into **missions** (`services/fleet_mission.rs`): each
-message the user writes to a session, and each Fleet Hub batch, is a request of
-its own, and the tasks given out for it carry a team briefing (the request, the
-other agents on it, the agents of other requests in the same folder, the report
-to end with). When the last task of a mission ends, the backend sends the caller
-every report itself: an `Op::Send` of its own through the session runtime, which
-queues it like the user's and runs it once the session is free, with no window
-open. `agent_results_injected` (`{ count, request }`) starts that turn, and its
-stored message begins with `[fleet:agent-results]`; like a READ_AGENT
-follow-up's, the turn's notes name it, so a window that attaches mid-turn shows
-it once.
+In the official Fleetify app, work that Fleet dispatches to agents is grouped and
+reported back to the session that asked; those frames are part of the dispatch
+family above.
 
 The renderer buffers `message_delta`/`thinking` on `requestAnimationFrame` (vsync,
 hard-capped per buffer) and finalizes the message on `status: done`. When its
@@ -184,7 +176,7 @@ approves everything, so sessions switch to `approve`; Kilo runs commands and
 writes files unasked unless spawned with `KILO_PERMISSION` set to `ask`) or
 plan, and its own "sign in first" phrases. It is made to ask in every mode
 but the bypass ones; a request nobody can answer (no dialog: a dispatched
-task, the staff agent) is refused, as OpenCode's bridge refuses it, so the
+task, a Fleet session) is refused, as OpenCode's bridge refuses it, so the
 session's mode is never quietly widened. A mode switch that doesn't take ends
 the start instead of running the agent wider, `plan` uses the agent's asking
 mode when it has no planning one, and `fs/write_text_file` is refused in
@@ -280,13 +272,13 @@ ends first, the prompt is cancelled.
   `/api/chat/permission_response` (5-minute timeout).
 
 Bypass modes (`bypassPermissions` / `dontAsk`, and the native `yolo` /
-`always-proceed`) auto-allow; staff sessions skip the dialog (they only call
+`always-proceed`) auto-allow; Fleet sessions skip the dialog (they only call
 read-only tools). A turn the Fleet dispatches is bound to no window, but it
 holds the target session's turn, so its prompts are the session's prompts, as
 above (`services::dispatch_prompts`): they go to every window subscribed to the
 target session, the session view shows the dialog and the Fleet map the card,
 and the first answer from either resolves it. A prompt nobody answers in 30
-minutes is refused, and its card closes. A request with nobody to ask at all (the staff
+minutes is refused, and its card closes. A request with nobody to ask at all (a Fleet
 session) is refused, and on the generic ACP bridge the turn ends with an error
 that names the step and how to get past it.
 
@@ -312,5 +304,5 @@ Antigravity CLI the session id is agy's conversation id).
 | Turn flow + dispatch | `crates/fleetify-backend/src/routers/chat.rs` |
 | The WebSocket connection | `crates/fleetify-backend/src/routers/chat_conn.rs` |
 | Session runtime (actor, event log, commands, prompts) | `crates/fleetify-session-runtime/` |
-| WS client (renderer) | `src/services/ws-manager.ts` |
-| WS message types | `src/types/chat.ts` |
+| WS client (renderer) | `ui/src/services/ws-manager.ts` |
+| WS message types | `ui/src/types/chat.ts` |

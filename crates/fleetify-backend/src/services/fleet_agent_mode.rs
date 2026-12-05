@@ -95,18 +95,3 @@ pub fn read(home: &Path) -> AgentMode {
 pub fn spawn_mode(provider_id: &str) -> Option<String> {
     crate::services::spawn::resolve_permission(provider_id, get().hint()).map(String::from)
 }
-
-/// What Fleet's prompt says of the choice.
-pub fn prompt_line() -> &'static str {
-    match get() {
-        AgentMode::Ask => {
-            "Ask first: agents you spawn start in their provider's ask mode, and you can't \
-             start or give work to an agent that runs with more permission than your own \
-             session"
-        }
-        AgentMode::Full => {
-            "Full access: agents you spawn start in their provider's full-auto mode, and you \
-             may start and give work to agents that run with full access"
-        }
-    }
-}

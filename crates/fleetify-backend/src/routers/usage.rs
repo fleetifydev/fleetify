@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::auth::AuthUser;
 use crate::bridges::usage::{parse_claude_auth_status, parse_codex_login_status, AccountAuth};
 use crate::routers::{ApiError, AppState};
-use crate::services::accounts;
+use crate::services::agents::accounts;
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/usage/accounts", get(list_account_auth))

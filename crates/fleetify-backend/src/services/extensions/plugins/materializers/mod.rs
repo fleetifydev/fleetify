@@ -1,0 +1,249 @@
+//! Plugin materializers — write a plugin's per-provider components into
+//! each target agent's config home so live sessions discover them.
+//!
+//! Covers **skills** (universal Agent-Skills format), **commands/prompts**
+//! (Claude/OpenCode commands, Codex prompts), and **sub-agents**
+//! (Claude/OpenCode/agy `.md`, GitHub Copilot `.agent.md`). MCP servers are
+//! handled separately by `mcp_materialize` (one shared registry, fanned out
+//! per-bridge at spawn). Hooks land in the `hooks` settings merger.
+//!
+//! Two correctness rules this module enforces:
+//!  1. **Namespaced, regex-valid ids.** Artifacts are named `<plugin>-<name>`
+//!     (single hyphen, lowercase) — OpenCode/Cursor reject the legacy
+//!     `plugin__name` (underscores) AND require the SKILL.md frontmatter
+//!     `name` to equal the directory name, so we rewrite the frontmatter.
+//!  2. **Fan-out from a canonical dir.** A plugin need not ship an identical
+//!     `.{provider}/skills/` for all nine agents; if a provider's own dir is
+//!     absent we materialize from the first dir the plugin DID ship (skills
+//!     are byte-identical across agents).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use super::providers::{self, COMPONENT_PROVIDERS};
+use crate::services::extensions::library::types::CursorRuleType;
+use crate::services::fs::copy_dir_recursive;
+
+mod commands;
+mod rules;
+mod skills;
+mod subagents;
+
+pub use commands::*;
+pub use rules::*;
+pub use skills::*;
+pub use subagents::*;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MaterializationResult {
+    pub provider: String,
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub skipped: Vec<String>,
+}
+
+/// Materialize the installed plugin for one provider. Reads the plugin's
+/// `.{provider}/{skills,commands,agents}/` (with a canonical fan-out
+/// fallback) and writes namespaced copies into the provider's config home.
+/// Returns every path written so uninstall can reverse it.
+pub fn materialize(
+    plugin_name: &str,
+    install_path: &Path,
+    provider: &str,
+) -> Result<MaterializationResult> {
+    materialize_with(plugin_name, install_path, provider, Write::Files)
+}
+
+/// The paths `materialize` writes for this install, without writing any.
+/// Uninstall and update remove exactly these: matching every entry that
+/// merely starts with `<plugin>-` also deleted the user's own skills and
+/// commands (`git-workflow` for a plugin named `git`) and other plugins'.
+pub fn planned_paths(
+    plugin_name: &str,
+    install_path: &Path,
+    provider: &str,
+) -> Result<MaterializationResult> {
+    materialize_with(plugin_name, install_path, provider, Write::Nothing)
+}
+
+/// Whether a materialization pass copies files or only records the paths.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    Files,
+    Nothing,
+}
+
+fn materialize_with(
+    plugin_name: &str,
+    install_path: &Path,
+    provider: &str,
+    write: Write,
+) -> Result<MaterializationResult> {
+    let mut r = MaterializationResult {
+        provider: provider.to_string(),
+        ..Default::default()
+    };
+
+    // ── Skills ── (universal; fan-out from any provider dir the plugin ships)
+    if let Some(dst_root) = providers::skills_dir(provider) {
+        if let Some(src) = component_source(install_path, provider, "skills") {
+            materialize_skills(plugin_name, &src, &dst_root, write, &mut r)?;
+        }
+    }
+
+    // ── Commands / prompts ── (only providers with a command surface)
+    if let Some(dst) = providers::commands_dir(provider) {
+        // Codex stores prompts; everyone else commands. Source is the
+        // provider's own dir, else the canonical `.claude/commands`.
+        let plugin_sub = if provider == "codex-cli" {
+            "prompts"
+        } else {
+            "commands"
+        };
+        let vendor = format!(".{}", providers::component_basename(provider));
+        let src = plain_dir(install_path, &[&vendor, plugin_sub])
+            .or_else(|| plain_dir(install_path, &[".claude", "commands"]));
+        if let Some(src) = src {
+            materialize_flat(plugin_name, &src, &dst, "md", write, &mut r)?;
+        }
+    }
+
+    // ── Sub-agents ── (markdown agent file per agent)
+    if let Some((dst, ext)) = providers::agents_dir(provider) {
+        if let Some(src) = component_source(install_path, provider, "agents") {
+            materialize_flat(plugin_name, &src, &dst, ext, write, &mut r)?;
+        }
+    }
+
+    // ── Hooks ── (copy strategies only). The plugin ships provider-native
+    // hook files under `.{provider}/hooks/`; we copy them into the agent's
+    // standalone hook surface. Hooks are NOT fan-out (each agent's format
+    // differs), so we read only the provider's own dir. Merge strategies
+    // (Claude settings.json, Kimi config.toml, Cursor/agy hooks.json) write
+    // into a user's live config and are the documented next step — see
+    // `docs/MARKETPLACE.md`; no marketplace plugin ships hooks yet.
+    let vendor = format!(".{}", providers::component_basename(provider));
+    if let Some(hooks_src) = plain_dir(install_path, &[&vendor, "hooks"]) {
+        if let Some(home) = providers::provider_home(provider) {
+            match providers::hook_strategy(provider) {
+                providers::HookStrategy::CopyJsonFile => {
+                    copy_ext_files(
+                        plugin_name,
+                        &hooks_src,
+                        &home.join("hooks"),
+                        "json",
+                        write,
+                        &mut r,
+                    )?;
+                }
+                providers::HookStrategy::CopyTsPlugin => {
+                    copy_ext_files(
+                        plugin_name,
+                        &hooks_src,
+                        &home.join("plugins"),
+                        "ts",
+                        write,
+                        &mut r,
+                    )?;
+                }
+                providers::HookStrategy::CopyDir => {
+                    copy_named_subdirs(
+                        plugin_name,
+                        &hooks_src,
+                        &home.join("hooks"),
+                        write,
+                        &mut r,
+                    )?;
+                }
+                providers::HookStrategy::MergeJson { .. }
+                | providers::HookStrategy::MergeToml { .. }
+                | providers::HookStrategy::Unsupported => {}
+            }
+        }
+    }
+
+    Ok(r)
+}
+
+/// Reverse a materialization by deleting every path it recorded.
+pub fn unmaterialize(result: &MaterializationResult) -> Result<()> {
+    for raw in &result.paths {
+        let p = Path::new(raw);
+        if p.is_dir() {
+            let _ = std::fs::remove_dir_all(p);
+        } else if p.is_file() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(())
+}
+
+/// Refuse to write a Library item's artifact where something already is.
+/// An item's own earlier files are removed before it is (re)materialized,
+/// so anything still there belongs to the user, another tool or another
+/// item: copying over it replaced the user's own skill, and deleting the
+/// item later removed their whole directory.
+pub fn ensure_vacant(target: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(target).is_ok() {
+        anyhow::bail!(
+            "{} already exists and isn't managed by this Library item; rename the item or move that file first",
+            target.display()
+        );
+    }
+    Ok(())
+}
+
+/// A plugin component never replaces what is already at its target: the
+/// user's own skill or command, another plugin's, or a second component of
+/// this plugin whose name collapses to the same id. Such a target is
+/// recorded as skipped, and isn't in `paths`, so removing the install later
+/// leaves it alone.
+fn skip_occupied(target: &Path, r: &mut MaterializationResult) -> bool {
+    let taken = ensure_vacant(target).is_err();
+    if taken {
+        r.skipped.push(target.to_string_lossy().into_owned());
+    }
+    taken
+}
+
+// ── component resolution ──────────────────────────────────────────────────
+
+/// `base` joined with `parts` when every step is a real directory, not a
+/// symlink: a plugin's component folder that links elsewhere is never read.
+fn plain_dir(base: &Path, parts: &[&str]) -> Option<PathBuf> {
+    let mut p = base.to_path_buf();
+    for part in parts {
+        p.push(part);
+        if !std::fs::symlink_metadata(&p).ok()?.is_dir() {
+            return None;
+        }
+    }
+    Some(p)
+}
+
+/// Whether `path` is a symlink or holds one anywhere below it.
+fn has_symlink(path: &Path) -> bool {
+    walkdir::WalkDir::new(path)
+        .follow_links(false)
+        .follow_root_links(false)
+        .into_iter()
+        .any(|e| e.map(|e| e.path_is_symlink()).unwrap_or(true))
+}
+
+/// The source dir for `subdir` (e.g. "skills") for `provider`: the provider's
+/// own `.{provider}/{subdir}` if present, else the first existing
+/// `.{p}/{subdir}` across the known providers (canonical fan-out). Lets a
+/// plugin ship one `.claude/skills/…` and reach every agent.
+fn component_source(install_path: &Path, provider: &str, subdir: &str) -> Option<PathBuf> {
+    let vendor = |p: &str| format!(".{}", providers::component_basename(p));
+    plain_dir(install_path, &[&vendor(provider), subdir]).or_else(|| {
+        COMPONENT_PROVIDERS
+            .iter()
+            .find_map(|p| plain_dir(install_path, &[&vendor(p), subdir]))
+    })
+}
+
+#[cfg(test)]
+mod tests;

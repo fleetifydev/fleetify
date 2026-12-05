@@ -1,6 +1,6 @@
 //! Global Fleet rules file (`<fleetify_home>/FLEET.md`). Edited from
 //! Settings → Rules (router: `routers::fleet`); injected into the
-//! staff/orchestrator system prompt by `services::staff_prompt`. Project
+//! staff/orchestrator system prompt. Project
 //! rules (CLAUDE.md/AGENTS.md) are a separate concern (`agentic::context`).
 
 use std::path::{Path, PathBuf};

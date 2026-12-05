@@ -4,7 +4,7 @@
 //!   * dev  — built into `target/{debug}/`, right next to the `fleetify-app`
 //!            dev exe that the backend resolves them against
 //!            (`current_exe().parent()`, see
-//!            `crates/fleetify-backend/src/services/mcp_registry.rs`).
+//!            `crates/fleetify-backend/src/services/mcp/registry.rs`).
 //!   * packaged release — also copied to `src-tauri/binaries/<bin>-<triple>`
 //!            so `tauri.conf.json::bundle.externalBin` ships them next to the
 //!            installed exe (Tauri strips the triple, so the installed name

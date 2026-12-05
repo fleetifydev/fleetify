@@ -31,15 +31,15 @@ pub mod emitters;
 pub mod heartbeat;
 pub mod outbox;
 pub mod posthog;
+mod sqlite_outbox;
 pub mod ws_client;
 
 pub(crate) use cloud_gate::gate_changed;
 pub use cloud_gate::{cloud_enabled, set_cloud_enabled};
 pub use device_id::{get_or_create, DeviceInfo};
 pub use emitters::{
-    emit_activity, emit_cost, emit_heartbeat, emit_router_health_change, emit_routing_decision,
-    emit_routing_failure, emit_session_start, emit_session_stop, emit_status_change, HealthState,
-    RoutingFailureKind,
+    emit_activity, emit_cost, emit_heartbeat, emit_routing_decision, emit_routing_failure,
+    emit_session_start, emit_session_stop, emit_status_change, HealthState, RoutingFailureKind,
 };
 pub use heartbeat::run_heartbeat_loop;
 pub use ws_client::{run_ws_client_loop, BearerSource};

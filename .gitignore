@@ -1,5 +1,7 @@
 /target
 **/target
+# A source module, not build output.
+!/crates/fleetify-backend/src/services/execution/target/
 node_modules
 dist
 # TypeScript's incremental build state: `tsc -b` rewrites it on every type-check.

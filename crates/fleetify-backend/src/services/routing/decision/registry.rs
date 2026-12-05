@@ -80,26 +80,10 @@ impl DecisionRouterRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::routing::capability_matrix::CapabilityMatrix;
-    use crate::services::routing::decision::builtin::BuiltInRouter;
-
-    fn matrix() -> CapabilityMatrix {
-        toml::from_str(
-            r#"
-[agents.claude-code]
-supports_tool_use = true
-supports_vision = true
-max_context = 200000
-mcp_support = true
-default_model = "claude-sonnet-4-6"
-tiers = ["claude-sonnet-4-6"]
-        "#,
-        )
-        .unwrap()
-    }
+    use crate::intelligence::PassthroughRouter;
 
     fn make_registry() -> DecisionRouterRegistry {
-        let builtin: Arc<dyn DecisionRouter> = Arc::new(BuiltInRouter::new(matrix()));
+        let builtin: Arc<dyn DecisionRouter> = Arc::new(PassthroughRouter);
         DecisionRouterRegistry::new(builtin)
     }
 

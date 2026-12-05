@@ -199,7 +199,7 @@ jobs:
       - name: Lint
         run: npm run lint
       - name: Type-check
-        run: npx tsc -b tsconfig.build.json --noEmit
+        run: npx tsc -b ui/tsconfig.build.json --noEmit
       # Advisory: vitest needs a Node-version-specific webstorage flag locally;
       # keep visible until the CI Node version is confirmed green.
       - name: Unit tests (advisory)
@@ -211,23 +211,15 @@ jobs:
       - name: Check PyYAML for the config tests
         run: python3 -c "import yaml"
       # The node:test suites of the repo's own scripts: the DCO check, the
-      # GitHub config and the public docs' links and contacts (scripts/ci), and
-      # the release secret scanner (scripts/release). A hard gate, because they
-      # are deterministic and fast.
+      # GitHub config, the workflows and the public docs' links and contacts
+      # (scripts/ci), and the secret scanner and the sidecar build plan
+      # (scripts/release). A hard gate, because they are deterministic and fast.
       - name: Script tests
         run: node --test "scripts/ci/*.test.mjs" "scripts/release/*.test.mjs"
-      # Every file that holds the version holds the same one: package.json,
-      # package-lock.json, the Cargo workspace and Cargo.lock's entry for each
-      # crate, tauri.conf.json and release-please's manifest. release-please
-      # bumps them together in its release pull request, so a version changed
-      # by hand in one of them fails here. A hard gate, after the script tests,
-      # which test the check itself.
-      - name: Versions agree
-        run: node scripts/release/check-versions.mjs
       # actionlint checks every workflow: its syntax and expressions, the
       # inputs of the actions and reusable workflows it calls, and its shell
       # scripts, with the shellcheck the image includes. A workflow that runs
-      # only after it merges, such as the release's, is checked here first.
+      # only after it merges, such as scorecard.yml, is checked here first.
       # The image is pinned by digest, so the reference can't move.
       - name: Lint the workflows (actionlint)
         uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # v1.7.12

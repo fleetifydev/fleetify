@@ -112,7 +112,7 @@ pub fn to_posthog_event(distinct_id: &str, fleetify: &Value) -> Option<Value> {
                 "platform": fleetify.get("platform"),
             }),
         ),
-        // Fleet missions (services/fleet_mission.rs): PostHog only, never
+        // Fleet missions: PostHog only, never
         // dashboard sync. Ids are random per mission; no request, task or
         // report text.
         "fleet_task_dispatched" => (

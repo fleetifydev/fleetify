@@ -127,6 +127,7 @@ pub async fn app_state() -> crate::routers::AppState {
         agent_scan_cache: Default::default(),
         http_health_cache: Default::default(),
         session_rt: session_rt().await,
+        intelligence: crate::intelligence::installed(),
     }
 }
 

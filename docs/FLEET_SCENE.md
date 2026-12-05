@@ -7,7 +7,7 @@ what the `.riv` file must contain, what the app writes into it, and how much
 it may move.
 
 The app owns **where** a session sits (its ring and its angle, from
-`src/components/fleet/orbit-layout.ts`). The designer owns **how** it gets
+`ui/src/components/fleet/orbit-layout.ts`). The designer owns **how** it gets
 there and how it looks on the way. As long as the names below stay the same,
 the designer can change the visuals without a code change. A change to a name,
 a type or an enum value is a code change, and is made in the same pull request

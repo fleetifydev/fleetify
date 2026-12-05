@@ -1,0 +1,63 @@
+wire_type: tool_permission_request
+id: None
+tool_name: Bash
+auto_key: Some("[\"Bash\",\"cargo test\"]")
+fields: {
+  "always_key": "[\"Bash\",\"cargo test\"]",
+  "can_always_allow": true,
+  "command": "cargo test",
+  "input": {
+    "command": "cargo test",
+    "description": "Run the tests"
+  },
+  "tool_description": null,
+  "tool_name": "Bash"
+}
+subject: {
+  "command": "cargo test",
+  "description": "Run the tests"
+}
+
+wire_type: tool_permission_request
+id: None
+tool_name: Command
+auto_key: Some("[\"Command\",\"{\\\"command\\\":[\\\"git\\\",\\\"status\\\"],\\\"cwd\\\":\\\"/w\\\"}\"]")
+fields: {
+  "always_key": "[\"Command\",\"{\\\"command\\\":[\\\"git\\\",\\\"status\\\"],\\\"cwd\\\":\\\"/w\\\"}\"]",
+  "can_always_allow": true,
+  "command": "git status\nin /w",
+  "input": {
+    "command": [
+      "git",
+      "status"
+    ],
+    "cwd": "/w"
+  },
+  "tool_description": "run a command",
+  "tool_name": "Command"
+}
+subject: {
+  "command": [
+    "git",
+    "status"
+  ],
+  "cwd": "/w"
+}
+
+wire_type: tool_permission_request
+id: None
+tool_name: Edit src/main.rs
+auto_key: None
+fields: {
+  "can_always_allow": false,
+  "command": "Edit src/main.rs",
+  "input": null,
+  "tool_description": null,
+  "tool_name": "Edit src/main.rs"
+}
+subject: {
+  "toolCall": {
+    "kind": "edit",
+    "title": "Edit src/main.rs"
+  }
+}

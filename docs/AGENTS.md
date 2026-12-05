@@ -68,7 +68,7 @@ you when a turn hits *"Authentication required"*.
 ## What the Install button runs
 
 The **Install** button (`shell_install_provider` in
-`src-tauri/src/shell/ipc/mod.rs`) runs a fixed, built-in command per agent —
+`src-tauri/src/shell/ipc/installers.rs`) runs a fixed, built-in command per agent —
 never a string from the renderer:
 
 - **npm packages** (`NPM_PROVIDER_PKG`): `npm install -g <package>` for Claude
@@ -115,7 +115,7 @@ signed in.
    agent has a read-only status command, `login_spec` for how it signs in, and
    `installer_paths` when its installer puts the binary off the PATH.
 4. The Install button: `NPM_PROVIDER_PKG` or `SCRIPT_PROVIDER_INSTALLERS` in
-   `src-tauri/src/shell/ipc/mod.rs`.
+   `src-tauri/src/shell/ipc/installers.rs`.
 5. Renderer parity: the onboarding list (`onboarding-chat.tsx`), a
    `ProviderLogo` case, `CLI_IDS` (`unified-model-picker.tsx`), the picker's
    placeholder and label (`picker-groups.ts`), the scan bucket (`api.ts`,

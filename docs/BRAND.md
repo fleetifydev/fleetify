@@ -8,7 +8,7 @@ from.
 
 | Theme | Hex | Token |
 |---|---|---|
-| Light | `#3d6ad6` | `--m-brand` in `:root` ([`src/globals.css`](../src/globals.css)) |
+| Light | `#3d6ad6` | `--m-brand` in `:root` ([`ui/src/globals.css`](../ui/src/globals.css)) |
 | Dark | `#6f8fe8` | `--m-brand` in `.dark` |
 
 Today it colours the moving backdrop behind the screens before the main shell
