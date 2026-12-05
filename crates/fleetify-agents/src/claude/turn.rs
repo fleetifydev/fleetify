@@ -53,8 +53,10 @@ pub fn stderr_log_preview(t: &str) -> String {
     }
 }
 
-/// Reads the CLI's stdout to its end, or until `aborted`, sending the
-/// events each message means. `spawned_at` is when the process was started,
+/// Reads the CLI's stdout to its end, sending the events each message
+/// means. `aborted` is read as each line arrives and stops the reading
+/// there; a read still waiting for a line ends when the host stops the
+/// process and stdout closes. `spawned_at` is when the process was started,
 /// for the latency of its first event. With `control`, the messages the
 /// parser doesn't read go to the host's hook instead, and the hook sees each
 /// message the parser read once its events are out. Returns whether stdout
