@@ -118,6 +118,14 @@ pub fn unsupported_reason(provider_id: &str) -> String {
     }
 }
 
+/// Why an API model can't work on a server: the turn would give it no
+/// tools there (`model` is its name, as the session has it).
+pub fn no_tools_reason(model: &str) -> String {
+    format!(
+        "{model} can't work on a server: it has no tools. Pick Claude Code, Codex or a model with tools."
+    )
+}
+
 /// Whether a session with `tool` may run on a server. Auto and the CLIs
 /// without a supported profile are refused with what the user is told. An
 /// API provider passes here; whether its model has tools is checked per

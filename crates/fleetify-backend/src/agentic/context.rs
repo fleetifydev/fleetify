@@ -52,6 +52,14 @@ that operate inside the user's workspace, where the sandbox rejects paths that e
 it, and server tools that act on the servers attached to this session.\n\
 \n";
 
+/// [`SYSTEM_INTRO`] for a session that runs on a server: the tools act
+/// there, and the server tools on the other servers attached to it.
+const SYSTEM_INTRO_ON_SERVER: &str = "\
+You are an AI coding assistant working inside Fleetify, a desktop IDE. \
+You work on a server: your tools (read_file, edit_file, write_file, list_dir, grep, glob, \
+run_command) act there, and server tools act on any other server attached to this session.\n\
+\n";
+
 /// The rest of the default header: how to work.
 const SYSTEM_GUIDE: &str = "\
 Be proactive, not interrogative\n\
@@ -79,12 +87,19 @@ const TREE_MAX_ENTRIES: usize = 200;
 /// `servers`, the block about the attached servers
 /// (`services::remote::context`), follows `<environment>` as
 /// `<attached_servers>`; none or an empty one adds nothing.
+///
+/// For a session that runs on a server ([`Workspace::remote_only`]) nothing
+/// of this machine's goes in: no `<environment>`, docs, tree or git. What
+/// the agent learns about the server is in `servers`, as `<servers>`.
 pub async fn build_system_context(
     workspace: &Workspace,
     header: Option<&str>,
     servers: Option<&str>,
 ) -> String {
     let servers = servers.filter(|s| !s.is_empty());
+    if workspace.is_remote_only() {
+        return server_system_context(header, servers.unwrap_or_default());
+    }
     let mut out = String::with_capacity(8_192);
     match header {
         Some(header) => {
@@ -156,6 +171,35 @@ pub async fn build_system_context(
         out.push_str("</git>\n\n");
     }
 
+    out.push_str(TOOL_USAGE_GUIDE);
+    out
+}
+
+/// [`build_system_context`] for a session that runs on a server: the
+/// header, then `servers` (the run server first, then any attached ones),
+/// then the tool guide.
+fn server_system_context(header: Option<&str>, servers: &str) -> String {
+    let mut out = String::with_capacity(4_096);
+    match header {
+        Some(header) => {
+            out.push_str(header);
+            if !header.ends_with('\n') {
+                out.push_str("\n\n");
+            }
+        }
+        None => {
+            out.push_str(SYSTEM_INTRO_ON_SERVER);
+            out.push_str(SYSTEM_GUIDE);
+        }
+    }
+    if !servers.is_empty() {
+        out.push_str("<servers>\n");
+        out.push_str(servers);
+        if !servers.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("</servers>\n\n");
+    }
     out.push_str(TOOL_USAGE_GUIDE);
     out
 }

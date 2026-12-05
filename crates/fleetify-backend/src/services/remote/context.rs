@@ -1,5 +1,7 @@
 //! What the agent of a session with attached servers is told about them:
-//! one line per server, then which tools act where. Each bridge carries the
+//! one line per server, then which tools act where. Fleetify's own agent
+//! in a session that runs on a server is told about that server too
+//! ([`run_server_block`]). Each bridge carries the
 //! block in its system prompt, or, when it has none, in front of the first
 //! message after the attachments change (`routers::chat`).
 
@@ -22,10 +24,13 @@ use super::ssh_cmd::SshDest;
 /// Your own tools (Bash, Read, Edit, …) act on this computer. To act on a server, use its server_<name> tools, e.g. server_staging__run_command.
 /// ```
 ///
-/// A part that isn't known (no probe, no folder) is left out.
+/// A part that isn't known (no probe, no folder) is left out. For a
+/// session that runs on a server, `run_server` names it: the agent's own
+/// tools act there, not on this computer.
 pub fn attached_servers_block(
     servers: &[AttachedServer],
     probes: &HashMap<String, ProbeResult>,
+    run_server: Option<&str>,
 ) -> String {
     let Some(first) = servers.first() else {
         return String::new();
@@ -60,12 +65,48 @@ pub fn attached_servers_block(
             writeln!(out, "- {name} ({}), policy: {policy}", parts.join(", "))
         };
     }
-    let _ = write!(
-        out,
-        "Your own tools (Bash, Read, Edit, …) act on this computer. To act on a server, \
-         use its server_<name> tools, e.g. server_{}__run_command.",
-        first.slug
+    let _ = match run_server {
+        Some(run_server) => write!(
+            out,
+            "Your own tools (Bash, Read, Edit, …) act on {run_server}. To act on another \
+             server, use its server_<name> tools, e.g. server_{}__run_command.",
+            first.slug
+        ),
+        None => write!(
+            out,
+            "Your own tools (Bash, Read, Edit, …) act on this computer. To act on a server, \
+             use its server_<name> tools, e.g. server_{}__run_command.",
+            first.slug
+        ),
+    };
+    out
+}
+
+/// What Fleetify's own agent is told about the server its session runs
+/// on, ahead of the attached servers' block:
+///
+/// ```text
+/// You work on staging in /srv/app. Your file and command tools act there.
+/// System: Linux x86_64.
+/// ```
+///
+/// The system line is left out when `probe` doesn't know it.
+pub fn run_server_block(server: &AttachedServer, probe: Option<&ProbeResult>) -> String {
+    let workdir = server
+        .workdir
+        .clone()
+        .or_else(|| probe.map(|p| p.home.clone()))
+        .unwrap_or_default();
+    let mut out = format!(
+        "You work on {} in {workdir}. Your file and command tools act there.",
+        server.connection.name
     );
+    if let Some(system) = probe
+        .map(|p| format!("{} {}", p.os, p.arch).trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        let _ = write!(out, "\nSystem: {system}.");
+    }
     out
 }
 

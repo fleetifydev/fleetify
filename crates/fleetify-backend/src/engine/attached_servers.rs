@@ -40,7 +40,10 @@ impl TurnServers {
             Some(remote) => last_probes(remote, &servers).await,
             None => HashMap::new(),
         };
-        let block = attached_servers_block(&servers, &probes);
+        // A session on a server: the agent's own tools act there.
+        let run_server = crate::services::remote::run::current(&session.id)
+            .map(|run| run.connection.name.clone());
+        let block = attached_servers_block(&servers, &probes, run_server.as_deref());
         let plan_mode =
             crate::services::remote::policy::plan_mode(Some(session.permission_mode.as_str()));
         Self {

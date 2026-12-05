@@ -72,6 +72,11 @@ pub(in crate::engine) fn dispatched_turn_bridge(
                     .map(|m| m.id.to_string())
                     .unwrap_or_default()
             });
+            // A dispatched task gets this chat bridge, which has no tools:
+            // nothing to work on a server with.
+            if super::run_server_of(&target_id, &target_cwd)?.is_some() {
+                return Err(crate::services::remote::profiles::no_tools_reason(&model));
+            }
             let mut b = crate::bridges::openai_compat::OpenAICompatBridge::from_spec(
                 spec,
                 target_id.clone(),
@@ -99,6 +104,10 @@ pub(in crate::engine) fn dispatched_turn_bridge(
                 .model_name
                 .clone()
                 .unwrap_or_else(|| "sonar".to_string());
+            // No tools: nothing to work on a server with.
+            if super::run_server_of(&target_id, &target_cwd)?.is_some() {
+                return Err(crate::services::remote::profiles::no_tools_reason(&model));
+            }
             AnyBridge::Perplexity(std::sync::Arc::new(
                 crate::bridges::perplexity::PerplexityBridge::new(
                     target_id.clone(),

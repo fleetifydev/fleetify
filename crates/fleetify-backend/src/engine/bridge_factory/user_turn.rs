@@ -141,15 +141,50 @@ pub(in crate::engine) async fn user_turn_bridge(
                 })
             };
 
+            // A session on a server: the agent runs here, and its tools act
+            // on the server. One with no tools has nothing to work there with.
+            let run_server = super::run_server_of(&sid, &agent_cwd).map_err(super::refusal)?;
+            if run_server.is_some() && agentic_mode.is_none() {
+                return Err(super::refusal(
+                    crate::services::remote::profiles::no_tools_reason(&model),
+                ));
+            }
+
             if let Some(mode) = agentic_mode {
-                let workspace = match crate::agentic::Workspace::new(&agent_cwd) {
-                    Ok(w) => w,
-                    Err(e) => {
-                        return Err(BridgeRefusal {
-                            error: format!("agentic workspace init failed: {e}"),
-                            reason: format!("agentic workspace init failed: {e}"),
-                        });
+                let workspace = if run_server.is_some() {
+                    crate::agentic::Workspace::remote_only()
+                } else {
+                    match crate::agentic::Workspace::new(&agent_cwd) {
+                        Ok(w) => w,
+                        Err(e) => {
+                            return Err(BridgeRefusal {
+                                error: format!("agentic workspace init failed: {e}"),
+                                reason: format!("agentic workspace init failed: {e}"),
+                            });
+                        }
                     }
+                };
+                // The run server's last probe describes it to the agent and
+                // in its tools.
+                let mut probes = servers.probes.clone();
+                if let Some(server) = &run_server {
+                    if let Some(probe) = st.remote.last_probe(&server.connection.id).await {
+                        probes.insert(server.connection.id.clone(), probe);
+                    }
+                }
+                let servers_text = match &run_server {
+                    Some(server) => {
+                        let block = crate::services::remote::context::run_server_block(
+                            server,
+                            probes.get(&server.connection.id),
+                        );
+                        if servers_block.is_empty() {
+                            block
+                        } else {
+                            format!("{block}\n\n{servers_block}")
+                        }
+                    }
+                    None => servers_block.clone(),
                 };
                 let mut tool_ctx = crate::bridges::BridgeContext {
                     account_id: session.account_id.clone(),
@@ -195,7 +230,7 @@ pub(in crate::engine) async fn user_turn_bridge(
                 let system_prompt = crate::agentic::build_system_context(
                     &workspace,
                     staff.as_deref(),
-                    Some(servers_block),
+                    Some(&servers_text),
                 )
                 .await;
                 let mut runner = crate::bridges::agentic_runner::AgenticBridgeRunner::new(
@@ -208,16 +243,24 @@ pub(in crate::engine) async fn user_turn_bridge(
                 );
                 // The attached servers' tools join this turn's catalog; the
                 // runner is built anew each turn, so a change of attachments,
-                // policy or plan mode applies on the next one.
-                if !servers.servers.is_empty() {
+                // policy or plan mode applies on the next one. On a server
+                // the run server's tools replace the base catalog, under the
+                // same names.
+                if run_server.is_some() || !servers.servers.is_empty() {
+                    let on_server = run_server.is_some();
                     let remote = crate::agentic::RemoteTools {
                         mgr: st.remote.clone(),
+                        run_server,
                         servers: servers.servers.to_vec(),
                         plan_mode: servers.plan_mode,
-                        probes: servers.probes.clone(),
+                        probes,
                         scope: crate::services::turn_scope::current(&sid),
                     };
-                    runner.catalog.extend(remote.catalog());
+                    if on_server {
+                        runner.catalog = remote.catalog();
+                    } else {
+                        runner.catalog.extend(remote.catalog());
+                    }
                     runner.remote = Some(Arc::new(remote));
                 }
                 AnyBridge::Agentic(Arc::new(runner))
@@ -270,6 +313,15 @@ pub(in crate::engine) async fn user_turn_bridge(
                 .model_name
                 .clone()
                 .unwrap_or_else(|| "sonar".to_string());
+            // No tools: nothing to work on a server with.
+            if super::run_server_of(&sid, &agent_cwd)
+                .map_err(super::refusal)?
+                .is_some()
+            {
+                return Err(super::refusal(
+                    crate::services::remote::profiles::no_tools_reason(&model),
+                ));
+            }
             AnyBridge::Perplexity(Arc::new(crate::bridges::perplexity::PerplexityBridge::new(
                 sid.clone(),
                 model,

@@ -208,8 +208,16 @@ pub fn catalog_v1() -> Vec<Tool> {
 /// agent: `server_<slug>__<tool>` for each server's [`TOOLS`] its policy
 /// lists, run in-process (`server_tools::call`). Made per turn, with the
 /// session's plan mode and the servers' last probes.
+///
+/// A session that runs on a server also has that server here
+/// (`run_server`): the base catalog's names (`read_file`, `run_command`,
+/// …) act on it, in its folder, under its policy.
 pub struct RemoteTools {
     pub mgr: Arc<RemoteManager>,
+    /// The server the session runs on, whose tools take the base
+    /// catalog's bare names. `upload` and `download` aren't among them: the
+    /// session has no local folder.
+    pub run_server: Option<AttachedServer>,
     pub servers: Vec<AttachedServer>,
     pub plan_mode: bool,
     pub probes: HashMap<String, ProbeResult>,
@@ -223,6 +231,24 @@ impl RemoteTools {
     /// and the session's plan mode list, described by the server.
     pub fn catalog(&self) -> Vec<Tool> {
         let mut tools = Vec::new();
+        if let Some(server) = &self.run_server {
+            let probe = self.probes.get(&server.connection.id);
+            for tool in TOOLS.into_iter().filter(|t| runs_bare(t)) {
+                let Some(class) = policy::class_of(tool) else {
+                    continue;
+                };
+                if !policy::listed(server.connection.policy, self.plan_mode, class) {
+                    continue;
+                }
+                if let Some(def) = server_tools::tool_def(tool, server, probe) {
+                    tools.push(Tool {
+                        name: Cow::Borrowed(tool),
+                        description: Cow::Owned(def.description),
+                        parameters: def.input_schema,
+                    });
+                }
+            }
+        }
         for server in &self.servers {
             let probe = self.probes.get(&server.connection.id);
             for tool in TOOLS {
@@ -245,14 +271,25 @@ impl RemoteTools {
     }
 
     /// The attached server and bare tool a `server_<slug>__<tool>` name
-    /// calls; none for any other name, a server that isn't attached, or a
-    /// tool no server has.
+    /// calls, or the run server and tool a bare name calls; none for any
+    /// other name, a server that isn't attached, or a tool no server has.
     pub fn resolve(&self, name: &str) -> Option<(&AttachedServer, &'static str)> {
+        if let Some(server) = &self.run_server {
+            if let Some(tool) = TOOLS.into_iter().find(|t| *t == name && runs_bare(t)) {
+                return Some((server, tool));
+            }
+        }
         let (slug, tool) = policy::split_tool_name(name)?;
         let server = self.servers.iter().find(|s| s.slug == slug)?;
         let tool = TOOLS.into_iter().find(|t| *t == tool)?;
         Some((server, tool))
     }
+}
+
+/// Whether the run server's `tool` takes its bare name: all but `upload`
+/// and `download`, which move files to and from a local folder.
+fn runs_bare(tool: &str) -> bool {
+    !matches!(tool, "upload" | "download")
 }
 
 #[cfg(test)]
