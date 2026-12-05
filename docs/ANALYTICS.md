@@ -60,7 +60,7 @@ couldn't be read is moved aside, whole, as
 ### What dashboard sync sends
 
 Six event kinds, built in
-`crates/fleetify-backend/src/services/telemetry/emitters.rs`. Before an
+`crates/fleetify-backend/src/services/telemetry/emitters/`. Before an
 event is queued, and again just before it is sent, `cloud_view` deletes
 its `activity_summary` and cuts its `project_path` down to the folder
 name (`~` for your home folder itself). What is left is everything that
@@ -73,7 +73,7 @@ leaves the machine:
 | `cost` | An agent turn reports its usage | `local_session_id`, `model`, `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cost_usd`, `occurred_at`, and `routing_decision_id` when Fleet routed the turn |
 | `status_change` | A session changes state | `local_session_id`, `status` (`running`, `idle`, `error` or `stopped`), `occurred_at` |
 | `activity` | An agent finishes a tool call | `local_session_id`, `activity_kind`, `occurred_at` |
-| `device_heartbeat` | Every 60 seconds | `occurred_at`, `catalog_commit`, `catalog_tag`, `catalog_bucket` |
+| `device_heartbeat` | Every 60 seconds | `occurred_at`, `app_version`, `platform`, `catalog_commit`, `catalog_tag`, `catalog_bucket` |
 
 Each event also carries its `kind`, and goes out as
 `{ "v": 1, "type": "event", "id": "<random UUID>", "payload": { … } }`.
@@ -105,6 +105,23 @@ What the fields hold:
 - **`catalog_commit`**, **`catalog_tag`**, **`catalog_bucket`**: the
   version of the model catalog this install runs, and its rollout slice
   (0–99, derived from the device id).
+- **`app_version`**, **`platform`**: the version of Fleetify you run and
+  your operating system (`darwin` for macOS, `win32` or `linux`), shown in
+  the device list on your dashboard. Never your computer's name.
+
+### Usage statistics on fleetify.dev
+
+From 5 December 2026, `fleetify.dev` counts how many people use
+Fleetify, as totals that identify no one: accounts, accounts active in a
+day, a week or a month, and similar. It counts from what it already keeps
+for your account and for dashboard sync. Per country, the first time in a
+month that you sign in, or that dashboard sync connects, it adds one to
+that month's total for the country Cloudflare works out from your IP
+address; it keeps the per-country totals and the month your account was
+last counted, never your country or your address. Fleetify may share these
+totals with investors and partners, never anything that identifies you.
+The [Privacy Policy](https://fleetify.dev/legal/privacy#usage-statistics)
+has the details.
 
 ### Never sent
 
@@ -175,7 +192,7 @@ sends no name, email or other person property.
 
 ### Backend events (Rust)
 
-These flow from `crates/fleetify-backend/src/services/telemetry/emitters.rs`
+These flow from `crates/fleetify-backend/src/services/telemetry/emitters/`
 through the `enqueue_payload` fan-out, get translated by
 `posthog/mapper.rs` and queued in `~/.fleetify/posthog-outbox.sqlite`.
 The worker sends each event as soon as it is queued: it wakes and POSTs
@@ -202,6 +219,12 @@ tries again. A batch that PostHog refuses with any other client error
 | `provider_tested` | "Test Connection" button result | `provider`, `ok`, `code`, `latency_ms` | — |
 | `agent_detected` | `/api/agents/scan` observation | `agent`, `installed`, `authenticated` | — |
 | `app_started` | Backend boot | `version`, `platform` (darwin/win32/linux) | — |
+| `fleet_task_dispatched` | Fleet, a session or an agent gives an agent a task | `mission_id` (random, one per request), `origin` (`fleet`, `session`, `hub_batch` or `agent`: where the request came from), `task_number` (1, 2, … within the request), `provider`, `model` (of the agent that gets it) | the request, the task |
+| `fleet_task_finished` | A dispatched task ends | `mission_id`, `origin`, `success`, `duration_ms`, `provider`, `model` | the result card, the report |
+| `fleet_reports_returned` | A request's reports go back to its caller as a turn of its own | `mission_id`, `origin`, `reports`, `succeeded` (how many tasks succeeded), `round` (1–4) | the reports |
+| `fleet_mission_stopped` | The user stops the turn that gave the tasks out, or a request hits its limit of report rounds | `mission_id`, `origin`, `reason` (`interrupted` or `round_limit`), `running_tasks` | — |
+
+The four `fleet_*` events go to PostHog only, never to dashboard sync.
 
 Backend events never carry:
 - Prompt content
@@ -218,14 +241,20 @@ chew through the free-tier quota for no analytical gain).
 
 ### Frontend events (TypeScript)
 
-These fire from `src/lib/posthog.ts` callers in the renderer.
+These fire from `ui/src/lib/posthog.ts` callers in the renderer.
 
 | Event | Trigger | Properties |
 |---|---|---|
-| `$pageview` | Screen transition (splash → welcome → setup → onboarding-chat → main) | `$current_url` (`/<screen>`), `title` (the page title, `Fleetify — AI Agent Orchestrator`) |
+| `$pageview` | Screen transition (splash → welcome → setup → onboarding-chat → main), and in the main screen each move to another place | `$current_url` (`/<screen>`, or in the main screen `/main/fleet`, `/main/session`, `/main/new-session`, `/main/workflows`, `/main/marketplace` or `/main/studio`), `title` (the screen or place) |
 | `onboarding_started` | OnboardingChat first mount | — |
 | `onboarding_completed` | Onboarding's last question answered | `telemetry_opt_in` |
-| `message_sent` | Chat send button | `session_id_short` (first 8 chars), `text_length`, `has_attachments`, `attachment_count` |
+| `message_sent` | A prompt you write and send, in a session or to Fleet in any Fleet mode (a goal Fleet plans included). Not a prompt Fleet sends on its own (its follow-up turns, a session's auto-continue), a routine's run (on schedule or "Run now"), nor the resend after a sign-in | `session_id_short` (first 8 chars), `text_length`, `has_attachments`, `attachment_count`, `surface` (`fleet`, `session` or `composer`), `provider`, `model`, `fleet_mode` (the Fleet co-pilot mode: `manual`, `refine-only`, `copilot` or `auto`), and for a broadcast from Fleet `broadcast_to` (how many agents it reached) |
+| `session_opened` | A session is opened (sidebar, Fleet card, command palette, split pane) | `surface`, `provider`, `model`, `origin` (`fleetify`, or the CLI run the session mirrors, such as `claude-bg`), `open_elsewhere` (`terminal`, `background` or none) |
+| `model_selected` | A model, or Auto, picked in the composer's model menu | `surface`, `provider`, `model`, `previous_provider`, `previous_model`, `changed_provider` |
+| `turn_stopped` | The stop button | `surface`, `provider`, `model` |
+| `permission_answered` | An approval card is answered, in the chat, the queue or a Fleet card | `surface`, `provider`, `tool` (a built-in tool's name from a fixed list, such as `Bash` or `Edit`; `mcp` for any MCP tool; `other` for any other name), `decision` (`allow`, `allow_always` or `deny`), `wait_ms` (how long the agent waited for the answer). Never the command or path it asked about |
+| `fleet_mode_changed` | The Fleet co-pilot mode chip | `mode`, `previous_mode`, `scope` (`fleet` or `session`) |
+| `fleet_agent_mode_changed` | Fleet's "Agents Fleet starts" pick | `mode` (`ask` or `full`), `previous_mode` |
 | `message_error` | Send failed (network / auth) | `session_id_short`, `error_type` (the error's class, never its message) |
 | `session_default_set` | Settings → Providers → Sessions Default picker | `provider_id` |
 | `frontend_error` | `window.onerror`, `unhandledrejection`, or a render error that brings up the recovery screen | `source` (`uncaught`, `unhandled-rejection` or `render`), `error_type` (the error's class, such as `TypeError`, or its JS type; never its message or stack) |

@@ -14,9 +14,9 @@ use tokio::net::TcpListener;
 use crate::access::{self, AccessPolicy};
 use crate::log_budget::LogBudget;
 use crate::routers::{
-    accounts, auth as auth_router, browser, chat, cli_sessions, docker, events, fleet, fs, groups,
-    internal, library, marketplace, mcp, messages, plugins, prompt, prompts, providers, routing,
-    runtime, sessions, ssh, usage, user, workflows, workspace, AppState,
+    accounts, auth as auth_router, browser, chat, cli_sessions, docker, events, features, fleet,
+    fs, groups, internal, library, marketplace, mcp, messages, metrics, plugins, prompt, prompts,
+    providers, routing, runtime, sessions, ssh, usage, user, workspace, AppState,
 };
 use crate::ui::{self, UiAssets, UiFiles};
 
@@ -31,6 +31,9 @@ pub const HEALTH_PATH: &str = "/healthz";
 /// from this origin (or, in dev, through the Vite proxy). [`access::guard`]
 /// wraps all of it, the UI files and the 404s included.
 pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Router {
+    // The routes this build's intelligence adds (none in the basic build,
+    // where their paths answer 404 like any other unknown one).
+    let extra = state.intelligence.routes();
     let api = sessions::router()
         .merge(cli_sessions::router())
         .merge(messages::router())
@@ -41,20 +44,21 @@ pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Route
         .merge(providers::router())
         .merge(accounts::router())
         .merge(usage::router())
+        .merge(metrics::router())
         .merge(plugins::router())
         .merge(marketplace::router())
         .merge(library::router())
         .merge(prompts::router())
         .merge(routing::router())
         .merge(runtime::router())
-        .merge(workflows::router())
+        .merge(features::router())
         .merge(mcp::router())
         .merge(auth_router::router())
         .merge(fleet::router())
         .merge(user::router())
         .merge(workspace::router())
         .merge(prompt::router())
-        .merge(crate::studio::router());
+        .merge(extra);
 
     // Loopback-gated internal endpoints (no JWT auth): each handler checks
     // the internal secret, sent as `X-Fleet-Internal: <secret>` or, on the

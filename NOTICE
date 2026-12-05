@@ -1,32 +1,42 @@
 Fleetify
-Copyright 2026 The Fleetify Authors
+Copyright 2026 Doruk Özgen, Hakan Karapınar and Ömer Arslan
 
-This product includes software developed by The Fleetify Authors
+This product includes software developed by Doruk Özgen, Hakan
+Karapınar and Ömer Arslan
 (https://github.com/fleetifydev/fleetify).
 
-Required Notice: Copyright 2026 Doruk Özgen and Hakan Karapınar (https://fleetify.dev)
-
-Fleetify is source-available under the PolyForm Noncommercial License
-1.0.0 (PolyForm-Noncommercial-1.0.0); see LICENSE. Its licensors are Doruk
-Özgen and Hakan Karapınar. The licence allows noncommercial uses only.
+Fleetify is source-available under the Functional Source License, Version
+1.1, ALv2 Future License (FSL-1.1-ALv2); see LICENSE. Its licensors are Doruk
+Özgen, Hakan Karapınar and Ömer Arslan. Each version of the code becomes
+available under the Apache License, Version 2.0 on the second anniversary of
+the date it was made available. The licence lets you use, change and share
+the code for any purpose except a Competing Use, as it defines that term.
+Fleetify's intelligence, the Fleet orchestration and Auto routing that the
+official Fleetify app adds to this code, is closed source and is not part of
+this repository.
 Individuals and small businesses may use the official Fleetify app free for
 their own internal work under the Terms of Service
-(https://fleetify.dev/legal/terms), a separate grant; every other commercial
-use needs a commercial licence from the licensors: sales@fleetify.dev.
+(https://fleetify.dev/legal/terms), a separate grant. Use of the official
+app beyond that grant needs a commercial licence: sales@fleetify.dev.
 docs/LICENSING.md explains the licence:
 https://github.com/fleetifydev/fleetify/blob/main/docs/LICENSING.md
 
 Earlier versions keep the licence they were published under:
   - From 1 December 2026 until the change to the PolyForm Noncommercial
     License 1.0.0, the repository carried the Functional Source License,
-    Version 1.1, ALv2 Future License (FSL-1.1-ALv2). The code published
-    under it in that time remains available under it, and each such
-    version becomes available under the Apache License, Version 2.0 on the
-    second anniversary of the date it was made available. Its text is in
-    LICENSES/FSL-1.1-ALv2.txt.
+    Version 1.1, ALv2 Future License (FSL-1.1-ALv2), with the notice "Copyright 2026 The Fleetify Authors".
+    The code published under it in that time remains available under it, and
+    each such version becomes available under the Apache License, Version
+    2.0 on the second anniversary of the date it was made available. Its
+    text is in LICENSES/FSL-1.1-ALv2.txt.
+  - For a short time after that, the repository carried the PolyForm
+    Noncommercial License 1.0.0. The code published under it remains
+    available under it; its text is at
+    https://polyformproject.org/licenses/noncommercial/1.0.0 and in the
+    repository's git history.
   - Versions up to and including 0.4.0 were released under the Apache
     License, Version 2.0, and remain available under it. So does the code
-    contributed under the Apache License 2.0 before the change to
+    contributed under the Apache License 2.0 before the first change to
     FSL-1.1-ALv2 on 1 December 2026. Its text is in LICENSES/Apache-2.0.txt.
   - From 21 June to 18 November 2026, the repository carried the MIT
     License, with the notice "Copyright (c) 2026 Fleetify". That licence

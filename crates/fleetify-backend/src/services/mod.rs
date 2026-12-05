@@ -1,61 +1,54 @@
 //! Non-bridge services. Phase 2 lands worktree/clone + git/gh helpers.
 
-pub mod accounts;
 pub mod activity_logger;
 pub mod admission;
-pub mod auto_planner;
+pub mod agents;
+pub mod brackets;
 pub mod browser;
-pub mod browser_url;
-pub mod builtin_templates;
 pub mod claude_history;
 pub mod cli_sessions;
-pub mod clone;
-pub mod codex_toml;
-pub mod command_catalog;
 pub mod compactor;
-pub mod container;
-pub mod dispatch;
 pub mod dispatch_exec;
 pub mod dispatch_prompts;
-pub mod exec_target;
-pub mod fleet_brain;
-pub mod fleet_delegate;
+pub mod execution;
+pub mod extensions;
+pub mod features;
+pub mod fleet_agent_mode;
 pub mod fleet_rules;
-#[cfg(any(test, feature = "test-util"))]
-pub mod git_http_test;
+pub mod fs;
+pub mod git;
 pub mod haiku_breaker;
 pub mod haiku_client;
 pub mod internal_auth;
-pub mod library;
-pub mod mcp_auth;
-pub mod mcp_dispatch;
-pub mod mcp_oauth_discovery;
-pub mod mcp_prober;
-pub mod mcp_registry;
-pub mod mcp_secrets;
-pub mod mcp_status;
+pub mod mcp;
 pub mod meta_cost;
-pub mod migration;
+pub mod metrics;
+pub mod model_catalog;
 pub mod permission_clamp;
-pub mod plugins;
 pub mod pricing;
-pub mod private_data;
-pub mod prompt_enhancer;
 pub mod prompts;
-pub mod provider_inspector;
+pub mod provider_caches;
 pub mod provider_sessions;
 pub mod providers_health;
-pub mod python_runtime;
-pub mod recall_hook;
 pub mod routing;
-pub mod session_migrations;
-pub mod session_summarizer;
+pub mod session_runtime;
 pub mod spawn;
-pub mod staff_prompt;
-pub mod task_enricher;
+pub mod startup;
 pub mod telemetry;
-pub mod templates;
-pub mod user_extractor;
 pub mod user_memory;
-pub mod workflows;
-pub mod worktree;
+
+// Old paths of the modules that moved into topic folders, kept while other
+// code still names them.
+pub use agents::{accounts, codex_toml, provider_inspector, python_runtime};
+pub use browser::url_policy as browser_url;
+pub use execution::{container, target as exec_target};
+pub use extensions::{command_catalog, library, plugins, templates};
+#[cfg(any(test, feature = "test-util"))]
+pub use git::test_server as git_http_test;
+pub use git::{clone, worktree};
+pub use mcp::{
+    auth as mcp_auth, oauth_discovery as mcp_oauth_discovery, prober as mcp_prober,
+    registry as mcp_registry, secrets as mcp_secrets, spawn_config as mcp_dispatch,
+    status as mcp_status,
+};
+pub use startup::{legacy_home as migration, model_names as session_migrations, private_data};

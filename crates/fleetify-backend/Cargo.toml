@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 fleetify-core = { workspace = true, features = ["tokio", "tls"] }
+fleetify-session-runtime.workspace = true
 tokio.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 axum.workspace = true
@@ -66,12 +67,14 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 # PostHog key and host in instead (`option_env!`), and a value set in the
 # environment at run time still wins over the compiled-in one.
 dotenvy = "0.15"
+# Only with `test-util`: test_support's log capture, for a dependent crate's
+# tests.
+tracing-subscriber = { workspace = true, optional = true }
 # Pseudo-terminal (ConPTY on Windows, openpty on Unix) for the
 # Antigravity CLI bridge: agy writes its interactive OAuth banner +
 # sign-in URL straight to the console (CONOUT$), bypassing redirected
 # stdout/stderr pipes — the only way to capture it AND feed the pasted
 # code back is to give agy a real terminal that we own.
-portable-pty = "0.8"
 
 # agentic `run_command` kills the process group of a timed-out or stopped
 # command (`killpg`), so what the shell started doesn't outlive it.
@@ -98,12 +101,14 @@ winreg = "0.55"
 
 [features]
 # Helpers for the tests of a crate that depends on this one, which turns this
-# on from its `[dev-dependencies]` (src-tauri does): `cli_sessions::detach_pool`.
+# on from its `[dev-dependencies]` (src-tauri does): `cli_sessions::detach_pool`
+# and `test_support`.
 # Never part of a normal build, where nothing may take the backend's database
 # away from the folder check.
-test-util = []
+test-util = ["dep:tracing-subscriber"]
 
 [dev-dependencies]
+fleetify-session-runtime = { workspace = true, features = ["test-util"] }
 # The same crate, plus `git::trap` for the tests that check the backend's git
 # calls, and the guard that keeps the tests' helper runs out of the
 # developer's own Fleetify home (`fleetify_core::helper_cwd`).

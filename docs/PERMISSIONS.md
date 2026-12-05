@@ -119,7 +119,7 @@ applies mid-session:
 
 ## Naming a mode at spawn
 
-The Staff Agent's spawn directive and the `spawn_agent` tool name the new agent's permission in
+Fleet's spawns and the `spawn_agent` tool name the new agent's permission in
 a `perm` / `permission_mode` hint. `services::spawn::resolve_permission` maps it to a mode the
 provider offers:
 
@@ -136,14 +136,13 @@ provider offers:
 A hint that names no tier, or a tier the provider has no mode for, starts the agent in the
 provider's default. Codex takes its approval value, the one its settings show; no approval value
 alone is read-only, so Codex has no plan tier. Cursor's `ask` is read-only, below asking, so an
-ask hint never lands on its auto-approving `agent`. The Staff Agent's prompt lists every
-provider's modes, generated from `permission_capability`, so the ids it gives exist. The mode a
+ask hint never lands on its auto-approving `agent`. The mode a
 hint resolves to is then clamped like any other (below).
 
 ## Spawn and dispatch clamp
 
-An agent can start another agent (`spawn_agent`, the Staff Agent's spawn directive) or hand one
-a task (`dispatch_to_agent`, the Staff Agent's dispatch directive). Neither may produce an agent
+An agent can start another agent (`spawn_agent`, or a spawn by Fleet) or hand one
+a task (`dispatch_to_agent`, or a dispatch by Fleet). Neither may produce an agent
 that runs with more permissions than the one that asked. Each mode has a **rank**, set per
 provider in `capabilities.rs` (`PermMode::rank`, `permission_rank`), by what that provider's
 bridge does with it:
@@ -158,12 +157,11 @@ bridge does with it:
 - A mode a provider doesn't list ranks **auto** for the agent being started or handed work, and
   **read-only** for the agent asking. The bypass ids each bridge still honours
   (`bypassPermissions`, `dontAsk`, …) are listed per provider, so they keep their rank.
-- A tool that isn't a provider (the `auto` routing sentinel) runs each turn on one of the tools
-  routing can pick (`AUTO_ROUTE_TOOLS`): as a target it takes the highest rank the mode has there,
-  as a caller the lowest.
+- Auto mode of the official app ranks by the tools it can pick: as a target it takes the highest
+  rank the mode has among them, as a caller the lowest.
 - Codex ranks its approval policy in the sandbox the session actually gets, so `plan` with a
   `danger-full-access` sandbox override ranks auto. As a target, approval `never` ranks auto in any
-  sandbox: MCP tools run outside Codex's sandbox, every non-staff Codex session mounts
+  sandbox: MCP tools run outside Codex's sandbox, every Codex session other than Fleet's mounts
   `fleet_browser` and the user's MCP servers, and under `never` Codex calls them without asking.
 - The caller ranks by what the user granted it. The target ranks by what it will do: in a
   container (any `docker` exec mode, with or without a container recorded yet) Claude and
@@ -172,28 +170,28 @@ bridge does with it:
   auto, an allowed edit or write ranks accept edits). A spawned agent ranks where its project
   runs: a project that is a `docker://` marker makes a container session, ranked as one.
 - A refused spawn or dispatch comes back to the agent as an error; nothing starts. A Fleet Hub
-  batch the user approves with "Dispatch all" isn't clamped. In auto mode the hub fires the
-  planner's plan unseen, and the plan is built from titles and folders agents chose, so that batch
-  runs as the Staff Agent's and is clamped against it; a refused item fails in the hub. An agent's
+  batch the user approves with "Dispatch all" isn't clamped. A batch Fleet fires unseen in auto
+  mode runs as Fleet's and is clamped against it; a refused item fails in the hub. An agent's
   dispatch that waits for a slot is clamped again when it is admitted, with both sessions as they
   are then.
-- A user's message is never read for directives: it carries agent-chosen text, such as the session
-  titles in Fleet's status block. Text an agent controls goes into the Staff Agent's prompts with
-  its double brackets turned into lookalikes (`⟦ ⟧`), so no directive rides in it for the Staff
-  Agent to repeat: titles and folders in the status block and in the staff roster, recent
-  activity, and another agent's messages read with `READ_AGENT`. A title a user or an agent sets
-  can't contain `[[` or `]]`: creation, rename and every spawn path refuse one, and the spawn paths
-  reserve "Staff Agent", whose session's output is read for directives. Titles Fleetify makes
-  itself (a terminal session's, a fork's, an agent's intro name, a folder name) are neutralised
-  instead. Neutralising is best effort: an agent can still talk the Staff Agent into writing a
-  directive of its own. The boundary is the clamp, which holds every spawn and dispatch the Staff
-  Agent asks for to the Staff Agent's own rank.
-- A Staff Agent spawn that needs a folder goes to the user's folder picker only after the clamp.
-  The card shows the permission mode and names the staff session as its requester, so the spawn
+- Text an agent controls, such as session titles and folders, is neutralised before Fleet
+  reads it, and a title can't carry the characters Fleet's own messages use. Neutralising is
+  best effort: an agent can still talk Fleet into asking for something. The boundary is the
+  clamp, which holds every spawn and dispatch Fleet asks for to Fleet's own rank, or to full
+  access when the user picked that for Fleet's agents (below).
+- **Fleet's agent mode** (`fleet_agent_mode`, picked under "Agents Fleet starts" in the Fleet mode
+  menu, kept in `fleet-settings.json` beside FLEET.md). *Ask first*, the default, keeps the clamp as
+  above, and an agent Fleet starts without naming a mode starts in its provider's ask
+  tier. *Full access* starts such an agent in its provider's full-auto tier, and ranks
+  Fleet **auto** as the agent asking, so it may start and hand work to agents that run with full
+  access. The user granted it, as they grant any session its mode. Fleet's own tools keep
+  its session's mode either way, and an agent the user started keeps the mode the user gave it.
+- A spawn by Fleet that needs a folder goes to the user's folder picker only after the clamp.
+  The card shows the permission mode and names the Fleet session as its requester, so the spawn
   route clamps it again (the container check included) when the user creates it. A refused card
   offers "Create anyway in <mode>" and shows everything that approves: provider, model, template,
   mode, folder and the whole first task. The user's click is the approval, and only a request
-  carrying that override skips the clamp. The spawn's first turn is then the staff agent's,
+  carrying that override skips the clamp. The spawn's first turn is then Fleet's,
   clamped again when admitted, unless the user overrode the clamp.
 - The spawn route's re-check covers the flow an agent asked for (a card that names its
   requester). A request without `requested_by` isn't clamped either: the route serves the user's
@@ -217,8 +215,10 @@ again), a Codex permissions grant in the same folder, a Codex patch with the sam
 types and renames,
 an ACP call with the same `rawInput` (less descriptions and timeouts when the call is a command:
 for an MCP tool a description is often the content), or, for a call on paths (read, edit, delete,
-move, search) with no `rawInput`, the same locations. It never covers a tool or a protocol method on its own. The backend keeps the key with
-the pending request and records that key; the reply carries no tool name.
+move, search) with no `rawInput`, the same locations. It never covers a tool or a protocol method on its own. The session runtime keeps the key
+with the open prompt (its `auto_key`), and the prompt's frame carries it as `always_key`. An "Always
+allow" reply echoes that key with the prompt's ID and digest, and the runtime records it only when it
+is the prompt's own key, so a reply can't widen what it covers.
 
 A call can be always-allowed (`can_always_allow`) only when its bridge's parser built such a
 precise key. A name that is only an ACP kind or a Codex approval method neither allows nor rules it
@@ -240,8 +240,8 @@ label that mentions `eval` or `fleet_browser`, or by a `server` and `tool` in Co
   `session.sandbox`; the per-tool matrix to `session.tool_overrides` (a JSON string).
 - At dispatch each bridge maps `permission_mode` to its CLI flag / ACP session-mode / approval
   policy, accepting **both** the provider-native id and the legacy Fleet-canonical id.
-- "Auto mode" is intentionally **not** a permission mode — it is the routing sentinel
-  (`tool == "auto"`), unrelated to tool authorization.
+- "Auto mode" of the official app is intentionally **not** a permission mode; it is unrelated to
+  tool authorization.
 
 ---
 

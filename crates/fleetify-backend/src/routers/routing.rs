@@ -7,6 +7,7 @@
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
 
@@ -17,7 +18,44 @@ use crate::services::routing::orchestrator::RoutingStatus;
 const WINDOW_SECS: i64 = 86_400;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/routing/summary", get(summary))
+    Router::new()
+        .route("/routing/summary", get(summary))
+        .route("/routing/models", get(get_models).put(set_model))
+}
+
+/// `GET /api/routing/models` — the routing model the user set per routing
+/// service (`routing_models`): Requesty's policy, LiteLLM's auto router,
+/// OpenRouter's router.
+async fn get_models(AuthUser(_user): AuthUser) -> Json<Value> {
+    Json(json!({ "models": crate::services::routing::routing_models::all() }))
+}
+
+#[derive(Deserialize)]
+struct RoutingModelBody {
+    router: String,
+    #[serde(default)]
+    model: String,
+}
+
+/// `PUT /api/routing/models` — set (or, empty, clear) one service's routing
+/// model. The next pick uses it.
+async fn set_model(
+    AuthUser(_user): AuthUser,
+    Json(b): Json<RoutingModelBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !matches!(b.router.as_str(), "requesty" | "litellm" | "openrouter") {
+        return Err(ApiError::BadRequest(format!(
+            "{} takes no routing model",
+            b.router
+        )));
+    }
+    crate::services::routing::routing_models::set(
+        &fleetify_core::fleetify_home(),
+        &b.router,
+        &b.model,
+    )
+    .map_err(|e| ApiError::Internal(format!("could not keep the routing model: {e}")))?;
+    Ok(Json(json!({ "router": b.router, "model": b.model.trim() })))
 }
 
 /// `GET /api/routing/summary` — thin wrapper: real clock + caller

@@ -13,7 +13,7 @@ them into each provider/agent's native config at spawn time.
 Every agent spawn sees a **merged** set of MCP servers built from two sources:
 
 1. **The user registry** — MCP servers the user added, persisted in
-   `~/.fleetify/mcp_servers.json` (`services/mcp_registry.rs`). Managed from the
+   `~/.fleetify/mcp_servers.json` (`services/mcp/registry.rs`). Managed from the
    Settings → MCP page via `/api/mcp/*` (`routers/mcp.rs`). Schema:
 
    ```json
@@ -85,7 +85,7 @@ to ask about. The address rules live in
 
 ## 3. `mcp_dispatch.rs` — the materializer
 
-`crates/fleetify-backend/src/services/mcp_dispatch.rs` is the **single source of
+`crates/fleetify-backend/src/services/mcp/spawn_config.rs` is the **single source of
 truth for "what MCPs does this spawn see, and in what shape."**
 
 ### Build the canonical map
@@ -97,8 +97,8 @@ build_merged_map(session_id, is_staff, agent_template) -> BTreeMap<String, Value
 1. Pulls every user-registry entry.
 2. Appends the gated built-ins from `builtin_names_for`:
    - `fleet_memory` — **always**.
-   - `fleet_dispatch` — **non-staff only** (staff dispatch via a text protocol).
-   - `fleet_browser` — **non-staff only**. Free until used: Chromium starts on
+   - `fleet_dispatch` — **not for a Fleet session** (the official app's Fleet hands out work its own way).
+   - `fleet_browser` — **not for a Fleet session**. Free until used: Chromium starts on
      the first browse call.
    - `fleet_reveng` — only when the session's agent template asks for it in its
      `extra_mcp_servers`, as the built-in `reverse_engineering` template does.
@@ -110,7 +110,7 @@ build_merged_map(session_id, is_staff, agent_template) -> BTreeMap<String, Value
    `fleet_permission` → `{ type: "http", url, headers, builtin: true }` pointing at
    the backend's own in-process MCP endpoint.
 4. `splice_oauth` injects stored OAuth Bearer tokens into http/sse `headers`
-   (from `services/mcp_secrets.rs`), and the `FLEETIFY_*` env trio into a
+   (from `services/mcp/secrets.rs`), and the `FLEETIFY_*` env trio into a
    registry stdio entry only when it runs one of Fleetify's own sidecars: a
    built-in name (`fleet_memory`, `fleet_dispatch`, `fleet_reveng`,
    `fleet_browser`) on the absolute path that sidecar resolves to, and then
@@ -143,7 +143,7 @@ format-specific emitter:
 
 | Bridge | Mechanism |
 |---|---|
-| **Claude** (`bridges/claude.rs`) | `build_merged_map` → JSON → `claude -p --mcp-config <path>`. Adds `fleet_permission` (in-process HTTP MCP served by the backend) + `--permission-prompt-tool` whenever a permission handler is set (every non-staff session). |
+| **Claude** (`bridges/claude.rs`) | `build_merged_map` → JSON → `claude -p --mcp-config <path>`. Adds `fleet_permission` (in-process HTTP MCP served by the backend) + `--permission-prompt-tool` whenever a permission handler is set (every session but a Fleet session). |
 | **ACP** — GitHub Copilot / OpenCode / Cursor / Hermes / **Kimi** | `build_merged_map` → `to_acp_servers` → `ensure_stdio_env` → sent in the ACP `session/new` request's `mcpServers`. |
 | **Codex** (`bridges/codex.rs`) | `build_merged_map` → `to_codex_config` → the `config` of the app-server's `thread/start` request, over its stdin. Never `-c` flags: the map carries the internal secret, OAuth bearers and the env and args of user servers, and a command line is readable by every local user. |
 | **Antigravity CLI** (`bridges/antigravity.rs`) | `build_merged_map` → `to_antigravity_cli_json` → writes `~/.gemini/config/mcp_config.json` private (0600) and in one step; cleans up its own keys after the turn (preserves user entries). Each change is first recorded in `~/.fleetify/agy-mcp-pending.json` (0600), and the backend undoes any left there at startup, so a crash mid-turn doesn't leave the secret and MCP tokens in agy's config. |
@@ -195,7 +195,7 @@ asserted by `npm run check:sidecars` (the drift guard CI runs), which compares
 
 ## 6. Secrets for remote (OAuth) MCP servers
 
-`services/mcp_secrets.rs` holds per-server OAuth tokens
+`services/mcp/secrets.rs` holds per-server OAuth tokens
 (`access_token`/`refresh_token`/`expires_at`/`binding`/`extra`). `build_merged_map`
 calls `mcp_secrets::get(name)` and `splice_oauth` injects `Authorization: Bearer <token>`
 into that server's `headers`. The OAuth (PKCE) flow + signout live behind
@@ -249,9 +249,9 @@ POST   /api/mcp/servers/{name}/auth/signout  clear stored secret
 
 | Concern | File |
 |---|---|
-| Materializer + format emitters | `crates/fleetify-backend/src/services/mcp_dispatch.rs` |
-| User registry (`~/.fleetify/mcp_servers.json`) | `crates/fleetify-backend/src/services/mcp_registry.rs` |
-| OAuth token store | `crates/fleetify-backend/src/services/mcp_secrets.rs` |
+| Materializer + format emitters | `crates/fleetify-backend/src/services/mcp/spawn_config.rs` |
+| User registry (`~/.fleetify/mcp_servers.json`) | `crates/fleetify-backend/src/services/mcp/registry.rs` |
+| OAuth token store | `crates/fleetify-backend/src/services/mcp/secrets.rs` |
 | HTTP endpoints | `crates/fleetify-backend/src/routers/mcp.rs` |
 | Built-in sidecars | `crates/{memory,dispatch,reveng,browser}-mcp/` |
 | Per-bridge mounting | `crates/fleetify-backend/src/bridges/{claude,codex,antigravity,antigravity_sdk,opencode,cursor,hermes,github_copilot,kimi,grok_cli}.rs` |

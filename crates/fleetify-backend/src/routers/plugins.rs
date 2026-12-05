@@ -63,15 +63,15 @@ struct InstallBody {
     expected_version: Option<String>,
     /// The component counts the dialog showed (the catalog's).
     #[serde(default)]
-    expected_declares: Option<crate::services::plugins::types::Declares>,
+    expected_declares: Option<crate::services::extensions::plugins::types::Declares>,
     /// The fingerprint of a real inventory the user confirmed.
     #[serde(default)]
     confirm_inventory: Option<String>,
 }
 
 impl InstallBody {
-    fn approval(&self) -> crate::services::plugins::installer::Approval {
-        crate::services::plugins::installer::Approval {
+    fn approval(&self) -> crate::services::extensions::plugins::installer::Approval {
+        crate::services::extensions::plugins::installer::Approval {
             expected_version: self.expected_version.clone(),
             expected_declares: self.expected_declares.clone(),
             confirm_inventory: self.confirm_inventory.clone(),
@@ -82,8 +82,8 @@ impl InstallBody {
 
 /// An install or update the user still has to look at becomes a 409 whose
 /// body says why (`code`), with what to show them.
-fn install_error(e: crate::services::plugins::installer::InstallError) -> ApiError {
-    use crate::services::plugins::installer::InstallError;
+fn install_error(e: crate::services::extensions::plugins::installer::InstallError) -> ApiError {
+    use crate::services::extensions::plugins::installer::InstallError;
     let msg = e.to_string();
     match e {
         InstallError::AlreadyInstalled(name) => ApiError::Conflict(json!({
@@ -118,7 +118,9 @@ fn install_error(e: crate::services::plugins::installer::InstallError) -> ApiErr
 /// An update request's body: what the user was shown, and whether they
 /// asked for it themselves (`attended`). An empty body counts as an update
 /// nobody is watching.
-fn update_approval(body: &[u8]) -> Result<crate::services::plugins::installer::Approval, ApiError> {
+fn update_approval(
+    body: &[u8],
+) -> Result<crate::services::extensions::plugins::installer::Approval, ApiError> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(Default::default());
     }
@@ -137,7 +139,7 @@ async fn list_installed() -> Json<Value> {
     // manifest is NESTED under `manifest`, not flattened, because the
     // renderer's `PluginInstall` TS type reads `inst.manifest.declares.*`.
     // Flattening crashed the Library page on every entry.
-    use crate::services::plugins::{manifest, state};
+    use crate::services::extensions::plugins::{manifest, state};
     // Resolve the plugins dir via the same FLEETIFY_HOME-aware helper the
     // installer writes through — a hardcoded ~/.fleetify here would hide
     // every install made by a dev:tauri:wt / FLEETIFY_HOME instance.
@@ -162,7 +164,7 @@ async fn list_installed() -> Json<Value> {
         .iter_mut()
         .filter_map(|(_, result)| result.as_mut().ok())
         .collect();
-    crate::services::plugins::icons::inline_all(&mut manifests).await;
+    crate::services::extensions::plugins::icons::inline_all(&mut manifests).await;
 
     let mut out: Vec<Value> = Vec::new();
     for (entry, result) in parsed {
@@ -245,7 +247,9 @@ async fn list_installed() -> Json<Value> {
 /// Every plugin backup folder (where removals moved the user's changes),
 /// newest first.
 async fn list_backups() -> Json<Value> {
-    Json(json!(crate::services::plugins::installer::list_backups()))
+    Json(json!(
+        crate::services::extensions::plugins::installer::list_backups()
+    ))
 }
 
 async fn install_unsupported() -> Json<Value> {
@@ -256,7 +260,7 @@ async fn install(
     AuthUser(user): AuthUser,
     Json(b): Json<InstallBody>,
 ) -> Result<Json<Value>, ApiError> {
-    use crate::services::plugins::{installer, state};
+    use crate::services::extensions::plugins::{installer, state};
 
     // Resolve the source's clone URL, scoped to the caller — the same
     // lookup the marketplace detail endpoint uses.
@@ -318,7 +322,7 @@ async fn install(
     })))
 }
 async fn uninstall(Path(id): Path<String>) -> Json<Value> {
-    match crate::services::plugins::installer::uninstall(&id) {
+    match crate::services::extensions::plugins::installer::uninstall(&id) {
         Ok(backup) => Json(json!({ "ok": true, "backup": backup })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
@@ -329,7 +333,7 @@ async fn uninstall(Path(id): Path<String>) -> Json<Value> {
 /// `source_id` to look up a clone URL for, so an update is impossible.
 fn update_source_for(id: &str) -> Result<(String, String), ApiError> {
     let _dir = install_dir(id)?; // path-escape + existence guard
-    let ps = crate::services::plugins::state::get(id);
+    let ps = crate::services::extensions::plugins::state::get(id);
     let source_id = ps.source_id.ok_or_else(|| {
         ApiError::BadRequest(format!(
             "{id}: no marketplace source recorded — reinstall to enable updates"
@@ -358,7 +362,7 @@ async fn update(
     let Some((repo_url,)) = row else {
         return Err(ApiError::NotFound(format!("source {source_id} not found")));
     };
-    let result = crate::services::plugins::installer::update_from_git(
+    let result = crate::services::extensions::plugins::installer::update_from_git(
         &id,
         &repo_url,
         &plugin_path,
@@ -386,7 +390,7 @@ struct PatchInstallBody {
 
 async fn patch_install(Path(id): Path<String>, Json(b): Json<PatchInstallBody>) -> Json<Value> {
     if let Some(v) = b.auto_update {
-        if let Err(e) = crate::services::plugins::state::set_auto_update(&id, v) {
+        if let Err(e) = crate::services::extensions::plugins::state::set_auto_update(&id, v) {
             return Json(json!({ "ok": false, "error": e.to_string() }));
         }
     }
@@ -398,7 +402,7 @@ struct EnabledBody {
 }
 
 async fn set_enabled(Path(install_id): Path<String>, Json(b): Json<EnabledBody>) -> Json<Value> {
-    match crate::services::plugins::installer::set_enabled(&install_id, b.enabled) {
+    match crate::services::extensions::plugins::installer::set_enabled(&install_id, b.enabled) {
         Ok(backup) => Json(json!({ "ok": true, "enabled": b.enabled, "backup": backup })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
@@ -418,14 +422,14 @@ fn default_true() -> bool {
 
 async fn set_scope(Path(install_id): Path<String>, Json(b): Json<ScopeBody>) -> Json<Value> {
     let res = if b.enabled {
-        crate::services::plugins::state::upsert_scope(
+        crate::services::extensions::plugins::state::upsert_scope(
             &install_id,
             &b.scope_type,
             b.scope_id.as_deref(),
             true,
         )
     } else {
-        crate::services::plugins::state::remove_scope(
+        crate::services::extensions::plugins::state::remove_scope(
             &install_id,
             &b.scope_type,
             b.scope_id.as_deref(),
@@ -464,7 +468,7 @@ fn install_dir(id: &str) -> Result<std::path::PathBuf, ApiError> {
 /// Declared secrets enriched with set-status (NO values). Source of truth
 /// for the editor.
 fn secret_status_list(id: &str) -> Result<Value, ApiError> {
-    use crate::services::plugins::{manifest, plugin_secrets};
+    use crate::services::extensions::plugins::{manifest, plugin_secrets};
     let dir = install_dir(id)?;
     let m = manifest::parse_plugin(&dir).map_err(|e| ApiError::Internal(e.to_string()))?;
     let keys: Vec<String> = m.requires_secrets.iter().map(|s| s.key.clone()).collect();
@@ -498,226 +502,10 @@ async fn secrets_put(
     install_dir(&id)?;
     // Store the secrets and re-apply them to the plugin's own MCP servers so
     // they pick up the new values on next spawn.
-    crate::services::plugins::installer::set_secrets(&id, &b.secrets)
+    crate::services::extensions::plugins::installer::set_secrets(&id, &b.secrets)
         .map_err(ApiError::Internal)?;
     Ok(Json(secret_status_list(&id)?))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn install_body_parses_marketplace_payload() {
-        // The exact shape the renderer's InstallDialog POSTs. The old
-        // handler read `{ repo_url }` and silently no-op'd on this body
-        // (repo_url defaulted empty → "repo_url is required" at HTTP 200).
-        let v = json!({
-            "source_id": "s1",
-            "plugin_path": "plugins/diff-summarizer",
-            "scope": { "scope_type": "user", "scope_id": null },
-            "secrets": { "GITHUB_TOKEN": "x" }
-        });
-        let b: InstallBody = serde_json::from_value(v).unwrap();
-        assert_eq!(b.source_id, "s1");
-        assert_eq!(b.plugin_path, "plugins/diff-summarizer");
-        assert_eq!(b.scope.scope_type, "user");
-        assert_eq!(b.scope.scope_id, None);
-        assert_eq!(b.secrets.get("GITHUB_TOKEN").map(String::as_str), Some("x"));
-    }
-
-    #[test]
-    fn install_body_defaults_optional_fields() {
-        // Project scope, no secrets, omitted plugin_path (root repo).
-        let v = json!({
-            "source_id": "s2",
-            "scope": { "scope_type": "project", "scope_id": "/home/me/proj" }
-        });
-        let b: InstallBody = serde_json::from_value(v).unwrap();
-        assert_eq!(b.plugin_path, "");
-        assert!(b.secrets.is_empty());
-        assert_eq!(b.scope.scope_id.as_deref(), Some("/home/me/proj"));
-    }
-
-    #[test]
-    fn install_body_requires_source_and_scope() {
-        // Missing source_id or scope is a hard parse error — the contract
-        // the renderer must satisfy, not a silently-defaulted field.
-        assert!(serde_json::from_value::<InstallBody>(json!({
-            "scope": { "scope_type": "user" }
-        }))
-        .is_err());
-        assert!(serde_json::from_value::<InstallBody>(json!({ "source_id": "s1" })).is_err());
-    }
-
-    #[test]
-    fn install_and_update_bodies_carry_what_the_user_was_shown() {
-        let b: InstallBody = serde_json::from_value(json!({
-            "source_id": "s1",
-            "plugin_path": "p",
-            "scope": { "scope_type": "user" },
-            "expected_version": "1.2.0",
-            "expected_declares": { "mcp_servers": 1 },
-            "confirm_inventory": "abc"
-        }))
-        .unwrap();
-        let a = b.approval();
-        assert_eq!(a.expected_version.as_deref(), Some("1.2.0"));
-        assert_eq!(a.expected_declares.unwrap().mcp_servers, 1);
-        assert_eq!(a.confirm_inventory.as_deref(), Some("abc"));
-        assert!(a.attended, "the user installs a plugin themselves");
-
-        // An update with no body, or without `attended`, counts as one
-        // nobody is watching.
-        let a = update_approval(b"").unwrap();
-        assert!(a.expected_version.is_none() && !a.attended);
-        let a = update_approval(br#"{"expected_version": "2.0.0"}"#).unwrap();
-        assert!(!a.attended);
-        let a = update_approval(br#"{"attended": true}"#).unwrap();
-        assert!(a.attended);
-        assert!(update_approval(b"{not json").is_err());
-    }
-
-    #[test]
-    fn approval_errors_reach_the_renderer_as_readable_409s() {
-        use crate::services::plugins::installer::InstallError;
-        let Err(ApiError::Conflict(v)) =
-            Err::<(), _>(install_error(InstallError::NeedsReview(vec![
-                "adds the hook x".into(),
-            ])))
-        else {
-            panic!("expected a 409");
-        };
-        assert_eq!(v["code"], "update_needs_review");
-        assert_eq!(v["reasons"][0], "adds the hook x");
-        assert!(v["detail"].as_str().unwrap().contains("adds the hook x"));
-
-        let ApiError::Conflict(v) = install_error(InstallError::VersionMismatch {
-            expected: "1.0.0".into(),
-            found: "0.9.0".into(),
-        }) else {
-            panic!("expected a 409");
-        };
-        assert_eq!(v["code"], "version_mismatch");
-        assert_eq!(v["found"], "0.9.0");
-    }
-
-    fn write_install(home: &std::path::Path, id: &str, requires: &str) {
-        let pdir = home.join("plugins").join(id).join(".fleetify-plugin");
-        std::fs::create_dir_all(&pdir).unwrap();
-        std::fs::write(
-            pdir.join("plugin.json"),
-            format!(
-                r#"{{ "name": "{id}", "version": "0.1.0", "providers": ["claude-code"],
-                    "requires_secrets": {requires}, "declares": {{ "mcp_servers": 0,
-                    "templates": 0, "workflows": 0, "prompts": 0, "providers": {{}} }} }}"#
-            ),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn secret_status_reports_set_without_values() {
-        let _g = crate::test_support::home_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("FLEETIFY_HOME", dir.path());
-        write_install(
-            dir.path(),
-            "p",
-            r#"[{"key":"A","label":"Token A"},{"key":"B","label":"Token B"}]"#,
-        );
-        let v = secret_status_list("p").unwrap();
-        let arr = v["secrets"].as_array().unwrap();
-        assert_eq!(arr.len(), 2);
-        assert_eq!(arr[0]["key"], "A");
-        assert_eq!(arr[0]["set"], false);
-        let mut patch = std::collections::BTreeMap::new();
-        patch.insert("A".to_string(), "secret-val".to_string());
-        crate::services::plugins::plugin_secrets::merge(dir.path(), "p", &patch).unwrap();
-        let v = secret_status_list("p").unwrap();
-        let arr = v["secrets"].as_array().unwrap();
-        assert_eq!(arr[0]["set"], true);
-        assert_eq!(arr[1]["set"], false);
-        assert!(arr[0].get("value").is_none(), "must never return values");
-        assert!(!serde_json::to_string(&v).unwrap().contains("secret-val"));
-        std::env::remove_var("FLEETIFY_HOME");
-    }
-
-    #[test]
-    fn install_dir_rejects_escape_and_missing() {
-        let _g = crate::test_support::home_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("FLEETIFY_HOME", dir.path());
-        assert!(matches!(install_dir("../x"), Err(ApiError::BadRequest(_))));
-        assert!(matches!(install_dir("ghost"), Err(ApiError::NotFound(_))));
-        std::env::remove_var("FLEETIFY_HOME");
-    }
-
-    #[test]
-    fn update_rejects_install_without_source() {
-        // An install with no recorded marketplace provenance can't be
-        // updated — there's no source_id to resolve to a repo_url. The
-        // helper must reject it with a 400, not silently proceed. (write_install
-        // creates the dir + plugin.json but never writes a plugin_state.json
-        // origin, so state::get(id).source_id == None.)
-        let _g = crate::test_support::home_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("FLEETIFY_HOME", dir.path());
-        write_install(dir.path(), "p", "[]");
-        let err = update_source_for("p").unwrap_err();
-        assert!(matches!(err, ApiError::BadRequest(_)));
-        std::env::remove_var("FLEETIFY_HOME");
-    }
-
-    #[test]
-    fn patch_install_persists_auto_update() {
-        let _g = crate::test_support::home_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("FLEETIFY_HOME", dir.path());
-        // default on
-        assert!(crate::services::plugins::state::get("p").auto_update);
-        crate::services::plugins::state::set_auto_update("p", false).unwrap();
-        assert!(!crate::services::plugins::state::get("p").auto_update);
-        std::env::remove_var("FLEETIFY_HOME");
-    }
-
-    #[test]
-    fn list_installed_emits_auto_update_and_commit_sha() {
-        let _g = crate::test_support::home_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("FLEETIFY_HOME", dir.path());
-        write_install(dir.path(), "p", "[]");
-        // Opt this install out of auto-update; the emitted JSON must reflect it.
-        crate::services::plugins::state::set_auto_update("p", false).unwrap();
-
-        // `list_installed` is async but does only synchronous fs work; drive it
-        // on a current-thread runtime so we keep FLEETIFY_HOME isolated for the
-        // whole read without holding the std Mutex guard across a `.await`.
-        let Json(v) = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(list_installed());
-        let arr = v.as_array().expect("list_installed returns a JSON array");
-        let row = arr
-            .iter()
-            .find(|r| r["id"] == "p")
-            .expect("installed plugin p present in list");
-        assert_eq!(
-            row["auto_update"], false,
-            "auto_update opt-out must be emitted"
-        );
-        assert_eq!(row["commit_sha"], "", "commit_sha must be an empty string");
-
-        std::env::remove_var("FLEETIFY_HOME");
-    }
-}
+mod tests;

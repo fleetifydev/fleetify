@@ -21,7 +21,7 @@
 # in vendor/tauri-runtime-wry/FLEETIFY_PATCH.md.
 #
 # Each ecosystem proposes a release only once it is 14 days old (cooldown),
-# the age the release workflows' pinned actions must have. Security updates
+# the age the workflows' pinned actions must have. Security updates
 # don't wait.
 #
 # Commit messages, and so pull request titles, use conventional types that the

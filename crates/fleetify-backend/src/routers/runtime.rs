@@ -21,7 +21,7 @@ pub fn router() -> Router<AppState> {
 
 async fn templates() -> Json<Value> {
     Json(
-        serde_json::to_value(crate::services::templates::list_all_specs())
+        serde_json::to_value(crate::services::extensions::templates::list_all_specs())
             .unwrap_or_else(|_| json!([])),
     )
 }
@@ -34,7 +34,7 @@ struct CommandsQuery {
 }
 
 async fn commands(Query(q): Query<CommandsQuery>) -> Json<Value> {
-    let items = crate::services::command_catalog::list_commands(q.tool.as_deref());
+    let items = crate::services::extensions::command_catalog::list_commands(q.tool.as_deref());
     Json(serde_json::to_value(items).unwrap_or_else(|_| json!([])))
 }
 async fn skills() -> Json<Value> {

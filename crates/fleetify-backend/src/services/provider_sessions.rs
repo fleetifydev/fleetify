@@ -2,8 +2,6 @@
 //! row shape as the Claude variant in [`crate::services::claude_history`]
 //! so the renderer's resume picker treats both uniformly.
 
-use std::path::PathBuf;
-
 use serde::Serialize;
 use serde_json::Value;
 
@@ -14,19 +12,11 @@ pub struct SessionPreview {
     pub updated_at: String,
 }
 
-fn home() -> PathBuf {
-    PathBuf::from(
-        std::env::var("USERPROFILE")
-            .or_else(|_| std::env::var("HOME"))
-            .unwrap_or_else(|_| ".".to_string()),
-    )
-}
-
 /// List Codex thread checkpoints persisted for `project_path`. Files
 /// in `~/.codex/sessions/*.json` whose `cwd` field matches the
 /// requested path are returned, newest-first.
 pub fn list_codex_sessions(project_path: &str) -> Vec<SessionPreview> {
-    let sessions_root = home().join(".codex").join("sessions");
+    let sessions_root = fleetify_core::user_home().join(".codex").join("sessions");
     if !sessions_root.is_dir() {
         return Vec::new();
     }

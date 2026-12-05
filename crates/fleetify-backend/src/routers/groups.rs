@@ -8,7 +8,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::models::session::{Group, GroupCreate};
+use crate::models::session::Group;
 use crate::routers::{ApiError, AppState};
 
 pub fn router() -> Router<AppState> {
@@ -74,8 +74,3 @@ async fn delete_group(
     }
     Ok(Json(json!({ "ok": true })))
 }
-
-// `GroupCreate` is referenced by the imports — keep the symbol so future
-// re-uses don't accidentally drift from the wire shape.
-#[allow(dead_code)]
-fn _shape_check(_: GroupCreate) {}

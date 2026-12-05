@@ -8,7 +8,7 @@ Everything here is driven by the single lookup in
 [`crates/fleetify-backend/src/providers/capabilities.rs`](../crates/fleetify-backend/src/providers/capabilities.rs)
 (`effort_capability(provider_id, model_id)`), served to the renderer over the
 `providers_list_catalog` IPC as `ProviderTile.capabilities.model_efforts`, and — for the
-CLI agents whose models are frontend-static — mirrored in `src/lib/picker-groups.ts`
+CLI agents whose models are frontend-static — mirrored in `ui/src/lib/picker-groups.ts`
 (`CLI_MODELS`). See [`PERMISSIONS.md`](PERMISSIONS.md) for the sibling permission system
 and [`PROVIDERS.md`](PROVIDERS.md) for the provider list.
 
@@ -122,4 +122,4 @@ Where the chosen effort is actually sent:
 
 *Keep this file in sync with `effort_capability` in
 `crates/fleetify-backend/src/providers/capabilities.rs` and the `CLI_MODELS` table in
-`src/lib/picker-groups.ts`.*
+`ui/src/lib/picker-groups.ts`.*

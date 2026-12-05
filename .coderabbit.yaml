@@ -83,10 +83,6 @@ reviews:
   - '!**/Cargo.lock'
   - '!**/package-lock.json'
   - '!crates/fleetify-backend/assets/models-snapshot.json'
-  - '!scripts/release/fixtures/**/*.txt'
-  - '!scripts/release/fixtures/**/*.json'
-  - '!scripts/release/fixtures/**/*.sig'
-  - '!scripts/release/fixtures/**/*.pub'
   - '!**/*.svg'
   - '!**/*.png'
   - '!**/*.ico'
@@ -119,13 +115,13 @@ reviews:
     instructions: 'SQLx embeds these migrations and records a checksum of each applied file, so an existing migration must never be edited, renamed or reordered: an installed app would refuse to start with "migration N was previously applied but has been modified". A schema change needs a new file with the next number. The dialect is SQLite. Files keep LF line endings (.gitattributes pins them). Check that a new migration is safe on a database that already holds user data.'
   - path: crates/fleetify-backend/src/services/telemetry/**
     instructions: 'Telemetry contract. If this change adds, renames or removes an event or a property (especially in `posthog/mapper.rs`), `docs/ANALYTICS.md` must be updated in the same pull request: flag it when the diff does not touch that file. Product analytics is opt-in, so nothing may reach PostHog unless the runtime gate is on. No property may carry user content, prompts, file paths, tokens or other personal data.'
-  - path: src/**
+  - path: ui/src/**
     instructions: |-
       CI already runs ESLint, `tsc` and Vitest: do not report lint, type-level or formatting issues. Review behaviour, state handling, error paths, accessibility and security.
       - Linux runs this UI in WebKitGTK (Tauri), which has two known traps. (1) A native `<select>` ignores CSS `color` for its value text and becomes unreadable in dark mode: it needs `appearance: none` and `WebkitAppearance: none`, a custom chevron and explicit `<option>` colors, as in `src/components/settings/models/ollama-model-browser.tsx`. (2) Animating `background-position` on a `background-clip: text` element freezes: animate `mask-position` on an `::after` overlay instead, as `.thinking-shimmer-text` does in `src/globals.css`.
-      - Telemetry: a new or changed `capture(...)` call (the wrapper is `src/lib/posthog.ts`) needs `docs/ANALYTICS.md` updated in the same pull request, and its properties must not carry user content or personal data.
+      - Telemetry: a new or changed `capture(...)` call (the wrapper is `ui/src/lib/posthog.ts`) needs `docs/ANALYTICS.md` updated in the same pull request, and its properties must not carry user content or personal data.
       - Contracts: when component props, a store's shape, a WebSocket message or a Tauri IPC command's arguments or result change, the tests and mocks that exercise that contract must change in the same pull request. Flag mocks that no longer match.
-      - No hardcoded backend URL or port: the renderer and `vite.config.ts` read `VITE_PORT` and `FLEETIFY_BACKEND_PORT`.
+      - No hardcoded backend URL or port: the renderer and `ui/vite.config.ts` read `VITE_PORT` and `FLEETIFY_BACKEND_PORT`.
       - A bug fix should come with a regression test that fails without it; say so once if it is missing.
   - path: scripts/**/*.mjs
     instructions: 'Node 22 scripts, tested with `node --test`. A behaviour change needs its `*.test.mjs` updated in the same pull request. No hardcoded ports or paths: read the environment with a default. Release scripts handle signing material: never print or persist a key or token, and fail closed when a check cannot run.'
@@ -232,7 +228,6 @@ knowledge_base:
     - docs/MCP_INTEGRATION.md
     - docs/PROVIDER_ARCHITECTURE.md
     - docs/PERMISSIONS.md
-    - docs/RELEASE.md
     - vendor/tauri-runtime-wry/FLEETIFY_PATCH.md
   learnings:
     scope: local

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::auth::AuthUser;
 use crate::models::account::{AccountCreate, AccountUpdate};
 use crate::routers::{ApiError, AppState};
-use crate::services::accounts::{self, AccountError};
+use crate::services::agents::accounts::{self, AccountError};
 
 pub fn router() -> Router<AppState> {
     Router::new()

@@ -1,9 +1,6 @@
 //! Shared dispatch *execution* core — the resolve + guard + spawn path used by
 //! both the loopback `/api/internal/dispatch` endpoint and the Fleet Hub
-//! delegation batches (`services::fleet_delegate`).
-//!
-//! NB: `services::dispatch` (no `_exec`) owns the `[[DISPATCH:…]]` *token
-//! grammar*; this module owns the *execution*. Keep them separate.
+//! delegation batches.
 //!
 //! `dispatch_one` is a faithful extraction of the body of
 //! `routers::internal::dispatch` (everything after the loopback-secret check):
@@ -17,8 +14,9 @@
 use serde::Serialize;
 use tokio::task::JoinHandle;
 
+use crate::app_state::AppState;
+use crate::intelligence::{MissionId, TeamMember};
 use crate::models::session::Session;
-use crate::routers::AppState;
 
 /// What this task is — a target reference (UUID or title) plus the verbatim task.
 pub struct DispatchSpec {
@@ -27,7 +25,7 @@ pub struct DispatchSpec {
 }
 
 /// Terminal result of a single dispatched task, read back from the persisted
-/// `dispatch_result` message after the run completes. Used by fleet_delegate to
+/// `dispatch_result` message after the run completes. Used by the Fleet Hub's batches to
 /// record a batch dispatch's outcome without touching the dispatch engine.
 #[derive(Debug, Clone, Serialize)]
 pub struct DispatchOutcome {
@@ -36,7 +34,7 @@ pub struct DispatchOutcome {
 }
 
 /// Why a dispatch could not be started. Maps to `ApiError` at the internal
-/// endpoint and to a `Failed` batch dispatch in fleet_delegate.
+/// endpoint and to a `Failed` batch dispatch of the Fleet Hub's.
 #[derive(Debug)]
 pub enum DispatchError {
     CallerNotFound,
@@ -68,6 +66,21 @@ pub async fn dispatch_one(
     caller_session_id: &str,
     spec: &DispatchSpec,
     requester: Requester,
+) -> Result<(Session, JoinHandle<()>), DispatchError> {
+    dispatch_one_in_team(st, caller_session_id, spec, requester, &[], None).await
+}
+
+/// [`dispatch_one`] for one task of several the caller gives out at once
+/// for one request (a Fleet Hub batch), `mission`: its briefing may name
+/// `team`, the agents on the others. Without a mission, the task belongs to
+/// the request of the turn the caller runs now, if any.
+pub async fn dispatch_one_in_team(
+    st: &AppState,
+    caller_session_id: &str,
+    spec: &DispatchSpec,
+    requester: Requester,
+    team: &[TeamMember],
+    mission: Option<MissionId>,
 ) -> Result<(Session, JoinHandle<()>), DispatchError> {
     let caller = caller_session_id.trim();
     let agent_ref = spec.agent_ref.trim();
@@ -110,6 +123,13 @@ pub async fn dispatch_one(
         return Err(DispatchError::DepthExceeded(caller_chain.len()));
     }
 
+    // What the target is given: the task, with its briefing, and the
+    // request it belongs to.
+    let briefed = st
+        .intelligence
+        .brief_task(&caller_row, &target, task, team, mission);
+    let given = briefed.given;
+
     // Persist the task on the target so its own chat reads like the user typed it.
     // Its id goes along with the run, which takes the message back if the
     // target gets no turn.
@@ -121,7 +141,7 @@ pub async fn dispatch_one(
     .bind(&task_message_id)
     .bind(&target.id)
     .bind("user")
-    .bind(serde_json::json!([{"type":"text","text":task}]).to_string())
+    .bind(serde_json::json!([{"type":"text","text":given}]).to_string())
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&st.auth.pool)
     .await;
@@ -143,12 +163,16 @@ pub async fn dispatch_one(
     )
     .await;
 
+    if let Some(m) = briefed.mission {
+        st.intelligence.expect_task(caller, &given, m);
+    }
     let pool = st.auth.pool.clone();
     let sm = st.sm;
-    let run = crate::routers::chat::DispatchRun {
+    let rt = st.session_rt.clone();
+    let run = crate::engine::DispatchRun {
         caller_sid: caller.to_string(),
         target: target.clone(),
-        task: task.to_string(),
+        task: given,
         task_for_card: task.to_string(),
         task_message_id,
         routing: routing_res,
@@ -156,7 +180,7 @@ pub async fn dispatch_one(
     };
     sm.set_dispatch_chain(&target.id, target_chain);
     let join = tokio::spawn(async move {
-        crate::routers::chat::run_dispatched_task_internal(pool, sm, run).await;
+        crate::engine::run_dispatched_task_internal(pool, sm, rt, run).await;
     });
     Ok((target, join))
 }

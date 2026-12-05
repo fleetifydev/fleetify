@@ -14,11 +14,3 @@ pub fn apply_to_command(cmd: &mut tokio::process::Command, env: &[(String, Strin
         cmd.env(k, v);
     }
 }
-
-/// Attach the resolved account env vars to a portable-pty CommandBuilder. An
-/// empty slice (the System account) is a no-op.
-pub fn apply_to_pty(cmd: &mut portable_pty::CommandBuilder, env: &[(String, String)]) {
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-}

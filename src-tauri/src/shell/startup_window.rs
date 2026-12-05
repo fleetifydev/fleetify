@@ -81,7 +81,7 @@ const PAINT_GRACE: Duration = Duration::from_millis(120);
 
 /// The page the main window shows until the app loads. It loads nothing:
 /// inline styles only, colours from the system scheme (the app's own light
-/// theme and its default dark theme, from `src/globals.css`). Its body is a
+/// theme and its default dark theme, from `ui/src/globals.css`). Its body is a
 /// drag region: the preload turns a mousedown in it into
 /// `window_start_dragging`, as in the app's title bar.
 pub const PLACEHOLDER_HTML: &str = r#"<!doctype html>
@@ -840,9 +840,9 @@ mod tests {
     #[test]
     fn the_placeholder_colours_follow_the_system_colour_scheme() {
         // The app's background and foreground: the light theme, and the
-        // default dark theme (zinc), from src/globals.css. The background
+        // default dark theme (zinc), from ui/src/globals.css. The background
         // is the brand light (--m-brand) over the app's base colour, as the
-        // onboarding backdrop starts (src/__tests__/first-frame.test.ts
+        // onboarding backdrop starts (ui/src/__tests__/first-frame.test.ts
         // checks the colour against globals.css).
         let light = scheme_block("light");
         assert!(light.contains("background: radial-gradient("), "{light}");
@@ -1565,7 +1565,7 @@ mod tests {
     use tauri::utils::platform::Target;
 
     use crate::app_commands::APP_COMMANDS;
-    use crate::shell::ipc::BROWSER_EMBED_LABEL;
+    use crate::shell::browser_embed::BROWSER_EMBED_LABEL;
 
     /// `capabilities/default.json`, which the runtime capability mirrors.
     fn default_capability() -> serde_json::Value {
@@ -2126,9 +2126,9 @@ mod tests {
         include_str!("../../../vendor/tauri-runtime-wry/src/lib.rs").replace("\r\n", "\n")
     }
 
-    /// `src/shell/ipc/mod.rs`, which builds the Browser panel.
+    /// `src/shell/browser_embed.rs`, which builds the Browser panel.
     fn ipc_module() -> String {
-        include_str!("ipc/mod.rs").replace("\r\n", "\n")
+        include_str!("browser_embed.rs").replace("\r\n", "\n")
     }
 
     #[test]
@@ -2153,7 +2153,7 @@ mod tests {
         );
         let (_, select_js) = ipc
             .split_once(r##"const SELECT_JS: &str = r#""##)
-            .expect("ipc/mod.rs defines SELECT_JS as a raw string");
+            .expect("browser_embed.rs defines SELECT_JS as a raw string");
         assert!(
             select_js.starts_with("/* fleetify:browser-embed */\n"),
             "SELECT_JS must start with the line /* fleetify:browser-embed */, or the \
@@ -2208,7 +2208,7 @@ mod tests {
         keep_script_in_ipc_free_webview, IPC_FREE_SCRIPT_MARKER, IPC_FREE_WEBVIEW_LABEL,
     };
 
-    use crate::shell::ipc::SELECT_JS;
+    use crate::shell::browser_embed::SELECT_JS;
 
     #[test]
     fn the_browser_panel_keeps_its_select_script_and_none_of_tauris() {

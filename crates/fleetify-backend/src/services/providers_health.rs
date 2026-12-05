@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::providers::{ProviderKind, CATALOG};
-use crate::routers::providers::{HealthSnapshot, HttpHealthCache};
+use crate::services::provider_caches::{HealthSnapshot, HttpHealthCache};
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(8);
 

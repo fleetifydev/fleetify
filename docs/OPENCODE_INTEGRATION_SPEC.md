@@ -175,7 +175,7 @@ own `cost.amount` over recomputing via `services::pricing`.
 Catalog-driven, so the Settings tile, agent card, and config hooks render
 automatically. Only:
 
-6. **`src/components/ui/provider-logo.tsx`** — add an `"opencode"` icon case.
+6. **`ui/src/components/ui/provider-logo.tsx`** — add an `"opencode"` icon case.
 7. **Model picker (Phase 2):** today CLI agents carry `default_models: &[]`
    and the picker keys off the catalog. To expose OpenCode's *live* model
    list + switching, surface `configOptions`/`models` from the bridge to the

@@ -19,100 +19,31 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use mcp_stdio::{Server, SECRET_HEADER};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const ACTION_TIMEOUT: Duration = Duration::from_secs(60);
 
+const SERVER: Server = Server {
+    name: "fleet-browser-mcp",
+    version: env!("CARGO_PKG_VERSION"),
+    tools: tools_list,
+};
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut stdin = BufReader::new(tokio::io::stdin());
-    let mut stdout = tokio::io::stdout();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = stdin.read_line(&mut line).await?;
-        if n == 0 {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let msg: Value = match serde_json::from_str(trimmed) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if let Some(reply) = handle(msg).await {
-            let mut buf = serde_json::to_vec(&reply)?;
-            buf.push(b'\n');
-            stdout.write_all(&buf).await?;
-            stdout.flush().await?;
-        }
-    }
-    Ok(())
+    mcp_stdio::serve(&SERVER, call_action).await
 }
 
+/// The reply to one JSON-RPC message (`mcp_stdio::handle`).
+#[cfg(test)]
 async fn handle(msg: Value) -> Option<Value> {
-    let id = msg.get("id").cloned()?;
-    let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let params = msg
-        .get("params")
-        .cloned()
-        .unwrap_or(Value::Object(Default::default()));
-
-    match method {
-        "initialize" => Some(json!({
-            "jsonrpc": "2.0", "id": id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "fleet-browser-mcp", "version": env!("CARGO_PKG_VERSION") }
-            }
-        })),
-        "tools/list" => Some(json!({
-            "jsonrpc": "2.0", "id": id,
-            "result": { "tools": tools_list() }
-        })),
-        "tools/call" => {
-            let name = params
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or(Value::Object(Default::default()));
-            let result = call_action(&name, args).await;
-            Some(match result {
-                Ok(v) => json!({
-                    "jsonrpc": "2.0", "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": v.to_string() }],
-                        "isError": false
-                    }
-                }),
-                Err(e) => json!({
-                    "jsonrpc": "2.0", "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": e }],
-                        "isError": true
-                    }
-                }),
-            })
-        }
-        _ => Some(json!({
-            "jsonrpc": "2.0", "id": id,
-            "error": { "code": -32601, "message": format!("method not handled: {method}") }
-        })),
-    }
+    mcp_stdio::handle(&SERVER, msg, call_action).await
 }
 
 /// Forward one tool call to the backend's shared browser.
-async fn call_action(name: &str, args: Value) -> Result<Value, String> {
-    let backend =
-        std::env::var("FLEETIFY_BACKEND_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".into());
+async fn call_action(name: String, args: Value) -> Result<Value, String> {
+    let backend = mcp_stdio::backend_url_from_env();
     let secret = std::env::var("FLEETIFY_INTERNAL_SECRET").unwrap_or_default();
     // Never through a proxy, which would see the internal secret
     // (fleetify_core::loopback).
@@ -121,7 +52,7 @@ async fn call_action(name: &str, args: Value) -> Result<Value, String> {
         .map_err(|e| format!("HTTP client: {e}"))?;
     let resp = client
         .post(format!("{backend}/api/internal/browser/action"))
-        .header("x-fleet-internal", secret)
+        .header(SECRET_HEADER, secret)
         .json(&json!({ "name": name, "args": args }))
         .timeout(ACTION_TIMEOUT)
         .send()
@@ -222,3 +153,6 @@ fn tools_list() -> Value {
         }
     ])
 }
+
+#[cfg(test)]
+mod tests;

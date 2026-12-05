@@ -12,11 +12,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::routers::{ApiError, AppState};
-use crate::services::library::types::{
+use crate::services::extensions::library::types::{
     is_valid_slug, CursorRuleType, HookMode, HookScope, HookSpec, LibraryItem, LibraryKind,
     RuleFormat, RuleScope, RuleSpec,
 };
-use crate::services::library::{enumerate, materialize, store};
+use crate::services::extensions::library::{enumerate, materialize, store};
 
 pub fn router() -> Router<AppState> {
     Router::new()

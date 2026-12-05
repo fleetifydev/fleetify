@@ -2,9 +2,9 @@
 
 Thanks for your interest in contributing to Fleetify. This guide covers the development setup, the checks every pull request must pass, and how changes get reviewed and merged.
 
-- Have a question? Ask in [GitHub Discussions](https://github.com/fleetifydev/fleetify/discussions). [SUPPORT.md](SUPPORT.md) lists every channel.
-- Found a security vulnerability? Don't open an issue: follow [SECURITY.md](SECURITY.md).
-- Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+- Have a question? Ask in [GitHub Discussions](https://github.com/fleetifydev/fleetify/discussions). [SUPPORT.md](.github/SUPPORT.md) lists every channel.
+- Found a security vulnerability? Don't open an issue: follow [SECURITY.md](.github/SECURITY.md).
+- Everyone who takes part follows the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
 
 ## Before you start
 
@@ -90,11 +90,10 @@ cargo fmt --all -- --check                              # Rust formatting
 cargo clippy --workspace --all-targets -- -D warnings   # compiles everything; any warning fails
 cargo test --workspace --no-fail-fast                   # Rust tests (advisory)
 npm run lint                                            # ESLint
-npx tsc -b tsconfig.build.json --noEmit                 # TypeScript type check
+npx tsc -b ui/tsconfig.build.json --noEmit                 # TypeScript type check
 npm test                                                # renderer tests, Vitest (advisory)
 python3 -c "import yaml"                                # PyYAML, which the script tests need
 node --test "scripts/ci/*.test.mjs" "scripts/release/*.test.mjs"   # tests of the repository's own scripts
-node scripts/release/check-versions.mjs                 # every file that holds the version holds the same one
 actionlint                                              # the GitHub Actions workflows
 ```
 
@@ -106,7 +105,6 @@ The two steps marked advisory don't block a merge, and every other step does. Tr
 - [actionlint](https://github.com/rhysd/actionlint) checks the workflows, and their shell scripts too when [ShellCheck](https://www.shellcheck.net) is installed. CI runs actionlint 1.7.12 with ShellCheck, so install both to see what CI sees.
 - Pull requests also need a [conventional title](#titles) and a [sign-off on every commit](#sign-off-your-commits-dco), each enforced by its own check. Editing a pull request's title reruns the title check.
 - A change to a Cargo manifest, `Cargo.lock` or `deny.toml` also runs cargo-deny, which checks dependency licences and security advisories and doesn't block a merge. Locally: `cargo deny check licenses advisories bans sources`.
-- A change to what a release build reads (the paths in [`release-dry-run.yml`](.github/workflows/release-dry-run.yml)) also runs the release dry run, which doesn't block a merge: it builds the bundles on every platform with keys made for the run, assembles them and smoke-tests each.
 
 ## Pull requests
 
@@ -185,30 +183,31 @@ Issues labelled [`good first issue`](https://github.com/fleetifydev/fleetify/iss
 
 ## Maintainers
 
-Fleetify's maintainers are its two founders:
+Fleetify's maintainers are its three founders:
 
 - Doruk Özgen, [@dorukozgen](https://github.com/dorukozgen)
 - Hakan Karapınar, [@CryonicsX](https://github.com/CryonicsX)
+- Ömer Arslan, [@omerarslan0](https://github.com/omerarslan0)
 
-They review pull requests and triage issues. Please reach them through the public channels in [SUPPORT.md](SUPPORT.md) rather than directly.
+They review pull requests and triage issues. Please reach them through the public channels in [SUPPORT.md](.github/SUPPORT.md) rather than directly.
 
 ## Licence
 
-Fleetify is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE) (PolyForm-Noncommercial-1.0.0). Its licensors, Doruk Özgen and Hakan Karapınar, also offer commercial licences: [sales@fleetify.dev](mailto:sales@fleetify.dev). [docs/LICENSING.md](docs/LICENSING.md) explains the licence in plain language. The Fleetify name and logo aren't covered by the licence: see [TRADEMARKS.md](TRADEMARKS.md).
+Fleetify is source-available under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (FSL-1.1-ALv2). Its licensors, Doruk Özgen, Hakan Karapınar and Ömer Arslan, also offer commercial licences: [sales@fleetify.dev](mailto:sales@fleetify.dev). Fleetify's intelligence, the Fleet orchestration and Auto routing in the official app, is closed source and is not part of this repository. [docs/LICENSING.md](docs/LICENSING.md) explains the licence in plain language. The Fleetify name and logo aren't covered by the licence: see [TRADEMARKS.md](TRADEMARKS.md).
 
 ### Licensing your contributions
 
 A contribution is anything you submit to this repository, such as a commit, a pull request or a patch. When you submit one and sign it off, you agree to these terms:
 
-1. **Under the project's licence.** You license your contribution to everyone under the licence the repository states when you submit it: today the PolyForm Noncommercial License 1.0.0.
-2. **A broader licence to the maintainers.** You also grant Fleetify's maintainers, who publish Fleetify under its licence (today its two founders, listed under [Maintainers](#maintainers)), and anyone to whom they transfer the project, such as a company they form, a perpetual, worldwide, non-exclusive, royalty-free and irrevocable licence to use your contribution and works based on it in every form and medium: to reproduce, adapt and modify, distribute, publicly display and perform, and communicate to the public (including making available online), and to sublicense these rights. They may do so under the project's licence and under any other terms, including commercial and Enterprise licences and the Apache License 2.0.
+1. **Under the project's licence.** You license your contribution to everyone under the licence the repository states when you submit it: today FSL-1.1-ALv2.
+2. **A broader licence to the maintainers.** You also grant Fleetify's maintainers, who publish Fleetify under its licence (today its three founders, listed under [Maintainers](#maintainers)), and anyone to whom they transfer the project, such as a company they form, a perpetual, worldwide, non-exclusive, royalty-free and irrevocable licence to use your contribution and works based on it in every form and medium: to reproduce, adapt and modify, distribute, publicly display and perform, and communicate to the public (including making available online), and to sublicense these rights. They may do so under the project's licence and under any other terms, including commercial and Enterprise licences and the Apache License 2.0.
 3. **Patents.** For any patent claims you can license that your contribution necessarily infringes, alone or combined with Fleetify, you grant the maintainers and everyone who receives Fleetify a patent licence on the terms of section 3 of the Apache License 2.0, which also says when that licence ends.
 4. **You keep your copyright.** This is a licence, not a transfer of ownership: you can still use your contribution however you like.
 5. **You can make this grant.** You have the right to grant these licences. If your employer, or anyone else, has rights in your work, you have their permission. You don't need to give any support for your contribution, and you provide it "as is", without warranties, as section 7 of the Apache License 2.0 describes.
 
 If you don't agree to these terms, please don't submit a contribution; open an issue or a discussion instead.
 
-Contributions made before 1 December 2026 came under the licence the repository carried at the time, the Apache License 2.0 from 18 November 2026, and remain available under it. Contributions made from 1 December 2026 until the change to the PolyForm Noncommercial License came under FSL-1.1-ALv2, and remain available under it.
+Contributions made before 1 December 2026 came under the licence the repository carried at the time, the Apache License 2.0 from 18 November 2026, and remain available under it. Contributions made from 1 December 2026 until the change to the PolyForm Noncommercial License 1.0.0 came under FSL-1.1-ALv2 as it then stood, and remain available under it; contributions made under the PolyForm licence remain available under it.
 
 ### Contributor licence agreement
 
