@@ -1,21 +1,12 @@
 //! Codex CLI bridge over the V2 protocol (`codex app-server` stdio).
 //!
-//! Faithful port of `services/codex_bridge.py` — Phase-2 cut focuses on
-//! the streaming-text loop: spawn → V2 handshake → thread/start →
-//! turn/start with text input, translate the notification methods the
-//! renderer most depends on (item/agentMessage/delta, item/started,
-//! item/completed, thread/tokenUsage/updated, turn/started,
-//! turn/completed) to BridgeEvent, abort via turn/interrupt.
-//!
-//! Deferred to follow-up commits in Phase 2:
-//! - Sub-agent (spawnAgent collab thread) tracking + parent_task_id
-//!   tagging on forwarded events.
-//! - Unified-diff parsing from item/* fileChange payloads → ToolUpdate
-//!   { old_string, new_string } pairs.
-//! - Live approval flow (Fleet permission_handler routed through
-//!   on_approval_request). The skeleton wires NO handler so any
-//!   inbound approval gets a default `-32601 Method not handled`
-//!   reply — Codex falls back to its own approval mode.
+//! Faithful port of `services/codex_bridge.py`. `CodexBridge` is the
+//! desktop's host of the shared Codex driver (`fleetify_agents::codex`): the
+//! driver speaks the app-server's JSON-RPC, opens the thread, answers
+//! approvals in each method's own values and runs a turn; the bridge adds
+//! what is the desktop's own (the permission mode's policy and sandbox, the
+//! MCP servers in the thread's config, accounts, the approval dialog and the
+//! question card) and starts the `codex` subprocess.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -25,10 +16,28 @@ use serde_json::{json, Value};
 use tokio::process::Child;
 use tokio::sync::{mpsc, Mutex};
 
+use fleetify_agents::codex::{
+    answer_approvals, app_server_args, open_thread, run_turn, CodexTurn, ThreadOpen,
+};
+// The engine reads the effort Codex will run at (`engine::bridge_setup`).
+pub(crate) use fleetify_agents::codex::effort_to_codex;
+pub use fleetify_agents::codex::protocol::{extract_diff_from_changes, parse_unified_diff};
+use fleetify_agents::prompt::{ModeChange, PromptAnswer, PromptHost, PromptRequest, Prompter};
+
+// Only the tests read these: they moved to the driver unchanged.
+#[cfg(test)]
+use fleetify_agents::codex::approval_response;
+#[cfg(test)]
+use fleetify_agents::codex::protocol::{
+    codex_failure_event, codex_review_target, codex_signed_out, compose_input_text,
+    extract_codex_error, item_to_tool_end, item_to_tool_start, item_to_tool_update,
+    kind_to_tool_name, CODEX_NOT_LOGGED_IN,
+};
+#[cfg(test)]
+use fleetify_agents::codex::turn::{accumulate_usage, context_of, UsageAcc};
+
 use super::codex_client::CodexClient;
 use super::BridgeEvent;
-
-const INIT_TIMEOUT_SECS: u64 = 30;
 
 /// Fleet permission_mode → (approvalPolicy, sandbox). The table lives in
 /// `capabilities::codex_policy`, which the spawn and dispatch clamps rank
@@ -36,145 +45,6 @@ const INIT_TIMEOUT_SECS: u64 = 30;
 fn permission_mode_to_codex(mode: &str) -> (&'static str, &'static str) {
     crate::providers::capabilities::codex_policy(mode).unwrap_or(("untrusted", "workspace-write"))
 }
-
-/// Effort picker → Codex model_reasoning_effort. `""` ⇒ don't pass the
-/// `-c` override (use ~/.codex/config.toml's default).
-pub(crate) fn effort_to_codex(effort: &str) -> &'static str {
-    match effort {
-        "low" => "low",
-        "medium" => "medium",
-        "high" | "extra_high" | "max" | "ultra_code" => "high",
-        _ => "",
-    }
-}
-
-/// V2 item kind → Claude-style tool name (faithful subset).
-fn kind_to_tool_name(kind: &str) -> &'static str {
-    match kind {
-        "read" | "fileRead" | "file_read" => "Read",
-        "edit" | "fileChange" | "file_change" => "Edit",
-        "write" => "Write",
-        "delete" => "Delete",
-        "move" | "rename" => "Move",
-        "exec" | "execute" | "commandExecution" | "command_execution" => "Bash",
-        "search" | "fileSearch" | "file_search" => "Grep",
-        "fetch" | "webFetch" | "web_fetch" => "WebFetch",
-        "webSearch" | "web_search" => "WebSearch",
-        "think" | "reasoning" => "Thinking",
-        _ => "Tool",
-    }
-}
-
-fn is_tool_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "read"
-            | "fileRead"
-            | "file_read"
-            | "edit"
-            | "fileChange"
-            | "file_change"
-            | "write"
-            | "delete"
-            | "move"
-            | "rename"
-            | "exec"
-            | "execute"
-            | "commandExecution"
-            | "command_execution"
-            | "search"
-            | "fileSearch"
-            | "file_search"
-            | "fetch"
-            | "webFetch"
-            | "web_fetch"
-            | "webSearch"
-            | "web_search"
-            | "mcpToolCall"
-            | "dynamicToolCall"
-    )
-}
-
-/// A V2 item's tool input, from the fields the app-server schema gives that
-/// kind (a `commandExecution` carries `command` and `cwd`, not `input`).
-fn v2_tool_input(kind: &str, item: &Value) -> Option<Value> {
-    let keys: &[&str] = match kind {
-        "commandExecution" => &["command", "cwd"],
-        "fileChange" => &["changes"],
-        "webSearch" => &["query"],
-        _ => return None,
-    };
-    let fields: serde_json::Map<String, Value> = keys
-        .iter()
-        .filter_map(|k| item.get(*k).map(|v| ((*k).to_string(), v.clone())))
-        .collect();
-    (!fields.is_empty()).then_some(Value::Object(fields))
-}
-
-/// Pull a human-readable message out of a codex `error` notification or the
-/// `turn.error` carried on a failed `turn/completed`. Both nest the API error
-/// under `error.message`, which is itself usually a JSON-encoded error blob —
-/// so unwrap the innermost `error.message` / `message` when present, else
-/// return the raw string. `None` when there's no error (e.g. a successful turn,
-/// where `turn.error` is absent or null). Without surfacing this, a failed turn
-/// (e.g. an unsupported model) produced a silent empty reply.
-fn extract_codex_error(obj: &Value) -> Option<String> {
-    let raw = obj.get("error")?.get("message").and_then(|v| v.as_str())?;
-    if let Ok(inner) = serde_json::from_str::<Value>(raw) {
-        if let Some(m) = inner
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|v| v.as_str())
-        {
-            return Some(m.to_string());
-        }
-        if let Some(m) = inner.get("message").and_then(|v| v.as_str()) {
-            return Some(m.to_string());
-        }
-    }
-    Some(raw.to_string())
-}
-
-/// How long a turn may go without a single frame from the app-server (and
-/// with no approval waiting on the user) before it is treated as hung.
-/// Stop ends a turn at any time; this only frees a session whose
-/// app-server went silent.
-const CODEX_TURN_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-
-/// The event for a Codex error notification or failed turn: a sign-in card
-/// when Codex says the login is missing or rejected
-/// (`codexErrorInfo: "unauthorized"`), else the error message.
-fn codex_failure_event(obj: &Value) -> Option<BridgeEvent> {
-    let msg = extract_codex_error(obj)?;
-    let unauthorized = obj
-        .get("error")
-        .and_then(|e| e.get("codexErrorInfo"))
-        .and_then(|v| v.as_str())
-        == Some("unauthorized");
-    Some(if unauthorized {
-        BridgeEvent::LoginRequired {
-            provider: "codex-cli".into(),
-            detail: Some(msg),
-        }
-    } else {
-        BridgeEvent::sign_in_or_error("codex-cli", &msg, msg.clone())
-    })
-}
-
-/// Does `account/read` say Codex has no login? `{"account": null,
-/// "requiresOpenaiAuth": true}` when signed out (verified on codex 0.137).
-/// A build without `account/read` (or any other shape) is not a "no".
-fn codex_signed_out(account_read: &Value) -> bool {
-    account_read.get("account").is_some_and(Value::is_null)
-        && account_read
-            .get("requiresOpenaiAuth")
-            .and_then(Value::as_bool)
-            .unwrap_or(true)
-}
-
-/// The cold-start error for a signed-out Codex, in Codex's own words
-/// (`codex login status`); `sign_in_or_error` turns it into the sign-in card.
-const CODEX_NOT_LOGGED_IN: &str = "Not logged in";
 
 struct State {
     client: Arc<CodexClient>,
@@ -225,30 +95,6 @@ pub struct CodexBridge {
     state: Arc<Mutex<Option<State>>>,
 }
 
-/// Codex's TUI `/review` has no prompt-text equivalent over the app-server, but
-/// it maps to the `review/start` method. Recognise a bare `/review` and return
-/// its `ReviewTarget` — the uncommitted working tree, the TUI's default,
-/// `{ "type": "uncommittedChanges" }` (verified against a live app-server). Any
-/// other message returns None so normal prompts pass through to `turn/start`.
-fn codex_review_target(msg: &str) -> Option<Value> {
-    if msg.trim() == "/review" {
-        Some(json!({ "type": "uncommittedChanges" }))
-    } else {
-        None
-    }
-}
-
-/// Prepend a system prompt (staff dispatch protocol, or a template's system
-/// prompt) to the user message. Codex's app-server has no system-prompt slot —
-/// the input-item text is the only channel — so when set we lead with it,
-/// mirroring the agy/antigravity bridge. Empty/None leaves the message as-is.
-fn compose_input_text(system_prompt: Option<&str>, message: &str) -> String {
-    match system_prompt {
-        Some(sp) if !sp.is_empty() => format!("{sp}\n\n---\n\n{message}"),
-        _ => message.to_string(),
-    }
-}
-
 /// The sandbox tier codex is actually given.
 ///
 /// On the host the user's (or the permission mode's) choice stands. Inside a
@@ -282,16 +128,7 @@ fn codex_launch(
     in_container: bool,
     extra_args: &[String],
 ) -> CodexLaunch {
-    let mut args: Vec<String> = vec![
-        "app-server".to_string(),
-        "--listen".to_string(),
-        "stdio://".to_string(),
-    ];
-    let codex_effort = effort_to_codex(effort);
-    if !codex_effort.is_empty() {
-        args.push("-c".to_string());
-        args.push(format!("model_reasoning_effort={codex_effort}"));
-    }
+    let mut args = app_server_args(effort);
     args.extend(extra_args.iter().cloned());
     // The MCP servers ride `thread/start`, over stdin: they carry the
     // internal secret, OAuth bearers and the env and args of the user's
@@ -312,62 +149,6 @@ fn codex_launch(
         args,
         thread_config: (!config.is_empty()).then_some(Value::Object(config)),
     }
-}
-
-/// What a new thread is opened with.
-struct ThreadOpen<'a> {
-    session_id: &'a str,
-    cwd: &'a str,
-    sandbox: &'a str,
-    approval: &'a str,
-    model: Option<&'a str>,
-    /// The launch's `thread/start` config: the MCP servers.
-    config: Option<Value>,
-}
-
-/// The V2 handshake on a started app-server, up to its thread: initialize,
-/// the `initialized` notification, a signed-out check, then `thread/start`
-/// with `open.config`. Returns the thread id.
-async fn open_thread(client: &CodexClient, open: ThreadOpen<'_>) -> Result<String> {
-    let session_id = open.session_id;
-    tracing::info!(target: "codex", %session_id, "codex: initialize START");
-    tokio::time::timeout(
-        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-        client.initialize("fleet", "0.1.0", Some("Fleet"), None),
-    )
-    .await
-    .map_err(|_| {
-        anyhow!(
-            "Codex initialize timed out after {INIT_TIMEOUT_SECS}s. Try again, or run `codex app-server --listen stdio://` manually to debug."
-        )
-    })??;
-    tracing::info!(target: "codex", %session_id, "codex: initialize OK");
-    client.send_initialized().await?;
-    // Ask before starting a turn: a signed-out Codex otherwise fails
-    // mid-turn with a raw 401.
-    if let Ok(Ok(account)) = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        client.call("account/read", json!({ "refreshToken": false })),
-    )
-    .await
-    {
-        if codex_signed_out(&account) {
-            return Err(anyhow!(CODEX_NOT_LOGGED_IN));
-        }
-    }
-    tracing::info!(target: "codex", %session_id, "codex: initialized notification sent, thread/start START");
-    tokio::time::timeout(
-        std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
-        client.thread_start(
-            open.cwd,
-            open.sandbox,
-            open.approval,
-            open.model,
-            open.config,
-        ),
-    )
-    .await
-    .map_err(|_| anyhow!("Codex thread/start timed out after {INIT_TIMEOUT_SECS}s."))?
 }
 
 impl CodexBridge {
@@ -575,31 +356,15 @@ impl CodexBridge {
         //     callback drives.
         //   neither                     → fall back to auto-deny so
         //     unwired call sites still fail safely.
-        let perm_mode = self.permission_mode.clone();
-        let perm_handler = self.permission_handler.clone();
-        client
-            .on_approval_request(Arc::new(move |method: String, params| {
-                let bypass = matches!(
-                    perm_mode.as_str(),
-                    "bypassPermissions" | "dontAsk" | "never"
-                );
-                let handler = perm_handler.clone();
-                Box::pin(async move {
-                    if bypass {
-                        return Ok(approval_response(&method, &params, true));
-                    }
-                    if let Some(h) = handler {
-                        let approved = h(method.clone(), params.clone()).await;
-                        return Ok(approval_response(&method, &params, approved));
-                    }
-                    tracing::warn!(
-                        target: "codex.approval",
-                        "auto-denied approval for {method} — no permission_handler wired"
-                    );
-                    Ok(approval_response(&method, &params, false))
-                })
-            }))
-            .await;
+        // The driver answers each request in its method's own values.
+        let approvals = DesktopApprovals {
+            bypass: matches!(
+                self.permission_mode.as_str(),
+                "bypassPermissions" | "dontAsk" | "never"
+            ),
+            handler: self.permission_handler.clone(),
+        };
+        answer_approvals(&client, Prompter::new(Arc::new(approvals))).await;
         // Its questions, on the app's card.
         if let Some(ask) = self.question_asker.clone() {
             client
@@ -772,349 +537,21 @@ impl CodexBridge {
                 }
             };
 
-            let _ = bridge_tx
-                .send(BridgeEvent::Status {
-                    status: "running".into(),
-                })
-                .await;
-            let _ = bridge_tx
-                .send(BridgeEvent::Init {
-                    session_id: session_id.clone(),
-                    claude_session_id: Some(thread_id.clone()),
-                    model: model_label.clone(),
-                    tools_count: 0,
-                })
-                .await;
-
-            let usage_acc = Arc::new(Mutex::new(UsageAcc::default()));
-            let turn_started = std::time::Instant::now();
-
-            // the account's billing and plan windows: read as the turn starts (in the background,
-            // so the turn is not held up), and kept current by the app-server's own updates
-            {
-                let (c, tx) = (client.clone(), bridge_tx.clone());
-                tokio::spawn(async move { read_usage(&c, &tx, true).await });
-            }
-            let tx_limits = bridge_tx.clone();
-            client
-                .on_notification(
-                    "account/rateLimits/updated",
-                    Arc::new(move |params: Value| {
-                        let tx = tx_limits.clone();
-                        Box::pin(async move {
-                            if let Some(rl) = params.get("rateLimits") {
-                                let windows = super::usage::codex_windows(rl);
-                                if !windows.is_empty() {
-                                    let _ = tx
-                                        .send(BridgeEvent::Usage {
-                                            provider: "codex".into(),
-                                            billing: None,
-                                            plan: super::usage::codex_plan(rl),
-                                            windows: json!(windows),
-                                        })
-                                        .await;
-                                }
-                            }
-                        })
-                    }),
-                )
-                .await;
-
-            // Surface codex-reported errors (e.g. an unsupported model) so a
-            // failed turn shows the real reason instead of an empty reply.
-            // `error_emitted` dedups the dedicated `error` notification against
-            // the `turn.error` on a failed `turn/completed`.
-            let error_emitted = Arc::new(AtomicBool::new(false));
-            let tx_err = bridge_tx.clone();
-            let err_flag = error_emitted.clone();
-            client
-                .on_notification(
-                    "error",
-                    Arc::new(move |params: Value| {
-                        let tx = tx_err.clone();
-                        let flag = err_flag.clone();
-                        Box::pin(async move {
-                            // Codex retries this one itself; reporting it
-                            // would show a transient blip as the turn's
-                            // failure and hide the real error, if any.
-                            if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
-                                return;
-                            }
-                            if let Some(ev) = codex_failure_event(&params) {
-                                if !flag.swap(true, Ordering::SeqCst) {
-                                    let _ = tx.send(ev).await;
-                                }
-                            }
-                        })
-                    }),
-                )
-                .await;
-
-            // ── Notification handlers (registered before turn/start) ──
-            let tx_msg = bridge_tx.clone();
-            client
-                .on_notification(
-                    "item/agentMessage/delta",
-                    Arc::new(move |params: Value| {
-                        let tx = tx_msg.clone();
-                        Box::pin(async move {
-                            // Per AgentMessageDeltaNotification.json: `delta`
-                            // IS the string; tolerate nested {text:...} for
-                            // pre-release builds.
-                            let text = match params.get("delta") {
-                                Some(Value::String(s)) => s.clone(),
-                                Some(Value::Object(o)) => o
-                                    .get("text")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                                _ => params
-                                    .get("text")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                            };
-                            if !text.is_empty() {
-                                let _ = tx.send(BridgeEvent::MessageDelta { text }).await;
-                            }
-                        })
-                    }),
-                )
-                .await;
-
-            let turn_id_started = current_turn_id.clone();
-            client
-                .on_notification(
-                    "turn/started",
-                    Arc::new(move |params: Value| {
-                        let cell = turn_id_started.clone();
-                        Box::pin(async move {
-                            // Schema: params.turn.id (defensive fallback to
-                            // turnId / turn_id for pre-release builds).
-                            let tid = params
-                                .get("turn")
-                                .and_then(|t| t.get("id"))
-                                .and_then(|v| v.as_str())
-                                .or_else(|| params.get("turnId").and_then(|v| v.as_str()))
-                                .or_else(|| params.get("turn_id").and_then(|v| v.as_str()))
-                                .map(String::from);
-                            if let Some(t) = tid {
-                                *cell.lock().await = Some(t);
-                            }
-                        })
-                    }),
-                )
-                .await;
-
-            let turn_done = Arc::new(tokio::sync::Notify::new());
-            let turn_done_completed = turn_done.clone();
-            let acc_completed = usage_acc.clone();
-            let sid_for_complete_log = session_id.clone();
-            let tx_turn_err = bridge_tx.clone();
-            let err_flag_turn = error_emitted.clone();
-            client
-                .on_notification(
-                    "turn/completed",
-                    Arc::new(move |params: Value| {
-                        let notify = turn_done_completed.clone();
-                        let acc = acc_completed.clone();
-                        let sid_log = sid_for_complete_log.clone();
-                        let tx = tx_turn_err.clone();
-                        let flag = err_flag_turn.clone();
-                        Box::pin(async move {
-                            tracing::info!(target: "codex", session_id = %sid_log, "codex: turn/completed received");
-                            // A failed turn carries `turn.error`; surface it if
-                            // the dedicated `error` notification didn't already.
-                            if let Some(ev) = params.get("turn").and_then(codex_failure_event) {
-                                if !flag.swap(true, Ordering::SeqCst) {
-                                    let _ = tx.send(ev).await;
-                                }
-                            }
-                            accumulate_usage(&acc, &params).await;
-                            notify.notify_one();
-                        })
-                    }),
-                )
-                .await;
-
-            let acc_tokens = usage_acc.clone();
-            let tx_ctx = bridge_tx.clone();
-            client
-                .on_notification(
-                    "thread/tokenUsage/updated",
-                    Arc::new(move |params: Value| {
-                        let acc = acc_tokens.clone();
-                        let tx = tx_ctx.clone();
-                        Box::pin(async move {
-                            accumulate_usage(&acc, &params).await;
-                            if let Some((used, window)) = context_of(&params) {
-                                let _ = tx.send(BridgeEvent::Context { used, window }).await;
-                            }
-                        })
-                    }),
-                )
-                .await;
-
-            let tx_started = bridge_tx.clone();
-            client
-                .on_notification(
-                    "item/started",
-                    Arc::new(move |params: Value| {
-                        let tx = tx_started.clone();
-                        Box::pin(async move {
-                            if let Some((id, name, input)) = item_to_tool_start(&params) {
-                                let _ = tx
-                                    .send(BridgeEvent::ToolStart {
-                                        tool_id: id,
-                                        name,
-                                        input,
-                                    })
-                                    .await;
-                            }
-                        })
-                    }),
-                )
-                .await;
-
-            let tx_completed = bridge_tx.clone();
-            client
-                .on_notification(
-                    "item/completed",
-                    Arc::new(move |params: Value| {
-                        let tx = tx_completed.clone();
-                        Box::pin(async move {
-                            // Surface diff details (file_path / old_string /
-                            // new_string) as a ToolUpdate BEFORE the ToolEnd
-                            // so the renderer's Edit card carries the diff
-                            // body inline.
-                            if let Some((id, patch)) = item_to_tool_update(&params) {
-                                let _ = tx
-                                    .send(BridgeEvent::ToolUpdate {
-                                        tool_id: id,
-                                        input: patch,
-                                    })
-                                    .await;
-                            }
-                            if let Some((id, output, is_error)) = item_to_tool_end(&params) {
-                                let _ = tx
-                                    .send(BridgeEvent::ToolEnd {
-                                        tool_id: id,
-                                        output,
-                                        is_error,
-                                    })
-                                    .await;
-                            }
-                        })
-                    }),
-                )
-                .await;
-
-            // Send the prompt as a single text input item.
-            tracing::info!(target: "codex", session_id = %session_id, "codex: turn/start START");
-            // `/review` routes to the app-server `review/start` method (it streams
-            // a turn just like `turn/start`); everything else is a normal turn.
-            let turn_res = if let Some(target) = codex_review_target(&msg_owned) {
-                tracing::info!(target: "codex", session_id = %session_id, "codex: /review → review/start");
-                client.review_start(&thread_id, target).await
-            } else {
-                let input_items = json!([{ "type": "text", "text": compose_input_text(sys_prompt.as_deref(), &msg_owned) }]);
-                client.turn_start(&thread_id, input_items, None).await
-            };
-            tracing::info!(target: "codex", session_id = %session_id, turn_start_ok = turn_res.is_ok(), "codex: turn/start returned — waiting for turn/completed");
-
-            // Wait for turn/completed, abort, the app-server going away, or
-            // a long silence. A wall-clock ceiling (it was 90 s) declared
-            // long turns done while Codex was still running tests or
-            // waiting on an approval, and its output was then lost. The
-            // idle clock restarts with every frame Codex sends and stands
-            // still while an approval waits on the user. Nothing to wait
-            // for if turn/start itself failed.
-            if turn_res.is_ok() {
-                loop {
-                    tokio::select! {
-                        _ = turn_done.notified() => break,
-                        _ = wait_aborted(aborted.clone()) => break,
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
-                            if !client.is_running().await {
-                                tracing::warn!(
-                                    target: "codex",
-                                    session_id = %session_id,
-                                    "codex: app-server exited before turn/completed"
-                                );
-                                break;
-                            }
-                            if client.idle_for() >= CODEX_TURN_IDLE_LIMIT {
-                                tracing::warn!(
-                                    target: "codex",
-                                    session_id = %session_id,
-                                    idle_secs = CODEX_TURN_IDLE_LIMIT.as_secs(),
-                                    "codex: no frame from the app-server for too long — ending the turn so the session unlocks"
-                                );
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // the windows after this turn's use, before `done` closes the turn's stream
-            read_usage(&client, &bridge_tx, false).await;
-
-            // how the turn went: how long it took and its tokens (Codex reports no more than that per turn)
-            {
-                let u = usage_acc.lock().await.clone();
-                let _ = bridge_tx
-                    .send(BridgeEvent::TurnStats {
-                        detail: json!({
-                            "duration_ms": turn_started.elapsed().as_millis() as u64,
-                            "models": if u.has_any() { json!([{
-                                "model": model_label,
-                                "input": u.input_tokens,
-                                "output": u.output_tokens,
-                                "cache_read": u.cache_read_tokens,
-                                "cache_write": u.cache_write_tokens,
-                                "web_searches": 0,
-                            }]) } else { json!([]) },
-                        }),
-                    })
-                    .await;
-            }
-
-            let final_usage = usage_acc.lock().await.clone();
-            if final_usage.has_any() {
-                let cost_usd = crate::services::pricing::calculate_cost(
-                    &model_label,
-                    final_usage.input_tokens as i64,
-                    final_usage.output_tokens as i64,
-                    final_usage.cache_read_tokens as i64,
-                    final_usage.cache_write_tokens as i64,
-                );
-                let _ = bridge_tx
-                    .send(BridgeEvent::Cost {
-                        usage: final_usage.to_json(),
-                        cost_usd,
-                        model: model_label.clone(),
-                    })
-                    .await;
-            }
-
-            if let Err(e) = turn_res {
-                if !error_emitted.swap(true, Ordering::SeqCst) {
-                    let _ = bridge_tx
-                        .send(BridgeEvent::sign_in_or_error(
-                            "codex-cli",
-                            &e.to_string(),
-                            format!("Codex turn/start failed: {e}"),
-                        ))
-                        .await;
-                }
-            }
-
-            let _ = bridge_tx
-                .send(BridgeEvent::Status {
-                    status: "done".into(),
-                })
-                .await;
+            run_turn(
+                client,
+                CodexTurn {
+                    session_id,
+                    thread_id,
+                    model_label,
+                    message: msg_owned,
+                    system_prompt: sys_prompt,
+                    current_turn_id,
+                    aborted,
+                    price: Some(crate::services::pricing::calculate_cost),
+                },
+                bridge_tx,
+            )
+            .await;
         });
 
         Ok(rx)
@@ -1173,353 +610,48 @@ impl CodexBridge {
     }
 }
 
-async fn wait_aborted(aborted: Arc<AtomicBool>) {
-    loop {
-        if aborted.load(Ordering::SeqCst) {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+/// The desktop's side of Codex's approval prompts. The permission mode is
+/// read once, when the app-server starts: the bridge's mode is fixed.
+struct DesktopApprovals {
+    /// `bypassPermissions`, `dontAsk`, or Codex's own `never`: the user
+    /// opted out of prompts entirely.
+    bypass: bool,
+    /// The renderer's permission dialog, when the chat router wired one.
+    handler: Option<super::permission::PermissionHandler>,
 }
 
-// ── Usage accumulator ────────────────────────────────────────────
-#[derive(Clone, Default, Debug)]
-struct UsageAcc {
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-    cache_write_tokens: u64,
-}
-impl UsageAcc {
-    fn has_any(&self) -> bool {
-        self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
-            > 0
-    }
-    fn to_json(&self) -> Value {
-        json!({
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "cache_read_tokens": self.cache_read_tokens,
-            "cache_write_tokens": self.cache_write_tokens,
-        })
-    }
-}
-
-/// How full the thread's context window is, from `thread/tokenUsage/updated`: the last request's
-/// tokens (reasoning is not kept in the context) against `modelContextWindow`.
-fn context_of(params: &Value) -> Option<(u64, u64)> {
-    let tu = params.get("tokenUsage")?;
-    let window = tu.get("modelContextWindow")?.as_u64().filter(|w| *w > 0)?;
-    let last = tu.get("last")?;
-    let n = |k: &str| last.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-    let total = last
-        .get("totalTokens")
-        .and_then(|x| x.as_u64())
-        .unwrap_or_else(|| n("inputTokens") + n("outputTokens"));
-    Some((total.saturating_sub(n("reasoningOutputTokens")), window))
-}
-
-/// How the Codex account is billed (`account/read`, when `with_account`) and how much of its
-/// plan's windows it has used (`account/rateLimits/read`), sent as one `Usage` event. Each call is
-/// bounded: an older app-server without these methods, or a slow backend, only means no event.
-async fn read_usage(client: &Arc<CodexClient>, tx: &mpsc::Sender<BridgeEvent>, with_account: bool) {
-    let bound = std::time::Duration::from_secs(3);
-    let (mut billing, mut plan) = (None, None);
-    if with_account {
-        if let Ok(Ok(v)) = tokio::time::timeout(bound, client.call("account/read", json!({}))).await
-        {
-            (billing, plan) = super::usage::codex_billing(&v);
+#[async_trait::async_trait]
+impl PromptHost for DesktopApprovals {
+    async fn ask(&self, request: PromptRequest) -> Result<PromptAnswer> {
+        let declined = PromptAnswer::Deny { message: None };
+        if self.bypass {
+            return Ok(PromptAnswer::allow());
         }
-    }
-    let mut windows = Vec::new();
-    if let Ok(Ok(v)) = tokio::time::timeout(
-        bound,
-        client.call(
-            "account/rateLimits/read",
-            json!({ "excludeResetCreditDetails": true }),
-        ),
-    )
-    .await
-    {
-        if let Some(rl) = v.get("rateLimits") {
-            windows = super::usage::codex_windows(rl);
-            if plan.is_none() {
-                plan = super::usage::codex_plan(rl);
-            }
-        }
-    }
-    if billing.is_some() || !windows.is_empty() {
-        let _ = tx
-            .send(BridgeEvent::Usage {
-                provider: "codex".into(),
-                billing,
-                plan,
-                windows: json!(windows),
-            })
-            .await;
-    }
-}
-
-/// Fold one usage report into the per-turn accumulator, from exactly one
-/// source: V2's `tokenUsage.last` (this request), else a flat `usage`, else
-/// the payload itself. V2 sends `last` and the running `total` together on
-/// every update; adding both (and the root) counted each request several
-/// times over.
-async fn accumulate_usage(acc: &Arc<Mutex<UsageAcc>>, params: &Value) {
-    let src = params
-        .get("tokenUsage")
-        .and_then(|t| t.get("last"))
-        .filter(|v| v.is_object())
-        .or_else(|| params.get("usage").filter(|v| v.is_object()))
-        .unwrap_or(params);
-    if !src.is_object() {
-        return;
-    }
-    let first = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|k| src.get(*k).and_then(Value::as_u64))
-    };
-    let mut guard = acc.lock().await;
-    if let Some(v) = first(&["inputTokens", "input_tokens"]) {
-        guard.input_tokens += v;
-    }
-    if let Some(v) = first(&["outputTokens", "output_tokens"]) {
-        guard.output_tokens += v;
-    }
-    if let Some(v) = first(&[
-        "cachedInputTokens",
-        "cached_input_tokens",
-        "cache_read_tokens",
-    ]) {
-        guard.cache_read_tokens += v;
-    }
-    if let Some(v) = first(&["reasoningOutputTokens", "reasoning_output_tokens"]) {
-        guard.output_tokens += v;
-    }
-}
-
-fn item_to_tool_start(params: &Value) -> Option<(String, String, Value)> {
-    let item = params.get("item")?;
-    let id = item
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if id.is_empty() {
-        return None;
-    }
-    let kind = item
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .or_else(|| item.get("type").and_then(|v| v.as_str()))
-        .or_else(|| item.get("itemType").and_then(|v| v.as_str()))
-        .unwrap_or("");
-    if !is_tool_kind(kind) {
-        return None;
-    }
-    let name = kind_to_tool_name(kind).to_string();
-    let input = v2_tool_input(kind, item)
-        .or_else(|| item.get("input").cloned())
-        .or_else(|| item.get("params").cloned())
-        .or_else(|| item.get("arguments").cloned())
-        .unwrap_or_else(|| Value::Object(Default::default()));
-    Some((id, name, input))
-}
-
-/// Split a unified-diff hunk body into `(removed, added)` line groups.
-/// Faithful with `_parse_unified_diff` — strips `@@`/`---`/`+++` headers
-/// and "\ No newline" lines, buckets `-`/`+` lines into the two groups,
-/// drops context lines (would double-count and inflate both columns).
-pub fn parse_unified_diff(patch: &str) -> (String, String) {
-    if patch.is_empty() {
-        return (String::new(), String::new());
-    }
-    let mut old_lines: Vec<&str> = Vec::new();
-    let mut new_lines: Vec<&str> = Vec::new();
-    for raw in patch.lines() {
-        if raw.is_empty() {
-            continue;
-        }
-        let first = raw.as_bytes()[0] as char;
-        if first == '@' || first == '\\' {
-            continue;
-        }
-        if raw.starts_with("---") || raw.starts_with("+++") {
-            continue;
-        }
-        let body = match first {
-            '-' | '+' | ' ' => &raw[1..],
-            _ => raw,
-        };
-        match first {
-            '-' => old_lines.push(body),
-            '+' => new_lines.push(body),
-            _ => {} // drop context
-        }
-    }
-    (old_lines.join("\n"), new_lines.join("\n"))
-}
-
-/// Walk a V2 `changes[]` array and produce `(file_path, old, new)`.
-/// Concatenates parsed diffs from each change so multi-hunk fileChanges
-/// still render as one block; tolerates `oldText/newText` (and
-/// snake_case) alongside `diff` for pre-release builds.
-pub fn extract_diff_from_changes(changes: &Value) -> (String, String, String) {
-    let Some(arr) = changes.as_array() else {
-        return (String::new(), String::new(), String::new());
-    };
-    let mut file_path = String::new();
-    let mut old_parts: Vec<String> = Vec::new();
-    let mut new_parts: Vec<String> = Vec::new();
-    for change in arr {
-        let Some(obj) = change.as_object() else {
-            continue;
-        };
-        if file_path.is_empty() {
-            if let Some(p) = obj.get("path").and_then(|v| v.as_str()) {
-                file_path = p.to_string();
-            }
-        }
-        if let Some(diff) = obj.get("diff").and_then(|v| v.as_str()) {
-            if !diff.is_empty() {
-                let (o, n) = parse_unified_diff(diff);
-                if !o.is_empty() {
-                    old_parts.push(o);
-                }
-                if !n.is_empty() {
-                    new_parts.push(n);
-                }
-            }
-        }
-        // V2 also sometimes surfaces oldText/newText alongside diff.
-        for (old_k, new_k) in [("oldText", "newText"), ("old_text", "new_text")] {
-            let has_either = obj.contains_key(old_k) || obj.contains_key(new_k);
-            if has_either {
-                if let Some(s) = obj.get(old_k).and_then(|v| v.as_str()) {
-                    if !s.is_empty() {
-                        old_parts.push(s.to_string());
-                    }
-                }
-                if let Some(s) = obj.get(new_k).and_then(|v| v.as_str()) {
-                    if !s.is_empty() {
-                        new_parts.push(s.to_string());
-                    }
-                }
-                break;
-            }
-        }
-    }
-    (file_path, old_parts.join("\n"), new_parts.join("\n"))
-}
-
-/// Build a ToolUpdate `input` patch from an item/started or
-/// item/completed payload when it carries fileChange `changes[]`.
-/// Returns None when there's nothing diff-shaped to surface.
-fn item_to_tool_update(params: &Value) -> Option<(String, Value)> {
-    let item = params.get("item")?;
-    let id = item
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if id.is_empty() {
-        return None;
-    }
-    let changes = item.get("changes")?;
-    let (path, old, new) = extract_diff_from_changes(changes);
-    if path.is_empty() && old.is_empty() && new.is_empty() {
-        return None;
-    }
-    let mut patch = serde_json::Map::new();
-    if !path.is_empty() {
-        patch.insert("file_path".into(), Value::String(path));
-    }
-    if !old.is_empty() {
-        patch.insert("old_string".into(), Value::String(old));
-    }
-    if !new.is_empty() {
-        patch.insert("new_string".into(), Value::String(new));
-    }
-    Some((id, Value::Object(patch)))
-}
-
-fn item_to_tool_end(params: &Value) -> Option<(String, String, bool)> {
-    let item = params.get("item")?;
-    let id = item
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if id.is_empty() {
-        return None;
-    }
-    let kind = item
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .or_else(|| item.get("type").and_then(|v| v.as_str()))
-        .or_else(|| item.get("itemType").and_then(|v| v.as_str()))
-        .unwrap_or("");
-    if !is_tool_kind(kind) {
-        return None;
-    }
-    let status = item
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("completed");
-    let exit_failed = item
-        .get("exitCode")
-        .and_then(|v| v.as_i64())
-        .is_some_and(|code| code != 0);
-    let is_error = matches!(status, "failed" | "error" | "declined") || exit_failed;
-    let output = item
-        .get("aggregatedOutput")
-        .and_then(|v| v.as_str())
-        .map(String::from)
-        .or_else(|| {
-            item.get("output")
-                .and_then(|v| v.as_str())
-                .map(String::from)
-        })
-        .or_else(|| {
-            // An MCP call's `result` (or `error`) is an object, not text.
-            item.get("result")
-                .or_else(|| item.get("error"))
-                .filter(|v| !v.is_null())
-                .map(|v| match v.as_str() {
-                    Some(text) => text.to_string(),
-                    None => v.to_string(),
-                })
-        })
-        .or_else(|| {
-            item.get("content")
-                .and_then(|v| v.as_str())
-                .map(String::from)
-        })
-        .unwrap_or_default();
-    Some((id, output, is_error))
-}
-
-/// The reply to one of the app-server's approval requests. Each method has
-/// its own vocabulary (codex app-server protocol schema): the V2 command and
-/// file-change approvals take `accept`/`decline` and reject anything else
-/// ("unknown variant `approved`"), so the approved command never ran; the
-/// permissions approval grants a profile; only the legacy
-/// `execCommandApproval`/`applyPatchApproval` take `approved`/`denied`.
-fn approval_response(method: &str, params: &Value, approved: bool) -> Value {
-    match method {
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            json!({ "decision": if approved { "accept" } else { "decline" } })
-        }
-        // Grant exactly what was asked for, for this turn; deny = grant nothing.
-        "item/permissions/requestApproval" => {
-            if approved {
-                let requested = params.get("permissions").cloned().unwrap_or(json!({}));
-                json!({ "permissions": requested, "scope": "turn" })
+        if let Some(h) = &self.handler {
+            let approved = h(request.tool_name, request.input).await;
+            return Ok(if approved {
+                PromptAnswer::allow()
             } else {
-                json!({ "permissions": {} })
-            }
+                declined
+            });
         }
-        _ => json!({ "decision": if approved { "approved" } else { "denied" } }),
+        tracing::warn!(
+            target: "codex.approval",
+            "auto-denied approval for {} — no permission_handler wired",
+            request.tool_name
+        );
+        Ok(declined)
+    }
+
+    /// The request that carries it is still decided like any other: asked,
+    /// or allowed in a bypass mode. This only leaves a trace in the log.
+    fn mode_change(&self, change: ModeChange) {
+        tracing::debug!(
+            target: "codex.approval",
+            via = %change.via,
+            requested = ?change.requested,
+            "codex asked to widen its permissions"
+        );
     }
 }
 
