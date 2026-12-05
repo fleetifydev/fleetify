@@ -153,7 +153,7 @@ export function runTauriDev({ label, argv, configs = [], cargoArgs = [] }) {
   console.log(`  VITE_PORT=${vitePort}`);
   console.log(`  FLEETIFY_BACKEND_PORT=${backendPort}`);
   console.log(`  FLEETIFY_HOME=${fleetifyHome}`);
-  console.log(`  FLEETIFY_NOAUTH=${env.FLEETIFY_NOAUTH}`);
+  console.log(`  sign-in: ${env.FLEETIFY_NOAUTH === '1' ? 'off (FLEETIFY_NOAUTH=1)' : 'on'}`);
 
   const args = ['tauri', 'dev', '--config', writeDevUrlConfig(padded, vitePort)];
   for (const config of configs) args.push('--config', config);
