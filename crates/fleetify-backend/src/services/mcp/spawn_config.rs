@@ -282,6 +282,17 @@ impl ServerEntry {
     }
 }
 
+/// The MCP map of an agent that runs on a server: the attached servers in
+/// `servers`, each reached through the tunnel at `base`
+/// ([`ServerEntry::via`]). Nothing from the user's registry and no
+/// built-in sidecar: their commands and loopback URLs are this machine's.
+pub fn servers_via(servers: &[ServerEntry], base: &str) -> BTreeMap<String, Value> {
+    servers
+        .iter()
+        .map(|server| (server.name(), server.via(base).config()))
+        .collect()
+}
+
 /// The MCP entries of the servers attached to session `session_id`: each
 /// one's endpoint on this backend and its token
 /// ([`attachments::server_token`](crate::services::remote::attachments::server_token)),

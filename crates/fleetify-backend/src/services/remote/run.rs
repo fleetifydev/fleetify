@@ -66,6 +66,16 @@ pub struct RunContext {
     pub lease: Lease,
 }
 
+impl RunContext {
+    /// The tunnel's address on the server, `http://127.0.0.1:<port>`, when
+    /// the forward is open: what Fleetify's MCP entries for the agent there
+    /// point at.
+    pub fn tunnel_base(&self) -> Option<String> {
+        self.tunnel_port
+            .map(|port| format!("http://127.0.0.1:{port}"))
+    }
+}
+
 struct Entry {
     ctx: Arc<RunContext>,
     runs: Vec<AgentRun>,

@@ -81,15 +81,22 @@ impl TurnServers {
 }
 
 /// The servers attached to `session` that this turn's agent gets tools
-/// for, read once per turn: none for the Fleet session or a container
-/// turn, whose agents get no server tools. A list that can't be read counts
-/// as none.
+/// for, read once per turn: none for the Fleet session, a container turn,
+/// or a CLI agent on a server without the tunnel, whose agents get no
+/// server tools. A list that can't be read counts as none.
 async fn attached_servers_for_turn(
     pool: &sqlx::SqlitePool,
     session: &Session,
     in_container: bool,
 ) -> Vec<AttachedServer> {
     if in_container || session.is_fleet() {
+        return Vec::new();
+    }
+    // A CLI agent on a server reaches the servers' tools only through the
+    // tunnel: without one it gets none, and isn't told about them.
+    if crate::services::remote::run::current(&session.id)
+        .is_some_and(|run| run.profile.is_some() && run.tunnel_port.is_none())
+    {
         return Vec::new();
     }
     match crate::services::remote::attachments::load_for_session(

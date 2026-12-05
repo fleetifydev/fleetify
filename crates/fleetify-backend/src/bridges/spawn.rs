@@ -1,8 +1,10 @@
 //! The step a CLI bridge takes before it spawns its agent: where the turn
-//! runs, and what must hold before a container turn is worth starting.
+//! runs, what must hold before a container turn is worth starting, and the
+//! context of a turn on a server.
 
 use crate::services::container::spawn::Preflight;
 use crate::services::exec_target::{self, ExecTarget};
+use crate::services::remote::run::RunContext;
 
 /// Where a turn runs and what its container needs.
 pub(crate) struct SpawnPlan {
@@ -33,6 +35,40 @@ pub(crate) fn locate(project_path: &str, provider_id: &str) -> anyhow::Result<(E
     }
     let in_container = matches!(target, ExecTarget::Container { .. });
     Ok((target, in_container))
+}
+
+/// The context of `provider_id`'s turn on a server, when `target` is one,
+/// and the agent's binary there. The turn's check registered it
+/// (`engine::remote_turn`), and it has to name the marker's server, folder
+/// and agent: a marker alone runs nothing, and a context that doesn't
+/// match fails with [`NOT_READY`](crate::services::remote::run::NOT_READY).
+pub(crate) fn server_context(
+    session_id: &str,
+    target: &ExecTarget,
+    provider_id: &str,
+) -> anyhow::Result<Option<(std::sync::Arc<RunContext>, String)>> {
+    let ExecTarget::Ssh {
+        connection_id,
+        workdir,
+    } = target
+    else {
+        return Ok(None);
+    };
+    // The home is where the run's files are staged: a check that gave none
+    // isn't one to start on.
+    let ctx = crate::services::remote::run::current(session_id).filter(|ctx| {
+        ctx.connection.id == *connection_id
+            && ctx.workdir == *workdir
+            && ctx.profile.is_some_and(|p| p.provider_id == provider_id)
+            && ctx.home.starts_with('/')
+    });
+    let Some(ctx) = ctx else {
+        anyhow::bail!(crate::services::remote::run::NOT_READY);
+    };
+    let Some(program) = ctx.binary.clone().filter(|b| !b.is_empty()) else {
+        anyhow::bail!(crate::services::remote::run::NOT_READY);
+    };
+    Ok(Some((ctx, program)))
 }
 
 /// [`locate`], then everything that must hold before a container turn is
