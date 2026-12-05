@@ -50,8 +50,19 @@ fn agent_request_id(params: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// What the person is shown for an approval: the command and its folder,
-/// the permissions asked for, or the params when nothing narrower says.
+/// The extra sandbox access one command asks for (`additionalPermissions`).
+/// A profile whose every field is null asks for nothing more.
+fn extra_permissions(params: &Value) -> Option<&Value> {
+    params.get("additionalPermissions").filter(|p| match p {
+        Value::Null => false,
+        Value::Object(fields) => fields.values().any(|v| !v.is_null()),
+        _ => true,
+    })
+}
+
+/// What the person is shown for an approval: the command, its folder and
+/// any extra permissions it asks for, the permissions asked for, or the
+/// params when nothing narrower says.
 fn summary_of(method: &str, params: &Value) -> String {
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default();
     match method {
@@ -68,10 +79,26 @@ fn summary_of(method: &str, params: &Value) -> String {
             if command.is_empty() {
                 return pretty(params);
             }
-            match params.get("cwd").and_then(Value::as_str) {
+            let mut summary = match params.get("cwd").and_then(Value::as_str) {
                 Some(cwd) if !cwd.is_empty() => format!("{command}\nin {cwd}"),
                 _ => command,
+            };
+            if let Some(extra) = extra_permissions(params) {
+                // Only the fields that ask for something.
+                let asked = match extra {
+                    Value::Object(fields) => Value::Object(
+                        fields
+                            .iter()
+                            .filter(|(_, v)| !v.is_null())
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect(),
+                    ),
+                    other => other.clone(),
+                };
+                summary.push_str("\nwith extra permissions: ");
+                summary.push_str(&serde_json::to_string(&asked).unwrap_or_default());
             }
+            summary
         }
         "item/permissions/requestApproval" => match params.get("permissions") {
             Some(p) if !p.is_null() => pretty(p),
@@ -114,12 +141,7 @@ pub fn mode_changes(method: &str, params: &Value) -> Vec<ModeChange> {
             params.get("permissions").cloned().unwrap_or(Value::Null),
         ));
     }
-    // A profile whose every field is null asks for nothing more.
-    if let Some(extra) = params.get("additionalPermissions").filter(|p| match p {
-        Value::Null => false,
-        Value::Object(fields) => fields.values().any(|v| !v.is_null()),
-        _ => true,
-    }) {
+    if let Some(extra) = extra_permissions(params) {
         out.push(change(None, "additionalPermissions", extra.clone()));
     }
     if let Some(root) = params
