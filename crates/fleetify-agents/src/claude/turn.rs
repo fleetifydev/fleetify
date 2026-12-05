@@ -71,6 +71,7 @@ pub async fn pump<R: AsyncRead + Unpin>(
     let mut decoder = StreamJsonDecoder::new();
     let mut logged_ttf = false;
     let mut reached_eof = false;
+    let mut observed_result = false;
     loop {
         let raw = match lines.next_line().await {
             Ok(Some(raw)) => raw,
@@ -117,7 +118,10 @@ pub async fn pump<R: AsyncRead + Unpin>(
                 break;
             }
         }
-        if let Some(control) = control {
+        // `result` is the last message the hook observes: what follows it
+        // before stdout closes is still read, but not passed on.
+        if let Some(control) = control.filter(|_| !observed_result) {
+            observed_result = event.get("type").and_then(Value::as_str) == Some("result");
             control.hook.observe(&event, control.input).await;
         }
     }

@@ -80,8 +80,8 @@ pub trait ControlHook: Send + Sync {
     async fn handle(&self, message: &Value, input: &ClaudeInput);
 
     /// One message the core driver read, after it sent the events the
-    /// message means; the turn's `result` is the last. Does nothing unless
-    /// the host needs it.
+    /// message means; the turn's `result` is the last, and messages after it
+    /// aren't passed on. Does nothing unless the host needs it.
     async fn observe(&self, _message: &Value, _input: &ClaudeInput) {}
 }
 
