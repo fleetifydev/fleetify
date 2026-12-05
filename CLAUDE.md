@@ -116,7 +116,7 @@ docs/                      # ARCHITECTURE.md, RUNNING.md, INSTALL.md, ANALYTICS.
 Fleet's orchestration, personas, prompt enhancer and auto routing are not part of this repository. The backend reaches them only through the `FleetIntelligence` trait (`crates/fleetify-backend/src/intelligence.rs`); this repository's build runs `BasicIntelligence` (`intelligence/basic.rs`), which offers none of them, and `fleetify_app_lib::run(intelligence)` lets another build pass its own.
 
 - A new capability the backend asks of Fleet is a trait method with a `BasicIntelligence` fallback that does nothing or answers "not available".
-- `GET /api/features` (`services/features.rs`) says what the running build offers, and the UI hides the rest with `useServerFeature("<key>")` (`ui/src/lib/features/server-features.ts`): a new Fleet surface gets a feature key and a gate.
+- `GET /api/features` (`services/features.rs`) says what the running build offers, and the UI hides the rest with `useServerFeature("<key>")` (`ui/src/lib/features/server-features.ts`): a new Fleet surface gets a feature key and a gate. The gate hides a surface only on an explicit `false`: until the answer comes, when the request fails, and for a key the answer leaves out, the feature counts as present.
 - Code and comments here describe Fleet neutrally and never depend on a particular implementation.
 
 ---
