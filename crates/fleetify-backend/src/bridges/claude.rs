@@ -22,10 +22,39 @@ use fleetify_agents::claude::stderr_log_preview;
 // Only the stderr-flood test reads it, and that test runs on Unix only.
 #[cfg(all(test, unix))]
 use fleetify_agents::claude::STDERR_KEEP;
-pub use fleetify_agents::claude::{parse_event, sign_in_failure, ParseState};
+pub use fleetify_agents::claude::{parse_event, sign_in_failure};
 use fleetify_agents::claude::{pump, read_stderr_capped, report_failed_exit, ArgsBuilder};
 
 use super::BridgeEvent;
+
+/// The shared driver's parse state, priced with the desktop's table: a
+/// `result` that reports a cost of 0 is priced by
+/// `services::pricing::calculate_cost`, as `ParseState::new` did before the
+/// parser moved. [`parse_event`] takes it through `DerefMut`.
+pub struct ParseState(fleetify_agents::claude::ParseState);
+
+impl ParseState {
+    pub fn new(our_session_id: impl Into<String>) -> Self {
+        Self(
+            fleetify_agents::claude::ParseState::new(our_session_id)
+                .with_price(crate::services::pricing::calculate_cost),
+        )
+    }
+}
+
+impl std::ops::Deref for ParseState {
+    type Target = fleetify_agents::claude::ParseState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ParseState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 /// Self-heal an orphaned resume target in a built `claude` argv: replace the
 /// `--resume <id>` pair with a single `--continue`. `--continue` resumes the
@@ -809,8 +838,7 @@ impl ClaudeBridge {
             // CLI that writes more than a pipe buffer there blocks on the
             // full pipe, never closes stdout, and the turn hangs.
             let stderr_task = stderr.map(|pipe| tokio::spawn(read_stderr_capped(pipe)));
-            let mut st =
-                ParseState::new(our_id).with_price(crate::services::pricing::calculate_cost);
+            let mut st = ParseState::new(our_id);
             let reached_eof = pump(stdout, &mut st, &tx, &aborted, spawn_t, None).await;
             // Take the child out rather than waiting under the lock, which
             // `abort` needs. If we stopped reading before EOF (Stop, a read
