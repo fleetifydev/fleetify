@@ -45,7 +45,7 @@ rand = "0.8"
 parking_lot = "0.12"
 # Used by the Gemini bridge to resolve the `gemini` binary explicitly on
 # Windows (where PATH resolution for .cmd wrappers via Command differs).
-which = "6"
+which = "8"
 # `agentic::executor` uses walkdir + glob for grep / glob tool impls — pure
 # Rust, no external `rg` / `find` shellout, so the agent works on a clean
 # Windows install without a unix toolchain.
