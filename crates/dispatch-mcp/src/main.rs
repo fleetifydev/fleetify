@@ -94,6 +94,8 @@ fn tools_list() -> Value {
                     "model":           { "type": "string", "description": "Model hint, e.g. \"opus 4.8\" — canonicalised server-side. Omit for the provider's default model." },
                     "permission_mode": { "type": "string", "description": "The permission mode: the provider's own mode id, or plain words (\"ask\", \"accept edits\", \"plan\", \"full auto\") that take that provider's mode for them, e.g. \"full auto\" is always-proceed on antigravity-cli and yolo on kimi-code. A provider with no mode for the words starts in its default. Omit for the default. Clamped to your own level." },
                     "agent_template":  { "type": "string", "description": "Optional builtin template id, e.g. \"reverse_engineering\"." },
+                    "server":          { "type": "string", "description": "Optional: the name of one of the user's saved servers (Settings → Remote). With mode \"run\" the agent runs on that server and project_path is an absolute folder there; with mode \"attach\" it runs here in project_path and gets that server's tools. Omit to work on this machine." },
+                    "mode":            { "type": "string", "description": "\"run\" or \"attach\", only with server. Omit for the server's own default." },
                     "use_worktree":    { "type": "boolean", "description": "Git worktree isolation. Default false (work directly in the folder); set true only when isolation is explicitly needed." }
                 },
                 "required": ["project_path"]
@@ -219,6 +221,8 @@ async fn spawn_agent(args: Value) -> Result<Value, String> {
         "agent_template",
         "task",
         "use_worktree",
+        "server",
+        "mode",
     ] {
         if let Some(v) = args.get(key) {
             body.insert(key.into(), v.clone());
