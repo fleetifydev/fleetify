@@ -308,6 +308,7 @@ pub(crate) async fn prepare(
             tunnel_port,
             forwarded_env,
             lease,
+            windows: None,
         },
         scope,
     );

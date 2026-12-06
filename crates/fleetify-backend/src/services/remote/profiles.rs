@@ -35,6 +35,12 @@ pub struct RemoteProfile {
     /// on the agent's stdio.
     pub asks_over_tunnel: bool,
     pub support: RemoteSupport,
+    /// What installs the agent on a Windows server, run in PowerShell in
+    /// the install terminal; none where Fleetify knows no install there.
+    pub install_ps: Option<&'static str>,
+    /// The agent needs Git for Windows' `bash.exe` on a Windows server
+    /// (Claude Code runs its shell commands in it).
+    pub needs_git_bash: bool,
 }
 
 impl RemoteProfile {
@@ -61,6 +67,8 @@ const PROFILES: &[RemoteProfile] = &[
         login_forward: None,
         asks_over_tunnel: true,
         support: RemoteSupport::Supported,
+        install_ps: Some("irm https://claude.ai/install.ps1 | iex"),
+        needs_git_bash: true,
     },
     RemoteProfile {
         provider_id: "codex-cli",
@@ -70,6 +78,8 @@ const PROFILES: &[RemoteProfile] = &[
         login_forward: Some(1455),
         asks_over_tunnel: false,
         support: RemoteSupport::Supported,
+        install_ps: Some("npm install -g @openai/codex"),
+        needs_git_bash: false,
     },
     RemoteProfile {
         provider_id: "antigravity-cli",
@@ -78,6 +88,8 @@ const PROFILES: &[RemoteProfile] = &[
         login_forward: None,
         asks_over_tunnel: false,
         support: RemoteSupport::Unsupported(ANTIGRAVITY_REFUSED),
+        install_ps: None,
+        needs_git_bash: false,
     },
     RemoteProfile {
         provider_id: "antigravity-sdk",
@@ -86,6 +98,8 @@ const PROFILES: &[RemoteProfile] = &[
         login_forward: None,
         asks_over_tunnel: false,
         support: RemoteSupport::Unsupported(ANTIGRAVITY_REFUSED),
+        install_ps: None,
+        needs_git_bash: false,
     },
 ];
 

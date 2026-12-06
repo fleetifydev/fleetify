@@ -19,6 +19,12 @@
 //! A server where the job can't be assigned (a parent job that forbids
 //! nesting) records `job=0`; the kill script then also runs `taskkill /T`
 //! on the body, and the watchdog terminates the body alone.
+//!
+//! An agent starts under the same launcher ([`agent_script`]): the
+//! channel's own streams, and its env handed to `CreateProcessW`. Its
+//! tether runs [`watchdog_script`], which ends the run at EOF the way the
+//! kill script does. A terminal's sign-in or install is a PowerShell body
+//! of its own ([`terminal_script`]).
 
 use std::fmt::Write as _;
 
@@ -521,3 +527,103 @@ try{
 }
 Fl-Done 0
 "#;
+
+/// The launch script of agent run `run_id`, uploaded as `<run_id>.ps1` and
+/// run with [`super::run_line`] on the agent's ssh. It starts `program`
+/// with `cmdline` (the whole command line, [`super::cmdline`]) in `workdir`
+/// under the launcher, in a job of its own, with `envs` over the session's
+/// environment: the secrets among them reach the agent through
+/// `CreateProcessW` alone, never a command line. The agent's stdin, stdout
+/// and stderr are the channel's; the script prints nothing and never reads
+/// stdin. It writes `<run_id>.pid`, waits for the agent, removes the run's
+/// files and exits with the agent's status. A folder that isn't there
+/// exits 125 with the run's files removed. None for a run id that isn't
+/// plain, an env name that can't be one, or a NUL in any value.
+pub fn agent_script(
+    run_id: &str,
+    program: &str,
+    cmdline: &str,
+    workdir: &str,
+    envs: &[(String, String)],
+) -> Option<String> {
+    if !plain_name(run_id) {
+        return None;
+    }
+    let mut pairs = Vec::with_capacity(envs.len());
+    for (name, value) in envs {
+        if name.is_empty() || name.contains('=') {
+            return None;
+        }
+        pairs.push(ps_str(&format!("{name}={value}"))?);
+    }
+    let head = AGENT_HEAD
+        .replace("{run}", RUN_DIR)
+        .replace("{id}", run_id)
+        .replace("{workdir}", &ps_str(workdir)?);
+    let rest = AGENT_REST
+        .replace("{program}", &ps_str(program)?)
+        .replace("{cmdline}", &ps_str(cmdline)?)
+        .replace("{envs}", &pairs.join(","));
+    Some(format!("{PRELUDE}{head}{}{rest}", loader()))
+}
+
+/// [`agent_script`] after the prelude, before the loader: `{run}`, `{id}`
+/// and `{workdir}` are filled in.
+const AGENT_HEAD: &str = r"$fl_d=Join-Path $env:USERPROFILE '{run}'
+$fl_id='{id}'
+$fl_w={workdir}
+function Fl-Clear{try{Get-ChildItem -LiteralPath $fl_d -Filter ($fl_id+'.*') -Force -ErrorAction SilentlyContinue|Remove-Item -Force -ErrorAction SilentlyContinue}catch{}}
+if(-not [IO.Directory]::Exists($fl_w)){Fl-Clear;Fl-Done 125}
+";
+
+/// [`agent_script`] after the loader: `{program}`, `{cmdline}` and
+/// `{envs}` are filled in.
+const AGENT_REST: &str = r"$fl_rc=[FleetifyLaunch]::Agent({program},{cmdline},$fl_w,[string[]]@({envs}),(Join-Path $fl_d ($fl_id+'.pid')))
+Fl-Clear
+Fl-Done $fl_rc
+";
+
+/// The watchdog of agent run `run_id`, uploaded as `<run_id>.dog.ps1` and
+/// run with [`super::run_line`] at once on a second ssh channel, the
+/// tether. It waits up to 10 s for the agent's pidfile (none: the agent
+/// never started, and it exits), then reads its stdin to EOF; this side
+/// keeps that stdin open and never writes to it. At EOF (the tether's ssh
+/// was killed, or the connection dropped) it runs [`kill_script`]'s logic:
+/// the launcher ends, and its job with every process the agent started. It
+/// prints nothing. None for a run id that isn't plain.
+pub fn watchdog_script(run_id: &str) -> Option<String> {
+    plain_name(run_id).then(|| {
+        let wait = WATCHDOG_REST
+            .replace("{run}", RUN_DIR)
+            .replace("{id}", run_id);
+        let kill = KILL_REST.replace("{run}", RUN_DIR).replace("{id}", run_id);
+        format!("{PRELUDE}{wait}{kill}")
+    })
+}
+
+/// [`watchdog_script`] after the prelude, before the kill: `{run}` and
+/// `{id}` are filled in.
+const WATCHDOG_REST: &str = r"$ErrorActionPreference='Continue'
+$fl_w=Join-Path (Join-Path $env:USERPROFILE '{run}') ('{id}'+'.pid')
+$fl_n=0
+while($fl_n -lt 10){
+	try{if((New-Object IO.FileInfo $fl_w).Length -gt 0){break}}catch{}
+	Start-Sleep -Seconds 1
+	$fl_n++
+}
+$fl_up=$false
+try{$fl_up=(New-Object IO.FileInfo $fl_w).Length -gt 0}catch{}
+if(-not $fl_up){Fl-Done 0}
+try{$fl_s=[Console]::OpenStandardInput();$fl_b=New-Object byte[] 256;while($fl_s.Read($fl_b,0,256) -gt 0){}}catch{}
+";
+
+/// What a terminal on a Windows server runs (a sign-in, an install),
+/// uploaded as `<run_id>.ps1` and run with [`super::run_line`] on the
+/// terminal's ssh: `body`, a PowerShell script, after [`BODY_PRELUDE`],
+/// then an exit with `$global:fl_rc` unless the body exits itself. The run
+/// bootstrap deletes the file before it runs it. None for a run id that
+/// isn't plain, or a NUL in the body.
+pub fn terminal_script(run_id: &str, body: &str) -> Option<String> {
+    (plain_name(run_id) && !body.contains('\0'))
+        .then(|| format!("{BODY_PRELUDE}{body}\nFl-Done ([int]$global:fl_rc)\n"))
+}

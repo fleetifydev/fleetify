@@ -26,6 +26,12 @@
 //! When that can't reach the server, the run is noted as a pending kill
 //! ([`super::run`]), finished before the next launch on that server and
 //! whenever the connection comes back.
+//!
+//! A Windows server ([`shell_of`]) gets the same files and the same two
+//! channels, in PowerShell ([`win::launch`]): `<run_id>.ps1` starts the
+//! agent as a program, never through cmd, in a job object that ends every
+//! process it started; `<run_id>.dog.ps1` is the watchdog. Both files are
+//! owner-only, and the run bootstrap deletes each before it runs it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,19 +40,23 @@ use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
 use super::errors::RemoteError;
-use super::exec::{kill_script, upload, GROUP_START, KILL_WAIT, RUN_DIR};
+use super::exec::{kill_call, kill_script, upload, GROUP_START, KILL_WAIT, RUN_DIR};
 use super::manager::{Lease, RemoteManager};
-use super::platform::Shell;
+use super::model::is_absolute_remote_path;
+use super::platform::{shell_of, Shell};
 use super::ssh_cmd::sh_quote;
+use super::win;
 
 /// Longest the upload of one of a run's files may take.
 const UPLOAD_WAIT: Duration = Duration::from_secs(30);
 /// The names a run's own scripts and pidfile take, which a staged file
 /// can't.
 const RESERVED: &[&str] = &["sh", "pid", "dog.sh", "in"];
+/// The names a run's own files take on a Windows server.
+const WIN_RESERVED: &[&str] = &["ps1", "dog.ps1", "pid"];
 
 /// What to run on the server, and how. `envs` and `files` may hold
-/// secrets: they travel only inside 0600 files.
+/// secrets: they travel only inside 0600 (on Windows, owner-only) files.
 pub struct AgentLaunch<'a> {
     /// The run's id ([`new_run_id`]), which names its files.
     pub run_id: &'a str,
@@ -56,7 +66,8 @@ pub struct AgentLaunch<'a> {
     pub envs: &'a [(String, String)],
     /// The absolute folder on the server the agent runs in.
     pub workdir: &'a str,
-    /// The login `PATH` to export, when the server gave one.
+    /// The login `PATH` to export, when the server gave one. A Windows
+    /// server sets none: the session's own is current.
     pub path: Option<&'a str>,
     /// `(name, bytes)`: staged as `<run_id>.<name>` ([`staged_path`]).
     pub files: Vec<(&'static str, Vec<u8>)>,
@@ -67,8 +78,12 @@ pub fn new_run_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Where file `name` of run `run_id` is staged, under the server's `home`.
+/// Where file `name` of run `run_id` is staged, under the server's `home`:
+/// with backslashes under a Windows home (a drive path).
 pub fn staged_path(home: &str, run_id: &str, name: &str) -> String {
+    if win::paths::is_drive_path(home) {
+        return win::paths::join(home, &format!("{}\\{run_id}.{name}", win::RUN_DIR));
+    }
     format!("{}/{RUN_DIR}/{run_id}.{name}", home.trim_end_matches('/'))
 }
 
@@ -82,6 +97,8 @@ pub struct AgentRun {
 struct Kill {
     mgr: Arc<RemoteManager>,
     lease: Lease,
+    /// What the kill script is written for.
+    shell: Shell,
     run_id: String,
     /// The watchdog's ssh. Dropping it kills it, which closes the channel
     /// the watchdog reads.
@@ -90,11 +107,12 @@ struct Kill {
 
 impl AgentRun {
     /// Armed from the start: a failed upload still clears what it left.
-    fn armed(mgr: &Arc<RemoteManager>, lease: &Lease, run_id: &str) -> Self {
+    fn armed(mgr: &Arc<RemoteManager>, lease: &Lease, shell: Shell, run_id: &str) -> Self {
         Self {
             kill: Some(Kill {
                 mgr: Arc::clone(mgr),
                 lease: lease.another(),
+                shell,
                 run_id: run_id.to_owned(),
                 tether: None,
             }),
@@ -120,16 +138,15 @@ impl AgentRun {
         let Kill {
             mgr,
             lease,
+            shell,
             run_id,
             tether,
         } = self.kill.take()?;
         drop(tether);
         let runtime = tokio::runtime::Handle::try_current().ok()?;
-        let script = kill_script(&run_id);
+        let (cmd, script) = kill_call(shell, &run_id);
         Some(runtime.spawn(async move {
-            let stopped = mgr
-                .run_quiet(&lease, "sh -s", Some(script.into_bytes()), KILL_WAIT)
-                .await;
+            let stopped = mgr.run_quiet(&lease, &cmd, Some(script), KILL_WAIT).await;
             let failed = match &stopped {
                 Ok(out) => out.ssh_failed(),
                 Err(_) => true,
@@ -154,50 +171,82 @@ impl Drop for AgentRun {
 
 /// Stages `launch` on the lease's server and starts its watchdog: the
 /// agent's ssh, not spawned yet (stdin, stdout and stderr piped, killed
-/// when dropped), and the run that stops it.
+/// when dropped), and the run that stops it. On a Windows server
+/// `launch.program` and `launch.args` are what starts there already
+/// (`run::spawn_agent` rewrote them).
 pub async fn start(
     mgr: &Arc<RemoteManager>,
     lease: &Lease,
     launch: AgentLaunch<'_>,
 ) -> Result<(Command, AgentRun), RemoteError> {
     check(&launch)?;
+    let shell = shell_of(mgr, lease).await?;
+    check_for(shell, &launch)?;
     let run_id = launch.run_id.to_owned();
-    let mut run = AgentRun::armed(mgr, lease, &run_id);
-    let script = launch_script(&launch);
+    let (dog_name, dog, script_name, script) = match shell {
+        Shell::Posix => (
+            format!("{run_id}.dog.sh"),
+            format!(
+                "fl_d=\"$HOME/{RUN_DIR}\" fl_id={}\n{WATCHDOG}{}",
+                sh_quote(&run_id),
+                kill_script(&run_id)
+            ),
+            format!("{run_id}.sh"),
+            launch_script(&launch),
+        ),
+        Shell::Windows(_) => {
+            let args: Vec<&str> = launch.args.iter().map(String::as_str).collect();
+            let cmdline = win::cmdline(launch.program, &args);
+            let script = win::launch::agent_script(
+                &run_id,
+                launch.program,
+                &cmdline,
+                launch.workdir,
+                launch.envs,
+            )
+            .ok_or_else(|| cant_start("a value can't be carried to the server"))?;
+            let dog = win::launch::watchdog_script(&run_id)
+                .ok_or_else(|| cant_start("the run's id isn't plain"))?;
+            (
+                format!("{run_id}.dog.ps1"),
+                dog,
+                format!("{run_id}.ps1"),
+                script,
+            )
+        }
+    };
+    // Armed before the first upload: a failed one still clears what it left.
+    let mut run = AgentRun::armed(mgr, lease, shell, &run_id);
     for (name, bytes) in launch.files {
         let name = format!("{run_id}.{name}");
-        upload(mgr, lease, Shell::Posix, &name, bytes, UPLOAD_WAIT).await?;
+        upload(mgr, lease, shell, &name, bytes, UPLOAD_WAIT).await?;
     }
-    let dog = format!(
-        "fl_d=\"$HOME/{RUN_DIR}\" fl_id={}\n{WATCHDOG}{}",
-        sh_quote(&run_id),
-        kill_script(&run_id)
-    );
-    let dog_name = format!("{run_id}.dog.sh");
+    upload(mgr, lease, shell, &dog_name, dog.into_bytes(), UPLOAD_WAIT).await?;
     upload(
         mgr,
         lease,
-        Shell::Posix,
-        &dog_name,
-        dog.into_bytes(),
-        UPLOAD_WAIT,
-    )
-    .await?;
-    let script_name = format!("{run_id}.sh");
-    upload(
-        mgr,
-        lease,
-        Shell::Posix,
+        shell,
         &script_name,
         script.into_bytes(),
         UPLOAD_WAIT,
     )
     .await?;
-    let tether = mgr
-        .spawn(lease, &format!("exec /bin/sh ~/{RUN_DIR}/{dog_name}"))
-        .await?;
+    let (tether_line, agent_line) = match shell {
+        Shell::Posix => (
+            format!("exec /bin/sh ~/{RUN_DIR}/{dog_name}"),
+            format!("exec /bin/sh ~/{RUN_DIR}/{script_name}"),
+        ),
+        Shell::Windows(login) => {
+            let not_plain = || cant_start("the run's id isn't plain");
+            (
+                win::run_line(login, &format!("{run_id}.dog")).ok_or_else(not_plain)?,
+                win::run_line(login, &run_id).ok_or_else(not_plain)?,
+            )
+        }
+    };
+    let tether = mgr.spawn(lease, &tether_line).await?;
     run.set_tether(tether);
-    let cmd = mgr.agent_command(lease, &format!("exec /bin/sh ~/{RUN_DIR}/{script_name}"));
+    let cmd = mgr.agent_command(lease, &agent_line);
     Ok((cmd, run))
 }
 
@@ -205,7 +254,8 @@ pub async fn start(
 /// (mode 0600), after a line that deletes the script once it starts: what
 /// a terminal there runs (a sign-in, an install). Hands back the command
 /// that runs it. `run_id` must be plain (`[A-Za-z0-9-]`); `body` must
-/// quote what it runs itself.
+/// quote what it runs itself. On a Windows server `body` is PowerShell,
+/// staged owner-only as `<run_id>.ps1` ([`win::launch::terminal_script`]).
 pub async fn stage_script(
     mgr: &Arc<RemoteManager>,
     lease: &Lease,
@@ -216,32 +266,33 @@ pub async fn stage_script(
         && run_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let not_plain =
+        || RemoteError::Io("Couldn't prepare the terminal: its script isn't plain.".into());
     if !plain || body.contains('\0') {
-        return Err(RemoteError::Io(
-            "Couldn't prepare the terminal: its script isn't plain.".into(),
-        ));
+        return Err(not_plain());
+    }
+    let shell = shell_of(mgr, lease).await?;
+    if let Shell::Windows(login) = shell {
+        let script = win::launch::terminal_script(run_id, &body).ok_or_else(not_plain)?;
+        let line = win::run_line(login, run_id).ok_or_else(not_plain)?;
+        let name = format!("{run_id}.ps1");
+        upload(mgr, lease, shell, &name, script.into_bytes(), UPLOAD_WAIT).await?;
+        return Ok(line);
     }
     let script = format!(
         "fl_d=\"$HOME/{RUN_DIR}\" fl_id={}\nrm -f \"$fl_d/$fl_id.sh\"\n{body}",
         sh_quote(run_id)
     );
     let name = format!("{run_id}.sh");
-    upload(
-        mgr,
-        lease,
-        Shell::Posix,
-        &name,
-        script.into_bytes(),
-        UPLOAD_WAIT,
-    )
-    .await?;
+    upload(mgr, lease, shell, &name, script.into_bytes(), UPLOAD_WAIT).await?;
     Ok(format!("exec /bin/sh ~/{RUN_DIR}/{name}"))
 }
 
 /// Refuses what the launch script can't carry: a NUL anywhere, an env
 /// name that isn't a plain shell name, a staged file name that isn't a
 /// plain word or is one of the run's own, a relative folder, a program
-/// that would read as an option.
+/// that would read as an option. [`check_for`] then holds the folder to
+/// the server's own kind of path.
 fn check(launch: &AgentLaunch<'_>) -> Result<(), RemoteError> {
     let refuse = |what: &str| {
         Err(RemoteError::Io(format!(
@@ -259,7 +310,7 @@ fn check(launch: &AgentLaunch<'_>) -> Result<(), RemoteError> {
     if launch.program.is_empty() || launch.program.starts_with('-') {
         return refuse("its program isn't a path");
     }
-    if !launch.workdir.starts_with('/') {
+    if !is_absolute_remote_path(launch.workdir) {
         return refuse("its folder isn't an absolute path");
     }
     let mut words = std::iter::once(launch.program)
@@ -286,6 +337,37 @@ fn check(launch: &AgentLaunch<'_>) -> Result<(), RemoteError> {
         }
     }
     Ok(())
+}
+
+/// What [`check`] can't know before the server's shell: the folder is a
+/// POSIX path on a POSIX server and a drive path on a Windows one, and on
+/// Windows a staged file's name is one its upload carries (no `_`) and
+/// none of the run's own there.
+fn check_for(shell: Shell, launch: &AgentLaunch<'_>) -> Result<(), RemoteError> {
+    match shell {
+        Shell::Posix if !launch.workdir.starts_with('/') => {
+            Err(cant_start("its folder isn't an absolute path"))
+        }
+        Shell::Posix => Ok(()),
+        Shell::Windows(_) => {
+            if !win::paths::is_drive_path(launch.workdir) {
+                return Err(cant_start("its folder isn't an absolute path"));
+            }
+            let clash = launch
+                .files
+                .iter()
+                .any(|(name, _)| name.contains('_') || WIN_RESERVED.contains(name));
+            if clash {
+                return Err(cant_start("a staged file's name isn't plain"));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The agent can't start, for `what`.
+fn cant_start(what: &str) -> RemoteError {
+    RemoteError::Io(format!("Couldn't start the agent: {what}."))
 }
 
 /// `^[A-Za-z_][A-Za-z0-9_]*$`.

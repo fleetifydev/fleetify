@@ -34,6 +34,9 @@ use super::platform::WinLogin;
 pub const RUN_DIR: &str = ".fleetify\\run";
 /// Where Fleetify keeps its compiled helpers, under the server's home.
 pub const BIN_DIR: &str = ".fleetify\\bin";
+/// Longest command line `CreateProcessW` takes, in UTF-16 units: 32,767
+/// with its closing NUL. The launcher refuses longer ones too.
+pub const CMDLINE_MAX: usize = 32_766;
 
 /// What every line ssh sends starts with; the bootstrap follows.
 const POWERSHELL: &str =

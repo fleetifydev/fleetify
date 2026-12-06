@@ -4,6 +4,7 @@
 
 use crate::services::container::spawn::Preflight;
 use crate::services::exec_target::{self, ExecTarget};
+use crate::services::remote::model::is_absolute_remote_path;
 use crate::services::remote::run::RunContext;
 
 /// Where a turn runs and what its container needs.
@@ -60,7 +61,7 @@ pub(crate) fn server_context(
         ctx.connection.id == *connection_id
             && ctx.workdir == *workdir
             && ctx.profile.is_some_and(|p| p.provider_id == provider_id)
-            && ctx.home.starts_with('/')
+            && is_absolute_remote_path(&ctx.home)
     });
     let Some(ctx) = ctx else {
         anyhow::bail!(crate::services::remote::run::NOT_READY);

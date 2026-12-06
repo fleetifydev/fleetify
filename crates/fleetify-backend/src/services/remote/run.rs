@@ -32,9 +32,11 @@ use super::agent_run::{self, AgentLaunch, AgentRun};
 use super::exec::{kill_call, KILL_WAIT};
 use super::manager::{Lease, RemoteManager};
 use super::model::{Policy, RemoteConnection};
-use super::platform::shell_of;
+use super::platform::{shell_of, WinLogin};
+use super::probe::WinLaunch;
 use super::profiles::RemoteProfile;
 use super::state::{ConnState, RemoteEvent};
+use super::win;
 use crate::services::turn_scope::TurnScope;
 
 /// What a bridge says when it finds no context for its server turn.
@@ -65,6 +67,19 @@ pub struct RunContext {
     /// The API key the agent gets from this machine (§9.4), when any.
     pub forwarded_env: Vec<(String, String)>,
     pub lease: Lease,
+    /// How the agent starts on a Windows server; none on POSIX.
+    pub windows: Option<WinRun>,
+}
+
+/// How an agent starts on a Windows server, from the turn's check: the
+/// shell sshd runs commands through, the agent's program (its `.exe`, or
+/// `node.exe` with the npm shim's script; none when it is neither), and
+/// Git for Windows' `bash.exe`, which Claude Code needs there.
+#[derive(Clone, Debug)]
+pub struct WinRun {
+    pub login: WinLogin,
+    pub launch: Option<WinLaunch>,
+    pub git_bash: Option<String>,
 }
 
 impl RunContext {
@@ -174,7 +189,9 @@ pub fn current(session_id: &str) -> Option<Arc<RunContext>> {
 /// Stages and starts the agent of `session_id`'s turn on its server
 /// ([`agent_run::start`]): its ssh, for the bridge to spawn. The run stops
 /// with the turn. Fails with [`NOT_READY`] when the session has no turn on
-/// a server, or it was stopped.
+/// a server, or it was stopped. On a Windows server the agent starts as
+/// the program the check found ([`windows_launch`]): this is the only
+/// place the bridges' program and arguments are rewritten.
 pub async fn spawn_agent(session_id: &str, launch: AgentLaunch<'_>) -> anyhow::Result<Command> {
     let not_ready = || anyhow::anyhow!(NOT_READY);
     let (ctx, generation) = {
@@ -184,6 +201,19 @@ pub async fn spawn_agent(session_id: &str, launch: AgentLaunch<'_>) -> anyhow::R
             .filter(|e| !e.halted)
             .ok_or_else(not_ready)?;
         (Arc::clone(&entry.ctx), entry.generation)
+    };
+    let (program, args, envs);
+    let launch = match &ctx.windows {
+        None => launch,
+        Some(w) => {
+            (program, args, envs) = windows_launch(&ctx, w, &launch)?;
+            AgentLaunch {
+                program: &program,
+                args: &args,
+                envs: &envs,
+                ..launch
+            }
+        }
     };
     let mgr = RemoteManager::global().ok_or_else(not_ready)?;
     let lease = ctx.lease.another();
@@ -206,6 +236,49 @@ pub async fn spawn_agent(session_id: &str, launch: AgentLaunch<'_>) -> anyhow::R
             Err(not_ready())
         }
     }
+}
+
+/// The program, arguments and env `launch` starts with on a Windows
+/// server: the check's program, with the npm shim's script first among
+/// the arguments when there is one, never cmd; and Git for Windows'
+/// `bash.exe` named for an agent that needs it. Refused when the agent
+/// isn't a program Fleetify knows how to start there (the preflight
+/// normally says so first), or its command line is past Windows' limit.
+fn windows_launch(
+    ctx: &RunContext,
+    w: &WinRun,
+    launch: &AgentLaunch<'_>,
+) -> anyhow::Result<(String, Vec<String>, Vec<(String, String)>)> {
+    let server = &ctx.connection.name;
+    let Some(how) = &w.launch else {
+        let agent = ctx.profile.map_or("the agent", |p| p.label);
+        anyhow::bail!(
+            "Fleetify can't start {agent} on {server}: it isn't installed as a program Fleetify \
+             knows how to start. Reinstall it with its Windows installer or with npm."
+        );
+    };
+    let args: Vec<String> = how
+        .entry
+        .iter()
+        .cloned()
+        .chain(launch.args.iter().cloned())
+        .collect();
+    let mut envs = launch.envs.to_vec();
+    if let Some(bash) = w
+        .git_bash
+        .as_ref()
+        .filter(|_| ctx.profile.is_some_and(|p| p.needs_git_bash))
+    {
+        envs.push(("CLAUDE_CODE_GIT_BASH_PATH".to_owned(), bash.clone()));
+    }
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if win::cmdline(&how.program, &words).encode_utf16().count() > win::CMDLINE_MAX {
+        anyhow::bail!(
+            "The agent's instructions are too long to start it on {server}: Windows allows \
+             32,767 characters on a command line."
+        );
+    }
+    Ok((how.program.clone(), args, envs))
 }
 
 /// Stops the runs of `session_id`'s turn; the turn stays registered.
