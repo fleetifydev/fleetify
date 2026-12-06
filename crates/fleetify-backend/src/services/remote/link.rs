@@ -32,6 +32,8 @@ const POLL: Duration = Duration::from_millis(200);
 const STOP_WAIT: Duration = Duration::from_secs(3);
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// How often a backoff looks whether the connection is still wanted.
+const WANTED_POLL: Duration = Duration::from_secs(1);
 /// What a connection without a master runs to connect, and to stay checked.
 const DIRECT_CHECK: &str = "echo fleetify-ok";
 
@@ -112,9 +114,8 @@ impl Link {
             let outcome = match first.take() {
                 Some(outcome) => outcome,
                 None => {
-                    tokio::select! {
-                        _ = &mut self.stop => return,
-                        () = sleep(backoff) => {}
+                    if !self.back_off(backoff).await {
+                        return;
                     }
                     backoff = (backoff * 2).min(BACKOFF_MAX);
                     match self.begin_reconnect().await {
@@ -192,8 +193,45 @@ impl Link {
         Some(f(entry, &mgr))
     }
 
+    /// Waits `backoff` before a reconnect. False: the link ends, as it was
+    /// told to stop, or the connection stopped being wanted meanwhile (no
+    /// lease holds it, nobody pinned it). That retires the link and leaves
+    /// the connection disconnected, so "will try again" doesn't linger on a
+    /// retry that never comes.
+    async fn back_off(&mut self, backoff: Duration) -> bool {
+        let until = Instant::now() + backoff;
+        loop {
+            if !self.still_wanted().await {
+                return false;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            tokio::select! {
+                _ = &mut self.stop => return false,
+                () = sleep(left.min(WANTED_POLL)) => {}
+            }
+        }
+    }
+
+    /// Whether this link is current and its connection still wanted. One no
+    /// longer wanted is retired and marked disconnected.
+    async fn still_wanted(&self) -> bool {
+        let wanted = self.with_entry(|e, m| {
+            let wanted = e.wanted();
+            if !wanted {
+                // Its own task: nothing awaits what this returns.
+                let _ = e.stop_link(m.next_gen(), &m.events);
+            }
+            wanted
+        });
+        wanted.await.unwrap_or(false)
+    }
+
     /// Announces a reconnect, if the connection is still wanted: the sender
-    /// of its outcome, which callers meanwhile share.
+    /// of its outcome, which callers meanwhile share. One no longer wanted
+    /// is retired and marked disconnected, as in [`back_off`](Self::back_off).
     async fn begin_reconnect(&self) -> Option<watch::Sender<Outcome>> {
         let (outcome, attempt) = watch::channel(None);
         let wanted = self.with_entry(|e, m| {
@@ -201,6 +239,8 @@ impl Link {
             if wanted {
                 e.attempt = Some(attempt);
                 e.set(&m.events, ConnState::Connecting);
+            } else {
+                let _ = e.stop_link(m.next_gen(), &m.events);
             }
             wanted
         });
