@@ -52,9 +52,10 @@ struct SessionQ {
 }
 
 /// Where a request's files are.
+/// The server's files are boxed: they are large, and `Host` carries nothing.
 enum Place {
     Host,
-    Server(ServerFiles),
+    Server(Box<ServerFiles>),
 }
 
 /// Where the files of a request naming `session` are: this machine when
@@ -79,7 +80,7 @@ async fn place(
     }
     server_files::open(&st.auth.pool, &st.remote, &s)
         .await
-        .map(Place::Server)
+        .map(|files| Place::Server(Box::new(files)))
         .map_err(|r| Box::new(refused(r.reason, r.message)))
 }
 

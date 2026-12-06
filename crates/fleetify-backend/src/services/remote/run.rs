@@ -238,6 +238,9 @@ pub async fn spawn_agent(session_id: &str, launch: AgentLaunch<'_>) -> anyhow::R
     }
 }
 
+/// A Windows launch: the program, its arguments, and the env it gets.
+type WinStart = (String, Vec<String>, Vec<(String, String)>);
+
 /// The program, arguments and env `launch` starts with on a Windows
 /// server: the check's program, with the npm shim's script first among
 /// the arguments when there is one, never cmd; and Git for Windows'
@@ -248,7 +251,7 @@ fn windows_launch(
     ctx: &RunContext,
     w: &WinRun,
     launch: &AgentLaunch<'_>,
-) -> anyhow::Result<(String, Vec<String>, Vec<(String, String)>)> {
+) -> anyhow::Result<WinStart> {
     let server = &ctx.connection.name;
     let Some(how) = &w.launch else {
         let agent = ctx.profile.map_or("the agent", |p| p.label);
