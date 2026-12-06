@@ -81,6 +81,14 @@ pub enum Disposition {
 impl Mode {
     /// Dispatch verdict for a tool name under this mode.
     pub fn disposition(&self, tool_name: &str) -> Disposition {
+        // The user's MCP servers' tools (`mcp_tools`): they act outside the
+        // workspace, so the user approves each call below Autonomous.
+        if super::mcp_tools::is_mcp_tool(tool_name) {
+            return match self {
+                Mode::Autonomous => Disposition::AutoAllow,
+                _ => Disposition::Ask,
+            };
+        }
         let is_read = matches!(tool_name, "read_file" | "list_dir" | "grep" | "glob");
         let is_write = matches!(tool_name, "edit_file" | "write_file");
         let is_shell = tool_name == "run_command";
