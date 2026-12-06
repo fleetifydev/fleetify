@@ -370,3 +370,35 @@ answer, and installs only when you choose **Restart to update**.
 
 To stop the checks, turn **Automatic updates** off. Fleetify then checks
 only when you click **Check now**.
+
+## Devices and sign-ins
+
+Separately from both channels, a signed-in app tells your account it is
+signed in, so that you can see it in **Settings → Account → Devices and
+sign-ins** (and on the Devices page of your dashboard) and sign it out
+from another device. It does this whether or not dashboard sync is on:
+it is part of keeping the account secure, not telemetry. The app sends it
+right after you sign in, when it starts, after each token refresh and
+every 15 minutes. The shell code is in
+`src-tauri/src/shell/account_devices.rs`.
+
+Each report is one request to `fleetify.dev`, made with your sign-in, and
+carries:
+
+- the random device id the app keeps in `device.json`;
+- the operating system (`darwin` for macOS, `win32` or `linux`);
+- the version of Fleetify you run;
+- the SHA-256 of the app's refresh token, the value the sign-in server
+  already stores for it (not the token), so it can tell which sign-in to
+  end when you sign this device out;
+- whether the report follows a sign-in you just made.
+
+It never sends your hostname. From the request's IP address, the cloud
+works out an approximate city, region and country and keeps only the
+latest one for the device, not the address. When a new device or
+browser signs in, the account's owner gets an email about it.
+
+When you sign a device out from elsewhere, the cloud ends that device's
+sign-in. The device notices through its next report, its next token
+refresh or, while dashboard sync is on, at once through the sync
+connection, and goes to the sign-in screen.

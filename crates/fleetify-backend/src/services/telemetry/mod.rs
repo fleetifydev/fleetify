@@ -43,4 +43,6 @@ pub use emitters::{
     RoutingFailureKind,
 };
 pub use heartbeat::run_heartbeat_loop;
-pub use ws_client::{run_ws_client_loop, BearerSource};
+pub use ws_client::{
+    run_ws_client_loop, set_signed_out_hook, BearerSource, SignedOutHook, CLOSE_SIGNED_OUT,
+};
