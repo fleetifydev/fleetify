@@ -1,4 +1,5 @@
 import { GitHubIntegrationTile } from "./integrations/github-integration-tile";
+import { GoogleIntegrationTile } from "./integrations/google-integration-tile";
 
 export function IntegrationsSection() {
   return (
@@ -10,6 +11,7 @@ export function IntegrationsSection() {
         Connect external services Fleetify can act on for you.
       </div>
       <GitHubIntegrationTile />
+      <GoogleIntegrationTile />
       {/* Future: GitLabTile, LinearTile, SlackTile, ... */}
     </div>
   );

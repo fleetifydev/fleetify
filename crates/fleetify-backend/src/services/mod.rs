@@ -7,6 +7,7 @@ pub mod brackets;
 pub mod browser;
 pub mod claude_history;
 pub mod cli_sessions;
+pub mod cloud_auth;
 pub mod compactor;
 pub mod dispatch_exec;
 pub mod dispatch_prompts;

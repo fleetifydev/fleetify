@@ -896,15 +896,18 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
                 // shell::auth.get_access_token() lazily per attempt so a
                 // mid-flow refresh is picked up at the next reconnect.
                 // Idles (no bearer, no socket) while cloud sync is off.
-                tauri::async_runtime::spawn(async {
-                    let source: fleetify_backend::services::telemetry::BearerSource =
-                        std::sync::Arc::new(|| {
-                            Box::pin(async {
-                                shell::auth::get_access_token(false).await.and_then(|v| {
-                                    v.get("token").and_then(|t| t.as_str()).map(String::from)
-                                })
+                let source: fleetify_backend::services::telemetry::BearerSource =
+                    std::sync::Arc::new(|| {
+                        Box::pin(async {
+                            shell::auth::get_access_token(false).await.and_then(|v| {
+                                v.get("token").and_then(|t| t.as_str()).map(String::from)
                             })
-                        });
+                        })
+                    });
+                // The backend's own calls to fleetify.dev for the user (the
+                // Google connectors' token exchange) use the same source.
+                fleetify_backend::services::cloud_auth::set_bearer_source(source.clone());
+                tauri::async_runtime::spawn(async move {
                     fleetify_backend::services::telemetry::run_ws_client_loop(source).await;
                 });
             }

@@ -10,7 +10,9 @@
 //!
 //! Only `type: "http"` (Streamable HTTP) servers go through it for now:
 //! `sse`, `ws` and stdio servers keep the direct path. A user can keep a
-//! server off the gateway with `"gateway": false` in its config.
+//! server off the gateway with `"gateway": false` in its config, except a
+//! server signed in through a built-in provider (`auth: {provider}`, such as
+//! the Google connectors): only the gateway holds its credential.
 
 use std::collections::BTreeMap;
 
@@ -18,7 +20,7 @@ use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
 
-use super::registry;
+use super::{auth, google, registry, spawn_config};
 use crate::services::internal_auth;
 
 /// What a session's token signs, before the session id.
@@ -57,14 +59,20 @@ pub fn gateway_url(session_id: &str, server: &str) -> String {
     )
 }
 
+/// The built-in auth provider a server signs in through
+/// (`auth: {provider: "google"}`), if any.
+fn provider(cfg: &Value) -> Option<&str> {
+    cfg.pointer("/auth/provider").and_then(Value::as_str)
+}
+
 /// Whether the server `name` with config `cfg` goes through the gateway: a
 /// Streamable-HTTP server that isn't one of Fleetify's built-ins, whose
-/// config doesn't say `"gateway": false`, and whose name can sit in a URL
-/// path (`[A-Za-z0-9_-]{1,64}`).
+/// config doesn't say `"gateway": false` (a provider's server always does),
+/// and whose name can sit in a URL path (`[A-Za-z0-9_-]{1,64}`).
 pub fn routes_through_gateway(name: &str, cfg: &Value) -> bool {
     cfg.get("type").and_then(Value::as_str) == Some("http")
         && cfg.get("builtin").and_then(Value::as_bool) != Some(true)
-        && cfg.get("gateway").and_then(Value::as_bool) != Some(false)
+        && (provider(cfg).is_some() || cfg.get("gateway").and_then(Value::as_bool) != Some(false))
         && registry::is_valid_server_name(name)
 }
 
@@ -102,4 +110,60 @@ pub fn upstream_config(name: &str) -> Option<Value> {
         return None;
     }
     Some(cfg)
+}
+
+/// `cfg` with the server's current credential in its `headers`, refreshed
+/// first when it is about to expire: a provider's token (only for its own
+/// hosts), or the server's own OAuth sign-in (only for the origin it was
+/// issued for).
+pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
+    match provider(cfg) {
+        Some(google::PROVIDER) => {
+            google::ensure_fresh().await;
+            let mut obj = cfg.as_object().cloned().unwrap_or_default();
+            if let Some(token) = cfg
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(google::token_for)
+            {
+                let mut headers = obj
+                    .get("headers")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                headers.insert(
+                    "Authorization".into(),
+                    Value::String(format!("Bearer {token}")),
+                );
+                obj.insert("headers".into(), Value::Object(headers));
+            }
+            Value::Object(obj)
+        }
+        // A provider this build doesn't know: no credential.
+        Some(_) => cfg.clone(),
+        None => {
+            auth::ensure_fresh(server).await;
+            spawn_config::splice_for_probe(server, cfg)
+        }
+    }
+}
+
+/// Renew the credential after the server refused it. Whether there is a new
+/// one to try.
+pub async fn refresh_after_401(server: &str, cfg: &Value) -> bool {
+    match provider(cfg) {
+        Some(google::PROVIDER) => google::refresh().await.is_ok(),
+        Some(_) => false,
+        None => matches!(auth::refresh(server).await, Ok(true)),
+    }
+}
+
+/// What to tell the user when the server still refuses its credential.
+pub fn sign_in_hint(server: &str, cfg: &Value) -> String {
+    match provider(cfg) {
+        Some(google::PROVIDER) => {
+            format!("{server} needs Google connected again: Settings → Integrations")
+        }
+        _ => format!("{server} needs you to sign in again: Settings → MCP"),
+    }
 }
