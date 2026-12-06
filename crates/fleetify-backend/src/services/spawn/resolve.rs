@@ -151,6 +151,30 @@ pub(super) fn local_project(
     }
 }
 
+/// The 400 a spawn with gaps gets: "spawn spec incomplete; unresolved
+/// fields: " and each gap's field. Only a server spawn's gaps say more: the
+/// saved servers for a `server` gap, and that a run spawn's `project_path`
+/// is a folder on the server. A local spawn's message is unchanged.
+pub fn gaps_message(r: &ResolvedSpawn) -> String {
+    let on_server = r.spec.server.is_some() && r.spec.mode.as_deref() == Some("run");
+    let fields: Vec<String> = r
+        .gaps
+        .iter()
+        .map(|g| match g.field.as_str() {
+            "server" if g.candidates.is_empty() => "server (no saved servers)".to_string(),
+            "server" => format!("server (saved servers: {})", g.candidates.join(", ")),
+            "project_path" if on_server => {
+                "project_path (an absolute folder on the server)".to_string()
+            }
+            _ => g.field.clone(),
+        })
+        .collect();
+    format!(
+        "spawn spec incomplete; unresolved fields: {}",
+        fields.join(", ")
+    )
+}
+
 /// Fallback first task when neither the user nor the staff model supplied
 /// one — a cheap activation turn so the new agent comes alive, introduces
 /// itself, and is ready for follow-up dispatches. Applied by the

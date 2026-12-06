@@ -31,7 +31,9 @@ pub use hints::{
 };
 pub use perm::{resolve_permission, spawn_modes};
 pub use place::{prepare, Placement, SpawnRefusal};
-pub use resolve::{known_project_paths, known_server_folders, resolve, DEFAULT_KICKOFF_TASK};
+pub use resolve::{
+    gaps_message, known_project_paths, known_server_folders, resolve, DEFAULT_KICKOFF_TASK,
+};
 pub use server::{match_server, resolve_for, server_tool, ServerMatch};
 pub use types::{Gap, GapReason, RawSpawn, ResolvedSpawn, SpawnSpec};
 

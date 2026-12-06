@@ -197,6 +197,12 @@ bridge does with it:
   requester). A request without `requested_by` isn't clamped either: the route serves the user's
   own client, and the clamp isn't a boundary against it.
 
+A spawn onto a server in run mode (`server`, with `mode` `run`) also takes that server's policy,
+as a session moved there does: a read-only server keeps the agent in plan mode, and an ask
+server's agent can't skip approvals. The cap applies before the clamp, and it wins over the mode
+Fleet's agents start in. In attach mode the agent keeps its mode, and the server's tools ask by
+the server's policy.
+
 ---
 
 ## Approval prompts and "Always allow"
