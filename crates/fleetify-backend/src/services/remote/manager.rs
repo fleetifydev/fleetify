@@ -483,8 +483,9 @@ impl RemoteManager {
 
     /// A lease on connection `id` while it is connected, asking nothing;
     /// none otherwise. For work on a connection that just came up, such as
-    /// stopping what ran on it before it dropped ([`super::run`]).
-    pub(super) async fn lease_connected(&self, id: &str) -> Option<Lease> {
+    /// stopping what ran on it before it dropped ([`super::run`]), and for
+    /// the Files and Git panels ([`super::workspace`]), which never connect.
+    pub(crate) async fn lease_connected(&self, id: &str) -> Option<Lease> {
         let entries = self.entries.lock().await;
         let entry = entries
             .get(id)

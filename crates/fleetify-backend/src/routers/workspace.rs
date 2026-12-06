@@ -9,21 +9,25 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use axum::extract::{DefaultBodyLimit, Query};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Query, State};
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::routers::AppState;
+use crate::auth::AuthUser;
+use crate::routers::{sessions, ApiError, AppState};
+use crate::services::remote::workspace::{self as server_files, ServerFiles};
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/fs/dir", get(list_directory))
+        .route("/fs/dir", get(dir_route))
         .route(
             "/fs/file",
-            get(read_file)
-                .put(write_file)
+            get(read_route)
+                .put(write_route)
                 .layer(DefaultBodyLimit::max(MAX_SAVE_BODY_BYTES)),
         )
         .route("/fs/create", post(create_entry))
@@ -34,7 +38,100 @@ pub fn router() -> Router<AppState> {
         .route("/fs/search", get(search_files))
 }
 
-fn should_skip(name: &str) -> bool {
+// ── Which machine a request is for ───────────────────────────────
+// A request without `session` runs the handler for this machine, as it
+// always has. With one, the session must be the signed-in user's; a
+// session that runs on a server is answered there, and a failed
+// resolution is a 409, never this machine's files.
+
+/// The optional session of a panel's request: a query parameter on a GET.
+#[derive(Deserialize, Default)]
+struct SessionQ {
+    #[serde(default)]
+    session: Option<String>,
+}
+
+/// Where a request's files are.
+enum Place {
+    Host,
+    Server(ServerFiles),
+}
+
+/// Where the files of a request naming `session` are: this machine when
+/// it names none or a session that runs here, else the session's server.
+async fn place(st: &AppState, parts: &mut Parts, session: Option<&str>) -> Result<Place, Response> {
+    let Some(id) = session else {
+        return Ok(Place::Host);
+    };
+    let AuthUser(user) = AuthUser::from_request_parts(parts, st)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let s = sessions::owned(st, id, &user.id)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    if !s.runs_on_server() {
+        return Ok(Place::Host);
+    }
+    server_files::open(&st.auth.pool, &st.remote, &s)
+        .await
+        .map(Place::Server)
+        .map_err(|r| refused(r.reason, r.message))
+}
+
+/// The 409 a request the server can't answer gets.
+fn refused(reason: &str, message: String) -> Response {
+    ApiError::Conflict(json!({ "error": message, "reason": reason })).into_response()
+}
+
+async fn dir_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<PathQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => response,
+        Ok(Place::Host) => list_directory(q).await.into_response(),
+        // A failed call is a 409, not `[]`: the tree keeps its entries.
+        Ok(Place::Server(files)) => match files.list(&q.path).await {
+            Ok(entries) => Json(Value::Array(entries)).into_response(),
+            Err(e) => refused("connection", e.to_string()),
+        },
+    }
+}
+
+async fn read_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<PathQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => response,
+        Ok(Place::Host) => read_file(q).await.into_response(),
+        Ok(Place::Server(files)) => match files.read_text(&q.path).await {
+            Ok(content) => Json(json!({ "content": content })).into_response(),
+            Err(error) => Json(json!({ "error": error })).into_response(),
+        },
+    }
+}
+
+async fn write_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Json(b): Json<WriteBody>,
+) -> Response {
+    match place(&st, &mut parts, b.session.as_deref()).await {
+        Err(response) => response,
+        Ok(Place::Host) => write_file(Json(b)).await.into_response(),
+        Ok(Place::Server(files)) => match files.write_text(&b.path, &b.content).await {
+            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Err(error) => Json(json!({ "ok": false, "error": error })).into_response(),
+        },
+    }
+}
+
+pub(crate) fn should_skip(name: &str) -> bool {
     matches!(
         name,
         ".git"
@@ -113,7 +210,7 @@ fn list_directory_sync(raw: &str) -> Value {
 }
 
 /// Largest file the editor and the chat preview open.
-const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Body limit for saving one: the file inside JSON, where escaping can
 /// grow it. axum's 2 MiB default made every file over 2 MB unsavable.
 const MAX_SAVE_BODY_BYTES: usize = 4 * MAX_EDIT_FILE_BYTES as usize;
@@ -162,6 +259,10 @@ async fn read_file(Query(q): Query<PathQ>) -> Json<Value> {
 struct WriteBody {
     path: String,
     content: String,
+    /// The session whose machine the file is on; [`write_route`] reads it,
+    /// [`write_file`] ignores it.
+    #[serde(default)]
+    session: Option<String>,
 }
 
 async fn write_file(Json(b): Json<WriteBody>) -> Json<Value> {

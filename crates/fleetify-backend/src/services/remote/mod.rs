@@ -16,7 +16,8 @@
 //! in. `agent_run` starts an agent on a server and always stops it, and
 //! `run` keeps each session's turn on a server and the agents it started;
 //! `tunnel` is the end here of the forward those agents reach Fleetify
-//! through.
+//! through. `workspace` is the Files and Git panels' view of a server
+//! session's folder.
 //! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
 //! against the fake `ssh` in `testing`.
 
@@ -45,6 +46,7 @@ pub mod store;
 #[cfg(all(test, unix))]
 pub(crate) mod testing;
 pub mod tunnel;
+pub mod workspace;
 
 pub use manager::{CmdOutput, Lease, RemoteManager, RemoteManagerConfig};
 pub use masters::shutdown_masters;
