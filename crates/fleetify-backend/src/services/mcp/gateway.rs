@@ -20,7 +20,7 @@ use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
 
-use super::{auth, google, registry, spawn_config};
+use super::{auth, providers, registry, spawn_config};
 use crate::services::internal_auth;
 
 /// What a session's token signs, before the session id.
@@ -63,6 +63,11 @@ pub fn gateway_url(session_id: &str, server: &str) -> String {
 /// (`auth: {provider: "google"}`), if any.
 fn provider(cfg: &Value) -> Option<&str> {
     cfg.pointer("/auth/provider").and_then(Value::as_str)
+}
+
+/// The definition of `cfg`'s provider, when this build knows it.
+fn provider_def(cfg: &Value) -> Option<&'static providers::ProviderDef> {
+    provider(cfg).and_then(providers::get)
 }
 
 /// Whether the server `name` with config `cfg` goes through the gateway: a
@@ -117,14 +122,14 @@ pub fn upstream_config(name: &str) -> Option<Value> {
 /// hosts), or the server's own OAuth sign-in (only for the origin it was
 /// issued for).
 pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
-    match provider(cfg) {
-        Some(google::PROVIDER) => {
-            google::ensure_fresh().await;
+    match (provider(cfg), provider_def(cfg)) {
+        (Some(_), Some(def)) => {
+            providers::ensure_fresh(def).await;
             let mut obj = cfg.as_object().cloned().unwrap_or_default();
             if let Some(token) = cfg
                 .get("url")
                 .and_then(Value::as_str)
-                .and_then(google::token_for)
+                .and_then(|url| providers::token_for(def, url))
             {
                 let mut headers = obj
                     .get("headers")
@@ -140,8 +145,8 @@ pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
             Value::Object(obj)
         }
         // A provider this build doesn't know: no credential.
-        Some(_) => cfg.clone(),
-        None => {
+        (Some(_), None) => cfg.clone(),
+        (None, _) => {
             auth::ensure_fresh(server).await;
             spawn_config::splice_for_probe(server, cfg)
         }
@@ -151,19 +156,19 @@ pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
 /// Renew the credential after the server refused it. Whether there is a new
 /// one to try.
 pub async fn refresh_after_401(server: &str, cfg: &Value) -> bool {
-    match provider(cfg) {
-        Some(google::PROVIDER) => google::refresh().await.is_ok(),
-        Some(_) => false,
-        None => matches!(auth::refresh(server).await, Ok(true)),
+    match (provider(cfg), provider_def(cfg)) {
+        (Some(_), Some(def)) => providers::refresh(def).await.is_ok(),
+        (Some(_), None) => false,
+        (None, _) => matches!(auth::refresh(server).await, Ok(true)),
     }
 }
 
 /// What to tell the user when the server still refuses its credential.
 pub fn sign_in_hint(server: &str, cfg: &Value) -> String {
     match provider(cfg) {
-        Some(google::PROVIDER) => {
-            format!("{server} needs Google connected again: Settings → Integrations")
+        Some(id) => {
+            format!("{server} needs its {id} connection made again: Settings → Integrations")
         }
-        _ => format!("{server} needs you to sign in again: Settings → MCP"),
+        None => format!("{server} needs you to sign in again: Settings → MCP"),
     }
 }

@@ -4,9 +4,9 @@
 pub mod auth;
 pub mod elicitation;
 pub mod gateway;
-pub mod google;
 pub mod oauth_discovery;
 pub mod prober;
+pub mod providers;
 pub mod registry;
 pub mod secrets;
 pub mod spawn_config;
