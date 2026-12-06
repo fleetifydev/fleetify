@@ -29,6 +29,7 @@ import { SessionHoverPreview } from "@/components/layout/session-hover-preview";
 import { SideRow, SidebarShell } from "./sidebar-shell";
 export { SideRow } from "./sidebar-shell"; // keep existing import sites working
 import { AccountFooter } from "./account-footer";
+import { OtherDevicesSection } from "./other-devices-section";
 import { StateMark, type MarkKind } from "@/components/ui/state-mark";
 import { formatAgo } from "@/lib/format";
 
@@ -1172,6 +1173,10 @@ export function Sidebar() {
               </>
             )}
         </div>
+
+        {/* Open sessions on the account's other desktops, read-only: they
+            run on those machines. Hidden when there are none. */}
+        {appMode === "workspace" && <OtherDevicesSection search={searchVal} />}
         </div>
       </ReactLenis>
     </SidebarShell>
