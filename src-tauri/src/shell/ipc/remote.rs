@@ -1,5 +1,6 @@
 //! Terminals on a saved server, in a PTY (`shell::pty`): an agent's
-//! sign-in or install there, or a plain shell.
+//! sign-in or install there, or a plain shell. And, after a sign-in or a
+//! sign-out, closing the servers of the account no longer signed in.
 
 use serde_json::{json, Value};
 
@@ -9,6 +10,54 @@ use crate::shell::pty;
 /// sign-in or an install connects first, and ssh may ask the user in the
 /// app's sign-in dialog while it does.
 const PREPARE_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+/// How long the backend may take to close the previous account's servers:
+/// the agents running there get 10 s to stop, each server's master a few
+/// more to exit.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// After a sign-in or a sign-out: the backend closes the connections to
+/// the servers of every account but the one signed in now, all of them
+/// after a sign-out, and stops the agents running there (`POST
+/// /api/internal/remote/signed-in`). Returns once they are closed.
+pub(crate) async fn close_other_accounts_servers() {
+    let Some(port) = crate::shell::backend_ready::bound_port() else {
+        return;
+    };
+    let url = crate::shell::backend_ready::backend_url(port, "/api/internal/remote/signed-in");
+    // The shell's own secret: the sidecars' one doesn't open this route.
+    let secret = fleetify_backend::services::internal_auth::shell_secret();
+    let sub = crate::shell::auth::get_user_id().await;
+    // Never through a proxy (fleetify_core::loopback).
+    let client = match fleetify_core::loopback::http_client_builder()
+        .timeout(CLOSE_WAIT)
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => {
+            tracing::warn!(target: "fleet-shell", error = %e, "couldn't build the HTTP client");
+            return;
+        }
+    };
+    let sent = client
+        .post(&url)
+        .header("X-Fleet-Internal", secret)
+        .json(&json!({ "sub": sub }))
+        .send()
+        .await;
+    match sent {
+        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) => tracing::warn!(
+            target: "fleet-shell",
+            status = resp.status().as_u16(),
+            "the backend didn't close the previous account's servers"
+        ),
+        Err(e) => tracing::warn!(
+            target: "fleet-shell",
+            error = %e,
+            "couldn't ask the backend to close the previous account's servers"
+        ),
+    }
+}
 
 /// Opens a terminal on saved server `connection_id`: `purpose` is
 /// `sign_in` or `install` (agent `provider_id`'s sign-in or install), or

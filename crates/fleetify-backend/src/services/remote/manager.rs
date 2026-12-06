@@ -220,6 +220,9 @@ pub(super) type Done = Shared<BoxFuture<'static, ()>>;
 
 pub(super) struct Entry {
     id: String,
+    /// Whose saved server it is (`RemoteConnection::user_id`): a sign-out
+    /// closes the connections of the account that signed out.
+    owner: Option<String>,
     /// Where the connection goes. A connect or lease for another
     /// destination finds the server changed and starts over.
     dest: SshDest,
@@ -245,9 +248,10 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn new(id: &str, dest: SshDest) -> Self {
+    fn new(id: &str, owner: Option<String>, dest: SshDest) -> Self {
         Self {
             id: id.to_owned(),
+            owner,
             dest,
             state: ConnState::Disconnected,
             pinned: false,
@@ -429,6 +433,18 @@ impl RemoteManager {
         entries
             .get(id)
             .map_or(ConnState::Disconnected, |e| e.state.clone())
+    }
+
+    /// The connections the manager keeps that aren't `user_id`'s, by id:
+    /// every one of them when `user_id` is none. A sign-out, or another
+    /// account's sign-in, closes these.
+    pub async fn connections_not_of(&self, user_id: Option<&str>) -> Vec<String> {
+        let entries = self.entries.lock().await;
+        entries
+            .values()
+            .filter(|e| user_id.is_none() || e.owner.as_deref() != user_id)
+            .map(|e| e.id.clone())
+            .collect()
     }
 
     /// Every connection the manager knows, by id.
@@ -873,7 +889,7 @@ impl RemoteManager {
         }
         entries
             .entry(conn.id.clone())
-            .or_insert_with(|| Entry::new(&conn.id, dest))
+            .or_insert_with(|| Entry::new(&conn.id, conn.user_id.clone(), dest))
     }
 
     /// Returns once `conn` is connected, starting a connect unless one is

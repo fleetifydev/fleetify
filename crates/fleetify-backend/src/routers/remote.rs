@@ -41,6 +41,7 @@ pub fn internal_router() -> Router<AppState> {
     super::remote_live::internal_router()
         .merge(super::remote_mcp::router())
         .route("/remote/terminal", post(terminal))
+        .route("/remote/signed-in", post(signed_in))
 }
 
 /// How long listing a folder may take.
@@ -459,6 +460,54 @@ struct TerminalBody {
     purpose: TerminalPurpose,
     #[serde(default)]
     provider_id: Option<String>,
+}
+
+/// What the shell sends after a sign-in or a sign-out: the OIDC `sub` of
+/// whoever is signed in now, none after a sign-out.
+#[derive(Deserialize)]
+struct SignedInBody {
+    #[serde(default)]
+    sub: Option<String>,
+}
+
+/// `POST /api/internal/remote/signed-in`, shell only: someone signed in or
+/// out. Closes the connections of every other account (all of them after a
+/// sign-out): the agents running there stop first, while their master is
+/// up, then the masters go with all the manager knew of them. Returns once
+/// they are gone, `{ closed }` with how many. Without sign-in (no-auth)
+/// there is nobody else, and nothing closes.
+async fn signed_in(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    super::internal::check_internal_secret(&headers, &st.shell_secret)?;
+    if crate::auth::is_no_auth() {
+        return Ok(Json(json!({ "closed": 0 })));
+    }
+    let body: SignedInBody = super::internal::json_body(&body)?;
+    let sub = body.sub.as_deref().unwrap_or_default().trim();
+    let user_id: Option<String> = if sub.is_empty() {
+        None
+    } else {
+        sqlx::query_scalar("SELECT id FROM users WHERE external_sub = ?")
+            .bind(sub)
+            .fetch_optional(&st.auth.pool)
+            .await?
+    };
+    let others = st.remote.connections_not_of(user_id.as_deref()).await;
+    for id in &others {
+        crate::services::remote::run::stop_runs_on(id).await;
+        st.remote.forget(id).await;
+    }
+    if !others.is_empty() {
+        // How many alone: ids say nothing, but less is logged the better.
+        tracing::info!(
+            closed = others.len(),
+            "remote: closed the connections of an account no longer signed in"
+        );
+    }
+    Ok(Json(json!({ "closed": others.len() })))
 }
 
 /// `POST /api/internal/remote/terminal`, shell only: the argv of a
