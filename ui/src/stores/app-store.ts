@@ -13,6 +13,7 @@ import { providers } from "@/lib/providers-api";
 import { buildPickerGroups } from "@/lib/picker-groups";
 import { lastUsedSession } from "@/lib/last-used-session";
 import { folderName } from "@/lib/utils";
+import { sessionCapabilities } from "@/lib/session-backends";
 
 /** Compose-mode welcome line. Names the picked project so the greeting
  *  reflects the current folder; falls back to the "pick a folder" nudge
@@ -856,6 +857,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     }),
   openFile: (path) =>
     set((state) => {
+      // The chat the file was named in: the focused pane's, else the active
+      // one. A session whose capabilities leave out files (a session of
+      // another backend) opens none: its paths aren't this machine's.
+      const shown = state.splitPaneIds.length > 1
+        ? state.splitPaneIds[Math.min(state.focusedPaneIdx, state.splitPaneIds.length - 1)]
+        : state.activeSessionId;
+      if (!sessionCapabilities(shown).files) return state;
       // Same add-or-keep semantics as addWorkspaceView, but always
       // updates openFilePath so an already-open File pane refreshes
       // to the newly clicked file instead of staying on the old one.
