@@ -39,6 +39,7 @@ import { PlanPreviewCard } from "@/components/dashboard/fleet-panel/plan-preview
 import { BatchProgressCard } from "@/components/dashboard/fleet-panel/batch-progress-card";
 import { useFleetStore, AUTO_CHAIN_CAP } from "@/stores/fleet-store";
 import { OpenInMenu } from "@/components/layout/open-in-menu";
+import { RunIndicator } from "@/components/remote/run-indicator";
 import { isLandingLayout } from "./landing-layout";
 import { FleetRoots } from "@/components/fleet/fleet-roots";
 import { FleetCockpit, FleetConversation } from "@/components/fleet/cockpit";
@@ -2179,6 +2180,12 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   // screen.
   const isComposing = composerOpen;
   const isControlCenter = !activeSessionId && !isComposing;
+  // The server the open session (or the draft) runs its agent on, if any.
+  const runTarget: Pick<Session, "exec_mode" | "remote_connection_id"> | null = realActiveSession
+    ? (realActiveSession.exec_mode === "ssh" ? realActiveSession : null)
+    : composerOpen && composer.execMode === "ssh"
+      ? { exec_mode: "ssh", remote_connection_id: composer.remoteConnectionId }
+      : null;
   // A backend without Fleet: the hub shows a note in Fleet's place.
   const fleetAvailable = useServerFeature("fleet");
   // Fleet's question card on a provider with no question tool of its own:
@@ -2435,8 +2442,12 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                 visibly larger than the PanelLeft toggle on the left
                 edge of the same row. */}
             {orbit && <div ref={setFleetHeadRight} className="fr-head-slot" />}
+            {/* A session that runs on a server: the server and its
+                connection, in place of "Open in" (its folder isn't on
+                this machine). */}
+            {!isControlCenter && runTarget && <RunIndicator session={runTarget} />}
             <OpenInMenu projectPath={
-              isControlCenter ? null
+              isControlCenter || runTarget ? null
               : isComposing ? (composer.projectPath || null)
               : (activeSession?.project_path || null)
             } />

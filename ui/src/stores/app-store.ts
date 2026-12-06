@@ -157,8 +157,14 @@ export interface ComposerState {
   /** Execution target picked in the container chip. Orthogonal to the
    *  source above: `docker-run` composes with a Local folder or a Git
    *  worktree (the container bind-mounts it), `docker-attach` replaces the
-   *  project path with the container's own URL. */
-  execMode: "host" | "docker-attach" | "docker-run";
+   *  project path with the container's own URL. `ssh` runs the agent on
+   *  the saved server `remoteConnectionId`, in `remoteWorkdir`; the
+   *  project path then holds only the display marker. */
+  execMode: "host" | "docker-attach" | "docker-run" | "ssh";
+  /** The saved server an `ssh` draft runs on. */
+  remoteConnectionId: string | null;
+  /** The folder on that server, absolute. */
+  remoteWorkdir: string | null;
   /** Image to provision from, for `docker-run`. */
   containerImage: string | null;
   /** Tier B credential strategy: copy this agent's sign-in file into the
@@ -496,6 +502,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     pendingCloneUrl: null,
     pendingCloneBranch: null,
     execMode: "host",
+    remoteConnectionId: null,
+    remoteWorkdir: null,
     containerImage: null,
     containerMountCredentials: false,
     containerSource: "image",
@@ -994,6 +1002,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         // A fresh composer always starts on this machine — a previous
         // session's container pick must not leak into the next draft.
         execMode: "host",
+        remoteConnectionId: null,
+        remoteWorkdir: null,
         containerImage: null,
         containerMountCredentials: false,
         containerSource: "image",
@@ -1149,8 +1159,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Execution target. Omitted for a host session so the backend keeps
         // its own default; without this the composer's container pick was
         // silently dropped at create and the session came out running on
-        // this machine.
-        ...(c.execMode !== "host"
+        // this machine. A server session sends its server and folder, and
+        // no container fields: the backend writes its folder marker.
+        ...(c.execMode === "ssh"
+          ? {
+              exec_mode: "ssh" as const,
+              remote_connection_id: c.remoteConnectionId ?? undefined,
+              remote_workdir: c.remoteWorkdir ?? undefined,
+            }
+          : c.execMode !== "host"
           ? {
               exec_mode: c.execMode,
               container_source: c.containerSource,
@@ -1176,8 +1193,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       // The servers picked in the draft. Registered as a config patch so the
       // first message waits for them: its turn is the first to get their tools.
-      // A container session takes none (the chip is off for one).
-      if (c.remoteAttachments.length > 0 && c.execMode === "host") {
+      // A container session takes none (the chip is off for one); a server
+      // session takes them, as a session here does.
+      if (c.remoteAttachments.length > 0 && (c.execMode === "host" || c.execMode === "ssh")) {
         registerConfigPatch(
           session.id,
           useRemoteStore.getState().saveAttachments(session.id, c.remoteAttachments).catch((e: unknown) => {
@@ -1266,6 +1284,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     // accepted by the UI and then dropped on the way to the backend — the
     // draft committed as a plain host session.
     if (patch.exec_mode !== undefined) c.execMode = patch.exec_mode;
+    if (patch.remote_connection_id !== undefined) c.remoteConnectionId = patch.remote_connection_id ?? null;
+    if (patch.remote_workdir !== undefined) c.remoteWorkdir = patch.remote_workdir ?? null;
     if (patch.container_image !== undefined) c.containerImage = patch.container_image ?? null;
     if (patch.container_mount_credentials !== undefined) {
       c.containerMountCredentials = patch.container_mount_credentials;

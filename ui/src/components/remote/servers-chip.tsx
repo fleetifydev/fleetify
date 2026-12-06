@@ -11,14 +11,14 @@
  * (`commitComposer` attaches them then).
  *
  * The chip is off, saying why, for an agent that can't take server tools
- * and for a container session.
+ * and for a container session. A session that runs on a server takes
+ * other servers too; its picker leaves out the server it runs on.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Plus, Server, Settings, X } from "lucide-react";
 import { ComposerDropMenu } from "@/components/chat/composer-drop-menu";
-import { pillFor } from "@/components/remote/status";
+import { DOT_COLORS, pillFor } from "@/components/remote/status";
 import { policyLabel } from "@/components/settings/remote/labels";
-import type { ConnectionStatus } from "@/components/settings/shared/connection-status-pill";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { serverToolsFor } from "@/lib/capabilities";
 import type { AttachmentInput, ConnState, Policy, RemoteConnectionView } from "@/lib/remote-api";
@@ -33,15 +33,6 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const openSettings = () =>
   window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Remote" } }));
-
-/** The status pill's dot colours, for a dot without its label. */
-const DOT: Record<ConnectionStatus, string> = {
-  activated: "rgb(64,180,120)",
-  connected: "rgb(64,180,120)",
-  needs_setup: "var(--c-ghost)",
-  error: "rgb(248,113,113)",
-  testing: "rgb(234,179,8)",
-};
 
 /** Whether `sessionId` is a draft: no backend row yet (compose mode passes
  *  null, the pre-message toolbar a synthetic id) or an old local-only row. */
@@ -87,7 +78,7 @@ export async function attachServer(
  *  take servers; null when it can. */
 export function useServersRefusal(providerId: string, execMode: string): string | null {
   const { tiles } = useProvidersConfig();
-  if (execMode !== "host") return CONTAINER_REASON;
+  if (execMode !== "host" && execMode !== "ssh") return CONTAINER_REASON;
   const capability = serverToolsFor(tiles, providerId);
   return capability.kind === "none" ? capability.reason : null;
 }
@@ -115,6 +106,7 @@ export function ServersChip({
   const session = useAppStore((s) => (sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined));
   const draftItems = useAppStore((s) => s.composer.remoteAttachments);
   const composerExecMode = useAppStore((s) => s.composer.execMode);
+  const composerRunServer = useAppStore((s) => s.composer.remoteConnectionId);
   const connections = useRemoteStore((s) => s.connections);
   const states = useRemoteStore((s) => s.states);
   const saved = useRemoteStore((s) => (sessionId ? s.attachments[sessionId] : undefined));
@@ -162,7 +154,10 @@ export function ServersChip({
           workdir: v.workdir,
         };
       });
-  const unattached = connections.filter((c) => !shown.some((s) => s.id === c.id));
+  // The server the session itself runs on isn't offered: its agent works
+  // there already.
+  const runServer = execMode === "ssh" ? (isDraft ? composerRunServer : session?.remote_connection_id ?? null) : null;
+  const unattached = connections.filter((c) => c.id !== runServer && !shown.some((s) => s.id === c.id));
 
   // Nothing to show where no server is saved and none is attached.
   if (connections.length === 0 && shown.length === 0) return null;
@@ -329,7 +324,7 @@ function Dot({ state }: { state: ConnState | null }) {
         height: 6,
         borderRadius: "50%",
         flexShrink: 0,
-        background: pill ? DOT[pill.status] : "var(--c-ghost)",
+        background: pill ? DOT_COLORS[pill.status] : "var(--c-ghost)",
       }}
     />
   );

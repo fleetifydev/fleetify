@@ -1,9 +1,19 @@
 /**
  * A server's connection state as a status pill: Settings → Remote's cards,
- * the source picker, and later the header chip all show it the same way.
+ * the source picker, the Servers chip and the header's run indicator all
+ * show it the same way.
  */
 import type { ConnectionStatus } from "@/components/settings/shared/connection-status-pill";
 import type { ConnState } from "@/lib/remote-api";
+
+/** The status pill's dot colours, for a dot without its label. */
+export const DOT_COLORS: Record<ConnectionStatus, string> = {
+  activated: "rgb(64,180,120)",
+  connected: "rgb(64,180,120)",
+  needs_setup: "var(--c-ghost)",
+  error: "rgb(248,113,113)",
+  testing: "rgb(234,179,8)",
+};
 
 export function pillFor(state: ConnState): { status: ConnectionStatus; label: string } {
   switch (state.kind) {

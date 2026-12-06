@@ -12,12 +12,14 @@
  * request's answer is shown: a slow listing for a folder or server the user
  * has left is dropped.
  *
- * The footer's switch says what the folder is for. Running the session on
- * the server comes in the next update, so "Run on server" is shown disabled
- * and "Attach to this session" is the choice, whatever the server's default
- * mode (ruling R50): "Attach this folder" attaches the server to the
- * session with its tools starting in the folder listed. The session's own
- * folder is untouched.
+ * The footer's switch says what the folder is for, and starts at the
+ * server's default mode. "Run on server": "Run in this folder" makes the
+ * session's agent run on the server, in the folder listed (`runRefusal`
+ * says why this session can't). "Attach to this session": "Attach this
+ * folder" attaches the server to the session with its tools starting in
+ * the folder listed, and the session's own folder is untouched. On a
+ * Windows client, or a server whose probe says Windows, run is off, saying
+ * why, and attach is the choice.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, KeyRound, Loader2, Settings } from "lucide-react";
@@ -26,6 +28,7 @@ import { Choice } from "@/components/settings/remote/dialog-fields";
 import { destination } from "@/components/settings/remote/labels";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import { connectServer, listServerDir, type ConnState, type DefaultMode, type RemoteDirListing } from "@/lib/remote-api";
+import { platformRefusal } from "@/lib/remote-run";
 import { useRemoteStore } from "@/stores/remote-store";
 import { RemoteFolderListing, rowHandlers, rowStyle } from "./remote-folder-listing";
 
@@ -41,13 +44,13 @@ type Status =
  *  and what is under way or failed (null when nothing is). */
 interface Browsing { id: string; listing: RemoteDirListing | null; status: Status | null }
 
-const NEXT_UPDATE = "Running sessions on servers comes in the next update.";
-
-/** The footer's switch. Run is off until running on a server ships. */
-const FOOTER_MODES: { value: DefaultMode; label: string; disabled?: boolean; title?: string }[] = [
-  { value: "run", label: "Run on server", disabled: true, title: NEXT_UPDATE },
-  { value: "attach", label: "Attach to this session" },
-];
+/** The footer's switch. Run is off, saying why, when `runOff` is set. */
+function footerModes(runOff: string | null): { value: DefaultMode; label: string; disabled?: boolean; title?: string }[] {
+  return [
+    { value: "run", label: "Run on server", disabled: runOff !== null, title: runOff ?? undefined },
+    { value: "attach", label: "Attach to this session" },
+  ];
+}
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -60,12 +63,15 @@ function liveState(id: string): ConnState | undefined {
 const openSettings = () =>
   window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Remote" } }));
 
-export function RemoteSshPanel({ onPick, attachRefusal = null }: {
-  /** A folder picked on a server, to attach the server with. The caller
-   *  closes the picker; a rejection's message is shown here. */
-  onPick: (pick: { connectionId: string; path: string }) => void | Promise<void>;
+export function RemoteSshPanel({ onPick, attachRefusal = null, runRefusal = null }: {
+  /** A folder picked on a server: to run the session there (`run`), or to
+   *  attach the server with (`attach`). The caller closes the picker; a
+   *  rejection's message is shown here. */
+  onPick: (pick: { connectionId: string; path: string; mode: DefaultMode }) => void | Promise<void>;
   /** Why this session can't take servers; null when it can. */
   attachRefusal?: string | null;
+  /** Why this session can't run on a server; null when it can. */
+  runRefusal?: string | null;
 }) {
   const connections = useRemoteStore((s) => s.connections);
   const states = useRemoteStore((s) => s.states);
@@ -75,11 +81,12 @@ export function RemoteSshPanel({ onPick, attachRefusal = null }: {
   const focusPrompt = useRemoteStore((s) => s.focusPrompt);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [browsing, setBrowsing] = useState<Browsing | null>(null);
-  // Attach is the only mode until running on a server ships (R50).
-  const [mode, setMode] = useState<DefaultMode>("attach");
-  const [attaching, setAttaching] = useState(false);
-  /** Why the last attach failed, with the server and folder it was for. */
-  const [attachError, setAttachError] = useState<{ id: string; path: string; message: string } | null>(null);
+  /** The footer mode the user picked, with the server it was picked on:
+   *  another server starts at its own default. */
+  const [picked, setPicked] = useState<{ id: string; mode: DefaultMode } | null>(null);
+  const [picking, setPicking] = useState(false);
+  /** Why the last pick failed, with the server and folder it was for. */
+  const [pickError, setPickError] = useState<{ id: string; path: string; message: string } | null>(null);
   /** Bumped by each request and by going back: an older request's answer is dropped. */
   const latest = useRef(0);
 
@@ -169,18 +176,22 @@ export function RemoteSshPanel({ onPick, attachRefusal = null }: {
   }
 
   const { listing, status } = browsing;
-  const canAttach = mode === "attach" && !!listing && !status && !attaching && attachRefusal === null;
-  const attach = async () => {
-    if (!canAttach) return;
+  const runOff = platformRefusal(probes[server.id] ?? server.probe, server.name);
+  const mode: DefaultMode =
+    runOff !== null ? "attach" : picked?.id === server.id ? picked.mode : server.default_mode;
+  const refusal = mode === "run" ? runRefusal : attachRefusal;
+  const canPick = !!listing && !status && !picking && refusal === null;
+  const pick = async () => {
+    if (!canPick) return;
     const path = listing.path;
-    setAttaching(true);
-    setAttachError(null);
+    setPicking(true);
+    setPickError(null);
     try {
-      await onPick({ connectionId: server.id, path });
+      await onPick({ connectionId: server.id, path, mode });
     } catch (e) {
-      setAttachError({ id: server.id, path, message: errorText(e) });
+      setPickError({ id: server.id, path, message: errorText(e) });
     } finally {
-      setAttaching(false);
+      setPicking(false);
     }
   };
   const state = states[server.id] ?? server.state;
@@ -231,8 +242,8 @@ export function RemoteSshPanel({ onPick, attachRefusal = null }: {
         />
       )}
 
-      {attachError && listing && attachError.id === server.id && attachError.path === listing.path && (
-        <Note error>{attachError.message}</Note>
+      {pickError && listing && pickError.id === server.id && pickError.path === listing.path && (
+        <Note error>{pickError.message}</Note>
       )}
       <div
         style={{
@@ -240,23 +251,29 @@ export function RemoteSshPanel({ onPick, attachRefusal = null }: {
           padding: "7px 10px", borderTop: "1px solid var(--c-brd)",
         }}
       >
-        <Choice<DefaultMode> label="This session" options={FOOTER_MODES} value={mode} onChange={setMode} inline />
+        <Choice<DefaultMode>
+          label="This session"
+          options={footerModes(runOff)}
+          value={mode}
+          onChange={(next) => setPicked({ id: server.id, mode: next })}
+          inline
+        />
         {/* The title is on the wrapper too: a disabled button may not get
             the hover that shows it. */}
-        <span title={attachRefusal ?? undefined} style={{ marginLeft: "auto" }}>
+        <span title={refusal ?? undefined} style={{ marginLeft: "auto" }}>
           <button
             type="button"
-            disabled={!canAttach}
-            title={attachRefusal ?? undefined}
-            onClick={() => void attach()}
+            disabled={!canPick}
+            title={refusal ?? undefined}
+            onClick={() => void pick()}
             style={{
               padding: "4px 12px", fontSize: 11.5, fontWeight: 600, fontFamily: "var(--font-sans)",
               color: "var(--card, #0a0a0a)", background: "var(--c-fg)", border: "none", borderRadius: 4,
-              outline: "none", cursor: canAttach ? "pointer" : "default", opacity: canAttach ? 1 : 0.4,
+              outline: "none", cursor: canPick ? "pointer" : "default", opacity: canPick ? 1 : 0.4,
               whiteSpace: "nowrap",
             }}
           >
-            Attach this folder
+            {mode === "run" ? "Run in this folder" : "Attach this folder"}
           </button>
         </span>
       </div>

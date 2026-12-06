@@ -10,7 +10,8 @@ import {
 import { folderName, getPlatform } from "@/lib/utils";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { humanizeToolName, parseServerTool, serverToolAction } from "@/lib/tool-names";
-import { useServerNames } from "@/stores/remote-store";
+import { useRemoteStore, useServerNames } from "@/stores/remote-store";
+import { modeCap, serverOf } from "@/lib/remote-run";
 import { searchProjectFiles, apiFetch, type FileSearchEntry, updateSession as apiUpdateSession, enhancePrompt } from "@/lib/api";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -869,11 +870,14 @@ function AttachMenu({
  *    • Bypass      — yellow (no confirmation; warning tone)
  */
 function PermissionModePicker({
-  mode, modes, onPick,
+  mode, modes, onPick, cap = null,
 }: {
   mode: string;
   modes: PermMode[];
   onPick: (id: string) => void;
+  /** A server session's cap: a mode its server's policy doesn't allow is
+   *  off, with why. */
+  cap?: { allowed: (mode: string) => boolean; reason: string | null } | null;
 }) {
   const [open, setOpen] = useState(false);
   // The loud modes (Bypass permissions & co.) stay locked until they are
@@ -955,11 +959,13 @@ function PermissionModePicker({
           {modes.map((m, i) => {
             const active = mode === m.id;
             const loudRow = isLoudMode(m.id);
-            const locked = !modeAllowed(m.id, bypassAllowed) && !active;
+            const capped = !!cap && !cap.allowed(m.id) && !active;
+            const locked = !capped && !modeAllowed(m.id, bypassAllowed) && !active;
             return (
               <button
                 key={m.id}
-                title={locked ? "Turned off. Allow it in Settings → General → Permissions." : undefined}
+                disabled={capped}
+                title={capped ? (cap?.reason ?? undefined) : locked ? "Turned off. Allow it in Settings → General → Permissions." : undefined}
                 onClick={() => {
                   setOpen(false);
                   if (locked) { openBypassSetting(); return; }
@@ -970,12 +976,13 @@ function PermissionModePicker({
                   display: "flex", alignItems: "center", justifyContent: "space-between",
                   width: "100%", padding: "4px 8px",
                   background: active ? "rgba(var(--fg-rgb),0.06)" : "transparent",
-                  border: "none", outline: "none", cursor: "pointer",
+                  border: "none", outline: "none", cursor: capped ? "default" : "pointer",
+                  opacity: capped ? 0.45 : 1,
                   borderRadius: 4,
                   textAlign: "left",
                   fontFamily: "inherit",
                 }}
-                onMouseEnter={e => { if (!active) e.currentTarget.style.background = "rgba(var(--fg-rgb),0.04)"; }}
+                onMouseEnter={e => { if (!active && !capped) e.currentTarget.style.background = "rgba(var(--fg-rgb),0.04)"; }}
                 onMouseLeave={e => { if (!active) e.currentTarget.style.background = "transparent"; }}
               >
                 <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1265,6 +1272,18 @@ export function ChatInput({
   sessionTitle,
 }: ChatInputProps) {
   const [value, setValue]       = useState("");
+  // A session (or draft) that runs on a server: the modes its server's
+  // policy allows, and why the others are off. Null for one that runs here.
+  const runSession = useAppStore((s) => (sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined));
+  const composerRunServer = useAppStore((s) => (s.composer.execMode === "ssh" ? s.composer.remoteConnectionId : null));
+  const remoteConnections = useRemoteStore((s) => s.connections);
+  const runCap = useMemo(() => {
+    const target = sessionId
+      ? runSession
+      : composerRunServer ? { exec_mode: "ssh" as const, remote_connection_id: composerRunServer } : null;
+    const server = serverOf(target, remoteConnections);
+    return server ? modeCap(server.policy, server.name) : null;
+  }, [sessionId, runSession, composerRunServer, remoteConnections]);
   // Inline AskUserQuestion selection — per-question chosen option labels.
   // Reset whenever a new question arrives (keyed on its id).
   const [askSelected, setAskSelected] = useState<Record<number, string[]>>({});
@@ -2158,6 +2177,10 @@ export function ChatInput({
         pushInfo("Unknown mode", "Pick one of: default, acceptEdits, plan, auto, bypassPermissions.", "warn");
         return true;
       }
+      if (runCap && !runCap.allowed(arg)) {
+        pushInfo("Permissions", runCap.reason ?? "", "warn");
+        return true;
+      }
       if (!modeAllowed(arg, useBypassPermissions.getState().allowed)) {
         pushInfo(
           "Bypass permissions is off",
@@ -2227,7 +2250,7 @@ export function ChatInput({
     }
 
     return false;
-  }, [sessionId, tool, effort, setEffortLocal, onEffortChange, contextUsedTokens, contextMaxTokens, contextPercent, providerTiles, setOpenDrop]);
+  }, [sessionId, tool, effort, setEffortLocal, onEffortChange, contextUsedTokens, contextMaxTokens, contextPercent, providerTiles, setOpenDrop, runCap]);
 
   /** `/prompts` — app-owned. No argument opens the picker; `/prompts <slug>`
    *  resolves and sends the prompt's body, or toasts on an unknown slug. Works
@@ -3865,6 +3888,7 @@ export function ChatInput({
                 <PermissionModePicker
                   mode={permissionMode ?? "default"}
                   modes={permissionModesFor(permissionCapabilityFor(providerTiles, chipDispatchTool))}
+                  cap={runCap}
                   onPick={(m) => {
                     const store = useAppStore.getState();
                     // Compose mode: sessionId is null + the virtual session isn't

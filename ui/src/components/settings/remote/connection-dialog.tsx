@@ -245,7 +245,7 @@ export function ConnectionDialog({ initial, alias, onClose }: {
         <CardShell>
           <Row
             title="Send my API keys to this server"
-            desc="Agents running on this server can use the API keys saved in Fleetify. Leave off for shared servers."
+            desc="Agents that aren't signed in on this server get your API key for them from this machine. The key exists on the server while the agent runs. Leave off for shared servers."
             last
           >
             <Toggle
