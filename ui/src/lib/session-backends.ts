@@ -1,0 +1,233 @@
+/**
+ * Session backends: other places whose sessions this app lists and shows,
+ * read-only (`GET /api/session-backends`; the backend's side is
+ * crates/fleetify-backend/src/session_backends.rs).
+ *
+ * A backend's session has one opaque ID, `<backend id>~<session id>`, in the
+ * routes and here; a local session's ID is a UUID and never holds a `~`.
+ * Its content may be shown and never kept or sent anywhere.
+ * `isDisplayOnlySession` is the one place that decides which sessions that
+ * covers, and every renderer sink asks it: web storage, product analytics,
+ * Fleet.
+ *
+ * The listing is fetched while the backend has session backends
+ * (`useSessionBackendsFeature`) and the window is visible, every 15 seconds,
+ * and kept in memory only.
+ */
+import { useEffect } from "react";
+import { create } from "zustand";
+
+import { apiFetch } from "@/lib/api/client";
+
+/** What joins a backend's ID and its session's ID. */
+export const BACKEND_SESSION_SEPARATOR = "~";
+
+/** Whether `id` names a session of another backend, whose content may be
+ *  shown and never kept or sent anywhere. True for any ID that holds the
+ *  separator, listed or not; never for a local session's. */
+export function isDisplayOnlySession(id: string | null | undefined): boolean {
+  return typeof id === "string" && id.includes(BACKEND_SESSION_SEPARATOR);
+}
+
+/** The backend's ID in a backend session's ID; null for a local one. */
+export function backendIdOf(id: string | null | undefined): string | null {
+  if (!isDisplayOnlySession(id)) return null;
+  return (id as string).slice(0, (id as string).indexOf(BACKEND_SESSION_SEPARATOR));
+}
+
+/** What the app may do with a session; the renderer hides the rest. */
+export interface SessionCapabilities {
+  /** Sending it messages: the composer. */
+  compose: boolean;
+  /** Answering its prompts: their buttons. */
+  answer: boolean;
+  /** Its git, diff, pull request and file panels. */
+  files: boolean;
+  /** Fleet seeing or steering it. */
+  fleet: boolean;
+  /** Its memory. */
+  memory: boolean;
+}
+
+/** A local session's: everything. */
+export const LOCAL_CAPABILITIES: SessionCapabilities = Object.freeze({
+  compose: true, answer: true, files: true, fleet: true, memory: true,
+});
+
+/** Nothing: the session is only shown. */
+export const NO_CAPABILITIES: SessionCapabilities = Object.freeze({
+  compose: false, answer: false, files: false, fleet: false, memory: false,
+});
+
+export type BackendState = "connected" | "connecting" | "unreachable";
+
+export interface BackendStatus {
+  state: BackendState;
+  /** Why it can't be reached, when the backend says. */
+  reason: string | null;
+}
+
+export interface BackendSession {
+  /** The full ID: `<backend id>~<session id>`. */
+  id: string;
+  title: string;
+  /** The agent it runs, by the tool name a local session's `tool` holds. */
+  agent: string;
+  /** The runtime's state: `idle`, `running`, `waiting_approval`, … */
+  state: string;
+  updatedAt: string;
+  capabilities: SessionCapabilities;
+}
+
+export interface SessionBackend {
+  id: string;
+  label: string;
+  status: BackendStatus;
+  sessions: BackendSession[];
+}
+
+const STATES: readonly BackendState[] = ["connected", "connecting", "unreachable"];
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+function parseCapabilities(raw: unknown): SessionCapabilities {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    compose: r.compose === true,
+    answer: r.answer === true,
+    files: r.files === true,
+    fleet: r.fleet === true,
+    memory: r.memory === true,
+  };
+}
+
+function parseStatus(raw: unknown): BackendStatus {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const state = STATES.find((s) => s === r.state) ?? "unreachable";
+  return { state, reason: typeof r.reason === "string" && r.reason ? r.reason : null };
+}
+
+function parseSession(raw: unknown): BackendSession | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const id = str(r.id);
+  // Only an ID the helper counts as display-only is listed, so nothing
+  // listed here can slip past a sink.
+  if (!isDisplayOnlySession(id)) return null;
+  return {
+    id,
+    title: str(r.title),
+    agent: str(r.agent),
+    state: str(r.state) || "idle",
+    updatedAt: str(r.updated_at),
+    capabilities: parseCapabilities(r.capabilities),
+  };
+}
+
+/** The backend's listing, read leniently: what doesn't fit is left out. */
+export function parseSessionBackends(raw: unknown): SessionBackend[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry): SessionBackend[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const r = entry as Record<string, unknown>;
+    const id = str(r.id);
+    if (!id) return [];
+    const sessions = Array.isArray(r.sessions)
+      ? r.sessions.flatMap((s) => {
+        const session = parseSession(s);
+        return session && backendIdOf(session.id) === id ? [session] : [];
+      })
+      : [];
+    return [{ id, label: str(r.label) || id, status: parseStatus(r.status), sessions }];
+  });
+}
+
+interface SessionBackendsState {
+  backends: SessionBackend[];
+}
+
+/** The last listing. In memory only: nothing of it is ever stored. */
+export const useSessionBackendsStore = create<SessionBackendsState>(() => ({ backends: [] }));
+
+let latest = 0;
+
+/** Asks for the listing. Only the newest request may write, so a late
+ *  answer can't bring back sessions a newer one dropped; a failed one keeps
+ *  the last listing until the next answer. */
+export async function loadSessionBackends(): Promise<void> {
+  const request = ++latest;
+  try {
+    const res = await apiFetch("/api/session-backends");
+    if (!res.ok || request !== latest) return;
+    const backends = parseSessionBackends(await res.json());
+    if (request === latest) useSessionBackendsStore.setState({ backends });
+  } catch {
+    /* the last listing stays until the next answer */
+  }
+}
+
+const REFRESH_MS = 15_000;
+
+/** Keeps the listing fresh while `enabled`: now, every 15 seconds while the
+ *  window is visible, and when it comes back into view. Disabled, the
+ *  listing is dropped. */
+export function useSessionBackendsPolling(enabled: boolean): void {
+  useEffect(() => {
+    if (!enabled) {
+      latest++;
+      useSessionBackendsStore.setState({ backends: [] });
+      return;
+    }
+    const load = () => {
+      if (document.visibilityState !== "hidden") void loadSessionBackends();
+    };
+    load();
+    const timer = window.setInterval(load, REFRESH_MS);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [enabled]);
+}
+
+/** The listed session with this ID, if a backend lists it. */
+export function backendSessionOf(
+  backends: SessionBackend[],
+  id: string | null | undefined,
+): BackendSession | undefined {
+  const backend = backendIdOf(id);
+  if (!backend) return undefined;
+  return backends.find((b) => b.id === backend)?.sessions.find((s) => s.id === id);
+}
+
+/** What the app may do with the session `id`: everything for a local one,
+ *  what its backend lists for one of another backend's, and nothing for one
+ *  no backend lists (any more). */
+export function sessionCapabilities(id: string | null | undefined): SessionCapabilities {
+  if (!isDisplayOnlySession(id)) return LOCAL_CAPABILITIES;
+  return backendSessionOf(useSessionBackendsStore.getState().backends, id)?.capabilities
+    ?? NO_CAPABILITIES;
+}
+
+/** `sessionCapabilities`, kept current. */
+export function useSessionCapabilities(id: string | null | undefined): SessionCapabilities {
+  return useSessionBackendsStore((s) => (
+    isDisplayOnlySession(id)
+      ? backendSessionOf(s.backends, id)?.capabilities ?? NO_CAPABILITIES
+      : LOCAL_CAPABILITIES
+  ));
+}
+
+/** The listed session `id` and its backend, kept current. */
+export function useBackendSession(
+  id: string | null | undefined,
+): { session: BackendSession | undefined; backend: SessionBackend | undefined } {
+  const backend = useSessionBackendsStore((s) => s.backends.find((b) => b.id === backendIdOf(id)));
+  return { session: backend?.sessions.find((s) => s.id === id), backend };
+}
