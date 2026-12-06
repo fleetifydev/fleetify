@@ -1,36 +1,49 @@
 /**
- * Settings → Integrations → Google tile.
+ * Settings → Integrations → one built-in connector provider's tile (Google,
+ * Slack, Asana).
  *
- * One Google sign-in connects Gmail, Google Calendar and Google Drive for
- * every agent, through Google's official MCP servers (the backend's
- * `/api/mcp/providers/google`). The user picks the services, connects in the
+ * One sign-in connects the provider's services for every agent, through the
+ * vendor's official MCP servers (the backend's `/api/mcp/providers/{id}`).
+ * The user picks the services (when there are several), connects in the
  * browser, and the tile polls until the backend has the sign-in. Tokens never
  * reach the renderer.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Calendar, HardDrive, Loader2, Mail } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import {
-  connectGoogle,
-  disconnectGoogle,
-  getGoogleStatus,
-  type GoogleServiceId,
-  type GoogleStatus,
-} from "@/lib/google-connect-api";
+  connectProvider,
+  disconnectProvider,
+  getProviderStatus,
+  type ProviderId,
+  type ProviderStatus,
+} from "@/lib/connector-providers-api";
 import { openExternalUrl } from "@/lib/links";
 
-const SERVICES: { id: GoogleServiceId; label: string; icon: React.ReactNode }[] = [
-  { id: "gmail", label: "Gmail", icon: <Mail size={13} /> },
-  { id: "calendar", label: "Calendar", icon: <Calendar size={13} /> },
-  { id: "drive", label: "Drive", icon: <HardDrive size={13} /> },
-];
+export interface ProviderService {
+  id: string;
+  label: string;
+  icon?: React.ReactNode;
+}
+
+export interface ProviderTileProps {
+  id: ProviderId;
+  title: string;
+  mark: React.ReactNode;
+  /** The provider's services. One service shows no picker. */
+  services: ProviderService[];
+  /** The line under the title while nothing is connected. */
+  blurb: string;
+  /** A caveat shown at the bottom (review pending, workspace limits). */
+  note?: string;
+}
 
 const POLL_MS = 2000;
 const POLL_LIMIT_MS = 5 * 60 * 1000;
 
-export function GoogleIntegrationTile() {
-  const [status, setStatus] = useState<GoogleStatus | null>(null);
-  const [picked, setPicked] = useState<GoogleServiceId[]>(["gmail", "calendar", "drive"]);
+export function ProviderIntegrationTile({ id, title, mark, services, blurb, note }: ProviderTileProps) {
+  const [status, setStatus] = useState<ProviderStatus | null>(null);
+  const [picked, setPicked] = useState<string[]>(() => services.map((s) => s.id));
   const [waiting, setWaiting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,8 +58,8 @@ export function GoogleIntegrationTile() {
   // State is set in the promise's resolvers, not the effect body
   // (react-hooks/set-state-in-effect).
   const refresh = useCallback(
-    (): Promise<GoogleStatus | null> =>
-      getGoogleStatus().then(
+    (): Promise<ProviderStatus | null> =>
+      getProviderStatus(id).then(
         (s) => {
           setStatus(s);
           if (s.connected && s.services.length) setPicked(s.services);
@@ -57,7 +70,7 @@ export function GoogleIntegrationTile() {
           return null;
         },
       ),
-    [],
+    [id],
   );
 
   useEffect(() => {
@@ -65,14 +78,16 @@ export function GoogleIntegrationTile() {
     return stopPolling;
   }, [refresh, stopPolling]);
 
-  const toggle = (id: GoogleServiceId) =>
-    setPicked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  const toggle = (serviceId: string) =>
+    setPicked((cur) =>
+      cur.includes(serviceId) ? cur.filter((x) => x !== serviceId) : [...cur, serviceId],
+    );
 
   const connect = async () => {
     setError(null);
     setBusy(true);
     try {
-      const url = await connectGoogle(picked);
+      const url = await connectProvider(id, picked);
       openExternalUrl(url);
       const before = JSON.stringify(status?.services ?? []);
       const startedAt = Date.now();
@@ -95,7 +110,7 @@ export function GoogleIntegrationTile() {
     setBusy(true);
     stopPolling();
     try {
-      await disconnectGoogle();
+      await disconnectProvider(id);
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -113,7 +128,7 @@ export function GoogleIntegrationTile() {
     );
   }
 
-  const connectedLabels = SERVICES.filter((s) => status.services.includes(s.id))
+  const connectedLabels = services.filter((s) => status.services.includes(s.id))
     .map((s) => s.label)
     .join(", ");
   const unchanged =
@@ -124,23 +139,24 @@ export function GoogleIntegrationTile() {
   return (
     <div style={{ ...tileStyle, marginTop: 10 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-        <GoogleMark />
+        {mark}
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ fontSize: 13.5, fontWeight: 500, color: "var(--c-high)" }}>Google</span>
+            <span style={{ fontSize: 13.5, fontWeight: 500, color: "var(--c-high)" }}>{title}</span>
             {status.connected && <ConnectionStatusPill status="connected" />}
-            {waiting && <ConnectionStatusPill status="testing" label="Waiting for Google" busy />}
+            {waiting && <ConnectionStatusPill status="testing" label={`Waiting for ${title}`} busy />}
           </div>
           <div style={{ fontSize: 12, color: "var(--c-low)", marginTop: 3 }}>
             {status.connected
-              ? `${connectedLabels} for every agent, with your Google account.`
-              : "Gmail, Calendar and Drive for every agent, with one Google sign-in."}
+              ? `${connectedLabels} for every agent, with your ${title} account.`
+              : blurb}
           </div>
         </div>
       </div>
 
+      {services.length > 1 && (
       <div style={{ display: "flex", gap: 6, marginTop: 12, flexWrap: "wrap" }}>
-        {SERVICES.map((s) => {
+        {services.map((s) => {
           const on = picked.includes(s.id);
           return (
             <button
@@ -156,6 +172,7 @@ export function GoogleIntegrationTile() {
           );
         })}
       </div>
+      )}
 
       <div style={{ display: "flex", gap: 8, marginTop: 12, alignItems: "center" }}>
         <button
@@ -164,7 +181,7 @@ export function GoogleIntegrationTile() {
           disabled={busy || waiting || picked.length === 0 || unchanged}
           style={{ ...primaryBtn, opacity: busy || waiting || picked.length === 0 || unchanged ? 0.5 : 1 }}
         >
-          {status.connected ? "Update" : "Connect Google"}
+          {status.connected ? "Update" : `Connect ${title}`}
         </button>
         {status.connected && (
           <button type="button" onClick={disconnect} disabled={busy} style={ghostBtn}>
@@ -179,14 +196,16 @@ export function GoogleIntegrationTile() {
       </div>
 
       {error && <div style={{ fontSize: 12, color: "rgb(220,90,90)", marginTop: 10 }}>{error}</div>}
-      <div style={{ fontSize: 11.5, color: "var(--c-dim)", marginTop: 10, lineHeight: 1.5 }}>
-        Google is still reviewing Fleetify, so only invited test accounts can connect for now.
-      </div>
+      {note && (
+        <div style={{ fontSize: 11.5, color: "var(--c-dim)", marginTop: 10, lineHeight: 1.5 }}>
+          {note}
+        </div>
+      )}
     </div>
   );
 }
 
-function GoogleMark() {
+export function GoogleMark() {
   return (
     <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden style={{ flexShrink: 0 }}>
       <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" />
@@ -230,3 +249,13 @@ const ghostBtn: React.CSSProperties = {
   color: "var(--c-high)", cursor: "pointer", fontSize: 12,
   fontFamily: "inherit",
 };
+
+export function AsanaMark() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
+      <circle cx="12" cy="6.5" r="4.5" fill="#F06A6A" />
+      <circle cx="5.5" cy="16.5" r="4.5" fill="#F06A6A" />
+      <circle cx="18.5" cy="16.5" r="4.5" fill="#F06A6A" />
+    </svg>
+  );
+}

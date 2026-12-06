@@ -30,13 +30,13 @@ pub fn router() -> Router<AppState> {
         .route("/mcp/servers/{name}/auth/start", post(auth_start))
         .route("/mcp/auth/callback", get(auth_callback))
         .route("/mcp/servers/{name}/auth/signout", post(auth_signout))
-        // The Google connectors (Gmail, Calendar, Drive): one sign-in for
-        // the three, through Fleetify's own Google client.
+        // Built-in connector providers (Google, Asana, Slack): one sign-in
+        // each, through Fleetify's own client for the vendor.
         .route(
-            "/mcp/providers/google",
-            get(google_status).delete(google_disconnect),
+            "/mcp/providers/{id}",
+            get(provider_status).delete(provider_disconnect),
         )
-        .route("/mcp/providers/google/connect", post(google_connect))
+        .route("/mcp/providers/{id}/connect", post(provider_connect))
 }
 
 /// The "never probed" status object (grey "Unknown" in the UI), used when
@@ -189,24 +189,24 @@ async fn auth_callback(axum::extract::Query(q): axum::extract::Query<CallbackQ>)
     let code = q.code.unwrap_or_default();
     let state = q.state.unwrap_or_default();
     if let Some(error) = q.error.as_deref().filter(|e| !e.is_empty()) {
-        if mcp::google::forget(&state) {
+        if mcp::providers::forget(&state) {
             return Json(json!({
                 "ok": false,
-                "error": format!("The Google sign-in didn't finish ({error}). You can close this tab.")
+                "error": format!("The sign-in didn't finish ({error}). You can close this tab.")
             }));
         }
     }
     if code.is_empty() || state.is_empty() {
         return Json(json!({ "ok": false, "error": "code + state are required" }));
     }
-    // A Google connectors sign-in comes back here too.
-    if let Some(result) = mcp::google::callback(&code, &state).await {
+    // A built-in provider's sign-in comes back here too.
+    if let Some((provider, result)) = mcp::providers::callback(&code, &state).await {
         return Json(match result {
             Ok(services) => json!({
                 "ok": true,
-                "provider": "google",
+                "provider": provider,
                 "services": services,
-                "message": "Google is connected. You can close this tab and go back to Fleetify."
+                "message": "Connected. You can close this tab and go back to Fleetify."
             }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         });
@@ -218,30 +218,42 @@ async fn auth_callback(axum::extract::Query(q): axum::extract::Query<CallbackQ>)
 }
 
 #[derive(serde::Deserialize)]
-struct GoogleConnectBody {
-    /// Service ids: `gmail`, `calendar`, `drive`. Unknown ids are ignored.
+struct ProviderConnectBody {
+    /// Service ids (Google: `gmail`, `calendar`, `drive`). Unknown ids are
+    /// ignored; empty connects a one-service provider's only service.
     #[serde(default)]
     services: Vec<String>,
 }
 
-async fn google_connect(Json(body): Json<GoogleConnectBody>) -> Json<Value> {
-    let services: Vec<mcp::google::GoogleService> = body
-        .services
-        .iter()
-        .filter_map(|id| mcp::google::GoogleService::from_id(id))
-        .collect();
-    match mcp::google::start(&services) {
+fn unknown_provider(id: &str) -> Json<Value> {
+    Json(json!({ "ok": false, "error": format!("no connector provider named {id:?}") }))
+}
+
+async fn provider_connect(
+    Path(id): Path<String>,
+    Json(body): Json<ProviderConnectBody>,
+) -> Json<Value> {
+    let Some(provider) = mcp::providers::get(&id) else {
+        return unknown_provider(&id);
+    };
+    match mcp::providers::start(provider, &body.services) {
         Ok(url) => Json(json!({ "ok": true, "authorize_url": url })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
 }
 
-async fn google_status() -> Json<Value> {
-    Json(mcp::google::status())
+async fn provider_status(Path(id): Path<String>) -> Json<Value> {
+    match mcp::providers::get(&id) {
+        Some(provider) => Json(mcp::providers::status(provider)),
+        None => unknown_provider(&id),
+    }
 }
 
-async fn google_disconnect() -> Json<Value> {
-    mcp::google::disconnect().await;
+async fn provider_disconnect(Path(id): Path<String>) -> Json<Value> {
+    let Some(provider) = mcp::providers::get(&id) else {
+        return unknown_provider(&id);
+    };
+    mcp::providers::disconnect(provider).await;
     Json(json!({ "ok": true }))
 }
 
