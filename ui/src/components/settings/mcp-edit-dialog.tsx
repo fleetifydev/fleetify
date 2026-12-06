@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import type { MCPConfig, MCPServerRow, MCPType } from "@/lib/mcp-api";
+import type { MCPConfig, MCPServerRow, MCPType, OAuthSettings } from "@/lib/mcp-api";
 
 interface Props {
   open: boolean;
@@ -26,6 +26,14 @@ function kvToRecord(kvs: KV[]): Record<string, string> {
 
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 
+type SignIn = "auto" | "own";
+
+/** Whether a stored OAuth block is the user's own client (as opposed to one
+ *  discovery registered). */
+function isOwnClient(o: OAuthSettings | undefined): boolean {
+  return !!o && (!!o.auth_server_metadata_url || !!o.client_secret);
+}
+
 export function MCPEditDialog({ open, initial, onClose, onSubmit }: Props) {
   const editing = !!initial;
 
@@ -36,6 +44,13 @@ export function MCPEditDialog({ open, initial, onClose, onSubmit }: Props) {
   const [env, setEnv] = useState<KV[]>([]);
   const [url, setUrl] = useState("");
   const [headers, setHeaders] = useState<KV[]>([]);
+  const [enabled, setEnabled] = useState(true);
+  const [signIn, setSignIn] = useState<SignIn>("auto");
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [metadataUrl, setMetadataUrl] = useState("");
+  const [helper, setHelper] = useState("");
+  const [autoApprove, setAutoApprove] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,6 +59,8 @@ export function MCPEditDialog({ open, initial, onClose, onSubmit }: Props) {
     if (initial) {
       setName(initial.name);
       setType(initial.config.type);
+      setEnabled(!initial.config.disabled);
+      setAutoApprove(initial.config.autoApprove ?? []);
       if (initial.config.type === "stdio") {
         setCommand(initial.config.command);
         setArgs((initial.config.args ?? []).join("\n"));
@@ -51,11 +68,20 @@ export function MCPEditDialog({ open, initial, onClose, onSubmit }: Props) {
       } else {
         setUrl(initial.config.url);
         setHeaders(kvFromRecord(initial.config.headers));
+        const o = initial.config.oauth;
+        setSignIn(isOwnClient(o) ? "own" : "auto");
+        setClientId(isOwnClient(o) ? o?.client_id ?? "" : "");
+        setClientSecret(isOwnClient(o) ? o?.client_secret ?? "" : "");
+        setMetadataUrl(o?.auth_server_metadata_url ?? "");
+        setHelper(initial.config.headersHelper ?? "");
       }
     } else {
       setName(""); setType("stdio");
       setCommand(""); setArgs(""); setEnv([]);
       setUrl(""); setHeaders([]);
+      setEnabled(true); setAutoApprove([]);
+      setSignIn("auto"); setClientId(""); setClientSecret(""); setMetadataUrl("");
+      setHelper("");
     }
     setError(null);
   }, [open, initial]);
@@ -69,18 +95,48 @@ export function MCPEditDialog({ open, initial, onClose, onSubmit }: Props) {
       return;
     }
     let config: MCPConfig;
+    // Editing keeps what this form doesn't show (a sign-in discovery saved,
+    // a plugin's keys): only the fields below are replaced.
+    const kept: Record<string, unknown> = initial ? { ...initial.config } : {};
     if (type === "stdio") {
       if (!command.trim()) { setError("Command is required"); return; }
+      for (const k of ["url", "headers", "oauth", "headersHelper"]) delete kept[k];
       config = {
+        ...kept,
         type: "stdio",
         command: command.trim(),
         args: args.split("\n").map(s => s.trim()).filter(Boolean),
         env: kvToRecord(env),
-      };
+      } as MCPConfig;
     } else {
       if (!url.trim()) { setError("URL is required"); return; }
-      config = { type, url: url.trim(), headers: kvToRecord(headers) };
+      for (const k of ["command", "args", "env"]) delete kept[k];
+      const remote: Record<string, unknown> = {
+        ...kept, type, url: url.trim(), headers: kvToRecord(headers),
+      };
+      if (signIn === "own") {
+        if (!clientId.trim()) { setError("Client ID is required for your own OAuth client"); return; }
+        if (!metadataUrl.trim().startsWith("https://")) {
+          setError("The authorization server's metadata URL must start with https://");
+          return;
+        }
+        remote.oauth = {
+          client_id: clientId.trim(),
+          ...(clientSecret.trim() ? { client_secret: clientSecret.trim() } : {}),
+          auth_server_metadata_url: metadataUrl.trim(),
+        };
+      } else if (isOwnClient(initial?.config.type !== "stdio" ? initial?.config.oauth : undefined)) {
+        // Back to automatic sign-in: discovery starts over.
+        delete remote.oauth;
+      }
+      if (helper.trim()) remote.headersHelper = helper.trim();
+      else delete remote.headersHelper;
+      config = remote as unknown as MCPConfig;
     }
+    if (enabled) delete (config as { disabled?: boolean }).disabled;
+    else config.disabled = true;
+    if (autoApprove.length) config.autoApprove = autoApprove;
+    else delete config.autoApprove;
     setSubmitting(true);
     try {
       await onSubmit(name, config);
@@ -186,6 +242,112 @@ export function MCPEditDialog({ open, initial, onClose, onSubmit }: Props) {
             <KVEditor label="Headers" kvs={headers} onChange={setHeaders} testId="mcp-headers" />
           </>
         )}
+
+        {type !== "stdio" && (
+          <>
+            <Field label="Sign-in">
+              <div style={{ display: "flex", gap: 6 }}>
+                {([["auto", "Automatic"], ["own", "My own OAuth client"]] as [SignIn, string][]).map(([v, label]) => (
+                  <button
+                    key={v}
+                    data-testid={`mcp-signin-${v}`}
+                    onClick={() => setSignIn(v)}
+                    style={{
+                      padding: "5px 12px", borderRadius: 7,
+                      background: signIn === v ? "var(--c-high)" : "var(--c-srf)",
+                      color: signIn === v ? "var(--card)" : "var(--c-med)",
+                      border: "1px solid var(--c-brd)",
+                      cursor: "pointer", fontSize: 12, fontWeight: 500,
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--c-dim)", marginTop: 6, lineHeight: 1.5 }}>
+                {signIn === "auto"
+                  ? "Fleetify finds the server's sign-in and registers itself, or uses the headers below."
+                  : "For servers that need a client you registered with their authorization server."}
+              </div>
+            </Field>
+            {signIn === "own" && (
+              <>
+                <Field label="Client ID">
+                  <input data-testid="mcp-client-id" value={clientId} onChange={e => setClientId(e.target.value)} style={inputStyle} />
+                </Field>
+                <Field label="Client secret (if the client has one)">
+                  <input data-testid="mcp-client-secret" type="password" value={clientSecret} onChange={e => setClientSecret(e.target.value)} style={inputStyle} />
+                </Field>
+                <Field label="Authorization server metadata URL">
+                  <input
+                    data-testid="mcp-metadata-url"
+                    value={metadataUrl}
+                    onChange={e => setMetadataUrl(e.target.value)}
+                    placeholder="https://auth.example.com/.well-known/oauth-authorization-server"
+                    style={inputStyle}
+                  />
+                </Field>
+              </>
+            )}
+            <Field label="Headers helper (optional)">
+              <input
+                data-testid="mcp-headers-helper"
+                value={helper}
+                onChange={e => setHelper(e.target.value)}
+                placeholder="a command that prints a JSON object of headers"
+                style={{ ...inputStyle, fontFamily: "var(--font-mono)" }}
+              />
+            </Field>
+          </>
+        )}
+
+        {(initial?.status.tools.length ?? 0) > 0 && (
+          <Field label="Run without asking">
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {initial!.status.tools.map(t => {
+                const on = autoApprove.includes(t.name);
+                return (
+                  <button
+                    key={t.name}
+                    title={t.description}
+                    aria-pressed={on}
+                    onClick={() => setAutoApprove(cur => on ? cur.filter(x => x !== t.name) : [...cur, t.name])}
+                    style={{
+                      padding: "4px 9px", borderRadius: 6, fontSize: 11.5,
+                      fontFamily: "var(--font-mono)",
+                      background: on ? "var(--c-srf2)" : "transparent",
+                      color: on ? "var(--c-high)" : "var(--c-low)",
+                      border: "1px solid var(--c-brd)", cursor: "pointer",
+                    }}
+                  >
+                    {t.name}
+                  </button>
+                );
+              })}
+            </div>
+          </Field>
+        )}
+
+        <Field label="Status">
+          <div style={{ display: "flex", gap: 6 }}>
+            {([[true, "On"], [false, "Off"]] as [boolean, string][]).map(([v, label]) => (
+              <button
+                key={label}
+                data-testid={`mcp-enabled-${label.toLowerCase()}`}
+                onClick={() => setEnabled(v)}
+                style={{
+                  padding: "5px 12px", borderRadius: 7,
+                  background: enabled === v ? "var(--c-high)" : "var(--c-srf)",
+                  color: enabled === v ? "var(--card)" : "var(--c-med)",
+                  border: "1px solid var(--c-brd)",
+                  cursor: "pointer", fontSize: 12, fontWeight: 500,
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </Field>
 
         {error && (
           <div style={{
