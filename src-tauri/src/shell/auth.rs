@@ -467,6 +467,9 @@ pub async fn sign_in() -> Result<Tokens, AuthError> {
     if !tokens.refresh_token.is_empty() {
         save_refresh_token(&tokens.refresh_token);
     }
+    // Tell the account about this install (Settings → Devices), as a new
+    // sign-in. Never holds the sign-in up.
+    crate::shell::account_devices::spawn_report(true);
     Ok(tokens)
 }
 
@@ -514,7 +517,47 @@ async fn refresh_if_needed(force: bool) -> Result<Tokens, AuthError> {
     *cached().lock().unwrap() = Some(tokens.clone());
     save_refresh_token(&tokens.refresh_token);
     emit_event(serde_json::json!({"kind":"refreshed","expiresAt":tokens.expires_at}));
+    // The refresh token rotated: tell the account which one this install
+    // holds now, so a remote sign-out deletes the right one.
+    crate::shell::account_devices::spawn_report(false);
     Ok(tokens)
+}
+
+/// The refresh token this install holds: the cached sign-in's, else the
+/// keychain's. None when signed out.
+pub fn current_refresh_token() -> Option<String> {
+    cached()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|t| t.refresh_token.clone())
+        .filter(|t| !t.is_empty())
+        .or_else(keyring_get)
+}
+
+/// The cloud says the owner signed this install out from another device
+/// (Settings → Devices). Try a refresh: when the cloud refuses it, do what
+/// a failed refresh at start does, which takes the app to its sign-in
+/// screen. When the refresh works the flag was stale and nothing changes;
+/// when the network is down the saved sign-in is kept.
+pub async fn handle_remote_sign_out() {
+    if is_no_auth() {
+        return;
+    }
+    match refresh_if_needed(true).await {
+        Ok(_) => {
+            tracing::info!("auth: a remote sign-out was reported, but the refresh still works");
+        }
+        Err(e) if e.is_transient() => {
+            tracing::warn!(error = %e, "auth: remote sign-out reported, sign-in server unreachable");
+        }
+        Err(_) => {
+            keyring_del();
+            *cached().lock().unwrap() = None;
+            *cached_uid().lock().unwrap() = None;
+            emit_event(serde_json::json!({"kind":"signed-out","reason":"remote"}));
+        }
+    }
 }
 
 /// `sub` from the cached/fetched OIDC userinfo. Cached after first
