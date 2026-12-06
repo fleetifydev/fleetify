@@ -2,7 +2,9 @@
 //!
 //! `/features` answers which optional features are present
 //! ([`server_features`], from the build's intelligence); the renderer hides
-//! the rest. `/personas` lists the ready-made roles of the new-agent dialog
+//! the rest. When the intelligence names a plan for Fleet
+//! ([`FleetIntelligence::fleet_plan`]), the answer also carries it as
+//! `fleet_plan`, for the renderer to show beside Fleet. `/personas` lists the ready-made roles of the new-agent dialog
 //! (names, icons, starting model), empty when the build has none. Read-only, like the other catalog routes.
 
 use axum::extract::State;
@@ -10,8 +12,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
+use crate::intelligence::FleetIntelligence;
 use crate::routers::AppState;
-use crate::services::features::{server_features, ServerFeatures};
+use crate::services::features::server_features;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -19,8 +22,17 @@ pub fn router() -> Router<AppState> {
         .route("/personas", get(personas))
 }
 
-async fn features(State(st): State<AppState>) -> Json<ServerFeatures> {
-    Json(server_features(&*st.intelligence))
+async fn features(State(st): State<AppState>) -> Json<Value> {
+    Json(features_answer(&*st.intelligence))
+}
+
+/// The build's features, with Fleet's plan when its intelligence names one.
+fn features_answer(intelligence: &dyn FleetIntelligence) -> Value {
+    let mut answer = json!(server_features(intelligence));
+    if let (Some(plan), Some(fields)) = (intelligence.fleet_plan(), answer.as_object_mut()) {
+        fields.insert("fleet_plan".to_owned(), json!(plan));
+    }
+    answer
 }
 
 async fn personas(State(st): State<AppState>) -> Json<Value> {

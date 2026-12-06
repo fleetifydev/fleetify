@@ -52,6 +52,7 @@ import { isViewSelectable } from "@/components/workspace/view-gate";
 import { openExternalUrl } from "@/lib/links";
 import { useFleetDemo } from "@/components/fleet/demo-fleet";
 import { FleetUnavailable } from "@/components/fleet/fleet-unavailable";
+import { FleetEarlyAccessNotice, FleetPlanBadge } from "@/components/fleet/fleet-plan";
 import { useServerFeature } from "@/lib/features/server-features";
 import { fleetAnswerText, fleetAskOf, isFleetAsk } from "@/lib/fleet-ask";
 import { capture } from "@/lib/posthog";
@@ -2335,6 +2336,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
       fontSize: `calc(1em * ${transcriptFontScale ?? 1})`,
     }}>
       <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, position: "relative" }}>
+        {isControlCenter && !bare && <FleetEarlyAccessNotice />}
         {/* Top bar — solid header. Below it sits a small gradient
             strip (rendered after this div) that softens the transition
             into the messages below. No blur, no mask, no overlay. */}
@@ -2403,12 +2405,15 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
               // no rename. The Fleet hub is the command center — its
               // identity isn't a per-session title the user owns, so
               // we drop both the folder slot and the edit pencil.
-              <SessionBreadcrumb
-                projectPath={null}
-                title="Fleet"
-                readonly
-                onRename={() => { /* no-op — readonly */ }}
-              />
+              <>
+                <SessionBreadcrumb
+                  projectPath={null}
+                  title="Fleet"
+                  readonly
+                  onRename={() => { /* no-op — readonly */ }}
+                />
+                <FleetPlanBadge />
+              </>
             ) : activeSession && (
               <>
                 <SessionBreadcrumb

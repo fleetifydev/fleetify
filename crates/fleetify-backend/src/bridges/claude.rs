@@ -1,126 +1,59 @@
-//! Faithful port of `app/services/claude_bridge.py`. The stream-json
-//! `parse_event` is pure + unit-tested (fidelity-critical); `ClaudeBridge`
-//! drives the `claude` subprocess around it. `--mcp-config` injection and
-//! `calculate_cost` fallback are Phase 4/3 (explicit, not silent).
+//! Faithful port of `app/services/claude_bridge.py`. `ClaudeBridge` is the
+//! desktop's host of the shared Claude Code driver
+//! (`fleetify_agents::claude`): the driver parses stream-json, builds the
+//! command line's core and reads the turn's output; the bridge adds what is
+//! the desktop's own (MCP config and sidecars, the staff and Fleet prompts,
+//! the `fleet_permission` route, resume, accounts) and starts the `claude`
+//! subprocess.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, BufReader};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use tokio::process::Child;
 use tokio::sync::Mutex;
 
+// The engine reads the effort Claude Code will run at (`engine::bridge_setup`).
+pub(crate) use fleetify_agents::claude::effort_to_claude;
+#[cfg(test)]
+use fleetify_agents::claude::stderr_log_preview;
+// Only the stderr-flood test reads it, and that test runs on Unix only.
+#[cfg(all(test, unix))]
+use fleetify_agents::claude::STDERR_KEEP;
+pub use fleetify_agents::claude::{parse_event, sign_in_failure};
+use fleetify_agents::claude::{pump, read_stderr_capped, report_failed_exit, ArgsBuilder};
+
 use super::BridgeEvent;
 
-#[derive(Default)]
-struct ToolBuf {
-    tool_id: String,
-    json: String,
-    input: Map<String, Value>,
-}
-
-/// Per-turn parse state (parity with the ClaudeBridge instance flags).
-pub struct ParseState {
-    pub our_session_id: String,
-    pub claude_session_id: Option<String>,
-    model: Option<String>,
-    streamed_any_text: bool,
-    streamed_any_thinking: bool,
-    streamed_tool_ids: HashSet<String>,
-    tool_input_buffers: HashMap<i64, ToolBuf>,
-    tool_states: HashMap<String, Value>, // tool_id → last input
-    /// the main conversation's last request: its input (with cache) and its output, which is
-    /// what the model holds when the turn ends (sub-agents' requests are left out)
-    last_request_in: Option<u64>,
-    last_request_out: u64,
-    /// the thinking estimate last passed on, so it is sent in steps rather than per delta
-    thinking_sent: u64,
-    /// Text of a `<synthetic>` assistant message (one the CLI writes itself,
-    /// such as "API Error: …"), held until the `result` says whether the
-    /// turn failed: an error is reported once as an error, anything else is
-    /// shown as text.
-    synthetic_text: Option<String>,
-    /// This turn ended in a sign-in failure, already sent as `LoginRequired`.
-    pub login_required: bool,
-}
+/// The shared driver's parse state, priced with the desktop's table: a
+/// `result` that reports a cost of 0 is priced by
+/// `services::pricing::calculate_cost`, as `ParseState::new` did before the
+/// parser moved. [`parse_event`] takes it through `DerefMut`.
+pub struct ParseState(fleetify_agents::claude::ParseState);
 
 impl ParseState {
     pub fn new(our_session_id: impl Into<String>) -> Self {
-        Self {
-            our_session_id: our_session_id.into(),
-            claude_session_id: None,
-            model: None,
-            streamed_any_text: false,
-            streamed_any_thinking: false,
-            streamed_tool_ids: HashSet::new(),
-            tool_input_buffers: HashMap::new(),
-            tool_states: HashMap::new(),
-            last_request_in: None,
-            last_request_out: 0,
-            thinking_sent: 0,
-            synthetic_text: None,
-            login_required: false,
-        }
+        Self(
+            fleetify_agents::claude::ParseState::new(our_session_id)
+                .with_price(crate::services::pricing::calculate_cost),
+        )
     }
 }
 
-/// The joined text blocks of an `assistant` event.
-fn assistant_text(event: &Value) -> String {
-    event
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_array())
-        .map(|blocks| {
-            blocks
-                .iter()
-                .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
-                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
+impl std::ops::Deref for ParseState {
+    type Target = fleetify_agents::claude::ParseState;
 
-/// Does this Claude Code message say "sign in" (a `/login` or a fresh
-/// `claude auth login` fixes it)? A bad *external* credential
-/// (`ANTHROPIC_API_KEY`: "Invalid API key · Fix external API key") is the
-/// same error code, but signing in doesn't fix it, so it doesn't count.
-/// Neither does a rejected key ("401 invalid x-api-key").
-fn asks_to_sign_in(text: &str) -> bool {
-    if text.contains("Fix external") {
-        return false;
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
-    let t = text.to_ascii_lowercase();
-    t.contains("/login")
-        || t.contains("claude auth login")
-        || t.contains("sign in again")
-        // A claude.ai login that expired or was revoked and couldn't be
-        // refreshed: "OAuth session expired and could not be refreshed"
-        // (it names no fix, but a new sign-in is the fix).
-        || (t.contains("oauth") && (t.contains("expired") || t.contains("revoked")))
 }
 
-/// The text of a Claude Code sign-in failure, or `None`. Claude Code reports
-/// it as a synthetic assistant message flagged
-/// `"error": "authentication_failed"` (with `is_api_error_message`), e.g.
-/// "Not logged in · Please run /login", "Login expired · Please run /login",
-/// "OAuth token revoked · Please run /login" (verified on Claude Code 2.1),
-/// "Failed to authenticate: OAuth session expired and could not be
-/// refreshed" (2.1.332).
-pub fn sign_in_failure(event: &Value) -> Option<String> {
-    let flagged = event.get("error").and_then(|e| e.as_str()) == Some("authentication_failed")
-        || event.get("is_api_error_message").and_then(|b| b.as_bool()) == Some(true);
-    if !flagged {
-        return None;
+impl std::ops::DerefMut for ParseState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
     }
-    let text = assistant_text(event);
-    asks_to_sign_in(&text).then_some(text)
-}
-
-fn s(v: &Value, k: &str) -> Option<String> {
-    v.get(k).and_then(|x| x.as_str()).map(String::from)
 }
 
 /// Self-heal an orphaned resume target in a built `claude` argv: replace the
@@ -214,573 +147,6 @@ fn failed_turn(error: &str) -> tokio::sync::mpsc::Receiver<BridgeEvent> {
         let _ = tx.try_send(event);
     }
     rx
-}
-
-/// Most of claude's stderr kept for the error the turn reports.
-const STDERR_KEEP: usize = 64 * 1024;
-
-/// Read the CLI's stderr to EOF so it never blocks on a full pipe, keeping
-/// the last [`STDERR_KEEP`] bytes: the line that explains a failure comes
-/// at the end.
-async fn read_stderr_capped(mut pipe: tokio::process::ChildStderr) -> String {
-    use tokio::io::AsyncReadExt;
-    let mut kept = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        match pipe.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                kept.extend_from_slice(&chunk[..n]);
-                if kept.len() > 2 * STDERR_KEEP {
-                    kept.drain(..kept.len() - STDERR_KEEP);
-                }
-            }
-        }
-    }
-    if kept.len() > STDERR_KEEP {
-        kept.drain(..kept.len() - STDERR_KEEP);
-    }
-    String::from_utf8_lossy(&kept).into_owned()
-}
-
-/// Parse one stream-json event → normalized events (1:1 with `_parse_event`).
-pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
-    let mut out = Vec::new();
-    let etype = event.get("type").and_then(|x| x.as_str()).unwrap_or("");
-
-    match etype {
-        "system" => {
-            let subtype = event.get("subtype").and_then(|x| x.as_str()).unwrap_or("");
-            if subtype == "init" {
-                let sid = s(event, "session_id");
-                if let Some(ref id) = sid {
-                    st.claude_session_id = Some(id.clone());
-                }
-                let model = s(event, "model");
-                if let Some(ref m) = model {
-                    st.model = Some(m.clone());
-                }
-                let tools_count = event
-                    .get("tools")
-                    .and_then(|x| x.as_array())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                out.push(BridgeEvent::Init {
-                    session_id: st.our_session_id.clone(),
-                    claude_session_id: sid,
-                    model: model.unwrap_or_else(|| "unknown".into()),
-                    tools_count,
-                });
-                // what the session runs with: its CLI, permission mode, MCP servers and their status, and what it has
-                let names = |k: &str| -> Vec<Value> {
-                    event
-                        .get(k)
-                        .and_then(|x| x.as_array())
-                        .map(|a| {
-                            a.iter()
-                                .map(|x| x.get("name").cloned().unwrap_or_else(|| x.clone()))
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                };
-                out.push(BridgeEvent::Env {
-                    detail: json!({
-                        "version": event.get("claude_code_version"),
-                        "permission_mode": event.get("permissionMode"),
-                        "output_style": event.get("output_style"),
-                        "mcp": event.get("mcp_servers").cloned().unwrap_or(json!([])),
-                        "tools": names("tools"),
-                        "skills": names("skills"),
-                        "plugins": names("plugins"),
-                        "agents": names("agents"),
-                        "slash_commands": event.get("slash_commands").and_then(|x| x.as_array()).map(|a| a.len()),
-                    }),
-                });
-                // how this account is billed: a claude.ai login (subscription) or an API key
-                if let Some(billing) =
-                    super::usage::claude_billing(event.get("apiKeySource").and_then(|x| x.as_str()))
-                {
-                    out.push(BridgeEvent::Usage {
-                        provider: "claude".into(),
-                        billing: Some(billing.into()),
-                        plan: None,
-                        windows: json!([]),
-                    });
-                }
-            } else if subtype == "api_retry" {
-                out.push(BridgeEvent::Live {
-                    kind: "retry".into(),
-                    detail: json!({
-                        "attempt": event.get("attempt"),
-                        "max": event.get("max_retries"),
-                        "delay_ms": event.get("retry_delay_ms"),
-                        "error": event.get("error"),
-                        "status": event.get("error_status"),
-                    }),
-                });
-            } else if subtype == "status" {
-                // compacting the conversation, and how it ended; a plain request clears what was shown
-                let status = event.get("status").and_then(|x| x.as_str());
-                if status == Some("compacting") {
-                    out.push(BridgeEvent::Live {
-                        kind: "compacting".into(),
-                        detail: json!({}),
-                    });
-                } else if let Some(r) = event.get("compact_result").and_then(|x| x.as_str()) {
-                    out.push(BridgeEvent::Live {
-                        kind: "compacted".into(),
-                        detail: json!({ "ok": r == "success", "error": event.get("compact_error") }),
-                    });
-                } else {
-                    out.push(BridgeEvent::Live {
-                        kind: "idle".into(),
-                        detail: json!({}),
-                    });
-                }
-            } else if subtype == "model_refusal_fallback" {
-                out.push(BridgeEvent::Live {
-                    kind: "fallback".into(),
-                    detail: json!({ "from": event.get("original_model"), "to": event.get("fallback_model") }),
-                });
-            } else if subtype == "thinking_tokens" {
-                // passed on in steps of 500 tokens: it arrives with every thinking delta
-                let n = event
-                    .get("estimated_tokens")
-                    .and_then(|x| x.as_u64())
-                    .unwrap_or(0);
-                if n >= st.thinking_sent + 500 || (n > 0 && st.thinking_sent == 0) {
-                    st.thinking_sent = n;
-                    out.push(BridgeEvent::Live {
-                        kind: "thinking".into(),
-                        detail: json!({ "tokens": n }),
-                    });
-                }
-            } else if subtype == "compact_boundary" {
-                let meta = event.get("compact_metadata").cloned().unwrap_or(json!({}));
-                out.push(BridgeEvent::CompactBoundary {
-                    compact_metadata: json!({
-                        "pre_tokens": meta.get("pre_tokens"),
-                        "trigger": meta.get("trigger"),
-                    }),
-                });
-            }
-        }
-        "stream_event" => {
-            let inner = event.get("event").cloned().unwrap_or(json!({}));
-            let it = inner.get("type").and_then(|x| x.as_str()).unwrap_or("");
-            // the context the main conversation holds: its last request's input, then that request's output
-            if event.get("parent_tool_use_id").is_none_or(|p| p.is_null()) {
-                let n = |u: &Value, k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-                if it == "message_start" {
-                    if let Some(u) = inner.get("message").and_then(|m| m.get("usage")) {
-                        st.last_request_in = Some(
-                            n(u, "input_tokens")
-                                + n(u, "cache_read_input_tokens")
-                                + n(u, "cache_creation_input_tokens"),
-                        );
-                        st.last_request_out = 0;
-                    }
-                } else if it == "message_delta" {
-                    if let Some(u) = inner.get("usage") {
-                        st.last_request_out = n(u, "output_tokens");
-                    }
-                }
-            }
-            if it == "content_block_start" {
-                let block = inner.get("content_block").cloned().unwrap_or(json!({}));
-                if block.get("type").and_then(|x| x.as_str()) == Some("tool_use") {
-                    let tool_id =
-                        s(&block, "id").unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                    let name = s(&block, "name").unwrap_or_else(|| "unknown".into());
-                    let initial = block.get("input").cloned().unwrap_or(json!({}));
-                    let idx = inner.get("index").and_then(|x| x.as_i64()).unwrap_or(-1);
-                    let input_map = initial.as_object().cloned().unwrap_or_default();
-                    st.tool_input_buffers.insert(
-                        idx,
-                        ToolBuf {
-                            tool_id: tool_id.clone(),
-                            json: String::new(),
-                            input: input_map,
-                        },
-                    );
-                    st.streamed_tool_ids.insert(tool_id.clone());
-                    st.tool_states.insert(tool_id.clone(), initial.clone());
-                    out.push(BridgeEvent::ToolStart {
-                        tool_id,
-                        name,
-                        input: initial,
-                    });
-                }
-            } else if it == "content_block_delta" {
-                let delta = inner.get("delta").cloned().unwrap_or(json!({}));
-                match delta.get("type").and_then(|x| x.as_str()).unwrap_or("") {
-                    "text_delta" => {
-                        if let Some(c) = s(&delta, "text").filter(|c| !c.is_empty()) {
-                            st.streamed_any_text = true;
-                            out.push(BridgeEvent::MessageDelta { text: c });
-                        }
-                    }
-                    "thinking_delta" => {
-                        if let Some(c) = s(&delta, "thinking").filter(|c| !c.is_empty()) {
-                            st.streamed_any_thinking = true;
-                            out.push(BridgeEvent::Thinking { text: c });
-                        }
-                    }
-                    "input_json_delta" => {
-                        let idx = inner.get("index").and_then(|x| x.as_i64()).unwrap_or(-1);
-                        if let Some(buf) = st.tool_input_buffers.get_mut(&idx) {
-                            if let Some(pj) = s(&delta, "partial_json") {
-                                buf.json.push_str(&pj);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            } else if it == "content_block_stop" {
-                let idx = inner.get("index").and_then(|x| x.as_i64()).unwrap_or(-1);
-                if let Some(buf) = st.tool_input_buffers.remove(&idx) {
-                    if !buf.json.is_empty() {
-                        if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(&buf.json)
-                        {
-                            let mut input = buf.input.clone();
-                            input.extend(parsed);
-                            let iv = Value::Object(input);
-                            st.tool_states.insert(buf.tool_id.clone(), iv.clone());
-                            out.push(BridgeEvent::ToolUpdate {
-                                tool_id: buf.tool_id,
-                                input: iv,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        "assistant" => {
-            // Signed out: hand the user a sign-in card instead of showing
-            // Claude Code's "Please run /login" as if it were the reply.
-            if let Some(detail) = sign_in_failure(event) {
-                if !st.login_required {
-                    st.login_required = true;
-                    out.push(BridgeEvent::LoginRequired {
-                        provider: "claude-code".into(),
-                        detail: Some(detail),
-                    });
-                }
-                return out;
-            }
-            let blocks = event
-                .get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(|c| c.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let synthetic = event
-                .get("message")
-                .and_then(|m| m.get("model"))
-                .and_then(|m| m.as_str())
-                == Some("<synthetic>");
-            for block in blocks {
-                match block.get("type").and_then(|x| x.as_str()).unwrap_or("") {
-                    "text" if synthetic => {
-                        if let Some(text) = s(&block, "text").filter(|t| !t.is_empty()) {
-                            st.synthetic_text = Some(text);
-                        }
-                    }
-                    "text" => {
-                        if st.streamed_any_text {
-                            continue;
-                        }
-                        out.push(BridgeEvent::MessageDelta {
-                            text: s(&block, "text").unwrap_or_default(),
-                        });
-                    }
-                    "thinking" => {
-                        if st.streamed_any_thinking {
-                            continue;
-                        }
-                        out.push(BridgeEvent::Thinking {
-                            text: s(&block, "thinking").unwrap_or_default(),
-                        });
-                    }
-                    "tool_use" => {
-                        let tool_id =
-                            s(&block, "id").unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                        let name = s(&block, "name").unwrap_or_else(|| "unknown".into());
-                        let input = block.get("input").cloned().unwrap_or(json!({}));
-                        if st.streamed_tool_ids.contains(&tool_id) {
-                            let prev = st.tool_states.get(&tool_id).cloned().unwrap_or(json!({}));
-                            if input.is_object()
-                                && !input.as_object().unwrap().is_empty()
-                                && input != prev
-                            {
-                                st.tool_states.insert(tool_id.clone(), input.clone());
-                                out.push(BridgeEvent::ToolUpdate { tool_id, input });
-                            }
-                            continue;
-                        }
-                        st.tool_states.insert(tool_id.clone(), input.clone());
-                        out.push(BridgeEvent::ToolStart {
-                            tool_id,
-                            name,
-                            input,
-                        });
-                    }
-                    "tool_result" => {
-                        let tool_id = s(&block, "tool_use_id").unwrap_or_default();
-                        let content = block.get("content").cloned().unwrap_or(json!(""));
-                        let output = if let Some(arr) = content.as_array() {
-                            arr.iter()
-                                .map(|c| {
-                                    c.get("text")
-                                        .and_then(|t| t.as_str())
-                                        .map(String::from)
-                                        .unwrap_or_else(|| c.to_string())
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        } else if let Some(t) = content.as_str() {
-                            t.to_string()
-                        } else {
-                            content.to_string()
-                        };
-                        let is_error = block
-                            .get("is_error")
-                            .and_then(|x| x.as_bool())
-                            .unwrap_or(false);
-                        out.push(BridgeEvent::ToolEnd {
-                            tool_id,
-                            output,
-                            is_error,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // Claude Code streams tool outputs back as a `user` message whose
-        // content array holds `tool_result` blocks. Without this arm the
-        // outputs are dropped: the assistant message persists 23 tool_use
-        // blocks but 0 tool_result blocks → cards show commands, no output.
-        "user" => {
-            let blocks = event
-                .get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(|c| c.as_array())
-                .cloned()
-                .unwrap_or_default();
-            for block in blocks {
-                if block.get("type").and_then(|x| x.as_str()) != Some("tool_result") {
-                    continue;
-                }
-                let tool_id = s(&block, "tool_use_id").unwrap_or_default();
-                let content = block.get("content").cloned().unwrap_or(json!(""));
-                let output = if let Some(arr) = content.as_array() {
-                    arr.iter()
-                        .map(|c| {
-                            c.get("text")
-                                .and_then(|t| t.as_str())
-                                .map(String::from)
-                                .unwrap_or_else(|| c.to_string())
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else if let Some(t) = content.as_str() {
-                    t.to_string()
-                } else {
-                    content.to_string()
-                };
-                let is_error = block
-                    .get("is_error")
-                    .and_then(|x| x.as_bool())
-                    .unwrap_or(false);
-                out.push(BridgeEvent::ToolEnd {
-                    tool_id,
-                    output,
-                    is_error,
-                });
-            }
-        }
-        // the plan's usage windows, sent when they change (subscriptions)
-        "rate_limit_event" => {
-            if let Some(info) = event.get("rate_limit_info").filter(|v| v.is_object()) {
-                out.push(BridgeEvent::Usage {
-                    provider: "claude".into(),
-                    billing: None,
-                    plan: None,
-                    windows: json!([super::usage::claude_window(info)]),
-                });
-            }
-        }
-        "result" => {
-            if st.login_required {
-                return out; // nothing ran; there's no cost to report
-            }
-            // Builds that don't flag the assistant message still end with an
-            // error result carrying the same "Please run /login" text.
-            if event.get("is_error").and_then(|b| b.as_bool()) == Some(true) {
-                let text = s(event, "result").unwrap_or_default();
-                if asks_to_sign_in(&text) {
-                    st.login_required = true;
-                    out.push(BridgeEvent::LoginRequired {
-                        provider: "claude-code".into(),
-                        detail: Some(text),
-                    });
-                    return out;
-                }
-            }
-            let usage = event.get("usage").cloned().unwrap_or(json!({}));
-            let g = |k: &str| usage.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
-            let input_tokens = g("input_tokens");
-            let output_tokens = g("output_tokens");
-            let cache_read = g("cache_read_input_tokens");
-            let cache_write = g("cache_creation_input_tokens");
-            // calculate_cost fallback when total_cost_usd is 0 (parity with
-            // the Python bridge: "use Claude's reported cost, fall back to
-            // calculation"). Pricing table lives in services::pricing.
-            let reported = event
-                .get("total_cost_usd")
-                .and_then(|x| x.as_f64())
-                .unwrap_or(0.0);
-            let cost_usd = if reported > 0.0 {
-                reported
-            } else if let Some(m) = &st.model {
-                crate::services::pricing::calculate_cost(
-                    m,
-                    input_tokens,
-                    output_tokens,
-                    cache_read,
-                    cache_write,
-                )
-            } else {
-                0.0
-            };
-            // how the turn went: its times, its model calls, why it stopped, what was denied, its tokens per model
-            let models: Vec<Value> = event
-                .get("modelUsage")
-                .and_then(|m| m.as_object())
-                .map(|m| {
-                    m.iter()
-                        .map(|(name, u)| {
-                            let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-                            json!({
-                                "model": name,
-                                "input": n("inputTokens"),
-                                "output": n("outputTokens"),
-                                "cache_read": n("cacheReadInputTokens"),
-                                "cache_write": n("cacheCreationInputTokens"),
-                                "web_searches": n("webSearchRequests"),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let denied: Vec<Value> = event
-                .get("permission_denials")
-                .and_then(|d| d.as_array())
-                .map(|d| {
-                    d.iter()
-                        .filter_map(|x| x.get("tool_name").cloned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if event.get("duration_ms").is_some() {
-                out.push(BridgeEvent::TurnStats {
-                    detail: json!({
-                        "duration_ms": event.get("duration_ms"),
-                        "api_ms": event.get("duration_api_ms"),
-                        "ttft_ms": event.get("ttft_ms"),
-                        "turns": event.get("num_turns"),
-                        "stop_reason": event.get("stop_reason"),
-                        "is_error": event.get("is_error"),
-                        "denied": denied,
-                        "models": models,
-                    }),
-                });
-            }
-            // how full the context window is now: the model's window from `modelUsage`
-            // (the main model's, else the largest), against the last request's tokens
-            let model_usage = event.get("modelUsage").and_then(|m| m.as_object());
-            let window = model_usage.and_then(|m| {
-                st.model
-                    .as_ref()
-                    .and_then(|name| m.get(name))
-                    .and_then(|u| u.get("contextWindow"))
-                    .and_then(|x| x.as_u64())
-                    .or_else(|| {
-                        m.values()
-                            .filter_map(|u| u.get("contextWindow").and_then(|x| x.as_u64()))
-                            .max()
-                    })
-            });
-            if let (Some(window), Some(used_in)) = (window, st.last_request_in) {
-                if window > 0 {
-                    out.push(BridgeEvent::Context {
-                        used: used_in + st.last_request_out,
-                        window,
-                    });
-                }
-            }
-            out.push(BridgeEvent::Cost {
-                usage: json!({
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                    "cache_read_tokens": cache_read,
-                    "cache_write_tokens": cache_write,
-                }),
-                cost_usd,
-                model: st.model.clone().unwrap_or_else(|| "unknown".into()),
-            });
-            let synthetic = st.synthetic_text.take();
-            if event.get("is_error").and_then(|x| x.as_bool()) == Some(true) {
-                // The CLI exits 1 with an empty stderr after this, so this
-                // is the only place the reason shows up.
-                let error = s(event, "result")
-                    .filter(|r| !r.trim().is_empty())
-                    .or(synthetic)
-                    .unwrap_or_else(|| {
-                        let subtype = s(event, "subtype").unwrap_or_else(|| "error".into());
-                        format!("Claude Code ended the turn with an error ({subtype})")
-                    });
-                out.push(BridgeEvent::Error { error });
-            } else if let Some(text) = synthetic.filter(|_| !st.streamed_any_text) {
-                out.push(BridgeEvent::MessageDelta { text });
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
-/// Effort picker → Claude CLI `--effort` level. Returns `None` when the
-/// model has no effort lever (Haiku) or no effort was chosen. Claude Code
-/// auto-falls-back for levels a model doesn't support (e.g. xhigh→high on
-/// Sonnet), so we only special-case Haiku + the empty/unknown input.
-pub(crate) fn effort_to_claude(effort: &str, model: &str) -> Option<&'static str> {
-    if model.contains("haiku") {
-        return None;
-    }
-    match effort {
-        "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        "extra_high" => Some("xhigh"),
-        "max" => Some("max"),
-        // ULTRA CODE is a Fleetify-only top tier; Claude has no reasoning level
-        // above `max`, so it maps to max (its distinct identity is UI-only).
-        "ultra_code" => Some("max"),
-        _ => None,
-    }
-}
-
-/// Shorten claude-code's stderr for the dev-terminal log line: at most 2048
-/// bytes, backed off to a character boundary, with the dropped byte count.
-fn stderr_log_preview(t: &str) -> String {
-    let head = fleetify_core::text::prefix_within_bytes(t, 2048);
-    if head.len() < t.len() {
-        format!("{head}…[truncated {}b]", t.len() - head.len())
-    } else {
-        t.to_string()
-    }
 }
 
 /// The `--mcp-config` file of one turn. It holds the internal secret and
@@ -952,14 +318,7 @@ impl ClaudeBridge {
     ///     [`ClaudeBridge::staff_agents`], when there are any, so the
     ///     `Agent` tool can hand work to them.
     pub fn build_command(&self, mcp_config_path: Option<&str>) -> Vec<String> {
-        let mut c = vec![
-            "claude".into(),
-            "-p".into(),
-            "--output-format".into(),
-            "stream-json".into(),
-            "--verbose".into(),
-            "--include-partial-messages".into(),
-        ];
+        let mut c = ArgsBuilder::new();
         // Container sessions can mount neither the stdio sidecars (their
         // paths resolve to host `.exe` files) nor the HTTP loopbacks
         // (`127.0.0.1` inside a container is the container, not us), so
@@ -975,25 +334,21 @@ impl ClaudeBridge {
         let on_server = matches!(target, crate::services::exec_target::ExecTarget::Ssh { .. });
         let effective_mcp_path = mcp_config_path.filter(|_| !in_container);
         if let Some(id) = &self.claude_session_id {
-            c.push("--resume".into());
-            c.push(id.clone());
+            c.resume(id);
         } else if self.session_mode == "continue" || self.session_mode == "resume" {
-            c.push("--continue".into());
+            c.continue_latest();
         }
         if let Some(m) = &self.model_name {
-            c.push("--model".into());
-            c.push(m.clone());
+            c.model(m);
         }
         // `--name` renames the CLI session to the row's title. A session
         // that mirrors one of the user's own keeps the name they gave it in
         // their terminal.
         if let Some(t) = self.session_title.as_ref().filter(|_| !self.keep_upstream) {
-            c.push("--name".into());
-            c.push(t.clone());
+            c.name(t);
         }
         if let Some(sp) = &self.system_prompt {
-            c.push("--system-prompt".into());
-            c.push(sp.clone());
+            c.system_prompt(sp);
         }
         if self.is_staff {
             // Whitelist Agent + research tools + the mounted mcp_memory
@@ -1013,11 +368,11 @@ impl ClaudeBridge {
                     allowed.push(name.to_string());
                 }
             }
-            c.push("--allowedTools".into());
+            c.push("--allowedTools");
             c.push(allowed.join(","));
             if let Some(agents) = &self.staff_agents {
-                c.push("--agents".into());
-                c.push(agents.clone());
+                c.push("--agents");
+                c.push(agents);
             }
         }
         if let Some(path) = effective_mcp_path {
@@ -1034,33 +389,11 @@ impl ClaudeBridge {
             // nothing can answer — a hang rather than an error. The
             // container is itself the isolation boundary, which is what
             // makes bypassing acceptable here.
-            c.push("--dangerously-skip-permissions".into());
+            c.skip_permissions();
         } else {
-            match self.permission_mode.as_str() {
-                "bypassPermissions" | "dangerouslySkipPermissions" => {
-                    c.push("--dangerously-skip-permissions".into())
-                }
-                "acceptEdits" => {
-                    c.push("--permission-mode".into());
-                    c.push("acceptEdits".into());
-                }
-                "plan" => {
-                    c.push("--permission-mode".into());
-                    c.push("plan".into());
-                }
-                // Claude's own: deny what its permission rules don't allow.
-                "dontAsk" => {
-                    c.push("--permission-mode".into());
-                    c.push("dontAsk".into());
-                }
-                // Named rather than left out: without a flag, a `defaultMode`
-                // in the user's or the project's Claude settings picks the
-                // mode, and can pick a wider one than the session's.
-                _ => {
-                    c.push("--permission-mode".into());
-                    c.push("default".into());
-                }
-            }
+            // Always named, `default` included: the driver's
+            // `permission_mode` says why.
+            c.permission_mode(&self.permission_mode);
         }
         // Point the CLI at the fleet_permission MCP tool in EVERY mode
         // (when a handler is wired + an mcp config exists). In default
@@ -1074,8 +407,7 @@ impl ClaudeBridge {
         // that `--dangerously-skip-permissions` + `--permission-prompt-tool`
         // coexist and only AskUserQuestion reaches the tool under bypass.
         if self.permission_handler.is_some() && effective_mcp_path.is_some() {
-            c.push("--permission-prompt-tool".into());
-            c.push("mcp__fleet_permission__permission_prompt".into());
+            c.permission_prompt_tool("mcp__fleet_permission__permission_prompt");
         }
         // Claude Code 2.1.x removed `--permission-prompt-tool` AND can't render
         // the built-in AskUserQuestion headlessly (it errors out). Disable it
@@ -1088,24 +420,19 @@ impl ClaudeBridge {
         // attached servers (mounted only with the MCP config).
         let mut appended: Vec<&str> = Vec::new();
         if self.ask_user_enabled && effective_mcp_path.is_some() {
-            c.push("--disallowedTools".into());
-            c.push("AskUserQuestion".into());
+            c.push("--disallowedTools");
+            c.push("AskUserQuestion");
             appended.push(ASK_USER_PROMPT);
         }
         if effective_mcp_path.is_some() && !self.servers_prompt.is_empty() {
             appended.push(&self.servers_prompt);
         }
         if !appended.is_empty() {
-            c.push("--append-system-prompt".into());
+            c.push("--append-system-prompt");
             c.push(appended.join("\n\n"));
         }
-        if let Some(level) =
-            effort_to_claude(&self.effort, self.model_name.as_deref().unwrap_or(""))
-        {
-            c.push("--effort".into());
-            c.push(level.into());
-        }
-        c
+        c.effort(&self.effort, self.model_name.as_deref().unwrap_or(""));
+        c.finish()
     }
 
     /// Build a `--mcp-config` JSON blob for this spawn.
@@ -1644,63 +971,7 @@ impl ClaudeBridge {
             // full pipe, never closes stdout, and the turn hangs.
             let stderr_task = stderr.map(|pipe| tokio::spawn(read_stderr_capped(pipe)));
             let mut st = ParseState::new(our_id);
-            let mut lines = BufReader::new(stdout).lines();
-            let mut buffer = String::new();
-            let mut logged_ttf = false;
-            let mut reached_eof = false;
-            loop {
-                let raw = match lines.next_line().await {
-                    Ok(Some(raw)) => raw,
-                    Ok(None) => {
-                        reached_eof = true;
-                        break;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            target: "fleetify::bridges::claude",
-                            error = %e,
-                            "reading claude's stdout failed"
-                        );
-                        break;
-                    }
-                };
-                if aborted.load(std::sync::atomic::Ordering::SeqCst) {
-                    break;
-                }
-                let line = raw.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                if !logged_ttf {
-                    logged_ttf = true;
-                    tracing::info!(
-                        target: "fleetify::latency",
-                        spawn_to_first_event_ms = spawn_t.elapsed().as_millis() as u64,
-                        "claude turn: first event"
-                    );
-                }
-                let event: Value = match serde_json::from_str(line) {
-                    Ok(v) => {
-                        buffer.clear();
-                        v
-                    }
-                    Err(_) => {
-                        buffer.push_str(line);
-                        match serde_json::from_str(&buffer) {
-                            Ok(v) => {
-                                buffer.clear();
-                                v
-                            }
-                            Err(_) => continue,
-                        }
-                    }
-                };
-                for ev in parse_event(&event, &mut st) {
-                    if tx.send(ev).await.is_err() {
-                        break;
-                    }
-                }
-            }
+            let reached_eof = pump(stdout, &mut st, &tx, &aborted, spawn_t, None).await;
             // Take the child out rather than waiting under the lock, which
             // `abort` needs. If we stopped reading before EOF (Stop, a read
             // error), nobody drains stdout any more: kill it instead of
@@ -1719,55 +990,8 @@ impl ClaudeBridge {
             // id is no longer Fleetify's.
             drop(mcp_config);
             drop(own_process);
-            // A signed-out turn exits non-zero by design; the sign-in card
-            // already explains it, so its stderr isn't an error to show.
-            if code.unwrap_or(0) != 0 && !st.login_required {
-                // A process the CLI left behind can keep stderr open; don't
-                // wait on it for long.
-                let buf = match stderr_task {
-                    Some(task) => tokio::time::timeout(std::time::Duration::from_secs(2), task)
-                        .await
-                        .ok()
-                        .and_then(Result::ok),
-                    None => None,
-                };
-                if let Some(buf) = buf {
-                    let t = buf.trim();
-                    if !t.is_empty() {
-                        // Surface the raw stderr to the dev terminal so
-                        // proxy / model / auth errors from claude-code are
-                        // greppable. Truncated to 2 KiB to keep the log
-                        // line readable when the upstream returns a huge
-                        // JSON body (the renderer still gets the full
-                        // string via BridgeEvent::Error for the user).
-                        let preview = stderr_log_preview(t);
-                        // On a server, ssh's own errors name the host: at
-                        // debug only.
-                        if on_server {
-                            tracing::debug!(
-                                target: "fleetify::bridges::claude",
-                                exit_code = code.unwrap_or(-1),
-                                "claude-code on a server exited non-zero — stderr: {}",
-                                preview
-                            );
-                        } else {
-                            tracing::error!(
-                                target: "fleetify::bridges::claude",
-                                exit_code = code.unwrap_or(-1),
-                                "claude-code subprocess exited non-zero — stderr: {}",
-                                preview
-                            );
-                        }
-                        let _ = tx.send(BridgeEvent::Error { error: t.into() }).await;
-                    } else {
-                        tracing::warn!(
-                            target: "fleetify::bridges::claude",
-                            exit_code = code.unwrap_or(-1),
-                            "claude-code subprocess exited non-zero with empty stderr"
-                        );
-                    }
-                }
-            }
+            // On a server, ssh's own errors name the host: logged at debug.
+            report_failed_exit(code, st.login_required, stderr_task, &tx, on_server).await;
             let _ = tx
                 .send(BridgeEvent::Status {
                     status: "done".into(),

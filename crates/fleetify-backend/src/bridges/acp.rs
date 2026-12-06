@@ -462,35 +462,9 @@ fn extract_error_detail(data: &Value) -> Option<&str> {
     })
 }
 
-/// Does an agent's error mean "sign in first"? ACP reserves `-32000` for
-/// auth-required, worded "Authentication required" (Grok, Kimi, Cursor);
-/// neither half is enough alone, since Fleetify's own handler errors use
-/// `-32000` too and "407 Proxy Authentication Required" isn't the agent's
-/// login. Outside that code agents say "Not authenticated" (Cursor), "No
-/// authentication information found" (Copilot) or "Not logged in" (Codex),
-/// and Hermes' equivalent is having no model provider configured (`hermes
-/// model` fixes it). Matched on the formatted error text so every ACP bridge
-/// can use it on start-up and prompt errors. Fleetify's own wrappers (Kimi's
-/// "Kimi authentication failed (…)") don't count by themselves: the agent's
-/// words inside them decide.
-pub fn is_sign_in_error(message: &str) -> bool {
-    let m = message.to_ascii_lowercase();
-    if m.contains("-32000") && m.contains("authentication required") {
-        return true;
-    }
-    [
-        "not authenticated",
-        "unauthenticated",
-        "no authentication information found",
-        "not logged in",
-        "login required",
-        "please log in",
-        "please login",
-        "no llm provider configured",
-    ]
-    .iter()
-    .any(|phrase| m.contains(phrase))
-}
+/// Does an agent's error mean "sign in first"? It lives with
+/// `BridgeEvent::sign_in_or_error`, which reads it, in the drivers' crate.
+pub use fleetify_agents::event::is_sign_in_error;
 
 /// Format a JSON-RPC `error` object into a human-readable string.
 ///

@@ -1,0 +1,22 @@
+[package]
+name = "fleetify-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The agent drivers the app's hosts share: the events a turn produces, the
+# launch and transport seam, the prompt seam, and the protocol code of the
+# Claude Code and Codex drivers. No HTTP server and no app state: a host
+# brings its own.
+[dependencies]
+# `text::prefix_within_bytes`, for the stderr line a failed turn logs.
+fleetify-core.workspace = true
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "macros", "io-util", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+async-trait.workspace = true
+uuid = { version = "1", features = ["v4"] }
+parking_lot = "0.12"

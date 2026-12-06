@@ -19,6 +19,8 @@ pub(super) async fn start(
     poller_cfg: Arc<AppConfig>,
     metrics_pool: SqlitePool,
 ) {
+    // The heartbeat lists the open sessions from the same database.
+    let heartbeat_pool = poller_pool.clone();
     // Warm the CLI agent scan cache so Settings → Agents renders
     // instantly on first open. Best-effort: any failure logs and the
     // first scan endpoint call falls back to a live scan.
@@ -99,7 +101,7 @@ pub(super) async fn start(
     } else if let Err(e) = services::telemetry::outbox::init().await {
         tracing::warn!("telemetry: outbox init failed: {e} (telemetry disabled)");
     } else {
-        tokio::spawn(services::telemetry::run_heartbeat_loop());
+        tokio::spawn(services::telemetry::run_heartbeat_loop(heartbeat_pool));
         // PostHog sink: independent from the Fleetify cloud outbox.
         // No-op without a project key: POSTHOG_API_KEY from the
         // environment, else the one compiled in at build time

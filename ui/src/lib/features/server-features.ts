@@ -8,6 +8,10 @@
  *
  * Build-time flags (`STUDIO_ENABLED` in `lib/feature-flags.ts`) still apply
  * on top: a feature shows only when both allow it.
+ *
+ * The answer may also name the plan Fleet is offered under (`fleet_plan`),
+ * which `useFleetPlan` reads: `"early_access"` shows that Fleet is free for
+ * now. Any other value, or none, shows nothing.
  */
 import { create } from "zustand";
 import { apiFetch } from "@/lib/api/client";
@@ -21,6 +25,18 @@ export type ServerFeatureName =
   | "studio";
 
 export type ServerFeatures = Record<ServerFeatureName, boolean>;
+
+/** The plans the renderer knows how to show beside Fleet. */
+export type FleetPlan = "early_access";
+
+/** The plan the backend's answer names for Fleet, if it is one the renderer
+ *  knows; null otherwise. */
+export function parseFleetPlan(raw: unknown): FleetPlan | null {
+  if (raw && typeof raw === "object" && (raw as Record<string, unknown>).fleet_plan === "early_access") {
+    return "early_access";
+  }
+  return null;
+}
 
 export const ALL_SERVER_FEATURES: ServerFeatures = {
   fleet: true,
@@ -49,11 +65,13 @@ export function parseServerFeatures(raw: unknown): ServerFeatures {
 
 interface ServerFeaturesState {
   features: ServerFeatures;
+  fleetPlan: FleetPlan | null;
   loaded: boolean;
 }
 
 export const useServerFeaturesStore = create<ServerFeaturesState>(() => ({
   features: ALL_SERVER_FEATURES,
+  fleetPlan: null,
   loaded: false,
 }));
 
@@ -68,8 +86,8 @@ export function loadServerFeatures(): Promise<void> {
     try {
       const res = await apiFetch("/api/features");
       if (!res.ok) return;
-      const features = parseServerFeatures(await res.json());
-      useServerFeaturesStore.setState({ features, loaded: true });
+      const raw: unknown = await res.json();
+      useServerFeaturesStore.setState({ features: parseServerFeatures(raw), fleetPlan: parseFleetPlan(raw), loaded: true });
     } catch {
       /* the defaults stay; the next call retries */
     } finally {
@@ -82,6 +100,12 @@ export function loadServerFeatures(): Promise<void> {
 /** Whether the backend carries `name`. */
 export function useServerFeature(name: ServerFeatureName): boolean {
   return useServerFeaturesStore(s => s.features[name]);
+}
+
+/** The plan the backend names for Fleet, while Fleet is present; null
+ *  otherwise. */
+export function useFleetPlan(): FleetPlan | null {
+  return useServerFeaturesStore(s => (s.features.fleet ? s.fleetPlan : null));
 }
 
 /** The same, outside React. */

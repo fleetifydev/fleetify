@@ -39,7 +39,8 @@ pub use cloud_gate::{cloud_enabled, set_cloud_enabled};
 pub use device_id::{get_or_create, DeviceInfo};
 pub use emitters::{
     emit_activity, emit_cost, emit_heartbeat, emit_routing_decision, emit_routing_failure,
-    emit_session_start, emit_session_stop, emit_status_change, HealthState, RoutingFailureKind,
+    emit_session_start, emit_session_stop, emit_status_change, HealthState, OpenSession,
+    RoutingFailureKind,
 };
 pub use heartbeat::run_heartbeat_loop;
 pub use ws_client::{run_ws_client_loop, BearerSource};
