@@ -35,7 +35,7 @@ use crate::models::message::Message;
 pub mod display_only;
 mod registry;
 
-pub use display_only::DisplayOnly;
+pub use display_only::{refuse_display_only_requests, refuses, DisplayOnly, Sink, Taken};
 pub use registry::{
     is_backend_session_id, local_session_routes_only, BackendSessionId, SessionBackends,
     MAX_BACKEND_ID_LEN, MAX_SESSION_ID_LEN, SEPARATOR,

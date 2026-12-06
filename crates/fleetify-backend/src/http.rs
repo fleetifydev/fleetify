@@ -32,8 +32,12 @@ pub const HEALTH_PATH: &str = "/healthz";
 /// wraps all of it, the UI files and the 404s included.
 pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Router {
     // The routes this build's intelligence adds (none in the basic build,
-    // where their paths answer 404 like any other unknown one).
-    let extra = state.intelligence.routes();
+    // where their paths answer 404 like any other unknown one). Nothing of a
+    // session another backend holds reaches them.
+    let extra = state.intelligence.routes().layer(from_fn_with_state(
+        crate::session_backends::Sink::Intelligence,
+        crate::session_backends::refuse_display_only_requests,
+    ));
     let api = sessions::router()
         .merge(cli_sessions::router())
         .merge(messages::router())

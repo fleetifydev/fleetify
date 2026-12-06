@@ -67,7 +67,7 @@ fn backend_session_route(path: &str) -> Option<&str> {
 
 /// Whether a path segment, once decoded, holds the [`SEPARATOR`]: as it is,
 /// or percent-encoded (`%7E`).
-fn names_backend_session(segment: &str) -> bool {
+pub(super) fn names_backend_session(segment: &str) -> bool {
     is_backend_session_id(segment)
         || segment
             .as_bytes()

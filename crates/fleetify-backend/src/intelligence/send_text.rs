@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use super::FleetIntelligence;
+use crate::session_backends::{refuses, Sink, Taken};
 
 /// The prefix of a message re-sent after a sign-in (`[fleet:resume]` and a
 /// line break), which the renderer puts before the text it sent the first
@@ -14,12 +15,17 @@ const RESUME_PREFIX: &str = "[fleet:resume]\n";
 /// (`fleet_turn`): `intelligence` composes its text from them. A re-send
 /// after a sign-in (`resumed`) keeps its prefix in front of the composed
 /// text, as the first send had it. A frame without `fleet_turn`, or a build
-/// that composes nothing, gives its `message` as it is.
+/// that composes nothing, gives its `message` as it is; so does one whose
+/// `fleet_turn` holds a session of another backend, which never reaches the
+/// intelligence.
 pub fn send_text(intelligence: &dyn FleetIntelligence, frame: &Value) -> String {
     let message = frame.get("message").and_then(Value::as_str).unwrap_or("");
     let Some(turn) = frame.get("fleet_turn") else {
         return message.to_owned();
     };
+    if refuses(Sink::Intelligence, Taken::Json(turn)) {
+        return message.to_owned();
+    }
     let resumed = frame
         .get("resumed")
         .and_then(Value::as_bool)
