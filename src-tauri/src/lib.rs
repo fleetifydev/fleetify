@@ -188,6 +188,7 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
             shell::ipc::window::window_set_size,
             shell::ipc::window::window_set_taskbar_icon,
             shell::ipc::window::window_can_keep_running,
+            shell::wallpaper::wallpaper_tint,
             shell::ipc::fs::fs_get_project_root,
             shell::ipc::fs::fs_scaffold_plugin,
             shell::ipc::system::dialog_open_folder,
@@ -561,6 +562,10 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
                     objc2_app_kit::NSWindowAnimationBehavior::DocumentWindow,
                 );
             }
+
+            // The desktop picture's colour for the onboarding backdrop's light:
+            // heard from the system when the user picks another (shell::wallpaper).
+            shell::wallpaper::watch(app.handle());
 
             // macOS: set the dock icon programmatically so the transparent
             // PNG is shown as-is (floating bars) without macOS adding its

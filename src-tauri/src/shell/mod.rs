@@ -31,6 +31,7 @@ pub mod tray;
 pub mod ui_files;
 pub mod updater;
 pub mod voice;
+pub mod wallpaper;
 pub mod window_size;
 
 #[cfg(test)]

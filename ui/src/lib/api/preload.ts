@@ -57,6 +57,12 @@ declare global {
       /** Checks for an update now (`updater_check`), and answers with the
        *  status the check ends on. */
       updaterCheck:    () => Promise<UpdateStatus>;
+      /** The light colour (`#rrggbb`) for the onboarding backdrop, from the
+       *  desktop picture (macOS); null where it can't be read. */
+      wallpaperTint?:  () => Promise<string | null>;
+      /** Every change of that colour, as the user picks another desktop
+       *  picture. Returns the unsubscribe. */
+      onWallpaperTint?: (cb: (tint: string | null) => void) => () => void;
       /** Installs the update that has downloaded and restarts into it
        *  (`updater_restart`). Rejects with the shell's message when no update
        *  is ready or the install fails. A failed install usually leaves the

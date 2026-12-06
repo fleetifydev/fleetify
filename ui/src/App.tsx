@@ -299,11 +299,15 @@ export function App() {
     return off;
   }, []);
 
-  const handleSplashDone = useCallback(() => setScreen("welcome"), []);
+  // The welcome screen takes over the splash's lockup only when it comes straight after the splash; after
+  // a sign-out it fades in as one.
+  const [welcomeIntro, setWelcomeIntro] = useState(false);
+  const handleSplashDone = useCallback(() => { setWelcomeIntro(true); setScreen("welcome"); }, []);
 
   const [authedUser, setAuthedUser] = useState<AuthUser | null>(null);
 
   const handleAuth = useCallback(async (user: AuthUser, _token: string, isNew: boolean) => {
+    setWelcomeIntro(false);
     localStorage.setItem("fleet:onboarded", "1");
     localStorage.setItem("fleet:user", JSON.stringify(user));
     setAuthedUser(user);
@@ -515,7 +519,7 @@ export function App() {
         >
           <OnboardingBackdrop />
           {screen === "splash"          && <SplashScreen onDone={handleSplashDone} />}
-          {screen === "welcome"         && <WelcomeScreen onAuth={handleAuth} />}
+          {screen === "welcome"         && <WelcomeScreen onAuth={handleAuth} intro={welcomeIntro} />}
           {screen === "onboarding-chat" && (
             <Suspense fallback={<div style={{ position: "fixed", inset: 0, background: "var(--background)" }} />}>
               <OnboardingChat user={authedUser} onDone={handleOnboardingDone} />

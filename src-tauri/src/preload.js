@@ -77,6 +77,27 @@ document.addEventListener("mousedown", function (e) {
     updaterStatus: function () { return invoke("updater_status"); },
     updaterCheck: function () { return invoke("updater_check"); },
     updaterRestart: function () { return invoke("updater_restart"); },
+    // The light colour (#rrggbb) for the onboarding backdrop, from the desktop
+    // picture (macOS; null where it can't be read), and every change of it,
+    // which the shell hears from the system when the user picks another.
+    wallpaperTint: function () { return invoke("wallpaper_tint"); },
+    onWallpaperTint: function (cb) {
+      var stopped = false;
+      var unlisten = null;
+      var e = ev();
+      if (e) {
+        e.listen("fleet:wallpaper-tint", function (m) {
+          if (stopped) return;
+          try { cb(m && m.payload); } catch (_) {}
+        }).then(function (u) {
+          if (stopped) u(); else unlisten = u;
+        });
+      }
+      return function () {
+        stopped = true;
+        if (unlisten) { unlisten(); unlisten = null; }
+      };
+    },
     // Every status change. The unsubscribe also works before `listen` has
     // resolved: the listener then goes as soon as it is in place.
     onUpdaterStatus: function (cb) {
