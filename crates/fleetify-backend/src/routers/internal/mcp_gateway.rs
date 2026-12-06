@@ -88,7 +88,7 @@ pub(super) async fn mcp_gateway(
     auth::ensure_fresh(&server).await;
     let mut resp = match forward(&server, &cfg, &url, &method, &headers, &body).await {
         Ok(r) => r,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     if resp.status() == StatusCode::UNAUTHORIZED {
         // One refresh and one retry, never more: a token the server still
@@ -97,7 +97,7 @@ pub(super) async fn mcp_gateway(
         if refreshed {
             resp = match forward(&server, &cfg, &url, &method, &headers, &body).await {
                 Ok(r) => r,
-                Err(refusal) => return refusal,
+                Err(refusal) => return *refusal,
             };
         }
         if !refreshed || resp.status() == StatusCode::UNAUTHORIZED {
@@ -120,7 +120,7 @@ pub(super) async fn mcp_gateway(
 }
 
 /// Send the agent's request to the server with its current credential. The
-/// error is the response to give the agent.
+/// error is the response to give the agent (boxed: a `Response` is large).
 async fn forward(
     server: &str,
     cfg: &Value,
@@ -128,12 +128,12 @@ async fn forward(
     method: &Method,
     incoming: &HeaderMap,
     body: &Bytes,
-) -> Result<reqwest::Response, Response> {
+) -> Result<reqwest::Response, Box<Response>> {
     // The stored OAuth token goes into `headers` only for the origin it was
     // issued for.
     let spliced = spawn_config::splice_for_probe(server, cfg);
     let headers = upstream_headers(incoming, &spliced)
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e).into_response())?;
+        .map_err(|e| Box::new((StatusCode::BAD_GATEWAY, e).into_response()))?;
     let mut req = client().request(method.clone(), url).headers(headers);
     if !body.is_empty() {
         req = req.body(body.clone());
@@ -141,7 +141,7 @@ async fn forward(
     req.send().await.map_err(|e| {
         let e = e.without_url();
         tracing::warn!(target: "mcp_gateway", %server, error = %e, "couldn't reach the server");
-        (StatusCode::BAD_GATEWAY, format!("{server}: {e}")).into_response()
+        Box::new((StatusCode::BAD_GATEWAY, format!("{server}: {e}")).into_response())
     })
 }
 
