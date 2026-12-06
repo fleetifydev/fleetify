@@ -3,8 +3,11 @@
 //! stream says about a sign-in or a dropped connection.
 //!
 //! [`prepare`] runs before the turn's bridge is built, on window and
-//! dispatched turns alike. It connects, checks the server in one `sh -s`
-//! round trip (a success is kept 60 s), settles the API key the agent gets
+//! dispatched turns alike. It connects, checks the server in one round
+//! trip (`sh -s`, or PowerShell on Windows; a success is kept 60 s), and
+//! on Windows names what's missing there first (Full Language mode,
+//! PowerShell 5.1, a program it can start, Git for Windows for Claude
+//! Code). It settles the API key the agent gets
 //! and the reverse forward, caps the session's mode by the server's
 //! policy, and registers the turn's [`RunContext`]. The bridge then gets
 //! the `sshrun://` marker as its folder. Each failure is one refusal, sent
@@ -26,10 +29,10 @@ use crate::services::container::credentials::tier_a_key;
 use crate::services::exec_target::{run_marker, ExecTarget, SSH_UNTIED};
 use crate::services::remote::errors::{user_message, ErrorKind, RemoteError};
 use crate::services::remote::model::RemoteConnection;
-use crate::services::remote::probe::{Platform, TurnCheck};
+use crate::services::remote::probe::{Platform, TurnCheck, WindowsProbe};
 use crate::services::remote::profiles::{self, RemoteProfile, RemoteSupport};
-use crate::services::remote::run::{self, RunContext, RunTurnGuard, NOT_READY};
-use crate::services::remote::run_target::{windows_server_message, CLIENT_UNSUPPORTED};
+use crate::services::remote::run::{self, RunContext, RunTurnGuard, WinRun, NOT_READY};
+use crate::services::remote::run_target::CLIENT_UNSUPPORTED;
 use crate::services::remote::state::ConnState;
 use crate::services::remote::{attachments, policy, store, tunnel, Lease, RemoteManager};
 use crate::services::turn_scope::TurnScope;
@@ -181,24 +184,54 @@ pub(crate) async fn prepare(
             Some(Ok(check)) => check,
         },
     };
-    match check.platform {
-        Platform::Posix => {}
-        Platform::Windows => {
-            let message = windows_server_message(&conn.name);
-            return refuse(refusal, "windows_server", message, &["settings"]);
-        }
+    let windows: Option<&WindowsProbe> = match check.platform {
+        Platform::Posix => None,
+        Platform::Windows => match check.windows.as_ref() {
+            Some(windows) => Some(windows),
+            // Windows, but nothing it could read: refused, as below.
+            None => {
+                let message = user_message(ErrorKind::Other, &lease.dest_label());
+                return refuse(refusal, "connection", message, &["settings"]);
+            }
+        },
         // It printed nothing: broken is refused, never guessed at.
         Platform::Unknown => {
             let message = user_message(ErrorKind::Other, &lease.dest_label());
             return refuse(refusal, "connection", message, &["settings"]);
         }
+    };
+    if let Some(windows) = windows {
+        if !windows.full_language {
+            let message = format!(
+                "PowerShell on {} runs in Constrained Language mode, so Fleetify can't run \
+                 anything there. Ask the server's admin to allow Full Language mode for your \
+                 account.",
+                conn.name
+            );
+            return refuse(refusal, "powershell_locked", message, &["settings"]);
+        }
+        if !powershell_5_1(&windows.ps_version) {
+            let message = format!(
+                "Fleetify needs Windows PowerShell 5.1 or later on {}.",
+                conn.name
+            );
+            return refuse(refusal, "powershell_old", message, &["settings"]);
+        }
     }
     if check.login_noise {
-        let message = format!(
-            "Your login shell on {0} prints text before every command, which breaks agents. \
-             Remove that output from your shell startup files on {0}, such as ~/.bashrc.",
-            conn.name
-        );
+        let message = if windows.is_some() {
+            format!(
+                "Your PowerShell profile on {0} prints text before every command, which breaks \
+                 agents. Remove that output from your profile on {0} (the file $PROFILE names).",
+                conn.name
+            )
+        } else {
+            format!(
+                "Your login shell on {0} prints text before every command, which breaks agents. \
+                 Remove that output from your shell startup files on {0}, such as ~/.bashrc.",
+                conn.name
+            )
+        };
         return refuse(refusal, "noisy_shell", message, &["terminal"]);
     }
     let found = check.agent.clone();
@@ -207,15 +240,45 @@ pub(crate) async fn prepare(
         .and_then(|a| a.path.clone())
         .filter(|p| !p.is_empty());
     if let Some(profile) = profile {
+        // The install terminal's command for this server's kind.
+        let installs = match windows {
+            Some(_) => profile.install_ps.is_some(),
+            None => profile.container().and_then(|c| c.install_sh).is_some(),
+        };
+        let reinstall: &[&'static str] = if installs {
+            &["install", "check_again"]
+        } else {
+            &["check_again"]
+        };
         if binary.is_none() {
             let message = format!("{} isn't installed on {}.", profile.label, conn.name);
-            let installs = profile.container().and_then(|c| c.install_sh).is_some();
-            let actions: &[&'static str] = if installs {
-                &["install", "check_again"]
-            } else {
-                &["check_again"]
-            };
-            return refuse(refusal, "not_installed", message, actions);
+            return refuse(refusal, "not_installed", message, reinstall);
+        }
+        if let Some(windows) = windows {
+            let startable = windows
+                .launch
+                .iter()
+                .any(|l| l.provider_id == profile.provider_id);
+            if !startable {
+                let message = format!(
+                    "Fleetify can't start {} on {}: it isn't installed as a program Fleetify \
+                     knows how to start. Reinstall it with its Windows installer or with npm.",
+                    profile.label, conn.name
+                );
+                return refuse(refusal, "not_startable", message, reinstall);
+            }
+            if profile.needs_git_bash && windows.git_bash.is_none() {
+                let message = format!(
+                    "{} on Windows needs Git for Windows. Install it on {}, then check again.",
+                    profile.label, conn.name
+                );
+                return refuse(
+                    refusal,
+                    "needs_git_bash",
+                    message,
+                    &["terminal", "check_again"],
+                );
+            }
         }
     }
     if check.workdir_exists == Some(false) {
@@ -296,6 +359,15 @@ pub(crate) async fn prepare(
 
     // 10. The turn's context, which the bridge starts the agent through.
     let marker = run_marker(&conn.id, &workdir);
+    let windows = check.windows.map(|w| WinRun {
+        login: w.login,
+        launch: profile.and_then(|p| {
+            w.launch
+                .into_iter()
+                .find(|l| l.provider_id == p.provider_id)
+        }),
+        git_bash: w.git_bash,
+    });
     let guard = run::register(
         RunContext {
             session_id: session.id.clone(),
@@ -308,7 +380,7 @@ pub(crate) async fn prepare(
             tunnel_port,
             forwarded_env,
             lease,
-            windows: None,
+            windows,
         },
         scope,
     );
@@ -316,6 +388,17 @@ pub(crate) async fn prepare(
         marker,
         _guard: guard,
     }))
+}
+
+/// Whether `version` (`$PSVersionTable.PSVersion`, `5.1.19041.4648`) is
+/// Windows PowerShell 5.1 or later. One it can't read isn't.
+fn powershell_5_1(version: &str) -> bool {
+    let mut parts = version.trim().split('.').map(str::parse::<u32>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (5, 1),
+        (Some(Ok(major)), None) => major > 5,
+        _ => false,
+    }
 }
 
 /// The refusal of a server turn whose context went missing: the bridge's

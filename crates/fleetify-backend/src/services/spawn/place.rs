@@ -48,8 +48,8 @@ pub enum SpawnRefusal {
 /// once more.
 /// - **This machine:** the folder must be one `validate_project_path` takes.
 /// - **Run:** not from a Windows client; an agent that can run on a server;
-///   one of the user's servers, not Windows by its last probe, and an
-///   absolute folder there; no worktree; the mode capped by the server's
+///   one of the user's servers, and an absolute folder there (a drive path
+///   on a Windows server); no worktree; the mode capped by the server's
 ///   policy.
 /// - **Attach:** an agent that can take server tools, and a folder here.
 pub async fn prepare(
@@ -94,7 +94,7 @@ pub async fn prepare(
     let mode = match spec.mode.as_deref() {
         Some("run") => "run",
         Some("attach") => "attach",
-        _ => default_mode(&connection, probe.as_ref()),
+        _ => default_mode(&connection),
     };
     spec.mode = Some(mode.to_string());
 

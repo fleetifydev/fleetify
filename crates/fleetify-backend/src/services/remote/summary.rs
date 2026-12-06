@@ -51,13 +51,15 @@ pub fn of(
     state: &ConnState,
     probe: Option<&ProbeResult>,
 ) -> ServerSummary {
-    let os = probe.and_then(|p| match p.platform {
-        Platform::Posix => {
-            let os = format!("{} {}", p.os, p.arch).trim().to_string();
-            (!os.is_empty()).then_some(os)
+    let os = probe.and_then(|p| {
+        let os = format!("{} {}", p.os, p.arch).trim().to_string();
+        match p.platform {
+            Platform::Posix => (!os.is_empty()).then_some(os),
+            // A server that told no more than that it's Windows.
+            Platform::Windows if os.is_empty() => Some("Windows".to_string()),
+            Platform::Windows => Some(os),
+            Platform::Unknown => None,
         }
-        Platform::Windows => Some("Windows".to_string()),
-        Platform::Unknown => None,
     });
     let agents = probe
         .map(|p| {

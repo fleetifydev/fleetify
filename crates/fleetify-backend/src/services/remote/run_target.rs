@@ -9,6 +9,7 @@ use super::model::{is_absolute_remote_path, RemoteConnection};
 use super::policy::{cap_mode, cap_sandbox};
 use super::probe::{Platform, ProbeResult};
 use super::store;
+use super::win::paths::{is_drive_path, normalize_dir};
 
 /// What a session naming a server that isn't saved is told.
 pub const SERVER_GONE: &str =
@@ -47,12 +48,10 @@ impl From<sqlx::Error> for RunTargetError {
     }
 }
 
-/// What a session on a Windows server is told.
-pub fn windows_server_message(server: &str) -> String {
-    format!(
-        "Windows servers can't run agents yet. Attach {server} to a session instead, or pick a \
-         Linux or macOS server."
-    )
+/// What a folder on Windows server `server` that isn't a drive path is
+/// told.
+pub fn drive_folder_message(server: &str) -> String {
+    format!("Use a folder path with a drive letter on {server}, such as C:\\work\\app.")
 }
 
 /// What a session that already runs on `server` is told when it attaches
@@ -62,9 +61,10 @@ pub fn own_server_message(server: &str) -> String {
 }
 
 /// Checks the target a create or a move names: `connection_id` is one of
-/// `user_id`'s servers, `workdir` is absolute there, and the server's last
-/// probe, when one is known, isn't Windows. Whether the folder exists is
-/// checked at the first turn.
+/// `user_id`'s servers and `workdir` is absolute there. On a server whose
+/// last probe found Windows, the folder must be a drive path, and it is
+/// kept with backslashes. Whether the folder exists is checked at the
+/// first turn.
 pub async fn resolve_for_write(
     pool: &SqlitePool,
     user_id: Option<&str>,
@@ -79,14 +79,19 @@ pub async fn resolve_for_write(
     let Some(connection) = store::get(pool, user_id, connection_id).await? else {
         return Err(RunTargetError::Invalid(SERVER_GONE.into()));
     };
-    if last_probe.is_some_and(|p| p.platform == Platform::Windows) {
-        return Err(RunTargetError::Invalid(windows_server_message(
-            &connection.name,
-        )));
-    }
+    let workdir = if last_probe.is_some_and(|p| p.platform == Platform::Windows) {
+        if !is_drive_path(workdir) {
+            return Err(RunTargetError::Invalid(drive_folder_message(
+                &connection.name,
+            )));
+        }
+        normalize_dir(workdir)
+    } else {
+        workdir.to_string()
+    };
     Ok(RunTarget {
         connection,
-        workdir: workdir.to_string(),
+        workdir,
     })
 }
 

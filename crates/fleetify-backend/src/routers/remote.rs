@@ -25,7 +25,7 @@ use crate::services::remote::model::{
     alias_re, ConnKind, ConnectionInput, ConnectionPatch, RemoteConnection, BAD_PORT,
 };
 use crate::services::remote::platform::{shell_of, Shell};
-use crate::services::remote::probe::{Platform, ProbeResult};
+use crate::services::remote::probe::ProbeResult;
 use crate::services::remote::profiles::{self, RemoteSupport};
 use crate::services::remote::run_target;
 use crate::services::remote::ssh_cmd::{sh_quote, SshDest};
@@ -543,7 +543,9 @@ async fn signed_in(
 /// terminal on one of the user's servers, `{ program, args }`, for the
 /// shell to run in a PTY. A sign-in or an install is staged on the server
 /// first, as a 0600 script that deletes itself once it starts, with the
-/// server's login `PATH`; a sign-in forwards the agent's callback port.
+/// server's login `PATH`; a sign-in forwards the agent's callback port. On
+/// a Windows server the script is PowerShell ([`windows_terminal_body`]),
+/// owner-only, and sets no `PATH`.
 /// The terminal's ssh signs in by itself, in the terminal. A failure is
 /// `{ error }` with what the user is told. Hosts and paths aren't logged.
 async fn terminal(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
@@ -586,47 +588,66 @@ async fn terminal_argv(
             let mgr = &st.remote;
             let lease = mgr.lease(&conn, true).await.map_err(remote_failure)?;
             let probe = mgr.last_probe(&conn.id).await;
-            if probe.as_ref().map(|p| p.platform) == Some(Platform::Windows) {
-                return Err(refused(run_target::windows_server_message(&conn.name)));
-            }
-            let mut script = String::new();
-            if let Some(path) = probe
-                .as_ref()
-                .map(|p| p.path.as_str())
-                .filter(|p| !p.is_empty())
-            {
-                script.push_str(&format!("PATH={}\nexport PATH\n", sh_quote(path)));
-            }
-            if purpose == TerminalPurpose::SignIn {
-                // The path the last check found, else the binary's name on
-                // the login `PATH`.
-                let binary = probe
+            // The path the last check found, else the binary's name on the
+            // login `PATH`.
+            let binary = || {
+                probe
                     .as_ref()
                     .and_then(|p| p.agents.iter().find(|a| a.provider_id == provider))
                     .and_then(|a| a.path.clone())
                     .filter(|p| !p.is_empty())
                     .or_else(|| profile.container().map(|s| s.binary.to_string()))
-                    .ok_or_else(|| refused(profiles::unsupported_reason(provider)))?;
-                script.push_str("exec");
-                for word in
-                    std::iter::once(binary.as_str()).chain(profile.login_args.iter().copied())
+                    .ok_or_else(|| refused(profiles::unsupported_reason(provider)))
+            };
+            let shell = shell_of(mgr, &lease).await.map_err(remote_failure)?;
+            let script = if shell == Shell::Posix {
+                let mut script = String::new();
+                if let Some(path) = probe
+                    .as_ref()
+                    .map(|p| p.path.as_str())
+                    .filter(|p| !p.is_empty())
                 {
-                    script.push(' ');
-                    script.push_str(&sh_quote(word));
+                    script.push_str(&format!("PATH={}\nexport PATH\n", sh_quote(path)));
                 }
-                script.push('\n');
+                if purpose == TerminalPurpose::SignIn {
+                    let binary = binary()?;
+                    script.push_str("exec");
+                    for word in
+                        std::iter::once(binary.as_str()).chain(profile.login_args.iter().copied())
+                    {
+                        script.push(' ');
+                        script.push_str(&sh_quote(word));
+                    }
+                    script.push('\n');
+                } else {
+                    let install = profile
+                        .container()
+                        .and_then(|s| s.install_sh)
+                        .ok_or_else(|| refused(profiles::unsupported_reason(provider)))?;
+                    // The install's own status is the terminal's, so a good one
+                    // can check the server again by itself.
+                    script.push_str(&format!(
+                        "/bin/sh -c {}\nfl_rc=$?\nprintf '\\nDone. You can close this window.\\n'\nexit \"$fl_rc\"\n",
+                        sh_quote(install)
+                    ));
+                }
+                script
             } else {
-                let install = profile
-                    .container()
-                    .and_then(|s| s.install_sh)
-                    .ok_or_else(|| refused(profiles::unsupported_reason(provider)))?;
-                // The install's own status is the terminal's, so a good one
-                // can check the server again by itself.
-                script.push_str(&format!(
-                    "/bin/sh -c {}\nfl_rc=$?\nprintf '\\nDone. You can close this window.\\n'\nexit \"$fl_rc\"\n",
-                    sh_quote(install)
-                ));
-            }
+                let command = if purpose == TerminalPurpose::SignIn {
+                    WindowsTerminal::SignIn {
+                        binary: binary()?,
+                        args: profile.login_args,
+                    }
+                } else {
+                    let install = profile
+                        .install_ps
+                        .ok_or_else(|| refused(profiles::unsupported_reason(provider)))?;
+                    WindowsTerminal::Install(install)
+                };
+                windows_terminal_body(&command).ok_or_else(|| {
+                    refused("Couldn't prepare the terminal: its script isn't plain.".into())
+                })?
+            };
             let run_id = format!("term-{}", uuid::Uuid::new_v4());
             let cmd = agent_run::stage_script(mgr, &lease, &run_id, script)
                 .await
@@ -647,6 +668,48 @@ async fn terminal_argv(
         ));
     };
     Ok(json!({ "program": program, "args": args }))
+}
+
+/// What a terminal on a Windows server runs.
+enum WindowsTerminal {
+    /// `binary` (the probe's path, a `.cmd` shim included: the arguments
+    /// are the catalog's fixed words) with `args`.
+    SignIn {
+        binary: String,
+        args: &'static [&'static str],
+    },
+    /// This PowerShell install command.
+    Install(&'static str),
+}
+
+/// The PowerShell body of a terminal on a Windows server (staged after the
+/// body prelude, `agent_run::stage_script`). A sign-in exits with the
+/// CLI's status; an install says it's done and exits with its own status,
+/// so a good one can check the server again by itself. Every value is
+/// base64 ([`win::ps_str`]). None for a NUL in a value.
+fn windows_terminal_body(command: &WindowsTerminal) -> Option<String> {
+    match command {
+        WindowsTerminal::SignIn { binary, args } => {
+            let mut body = format!("& {}", win::ps_str(binary)?);
+            for arg in *args {
+                body.push(' ');
+                body.push_str(&win::ps_str(arg)?);
+            }
+            body.push_str("\nFl-Done $LASTEXITCODE\n");
+            Some(body)
+        }
+        WindowsTerminal::Install(install) => Some(format!(
+            "$ErrorActionPreference='Continue'\n\
+             $global:LASTEXITCODE=$null\n\
+             . ([scriptblock]::Create({}))\n\
+             $fl_ok=$?\n\
+             if($null -ne $global:LASTEXITCODE){{$fl_ok=($global:LASTEXITCODE -eq 0)}}\n\
+             $fl_out.WriteLine('')\n\
+             $fl_out.WriteLine('Done. You can close this window.')\n\
+             Fl-Done $(if($fl_ok){{0}}else{{1}})\n",
+            win::ps_str(install)?
+        )),
+    }
 }
 
 /// An [`ApiError`] as the terminal route's status and message.

@@ -9,6 +9,7 @@ use super::types::{Gap, GapReason, RawSpawn, ResolvedSpawn};
 use crate::app_state::AppState;
 use crate::services::remote::model::RemoteConnection;
 use crate::services::remote::probe::{Platform, ProbeResult};
+use crate::services::remote::win::paths::{is_drive_path, join as win_join};
 use crate::services::remote::{store, summary};
 
 /// The saved server a spawn's hint names.
@@ -59,24 +60,25 @@ pub fn match_server(hint: &str, connections: &[RemoteConnection]) -> ServerMatch
 }
 
 /// The mode a spawn on `connection` that names none takes: attach where
-/// running there is impossible (this machine or the server is Windows), as
-/// the source picker starts there; otherwise the server's default.
-pub(super) fn default_mode(
-    connection: &RemoteConnection,
-    probe: Option<&ProbeResult>,
-) -> &'static str {
-    if cfg!(windows) || probe.is_some_and(|p| p.platform == Platform::Windows) {
+/// running there is impossible (this machine is Windows), as the source
+/// picker starts there; otherwise the server's default, on a Windows
+/// server too.
+pub(super) fn default_mode(connection: &RemoteConnection) -> &'static str {
+    if cfg!(windows) {
         return "attach";
     }
     connection.default_mode.as_str()
 }
 
-/// `path` as an absolute folder on the server: an absolute path is itself,
-/// and `~` or `~/rest` is under the home the server's last probe found.
-/// Anything else, or a `~` with no known home, gives none.
+/// `path` as an absolute folder on the server: an absolute path is itself
+/// (a drive path only on a server whose last probe found Windows), and `~`
+/// or `~/rest` is under the home the server's last probe found, joined with
+/// a backslash under a Windows home. Anything else, or a `~` with no known
+/// home, gives none.
 pub(super) fn expand_home(path: &str, probe: Option<&ProbeResult>) -> Option<String> {
     let path = path.trim();
-    if path.starts_with('/') {
+    let windows = probe.is_some_and(|p| p.platform == Platform::Windows);
+    if path.starts_with('/') || (windows && is_drive_path(path)) {
         return Some(path.to_string());
     }
     let home = probe
@@ -84,6 +86,12 @@ pub(super) fn expand_home(path: &str, probe: Option<&ProbeResult>) -> Option<Str
         .filter(|h| !h.is_empty())?;
     if path == "~" {
         return Some(home.to_string());
+    }
+    if is_drive_path(home) {
+        let rest = path
+            .strip_prefix("~/")
+            .or_else(|| path.strip_prefix("~\\"))?;
+        return Some(win_join(home, rest));
     }
     path.strip_prefix("~/").map(|rest| format!("{home}/{rest}"))
 }
@@ -131,7 +139,7 @@ pub async fn resolve_for(st: &AppState, user_id: Option<&str>, raw: &RawSpawn) -
         .spec
         .mode
         .clone()
-        .unwrap_or_else(|| default_mode(&connection, probe.as_ref()).to_string());
+        .unwrap_or_else(|| default_mode(&connection).to_string());
 
     let folder_hint = r.spec.project_path.take();
     if mode == "run" {

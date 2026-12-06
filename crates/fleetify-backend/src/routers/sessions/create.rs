@@ -4,9 +4,9 @@ use super::*;
 use crate::services::remote::run_target::{self, RunTarget, RunTargetError};
 
 /// The server and folder a create or a move onto a server names, checked:
-/// the agent may run on a server, the server is one of the user's, the
-/// folder is absolute there, and the server isn't a Windows one as far as
-/// its last probe knows.
+/// the agent may run on a server, the server is one of the user's, and the
+/// folder is absolute there (a drive path on a server whose last probe
+/// found Windows).
 pub(super) async fn checked_run_target(
     st: &AppState,
     user_id: &str,
