@@ -94,7 +94,26 @@ export interface AgentProbe {
   signed_in: boolean | null;
 }
 
-/** What a probe found. Only a `posix` server fills in more than the platform. */
+/** How an agent on a Windows server starts: its `.exe`, or `node.exe` with
+ *  the npm shim's script as `entry`. */
+export interface WinLaunch {
+  provider_id: string;
+  program: string;
+  entry: string | null;
+}
+
+/** What only a Windows server reports. `login`: the shell sshd runs commands
+ *  through; `full_language`: PowerShell runs in Full Language mode. */
+export interface WindowsProbe {
+  login: "cmd" | "powershell";
+  ps_version: string;
+  full_language: boolean;
+  git: string | null;
+  git_bash: string | null;
+  launch: WinLaunch[];
+}
+
+/** What a probe found. A `unknown` server fills in only the platform. */
 export interface ProbeResult {
   platform: "posix" | "windows" | "unknown";
   os: string;
@@ -109,6 +128,8 @@ export interface ProbeResult {
   /** The login shell printed text before Fleetify's script started, which
    *  would garble an agent's output. Absent when it didn't. */
   login_noise?: boolean;
+  /** What only a Windows server reports; absent elsewhere. */
+  windows?: WindowsProbe;
 }
 
 /** What ssh is asking for, read from its prompt text. */

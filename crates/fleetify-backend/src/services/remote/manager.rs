@@ -602,7 +602,8 @@ impl RemoteManager {
         workdir: &str,
     ) -> Result<TurnCheck, RemoteError> {
         let agent = provider_id.and_then(|id| probe_agents().into_iter().find(|(p, _)| *p == id));
-        let check = run_check(&self.ssh, &lease.id, &lease.dest, agent, workdir).await?;
+        let hint = self.last_probe(&lease.id).await.map(|p| p.platform);
+        let check = run_check(&self.ssh, &lease.id, &lease.dest, agent, workdir, hint).await?;
         if let Some(found) = &check.agent {
             let mut entries = self.entries.lock().await;
             // Not once the connection was forgotten, as in `probe`.
@@ -620,6 +621,15 @@ impl RemoteManager {
                         None => probe.agents.push(found.clone()),
                     }
                     probe.login_noise = check.login_noise;
+                    if let (Some(kept), Some(now)) = (&mut probe.windows, &check.windows) {
+                        kept.launch.retain(|l| l.provider_id != found.provider_id);
+                        kept.launch.extend(
+                            now.launch
+                                .iter()
+                                .find(|l| l.provider_id == found.provider_id)
+                                .cloned(),
+                        );
+                    }
                     entry.set_probe(&self.events, probe);
                 }
             }

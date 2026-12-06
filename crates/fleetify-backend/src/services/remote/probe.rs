@@ -12,8 +12,13 @@
 //! Before each turn on a server, a shorter run of the same script checks
 //! one agent and the session's folder ([`check_script`], [`TurnCheck`]).
 //! The login shell only parses `sh -s`, so a csh or fish login shell
-//! doesn't matter, and a Windows server answers that `sh` "is not
-//! recognized".
+//! doesn't matter.
+//!
+//! A server that answers as Windows (its shell says `sh` isn't a command,
+//! or `sh` runs under MSYS) or answers nothing readable gets a second
+//! stage: the same questions in PowerShell ([`super::win::probe`]), whose
+//! values decide whatever the server's display language. A Linux or macOS
+//! server never runs it.
 
 use std::collections::HashMap;
 
@@ -21,8 +26,10 @@ use serde::Serialize;
 
 use super::errors::RemoteError;
 use super::manager::CmdOutput;
+use super::platform::WinLogin;
 use super::ssh_cmd::{sh_quote, SshDest};
 use super::ssh_proc::{Ssh, SSH_FAILED};
+use super::win;
 use crate::providers::cli_auth::{self, StatusProbe};
 use crate::providers::list_cli_agents;
 
@@ -36,10 +43,10 @@ const START_MARK: &str = "@@FLEETIFY start=1";
 /// which says nothing about the SDK.
 const NOT_PROBED: &[&str] = &["antigravity-sdk"];
 /// Longest one CLI call (or the login shell) may run before it is stopped.
-const CALL_SECS: u32 = 5;
+pub(super) const CALL_SECS: u32 = 5;
 /// How long into the probe CLI calls still start; after it the agents left
 /// are only looked up, so the probe ends well inside its limit.
-const BUDGET_SECS: u32 = 15;
+pub(super) const BUDGET_SECS: u32 = 15;
 
 /// The script's fixed start, after `fl_call` and `fl_budget` are set
 /// ([`script_with`]). `sh -s` reads the script from stdin as it runs it, so
@@ -156,7 +163,7 @@ const SCRIPT_END: &str = "} </dev/null\nexit 0\n";
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
     Posix,
-    /// Its shell couldn't run `sh`.
+    /// Windows: PowerShell answered, or its shell couldn't run `sh`.
     Windows,
     /// It printed no values.
     Unknown,
@@ -173,8 +180,34 @@ pub struct AgentProbe {
     pub signed_in: Option<bool>,
 }
 
+/// What the probe found on a Windows server, besides what every server
+/// reports. `login`: the shell sshd runs commands through; `full_language`:
+/// PowerShell runs in Full Language mode, without which Fleetify can run
+/// nothing there; `git`: `git.exe`'s path; `git_bash`: Git for Windows'
+/// `bash.exe`, when it has one; `launch`: how each installed agent is
+/// started without a shell.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WindowsProbe {
+    pub login: WinLogin,
+    pub ps_version: String,
+    pub full_language: bool,
+    pub git: Option<String>,
+    pub git_bash: Option<String>,
+    pub launch: Vec<WinLaunch>,
+}
+
+/// How an agent on a Windows server starts: `program` (its `.exe`, or
+/// `node.exe` for an npm shim) with `entry` (the shim's script) first
+/// among its arguments, when there is one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WinLaunch {
+    pub provider_id: String,
+    pub program: String,
+    pub entry: Option<String>,
+}
+
 /// What a probe found. `path`: the `PATH` a login session gets;
-/// `probed_at`: RFC 3339. Only a `Posix` server fills the rest in.
+/// `probed_at`: RFC 3339. An `Unknown` server fills in only the platform.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProbeResult {
     pub platform: Platform,
@@ -189,6 +222,9 @@ pub struct ProbeResult {
     /// garble an agent's output. Left out of the JSON when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub login_noise: bool,
+    /// What only a Windows server reports. Left out of the JSON elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows: Option<WindowsProbe>,
 }
 
 impl ProbeResult {
@@ -204,6 +240,7 @@ impl ProbeResult {
             agents: Vec::new(),
             probed_at,
             login_noise: false,
+            windows: None,
         }
     }
 }
@@ -211,7 +248,7 @@ impl ProbeResult {
 /// What the check before a turn found ([`check_script`]): the server, its
 /// login `PATH`, the turn's agent (none when it has no CLI, or the check
 /// had no time left for it), and whether the folder exists (none when the
-/// server didn't say).
+/// server didn't say). `windows`: what a Windows server reports besides.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnCheck {
     pub platform: Platform,
@@ -220,6 +257,7 @@ pub struct TurnCheck {
     pub path: String,
     pub agent: Option<AgentProbe>,
     pub workdir_exists: Option<bool>,
+    pub windows: Option<WindowsProbe>,
 }
 
 /// `(provider_id, binary)` for every CLI agent in the catalog the probe
@@ -300,11 +338,37 @@ pub fn parse_probe(
         return ProbeResult::bare(Platform::Unknown, probed_at);
     }
     let value = |key: &str| values.get(key).copied().unwrap_or_default().to_owned();
+    // `sh` ran under MSYS or Cygwin (Git for Windows' tools on `PATH`, or
+    // a `bash.exe` login shell): the server is Windows all the same.
+    let os = value("os");
+    if ["MINGW", "MSYS", "CYGWIN"]
+        .iter()
+        .any(|prefix| os.starts_with(prefix))
+    {
+        return ProbeResult::bare(Platform::Windows, probed_at);
+    }
+    ProbeResult {
+        platform: Platform::Posix,
+        os,
+        arch: value("arch"),
+        shell: value("shell"),
+        home: value("home"),
+        path: value("path"),
+        agents: agents_of(&values, agents),
+        probed_at,
+        login_noise: login_noise(stdout),
+        windows: None,
+    }
+}
+
+/// What `values` say of each of `agents`: where it is, its version, and
+/// whether it is signed in.
+pub(super) fn agents_of(values: &HashMap<&str, &str>, agents: &[(&str, &str)]) -> Vec<AgentProbe> {
     let found = |key: String| {
         let value = values.get(key.as_str()).filter(|v| !v.is_empty());
         value.map(|v| (*v).to_owned())
     };
-    let agents = agents
+    agents
         .iter()
         .map(|&(id, bin)| AgentProbe {
             provider_id: id.to_owned(),
@@ -319,22 +383,11 @@ pub fn parse_probe(
                 cli_auth::parse_status_output(&probe, out, "", code)
             }),
         })
-        .collect();
-    ProbeResult {
-        platform: Platform::Posix,
-        os: value("os"),
-        arch: value("arch"),
-        shell: value("shell"),
-        home: value("home"),
-        path: value("path"),
-        agents,
-        probed_at,
-        login_noise: login_noise(stdout),
-    }
+        .collect()
 }
 
 /// Each `@@FLEETIFY key=value` line of `stdout`, by key.
-fn values_of(stdout: &str) -> HashMap<&str, &str> {
+pub(super) fn values_of(stdout: &str) -> HashMap<&str, &str> {
     stdout
         .lines()
         .filter_map(|line| line.strip_prefix(VALUE_MARK)?.split_once('='))
@@ -360,6 +413,12 @@ pub fn parse_check(
 ) -> TurnCheck {
     let agents: Vec<(&str, &str)> = agent.into_iter().collect();
     let probe = parse_probe(status, stdout, stderr, &agents);
+    turn_check(probe, stdout)
+}
+
+/// The check before a turn, from the probe its script's `stdout` makes and
+/// the `dir` value.
+fn turn_check(probe: ProbeResult, stdout: &str) -> TurnCheck {
     let workdir_exists = match values_of(stdout).get("dir").copied() {
         Some("yes") => Some(true),
         Some("no") => Some(false),
@@ -372,6 +431,7 @@ pub fn parse_check(
         path: probe.path,
         agent: probe.agents.into_iter().next(),
         workdir_exists,
+        windows: probe.windows,
     }
 }
 
@@ -391,18 +451,36 @@ pub(super) async fn run_probe(
     let out = ssh
         .exec(id, dest, PROBE_CMD, Some(script), limit, interactive)
         .await?;
-    read_output(&out, dest, &agents)
+    let first = read_output(&out, dest, &agents)?;
+    if first.platform == Platform::Posix {
+        return Ok(first);
+    }
+    let script = win::probe::probe_script(&agents).into_bytes();
+    let line = win::stdin_line(WinLogin::Cmd);
+    let out = ssh
+        .exec(id, dest, &line, Some(script), limit, interactive)
+        .await?;
+    windows_or(first, &out, dest, &agents)
 }
 
 /// The check before a turn on `dest`, over connection `id`'s master,
-/// asking nothing ([`check_script`]). Only ssh failing is an error.
+/// asking nothing ([`check_script`]). Only ssh failing is an error. `hint`:
+/// the platform the last probe found; a Windows server is checked in
+/// PowerShell first, and in `sh` only when that answers nothing.
 pub(super) async fn run_check(
     ssh: &Ssh,
     id: &str,
     dest: &SshDest,
     agent: Option<(&str, &str)>,
     workdir: &str,
+    hint: Option<Platform>,
 ) -> Result<TurnCheck, RemoteError> {
+    let windows = hint == Some(Platform::Windows);
+    if windows {
+        if let Some(check) = run_windows_check(ssh, id, dest, agent, workdir).await? {
+            return Ok(check);
+        }
+    }
     let script = check_script(agent, workdir).into_bytes();
     let limit = ssh.cfg.probe_wait;
     let out = ssh
@@ -412,7 +490,36 @@ pub(super) async fn run_check(
         return Err(RemoteError::from_ssh(&out.stderr, &dest.label()));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    Ok(parse_check(out.status, &stdout, &out.stderr, agent))
+    let first = parse_check(out.status, &stdout, &out.stderr, agent);
+    if first.platform == Platform::Posix || windows {
+        return Ok(first);
+    }
+    let check = run_windows_check(ssh, id, dest, agent, workdir).await?;
+    Ok(check.unwrap_or(first))
+}
+
+/// The check before a turn in PowerShell ([`win::probe::check_script`]):
+/// none when the server answered nothing readable.
+async fn run_windows_check(
+    ssh: &Ssh,
+    id: &str,
+    dest: &SshDest,
+    agent: Option<(&str, &str)>,
+    workdir: &str,
+) -> Result<Option<TurnCheck>, RemoteError> {
+    let agents: Vec<(&str, &str)> = agent.into_iter().collect();
+    let script = win::probe::check_script(agent, workdir).into_bytes();
+    let line = win::stdin_line(WinLogin::Cmd);
+    let limit = ssh.cfg.probe_wait;
+    let out = ssh
+        .exec(id, dest, &line, Some(script), limit, false)
+        .await?;
+    if out.status == SSH_FAILED {
+        return Err(RemoteError::from_ssh(&out.stderr, &dest.label()));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let probe = win::probe::parse(out.status, &stdout, &agents);
+    Ok(probe.map(|probe| turn_check(probe, &stdout)))
 }
 
 /// [`run_probe`] with ssh's questions put to the user under `id`
@@ -429,7 +536,16 @@ pub(super) async fn run_probe_asking(
     let out = ssh
         .exec_asking(id, dest, PROBE_CMD, Some(script), limit)
         .await?;
-    read_output(&out, dest, &agents)
+    let first = read_output(&out, dest, &agents)?;
+    if first.platform == Platform::Posix {
+        return Ok(first);
+    }
+    let script = win::probe::probe_script(&agents).into_bytes();
+    let line = win::stdin_line(WinLogin::Cmd);
+    let out = ssh
+        .exec_asking(id, dest, &line, Some(script), limit)
+        .await?;
+    windows_or(first, &out, dest, &agents)
 }
 
 /// The probe's answer, or ssh's failure (only exit 255 is one).
@@ -445,7 +561,23 @@ fn read_output(
     Ok(parse_probe(out.status, &stdout, &out.stderr, agents))
 }
 
-fn status_args(probe: &StatusProbe) -> &'static [&'static str] {
+/// The probe's second stage, in PowerShell: what its output says of a
+/// Windows server, else `first`, stage 1's answer. Its login is always cmd:
+/// it reads values, not an exit status. Only ssh failing is an error.
+fn windows_or(
+    first: ProbeResult,
+    out: &CmdOutput,
+    dest: &SshDest,
+    agents: &[(&str, &str)],
+) -> Result<ProbeResult, RemoteError> {
+    if out.status == SSH_FAILED {
+        return Err(RemoteError::from_ssh(&out.stderr, &dest.label()));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Ok(win::probe::parse(out.status, &stdout, agents).unwrap_or(first))
+}
+
+pub(super) fn status_args(probe: &StatusProbe) -> &'static [&'static str] {
     match *probe {
         StatusProbe::JsonBool { args, .. }
         | StatusProbe::Text { args, .. }
@@ -456,7 +588,7 @@ fn status_args(probe: &StatusProbe) -> &'static [&'static str] {
 
 /// Letters, digits, `.`, `_` and `-` only, and not empty: nothing a shell
 /// reads as syntax, even unquoted.
-fn plain_word(word: &str) -> bool {
+pub(super) fn plain_word(word: &str) -> bool {
     !word.is_empty()
         && word
             .bytes()
@@ -465,7 +597,7 @@ fn plain_word(word: &str) -> bool {
 
 /// A plain word that starts with a letter or digit, so `command -v` can't
 /// take it for an option.
-fn plain_name(word: &str) -> bool {
+pub(super) fn plain_name(word: &str) -> bool {
     plain_word(word) && word.as_bytes()[0].is_ascii_alphanumeric()
 }
 

@@ -6,7 +6,9 @@
 //! holds the connection states and events the UI shows, and `manager` keeps
 //! one live connection per server: each connection's `link` owns its ssh
 //! processes, which `ssh_proc` runs, and `masters` stops the masters when
-//! the app quits. `probe` finds out what a server has. `attachments` keeps
+//! the app quits. `probe` finds out what a server has. `platform` says
+//! which shell a server speaks: POSIX `sh`, or Windows PowerShell. `win`
+//! holds the Windows side of every remote operation. `attachments` keeps
 //! the servers a session running here has attached; `exec` runs commands
 //! on a server and always stops them; `server_tools` are the tools an
 //! agent gets for each attached server, `policy` decides what each
@@ -32,6 +34,7 @@ mod link;
 pub mod manager;
 mod masters;
 pub mod model;
+pub mod platform;
 pub mod policy;
 pub mod probe;
 pub mod profiles;
@@ -48,6 +51,7 @@ pub mod summary;
 #[cfg(all(test, unix))]
 pub(crate) mod testing;
 pub mod tunnel;
+pub mod win;
 pub mod workspace;
 
 pub use manager::{CmdOutput, Lease, RemoteManager, RemoteManagerConfig};

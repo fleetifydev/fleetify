@@ -207,6 +207,7 @@ mod tests {
                         ],
                         probed_at: "2026-11-29T10:00:00+00:00".into(),
                         login_noise: false,
+                        windows: None,
                     },
                 },
                 json!({"type": "probe", "id": "c1", "probe": {
