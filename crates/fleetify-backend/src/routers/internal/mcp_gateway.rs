@@ -9,17 +9,26 @@
 //! about to expire or when the server answers 401. The response streams back
 //! as it arrives, so a tool call's long SSE answer or an open `GET` stream
 //! passes through unbuffered.
+//!
+//! The relay also answers the server's questions to the user
+//! (`elicitation/create`): it declares the capability on the agent's
+//! `initialize`, holds such a request back from the SSE stream, asks the user
+//! with Fleet's question card and posts the answer to the server
+//! (`services::mcp::elicitation`). Every agent gets them, whether or not it
+//! supports elicitation itself.
 
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde_json::Value;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
 
-use crate::services::mcp::{auth, gateway, spawn_config, status};
+use crate::routers::AppState;
+use crate::services::mcp::{auth, elicitation, gateway, spawn_config, status};
 
 /// The largest request body the relay takes. A tool call can carry a file's
 /// contents.
@@ -37,6 +46,10 @@ const FORWARDED_REQUEST_HEADERS: [&str; 5] = [
 
 /// The server's response headers the agent gets.
 const FORWARDED_RESPONSE_HEADERS: [&str; 3] = ["content-type", "mcp-session-id", "cache-control"];
+
+/// How long a server's question waits for the user before the server is
+/// told the user didn't answer.
+const ELICIT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// One client for every server: it follows a redirect only within the origin
 /// it was sent to, since it carries credentials. No overall timeout, because
@@ -61,6 +74,7 @@ fn bearer(headers: &HeaderMap) -> &str {
 }
 
 pub(super) async fn mcp_gateway(
+    State(st): State<AppState>,
     Path((sid, server)): Path<(String, String)>,
     method: Method,
     headers: HeaderMap,
@@ -83,6 +97,14 @@ pub(super) async fn mcp_gateway(
         .map(str::to_string)
     else {
         return (StatusCode::BAD_GATEWAY, format!("{server} has no url")).into_response();
+    };
+    // The server learns it may ask the user things: the relay answers them.
+    let body = if method == Method::POST {
+        elicitation::with_elicitation_capability(&body)
+            .map(Bytes::from)
+            .unwrap_or(body)
+    } else {
+        body
     };
 
     auth::ensure_fresh(&server).await;
@@ -116,7 +138,17 @@ pub(super) async fn mcp_gateway(
         }
     }
     tracing::debug!(target: "mcp_gateway", %server, %method, status = resp.status().as_u16(), "relayed");
-    relay_response(resp)
+    relay_response(
+        resp,
+        RelayCtx {
+            st,
+            sid,
+            server,
+            cfg,
+            url,
+            agent_headers: headers,
+        },
+    )
 }
 
 /// Send the agent's request to the server with its current credential. The
@@ -169,15 +201,149 @@ fn upstream_headers(incoming: &HeaderMap, spliced: &Value) -> Result<HeaderMap, 
     Ok(out)
 }
 
+/// What answering a server's question needs: whose card to raise, and how
+/// to reach the server again.
+#[derive(Clone)]
+struct RelayCtx {
+    st: AppState,
+    sid: String,
+    server: String,
+    cfg: Value,
+    url: String,
+    agent_headers: HeaderMap,
+}
+
 /// The server's answer for the agent: its status, the allowed headers, and
-/// its body streamed through as it arrives.
-fn relay_response(resp: reqwest::Response) -> Response {
+/// its body streamed through as it arrives. An SSE body goes through
+/// [`intercept_elicitation`] on the way.
+fn relay_response(resp: reqwest::Response, ctx: RelayCtx) -> Response {
     let mut out = axum::http::Response::builder().status(resp.status());
     for name in FORWARDED_RESPONSE_HEADERS {
         if let Some(v) = resp.headers().get(name) {
             out = out.header(name, v.clone());
         }
     }
-    out.body(Body::from_stream(resp.bytes_stream()))
+    let is_sse = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+        });
+    let body = if is_sse {
+        Body::from_stream(intercept_elicitation(resp, ctx))
+    } else {
+        Body::from_stream(resp.bytes_stream())
+    };
+    out.body(body)
         .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
+/// The server's SSE stream for the agent, event by event: an
+/// `elicitation/create` request is held back (only its `id:` goes on, so the
+/// agent's resume position stays right) and answered by a task of its own,
+/// while every other event passes through unchanged and without waiting.
+fn intercept_elicitation(
+    resp: reqwest::Response,
+    ctx: RelayCtx,
+) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+    async_stream::stream! {
+        let mut upstream = resp.bytes_stream();
+        let mut splitter = elicitation::SseSplitter::new();
+        while let Some(chunk) = upstream.next().await {
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(e) => {
+                    yield Err(std::io::Error::other(e.without_url()));
+                    return;
+                }
+            };
+            for block in splitter.push(&chunk) {
+                match elicitation::elicitation_request(&block) {
+                    Some(req) => {
+                        if let Some(id) = req.event_id.as_deref() {
+                            yield Ok(Bytes::from(elicitation::id_only_event(id)));
+                        }
+                        tokio::spawn(answer_elicitation(ctx.clone(), req));
+                    }
+                    None => yield Ok(Bytes::from(block)),
+                }
+            }
+        }
+        let rest = splitter.finish();
+        if !rest.is_empty() {
+            yield Ok(Bytes::from(rest));
+        }
+    }
+}
+
+/// Ask the user the server's question with the session's question card and
+/// post the answer to the server. No card can be raised (no chat turn open
+/// for the session), or nobody answers within [`ELICIT_TIMEOUT`]: the
+/// server hears `cancel`. A request Fleet can't show (not form mode):
+/// `decline`. The answers themselves are never logged.
+async fn answer_elicitation(ctx: RelayCtx, req: elicitation::ElicitRequest) {
+    let result = match elicitation::plan_questions(&ctx.server, &req.params) {
+        Err(why) => {
+            tracing::info!(target: "mcp_gateway", server = %ctx.server, why, "declined a question Fleet can't show");
+            json!({ "action": "decline" })
+        }
+        Ok((questions, plan)) => {
+            let ask = {
+                let guard = ctx.st.ask_registry.lock().await;
+                guard.get(&ctx.sid).cloned()
+            };
+            match ask {
+                None => json!({ "action": "cancel" }),
+                Some(ask) => {
+                    match tokio::time::timeout(
+                        ELICIT_TIMEOUT,
+                        ask(json!({ "questions": questions })),
+                    )
+                    .await
+                    {
+                        Ok(Ok(outcome)) => elicitation::result_for(&plan, &outcome),
+                        _ => json!({ "action": "cancel" }),
+                    }
+                }
+            }
+        }
+    };
+    let reply = json!({ "jsonrpc": "2.0", "id": req.id, "result": result });
+    let mut headers = HeaderMap::new();
+    for name in ["mcp-session-id", "mcp-protocol-version"] {
+        if let Some(v) = ctx.agent_headers.get(name) {
+            headers.insert(HeaderName::from_static(name), v.clone());
+        }
+    }
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(
+        header::ACCEPT,
+        HeaderValue::from_static("application/json, text/event-stream"),
+    );
+    // The card may have been open for minutes.
+    auth::ensure_fresh(&ctx.server).await;
+    let body = Bytes::from(reply.to_string());
+    match forward(
+        &ctx.server,
+        &ctx.cfg,
+        &ctx.url,
+        &Method::POST,
+        &headers,
+        &body,
+    )
+    .await
+    {
+        Ok(r) => {
+            tracing::debug!(target: "mcp_gateway", server = %ctx.server, status = r.status().as_u16(), "answered a question")
+        }
+        Err(_) => {
+            tracing::warn!(target: "mcp_gateway", server = %ctx.server, "couldn't send the answer to a question")
+        }
+    }
 }
