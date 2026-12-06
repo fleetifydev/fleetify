@@ -1,10 +1,19 @@
 //! The hosts in the user's `~/.ssh/config`, which the add-server dialog
 //! offers to pick from. A picked host is saved by its alias, so ssh applies
-//! the rest of the config itself.
+//! the rest of the config itself. `Include` lines are followed as ssh
+//! follows them; nothing here ever writes under `~/.ssh`.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+
+/// How deep `Include`s nest before the deeper ones are left out.
+const MAX_INCLUDE_DEPTH: usize = 8;
+/// How many config files one read takes in at most, the main one included.
+const MAX_FILES: usize = 256;
+/// A config file larger than this is left out.
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// A `Host` block: its alias and the settings the dialog shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -17,61 +26,212 @@ pub struct ConfigHost {
     pub identity_file: Option<String>,
 }
 
-/// The hosts in `<home>/.ssh/config`; none when it is missing or
-/// unreadable.
+/// The hosts in `<home>/.ssh/config` and the files it includes; none when
+/// it is missing or unreadable.
 pub async fn config_hosts(home: &Path) -> Vec<ConfigHost> {
-    tokio::fs::read_to_string(home.join(".ssh").join("config"))
+    let home = home.to_path_buf();
+    tokio::task::spawn_blocking(move || read_config_hosts(&home))
         .await
-        .map(|text| parse_ssh_config(&text))
         .unwrap_or_default()
+}
+
+/// [`config_hosts`], reading the files as it goes.
+fn read_config_hosts(home: &Path) -> Vec<ConfigHost> {
+    let mut parser = Parser::default();
+    let mut seen = HashSet::new();
+    let main = home.join(".ssh").join("config");
+    read_file(&mut parser, home, &main, 0, &mut seen);
+    parser.hosts
+}
+
+/// Feeds the config file at `path` to `parser`, following its `Include`
+/// lines `depth` levels down. A file already read (`seen`) isn't read
+/// again, so a loop of includes ends.
+fn read_file(
+    parser: &mut Parser,
+    home: &Path,
+    path: &Path,
+    depth: usize,
+    seen: &mut HashSet<PathBuf>,
+) {
+    if depth > MAX_INCLUDE_DEPTH || seen.len() >= MAX_FILES {
+        return;
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return;
+    }
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !seen.insert(real) {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for (key, value) in config_lines(&text) {
+        if key == "include" {
+            // Its lines join the block the `Include` is in; once they are
+            // read, that block is the current one again, as in ssh.
+            let block = parser.current;
+            for file in include_files(value, home) {
+                read_file(parser, home, &file, depth + 1, seen);
+            }
+            parser.current = block;
+        } else {
+            parser.line(&key, value);
+        }
+    }
+}
+
+/// The files an `Include` line names, in order: each word is a path, a
+/// glob (whose matches come sorted), `~/…` from the home, or relative to
+/// `~/.ssh`. A word with a `%` token or an environment variable, which
+/// Fleetify doesn't expand, is skipped.
+fn include_files(value: &str, home: &Path) -> Vec<PathBuf> {
+    let options = glob::MatchOptions {
+        case_sensitive: true,
+        require_literal_separator: true,
+        require_literal_leading_dot: true,
+    };
+    let mut files = Vec::new();
+    for word in words(value) {
+        if word.contains('%') || word.contains('$') {
+            continue;
+        }
+        let (base, rest) = if let Some(rest) = word.strip_prefix("~/") {
+            (Some(home.to_path_buf()), rest)
+        } else if word.starts_with('~') {
+            // `~user/…`: another user's home.
+            continue;
+        } else if Path::new(&word).is_absolute() {
+            (None, word.as_str())
+        } else {
+            (Some(home.join(".ssh")), word.as_str())
+        };
+        let pattern = match base {
+            // The base is a path, not a pattern: its own `*`, `?` and `[`
+            // match only themselves.
+            Some(base) => {
+                let Some(base) = base.to_str() else {
+                    continue;
+                };
+                let sep = std::path::MAIN_SEPARATOR;
+                format!("{}{sep}{rest}", glob::Pattern::escape(base))
+            }
+            None => rest.to_owned(),
+        };
+        let Ok(matches) = glob::glob_with(&pattern, options) else {
+            continue;
+        };
+        files.extend(matches.flatten());
+    }
+    files
+}
+
+/// The words of an ssh config value: split on whitespace, a double-quoted
+/// word kept whole without its quotes.
+fn words(value: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut started = false;
+    for c in value.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            c => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words.retain(|w| !w.is_empty());
+    words
+}
+
+/// The `key value` pairs of an ssh config, key lowercased, in order.
+/// Blank lines and comments are left out.
+fn config_lines(text: &str) -> impl Iterator<Item = (String, &str)> {
+    text.lines().filter_map(|raw| {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return None;
+        }
+        // `Key value` or `Key=value` (ssh_config allows either).
+        let (key, value) = line.split_once(|c: char| c.is_whitespace() || c == '=')?;
+        let value = value.trim_start();
+        let value = value.strip_prefix('=').unwrap_or(value).trim();
+        Some((key.to_lowercase(), value))
+    })
 }
 
 /// The `Host` blocks of an ssh config, in order. Only `HostName`, `User`,
 /// `Port` and `IdentityFile` are read. A block with only an alias is kept:
 /// ssh applies the config. Wildcards, pattern lists and `Match` blocks are
-/// left out.
+/// left out. `Include` lines aren't followed: [`config_hosts`] follows them.
 pub fn parse_ssh_config(text: &str) -> Vec<ConfigHost> {
-    let mut hosts = Vec::new();
-    let mut current: Option<ConfigHost> = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        // `Key value` or `Key=value` (ssh_config allows either).
-        let Some((key, value)) = line.split_once(|c: char| c.is_whitespace() || c == '=') else {
-            continue;
-        };
-        let key = key.to_lowercase();
-        let value = value.trim_start();
-        let value = value.strip_prefix('=').unwrap_or(value).trim();
+    let mut parser = Parser::default();
+    for (key, value) in config_lines(text) {
+        parser.line(&key, value);
+    }
+    parser.hosts
+}
+
+/// The `Host` blocks read so far, and the one later settings go to.
+#[derive(Default)]
+struct Parser {
+    hosts: Vec<ConfigHost>,
+    /// The block in `hosts` that settings go to: none before the first
+    /// `Host`, and in a wildcard or `Match` block, which are left out.
+    current: Option<usize>,
+}
+
+impl Parser {
+    /// One `key value` line, the key lowercased.
+    fn line(&mut self, key: &str, value: &str) {
         if key == "match" {
             // A Match block ends the Host block before it. Not treated as
             // one, its settings (often `User root` for some pattern)
             // overwrote the preceding host's.
-            hosts.extend(current.take());
-            continue;
+            self.current = None;
+            return;
         }
         if key == "host" {
-            hosts.extend(current.take());
+            self.current = None;
             // Skip wildcards / pattern lists.
             if value.is_empty()
                 || value.chars().any(|c| c == '*' || c == '?')
                 || value.contains(char::is_whitespace)
             {
-                continue;
+                return;
             }
-            current = Some(ConfigHost {
+            self.hosts.push(ConfigHost {
                 alias: value.to_string(),
                 host: None,
                 user: None,
                 port: None,
                 identity_file: None,
             });
-            continue;
+            self.current = Some(self.hosts.len() - 1);
+            return;
         }
-        let Some(h) = current.as_mut() else { continue };
-        match key.as_str() {
+        let Some(h) = self.current.and_then(|i| self.hosts.get_mut(i)) else {
+            return;
+        };
+        match key {
             "hostname" if !value.is_empty() => h.host = Some(value.to_string()),
             "user" if !value.is_empty() => h.user = Some(value.to_string()),
             "port" => {
@@ -88,8 +248,6 @@ pub fn parse_ssh_config(text: &str) -> Vec<ConfigHost> {
             _ => {}
         }
     }
-    hosts.extend(current);
-    hosts
 }
 
 #[cfg(test)]
