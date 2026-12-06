@@ -3143,6 +3143,14 @@ button.fr-is-fx:hover { background: var(--c-srf2); }
 .fr-face-foot { margin-top: auto; padding-top: .3em; }
 .fr-face-facts { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .78em; line-height: 1.35; color: var(--c-dim); }
 .fr-face-diff { display: inline-flex; gap: .45em; }
+/* a server the agent works on, before the facts: the status pill's dot, then its name */
+.fr-face-server { display: inline-flex; align-items: center; gap: .3em; flex: 0 1 auto; min-width: 0; max-width: 10em; font-size: .78em; line-height: 1.35; color: var(--c-dim); }
+.fr-face-server > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-face-server i { flex-shrink: 0; width: .5em; height: .5em; border-radius: 50%; background: var(--c-ghost); }
+.fr-face-server[data-status="connected"] i { background: rgb(64,180,120); }
+.fr-face-server[data-status="testing"] i { background: rgb(234,179,8); }
+.fr-face-server[data-status="error"] i { background: rgb(248,113,113); }
+.fr-face-server[data-status="needs_setup"] i { background: var(--c-ghost); }
 .fr-face-diff b, .fr-fx-d b { font-weight: 500; color: #4ade80; }
 .fr-face-diff i, .fr-fx-d i { font-style: normal; font-weight: 500; color: #f87171; }
 
