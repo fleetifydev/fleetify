@@ -35,7 +35,7 @@ pub fn router() -> Router<AppState> {
         .route("/fs/rename", post(rename_entry))
         .route("/fs/git", get(git_status_route))
         .route("/fs/git/diff", get(git_diff_route))
-        .route("/fs/search", get(search_files))
+        .route("/fs/search", get(search_route))
 }
 
 // ── Which machine a request is for ───────────────────────────────
@@ -161,6 +161,25 @@ async fn git_diff_route(
                 _ => "auto",
             };
             Json(files.git_diff(&q.path, q.file.as_deref(), scope).await).into_response()
+        }
+    }
+}
+
+async fn search_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<SearchQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => response,
+        Ok(Place::Host) => search_files(q).await.into_response(),
+        Ok(Place::Server(files)) => {
+            // As `search_files` reads them.
+            let limit = q.limit.unwrap_or(50).clamp(1, 200);
+            let query = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+            let hits = files.search(&q.root, &query, limit).await;
+            Json(Value::Array(hits)).into_response()
         }
     }
 }
@@ -705,7 +724,7 @@ struct SearchQ {
     limit: Option<usize>,
 }
 
-const SEARCH_SKIP_DIRS: &[&str] = &[
+pub(crate) const SEARCH_SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
     "__pycache__",
@@ -722,7 +741,7 @@ const SEARCH_SKIP_DIRS: &[&str] = &[
     ".vscode",
 ];
 
-fn search_should_skip_top_level(name: &str) -> bool {
+pub(crate) fn search_should_skip_top_level(name: &str) -> bool {
     should_skip(name) || SEARCH_SKIP_DIRS.contains(&name)
 }
 
@@ -780,14 +799,7 @@ fn search_project(root: &std::path::Path, q: &str, limit: usize) -> Vec<Value> {
         std::collections::VecDeque::new();
     stack.push_back(root.to_path_buf());
 
-    struct Scored {
-        rank: u8,
-        pos: usize,
-        len: usize,
-        rel_lower: String,
-        value: Value,
-    }
-    let mut hits: Vec<Scored> = Vec::new();
+    let mut hits: Vec<Ranked> = Vec::new();
     let mut seen = 0usize;
 
     while let Some(current) = stack.pop_front() {
@@ -821,26 +833,11 @@ fn search_project(root: &std::path::Path, q: &str, limit: usize) -> Vec<Value> {
             let name_lower = name.to_lowercase();
             let is_dir = ent.file_type().map(|t| t.is_dir()).unwrap_or(false);
 
-            if let Some(pos) = name_lower.find(q) {
-                let rank: u8 = if is_dir { 0 } else { 1 };
-                hits.push(Scored {
+            if let Some((rank, pos, len)) = score_hit(&name_lower, &rel_lower, is_dir, q) {
+                hits.push(Ranked {
                     rank,
                     pos,
-                    len: name_lower.len(),
-                    rel_lower: rel_lower.clone(),
-                    value: json!({
-                        "name": name,
-                        "path": ent.path().to_string_lossy(),
-                        "relative": rel_path,
-                        "type": if is_dir { "folder" } else { "file" },
-                    }),
-                });
-            } else if let Some(pos) = rel_lower.find(q) {
-                let rank: u8 = if is_dir { 2 } else { 3 };
-                hits.push(Scored {
-                    rank,
-                    pos,
-                    len: rel_lower.len(),
+                    len,
                     rel_lower: rel_lower.clone(),
                     value: json!({
                         "name": name,
@@ -863,6 +860,41 @@ fn search_project(root: &std::path::Path, q: &str, limit: usize) -> Vec<Value> {
         }
     }
 
+    take_ranked(hits, limit)
+}
+
+/// A search hit and what ranks it ([`score_hit`]).
+pub(crate) struct Ranked {
+    pub(crate) rank: u8,
+    pub(crate) pos: usize,
+    pub(crate) len: usize,
+    pub(crate) rel_lower: String,
+    pub(crate) value: Value,
+}
+
+/// How an entry named `name_lower` at `rel_lower` (both lowercased) ranks
+/// for the lowercased query `q`: (rank, position, length), none when it
+/// doesn't match. A match in the name ranks before one in the path, and a
+/// folder before a file.
+pub(crate) fn score_hit(
+    name_lower: &str,
+    rel_lower: &str,
+    is_dir: bool,
+    q: &str,
+) -> Option<(u8, usize, usize)> {
+    if let Some(pos) = name_lower.find(q) {
+        let rank: u8 = if is_dir { 0 } else { 1 };
+        Some((rank, pos, name_lower.len()))
+    } else if let Some(pos) = rel_lower.find(q) {
+        let rank: u8 = if is_dir { 2 } else { 3 };
+        Some((rank, pos, rel_lower.len()))
+    } else {
+        None
+    }
+}
+
+/// The best `limit` of `hits`: by rank, then position, length and path.
+pub(crate) fn take_ranked(mut hits: Vec<Ranked>, limit: usize) -> Vec<Value> {
     hits.sort_by(|a, b| {
         a.rank
             .cmp(&b.rank)

@@ -12,8 +12,8 @@
 //! Windows server is refused for now.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use fleetify_core::git::{
     invocation, is_valid_branch_name, overrides_from_listing, reads_config_first, Override,
@@ -32,8 +32,8 @@ use super::state::ConnState;
 use super::store;
 use crate::models::session::Session;
 use crate::routers::workspace::{
-    parse_oneline_log, parse_porcelain_z, should_skip, untracked_diff, GitStatusLists,
-    MAX_EDIT_FILE_BYTES,
+    parse_oneline_log, parse_porcelain_z, score_hit, search_should_skip_top_level, should_skip,
+    take_ranked, untracked_diff, GitStatusLists, Ranked, MAX_EDIT_FILE_BYTES, SEARCH_SKIP_DIRS,
 };
 use crate::routers::{list_dir_script, parse_dir_listing};
 use crate::services::exec_target::{ExecTarget, SSH_UNTIED};
@@ -62,6 +62,15 @@ const BASE_CANDIDATES: &[(&str, &str, &str)] = &[
     ("master", "h_master", "o_master"),
     ("develop", "h_develop", "o_develop"),
 ];
+
+/// The `@` search's walk of a folder: the longest it may take, the most of
+/// it kept, the most entries it lists, and how long and how many walks are
+/// reused.
+const WALK_WAIT: Duration = Duration::from_secs(15);
+const WALK_CAP: usize = 4 * 1024 * 1024;
+const WALK_BUDGET: usize = 20_000;
+const WALK_TTL: Duration = Duration::from_secs(30);
+const WALKS_KEPT: usize = 16;
 
 /// The statuses [`ServerFiles::read_text`]'s script exits with.
 const READ_MISSING: i32 = 93;
@@ -781,4 +790,199 @@ fn parse_sections(out: &[u8]) -> Option<Sections> {
         rest = &rest[len..];
     }
     Some(sections)
+}
+
+// ── `@` mention search ───────────────────────────────────────────
+// The picker's name search, not a content grep: one `find` walk of the
+// folder, pruned as the local walk is and capped, is kept 30 s per
+// connection and folder, and each keystroke ranks it here with the scorer
+// the local search uses. The query never reaches the server.
+
+/// One entry of a walk: its path relative to the walked folder, its name.
+struct Walked {
+    rel: String,
+    name: String,
+    is_dir: bool,
+}
+
+/// (connection id, folder) → a walk, and when it was made.
+type WalkKey = (String, String);
+type Walks = HashMap<WalkKey, (Instant, Arc<Vec<Walked>>)>;
+
+fn walks() -> MutexGuard<'static, Walks> {
+    static MAP: OnceLock<Mutex<Walks>> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+impl ServerFiles {
+    /// The `@` mention picker's hits for `q` (trimmed and lowercased) in
+    /// the folder `root`, in the local `/fs/search` shape: an empty `q`
+    /// lists the first level, folders first. Nothing on any failure.
+    pub async fn search(&self, root: &str, q: &str, limit: usize) -> Vec<Value> {
+        let Some(root) = inside(&self.workdir, root) else {
+            return Vec::new();
+        };
+        if q.is_empty() {
+            return self.first_level(&root, limit).await;
+        }
+        let Some(walk) = self.walk(&root).await else {
+            return Vec::new();
+        };
+        let result_cap = std::cmp::max(limit * 4, 200);
+        let mut hits: Vec<Ranked> = Vec::new();
+        for entry in walk.iter() {
+            let name_lower = entry.name.to_lowercase();
+            let rel_lower = entry.rel.to_lowercase();
+            let Some((rank, pos, len)) = score_hit(&name_lower, &rel_lower, entry.is_dir, q) else {
+                continue;
+            };
+            hits.push(Ranked {
+                rank,
+                pos,
+                len,
+                rel_lower,
+                value: json!({
+                    "name": entry.name,
+                    "path": join(&root, &entry.rel),
+                    "relative": entry.rel,
+                    "type": if entry.is_dir { "folder" } else { "file" },
+                }),
+            });
+            if hits.len() >= result_cap {
+                break;
+            }
+        }
+        take_ranked(hits, limit)
+    }
+
+    /// The first level of `root` (absolute) for an empty query: folders,
+    /// then files, each by name, at most `limit`.
+    async fn first_level(&self, root: &str, limit: usize) -> Vec<Value> {
+        let Ok(Some(entries)) = self.posix_list(root).await else {
+            return Vec::new();
+        };
+        let mut entries: Vec<(bool, String, Value)> = entries
+            .into_iter()
+            .filter_map(|entry| {
+                let name = entry.get("name")?.as_str()?.to_string();
+                if search_should_skip_top_level(&name) {
+                    return None;
+                }
+                let is_file = entry.get("type")?.as_str()? == "file";
+                let value = json!({
+                    "name": name,
+                    "path": join(root, &name),
+                    "relative": name,
+                    "type": if is_file { "file" } else { "folder" },
+                });
+                Some((is_file, name.to_lowercase(), value))
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        entries.truncate(limit);
+        entries.into_iter().map(|(_, _, value)| value).collect()
+    }
+
+    /// The walk of `root` (absolute): kept for [`WALK_TTL`], else made now.
+    /// None when it fails.
+    async fn walk(&self, root: &str) -> Option<Arc<Vec<Walked>>> {
+        let key = (self.lease.connection_id().to_string(), root.to_string());
+        let kept = walks()
+            .get(&key)
+            .filter(|(at, _)| at.elapsed() < WALK_TTL)
+            .map(|(_, walk)| Arc::clone(walk));
+        if kept.is_some() {
+            return kept;
+        }
+        let limits = ExecLimits {
+            timeout: WALK_WAIT,
+            max_stdout: WALK_CAP,
+            max_stderr: ERRORS_CAP,
+        };
+        let out = exec(
+            &self.mgr,
+            &self.lease,
+            &posix_walk(root),
+            ExecInput::None,
+            limits,
+        )
+        .await
+        .ok()?;
+        if out.timed_out || out.status != Some(0) {
+            return None;
+        }
+        let walk = Arc::new(parse_walk(&out.stdout, out.stdout_dropped > 0));
+        let mut map = walks();
+        map.retain(|_, (at, _)| at.elapsed() < WALK_TTL);
+        while map.len() >= WALKS_KEPT {
+            let oldest = map
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(oldest) => map.remove(&oldest),
+                None => break,
+            };
+        }
+        map.insert(key, (Instant::now(), Arc::clone(&walk)));
+        Some(walk)
+    }
+}
+
+/// The script that walks `root` (absolute): every entry below it, one per
+/// line as `./<path>`, folders with a trailing `/`, without descending into
+/// dot-folders or [`SEARCH_SKIP_DIRS`], at most [`WALK_BUDGET`] lines.
+fn posix_walk(root: &str) -> String {
+    let mut skip = String::from("-name '.?*'");
+    for name in SEARCH_SKIP_DIRS {
+        skip.push_str(" -o -name ");
+        skip.push_str(&sh_quote(name));
+    }
+    format!(
+        "cd {q} || exit 1\n\
+         find . \\( -type d \\( {skip} \\) \\) -prune \
+         -o -type d -exec printf '%s/\\n' {{}} + \
+         -o -print | head -n {WALK_BUDGET}\n",
+        q = sh_quote(root)
+    )
+}
+
+/// [`posix_walk`]'s output as entries, with the local search's filters by
+/// name: [`SEARCH_SKIP_DIRS`], and dot-names other than `.env` and
+/// `.env.local`. `cut`: the output was cut at the cap, so its last line
+/// may be partial. A name with a newline splits into junk lines, which
+/// match nothing or name a missing file: harmless in a picker.
+fn parse_walk(out: &[u8], cut: bool) -> Vec<Walked> {
+    let text = String::from_utf8_lossy(out);
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if cut {
+        lines.pop();
+    }
+    lines
+        .into_iter()
+        .filter_map(|line| {
+            let path = line.strip_prefix("./")?;
+            let (rel, is_dir) = match path.strip_suffix('/') {
+                Some(dir) => (dir, true),
+                None => (path, false),
+            };
+            if rel.is_empty() {
+                return None;
+            }
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            if SEARCH_SKIP_DIRS.contains(&name) {
+                return None;
+            }
+            if name.starts_with('.') && name != ".env" && name != ".env.local" {
+                return None;
+            }
+            Some(Walked {
+                rel: rel.to_string(),
+                name: name.to_string(),
+                is_dir,
+            })
+        })
+        .collect()
 }
