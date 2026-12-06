@@ -22,11 +22,11 @@ mod types;
 
 pub use create::create;
 pub use hints::{
-    default_model_for, resolve_effort, resolve_model, resolve_project, resolve_template,
-    resolve_tool, ModelResolution, ProjectResolution,
+    default_model_for, match_known, resolve_effort, resolve_mode, resolve_model, resolve_project,
+    resolve_template, resolve_tool, ModelResolution, ProjectResolution,
 };
 pub use perm::{resolve_permission, spawn_modes};
-pub use resolve::{known_project_paths, resolve, DEFAULT_KICKOFF_TASK};
+pub use resolve::{known_project_paths, known_server_folders, resolve, DEFAULT_KICKOFF_TASK};
 pub use types::{Gap, GapReason, RawSpawn, ResolvedSpawn, SpawnSpec};
 
 #[cfg(test)]

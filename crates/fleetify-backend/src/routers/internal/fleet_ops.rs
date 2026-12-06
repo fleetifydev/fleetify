@@ -98,6 +98,8 @@ pub(super) async fn spawn(
         effort: None,
         task,
         worktree: use_worktree,
+        server: None,
+        mode: None,
     };
     let known =
         crate::services::spawn::known_project_paths(&st.auth.pool, caller_row.user_id.as_deref())

@@ -27,6 +27,14 @@ pub struct RawSpawn {
     /// explicitly asked for an isolated worktree/branch.
     #[serde(default)]
     pub worktree: Option<bool>,
+    /// A saved server: its name, matched loosely as `tool` is, or its id.
+    #[serde(default)]
+    pub server: Option<String>,
+    /// `run` (the agent runs on the server) or `attach` (it runs here with
+    /// the server's tools), or plain words for them; the server's default
+    /// mode when absent.
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 /// A resolved, canonical spawn spec — a subset of `SessionCreate` plus
@@ -63,6 +71,12 @@ pub struct SpawnSpec {
     /// click is the approval, so the spawn route doesn't clamp it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub override_clamp: bool,
+    /// The saved server's id once resolved. A card may send its name back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// `run` or `attach`; set whenever `server` is resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

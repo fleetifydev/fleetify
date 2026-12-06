@@ -29,6 +29,8 @@ pub(super) async fn spawn_session(
         effort: spec.effort,
         task: spec.first_task,
         worktree: spec.use_worktree,
+        server: None,
+        mode: None,
     };
     let known = crate::services::spawn::known_project_paths(&st.auth.pool, Some(&user.id)).await;
     let mut resolved = crate::services::spawn::resolve(&raw, &known);

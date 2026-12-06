@@ -1,5 +1,5 @@
 //! Free-text hints resolved to catalog ids: the provider, the model, the
-//! template, the effort and the project.
+//! template, the effort, the project and the server mode.
 
 /// Lowercase + keep only ASCII alphanumerics. `"Claude Code"` → `"claudecode"`,
 /// `"opus 4.8"` → `"opus48"`. Used for tolerant fuzzy comparison.
@@ -216,12 +216,22 @@ pub enum ProjectResolution {
 /// `One`; zero → `None`; many → `Many` (the form surfaces candidates).
 pub fn resolve_project(hint: &str, known: &[String]) -> ProjectResolution {
     let raw = hint.trim();
-    let h = raw.to_lowercase();
-    if h.is_empty() {
+    if raw.is_empty() {
         return ProjectResolution::None;
     }
     if std::path::Path::new(raw).is_dir() {
         return ProjectResolution::One(raw.to_string());
+    }
+    match_known(raw, known)
+}
+
+/// Match a free-text project hint by basename/substring against `known`
+/// folders, ignoring case. Exactly one match → `One`; zero → `None`; many →
+/// `Many`, sorted and deduplicated. Never looks at the disk.
+pub fn match_known(hint: &str, known: &[String]) -> ProjectResolution {
+    let h = hint.trim().to_lowercase();
+    if h.is_empty() {
+        return ProjectResolution::None;
     }
     let mut hits: Vec<String> = known
         .iter()
@@ -241,5 +251,16 @@ pub fn resolve_project(hint: &str, known: &[String]) -> ProjectResolution {
         0 => ProjectResolution::None,
         1 => ProjectResolution::One(hits.remove(0)),
         _ => ProjectResolution::Many(hits),
+    }
+}
+
+/// Map a free-text mode hint to `run` (the agent runs on the server) or
+/// `attach` (it runs here with the server's tools). Anything else → `None`,
+/// and the server's default mode applies.
+pub fn resolve_mode(hint: &str) -> Option<&'static str> {
+    match norm(hint).as_str() {
+        "run" | "runonserver" | "onserver" | "server" | "remote" | "there" => Some("run"),
+        "attach" | "attached" | "attachserver" | "here" | "local" | "tools" => Some("attach"),
+        _ => None,
     }
 }

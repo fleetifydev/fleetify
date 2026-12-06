@@ -18,8 +18,9 @@
 //! `tunnel` is the end here of the forward those agents reach Fleetify
 //! through. `workspace` is the Files and Git panels' view of a server
 //! session's folder.
-//! `ssh_config` reads the hosts in the user's `~/.ssh/config`. Tests run
-//! against the fake `ssh` in `testing`.
+//! `ssh_config` reads the hosts in the user's `~/.ssh/config`. `summary`
+//! is what an agent that starts other agents may know about the user's
+//! servers. Tests run against the fake `ssh` in `testing`.
 
 pub mod agent_run;
 pub mod askpass;
@@ -43,6 +44,7 @@ pub mod ssh_config;
 mod ssh_proc;
 pub mod state;
 pub mod store;
+pub mod summary;
 #[cfg(all(test, unix))]
 pub(crate) mod testing;
 pub mod tunnel;
