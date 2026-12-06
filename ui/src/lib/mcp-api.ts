@@ -1,27 +1,56 @@
 import { apiFetch } from "./api";
 
-export type MCPType = "stdio" | "http" | "sse";
+export type MCPType = "stdio" | "http" | "sse" | "ws";
 
-export interface StdioConfig {
+/** Options every server may carry (read by Fleetify, never passed to the
+ *  agents). `${VAR}` in `env`/`headers` values reads the environment. */
+export interface ServerOptions {
+  /** Turned off: no session gets the server. */
+  disabled?: boolean;
+  /** Tools that run without asking. */
+  autoApprove?: string[];
+}
+
+/** Sign-in settings of a remote server. Discovery fills in the endpoints;
+ *  the user's own client names its authorization server's metadata. */
+export interface OAuthSettings {
+  client_id?: string;
+  client_secret?: string;
+  auth_server_metadata_url?: string;
+  scopes?: string;
+  [key: string]: unknown;
+}
+
+export interface StdioConfig extends ServerOptions {
   type: "stdio";
   command: string;
   args?: string[];
   env?: Record<string, string>;
 }
 
-export interface HttpConfig {
+interface RemoteConfig extends ServerOptions {
+  url: string;
+  headers?: Record<string, string>;
+  oauth?: OAuthSettings;
+  /** A command whose JSON output is added to the headers. */
+  headersHelper?: string;
+}
+
+export interface HttpConfig extends RemoteConfig {
   type: "http";
-  url: string;
-  headers?: Record<string, string>;
 }
 
-export interface SseConfig {
+export interface SseConfig extends RemoteConfig {
   type: "sse";
-  url: string;
-  headers?: Record<string, string>;
 }
 
-export type MCPConfig = StdioConfig | HttpConfig | SseConfig;
+/** A WebSocket server (`ws://` or `wss://`), reached through Fleetify's
+ *  gateway so every agent can use it. */
+export interface WsConfig extends RemoteConfig {
+  type: "ws";
+}
+
+export type MCPConfig = StdioConfig | HttpConfig | SseConfig | WsConfig;
 
 export type MCPStatus = "connected" | "auth_needed" | "failed" | "checking" | "unknown";
 

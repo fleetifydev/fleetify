@@ -63,6 +63,26 @@ fn invalid_with(msg: impl Into<String>, issues: Vec<ManifestIssue>) -> ManifestI
     }
 }
 
+/// This build's version: what a plugin's `min_fleetify_version` is
+/// compared with.
+pub const FLEETIFY_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// `Some(min)` when `m` needs a newer Fleetify than this build (its
+/// `min_fleetify_version` is above [`FLEETIFY_VERSION`]). Versions compare by
+/// `X.Y.Z`; a prerelease or build suffix is ignored.
+pub fn needs_newer_fleetify(m: &PluginManifest) -> Option<String> {
+    let min = m.min_fleetify_version.as_deref()?;
+    let parts = |v: &str| -> Option<(u64, u64, u64)> {
+        let core = v.split(['-', '+']).next()?;
+        let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
+        Some((it.next()??, it.next()??, it.next()??))
+    };
+    match (parts(min), parts(FLEETIFY_VERSION)) {
+        (Some(need), Some(have)) if need > have => Some(min.to_string()),
+        _ => None,
+    }
+}
+
 /// Parse `<dir>/.fleetify-plugin/plugin.json` into a typed manifest
 /// with regex-validated name + version + provider whitelist, then
 /// auto-derive `provides` from `declares` when it's missing.

@@ -17,7 +17,7 @@
 //! (`services::mcp::elicitation`). Every agent gets them, whether or not it
 //! supports elicitation itself.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -28,7 +28,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use crate::routers::AppState;
-use crate::services::mcp::{elicitation, gateway, status};
+use crate::services::mcp::{bridge, elicitation, gateway, status};
 
 /// The largest request body the relay takes. A tool call can carry a file's
 /// contents.
@@ -98,6 +98,10 @@ pub(super) async fn mcp_gateway(
     else {
         return (StatusCode::BAD_GATEWAY, format!("{server} has no url")).into_response();
     };
+    // The older transports go through a bridge per agent session.
+    if cfg.get("type").and_then(Value::as_str) != Some("http") {
+        return bridge_relay(st, sid, server, cfg, method, headers, body).await;
+    }
     // The server learns it may ask the user things: the relay answers them.
     let body = if method == Method::POST {
         elicitation::with_elicitation_capability(&body)
@@ -281,15 +285,24 @@ fn intercept_elicitation(
 /// server hears `cancel`. A request Fleet can't show (not form mode):
 /// `decline`. The answers themselves are never logged.
 async fn answer_elicitation(ctx: RelayCtx, req: elicitation::ElicitRequest) {
-    let result = match elicitation::plan_questions(&ctx.server, &req.params) {
+    let result = elicitation_result(&ctx.st, &ctx.sid, &ctx.server, &req.params).await;
+    post_elicitation_answer(&ctx, req.id, result).await;
+}
+
+/// The answer to a server's `elicitation/create` with `params`, from the
+/// session's question card: `decline` for a request Fleet can't show,
+/// `cancel` when no card can be raised or nobody answers in time. The answers
+/// themselves are never logged.
+async fn elicitation_result(st: &AppState, sid: &str, server: &str, params: &Value) -> Value {
+    match elicitation::plan_questions(server, params) {
         Err(why) => {
-            tracing::info!(target: "mcp_gateway", server = %ctx.server, why, "declined a question Fleet can't show");
+            tracing::info!(target: "mcp_gateway", server = %server, why, "declined a question Fleet can't show");
             json!({ "action": "decline" })
         }
         Ok((questions, plan)) => {
             let ask = {
-                let guard = ctx.st.ask_registry.lock().await;
-                guard.get(&ctx.sid).cloned()
+                let guard = st.ask_registry.lock().await;
+                guard.get(sid).cloned()
             };
             match ask {
                 None => json!({ "action": "cancel" }),
@@ -306,8 +319,12 @@ async fn answer_elicitation(ctx: RelayCtx, req: elicitation::ElicitRequest) {
                 }
             }
         }
-    };
-    let reply = json!({ "jsonrpc": "2.0", "id": req.id, "result": result });
+    }
+}
+
+/// Post the answer `result` to the server's request `id` (Streamable HTTP).
+async fn post_elicitation_answer(ctx: &RelayCtx, id: Value, result: Value) {
+    let reply = json!({ "jsonrpc": "2.0", "id": id, "result": result });
     let mut headers = HeaderMap::new();
     for name in ["mcp-session-id", "mcp-protocol-version"] {
         if let Some(v) = ctx.agent_headers.get(name) {
@@ -331,6 +348,123 @@ async fn answer_elicitation(ctx: RelayCtx, req: elicitation::ElicitRequest) {
         }
         Err(_) => {
             tracing::warn!(target: "mcp_gateway", server = %ctx.server, "couldn't send the answer to a question")
+        }
+    }
+}
+
+/// How long the gateway waits for a bridged server to answer a request.
+const BRIDGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The gateway for an `sse` or `ws` server: the agent's Streamable-HTTP
+/// requests go through the session's [`bridge::Bridge`]; its `initialize`
+/// opens one, `DELETE` closes it, and `GET` streams the server's own
+/// messages.
+async fn bridge_relay(
+    st: AppState,
+    sid: String,
+    server: String,
+    cfg: Value,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let session = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    match method {
+        Method::DELETE => {
+            if let Some(id) = session.as_deref() {
+                bridge::remove(id);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Method::GET => {
+            let Some(b) = session.as_deref().and_then(bridge::get) else {
+                return (StatusCode::NOT_FOUND, "no such session").into_response();
+            };
+            let mut rx = b.subscribe();
+            let stream = async_stream::stream! {
+                loop {
+                    match rx.recv().await {
+                        Ok(msg) => yield Ok::<Bytes, std::io::Error>(Bytes::from(format!("data: {msg}\n\n"))),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            };
+            axum::http::Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .header(header::CACHE_CONTROL, "no-cache")
+                .body(Body::from_stream(stream))
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+        }
+        _ => {
+            let Ok(mut msg) = serde_json::from_slice::<Value>(&body) else {
+                return (StatusCode::BAD_REQUEST, "invalid json-rpc body").into_response();
+            };
+            if !msg.is_object() {
+                return (StatusCode::BAD_REQUEST, "one JSON-RPC message per request")
+                    .into_response();
+            }
+            let is_init = msg.get("method").and_then(Value::as_str) == Some("initialize");
+            let (bridge_id, b) = match (session, is_init) {
+                (Some(id), false) => match bridge::get(&id) {
+                    Some(b) => (id, b),
+                    None => {
+                        return (StatusCode::NOT_FOUND, "no such session").into_response();
+                    }
+                },
+                _ => {
+                    // Opening: the server learns it may ask the user things.
+                    if let Some(with_cap) = elicitation::with_elicitation_capability(&body) {
+                        if let Ok(v) = serde_json::from_slice(&with_cap) {
+                            msg = v;
+                        }
+                    }
+                    let hook_st = st.clone();
+                    let hook_sid = sid.clone();
+                    let hook_server = server.clone();
+                    let hook: bridge::RequestHook = Arc::new(move |req: Value| {
+                        let st = hook_st.clone();
+                        let sid = hook_sid.clone();
+                        let server = hook_server.clone();
+                        Box::pin(async move {
+                            if req.get("method").and_then(Value::as_str)
+                                != Some("elicitation/create")
+                            {
+                                return None;
+                            }
+                            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                            Some(elicitation_result(&st, &sid, &server, &params).await)
+                        })
+                    });
+                    match bridge::open(&server, &cfg, hook).await {
+                        Ok(opened) => opened,
+                        Err(e) => {
+                            tracing::warn!(target: "mcp_gateway", %server, error = %e, "couldn't open a bridge");
+                            return (StatusCode::BAD_GATEWAY, format!("{server}: {e}"))
+                                .into_response();
+                        }
+                    }
+                }
+            };
+            if msg.get("id").is_some() && msg.get("method").is_some() {
+                match b.request(&msg, BRIDGE_REQUEST_TIMEOUT).await {
+                    Ok(answer) => (
+                        [(HeaderName::from_static("mcp-session-id"), bridge_id)],
+                        axum::Json(answer),
+                    )
+                        .into_response(),
+                    Err(e) => (StatusCode::BAD_GATEWAY, format!("{server}: {e}")).into_response(),
+                }
+            } else {
+                match b.send(&msg).await {
+                    Ok(()) => StatusCode::ACCEPTED.into_response(),
+                    Err(e) => (StatusCode::BAD_GATEWAY, format!("{server}: {e}")).into_response(),
+                }
+            }
         }
     }
 }

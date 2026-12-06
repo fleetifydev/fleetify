@@ -192,7 +192,7 @@ pub fn build_merged_map(
     // A plugin that is turned off contributes no servers.
     let off = crate::services::extensions::plugins::state::disabled_mcp_names();
     for (name, cfg) in registry::list_all() {
-        if off.contains(&name) {
+        if off.contains(&name) || super::options::is_disabled(&cfg) {
             continue;
         }
         // A plugin's server whose name isn't [A-Za-z0-9_-]{1,64} is left out

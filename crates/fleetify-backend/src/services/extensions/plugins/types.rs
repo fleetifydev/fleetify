@@ -159,6 +159,19 @@ pub struct MarketplaceManifest {
     pub plugins: Vec<MarketplaceEntry>,
 }
 
+/// A plugin a catalog lists but keeps in another repository: where to
+/// clone it from (an `https://github.com/<owner>/<repo>` URL), the
+/// plugin's folder there (empty for the repo root), and the commit to pin
+/// it to (the one the catalog reviewed; the default branch when absent).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoteSource {
+    pub repo: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MarketplaceEntry {
     /// Either the directory name within the source repo (when `manifest`
@@ -185,6 +198,9 @@ pub struct MarketplaceEntry {
     pub author: Option<Author>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Set when the plugin lives in another repository ([`RemoteSource`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteSource>,
 }
 
 // ── Regex validators (manual char-walks to avoid regex dep at parse time) ──

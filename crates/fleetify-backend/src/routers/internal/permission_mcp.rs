@@ -110,6 +110,17 @@ async fn decide_permission(st: &AppState, sid: &str, tool: &str, input: Value) -
         }
     }
 
+    // A tool of one of the user's MCP servers they set to run without
+    // asking (`autoApprove`): Claude names it `mcp__<server>__<tool>`.
+    if let Some((server, mcp_tool)) = tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+    {
+        if crate::services::mcp::options::auto_approves(server, mcp_tool) {
+            return json!({ "behavior": "allow", "updatedInput": input });
+        }
+    }
+
     // A running turn registers its permission handler here and removes it
     // when the turn ends; a turn the Fleet dispatched registers its own with
     // `dispatch_prompts`. Either asks every window subscribed to the session.

@@ -8,8 +8,11 @@
 //! credential, refreshing an OAuth token as it expires. So a session can
 //! outlive a token, and no agent holds a server's credential.
 //!
-//! Only `type: "http"` (Streamable HTTP) servers go through it for now:
-//! `sse`, `ws` and stdio servers keep the direct path. A user can keep a
+//! Remote servers go through it: Streamable HTTP (`type: "http"`) is
+//! relayed request by request; the older HTTP+SSE transport (`"sse"`) and
+//! WebSocket (`"ws"`) through a per-session bridge (`super::bridge`). Agents
+//! always speak Streamable HTTP to the gateway. Stdio servers keep the
+//! direct path. A user can keep a
 //! server off the gateway with `"gateway": false` in its config, except a
 //! server signed in through a built-in provider (`auth: {provider}`, such as
 //! the Google connectors): only the gateway holds its credential.
@@ -20,8 +23,20 @@ use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
 
-use super::{auth, google, registry, spawn_config};
+use super::{auth, options, providers, registry, spawn_config};
 use crate::services::internal_auth;
+
+/// Server-config keys only Fleetify reads, never passed to an agent: `auth`
+/// (a built-in provider's sign-in), `description`, `gateway`, and the
+/// options in [`options`].
+const FLEET_ONLY_KEYS: [&str; 6] = [
+    "auth",
+    "description",
+    "gateway",
+    "headersHelper",
+    "disabled",
+    "autoApprove",
+];
 
 /// What a session's token signs, before the session id.
 const TOKEN_CONTEXT: &str = "fleet-mcp-gateway:";
@@ -65,13 +80,20 @@ fn provider(cfg: &Value) -> Option<&str> {
     cfg.pointer("/auth/provider").and_then(Value::as_str)
 }
 
+/// The definition of `cfg`'s provider, when this build knows it.
+fn provider_def(cfg: &Value) -> Option<&'static providers::ProviderDef> {
+    provider(cfg).and_then(providers::get)
+}
+
 /// Whether the server `name` with config `cfg` goes through the gateway: a
 /// Streamable-HTTP server that isn't one of Fleetify's built-ins, whose
 /// config doesn't say `"gateway": false` (a provider's server always does),
 /// and whose name can sit in a URL path (`[A-Za-z0-9_-]{1,64}`).
 pub fn routes_through_gateway(name: &str, cfg: &Value) -> bool {
-    cfg.get("type").and_then(Value::as_str) == Some("http")
-        && cfg.get("builtin").and_then(Value::as_bool) != Some(true)
+    matches!(
+        cfg.get("type").and_then(Value::as_str),
+        Some("http" | "sse" | "ws")
+    ) && cfg.get("builtin").and_then(Value::as_bool) != Some(true)
         && (provider(cfg).is_some() || cfg.get("gateway").and_then(Value::as_bool) != Some(false))
         && registry::is_valid_server_name(name)
 }
@@ -82,8 +104,17 @@ pub fn routes_through_gateway(name: &str, cfg: &Value) -> bool {
 /// entry is left as it is.
 pub fn reroute(map: BTreeMap<String, Value>, session_id: &str) -> BTreeMap<String, Value> {
     map.into_iter()
-        .map(|(name, cfg)| {
+        .map(|(name, mut cfg)| {
             if !routes_through_gateway(&name, &cfg) {
+                // `${VAR}` in a server the user added; then keys only
+                // Fleetify reads stay here: an agent's config parser may
+                // refuse a key it doesn't know.
+                options::expand_env(&name, &mut cfg);
+                if let Some(obj) = cfg.as_object_mut() {
+                    for key in FLEET_ONLY_KEYS {
+                        obj.remove(key);
+                    }
+                }
                 return (name, cfg);
             }
             let entry = json!({
@@ -106,7 +137,9 @@ pub fn upstream_config(name: &str) -> Option<Value> {
     if !routes_through_gateway(name, &cfg) {
         return None;
     }
-    if crate::services::extensions::plugins::state::disabled_mcp_names().contains(name) {
+    if options::is_disabled(&cfg)
+        || crate::services::extensions::plugins::state::disabled_mcp_names().contains(name)
+    {
         return None;
     }
     Some(cfg)
@@ -117,14 +150,14 @@ pub fn upstream_config(name: &str) -> Option<Value> {
 /// hosts), or the server's own OAuth sign-in (only for the origin it was
 /// issued for).
 pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
-    match provider(cfg) {
-        Some(google::PROVIDER) => {
-            google::ensure_fresh().await;
+    match (provider(cfg), provider_def(cfg)) {
+        (Some(_), Some(def)) => {
+            providers::ensure_fresh(def).await;
             let mut obj = cfg.as_object().cloned().unwrap_or_default();
             if let Some(token) = cfg
                 .get("url")
                 .and_then(Value::as_str)
-                .and_then(google::token_for)
+                .and_then(|url| providers::token_for(def, url))
             {
                 let mut headers = obj
                     .get("headers")
@@ -140,10 +173,23 @@ pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
             Value::Object(obj)
         }
         // A provider this build doesn't know: no credential.
-        Some(_) => cfg.clone(),
-        None => {
+        (Some(_), None) => cfg.clone(),
+        (None, _) => {
             auth::ensure_fresh(server).await;
-            spawn_config::splice_for_probe(server, cfg)
+            let mut cred = spawn_config::splice_for_probe(server, cfg);
+            options::expand_env(server, &mut cred);
+            if let Some(extra) = options::helper_headers(server, cfg).await {
+                if let Some(obj) = cred.as_object_mut() {
+                    let mut headers = obj
+                        .get("headers")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
+                    headers.extend(extra);
+                    obj.insert("headers".into(), Value::Object(headers));
+                }
+            }
+            cred
         }
     }
 }
@@ -151,19 +197,19 @@ pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
 /// Renew the credential after the server refused it. Whether there is a new
 /// one to try.
 pub async fn refresh_after_401(server: &str, cfg: &Value) -> bool {
-    match provider(cfg) {
-        Some(google::PROVIDER) => google::refresh().await.is_ok(),
-        Some(_) => false,
-        None => matches!(auth::refresh(server).await, Ok(true)),
+    match (provider(cfg), provider_def(cfg)) {
+        (Some(_), Some(def)) => providers::refresh(def).await.is_ok(),
+        (Some(_), None) => false,
+        (None, _) => matches!(auth::refresh(server).await, Ok(true)),
     }
 }
 
 /// What to tell the user when the server still refuses its credential.
 pub fn sign_in_hint(server: &str, cfg: &Value) -> String {
     match provider(cfg) {
-        Some(google::PROVIDER) => {
-            format!("{server} needs Google connected again: Settings → Integrations")
+        Some(id) => {
+            format!("{server} needs its {id} connection made again: Settings → Integrations")
         }
-        _ => format!("{server} needs you to sign in again: Settings → MCP"),
+        None => format!("{server} needs you to sign in again: Settings → MCP"),
     }
 }
