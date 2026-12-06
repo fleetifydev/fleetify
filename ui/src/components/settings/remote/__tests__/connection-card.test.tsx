@@ -82,11 +82,18 @@ describe("ConnectionCard", () => {
     expect(screen.queryByText(/Kimi Code/)).not.toBeInTheDocument();
   });
 
-  it("says agents can't run on a Windows server yet", () => {
-    render(<ConnectionCard view={view({ state: CONNECTED, probe: probe({ platform: "windows", os: "", arch: "" }) })} />);
+  it("lists the agents on a Windows server like on any other", () => {
+    const found = probe({
+      platform: "windows",
+      os: "",
+      arch: "",
+      agents: [agent("claude-code", { signed_in: true })],
+    });
+    render(<ConnectionCard view={view({ state: CONNECTED, probe: found })} />);
 
-    expect(screen.getByText("Windows server — agents can't run here until Windows support lands.")).toBeInTheDocument();
-    expect(screen.queryByText("On this server:")).not.toBeInTheDocument();
+    expect(screen.queryByText(/until Windows support lands/)).not.toBeInTheDocument();
+    expect(screen.getByText("On this server:")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code ✓ signed in")).toBeInTheDocument();
   });
 
   it("shows what new sessions and commands default to", () => {
