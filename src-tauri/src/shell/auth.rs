@@ -94,13 +94,25 @@ pub struct Tokens {
 pub struct AuthError {
     pub message: String,
     pub kind: String,
+    /// The OAuth `error` code the token endpoint answered with, when it
+    /// sent one (`invalid_grant`, `invalid_client`, …).
+    pub oauth_error: Option<String>,
 }
 impl AuthError {
     fn new(m: impl Into<String>, k: impl Into<String>) -> Self {
         Self {
             message: m.into(),
             kind: k.into(),
+            oauth_error: None,
         }
+    }
+
+    /// The sign-in server refused the refresh token itself (`invalid_grant`:
+    /// revoked, expired, deleted). Other rejections, such as a client
+    /// misconfiguration (`invalid_client`), say nothing about this sign-in
+    /// and must not end it.
+    fn is_refused_grant(&self) -> bool {
+        self.oauth_error.as_deref() == Some("invalid_grant")
     }
 
     /// The request failed without the server judging the sign-in: no
@@ -249,10 +261,9 @@ async fn decode_token_response(r: reqwest::Response) -> Result<Tokens, AuthError
                 // limiting (5xx, 429, 408) is still transient: only a
                 // rejection of the request itself (invalid_grant, …) may end
                 // the saved sign-in.
-                return Err(AuthError::new(
-                    format!("{err}: {d}"),
-                    status_kind(status.as_u16()),
-                ));
+                let mut e = AuthError::new(format!("{err}: {d}"), status_kind(status.as_u16()));
+                e.oauth_error = Some(err.to_string());
+                return Err(e);
             }
         }
         return Err(AuthError::new(
@@ -558,9 +569,10 @@ pub fn held_access_token() -> Option<String> {
 pub enum NoBearer {
     /// Nobody is signed in on this install.
     SignedOut,
-    /// The sign-in server refused the saved sign-in (revoked, expired).
+    /// The sign-in server refused the refresh token (`invalid_grant`).
     Refused,
-    /// The sign-in server couldn't be reached; the saved sign-in stands.
+    /// The sign-in server couldn't be reached, or rejected the call for a
+    /// reason that isn't this sign-in; the saved sign-in stands.
     Unreachable,
 }
 
@@ -573,8 +585,10 @@ pub async fn access_token_or_reason() -> Result<String, NoBearer> {
     }
     match refresh_if_needed(false).await {
         Ok(t) => Ok(t.access_token),
-        Err(e) if e.is_transient() => Err(NoBearer::Unreachable),
-        Err(_) => Err(NoBearer::Refused),
+        Err(e) if e.is_refused_grant() => Err(NoBearer::Refused),
+        // Unreachable, or rejected for a reason that isn't this sign-in
+        // (a client or server misconfiguration): the sign-in stands.
+        Err(_) => Err(NoBearer::Unreachable),
     }
 }
 
@@ -607,8 +621,8 @@ pub async fn handle_remote_sign_out() {
         Ok(_) => {
             tracing::info!("auth: a remote sign-out was reported, but the refresh still works");
         }
-        Err(e) if e.is_transient() => {
-            tracing::warn!(error = %e, "auth: remote sign-out reported, sign-in server unreachable");
+        Err(e) if !e.is_refused_grant() => {
+            tracing::warn!(error = %e, "auth: remote sign-out reported, but the refresh wasn't refused; keeping the sign-in");
         }
         Err(_) => {
             keyring_del();

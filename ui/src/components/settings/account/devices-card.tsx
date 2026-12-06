@@ -198,6 +198,16 @@ function DesktopRow({ desktop, isCurrent, first, onChanged }: {
 }) {
   const [mode, setMode] = useState<DesktopMode>("view");
   const [busy, setBusy] = useState(false);
+  // An open removal confirmation is dropped as soon as the install stops
+  // being removable (it signed in again, or became this device), so it
+  // can't come back on a later update. Adjusted during render, React's
+  // pattern for resetting state when a prop changes.
+  const removable = desktop.signedOut && !isCurrent;
+  const [wasRemovable, setWasRemovable] = useState(removable);
+  if (removable !== wasRemovable) {
+    setWasRemovable(removable);
+    if (!removable && mode === "confirm-remove") setMode("view");
+  }
   const [expanded, setExpanded] = useState(isCurrent);
   const [draft, setDraft] = useState(desktop.name ?? "");
   const label = desktop.name ?? `Fleetify · ${osLabel(desktop.platform)}`;
