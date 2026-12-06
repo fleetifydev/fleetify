@@ -39,9 +39,12 @@ fn platform_tag() -> &'static str {
     }
 }
 
-/// SHA-256 of the token, base64url without padding: how the auth server
-/// stores refresh tokens, so it can tell which one this install holds.
-fn token_hash(token: &str) -> String {
+/// SHA-256 of the refresh token, base64url without padding. Not a password
+/// hash: it is the lookup key the sign-in server already stores the token
+/// under (better-auth's `defaultHasher`), computed here so the token itself
+/// never leaves the token endpoint. Refresh tokens are long random strings,
+/// so a fast hash is the right tool.
+fn token_lookup_key(token: &str) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
 }
@@ -75,11 +78,26 @@ pub enum ReportOutcome {
 /// Report this install. `fresh_sign_in` only right after an interactive
 /// sign-in: the cloud then restarts the install's sign-in time and may
 /// mail the owner about a new device.
+///
+/// Refreshes the access token first when it has expired. A refresh the
+/// sign-in server refuses counts as `SignedOut` (the caller then checks
+/// once more and ends the sign-in); an unreachable server is `Failed` and
+/// changes nothing.
 pub async fn report(fresh_sign_in: bool) -> ReportOutcome {
     if auth::is_no_auth() {
         return ReportOutcome::Ok;
     }
-    let (Some(bearer), Some(refresh)) = (bearer().await, auth::current_refresh_token()) else {
+    let bearer = match auth::access_token_or_reason().await {
+        Ok(b) => b,
+        Err(auth::NoBearer::Refused) => return ReportOutcome::SignedOut,
+        Err(_) => return ReportOutcome::Failed,
+    };
+    send_report(&bearer, fresh_sign_in).await
+}
+
+/// One report with `bearer` and the refresh token held in memory.
+async fn send_report(bearer: &str, fresh_sign_in: bool) -> ReportOutcome {
+    let Some(refresh) = auth::cached_refresh_token() else {
         return ReportOutcome::Failed;
     };
     let device = fleetify_backend::services::telemetry::get_or_create();
@@ -87,12 +105,12 @@ pub async fn report(fresh_sign_in: bool) -> ReportOutcome {
         "deviceId": device.device_id,
         "platform": platform_tag(),
         "appVersion": env!("CARGO_PKG_VERSION"),
-        "refreshTokenHash": token_hash(&refresh),
+        "refreshTokenHash": token_lookup_key(&refresh),
         "freshSignIn": fresh_sign_in,
     });
     let res = http()
         .put(format!("{}/api/devices/current", api_base()))
-        .bearer_auth(&bearer)
+        .bearer_auth(bearer)
         .json(&body)
         .send()
         .await;
@@ -138,13 +156,17 @@ pub fn spawn_report(fresh_sign_in: bool) {
 }
 
 /// The cloud closed the telemetry socket with 4401: the owner signed this
-/// install out elsewhere. Report first, with the bearer the app still
-/// holds: the cloud answers `signed_out` and deletes the refresh token this
-/// install reports holding, so the refresh that follows fails and the app
-/// goes to its sign-in screen. Refreshing first could quietly succeed on a
-/// token the sign-out missed.
+/// install out elsewhere. Report first with the credentials the app holds
+/// now, without refreshing them: the cloud answers `signed_out` and deletes
+/// the refresh token this install reports holding, so the refresh that
+/// follows fails and the app goes to its sign-in screen. Refreshing first
+/// could succeed on a token the sign-out missed. With no unexpired access
+/// token in memory, the refresh check alone runs; a refreshed install's next
+/// report is refused by the cloud all the same.
 pub async fn on_remote_sign_out() {
-    let _ = report(false).await;
+    if let Some(bearer) = auth::held_access_token() {
+        let _ = send_report(&bearer, false).await;
+    }
     auth::handle_remote_sign_out().await;
 }
 
@@ -228,7 +250,7 @@ pub async fn sign_out_browser(id: &str) -> Value {
 pub async fn sign_out_all() -> Value {
     let out = call(reqwest::Method::POST, "/devices/sign-out-all", None).await;
     if out.get("ok").and_then(Value::as_bool) == Some(true) {
-        auth::sign_out().await;
+        auth::sign_out_and_forget().await;
     }
     out
 }

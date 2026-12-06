@@ -11,6 +11,7 @@ import { ChevronDown, ChevronRight, Globe, Monitor, MoreHorizontal } from "lucid
 
 import {
   accountDevicesApi,
+  failureMessage,
   formatLocation,
   osLabel,
   type AccountBrowser,
@@ -25,7 +26,7 @@ const CARD: React.CSSProperties = {
   background: "var(--c-srf)",
   border: "1px solid var(--c-brd)",
   borderRadius: 10,
-  overflow: "hidden",
+  // No overflow clipping: the rows' action menus open past the card's edge.
   marginBottom: 10,
 };
 
@@ -69,23 +70,49 @@ function ago(iso: string): string {
 }
 
 /** A small menu of actions; built here because native <select> ignores
- * colours in WebKitGTK. */
+ * colours in WebKitGTK. Opening it moves focus to the first item; arrow
+ * keys move between items, Escape closes it and returns focus to the
+ * trigger, and a click outside closes it. */
 function ActionsMenu({ items }: { items: { label: string; danger?: boolean; onClick: () => void }[] }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
   useEffect(() => {
     if (!open) return;
+    itemRefs.current[0]?.focus();
     const close = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
     window.addEventListener("mousedown", close);
     return () => window.removeEventListener("mousedown", close);
   }, [open]);
+
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    const buttons = itemRefs.current.filter((b): b is HTMLButtonElement => b !== null);
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+      trigger.current?.focus();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      buttons[(at + 1) % buttons.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      buttons[(at - 1 + buttons.length) % buttons.length]?.focus();
+    }
+  };
+
   return (
     <div ref={ref} style={{ position: "relative", flexShrink: 0 }}>
       <button
+        ref={trigger}
         type="button"
         aria-label="Actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         style={{ ...SMALL_BUTTON, padding: "3px 6px", display: "inline-flex" }}
       >
@@ -94,6 +121,7 @@ function ActionsMenu({ items }: { items: { label: string; danger?: boolean; onCl
       {open ? (
         <div
           role="menu"
+          onKeyDown={onMenuKey}
           style={{
             position: "absolute", right: 0, top: "calc(100% + 4px)", zIndex: 20,
             minWidth: 190, padding: 4, borderRadius: 8,
@@ -101,9 +129,10 @@ function ActionsMenu({ items }: { items: { label: string; danger?: boolean; onCl
             boxShadow: "0 8px 24px rgba(0,0,0,0.25)",
           }}
         >
-          {items.map((item) => (
+          {items.map((item, i) => (
             <button
               key={item.label}
+              ref={(el) => { itemRefs.current[i] = el; }}
               type="button"
               role="menuitem"
               onClick={() => {
@@ -118,12 +147,24 @@ function ActionsMenu({ items }: { items: { label: string; danger?: boolean; onCl
               }}
               onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(var(--fg-rgb), 0.06)"; }}
               onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+              onFocus={(e) => { e.currentTarget.style.background = "rgba(var(--fg-rgb), 0.06)"; }}
+              onBlur={(e) => { e.currentTarget.style.background = "transparent"; }}
             >
               {item.label}
             </button>
           ))}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** A failed action's reason, shown under the row. */
+function ErrorLine({ message }: { message: string | null }) {
+  if (!message) return null;
+  return (
+    <div role="alert" style={{ fontSize: 11.5, color: "rgb(248,113,113)", marginTop: 6 }}>
+      {message}
     </div>
   );
 }
@@ -162,13 +203,19 @@ function DesktopRow({ desktop, isCurrent, first, onChanged }: {
   const label = desktop.name ?? `Fleetify · ${osLabel(desktop.platform)}`;
   const where = formatLocation(desktop.location);
 
-  const run = async (action: () => Promise<{ ok: boolean }>) => {
+  const [error, setError] = useState<string | null>(null);
+
+  // On failure the control stays open, with the reason under the row; the
+  // list reloads either way, so the row shows its real state.
+  const run = async (action: () => Promise<{ ok: true } | { ok: false; error: string }>) => {
     setBusy(true);
+    setError(null);
     try {
-      await action();
+      const r = await action();
+      if (r.ok) setMode("view");
+      else setError(failureMessage(r.error));
     } finally {
       setBusy(false);
-      setMode("view");
       onChanged();
     }
   };
@@ -280,11 +327,16 @@ function DesktopRow({ desktop, isCurrent, first, onChanged }: {
               <div style={META}>No open sessions shared from this device.</div>
             )
           ) : null}
+          <ErrorLine message={error} />
         </div>
         {mode === "confirm-sign-out" ? (
           <Confirm question="Sign out?" busy={busy} onConfirm={() => void run(() => accountDevicesApi.signOutDevice(desktop.id))} onCancel={() => setMode("view")} />
-        ) : mode === "confirm-remove" ? (
-          <Confirm question="Remove?" busy={busy} onConfirm={() => void run(() => accountDevicesApi.hide(desktop.id))} onCancel={() => setMode("view")} />
+        ) : mode === "confirm-remove" && desktop.signedOut && !isCurrent ? (
+          <Confirm question="Remove?" busy={busy} onConfirm={() => {
+            // Only a signed-out install may be removed, as of this answer.
+            if (desktop.signedOut && !isCurrent) void run(() => accountDevicesApi.hide(desktop.id));
+            else setMode("view");
+          }} onCancel={() => setMode("view")} />
         ) : mode === "view" && items.length > 0 ? (
           <ActionsMenu items={items} />
         ) : null}
@@ -296,6 +348,7 @@ function DesktopRow({ desktop, isCurrent, first, onChanged }: {
 function BrowserRow({ browser, first, onChanged }: { browser: AccountBrowser; first: boolean; onChanged: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const where = formatLocation(browser.location);
   return (
     <div style={{ ...ROW, borderTop: first ? "none" : ROW.borderTop }}>
@@ -306,6 +359,7 @@ function BrowserRow({ browser, first, onChanged }: { browser: AccountBrowser; fi
             {browser.label} <span style={{ fontWeight: 400, color: "var(--c-low)" }}>(app.fleetify.dev)</span>
           </span>
           <div style={META}>{[where, ago(browser.updatedAt)].filter(Boolean).join(" · ")}</div>
+          <ErrorLine message={error} />
         </div>
         {confirming ? (
           <Confirm
@@ -313,8 +367,14 @@ function BrowserRow({ browser, first, onChanged }: { browser: AccountBrowser; fi
             busy={busy}
             onConfirm={async () => {
               setBusy(true);
-              try { await accountDevicesApi.signOutBrowser(browser.id); } finally {
-                setBusy(false); setConfirming(false); onChanged();
+              setError(null);
+              try {
+                const r = await accountDevicesApi.signOutBrowser(browser.id);
+                if (r.ok) setConfirming(false);
+                else setError(failureMessage(r.error));
+              } finally {
+                setBusy(false);
+                onChanged();
               }
             }}
             onCancel={() => setConfirming(false)}
@@ -333,6 +393,7 @@ export function DevicesCard() {
   const [error, setError] = useState<string | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const [busyAll, setBusyAll] = useState(false);
+  const [allError, setAllError] = useState<string | null>(null);
 
   // State is set in the promise's resolver, not the effect body
   // (react-hooks/set-state-in-effect).
@@ -388,7 +449,16 @@ export function DevicesCard() {
             busy={busyAll}
             onConfirm={async () => {
               setBusyAll(true);
-              try { await accountDevicesApi.signOutAll(); } finally { setBusyAll(false); setConfirmAll(false); }
+              setAllError(null);
+              try {
+                // On success the shell signs this app out too and the
+                // sign-in screen replaces Settings.
+                const r = await accountDevicesApi.signOutAll();
+                if (r.ok) setConfirmAll(false);
+                else setAllError(failureMessage(r.error));
+              } finally {
+                setBusyAll(false);
+              }
             }}
             onCancel={() => setConfirmAll(false)}
           />
@@ -398,6 +468,11 @@ export function DevicesCard() {
           </button>
         )}
       </div>
+      {allError ? (
+        <div role="alert" style={{ fontSize: 11.5, color: "rgb(248,113,113)", marginTop: -14, marginBottom: 22, textAlign: "right" }}>
+          {allError}
+        </div>
+      ) : null}
     </>
   );
 }

@@ -27,7 +27,7 @@ pub async fn auth_sign_out(app: tauri::AppHandle) -> serde_json::Value {
 /// user's provider keys, router keys and GitHub clone token. Clears the
 /// token, then pushes the keys and routers of whoever is signed in now, which
 /// is none after a sign-out, and the new user's clone token.
-async fn identity_changed(app: &tauri::AppHandle) {
+pub(crate) async fn identity_changed(app: &tauri::AppHandle) {
     fleetify_backend::services::clone::set_github_token(None);
     // On a first sign-in the backend has no row for the user until it sees
     // their token; the account keys pushed next are looked up by that row.

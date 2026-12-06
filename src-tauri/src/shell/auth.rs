@@ -245,7 +245,14 @@ async fn decode_token_response(r: reqwest::Response) -> Result<Tokens, AuthError
                     .get("error_description")
                     .and_then(|v| v.as_str())
                     .unwrap_or("(no description)");
-                return Err(AuthError::new(format!("{err}: {d}"), "auth"));
+                // A JSON error body from a server that is down or rate
+                // limiting (5xx, 429, 408) is still transient: only a
+                // rejection of the request itself (invalid_grant, …) may end
+                // the saved sign-in.
+                return Err(AuthError::new(
+                    format!("{err}: {d}"),
+                    status_kind(status.as_u16()),
+                ));
             }
         }
         return Err(AuthError::new(
@@ -523,16 +530,68 @@ async fn refresh_if_needed(force: bool) -> Result<Tokens, AuthError> {
     Ok(tokens)
 }
 
-/// The refresh token this install holds: the cached sign-in's, else the
-/// keychain's. None when signed out.
-pub fn current_refresh_token() -> Option<String> {
+/// The refresh token of the sign-in held in memory, after a sign-in or a
+/// refresh. None before the first one this run, or when signed out.
+pub fn cached_refresh_token() -> Option<String> {
     cached()
         .lock()
         .unwrap()
         .as_ref()
         .map(|t| t.refresh_token.clone())
         .filter(|t| !t.is_empty())
-        .or_else(keyring_get)
+}
+
+/// The access token held in memory if it hasn't expired, without refreshing
+/// it: for a request that must go out with the credentials the app had
+/// before anything rotated them.
+pub fn held_access_token() -> Option<String> {
+    cached()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|t| now() < t.expires_at && !t.access_token.is_empty())
+        .map(|t| t.access_token.clone())
+}
+
+/// Why there is no access token.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoBearer {
+    /// Nobody is signed in on this install.
+    SignedOut,
+    /// The sign-in server refused the saved sign-in (revoked, expired).
+    Refused,
+    /// The sign-in server couldn't be reached; the saved sign-in stands.
+    Unreachable,
+}
+
+/// An access token, refreshing it when needed, or why there is none. Unlike
+/// [`get_access_token`], a refused refresh and an unreachable server are
+/// told apart: only the first means the sign-in is over.
+pub async fn access_token_or_reason() -> Result<String, NoBearer> {
+    if cached().lock().unwrap().is_none() && keyring_get().is_none() {
+        return Err(NoBearer::SignedOut);
+    }
+    match refresh_if_needed(false).await {
+        Ok(t) => Ok(t.access_token),
+        Err(e) if e.is_transient() => Err(NoBearer::Unreachable),
+        Err(_) => Err(NoBearer::Refused),
+    }
+}
+
+/// After a sign-out the app didn't start from Settings: let the backend go
+/// of the user's provider keys, router keys and clone token, as the
+/// sign-out command does.
+async fn forget_identity() {
+    if let Some(app) = app_handle().get().cloned() {
+        crate::shell::ipc::auth::identity_changed(&app).await;
+    }
+}
+
+/// Sign out, and clear what the backend holds for the user. For sign-outs
+/// that don't go through the `auth_sign_out` command.
+pub async fn sign_out_and_forget() {
+    sign_out().await;
+    forget_identity().await;
 }
 
 /// The cloud says the owner signed this install out from another device
@@ -555,6 +614,7 @@ pub async fn handle_remote_sign_out() {
             keyring_del();
             *cached().lock().unwrap() = None;
             *cached_uid().lock().unwrap() = None;
+            forget_identity().await;
             emit_event(serde_json::json!({"kind":"signed-out","reason":"remote"}));
         }
     }

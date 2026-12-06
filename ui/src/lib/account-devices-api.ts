@@ -82,14 +82,32 @@ function bridge(): AccountBridge {
   );
 }
 
+/** Turn a rejected bridge call (IPC failure, no Tauri core) into the
+ * `{ ok: false }` result every method promises. */
+async function settle<T>(call: () => Promise<T>): Promise<T | { ok: false; error: string }> {
+  try {
+    return await call();
+  } catch {
+    return { ok: false, error: "unavailable" };
+  }
+}
+
 export const accountDevicesApi = {
-  list: () => bridge().listDevices(),
-  rename: (id: string, name: string) => bridge().renameDevice(id, name),
-  hide: (id: string) => bridge().hideDevice(id),
-  signOutDevice: (id: string) => bridge().signOutDevice(id),
-  signOutBrowser: (id: string) => bridge().signOutBrowser(id),
-  signOutAll: () => bridge().signOutAll(),
+  list: () => settle(() => bridge().listDevices()),
+  rename: (id: string, name: string) => settle(() => bridge().renameDevice(id, name)),
+  hide: (id: string) => settle(() => bridge().hideDevice(id)),
+  signOutDevice: (id: string) => settle(() => bridge().signOutDevice(id)),
+  signOutBrowser: (id: string) => settle(() => bridge().signOutBrowser(id)),
+  signOutAll: () => settle(() => bridge().signOutAll()),
 };
+
+/** A short, readable reason for a failed call. */
+export function failureMessage(error: string): string {
+  if (error === "network") return "Couldn't reach Fleetify. Check your connection and try again.";
+  if (error === "not_signed_in") return "You're signed out.";
+  if (error === "unavailable") return "Not available here.";
+  return "That didn't work. Try again.";
+}
 
 /** "Istanbul, Istanbul, TR" from the known parts; null when none. */
 export function formatLocation(location: AccountLocation): string | null {
