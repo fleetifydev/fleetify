@@ -466,6 +466,10 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   const staffIdRef = useRef(staffSessionId);
   const creatingStaffRef = useRef(false);
   const loadedSessionsRef = useRef<Set<string>>(new Set());
+  // Agents whose messages Fleet's home preloaded, so it doesn't fetch them
+  // again. Kept apart from `loadedSessionsRef`, which means "the open
+  // session's load has finished".
+  const preloadedRef = useRef<Set<string>>(new Set());
   // Bumped whenever a session's initial message load settles. Refs don't
   // re-run effects, so the auto-intro gate below needs a state tick to
   // re-evaluate once `loadedSessionsRef` gains the active session.
@@ -547,6 +551,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     prune(autoIntroTitleParsedRef);
     prune(autoIntroReadyShownRef);
     prune(loadedSessionsRef);
+    prune(preloadedRef);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionIdSig]);
 
@@ -861,12 +866,12 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   useEffect(() => {
     if (!effectiveSessionId) return;
     ensureSession(effectiveSessionId);
-    // "Loaded" has to mean this open's load, not an earlier one. Fleet's
-    // home preloads every agent's messages into this same set, so an agent
-    // that had none then stayed "loaded" with an empty chat. Opening it
-    // after messages had come in fired the auto-intro before this fetch
-    // landed: the session was renamed to its folder (or a bold word of a
-    // reply) and the agent got a prompt nobody typed.
+    // "Loaded" has to mean this open's load, not an earlier one. A mark left
+    // from before (Fleet's home preload once set it too, `preloadedRef` now)
+    // made a session with no messages then look loaded with an empty chat
+    // after messages had come in: the auto-intro fired before this fetch
+    // landed, renamed the session to its folder (or a bold word of a reply)
+    // and gave the agent a prompt nobody typed.
     loadedSessionsRef.current.delete(effectiveSessionId);
 
     // Local-only guard: a draft (compose-phase) session has no
@@ -2264,20 +2269,27 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   // When Fleet is open, pre-load messages for ALL agents in the background
   // so IdleRow and RunningPanel can show last activity without user navigating.
   // eslint-disable-next-line react-hooks/rules-of-hooks
+  // The preload keeps its own marks (`preloadedRef`): "loaded" is the open
+  // session's load, which the auto-intro waits for.
   useEffect(() => {
     if (!isControlCenter) return;
     agentSessions.forEach(s => {
-      if (loadedSessionsRef.current.has(s.id)) return;
+      if (preloadedRef.current.has(s.id) || loadedSessionsRef.current.has(s.id)) return;
       const state = useChatStore.getState().sessions[s.id];
       if (state && (state.messages.length > 0 || state.isStreaming)) {
-        loadedSessionsRef.current.add(s.id);
+        preloadedRef.current.add(s.id);
         return;
       }
       ensureSession(s.id);
       fetchMessages(s.id)
         .then(msgs => {
-          if (msgs.length > 0) setMessages(s.id, msgs.map(parseContent));
-          loadedSessionsRef.current.add(s.id); // only mark loaded on success
+          // The session may have been opened, or got a message or a stream,
+          // while this was pending: what the chat holds now is newer.
+          const now = useChatStore.getState().sessions[s.id];
+          if (msgs.length > 0 && !(now && (now.messages.length > 0 || now.isStreaming))) {
+            setMessages(s.id, msgs.map(parseContent));
+          }
+          preloadedRef.current.add(s.id); // only mark preloaded on success
         })
         .catch(() => { /* will retry on next render */ });
     });
