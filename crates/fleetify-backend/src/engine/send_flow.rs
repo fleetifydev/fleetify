@@ -123,7 +123,7 @@ pub(super) async fn run_send_flow(
         let prepared = match prepare(&st.auth.pool, &st.remote, &mut session, true, scope).await {
             Ok(Some(prepared)) => Ok(prepared),
             Ok(None) => Err(not_ready_refusal(&session)),
-            Err(r) => Err(r),
+            Err(r) => Err(*r),
         };
         match prepared {
             Ok(prepared) => {

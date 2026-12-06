@@ -80,7 +80,7 @@ pub(crate) async fn prepare(
     session: &mut Session,
     interactive: bool,
     scope: Option<TurnScope>,
-) -> Result<Option<RemoteTurn>, RemoteRefusal> {
+) -> Result<Option<RemoteTurn>, Box<RemoteRefusal>> {
     if !session.runs_on_server() {
         return Ok(None);
     }
@@ -96,11 +96,12 @@ pub(crate) async fn prepare(
                   reason: &'static str,
                   message: String,
                   actions: &[&'static str]|
-     -> Result<Option<RemoteTurn>, RemoteRefusal> {
+     -> Result<Option<RemoteTurn>, Box<RemoteRefusal>> {
         r.reason = reason;
         r.message = message;
         r.actions = actions.to_vec();
-        Err(r)
+        // Boxed: the refusal is large, and only the refused path carries it.
+        Err(Box::new(r))
     };
 
     // 1. This machine: no masters on Windows, so no forward.

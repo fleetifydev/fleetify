@@ -321,7 +321,7 @@ pub(super) async fn run_dispatched_task(
     if target.runs_on_server() {
         let prepared = match crate::services::remote::RemoteManager::global() {
             Some(mgr) => prepare(&pool, &mgr, &mut target, false, Some(scope.scope())).await,
-            None => Err(not_ready_refusal(&target)),
+            None => Err(Box::new(not_ready_refusal(&target))),
         };
         match prepared {
             Ok(Some(prepared)) => remote_turn = Some(prepared),
@@ -340,7 +340,7 @@ pub(super) async fn run_dispatched_task(
             }
             refused => {
                 let r = match refused {
-                    Err(r) => r,
+                    Err(r) => *r,
                     _ => not_ready_refusal(&target),
                 };
                 // The target's own view shows the card that fixes it.
