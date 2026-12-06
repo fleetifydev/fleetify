@@ -33,8 +33,8 @@ pub fn router() -> Router<AppState> {
         .route("/fs/create", post(create_entry))
         .route("/fs/delete", axum::routing::delete(delete_entry))
         .route("/fs/rename", post(rename_entry))
-        .route("/fs/git", get(git_status))
-        .route("/fs/git/diff", get(git_diff))
+        .route("/fs/git", get(git_status_route))
+        .route("/fs/git/diff", get(git_diff_route))
         .route("/fs/search", get(search_files))
 }
 
@@ -128,6 +128,40 @@ async fn write_route(
             Ok(()) => Json(json!({ "ok": true })).into_response(),
             Err(error) => Json(json!({ "ok": false, "error": error })).into_response(),
         },
+    }
+}
+
+async fn git_status_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<PathQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => response,
+        Ok(Place::Host) => git_status(q).await.into_response(),
+        Ok(Place::Server(files)) => Json(files.git_status(&q.path).await).into_response(),
+    }
+}
+
+async fn git_diff_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<DiffQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => response,
+        Ok(Place::Host) => git_diff(q).await.into_response(),
+        Ok(Place::Server(files)) => {
+            // As `git_diff` reads it: anything else is `auto`.
+            let scope = match q.scope.as_deref() {
+                Some("working") => "working",
+                Some("branch") => "branch",
+                _ => "auto",
+            };
+            Json(files.git_diff(&q.path, q.file.as_deref(), scope).await).into_response()
+        }
     }
 }
 
@@ -362,10 +396,10 @@ async fn run_git(args: &[&str], cwd: &str) -> (String, i32) {
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct GitStatusLists {
-    staged: Vec<String>,
-    modified: Vec<String>,
-    untracked: Vec<String>,
+pub(crate) struct GitStatusLists {
+    pub(crate) staged: Vec<String>,
+    pub(crate) modified: Vec<String>,
+    pub(crate) untracked: Vec<String>,
 }
 
 /// Parse `git status --porcelain -z`. Trimming the whole output used to
@@ -373,7 +407,7 @@ struct GitStatusLists {
 /// listed as staged, named `.rs`), and with a multi-byte name the shifted
 /// byte offsets panicked the handler. `-z` also gives raw names, not
 /// C-quoted ones, and puts a rename's old path in a field of its own.
-fn parse_porcelain_z(out: &str) -> GitStatusLists {
+pub(crate) fn parse_porcelain_z(out: &str) -> GitStatusLists {
     let mut lists = GitStatusLists::default();
     let mut fields = out.split('\0');
     while let Some(entry) = fields.next() {
@@ -401,7 +435,7 @@ fn parse_porcelain_z(out: &str) -> GitStatusLists {
 /// Parse `git log --oneline`. The abbreviated hash grows past seven
 /// characters in big repositories, so split on the first space instead
 /// of at a fixed offset.
-fn parse_oneline_log(out: &str) -> Vec<Value> {
+pub(crate) fn parse_oneline_log(out: &str) -> Vec<Value> {
     out.lines()
         .map(str::trim_end)
         .filter(|l| !l.is_empty())
@@ -471,6 +505,26 @@ fn sv(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }
 
+/// The diff that shows the untracked `file`, whose text is `body`, as all
+/// added. The Git panel's diff of one untracked file, here and on a server.
+pub(crate) fn untracked_diff(file: &str, body: &str) -> String {
+    let mut lines: Vec<&str> = body.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    let added = lines
+        .iter()
+        .map(|l| format!("+{l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let header = format!(
+        "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    let tail = if added.is_empty() { "" } else { "\n" };
+    format!("{header}{added}{tail}")
+}
+
 async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
     let path = q.path.clone();
     let file = q.file.clone();
@@ -495,22 +549,8 @@ async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
         if so.trim_start().starts_with("??") {
             let abs = std::path::Path::new(&path).join(f);
             let body = read_text_capped(&abs, MAX_EDIT_FILE_BYTES).unwrap_or_default();
-            let mut lines: Vec<&str> = body.split('\n').collect();
-            if lines.last() == Some(&"") {
-                lines.pop();
-            }
-            let added = lines
-                .iter()
-                .map(|l| format!("+{l}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let header = format!(
-                "diff --git a/{f} b/{f}\nnew file mode 100644\n--- /dev/null\n+++ b/{f}\n@@ -0,0 +1,{} @@\n",
-                lines.len()
-            );
-            let tail = if added.is_empty() { "" } else { "\n" };
             return Json(json!({
-                "diff": format!("{header}{added}{tail}"),
+                "diff": untracked_diff(f, &body),
                 "untracked": true,
             }));
         }

@@ -11,9 +11,14 @@
 //! The scripts are POSIX `sh`, built in private `posix_*` functions; a
 //! Windows server is refused for now.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use fleetify_core::git::{
+    invocation, is_valid_branch_name, overrides_from_listing, reads_config_first, Override,
+    Profile, CONFIG_PATTERN,
+};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
@@ -26,7 +31,10 @@ use super::ssh_cmd::sh_quote;
 use super::state::ConnState;
 use super::store;
 use crate::models::session::Session;
-use crate::routers::workspace::{should_skip, MAX_EDIT_FILE_BYTES};
+use crate::routers::workspace::{
+    parse_oneline_log, parse_porcelain_z, should_skip, untracked_diff, GitStatusLists,
+    MAX_EDIT_FILE_BYTES,
+};
 use crate::routers::{list_dir_script, parse_dir_listing};
 use crate::services::exec_target::{ExecTarget, SSH_UNTIED};
 
@@ -39,6 +47,21 @@ const LIST_CAP: usize = 4 * 1024 * 1024;
 const READ_WAIT: Duration = Duration::from_secs(120);
 /// The most of a script's errors kept.
 const ERRORS_CAP: usize = 16 * 1024;
+
+/// The longest one git script may take, and the most of its output kept.
+const GIT_WAIT: Duration = Duration::from_secs(30);
+const GIT_CAP: usize = 16 * 1024 * 1024;
+/// What the Diff pane keys its empty state on.
+const NOT_A_REPO: &str = "Not a git repository";
+/// The status a git script exits with when its folder isn't one.
+const NO_FOLDER: i32 = 94;
+/// The candidates for the base branch after `origin/HEAD`, with the names
+/// of the sections that look each up here and on `origin`.
+const BASE_CANDIDATES: &[(&str, &str, &str)] = &[
+    ("main", "h_main", "o_main"),
+    ("master", "h_master", "o_master"),
+    ("develop", "h_develop", "o_develop"),
+];
 
 /// The statuses [`ServerFiles::read_text`]'s script exits with.
 const READ_MISSING: i32 = 93;
@@ -326,4 +349,436 @@ exec cat < "$f"
         file = sh_quote(file),
         cap = MAX_EDIT_FILE_BYTES,
     )
+}
+
+/// The sections of a [`sections_script`] run, by name: each line's exit
+/// status and output.
+type Sections = HashMap<String, (i32, Vec<u8>)>;
+
+// ── Git ──────────────────────────────────────────────────────────
+// As hardened as git here: every call is rendered from the same
+// `invocation` settings `fleetify_core::git::tokio_command` applies, after
+// a read of the repository's own config whose overrides neutralise what
+// it names. A config that can't be read stops the call. The decisions
+// (base branch, auto scope, untracked files) mirror the local `git_diff`.
+impl ServerFiles {
+    /// The Git panel's status of the repository at `path`, in the local
+    /// `/fs/git` shape; `{error}` when it can't be had.
+    pub async fn git_status(&self, path: &str) -> Value {
+        self.try_git_status(path)
+            .await
+            .unwrap_or_else(|error| json!({ "error": error }))
+    }
+
+    /// The diff of the repository at `path` (of `file` in it, when given)
+    /// for `scope` (`working`, `branch` or `auto`), in the local
+    /// `/fs/git/diff` shape; `{error}` when it can't be had.
+    pub async fn git_diff(&self, path: &str, file: Option<&str>, scope: &str) -> Value {
+        self.try_git_diff(path, file, scope)
+            .await
+            .unwrap_or_else(|error| json!({ "error": error }))
+    }
+
+    async fn try_git_status(&self, path: &str) -> Result<Value, String> {
+        let dir = inside(&self.workdir, path).ok_or_else(|| self.outside())?;
+        let overrides = self.repo_overrides(&dir).await?;
+        let git = |args: &[&str]| self.git_in(&dir, args, &overrides);
+        let lines = [
+            ("branch", git(&["rev-parse", "--abbrev-ref", "HEAD"])?),
+            ("status", git(&["status", "--porcelain", "-z"])?),
+            ("log", git(&["log", "--oneline", "-8"])?),
+            ("stat", git(&["diff", "--stat"])?),
+        ];
+        let sections = self.run_sections(&dir, &lines).await?;
+        let branch = text(&sections, "branch");
+        let branch = branch.trim();
+        if branch.is_empty() {
+            return Err(NOT_A_REPO.into());
+        }
+        // Untrimmed: a porcelain status line starts with a meaningful space.
+        let GitStatusLists {
+            staged,
+            modified,
+            untracked,
+        } = parse_porcelain_z(&text(&sections, "status"));
+        let commits = parse_oneline_log(&text(&sections, "log"));
+        Ok(json!({
+            "branch": branch,
+            "staged": staged,
+            "modified": modified,
+            "untracked": untracked,
+            "commits": commits,
+            "diff_stat": text(&sections, "stat").trim(),
+        }))
+    }
+
+    async fn try_git_diff(
+        &self,
+        path: &str,
+        file: Option<&str>,
+        scope: &str,
+    ) -> Result<Value, String> {
+        let dir = inside(&self.workdir, path).ok_or_else(|| self.outside())?;
+        // The file as an absolute path, and relative to `dir` for git,
+        // after `--`.
+        let target = match file {
+            Some(f) => {
+                let abs = inside(&dir, f).ok_or_else(|| self.outside())?;
+                let rel = relative_to(&dir, &abs);
+                Some((f, abs, rel))
+            }
+            None => None,
+        };
+        let rel = target.as_ref().map(|(_, _, rel)| rel.as_str());
+        let overrides = self.repo_overrides(&dir).await?;
+        let git = |args: &[&str]| self.git_in(&dir, args, &overrides);
+
+        // A: what every answer needs, and what picks the base branch.
+        let mut lines = vec![("repo", git(&["rev-parse", "--is-inside-work-tree"])?)];
+        if let Some(rel) = rel {
+            lines.push(("untracked", git(&["status", "--porcelain", "--", rel])?));
+        }
+        lines.push((
+            "working",
+            git(&with_file(&["diff", "HEAD", "--no-color"], rel))?,
+        ));
+        lines.push(("plain", git(&with_file(&["diff", "--no-color"], rel))?));
+        lines.push((
+            "origin",
+            git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?,
+        ));
+        for (candidate, here, origin) in BASE_CANDIDATES {
+            let local_ref = format!("refs/heads/{candidate}");
+            let origin_ref = format!("refs/remotes/origin/{candidate}");
+            lines.push((here, git(&["rev-parse", "--verify", &local_ref])?));
+            lines.push((origin, git(&["rev-parse", "--verify", &origin_ref])?));
+        }
+        let a = self.run_sections(&dir, &lines).await?;
+        if status(&a, "repo") != 0 {
+            return Err(NOT_A_REPO.into());
+        }
+
+        // An untracked file: all of it added.
+        if let Some((f, abs, _)) = &target {
+            if text(&a, "untracked").trim_start().starts_with("??") {
+                let body = self.read_text(abs).await.unwrap_or_default();
+                return Ok(json!({ "diff": untracked_diff(f, &body), "untracked": true }));
+            }
+        }
+
+        let working = {
+            let out = text(&a, "working");
+            if status(&a, "working") != 0 && out.is_empty() {
+                text(&a, "plain")
+            } else {
+                out
+            }
+        };
+        let base = base_branch(&a);
+        let unchanged = |base: &Value| json!({ "diff": "", "scope": "empty", "baseBranch": base, "untracked": false });
+
+        match scope {
+            "working" => {
+                let label = if working.is_empty() {
+                    "empty"
+                } else {
+                    "working"
+                };
+                Ok(
+                    json!({ "diff": working, "scope": label, "baseBranch": Value::Null, "untracked": false }),
+                )
+            }
+            "branch" => {
+                let Some(base) = base else {
+                    let mut answer = unchanged(&Value::Null);
+                    answer["note"] = json!("no base branch");
+                    return Ok(answer);
+                };
+                let spec = format!("{base}...HEAD");
+                let lines = [(
+                    "branch",
+                    git(&with_file(&["diff", &spec, "--no-color"], rel))?,
+                )];
+                let b = self.run_sections(&dir, &lines).await?;
+                let out = text(&b, "branch");
+                let label = if out.is_empty() { "empty" } else { "branch" };
+                Ok(json!({ "diff": out, "scope": label, "baseBranch": base, "untracked": false }))
+            }
+            _ => {
+                if !working.is_empty() {
+                    return Ok(
+                        json!({ "diff": working, "scope": "working", "baseBranch": Value::Null, "untracked": false }),
+                    );
+                }
+                let Some(base) = base else {
+                    return Ok(unchanged(&Value::Null));
+                };
+                let ahead_spec = format!("{base}..HEAD");
+                let spec = format!("{base}...HEAD");
+                let lines = [
+                    ("ahead", git(&["rev-list", "--count", &ahead_spec])?),
+                    (
+                        "branch",
+                        git(&with_file(&["diff", &spec, "--no-color"], rel))?,
+                    ),
+                ];
+                let b = self.run_sections(&dir, &lines).await?;
+                let ahead: i64 = text(&b, "ahead").trim().parse().unwrap_or(0);
+                if ahead == 0 {
+                    return Ok(unchanged(&json!(base)));
+                }
+                let out = text(&b, "branch");
+                Ok(
+                    json!({ "diff": out, "scope": "branch", "baseBranch": base, "untracked": false }),
+                )
+            }
+        }
+    }
+
+    /// The git line for `args` run in `dir` (absolute) with `overrides`.
+    fn git_in(&self, dir: &str, args: &[&str], overrides: &[Override]) -> Result<String, String> {
+        let mut all = vec!["-C", dir];
+        all.extend_from_slice(args);
+        self.git_line(&all, overrides)
+    }
+
+    /// One `sh` simple command for git with `args` (which start with `-C`,
+    /// `<dir>`), rendered from [`invocation`] with the settings Fleetify's
+    /// own calls carry here. `overrides` apply where `tokio_command` would
+    /// read the config first. Pathspecs are literal, and hooks point at
+    /// `/dev/null`: the server is POSIX, whatever this machine is.
+    fn git_line(&self, args: &[&str], overrides: &[Override]) -> Result<String, String> {
+        let overrides = if reads_config_first(Profile::Fleetify, args) {
+            overrides
+        } else {
+            &[]
+        };
+        let call = invocation(Profile::Fleetify, args, overrides);
+        let cant = || {
+            format!(
+                "The repository's git config on {} names a setting Fleetify can't pass on, \
+                 so git didn't run.",
+                self.server
+            )
+        };
+        let mut line = String::from("GIT_LITERAL_PATHSPECS=1");
+        for (name, value) in &call.envs {
+            let name = name
+                .to_str()
+                .filter(|n| {
+                    !n.is_empty()
+                        && n.bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                })
+                .ok_or_else(cant)?;
+            let value = value.to_str().ok_or_else(cant)?;
+            line.push_str(&format!(" {name}={}", sh_quote(value)));
+        }
+        line.push_str(" git");
+        let mut after_c = false;
+        for arg in &call.args {
+            let arg = arg.to_str().ok_or_else(cant)?;
+            let arg = if after_c && arg.starts_with("core.hooksPath=") {
+                "core.hooksPath=/dev/null"
+            } else {
+                arg
+            };
+            after_c = arg == "-c";
+            line.push(' ');
+            line.push_str(&sh_quote(arg));
+        }
+        Ok(line)
+    }
+
+    /// The overrides for the repository's own config in `dir`, read on the
+    /// server as `fleetify_core::git::repo_overrides` reads it here: a
+    /// config that can't be read means git doesn't run.
+    async fn repo_overrides(&self, dir: &str) -> Result<Vec<Override>, String> {
+        let read = self.git_in(
+            dir,
+            &[
+                "config",
+                "--show-scope",
+                "-z",
+                "--get-regexp",
+                CONFIG_PATTERN,
+            ],
+            &[],
+        )?;
+        let body = format!(
+            "[ -d {q} ] || exit {NO_FOLDER}\n{read}\n",
+            q = sh_quote(dir)
+        );
+        let out = self.run_git_body(&body).await?;
+        let config_error = |reason: String| {
+            let hint = if reason.contains("show-scope") {
+                " (Fleetify needs git 2.26 or later)"
+            } else {
+                ""
+            };
+            format!(
+                "Couldn't read the repository's git config on {}{hint}: {reason}",
+                self.server
+            )
+        };
+        if out.stdout_dropped > 0 {
+            return Err(config_error("its settings were cut short.".into()));
+        }
+        match out.status {
+            Some(0) => Ok(overrides_from_listing(&out.stdout, None)),
+            // `--get-regexp` exits 1 when nothing matches.
+            Some(1) => Ok(Vec::new()),
+            Some(NO_FOLDER) => Err(NOT_A_REPO.into()),
+            Some(127) => Err(format!("git isn't installed on {}.", self.server)),
+            status => {
+                let tail = stderr_tail(&String::from_utf8_lossy(&out.stderr));
+                let reason = match (tail.is_empty(), status) {
+                    (false, _) => tail,
+                    (true, Some(code)) => format!("git exited with status {code}."),
+                    (true, None) => "git was stopped.".into(),
+                };
+                Err(config_error(reason))
+            }
+        }
+    }
+
+    /// Runs the git script `body` in [`GIT_WAIT`] and [`GIT_CAP`]; a
+    /// timeout is an error.
+    async fn run_git_body(&self, body: &str) -> Result<super::exec::ExecOutput, String> {
+        let limits = ExecLimits {
+            timeout: GIT_WAIT,
+            max_stdout: GIT_CAP,
+            max_stderr: ERRORS_CAP,
+        };
+        let out = exec(&self.mgr, &self.lease, body, ExecInput::None, limits)
+            .await
+            .map_err(|e| e.to_string())?;
+        if out.timed_out {
+            return Err(format!(
+                "git on {} took too long, so it was stopped.",
+                self.server
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Runs `lines` in one script in `dir` and gives each one's status and
+    /// output, by name.
+    async fn run_sections(&self, dir: &str, lines: &[(&str, String)]) -> Result<Sections, String> {
+        let out = self.run_git_body(&sections_script(dir, lines)).await?;
+        if out.stdout_dropped > 0 {
+            return Err(format!(
+                "The changes on {} are larger than 16 MB, so they can't show here.",
+                self.server
+            ));
+        }
+        if out.status == Some(NO_FOLDER) {
+            return Err(NOT_A_REPO.into());
+        }
+        parse_sections(&out.stdout)
+            .filter(|sections| lines.iter().all(|(name, _)| sections.contains_key(*name)))
+            .ok_or_else(|| "The server's answer was cut short.".to_string())
+    }
+}
+
+/// `args`, then `-- <rel>` when there is a file.
+fn with_file<'a>(args: &[&'a str], rel: Option<&'a str>) -> Vec<&'a str> {
+    let mut all = args.to_vec();
+    if let Some(rel) = rel {
+        all.extend(["--", rel]);
+    }
+    all
+}
+
+/// `abs` (inside `dir`) relative to `dir`; `.` for `dir` itself.
+fn relative_to(dir: &str, abs: &str) -> String {
+    let rel = abs.strip_prefix(dir).unwrap_or(abs).trim_start_matches('/');
+    if rel.is_empty() {
+        ".".into()
+    } else {
+        rel.into()
+    }
+}
+
+/// The base branch the sections of script A name: `origin/HEAD`'s branch,
+/// else the first of main, master and develop that exists here or on
+/// origin. A name git could take for an option counts as none.
+fn base_branch(a: &Sections) -> Option<String> {
+    let origin = text(a, "origin");
+    let origin = origin.trim();
+    let base = if status(a, "origin") == 0 && !origin.is_empty() {
+        Some(match origin.split_once('/') {
+            Some((_, tail)) => tail.to_string(),
+            None => origin.to_string(),
+        })
+    } else {
+        BASE_CANDIDATES
+            .iter()
+            .find(|(_, here, there)| status(a, here) == 0 || status(a, there) == 0)
+            .map(|(candidate, _, _)| candidate.to_string())
+    };
+    base.filter(|b| is_valid_branch_name(b))
+}
+
+/// The output of section `name`, as text; empty when it's missing.
+fn text(sections: &Sections, name: &str) -> String {
+    sections
+        .get(name)
+        .map(|(_, out)| String::from_utf8_lossy(out).into_owned())
+        .unwrap_or_default()
+}
+
+/// The exit status of section `name`; -1 when it's missing.
+fn status(sections: &Sections, name: &str) -> i32 {
+    sections.get(name).map_or(-1, |(rc, _)| *rc)
+}
+
+/// The script that runs each of `lines` in turn in `dir`, keeping its
+/// output and status in a temporary folder, then prints each as a section:
+/// a `@@FL <name> <status> <length>` header line, then exactly `<length>`
+/// bytes. Names are fixed ASCII; nothing from the server is a name.
+fn sections_script(dir: &str, lines: &[(&str, String)]) -> String {
+    let mut script = format!(
+        "[ -d {q} ] || exit {NO_FOLDER}\n\
+         t=$(mktemp -d) || exit 1\n\
+         trap 'rm -rf \"$t\"' EXIT HUP TERM\n",
+        q = sh_quote(dir)
+    );
+    for (name, line) in lines {
+        script.push_str(&format!(
+            "{line} >\"$t/{name}\" 2>/dev/null; echo $? >\"$t/{name}.rc\"\n"
+        ));
+    }
+    for (name, _) in lines {
+        script.push_str(&format!(
+            "printf '@@FL %s %s %s\\n' {name} \"$(cat \"$t/{name}.rc\")\" \
+             \"$(wc -c <\"$t/{name}\" | tr -d ' ')\"\n\
+             cat \"$t/{name}\"\n"
+        ));
+    }
+    script
+}
+
+/// The sections [`sections_script`] printed, walked by their byte lengths:
+/// NULs and marker-like text inside a section are safe. None when the
+/// output is cut short or malformed.
+fn parse_sections(out: &[u8]) -> Option<Sections> {
+    let mut sections = Sections::new();
+    let mut rest = out;
+    while !rest.is_empty() {
+        let end = rest.iter().position(|&b| b == b'\n')?;
+        let header = std::str::from_utf8(&rest[..end]).ok()?;
+        let mut fields = header.strip_prefix("@@FL ")?.split(' ');
+        let (name, rc, len) = (fields.next()?, fields.next()?, fields.next()?);
+        if fields.next().is_some() {
+            return None;
+        }
+        let rc: i32 = rc.trim().parse().ok()?;
+        let len: usize = len.trim().parse().ok()?;
+        rest = &rest[end + 1..];
+        let body = rest.get(..len)?;
+        sections.insert(name.to_string(), (rc, body.to_vec()));
+        rest = &rest[len..];
+    }
+    Some(sections)
 }
