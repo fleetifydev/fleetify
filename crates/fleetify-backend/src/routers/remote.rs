@@ -265,7 +265,9 @@ async fn delete(
         .map_err(store_error)?
     {
         DeleteOutcome::Deleted => {
-            st.remote.forget(&id).await;
+            // A connect that read the row before this starts nothing, and
+            // one under way leaves no master, socket or state behind.
+            st.remote.delete(&id).await;
             Ok(StatusCode::NO_CONTENT)
         }
         DeleteOutcome::NotFound => Err(not_found()),
@@ -325,6 +327,10 @@ async fn connect(
     let conn = owned(&st, &user.id, &id).await?;
     // The outcome is in the state.
     let _ = st.remote.connect(&conn, true).await;
+    // Deleted while it connected.
+    if st.remote.was_deleted(&id) {
+        return Err(not_found());
+    }
     Ok(Json(json!({ "state": st.remote.state(&id).await })))
 }
 

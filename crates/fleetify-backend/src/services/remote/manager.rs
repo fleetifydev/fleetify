@@ -19,7 +19,7 @@
 //! the connection; the manager keeps each connection's last probe and
 //! announces it as [`RemoteEvent::Probe`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -317,11 +317,18 @@ impl Entry {
         gen: u64,
         events: &broadcast::Sender<RemoteEvent>,
     ) -> Option<Done> {
+        let done = self.retire(gen);
+        self.set(events, ConnState::Disconnected);
+        done
+    }
+
+    /// [`stop_link`](Self::stop_link) without a word: for an entry that is
+    /// going away with its server, whose id the UI no longer shows.
+    fn retire(&mut self, gen: u64) -> Option<Done> {
         self.gen = gen;
         self.stop = None;
         self.attempt = None;
         self.forward = None;
-        self.set(events, ConnState::Disconnected);
         self.done.clone()
     }
 }
@@ -365,6 +372,10 @@ pub struct RemoteManager {
     /// The dialog tests under way, by their temporary id: the owner of the
     /// connection each one tests.
     tests: TestOwners,
+    /// Saved servers deleted since the app started. A connect or lease that
+    /// read the row before its delete finds the id here and starts nothing.
+    /// Ids are never reused, so these only add up to the deletes made.
+    deleted: parking_lot::Mutex<HashSet<String>>,
 }
 
 impl RemoteManager {
@@ -386,6 +397,7 @@ impl RemoteManager {
             gens: AtomicU64::new(0),
             closing: parking_lot::Mutex::default(),
             tests: TestOwners::default(),
+            deleted: parking_lot::Mutex::default(),
         })
     }
 
@@ -472,6 +484,7 @@ impl RemoteManager {
     ) -> Result<Lease, RemoteError> {
         let usage = {
             let mut entries = self.entries.lock().await;
+            self.refuse_deleted(conn)?;
             Arc::clone(&self.entry_for(&mut entries, conn).usage)
         };
         // Taken first: the connection is wanted while it connects, and the
@@ -777,15 +790,53 @@ impl RemoteManager {
         }
     }
 
-    /// Disconnects `id` and drops all it knew: the connection was deleted,
-    /// or its destination changed.
+    /// Disconnects `id` and drops all it knew: its destination changed.
     pub async fn forget(&self, id: &str) {
+        self.drop_entry(id, false).await;
+    }
+
+    /// Connection `id` was deleted: disconnects it and drops all it knew,
+    /// as [`forget`](Self::forget) does, without a state frame for an id the
+    /// UI no longer shows. From now on a connect or lease for it starts
+    /// nothing, one that read the row before the delete included. Returns
+    /// once its ssh processes are gone.
+    pub async fn delete(&self, id: &str) {
+        self.drop_entry(id, true).await;
+    }
+
+    /// Whether connection `id` was deleted ([`delete`](Self::delete)).
+    pub fn was_deleted(&self, id: &str) -> bool {
+        self.deleted.lock().contains(id)
+    }
+
+    /// Cancelled when `conn` was deleted: nothing may connect it again.
+    /// Called under the entries lock, which [`delete`](Self::delete) holds
+    /// as it marks the id, so a connect either finds the mark or made its
+    /// entry first, for the delete to stop.
+    fn refuse_deleted(&self, conn: &RemoteConnection) -> Result<(), RemoteError> {
+        if self.was_deleted(&conn.id) {
+            let label = SshDest::from_connection(conn).label();
+            return Err(ssh_error(ErrorKind::Cancelled, &label, String::new()));
+        }
+        Ok(())
+    }
+
+    /// [`forget`](Self::forget), or (`deleted`) [`delete`](Self::delete).
+    async fn drop_entry(&self, id: &str, deleted: bool) {
         let done = {
             let mut entries = self.entries.lock().await;
+            if deleted {
+                self.deleted.lock().insert(id.to_owned());
+            }
             let Some(mut entry) = entries.remove(id) else {
                 return;
             };
-            let done = entry.stop_link(self.next_gen(), &self.events);
+            let gen = self.next_gen();
+            let done = if deleted {
+                entry.retire(gen)
+            } else {
+                entry.stop_link(gen, &self.events)
+            };
             if let Some(done) = &done {
                 // Under the lock: a connect for `id` after this finds it.
                 self.closing.lock().insert(id.to_owned(), done.clone());
@@ -834,6 +885,7 @@ impl RemoteManager {
     ) -> Result<(), RemoteError> {
         let mut attempt = {
             let mut entries = self.entries.lock().await;
+            self.refuse_deleted(conn)?;
             let entry = self.entry_for(&mut entries, conn);
             // A fresh connect isn't idle, even before anyone pins or leases.
             entry.usage.touch();

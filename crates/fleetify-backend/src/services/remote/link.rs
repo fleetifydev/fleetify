@@ -359,6 +359,12 @@ impl Link {
                 _ = child.wait() => {}
                 _ = &mut self.stop => {
                     let _ = child.kill().await;
+                    // A master killed as it came up may have left its
+                    // socket: the server may be gone for good (deleted),
+                    // with no next connect to clear it.
+                    if let Some(sock) = sock {
+                        let _ = std::fs::remove_file(sock);
+                    }
                     return Attempt::Stopped;
                 }
             }
@@ -514,6 +520,11 @@ impl Link {
         }
         if timeout(STOP_WAIT, child.wait()).await.is_err() {
             let _ = child.kill().await;
+            // Killed, it leaves its socket. The link still owns it: the
+            // next link for this id waits for this one to end.
+            if let Some(sock) = &self.sock {
+                let _ = std::fs::remove_file(sock);
+            }
         }
     }
 }
