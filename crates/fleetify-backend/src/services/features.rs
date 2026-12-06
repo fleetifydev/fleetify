@@ -3,13 +3,12 @@
 //! The renderer asks once (`GET /api/features`) and hides what is absent:
 //! the Fleet hub shows a note instead, the prompt enhancer's button, the
 //! built-in personas and the "Auto" model choice go. [`server_features`] is
-//! the single place that answers: from the build's intelligence, and for the
-//! session backends from their registry; nothing else decides it.
+//! the single place that answers, from the build's intelligence; nothing
+//! else decides it.
 
 use serde::Serialize;
 
 use crate::intelligence::{Features, FleetIntelligence};
-use crate::session_backends::SessionBackends;
 
 /// The optional features, each `true` when this build carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -26,12 +25,6 @@ pub struct ServerFeatures {
     pub personas: bool,
     /// Image and video generation (also gated by the renderer's own flag).
     pub studio: bool,
-    /// Sessions of other backends, listed and shown read-only
-    /// ([`crate::session_backends`]). Left out of the answer when off, so a
-    /// build without any answers as it always has; the renderer counts it
-    /// off unless the answer says `true`.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub session_backends: bool,
 }
 
 impl ServerFeatures {
@@ -43,7 +36,6 @@ impl ServerFeatures {
         prompt_enhancer: true,
         personas: true,
         studio: true,
-        session_backends: true,
     };
 }
 
@@ -56,22 +48,13 @@ impl From<Features> for ServerFeatures {
             prompt_enhancer: f.prompt_enhancer,
             personas: f.personas,
             studio: f.studio,
-            // Not the intelligence's to decide: see `server_features`.
-            session_backends: false,
         }
     }
 }
 
-/// The features this build carries: those of its `intelligence`, and the
-/// session backends when at least one is installed.
-pub fn server_features(
-    intelligence: &dyn FleetIntelligence,
-    session_backends: &SessionBackends,
-) -> ServerFeatures {
-    ServerFeatures {
-        session_backends: !session_backends.is_empty(),
-        ..ServerFeatures::from(intelligence.features())
-    }
+/// The features this build carries: those of its `intelligence`.
+pub fn server_features(intelligence: &dyn FleetIntelligence) -> ServerFeatures {
+    intelligence.features().into()
 }
 
 #[cfg(test)]
