@@ -69,7 +69,20 @@ pub struct McpToolset {
 
 struct Route {
     client: Arc<McpClient>,
+    server: String,
     tool: String,
+}
+
+/// Whether the running turn's MCP tool `name` is one the user set to run
+/// without asking (`autoApprove` on its server).
+pub fn auto_approved(name: &str) -> bool {
+    TOOLSET
+        .try_with(|set| {
+            set.routes
+                .get(name)
+                .is_some_and(|r| crate::services::mcp::options::auto_approves(&r.server, &r.tool))
+        })
+        .unwrap_or(false)
 }
 
 impl McpToolset {
@@ -134,6 +147,7 @@ impl McpToolset {
                     name,
                     Route {
                         client: Arc::clone(&client),
+                        server: server.clone(),
                         tool: tool.to_string(),
                     },
                 );
