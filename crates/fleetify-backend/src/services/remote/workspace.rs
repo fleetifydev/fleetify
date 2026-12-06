@@ -145,11 +145,10 @@ pub async fn open(
         ));
     };
     let probe = mgr.last_probe(&conn.id).await;
-    // A server the probe couldn't read is taken for POSIX, as before
-    // Windows servers were known. Before the first probe, the shell's ping
-    // tells; a ping that fails leaves POSIX, whose call then says why.
+    // Before the first probe, the shell's ping tells; a ping that fails
+    // leaves POSIX, whose call then says why.
     let shell = match &probe {
-        Some(probe) => shell_from(probe).unwrap_or(Shell::Posix),
+        Some(probe) => shell_from(probe),
         None => shell_of(mgr, &lease).await.unwrap_or(Shell::Posix),
     };
     let (workdir, git) = match shell {

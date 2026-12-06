@@ -339,8 +339,8 @@ pub fn has_pending_kills(connection_id: &str) -> bool {
 }
 
 /// Sends the kills still pending on the lease's server, in its shell; one
-/// that fails again stays pending, and all of them do when the shell isn't
-/// known.
+/// that fails again stays pending, and all of them do when the server
+/// can't be asked which shell it speaks.
 pub async fn finish_pending_kills(mgr: &Arc<RemoteManager>, lease: &Lease) {
     let run_ids = pending().remove(lease.connection_id()).unwrap_or_default();
     if run_ids.is_empty() {

@@ -5,14 +5,16 @@
 //! [`Shell::Posix`] runs today's POSIX code unchanged, [`Shell::Windows`]
 //! its sibling in [`super::win`]. The answer comes from the connection's
 //! last probe; before the first probe has landed, one polyglot ping asks
-//! the server ([`ping_shell`]).
+//! the server ([`ping_shell`]). Only a server found to be Windows gets
+//! PowerShell: one the probe couldn't read is POSIX, as every server was
+//! before Windows servers were known.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
 
-use super::errors::{user_message, ErrorKind, RemoteError};
+use super::errors::RemoteError;
 use super::manager::{Lease, RemoteManager};
 use super::probe::{Platform, ProbeResult};
 
@@ -41,28 +43,24 @@ const PING: &str = "echo %OS%;$env:OS";
 /// Longest the ping may take.
 const PING_WAIT: Duration = Duration::from_secs(15);
 
-/// The shell a probe found: none for a server that answered nothing the
-/// probe could read.
-pub fn shell_from(probe: &ProbeResult) -> Option<Shell> {
+/// The shell a probe found: PowerShell only for a server it found to be
+/// Windows; POSIX for one it couldn't read, too.
+pub fn shell_from(probe: &ProbeResult) -> Shell {
     match probe.platform {
-        Platform::Posix => Some(Shell::Posix),
-        Platform::Windows => Some(Shell::Windows(
-            probe.windows.as_ref().map_or(WinLogin::Cmd, |w| w.login),
-        )),
-        Platform::Unknown => None,
+        Platform::Windows => {
+            Shell::Windows(probe.windows.as_ref().map_or(WinLogin::Cmd, |w| w.login))
+        }
+        Platform::Posix | Platform::Unknown => Shell::Posix,
     }
 }
 
 /// The shell of the lease's server: from its last probe, else from the
-/// ping (one round trip over the connection, not cached). A server the
-/// probe couldn't read is an error.
+/// ping (one round trip over the connection, not cached), which tells a
+/// Windows server from the rest before its first probe has landed. Only
+/// ssh failing itself is an error.
 pub async fn shell_of(mgr: &Arc<RemoteManager>, lease: &Lease) -> Result<Shell, RemoteError> {
     if let Some(probe) = mgr.last_probe(lease.connection_id()).await {
-        return shell_from(&probe).ok_or_else(|| RemoteError::Ssh {
-            kind: ErrorKind::Other,
-            message: user_message(ErrorKind::Other, &lease.dest_label()),
-            detail: String::new(),
-        });
+        return Ok(shell_from(&probe));
     }
     let out = mgr.run(lease, PING, None, PING_WAIT).await?;
     if out.ssh_failed() {
