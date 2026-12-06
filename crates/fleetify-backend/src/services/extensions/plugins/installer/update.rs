@@ -14,6 +14,17 @@ pub async fn update_from_git(
     plugin_path: &str,
     approval: &Approval,
 ) -> Result<InstallResult, InstallError> {
+    update_from_git_pinned(install_id, repo_url, plugin_path, None, approval).await
+}
+
+/// [`update_from_git`], with the clone moved to commit `pin` when given.
+pub async fn update_from_git_pinned(
+    install_id: &str,
+    repo_url: &str,
+    plugin_path: &str,
+    pin: Option<&str>,
+    approval: &Approval,
+) -> Result<InstallResult, InstallError> {
     let plugins = plugins_dir();
     let install_path = plugins.join(install_id);
     let secrets = super::super::plugin_secrets::get(&fleetify_core::fleetify_home(), install_id);
@@ -28,6 +39,16 @@ pub async fn update_from_git(
             "git clone {repo_url} failed: {}",
             clone_res.stderr.trim()
         )));
+    }
+    if let Some(sha) = pin {
+        let pinned = super::git::pin_commit(&tmp, sha).await;
+        if !pinned.ok {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(InstallError::Clone(format!(
+                "couldn't check out {sha} of {repo_url}: {}",
+                pinned.stderr.trim()
+            )));
+        }
     }
     let plugin_root = match plugin_subdir(&tmp, plugin_path)
         .and_then(|p| ensure_plain_tree(&tmp, &p).map(|()| p))

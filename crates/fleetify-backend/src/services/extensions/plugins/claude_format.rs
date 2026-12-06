@@ -310,14 +310,25 @@ pub fn claude_marketplace(raw: &Value) -> super::types::MarketplaceManifest {
         .map(|list| {
             list.iter()
                 .filter_map(|entry| {
-                    let path = entry.get("source").and_then(Value::as_str)?;
-                    let path = path.trim_start_matches("./").trim_end_matches('/');
-                    if path.split('/').any(|p| p == ".." || p.is_empty()) && !path.is_empty() {
-                        return None;
-                    }
                     let manifest = listing_manifest(entry)?;
+                    let (path, remote) = match entry.get("source") {
+                        Some(Value::String(path)) => {
+                            let path = path.trim_start_matches("./").trim_end_matches('/');
+                            if !path.is_empty()
+                                && path.split('/').any(|p| p == ".." || p.is_empty())
+                            {
+                                return None;
+                            }
+                            (path.to_string(), None)
+                        }
+                        // Kept in another repository: listed under its name,
+                        // installed from there.
+                        Some(source) => (manifest.name.clone(), Some(remote_source(source)?)),
+                        None => return None,
+                    };
                     Some(super::types::MarketplaceEntry {
-                        path: path.to_string(),
+                        path,
+                        remote,
                         description: Some(manifest.description.clone()),
                         homepage: manifest.homepage.clone(),
                         author: manifest.author.clone(),
@@ -344,4 +355,27 @@ pub fn claude_marketplace(raw: &Value) -> super::types::MarketplaceManifest {
             .to_string(),
         plugins,
     }
+}
+
+/// A Claude catalog's object `source` (`github`, `url` or `git-subdir`) as a
+/// [`super::types::RemoteSource`]; only github.com repositories.
+fn remote_source(source: &Value) -> Option<super::types::RemoteSource> {
+    let text = |key: &str| source.get(key).and_then(Value::as_str);
+    let repo = match text("source")? {
+        "github" => format!("https://github.com/{}", text("repo")?),
+        "url" | "git-subdir" => text("url")?.trim_end_matches(".git").to_string(),
+        _ => return None,
+    };
+    if !repo.starts_with("https://github.com/") {
+        return None;
+    }
+    Some(super::types::RemoteSource {
+        repo,
+        path: text("path")
+            .unwrap_or("")
+            .trim_start_matches("./")
+            .trim_end_matches('/')
+            .to_string(),
+        sha: text("sha").map(str::to_string),
+    })
 }

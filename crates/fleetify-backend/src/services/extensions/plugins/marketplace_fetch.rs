@@ -235,6 +235,7 @@ pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
             description: None,
             author: None,
             tags: Vec::new(),
+            remote: None,
         }],
     })
 }
@@ -265,6 +266,40 @@ async fn fill_inline_manifests(repo_url: &str, mm: &mut MarketplaceManifest) {
             }
         }
     }
+}
+
+/// Where to clone the plugin `path` of a source from when its catalog keeps
+/// it in another repository: `None` for a plugin in the source's own repo.
+/// A remote that isn't an https github.com repository is refused.
+pub async fn remote_for(
+    source_id: &str,
+    repo_url: &str,
+    path: &str,
+) -> Result<Option<super::types::RemoteSource>> {
+    let entries = load_source_entries(source_id, repo_url, false).await?;
+    let Some(remote) = entries
+        .into_iter()
+        .find(|e| e.path == path)
+        .and_then(|e| e.remote)
+    else {
+        return Ok(None);
+    };
+    validate_github_repo_url(&remote.repo)?;
+    if let Some(sha) = remote.sha.as_deref() {
+        // A full commit id: a shallow fetch can only ask for one by its full id.
+        let ok = sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit());
+        if !ok {
+            return Err(anyhow!(
+                "the catalog pins {path:?} to {sha:?}, which isn't a commit id"
+            ));
+        }
+    }
+    if remote.path.split('/').any(|p| p == "..") {
+        return Err(anyhow!(
+            "the catalog's folder for {path:?} leaves its repository"
+        ));
+    }
+    Ok(Some(remote))
 }
 
 /// Load a source: serves fresh-cached when within TTL, otherwise
