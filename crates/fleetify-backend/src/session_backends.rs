@@ -16,7 +16,7 @@
 //! - `/ws/sessions` follows it with the backend's frames
 //!   ([`SessionBackends::subscribe`]) and refuses every command;
 //! - every other `/api/sessions/{id}/…` route answers 404 before its handler
-//!   runs;
+//!   runs ([`local_session_routes_only`]);
 //! - `GET /api/session-backends` lists each backend with its status and its
 //!   sessions ([`SessionBackends::listing`]).
 //!
@@ -37,8 +37,8 @@ mod registry;
 
 pub use display_only::DisplayOnly;
 pub use registry::{
-    is_backend_session_id, BackendSessionId, SessionBackends, MAX_BACKEND_ID_LEN,
-    MAX_SESSION_ID_LEN, SEPARATOR,
+    is_backend_session_id, local_session_routes_only, BackendSessionId, SessionBackends,
+    MAX_BACKEND_ID_LEN, MAX_SESSION_ID_LEN, SEPARATOR,
 };
 
 /// Another place sessions live, which the app shows read-only.

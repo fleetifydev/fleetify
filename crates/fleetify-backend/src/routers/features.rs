@@ -1,7 +1,8 @@
 //! `/api/features` and `/api/personas`: what this build offers the renderer.
 //!
 //! `/features` answers which optional features are present
-//! ([`server_features`], from the build's intelligence); the renderer hides
+//! ([`server_features`], from the build's intelligence and its session
+//! backends); the renderer hides
 //! the rest. When the intelligence names a plan for Fleet
 //! ([`FleetIntelligence::fleet_plan`]), the answer also carries it as
 //! `fleet_plan`, for the renderer to show beside Fleet. `/personas` lists the ready-made roles of the new-agent dialog
@@ -15,6 +16,7 @@ use serde_json::{json, Value};
 use crate::intelligence::FleetIntelligence;
 use crate::routers::AppState;
 use crate::services::features::server_features;
+use crate::session_backends::SessionBackends;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -23,12 +25,15 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn features(State(st): State<AppState>) -> Json<Value> {
-    Json(features_answer(&*st.intelligence))
+    Json(features_answer(&*st.intelligence, &st.session_backends))
 }
 
 /// The build's features, with Fleet's plan when its intelligence names one.
-fn features_answer(intelligence: &dyn FleetIntelligence) -> Value {
-    let mut answer = json!(server_features(intelligence));
+fn features_answer(
+    intelligence: &dyn FleetIntelligence,
+    session_backends: &SessionBackends,
+) -> Value {
+    let mut answer = json!(server_features(intelligence, session_backends));
     if let (Some(plan), Some(fields)) = (intelligence.fleet_plan(), answer.as_object_mut()) {
         fields.insert("fleet_plan".to_owned(), json!(plan));
     }
@@ -36,7 +41,7 @@ fn features_answer(intelligence: &dyn FleetIntelligence) -> Value {
 }
 
 async fn personas(State(st): State<AppState>) -> Json<Value> {
-    if !server_features(&*st.intelligence).personas {
+    if !server_features(&*st.intelligence, &st.session_backends).personas {
         return Json(json!([]));
     }
     Json(st.intelligence.persona_cards())

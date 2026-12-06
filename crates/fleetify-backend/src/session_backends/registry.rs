@@ -5,6 +5,10 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::Request;
+use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use fleetify_session_runtime::LogPos;
 use futures_util::stream::{BoxStream, StreamExt};
 use serde_json::{json, Value};
@@ -34,6 +38,41 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 /// it, so a route can turn it away without asking any.
 pub fn is_backend_session_id(id: &str) -> bool {
     id.contains(SEPARATOR)
+}
+
+/// Middleware over the API routes. A `/sessions/{id}/…` request whose `{id}`
+/// is a backend session's answers 404 before any handler runs, so nothing
+/// reads the database or acts on it: viewed marks, routing, memory, diff,
+/// start, stop, archive and the rest. The one exception is
+/// `GET /sessions/{id}/messages`, which reads the backend's history. A local
+/// ID passes untouched.
+pub async fn local_session_routes_only(req: Request, next: Next) -> Response {
+    if let Some(rest) = backend_session_route(req.uri().path()) {
+        let reads_history = req.method() == Method::GET && rest == "/messages";
+        if !reads_history {
+            return (StatusCode::NOT_FOUND, "Session not found").into_response();
+        }
+    }
+    next.run(req).await
+}
+
+/// For `/sessions/{id}{rest}`, under `/api` or not, whose `{id}` names a
+/// backend session: `rest`.
+fn backend_session_route(path: &str) -> Option<&str> {
+    let path = path.strip_prefix("/api").unwrap_or(path);
+    let after = path.strip_prefix("/sessions/")?;
+    let (id, rest) = after.split_at(after.find('/').unwrap_or(after.len()));
+    names_backend_session(id).then_some(rest)
+}
+
+/// Whether a path segment, once decoded, holds the [`SEPARATOR`]: as it is,
+/// or percent-encoded (`%7E`).
+fn names_backend_session(segment: &str) -> bool {
+    is_backend_session_id(segment)
+        || segment
+            .as_bytes()
+            .windows(3)
+            .any(|w| w[0] == b'%' && w[1] == b'7' && w[2].eq_ignore_ascii_case(&b'e'))
 }
 
 /// A backend session's ID, split into its backend's ID and its own.

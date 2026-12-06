@@ -6,6 +6,10 @@
 //! (`services::session_runtime`), so a connection that drops changes nothing
 //! about a running turn: another window, or the same one reconnected, picks
 //! the session up where it is.
+//!
+//! A session of another backend ([`crate::session_backends`]) is followed
+//! from that backend's frames, and refuses every command: it is shown
+//! read-only.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -28,6 +32,7 @@ use tokio::task::JoinHandle;
 
 use crate::models::session::Session;
 use crate::routers::AppState;
+use crate::session_backends::{is_backend_session_id, SessionBackends};
 
 /// How long one frame may take to write before the connection gives up on it.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -170,13 +175,43 @@ where
     }
 }
 
+/// Writes the backend session `sid`'s frames from after `resume` with
+/// `writer`, until they end or one can't be written; refuses `sid` when no
+/// installed backend has it, or its backend can't follow it.
+async fn forward_backend(
+    backends: SessionBackends,
+    sid: String,
+    resume: Option<LogPos>,
+    writer: Writer,
+) {
+    let mut frames = match backends.subscribe(&sid, resume).await {
+        Ok(frames) => frames,
+        Err(_) => {
+            writer.send(refusal(&sid)).await;
+            return;
+        }
+    };
+    while let Some(frame) = frames.next().await {
+        if !writer.send(frame).await {
+            return;
+        }
+    }
+}
+
+/// The frame that refuses `sid`: not this user's, or not found.
+fn refusal(sid: &str) -> Value {
+    json!({"type":"error","session_id":sid,
+           "error":format!("Forbidden or not found ({sid})")})
+}
+
 /// What a connection runs for one session it follows. Dropping it stops
 /// both.
 struct Followed {
-    /// The session's events from the runtime.
+    /// The session's events from the runtime, or from its backend.
     events: JoinHandle<()>,
-    /// The notices of code outside the runtime (`SessionManager`).
-    notices: JoinHandle<()>,
+    /// The notices of code outside the runtime (`SessionManager`). None for
+    /// a backend's session, which has none.
+    notices: Option<JoinHandle<()>>,
 }
 
 impl Followed {
@@ -185,16 +220,22 @@ impl Followed {
     /// first frame of the subscription that replaces it.
     async fn stop(mut self) {
         self.events.abort();
-        self.notices.abort();
+        if let Some(notices) = &self.notices {
+            notices.abort();
+        }
         let _ = (&mut self.events).await;
-        let _ = (&mut self.notices).await;
+        if let Some(notices) = &mut self.notices {
+            let _ = notices.await;
+        }
     }
 }
 
 impl Drop for Followed {
     fn drop(&mut self) {
         self.events.abort();
-        self.notices.abort();
+        if let Some(notices) = &self.notices {
+            notices.abort();
+        }
     }
 }
 
@@ -224,7 +265,10 @@ impl Conn {
             }
             "subscribe" => {
                 for sid in sid_list(&frame) {
-                    if self.owns(&sid).await {
+                    if is_backend_session_id(&sid) {
+                        let resume = resume_of(&frame, &sid);
+                        self.follow_backend(&sid, resume).await;
+                    } else if self.owns(&sid).await {
                         let resume = resume_of(&frame, &sid);
                         self.follow(&sid, resume).await;
                     } else {
@@ -240,6 +284,11 @@ impl Conn {
             "send" => {
                 let sid = str_field(&frame, "session_id").to_owned();
                 if sid.is_empty() {
+                    return;
+                }
+                // A backend's session takes no command: it is shown read-only.
+                if is_backend_session_id(&sid) {
+                    self.refuse(&sid).await;
                     return;
                 }
                 if !self.followed.contains_key(&sid) {
@@ -280,7 +329,7 @@ impl Conn {
                 if sid.is_empty() {
                     return;
                 }
-                if !self.followed.contains_key(&sid) {
+                if is_backend_session_id(&sid) || !self.followed.contains_key(&sid) {
                     self.refuse(&sid).await;
                     return;
                 }
@@ -381,10 +430,7 @@ impl Conn {
     }
 
     async fn refuse(&self, sid: &str) {
-        self.writer
-            .send(json!({"type":"error","session_id":sid,
-                         "error":format!("Forbidden or not found ({sid})")}))
-            .await;
+        self.writer.send(refusal(sid)).await;
     }
 
     /// Stops following `sid`, and returns once nothing more of it is written.
@@ -429,8 +475,34 @@ impl Conn {
                 }
             }
         });
-        self.followed
-            .insert(sid.to_owned(), Followed { events, notices });
+        self.followed.insert(
+            sid.to_owned(),
+            Followed {
+                events,
+                notices: Some(notices),
+            },
+        );
+    }
+
+    /// Follows the backend session `sid` from after `resume`: its backend's
+    /// frames are written to this connection. Asked in a task of its own, so
+    /// a slow backend never holds the read loop; a session no installed
+    /// backend has is refused from there.
+    async fn follow_backend(&mut self, sid: &str, resume: Option<LogPos>) {
+        self.unfollow(sid).await;
+        let events = tokio::spawn(forward_backend(
+            self.st.session_backends.clone(),
+            sid.to_owned(),
+            resume,
+            self.writer.clone(),
+        ));
+        self.followed.insert(
+            sid.to_owned(),
+            Followed {
+                events,
+                notices: None,
+            },
+        );
     }
 
     /// The command `op` that `frame` carries. Its `command_id` and

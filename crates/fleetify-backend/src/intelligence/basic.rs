@@ -28,7 +28,7 @@ mod tests {
     #[test]
     fn the_basic_build_offers_the_renderer_nothing_of_fleets() {
         use crate::services::features::server_features;
-        let f = server_features(&BasicIntelligence);
+        let f = server_features(&BasicIntelligence, &Default::default());
         assert!(!f.fleet && !f.missions && !f.auto_routing);
         assert!(!f.prompt_enhancer && !f.personas && !f.studio);
         assert_eq!(BasicIntelligence.persona_cards(), serde_json::json!([]));
