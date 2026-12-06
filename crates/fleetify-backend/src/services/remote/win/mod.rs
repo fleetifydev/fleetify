@@ -20,6 +20,7 @@
 //! Everything here builds strings for the server, so it compiles on every
 //! host.
 
+pub mod files;
 pub mod launch;
 pub mod paths;
 pub mod probe;

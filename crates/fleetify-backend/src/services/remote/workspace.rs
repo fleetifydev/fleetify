@@ -8,8 +8,9 @@
 //! inside the session's folder ([`inside`]) and reaches a script quoted and
 //! absolute; file contents travel staged, never on a command line.
 //!
-//! The scripts are POSIX `sh`, built in private `posix_*` functions; a
-//! Windows server is refused for now.
+//! The scripts are POSIX `sh`, built in private `posix_*` functions here.
+//! Windows servers get PowerShell siblings ([`win::files`]), picked by the
+//! shell [`open`] found: a server whose probe couldn't tell is POSIX.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -23,13 +24,14 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use super::errors::{stderr_tail, RemoteError};
-use super::exec::{exec, write_remote, ExecInput, ExecLimits};
+use super::exec::{exec, exec_windows, write_remote, ExecInput, ExecLimits, ExecOutput};
 use super::manager::{Lease, RemoteManager};
-use super::probe::Platform;
+use super::platform::{shell_from, shell_of, Shell};
 use super::run_target::SERVER_GONE;
 use super::ssh_cmd::sh_quote;
 use super::state::ConnState;
 use super::store;
+use super::win;
 use crate::models::session::Session;
 use crate::routers::workspace::{
     parse_oneline_log, parse_porcelain_z, score_hit, search_should_skip_top_level, should_skip,
@@ -38,8 +40,6 @@ use crate::routers::workspace::{
 use crate::routers::{list_dir_script, parse_dir_listing};
 use crate::services::exec_target::{ExecTarget, SSH_UNTIED};
 
-/// What a Windows server is told until phase 6.
-const WINDOWS_SERVER: &str = "Fleetify can't show files on Windows servers yet.";
 /// The longest a folder listing may take, and the most of it kept.
 const LIST_WAIT: Duration = Duration::from_secs(15);
 const LIST_CAP: usize = 4 * 1024 * 1024;
@@ -54,7 +54,7 @@ const GIT_CAP: usize = 16 * 1024 * 1024;
 /// What the Diff pane keys its empty state on.
 const NOT_A_REPO: &str = "Not a git repository";
 /// The status a git script exits with when its folder isn't one.
-const NO_FOLDER: i32 = 94;
+const NO_FOLDER: i32 = win::files::NO_FOLDER;
 /// The candidates for the base branch after `origin/HEAD`, with the names
 /// of the sections that look each up here and on `origin`.
 const BASE_CANDIDATES: &[(&str, &str, &str)] = &[
@@ -102,6 +102,10 @@ pub struct ServerFiles {
     lease: Lease,
     server: String,
     workdir: String,
+    /// What the server's scripts are written for.
+    shell: Shell,
+    /// The server's `git.exe`, from its probe: Windows only.
+    git: Option<String>,
 }
 
 /// The server and folder `session` runs in, on its live connection; a
@@ -140,22 +144,34 @@ pub async fn open(
             not_connected(&server, ConnState::Disconnected),
         ));
     };
-    let windows = mgr
-        .last_probe(&conn.id)
-        .await
-        .is_some_and(|probe| probe.platform == Platform::Windows);
-    if windows {
-        return Err(Refusal::new("windows_server", WINDOWS_SERVER));
-    }
-    let workdir = match workdir.trim_end_matches('/') {
-        "" => "/".to_string(),
-        trimmed => trimmed.to_string(),
+    let probe = mgr.last_probe(&conn.id).await;
+    // A server the probe couldn't read is taken for POSIX, as before
+    // Windows servers were known. Before the first probe, the shell's ping
+    // tells; a ping that fails leaves POSIX, whose call then says why.
+    let shell = match &probe {
+        Some(probe) => shell_from(probe).unwrap_or(Shell::Posix),
+        None => shell_of(mgr, &lease).await.unwrap_or(Shell::Posix),
+    };
+    let (workdir, git) = match shell {
+        Shell::Posix => {
+            let workdir = match workdir.trim_end_matches('/') {
+                "" => "/".to_string(),
+                trimmed => trimmed.to_string(),
+            };
+            (workdir, None)
+        }
+        Shell::Windows(_) => (
+            win::paths::normalize_dir(&workdir),
+            probe.and_then(|probe| probe.windows).and_then(|w| w.git),
+        ),
     };
     Ok(ServerFiles {
         mgr: Arc::clone(mgr),
         lease,
         server,
         workdir,
+        shell,
+        git,
     })
 }
 
@@ -237,15 +253,43 @@ impl ServerFiles {
         )
     }
 
+    /// `path` inside the folder `base` (absolute), by the server's path
+    /// rules: [`inside`], or [`win::paths::inside`] on Windows.
+    fn within(&self, base: &str, path: &str) -> Option<String> {
+        match self.shell {
+            Shell::Posix => inside(base, path),
+            Shell::Windows(_) => win::paths::inside(base, path),
+        }
+    }
+
+    /// `name` in the folder `dir`, by the server's path rules.
+    fn join_in(&self, dir: &str, name: &str) -> String {
+        match self.shell {
+            Shell::Posix => join(dir, name),
+            Shell::Windows(_) => win::paths::join(dir, name),
+        }
+    }
+
+    /// Runs `body`, written for the server's shell, through the exec
+    /// primitive within `limits`.
+    async fn run(&self, body: &str, limits: ExecLimits) -> Result<ExecOutput, RemoteError> {
+        match self.shell {
+            Shell::Posix => exec(&self.mgr, &self.lease, body, ExecInput::None, limits).await,
+            Shell::Windows(_) => {
+                exec_windows(&self.mgr, &self.lease, body, ExecInput::None, limits).await
+            }
+        }
+    }
+
     /// The folder `path`'s entries, as the local `/fs/dir` lists them:
     /// `{name, path, type}`, folders first, by name. A folder that can't
     /// be opened (or is outside) lists nothing; `Err` only when the call to
     /// the server failed.
     pub async fn list(&self, path: &str) -> Result<Vec<Value>, RemoteError> {
-        let Some(dir) = inside(&self.workdir, path) else {
+        let Some(dir) = self.within(&self.workdir, path) else {
             return Ok(Vec::new());
         };
-        let Some(entries) = self.posix_list(&dir).await? else {
+        let Some(entries) = self.dir_entries(&dir).await? else {
             return Ok(Vec::new());
         };
         Ok(entries
@@ -257,7 +301,7 @@ impl ServerFiles {
                 }
                 Some(json!({
                     "name": name,
-                    "path": join(&dir, name),
+                    "path": self.join_in(&dir, name),
                     "type": entry.get("type").cloned().unwrap_or(Value::Null),
                 }))
             })
@@ -267,14 +311,20 @@ impl ServerFiles {
     /// The entries of the folder `dir` (absolute), as [`parse_dir_listing`]
     /// gives them; none when it can't be opened or the listing took too
     /// long.
-    async fn posix_list(&self, dir: &str) -> Result<Option<Vec<Value>>, RemoteError> {
-        let body = list_dir_script(&sh_quote(dir));
+    async fn dir_entries(&self, dir: &str) -> Result<Option<Vec<Value>>, RemoteError> {
+        let body = match self.shell {
+            Shell::Posix => list_dir_script(&sh_quote(dir)),
+            Shell::Windows(_) => match win::files::list(dir) {
+                Some(body) => body,
+                None => return Ok(None),
+            },
+        };
         let limits = ExecLimits {
             timeout: LIST_WAIT,
             max_stdout: LIST_CAP,
             max_stderr: ERRORS_CAP,
         };
-        let out = exec(&self.mgr, &self.lease, &body, ExecInput::None, limits).await?;
+        let out = self.run(&body, limits).await?;
         if out.timed_out || out.status != Some(0) {
             return Ok(None);
         }
@@ -287,18 +337,21 @@ impl ServerFiles {
     /// what the editor shows instead. Only regular files are opened: a FIFO
     /// or a device would block or never end.
     pub async fn read_text(&self, path: &str) -> Result<String, String> {
-        let Some(file) = inside(&self.workdir, path) else {
+        let Some(file) = self.within(&self.workdir, path) else {
             return Err(self.outside());
         };
-        let body = posix_read(&file);
+        let body = match self.shell {
+            Shell::Posix => posix_read(&file),
+            Shell::Windows(_) => {
+                win::files::read(&file, MAX_EDIT_FILE_BYTES).ok_or_else(|| self.outside())?
+            }
+        };
         let limits = ExecLimits {
             timeout: READ_WAIT,
             max_stdout: MAX_EDIT_FILE_BYTES as usize,
             max_stderr: ERRORS_CAP,
         };
-        let out = exec(&self.mgr, &self.lease, &body, ExecInput::None, limits)
-            .await
-            .map_err(|e| e.to_string())?;
+        let out = self.run(&body, limits).await.map_err(|e| e.to_string())?;
         if out.timed_out {
             return Err(format!(
                 "Reading the file on {} took too long, so it was stopped.",
@@ -334,7 +387,7 @@ impl ServerFiles {
     /// Writes `content` to the file at `path`, through the primitive's
     /// staged transfer: the contents never ride a command line.
     pub async fn write_text(&self, path: &str, content: &str) -> Result<(), String> {
-        let Some(file) = inside(&self.workdir, path) else {
+        let Some(file) = self.within(&self.workdir, path) else {
             return Err(self.outside());
         };
         write_remote(&self.mgr, &self.lease, &file, content.as_bytes())
@@ -389,7 +442,9 @@ impl ServerFiles {
     }
 
     async fn try_git_status(&self, path: &str) -> Result<Value, String> {
-        let dir = inside(&self.workdir, path).ok_or_else(|| self.outside())?;
+        let dir = self
+            .within(&self.workdir, path)
+            .ok_or_else(|| self.outside())?;
         let overrides = self.repo_overrides(&dir).await?;
         let git = |args: &[&str]| self.git_in(&dir, args, &overrides);
         let lines = [
@@ -427,13 +482,18 @@ impl ServerFiles {
         file: Option<&str>,
         scope: &str,
     ) -> Result<Value, String> {
-        let dir = inside(&self.workdir, path).ok_or_else(|| self.outside())?;
+        let dir = self
+            .within(&self.workdir, path)
+            .ok_or_else(|| self.outside())?;
         // The file as an absolute path, and relative to `dir` for git,
         // after `--`.
         let target = match file {
             Some(f) => {
-                let abs = inside(&dir, f).ok_or_else(|| self.outside())?;
-                let rel = relative_to(&dir, &abs);
+                let abs = self.within(&dir, f).ok_or_else(|| self.outside())?;
+                let rel = match self.shell {
+                    Shell::Posix => relative_to(&dir, &abs),
+                    Shell::Windows(_) => win::paths::relative_to(&dir, &abs),
+                };
                 Some((f, abs, rel))
             }
             None => None,
@@ -544,11 +604,75 @@ impl ServerFiles {
         }
     }
 
-    /// The git line for `args` run in `dir` (absolute) with `overrides`.
+    /// The git call for `args` run in `dir` (absolute) with `overrides`:
+    /// a [`Self::git_line`], or on Windows a [`Self::git_call_win`].
     fn git_in(&self, dir: &str, args: &[&str], overrides: &[Override]) -> Result<String, String> {
         let mut all = vec!["-C", dir];
         all.extend_from_slice(args);
-        self.git_line(&all, overrides)
+        match self.shell {
+            Shell::Posix => self.git_line(&all, overrides),
+            Shell::Windows(_) => self.git_call_win(&all, overrides),
+        }
+    }
+
+    /// What a server without git is told.
+    fn no_git(&self) -> String {
+        match self.shell {
+            Shell::Posix => format!("git isn't installed on {}.", self.server),
+            Shell::Windows(_) => format!(
+                "Git for Windows isn't installed on {}, so its changes can't show here.",
+                self.server
+            ),
+        }
+    }
+
+    /// [`Self::git_line`]'s sibling on a Windows server: the same
+    /// [`invocation`] and overrides, as a [`win::files::git_call`] of the
+    /// server's `git.exe`. Hooks point at that `git.exe`, a file, so no
+    /// hook can be found below it: never `/dev/null` or `NUL`, which Git
+    /// for Windows resolves against a drive any account may write to.
+    fn git_call_win(&self, args: &[&str], overrides: &[Override]) -> Result<String, String> {
+        let git = self.git.as_deref().ok_or_else(|| self.no_git())?;
+        let overrides = if reads_config_first(Profile::Fleetify, args) {
+            overrides
+        } else {
+            &[]
+        };
+        let call = invocation(Profile::Fleetify, args, overrides);
+        let cant = || {
+            format!(
+                "The repository's git config on {} names a setting Fleetify can't pass on, \
+                 so git didn't run.",
+                self.server
+            )
+        };
+        let mut envs = vec![("GIT_LITERAL_PATHSPECS".to_string(), "1".to_string())];
+        for (name, value) in &call.envs {
+            let name = name
+                .to_str()
+                .filter(|n| {
+                    !n.is_empty()
+                        && n.bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                })
+                .ok_or_else(cant)?;
+            let value = value.to_str().ok_or_else(cant)?;
+            envs.push((name.to_string(), value.to_string()));
+        }
+        let hooks = format!("core.hooksPath={git}");
+        let mut all: Vec<String> = Vec::with_capacity(call.args.len());
+        let mut after_c = false;
+        for arg in &call.args {
+            let arg = if after_c && arg.as_encoded_bytes().starts_with(b"core.hooksPath=") {
+                hooks.clone()
+            } else {
+                arg.to_str().ok_or_else(cant)?.to_string()
+            };
+            after_c = arg == "-c";
+            all.push(arg);
+        }
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        win::files::git_call(git, &all, &envs).ok_or_else(cant)
     }
 
     /// One `sh` simple command for git with `args` (which start with `-C`,
@@ -614,10 +738,13 @@ impl ServerFiles {
             ],
             &[],
         )?;
-        let body = format!(
-            "[ -d {q} ] || exit {NO_FOLDER}\n{read}\n",
-            q = sh_quote(dir)
-        );
+        let body = match self.shell {
+            Shell::Posix => format!(
+                "[ -d {q} ] || exit {NO_FOLDER}\n{read}\n",
+                q = sh_quote(dir)
+            ),
+            Shell::Windows(_) => win::files::git_alone(dir, &read).ok_or_else(|| self.outside())?,
+        };
         let out = self.run_git_body(&body).await?;
         let config_error = |reason: String| {
             let hint = if reason.contains("show-scope") {
@@ -638,7 +765,7 @@ impl ServerFiles {
             // `--get-regexp` exits 1 when nothing matches.
             Some(1) => Ok(Vec::new()),
             Some(NO_FOLDER) => Err(NOT_A_REPO.into()),
-            Some(127) => Err(format!("git isn't installed on {}.", self.server)),
+            Some(127) => Err(self.no_git()),
             status => {
                 let tail = stderr_tail(&String::from_utf8_lossy(&out.stderr));
                 let reason = match (tail.is_empty(), status) {
@@ -653,15 +780,13 @@ impl ServerFiles {
 
     /// Runs the git script `body` in [`GIT_WAIT`] and [`GIT_CAP`]; a
     /// timeout is an error.
-    async fn run_git_body(&self, body: &str) -> Result<super::exec::ExecOutput, String> {
+    async fn run_git_body(&self, body: &str) -> Result<ExecOutput, String> {
         let limits = ExecLimits {
             timeout: GIT_WAIT,
             max_stdout: GIT_CAP,
             max_stderr: ERRORS_CAP,
         };
-        let out = exec(&self.mgr, &self.lease, body, ExecInput::None, limits)
-            .await
-            .map_err(|e| e.to_string())?;
+        let out = self.run(body, limits).await.map_err(|e| e.to_string())?;
         if out.timed_out {
             return Err(format!(
                 "git on {} took too long, so it was stopped.",
@@ -674,7 +799,11 @@ impl ServerFiles {
     /// Runs `lines` in one script in `dir` and gives each one's status and
     /// output, by name.
     async fn run_sections(&self, dir: &str, lines: &[(&str, String)]) -> Result<Sections, String> {
-        let out = self.run_git_body(&sections_script(dir, lines)).await?;
+        let body = match self.shell {
+            Shell::Posix => sections_script(dir, lines),
+            Shell::Windows(_) => win::files::sections(dir, lines).ok_or_else(|| self.outside())?,
+        };
+        let out = self.run_git_body(&body).await?;
         if out.stdout_dropped > 0 {
             return Err(format!(
                 "The changes on {} are larger than 16 MB, so they can't show here.",
@@ -793,10 +922,11 @@ fn parse_sections(out: &[u8]) -> Option<Sections> {
 }
 
 // ── `@` mention search ───────────────────────────────────────────
-// The picker's name search, not a content grep: one `find` walk of the
-// folder, pruned as the local walk is and capped, is kept 30 s per
-// connection and folder, and each keystroke ranks it here with the scorer
-// the local search uses. The query never reaches the server.
+// The picker's name search, not a content grep: one walk of the folder
+// (`find`, or `win::files::walk` on Windows), pruned as the local walk is
+// and capped, is kept 30 s per connection and folder, and each keystroke
+// ranks it here with the scorer the local search uses. The query never
+// reaches the server.
 
 /// One entry of a walk: its path relative to the walked folder, its name.
 struct Walked {
@@ -821,7 +951,7 @@ impl ServerFiles {
     /// the folder `root`, in the local `/fs/search` shape: an empty `q`
     /// lists the first level, folders first. Nothing on any failure.
     pub async fn search(&self, root: &str, q: &str, limit: usize) -> Vec<Value> {
-        let Some(root) = inside(&self.workdir, root) else {
+        let Some(root) = self.within(&self.workdir, root) else {
             return Vec::new();
         };
         if q.is_empty() {
@@ -845,7 +975,7 @@ impl ServerFiles {
                 rel_lower,
                 value: json!({
                     "name": entry.name,
-                    "path": join(&root, &entry.rel),
+                    "path": self.join_in(&root, &entry.rel),
                     "relative": entry.rel,
                     "type": if entry.is_dir { "folder" } else { "file" },
                 }),
@@ -860,7 +990,7 @@ impl ServerFiles {
     /// The first level of `root` (absolute) for an empty query: folders,
     /// then files, each by name, at most `limit`.
     async fn first_level(&self, root: &str, limit: usize) -> Vec<Value> {
-        let Ok(Some(entries)) = self.posix_list(root).await else {
+        let Ok(Some(entries)) = self.dir_entries(root).await else {
             return Vec::new();
         };
         let mut entries: Vec<(bool, String, Value)> = entries
@@ -873,7 +1003,7 @@ impl ServerFiles {
                 let is_file = entry.get("type")?.as_str()? == "file";
                 let value = json!({
                     "name": name,
-                    "path": join(root, &name),
+                    "path": self.join_in(root, &name),
                     "relative": name,
                     "type": if is_file { "file" } else { "folder" },
                 });
@@ -901,15 +1031,11 @@ impl ServerFiles {
             max_stdout: WALK_CAP,
             max_stderr: ERRORS_CAP,
         };
-        let out = exec(
-            &self.mgr,
-            &self.lease,
-            &posix_walk(root),
-            ExecInput::None,
-            limits,
-        )
-        .await
-        .ok()?;
+        let body = match self.shell {
+            Shell::Posix => posix_walk(root),
+            Shell::Windows(_) => win::files::walk(root, WALK_BUDGET, SEARCH_SKIP_DIRS)?,
+        };
+        let out = self.run(&body, limits).await.ok()?;
         if out.timed_out || out.status != Some(0) {
             return None;
         }
