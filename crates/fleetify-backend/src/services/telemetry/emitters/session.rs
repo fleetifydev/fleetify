@@ -99,7 +99,25 @@ pub async fn emit_activity(
     .await
 }
 
-pub async fn emit_heartbeat(occurred_at: DateTime<Utc>) -> Result<()> {
+/// A session open in the app, as the heartbeat lists it: its random id
+/// and its status, nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OpenSession {
+    pub local_session_id: String,
+    pub status: String,
+}
+
+/// `open_sessions`, when known, lists every session open in the app right
+/// now. The cloud keeps the dashboard's sessions for this device to exactly
+/// these, so a session archived or deleted leaves the dashboard within a
+/// heartbeat, with no `session_stop` needed, and one a crash cut off shows
+/// the status the next start set (`idle`) instead of running. `None`
+/// (the list couldn't be read) leaves the field out, and the cloud keeps
+/// what it has; an empty list means no session is open.
+pub async fn emit_heartbeat(
+    occurred_at: DateTime<Utc>,
+    open_sessions: Option<&[OpenSession]>,
+) -> Result<()> {
     // The model catalog this device is actually serving. A staged rollout can't
     // be operated blind — without a version distribution across the fleet you
     // can't tell a release that reached 5% of devices from one that reached
@@ -108,7 +126,7 @@ pub async fn emit_heartbeat(occurred_at: DateTime<Utc>) -> Result<()> {
     // first-run), which is itself the signal "this device has never reached the
     // catalog". Carries no content — just an identity the cloud published.
     let catalog = crate::services::model_catalog::active_catalog_version().await;
-    enqueue_payload(json!({
+    let mut payload = json!({
         "kind": "device_heartbeat",
         "occurred_at": iso_utc(occurred_at),
         "catalog_commit": catalog.commit,
@@ -123,8 +141,14 @@ pub async fn emit_heartbeat(occurred_at: DateTime<Utc>) -> Result<()> {
         // Never the hostname: it often carries the owner's name.
         "app_version": env!("CARGO_PKG_VERSION"),
         "platform": platform_tag(),
-    }))
-    .await
+    });
+    if let Some(open) = open_sessions {
+        payload
+            .as_object_mut()
+            .expect("payload constructed via json!({...}) is always an object")
+            .insert("open_sessions".into(), json!(open));
+    }
+    enqueue_payload(payload).await
 }
 
 /// The OS as dashboard sync reports it, with the same tags `app_started`

@@ -73,7 +73,7 @@ leaves the machine:
 | `cost` | An agent turn reports its usage | `local_session_id`, `model`, `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cost_usd`, `occurred_at`, and `routing_decision_id` when Fleet routed the turn |
 | `status_change` | A session changes state | `local_session_id`, `status` (`running`, `idle`, `error` or `stopped`), `occurred_at` |
 | `activity` | An agent finishes a tool call | `local_session_id`, `activity_kind`, `occurred_at` |
-| `device_heartbeat` | Every 60 seconds | `occurred_at`, `app_version`, `platform`, `catalog_commit`, `catalog_tag`, `catalog_bucket` |
+| `device_heartbeat` | Every 60 seconds | `occurred_at`, `app_version`, `platform`, `catalog_commit`, `catalog_tag`, `catalog_bucket`, `open_sessions` |
 
 Each event also carries its `kind`, and goes out as
 `{ "v": 1, "type": "event", "id": "<random UUID>", "payload": { … } }`.
@@ -98,6 +98,14 @@ What the fields hold:
   action) are never sent.
 - **`tool`** and **`model`**: the agent or provider (`claude-code`,
   `openai`, …) and the model id.
+- **`open_sessions`**: the sessions open in Fleetify right now (not
+  archived), up to 500, most recently used first, each as its
+  `local_session_id` and `status` and nothing else. The dashboard keeps
+  this device's session list to exactly these, so an archived session
+  leaves it within a minute. A session a crash cut off stays on it, with
+  the status Fleetify sets at its next start (`idle`). Terminal sessions
+  you haven't brought into Fleetify are left out, as they are from every
+  other event.
 - **Token and cost fields**: the counts the provider reported, and the
   cost in US dollars as a string with six decimals.
 - **`local_session_id`**, **`routing_decision_id`**: random ids Fleetify
