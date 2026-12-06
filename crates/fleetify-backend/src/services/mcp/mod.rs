@@ -5,6 +5,7 @@ pub mod auth;
 pub mod elicitation;
 pub mod gateway;
 pub mod oauth_discovery;
+pub mod options;
 pub mod prober;
 pub mod providers;
 pub mod registry;

@@ -122,6 +122,8 @@ pub async fn execute(
             );
         }
         Disposition::AutoAllow => {}
+        // An MCP tool the user set to run without asking.
+        Disposition::Ask if crate::agentic::mcp_tools::auto_approved(&call.name) => {}
         Disposition::Ask => {
             let allowed = gate.ask(&call.id, &call.name, &call.input).await;
             if !allowed {

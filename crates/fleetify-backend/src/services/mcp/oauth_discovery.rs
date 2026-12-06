@@ -190,6 +190,12 @@ async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value> {
     json_capped(resp).await
 }
 
+/// The authorization-server metadata at `url` itself (a user-given
+/// metadata URL, not a base to append a well-known path to).
+pub async fn metadata_at(url: &str) -> Result<Value> {
+    get_json(&oauth_client(), url).await
+}
+
 /// RFC 8414: try `/.well-known/oauth-authorization-server`, then fall back to
 /// `/.well-known/openid-configuration`.
 async fn fetch_as_metadata(client: &reqwest::Client, as_url: &str) -> Result<Value> {

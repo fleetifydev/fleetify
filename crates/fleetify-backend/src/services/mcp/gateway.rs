@@ -20,12 +20,20 @@ use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
 
-use super::{auth, providers, registry, spawn_config};
+use super::{auth, options, providers, registry, spawn_config};
 use crate::services::internal_auth;
 
-/// Server-config keys only Fleetify reads, never passed to an agent:
-/// `auth` (a built-in provider's sign-in), `description`, `gateway`.
-const FLEET_ONLY_KEYS: [&str; 3] = ["auth", "description", "gateway"];
+/// Server-config keys only Fleetify reads, never passed to an agent: `auth`
+/// (a built-in provider's sign-in), `description`, `gateway`, and the
+/// options in [`options`].
+const FLEET_ONLY_KEYS: [&str; 6] = [
+    "auth",
+    "description",
+    "gateway",
+    "headersHelper",
+    "disabled",
+    "autoApprove",
+];
 
 /// What a session's token signs, before the session id.
 const TOKEN_CONTEXT: &str = "fleet-mcp-gateway:";
@@ -93,8 +101,10 @@ pub fn reroute(map: BTreeMap<String, Value>, session_id: &str) -> BTreeMap<Strin
     map.into_iter()
         .map(|(name, mut cfg)| {
             if !routes_through_gateway(&name, &cfg) {
-                // Keys only Fleetify reads stay here: an agent's config
-                // parser may refuse a key it doesn't know.
+                // `${VAR}` in a server the user added; then keys only
+                // Fleetify reads stay here: an agent's config parser may
+                // refuse a key it doesn't know.
+                options::expand_env(&name, &mut cfg);
                 if let Some(obj) = cfg.as_object_mut() {
                     for key in FLEET_ONLY_KEYS {
                         obj.remove(key);
@@ -122,7 +132,9 @@ pub fn upstream_config(name: &str) -> Option<Value> {
     if !routes_through_gateway(name, &cfg) {
         return None;
     }
-    if crate::services::extensions::plugins::state::disabled_mcp_names().contains(name) {
+    if options::is_disabled(&cfg)
+        || crate::services::extensions::plugins::state::disabled_mcp_names().contains(name)
+    {
         return None;
     }
     Some(cfg)
@@ -159,7 +171,20 @@ pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
         (Some(_), None) => cfg.clone(),
         (None, _) => {
             auth::ensure_fresh(server).await;
-            spawn_config::splice_for_probe(server, cfg)
+            let mut cred = spawn_config::splice_for_probe(server, cfg);
+            options::expand_env(server, &mut cred);
+            if let Some(extra) = options::helper_headers(server, cfg).await {
+                if let Some(obj) = cred.as_object_mut() {
+                    let mut headers = obj
+                        .get("headers")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
+                    headers.extend(extra);
+                    obj.insert("headers".into(), Value::Object(headers));
+                }
+            }
+            cred
         }
     }
 }
