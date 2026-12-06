@@ -20,6 +20,13 @@
  * the folder listed, and the session's own folder is untouched. On a
  * Windows client, or a server whose probe says Windows, run is off, saying
  * why, and attach is the choice.
+ *
+ * Locked to one server (`serverId`), it browses that server from its
+ * default folder, with no server list and no way back to one; a server no
+ * longer saved says so. `only` offers one mode with no switch: for run, a
+ * reason run is off is shown and nothing can be picked. `pickLabel` names
+ * the footer's button. The spawn card uses this form for a folder on the
+ * server an agent is spawned onto.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, KeyRound, Loader2, Settings } from "lucide-react";
@@ -63,7 +70,14 @@ function liveState(id: string): ConnState | undefined {
 const openSettings = () =>
   window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Remote" } }));
 
-export function RemoteSshPanel({ onPick, attachRefusal = null, runRefusal = null }: {
+export function RemoteSshPanel({
+  onPick,
+  attachRefusal = null,
+  runRefusal = null,
+  serverId = null,
+  only,
+  pickLabel,
+}: {
   /** A folder picked on a server: to run the session there (`run`), or to
    *  attach the server with (`attach`). The caller closes the picker; a
    *  rejection's message is shown here. */
@@ -72,6 +86,12 @@ export function RemoteSshPanel({ onPick, attachRefusal = null, runRefusal = null
   attachRefusal?: string | null;
   /** Why this session can't run on a server; null when it can. */
   runRefusal?: string | null;
+  /** Browse only this server, with no server list and no way back to one. */
+  serverId?: string | null;
+  /** Offer only this mode, with no footer switch. */
+  only?: DefaultMode;
+  /** The footer button's text. */
+  pickLabel?: string;
 }) {
   const connections = useRemoteStore((s) => s.connections);
   const states = useRemoteStore((s) => s.states);
@@ -121,12 +141,31 @@ export function RemoteSshPanel({ onPick, attachRefusal = null, runRefusal = null
     }
   }, []);
 
+  // Locked to one server: browse it from its default folder.
+  useEffect(() => {
+    if (serverId) void browse({ id: serverId, path: null });
+  }, [serverId, browse]);
+
   const backToServers = () => {
     latest.current += 1;
     setBrowsing(null);
   };
 
   const server = browsing && connections.find((c) => c.id === browsing.id);
+
+  if (serverId && (!browsing || !server)) {
+    if (loaded && !connections.some((c) => c.id === serverId)) {
+      return (
+        <Note>
+          {"That server isn't saved any more."}
+          <NoteButton onClick={openSettings}>Manage servers…</NoteButton>
+        </Note>
+      );
+    }
+    return loadError && connections.length === 0
+      ? <Note error>{`Couldn't load your servers: ${loadError}`}<NoteButton onClick={load}>Retry</NoteButton></Note>
+      : <Note>Loading servers…</Note>;
+  }
 
   if (!browsing || !server) {
     if (connections.length === 0) {
@@ -178,8 +217,8 @@ export function RemoteSshPanel({ onPick, attachRefusal = null, runRefusal = null
   const { listing, status } = browsing;
   const runOff = platformRefusal(probes[server.id] ?? server.probe, server.name);
   const mode: DefaultMode =
-    runOff !== null ? "attach" : picked?.id === server.id ? picked.mode : server.default_mode;
-  const refusal = mode === "run" ? runRefusal : attachRefusal;
+    only ?? (runOff !== null ? "attach" : picked?.id === server.id ? picked.mode : server.default_mode);
+  const refusal = only === "run" && runOff !== null ? runOff : mode === "run" ? runRefusal : attachRefusal;
   const canPick = !!listing && !status && !picking && refusal === null;
   const pick = async () => {
     if (!canPick) return;
@@ -200,16 +239,18 @@ export function RemoteSshPanel({ onPick, attachRefusal = null, runRefusal = null
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", borderBottom: "1px solid var(--c-brd)" }}>
-        <button
-          type="button"
-          aria-label="Back to servers"
-          title="Back to servers"
-          onClick={backToServers}
-          {...rowHandlers}
-          style={{ display: "flex", padding: 3, background: "transparent", border: "none", outline: "none", borderRadius: 4, cursor: "pointer", color: "var(--c-dim)" }}
-        >
-          <ArrowLeft size={12} aria-hidden />
-        </button>
+        {!serverId && (
+          <button
+            type="button"
+            aria-label="Back to servers"
+            title="Back to servers"
+            onClick={backToServers}
+            {...rowHandlers}
+            style={{ display: "flex", padding: 3, background: "transparent", border: "none", outline: "none", borderRadius: 4, cursor: "pointer", color: "var(--c-dim)" }}
+          >
+            <ArrowLeft size={12} aria-hidden />
+          </button>
+        )}
         <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {server.name}
         </span>
@@ -230,8 +271,9 @@ export function RemoteSshPanel({ onPick, attachRefusal = null, runRefusal = null
         <Note error>
           {status.message}
           <NoteButton onClick={() => void browse(status.step)}>Retry</NoteButton>
-          {/* Nothing listed to stay on: the way out is back. */}
-          {!listing && <NoteButton onClick={backToServers}>Back to servers</NoteButton>}
+          {/* Nothing listed to stay on: the way out is back, unless the
+              panel is locked to this server. */}
+          {!listing && !serverId && <NoteButton onClick={backToServers}>Back to servers</NoteButton>}
         </Note>
       )}
       {listing && (
@@ -251,13 +293,17 @@ export function RemoteSshPanel({ onPick, attachRefusal = null, runRefusal = null
           padding: "7px 10px", borderTop: "1px solid var(--c-brd)",
         }}
       >
-        <Choice<DefaultMode>
-          label="This session"
-          options={footerModes(runOff)}
-          value={mode}
-          onChange={(next) => setPicked({ id: server.id, mode: next })}
-          inline
-        />
+        {only ? (
+          refusal && <span style={{ fontSize: 11, color: "var(--c-dim)", lineHeight: 1.5 }}>{refusal}</span>
+        ) : (
+          <Choice<DefaultMode>
+            label="This session"
+            options={footerModes(runOff)}
+            value={mode}
+            onChange={(next) => setPicked({ id: server.id, mode: next })}
+            inline
+          />
+        )}
         {/* The title is on the wrapper too: a disabled button may not get
             the hover that shows it. */}
         <span title={refusal ?? undefined} style={{ marginLeft: "auto" }}>
@@ -273,7 +319,7 @@ export function RemoteSshPanel({ onPick, attachRefusal = null, runRefusal = null
               whiteSpace: "nowrap",
             }}
           >
-            {mode === "run" ? "Run in this folder" : "Attach this folder"}
+            {pickLabel ?? (mode === "run" ? "Run in this folder" : "Attach this folder")}
           </button>
         </span>
       </div>

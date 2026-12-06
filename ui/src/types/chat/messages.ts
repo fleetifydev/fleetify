@@ -97,6 +97,11 @@ export interface SpawnSpecDraft {
   requested_by?: string | null;
   /** The user chose "Create anyway" on a card the clamp refused. */
   override_clamp?: boolean;
+  /** A saved server: its id, or its name as Fleet wrote it. */
+  server?: string | null;
+  /** `run` (the agent runs on the server) or `attach` (it runs here with
+   *  the server's tools); set with `server`. */
+  mode?: "run" | "attach" | null;
 }
 
 export interface SpawnGap {

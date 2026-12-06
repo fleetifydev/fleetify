@@ -1,8 +1,13 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { SpawnFormBlock, SpawnSpecDraft } from "@/types/chat";
+import { pillFor } from "@/components/remote/status";
 import { spawnSession } from "@/lib/api";
+import type { ProbeResult, RemoteConnectionView } from "@/lib/remote-api";
+import { platformRefusal } from "@/lib/remote-run";
 import { useAppStore } from "@/stores/app-store";
+import { useRemoteStore } from "@/stores/remote-store";
 import { PermissionDetail } from "./permission-detail";
+import { RemoteSshPanel } from "./remote-ssh-panel";
 
 const MONO = "'SF Mono','Menlo','Monaco','Consolas',monospace";
 
@@ -29,10 +34,32 @@ const FIELD: CSSProperties = {
   boxSizing: "border-box",
 };
 
+/** A candidate chip: a project folder, or a saved server. */
+const CHIP: CSSProperties = {
+  fontSize: 11,
+  padding: "3px 8px",
+  borderRadius: 999,
+  background: "var(--c-srf)",
+  color: "var(--c-med)",
+  border: "1px solid var(--c-brd)",
+  cursor: "pointer",
+};
+
+const openRemoteSettings = () =>
+  window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Remote" } }));
+
+/** The mode a spawn onto `c` takes when it names none: attach where run is
+ *  off (a Windows client or server), else the server's default. */
+function serverDefaultMode(c: RemoteConnectionView, probes: Record<string, ProbeResult>) {
+  return platformRefusal(probes[c.id] ?? c.probe, c.name) ? "attach" : c.default_mode;
+}
+
 /** Inline spawn card rendered in the staff transcript from a `spawn_form`
  *  block. Spawning is fully automatic — the backend auto-fills provider,
- *  model, permission mode, and the first task — so the ONLY pending state
- *  is a missing project folder: a minimal picker (folder + Cancel/Create).
+ *  model, permission mode, and the first task — so the pending states are
+ *  what it couldn't pin: a saved server the spawn named (chips of the
+ *  user's servers), or a folder. The folder is on the server for an agent
+ *  that runs there (that server's folder browser), else on this machine.
  *  Once created, a compact result card. Create POSTs the completed spec to
  *  /api/sessions/spawn (the backend re-resolves human-ish edits). */
 export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
@@ -52,7 +79,39 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
   const projectCandidates =
     block.gaps.find((g) => g.field === "project_path")?.candidates ?? [];
 
-  const canCreate = !!d.project_path?.trim() && status !== "creating";
+  // The saved server the spawn names: by id, else by name ignoring case.
+  const connections = useRemoteStore((s) => s.connections);
+  const states = useRemoteStore((s) => s.states);
+  const probes = useRemoteStore((s) => s.probes);
+  const serverGap = block.gaps.find((g) => g.field === "server");
+  const byName = (name: string) =>
+    connections.find((c) => c.name.toLowerCase() === name.toLowerCase());
+  const wanted = d.server?.trim() || null;
+  const conn = wanted ? connections.find((c) => c.id === wanted) ?? byName(wanted) : undefined;
+  const needServer = !!serverGap && !conn;
+  const serverName = conn?.name ?? wanted;
+  const serverMode = d.mode ?? (conn ? serverDefaultMode(conn, probes) : null);
+  /** Where the agent goes: on the server (run), here with it (attach), or
+   *  here alone (null). */
+  const placement = serverName && !needServer ? serverMode : null;
+  // The servers to pick from: the gap's, else the ones saved since.
+  const serverChoices = serverGap?.candidates.length
+    ? serverGap.candidates
+    : connections.map((c) => c.name);
+
+  // A card about a server reads the saved servers once, for their names,
+  // modes and states.
+  const wantsServers = !!block.draft?.server || !!serverGap;
+  useEffect(() => {
+    if (wantsServers) useRemoteStore.getState().refresh().catch(() => {});
+  }, [wantsServers]);
+
+  function pickServer(name: string) {
+    const c = connections.find((x) => x.name === name) ?? byName(name);
+    set({ server: c?.id ?? name, mode: d.mode ?? (c ? serverDefaultMode(c, probes) : null) });
+  }
+
+  const canCreate = !!d.project_path?.trim() && !needServer && status !== "creating";
 
   async function pickFolder() {
     const w = window as unknown as {
@@ -70,7 +129,8 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
     try {
       const s = await spawnSession({
         ...d,
-        use_worktree: !!d.use_worktree,
+        use_worktree: placement === "run" ? false : !!d.use_worktree,
+        ...(placement ? { server: conn?.id ?? d.server, mode: placement } : {}),
         ...(refused ? { override_clamp: true } : {}),
       });
       setCreatedId(s.id as string);
@@ -106,7 +166,9 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
         <span>
           Created agent{" "}
           <span style={{ color: "var(--c-high)", fontWeight: 500 }}>{d.title || "Agent"}</span>
+          {placement === "run" ? <span style={{ color: "var(--c-dim)" }}> · on {serverName}</span> : null}
           {d.project_path ? <span style={{ color: "var(--c-dim)" }}> · {d.project_path}</span> : null}
+          {placement === "attach" ? <span style={{ color: "var(--c-dim)" }}> · with {serverName}</span> : null}
         </span>
         {createdId && (
           <button
@@ -132,8 +194,22 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
     );
   }
 
-  // ── Folder picker — the only pending state ──
+  // ── Pending: a server to pick, or a folder (on the server for run) ──
   const taskPreview = (d.first_task ?? "").trim();
+  const header = needServer
+    ? "Create agent — pick a server"
+    : placement === "run"
+      ? `Create agent — pick a folder on ${serverName}`
+      : "Create agent — pick a folder";
+  const projectChips = projectCandidates.length > 0 && !d.project_path && (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+      {projectCandidates.map((c) => (
+        <button key={c} onClick={() => set({ project_path: c })} style={CHIP}>
+          {c.split(/[\\/]/).pop()}
+        </button>
+      ))}
+    </div>
+  );
   return (
     <div style={{ animation: "permCardIn 0.18s cubic-bezier(0.22,1,0.36,1) both" }}>
       <style>{`@keyframes permCardIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}`}</style>
@@ -149,7 +225,7 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
               fontWeight: 600,
             }}
           >
-            Create agent — pick a folder
+            {header}
           </div>
 
           {/* Context line: which agent this folder is for. Everything else
@@ -157,6 +233,7 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
           <div style={{ fontSize: 12, color: "#c4c4c4", lineHeight: 1.5 }}>
             {d.title || "Agent"} · {d.tool || "auto provider"} · in{" "}
             <span style={{ fontFamily: MONO, color: refused ? "#e0706a" : "#c4c4c4" }}>{mode}</span> mode
+            {placement === "run" ? ` · on ${serverName}` : placement === "attach" ? ` · with ${serverName}` : null}
             {taskPreview && !refused ? (
               <span style={{ color: "#6a6a6a" }}>
                 {" — "}
@@ -176,6 +253,9 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
                 <div>template: {d.agent_template || "none"}</div>
                 <div>mode: {mode}</div>
                 {d.effort ? <div>effort: {d.effort}</div> : null}
+                {placement ? (
+                  <div>server: {serverName} · {placement === "run" ? "run on server" : "attached"}</div>
+                ) : null}
                 <div>folder: {d.project_path || "not picked yet"}</div>
               </div>
               <div style={{ fontSize: 11, color: "#a8a8a8", fontWeight: 600 }}>First task</div>
@@ -183,38 +263,68 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
             </div>
           )}
 
-          <button
-            onClick={pickFolder}
-            style={{
-              ...FIELD,
-              textAlign: "left",
-              cursor: "pointer",
-              color: d.project_path ? "#ececec" : "#7a7a7a",
-              borderColor: d.project_path ? "rgba(255,255,255,0.10)" : "#7C6AF7",
-            }}
-          >
-            {d.project_path || "Pick a folder…"}
-          </button>
-          {projectCandidates.length > 0 && !d.project_path && (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {projectCandidates.map((c) => (
-                <button
-                  key={c}
-                  onClick={() => set({ project_path: c })}
-                  style={{
-                    fontSize: 11,
-                    padding: "3px 8px",
-                    borderRadius: 999,
-                    background: "var(--c-srf)",
-                    color: "var(--c-med)",
-                    border: "1px solid var(--c-brd)",
-                    cursor: "pointer",
-                  }}
-                >
-                  {c.split(/[\\/]/).pop()}
+          {needServer ? (
+            serverChoices.length > 0 ? (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {serverChoices.map((name) => {
+                  const c = byName(name);
+                  return (
+                    <button
+                      key={name}
+                      title={c ? pillFor(states[c.id] ?? c.state).label : undefined}
+                      onClick={() => pickServer(name)}
+                      style={CHIP}
+                    >
+                      {name}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, fontSize: 12, color: "#c4c4c4" }}>
+                You have no saved servers.
+                <button onClick={openRemoteSettings} style={CHIP}>
+                  Manage servers…
                 </button>
-              ))}
-            </div>
+              </div>
+            )
+          ) : placement === "run" ? (
+            d.project_path ? (
+              <button
+                onClick={() => set({ project_path: null })}
+                style={{ ...FIELD, textAlign: "left", cursor: "pointer", color: "#ececec" }}
+              >
+                {d.project_path}
+              </button>
+            ) : (
+              <>
+                <div style={{ border: "1px solid rgba(255,255,255,0.10)", borderRadius: 7, overflow: "hidden" }}>
+                  <RemoteSshPanel
+                    serverId={conn?.id ?? d.server}
+                    only="run"
+                    pickLabel="Use this folder"
+                    onPick={({ path }) => set({ project_path: path, mode: "run" })}
+                  />
+                </div>
+                {projectChips}
+              </>
+            )
+          ) : (
+            <>
+              <button
+                onClick={pickFolder}
+                style={{
+                  ...FIELD,
+                  textAlign: "left",
+                  cursor: "pointer",
+                  color: d.project_path ? "#ececec" : "#7a7a7a",
+                  borderColor: d.project_path ? "rgba(255,255,255,0.10)" : "#7C6AF7",
+                }}
+              >
+                {d.project_path || "Pick a folder…"}
+              </button>
+              {projectChips}
+            </>
           )}
 
           {error && <div style={{ fontSize: 11.5, color: "#e0706a" }}>{error}</div>}
