@@ -101,8 +101,9 @@ What the fields hold:
 - **`open_sessions`**: the sessions open in Fleetify right now (not
   archived), up to 500, most recently used first, each as its
   `local_session_id` and `status` and nothing else. The dashboard keeps
-  this device's session list to exactly these, so an archived session,
-  or one a crash cut off, leaves it within a minute. Terminal sessions
+  this device's session list to exactly these, so an archived session
+  leaves it within a minute. A session a crash cut off stays on it, with
+  the status Fleetify sets at its next start (`idle`). Terminal sessions
   you haven't brought into Fleetify are left out, as they are from every
   other event.
 - **Token and cost fields**: the counts the provider reported, and the

@@ -109,8 +109,9 @@ pub struct OpenSession {
 
 /// `open_sessions`, when known, lists every session open in the app right
 /// now. The cloud keeps the dashboard's sessions for this device to exactly
-/// these, so a session archived, deleted or cut off by a crash leaves the
-/// dashboard within a heartbeat, with no `session_stop` needed. `None`
+/// these, so a session archived or deleted leaves the dashboard within a
+/// heartbeat, with no `session_stop` needed, and one a crash cut off shows
+/// the status the next start set (`idle`) instead of running. `None`
 /// (the list couldn't be read) leaves the field out, and the cloud keeps
 /// what it has; an empty list means no session is open.
 pub async fn emit_heartbeat(
