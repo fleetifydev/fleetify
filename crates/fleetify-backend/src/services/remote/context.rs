@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 
 use super::attachments::{AttachedServer, AttachmentView};
 use super::model::Policy;
-use super::probe::ProbeResult;
+use super::probe::{Platform, ProbeResult};
 use super::ssh_cmd::SshDest;
 
 /// The block telling the agent about `servers`, described with what
@@ -24,9 +24,10 @@ use super::ssh_cmd::SshDest;
 /// Your own tools (Bash, Read, Edit, …) act on this computer. To act on a server, use its server_<name> tools, e.g. server_staging__run_command.
 /// ```
 ///
-/// A part that isn't known (no probe, no folder) is left out. For a
-/// session that runs on a server, `run_server` names it: the agent's own
-/// tools act there, not on this computer.
+/// A part that isn't known (no probe, no folder) is left out; a Windows
+/// server's part list says "PowerShell" after its system. For a session
+/// that runs on a server, `run_server` names it: the agent's own tools act
+/// there, not on this computer.
 pub fn attached_servers_block(
     servers: &[AttachedServer],
     probes: &HashMap<String, ProbeResult>,
@@ -48,6 +49,9 @@ pub fn attached_servers_block(
             .filter(|s| !s.is_empty())
         {
             parts.push(system);
+        }
+        if probe.is_some_and(is_windows) {
+            parts.push("PowerShell".to_owned());
         }
         if let Some(dir) = server
             .workdir
@@ -90,7 +94,8 @@ pub fn attached_servers_block(
 /// System: Linux x86_64.
 /// ```
 ///
-/// The system line is left out when `probe` doesn't know it.
+/// The system line is left out when `probe` doesn't know it. A Windows
+/// server adds a line saying commands run in Windows PowerShell 5.1.
 pub fn run_server_block(server: &AttachedServer, probe: Option<&ProbeResult>) -> String {
     let workdir = server
         .workdir
@@ -107,7 +112,15 @@ pub fn run_server_block(server: &AttachedServer, probe: Option<&ProbeResult>) ->
     {
         let _ = write!(out, "\nSystem: {system}.");
     }
+    if probe.is_some_and(is_windows) {
+        out.push_str("\nCommands run in Windows PowerShell 5.1.");
+    }
     out
+}
+
+/// Whether `probe` found a Windows server.
+fn is_windows(probe: &ProbeResult) -> bool {
+    probe.platform == Platform::Windows
 }
 
 /// A server's policy as Settings → Remote names it, in lowercase.

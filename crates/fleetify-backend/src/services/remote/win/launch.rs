@@ -20,6 +20,8 @@
 //! nesting) records `job=0`; the kill script then also runs `taskkill /T`
 //! on the body, and the watchdog terminates the body alone.
 
+use std::fmt::Write as _;
+
 use sha2::{Digest, Sha256};
 
 use super::{body_command, plain_name, ps_str, BIN_DIR, BODY_PRELUDE, PRELUDE, RUN_DIR};
@@ -348,7 +350,10 @@ public static class FleetifyLaunch {
 /// memory. Its output is discarded. Needs [`PRELUDE`].
 pub fn loader() -> String {
     let hash = Sha256::digest(LAUNCHER_CS.as_bytes());
-    let hex: String = hash.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let mut hex = String::with_capacity(12);
+    for b in hash.iter().take(6) {
+        let _ = write!(hex, "{b:02x}");
+    }
     let source = ps_str(LAUNCHER_CS).unwrap_or_default();
     LOADER
         .replace("{bin}", BIN_DIR)

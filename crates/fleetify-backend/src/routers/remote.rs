@@ -24,6 +24,7 @@ use crate::services::remote::errors::{stderr_tail, ErrorKind, RemoteError};
 use crate::services::remote::model::{
     alias_re, ConnKind, ConnectionInput, ConnectionPatch, RemoteConnection, BAD_PORT,
 };
+use crate::services::remote::platform::{shell_of, Shell};
 use crate::services::remote::probe::{Platform, ProbeResult};
 use crate::services::remote::profiles::{self, RemoteSupport};
 use crate::services::remote::run_target;
@@ -31,6 +32,7 @@ use crate::services::remote::ssh_cmd::{sh_quote, SshDest};
 use crate::services::remote::ssh_config::{config_hosts, ConfigHost};
 use crate::services::remote::state::ConnState;
 use crate::services::remote::store::{self, DeleteOutcome, LegacyHost, StoreError};
+use crate::services::remote::win;
 
 pub use super::remote_live::ws_router;
 
@@ -365,12 +367,16 @@ async fn probe(
 struct ListDirBody {
     #[serde(default)]
     path: Option<String>,
+    /// On a Windows server, list its drives instead ("This PC").
+    #[serde(default)]
+    drives: bool,
 }
 
 /// `POST /api/remote/connections/{id}/list-dir`: a folder on the server,
 /// folders first. Without a path, the server's default folder, else the
 /// home folder. `path` in the reply is the folder listed, as the server
-/// names it.
+/// names it (empty for a Windows server's drives), and `platform` says
+/// whose paths they are: `posix` or `windows`.
 async fn list_dir(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,
@@ -385,13 +391,29 @@ async fn list_dir(
         .or_else(|| conn.default_path.clone())
         .unwrap_or_else(|| "~".to_owned());
     let lease = st.remote.lease(&conn, true).await?;
-    let script = format!(
-        "{}\nprintf '{CWD_MARK}%s\\n' \"$PWD\"\n",
-        super::list_dir_script(&cd_target(&path))
-    );
+    let shell = shell_of(&st.remote, &lease).await?;
+    let (cmd, script, platform) = match shell {
+        Shell::Posix => {
+            let script = format!(
+                "{}\nprintf '{CWD_MARK}%s\\n' \"$PWD\"\n",
+                super::list_dir_script(&cd_target(&path))
+            );
+            ("sh -s".to_owned(), script, "posix")
+        }
+        Shell::Windows(login) => {
+            let script = win::tools::list_dir_route(Some(&path), body.drives).ok_or_else(|| {
+                RemoteError::Ssh {
+                    kind: ErrorKind::Other,
+                    message: format!("Couldn't open {path}."),
+                    detail: String::new(),
+                }
+            })?;
+            (win::stdin_line(login), script, "windows")
+        }
+    };
     let out = st
         .remote
-        .run(&lease, "sh -s", Some(script.into_bytes()), LIST_DIR_LIMIT)
+        .run(&lease, &cmd, Some(script.into_bytes()), LIST_DIR_LIMIT)
         .await?;
     if out.ssh_failed() {
         let label = SshDest::from_connection(&conn).label();
@@ -407,9 +429,16 @@ async fn list_dir(
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let (cwd, listing) = split_listing(&stdout);
-    let listed = cwd.map_or(path, str::to_owned);
+    let drives = body.drives && platform == "windows";
+    let listed = if drives {
+        String::new()
+    } else {
+        cwd.map_or(path, str::to_owned)
+    };
     let entries = super::parse_dir_listing(listing);
-    Ok(Json(json!({ "path": listed, "entries": entries })))
+    Ok(Json(
+        json!({ "path": listed, "entries": entries, "platform": platform }),
+    ))
 }
 
 /// The listing script's output split into the folder it listed and the
@@ -997,7 +1026,10 @@ pub(super) mod tests {
                 State(st.clone()),
                 me(),
                 Path(bad.id.clone()),
-                Json(ListDirBody { path: None }),
+                Json(ListDirBody {
+                    path: None,
+                    drives: false,
+                }),
             )
             .await
             .into_response(),
@@ -1044,6 +1076,7 @@ pub(super) mod tests {
         let list_at = |path: Option<&str>| {
             let body = ListDirBody {
                 path: path.map(str::to_owned),
+                drives: false,
             };
             list_dir(State(st.clone()), me(), Path(c.id.clone()), Json(body))
         };
@@ -1091,6 +1124,7 @@ pub(super) mod tests {
         let list_at = |path: &str| {
             let body = ListDirBody {
                 path: Some(path.to_owned()),
+                drives: false,
             };
             list_dir(State(st.clone()), me(), Path(c.id.clone()), Json(body))
         };

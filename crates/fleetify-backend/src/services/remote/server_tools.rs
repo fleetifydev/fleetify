@@ -8,6 +8,10 @@
 //! else in the attachment's folder, or the home when it has none.
 //! `upload` and `download` move one file between the server and the
 //! session's local folder, which contains the local path.
+//!
+//! On a Windows server the tools run PowerShell bodies
+//! ([`super::win::tools`]), and paths are resolved here, against the home
+//! the probe found, so every path a script gets is absolute.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -18,12 +22,14 @@ use serde_json::{json, Value};
 use super::attachments::AttachedServer;
 use super::errors::stderr_tail;
 use super::exec::{
-    exec, read_remote, write_remote, ExecInput, ExecLimits, ExecOutput, TRANSFER_CAP,
+    exec, exec_windows, read_remote, write_remote, ExecInput, ExecLimits, ExecOutput, TRANSFER_CAP,
 };
 use super::manager::{Lease, RemoteManager};
 use super::model::is_absolute_remote_path;
-use super::probe::ProbeResult;
+use super::platform::{shell_of, Shell};
+use super::probe::{Platform, ProbeResult};
 use super::ssh_cmd::{sh_quote, SshDest};
+use super::win::{self, paths as win_paths};
 use crate::agentic::executor::{
     apply_edit, cap_output, edited_text, number_lines, render_output, Captured, MAX_TOOL_OUTPUT,
     NOISE_DIRS,
@@ -54,6 +60,8 @@ const MAX_MATCHES: usize = 100;
 const LISTING_CAP: usize = 4 * 1024 * 1024;
 /// Most bytes of a search's or a listing's errors kept.
 const ERRORS_CAP: usize = 16 * 1024;
+/// What a value no script can carry is refused with.
+const NUL_REFUSED: &str = "A command can't contain a NUL character.";
 /// Longest `list_dir` may take.
 const LIST_WAIT: Duration = Duration::from_secs(30);
 /// Longest `grep` or `glob` may take.
@@ -93,19 +101,32 @@ pub fn tool_def(
     let on = server_text(server, probe);
     let wd = workdir_text(server, probe);
     let noise = NOISE_DIRS.join(", ");
+    let windows = probe.is_some_and(|p| p.platform == Platform::Windows);
     let (description, input_schema) = match tool {
         "run_command" => (
-            format!(
-                "Run a shell command on {on}, in {wd} unless cwd is given. Returns stdout, \
-                 stderr and the exit code. Default timeout 60s (max 300s); a command that \
-                 times out is stopped together with the processes it started."
-            ),
+            if windows {
+                format!(
+                    "Run a PowerShell command on {on}, in {wd} unless cwd is given. Returns \
+                     stdout, stderr and the exit code. Default timeout 60s (max 300s); a \
+                     command that times out is stopped together with the processes it started."
+                )
+            } else {
+                format!(
+                    "Run a shell command on {on}, in {wd} unless cwd is given. Returns stdout, \
+                     stderr and the exit code. Default timeout 60s (max 300s); a command that \
+                     times out is stopped together with the processes it started."
+                )
+            },
             json!({
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "Shell command, run with `sh -c` on the server."
+                        "description": if windows {
+                            "PowerShell command, run with Windows PowerShell 5.1 on the server. Use PowerShell syntax, not sh."
+                        } else {
+                            "Shell command, run with `sh -c` on the server."
+                        }
                     },
                     "cwd": {
                         "type": "string",
@@ -322,11 +343,46 @@ pub async fn call(env: &ToolEnv<'_>, tool: &str, args: &Value) -> ToolOutcome {
     }
 }
 
-/// The lease and the server a call acts on.
+/// The lease and the server a call acts on: its shell, and the home its
+/// last probe found (paths on a Windows server are resolved against it).
 struct Cx<'a> {
     mgr: &'a Arc<RemoteManager>,
     lease: &'a Lease,
     server: &'a AttachedServer,
+    shell: Shell,
+    home: Option<String>,
+}
+
+impl Cx<'_> {
+    /// `path` on the server as the scripts take it: [`resolve`], or on
+    /// Windows [`win_resolve`].
+    fn path(&self, path: &str) -> Result<String, String> {
+        match self.shell {
+            Shell::Posix => Ok(resolve(self.server, path)),
+            Shell::Windows(_) => {
+                win_resolve(self.server, self.home.as_deref(), path).ok_or_else(|| self.no_home())
+            }
+        }
+    }
+
+    /// Where commands run and relative paths start: [`default_dir`], or on
+    /// Windows [`win_default_dir`].
+    fn dir(&self) -> Result<String, String> {
+        match self.shell {
+            Shell::Posix => Ok(default_dir(self.server)),
+            Shell::Windows(_) => {
+                win_default_dir(self.server, self.home.as_deref()).ok_or_else(|| self.no_home())
+            }
+        }
+    }
+
+    fn no_home(&self) -> String {
+        format!(
+            "Fleetify doesn't know your home folder on {} yet. Check the server again in \
+             Settings → Remote.",
+            self.server.connection.name
+        )
+    }
 }
 
 async fn run(env: &ToolEnv<'_>, tool: &str, args: &Value) -> Result<String, String> {
@@ -348,10 +404,19 @@ async fn run(env: &ToolEnv<'_>, tool: &str, args: &Value) -> Result<String, Stri
         .lease(&env.server.connection, false)
         .await
         .map_err(|e| e.to_string())?;
+    let shell = shell_of(env.mgr, &lease).await.map_err(|e| e.to_string())?;
+    let home = env
+        .mgr
+        .last_probe(&env.server.connection.id)
+        .await
+        .map(|probe| probe.home)
+        .filter(|home| !home.is_empty());
     let cx = Cx {
         mgr: env.mgr,
         lease: &lease,
         server: env.server,
+        shell,
+        home,
     };
     match (tool, local) {
         ("run_command", _) => run_command(&cx, args).await,
@@ -375,13 +440,13 @@ async fn run_command(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
         .unwrap_or(60)
         .clamp(1, 300);
     let cwd = match args.get("cwd").and_then(Value::as_str) {
-        Some(cwd) if !cwd.is_empty() => resolve(cx.server, cwd),
-        _ => default_dir(cx.server),
+        Some(cwd) if !cwd.is_empty() => cx.path(cwd)?,
+        _ => cx.dir()?,
     };
-    let body = if cwd == "." {
-        command.to_owned()
-    } else {
-        format!("cd {} || exit 1\n{command}", sh_quote(&cwd))
+    let body = match cx.shell {
+        Shell::Posix if cwd == "." => command.to_owned(),
+        Shell::Posix => format!("cd {} || exit 1\n{command}", sh_quote(&cwd)),
+        Shell::Windows(_) => win::tools::run_command(&cwd, command).ok_or(NUL_REFUSED)?,
     };
     let limits = ExecLimits {
         timeout: Duration::from_secs(timeout_secs),
@@ -407,7 +472,7 @@ async fn read_file(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
     let path = str_arg(args, "path")?;
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(2000) as usize;
-    let bytes = read_remote(cx.mgr, cx.lease, &resolve(cx.server, path), TRANSFER_CAP)
+    let bytes = read_remote(cx.mgr, cx.lease, &cx.path(path)?, TRANSFER_CAP)
         .await
         .map_err(|e| e.to_string())?;
     Ok(number_lines(
@@ -420,14 +485,9 @@ async fn read_file(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
 async fn write_file(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
     let path = str_arg(args, "path")?;
     let content = str_arg(args, "content")?;
-    write_remote(
-        cx.mgr,
-        cx.lease,
-        &resolve(cx.server, path),
-        content.as_bytes(),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    write_remote(cx.mgr, cx.lease, &cx.path(path)?, content.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(format!("wrote {path} ({} bytes)", content.len()))
 }
 
@@ -439,7 +499,7 @@ async fn edit_file(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
         .get("replace_all")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let target = resolve(cx.server, path);
+    let target = cx.path(path)?;
     let bytes = read_remote(cx.mgr, cx.lease, &target, TRANSFER_CAP)
         .await
         .map_err(|e| e.to_string())?;
@@ -459,7 +519,11 @@ async fn list_dir(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
         .get("include_hidden")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let script = crate::routers::list_dir_script(&sh_quote(&resolve(cx.server, path)));
+    let dir = cx.path(path)?;
+    let script = match cx.shell {
+        Shell::Posix => crate::routers::list_dir_script(&sh_quote(&dir)),
+        Shell::Windows(_) => win::tools::list_dir(&dir).ok_or(NUL_REFUSED)?,
+    };
     let limits = ExecLimits {
         timeout: LIST_WAIT,
         max_stdout: LISTING_CAP,
@@ -500,32 +564,13 @@ async fn grep(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
         .get("glob")
         .and_then(Value::as_str)
         .filter(|g| !g.is_empty());
-    // GNU and BSD grep search the tree themselves; busybox's has neither
-    // `--exclude-dir` nor `-I`, so `find` walks it there.
-    let mut grep = String::from("grep -rnHIE");
-    for dir in NOISE_DIRS {
-        grep.push_str(" --exclude-dir=");
-        grep.push_str(&sh_quote(dir));
-    }
-    let mut find = format!("find \"$r\" {} -type f", prune_noise());
-    if let Some(glob) = glob {
-        grep.push_str(" --include=");
-        grep.push_str(&sh_quote(glob));
-        find.push_str(" -name ");
-        find.push_str(&sh_quote(glob));
-    }
-    let pattern = sh_quote(pattern);
-    let body = format!(
-        "r={}\n\
-         if [ -d \"$r\" ]; then cd \"$r\" || exit 2; r=.; fi\n\
-         if grep -rnIE --exclude-dir=x --include=x -e x -- /dev/null >/dev/null 2>&1; [ $? -le 1 ]; then\n\
-         \t{grep} -e {pattern} -- \"$r\"\n\
-         else\n\
-         \t{find} -exec grep -nHE -e {pattern} {{}} +\n\
-         fi | head -n {}\n",
-        sh_quote(&resolve(cx.server, path)),
-        MAX_MATCHES + 1
-    );
+    let root = cx.path(path)?;
+    let body = match cx.shell {
+        Shell::Posix => posix_grep(&root, pattern, glob),
+        Shell::Windows(_) => {
+            win::tools::grep(&root, pattern, glob, MAX_MATCHES).ok_or(NUL_REFUSED)?
+        }
+    };
     let limits = ExecLimits {
         timeout: SEARCH_WAIT,
         max_stdout: MAX_TOOL_OUTPUT,
@@ -558,14 +603,48 @@ async fn grep(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
     Ok(matches.join("\n"))
 }
 
+/// `grep`'s body on a POSIX server, searching `root`.
+fn posix_grep(root: &str, pattern: &str, glob: Option<&str>) -> String {
+    // GNU and BSD grep search the tree themselves; busybox's has neither
+    // `--exclude-dir` nor `-I`, so `find` walks it there.
+    let mut grep = String::from("grep -rnHIE");
+    for dir in NOISE_DIRS {
+        grep.push_str(" --exclude-dir=");
+        grep.push_str(&sh_quote(dir));
+    }
+    let mut find = format!("find \"$r\" {} -type f", prune_noise());
+    if let Some(glob) = glob {
+        grep.push_str(" --include=");
+        grep.push_str(&sh_quote(glob));
+        find.push_str(" -name ");
+        find.push_str(&sh_quote(glob));
+    }
+    let pattern = sh_quote(pattern);
+    format!(
+        "r={}\n\
+         if [ -d \"$r\" ]; then cd \"$r\" || exit 2; r=.; fi\n\
+         if grep -rnIE --exclude-dir=x --include=x -e x -- /dev/null >/dev/null 2>&1; [ $? -le 1 ]; then\n\
+         \t{grep} -e {pattern} -- \"$r\"\n\
+         else\n\
+         \t{find} -exec grep -nHE -e {pattern} {{}} +\n\
+         fi | head -n {}\n",
+        sh_quote(root),
+        MAX_MATCHES + 1
+    )
+}
+
 async fn glob_files(cx: &Cx<'_>, args: &Value) -> Result<String, String> {
     let pattern = str_arg(args, "pattern")?;
     let pat = glob::Pattern::new(pattern).map_err(|e| format!("invalid glob `{pattern}`: {e}"))?;
-    let body = format!(
-        "cd {} || exit 1\nfind . {} -type f -print\n",
-        sh_quote(&default_dir(cx.server)),
-        prune_noise()
-    );
+    let dir = cx.dir()?;
+    let body = match cx.shell {
+        Shell::Posix => format!(
+            "cd {} || exit 1\nfind . {} -type f -print\n",
+            sh_quote(&dir),
+            prune_noise()
+        ),
+        Shell::Windows(_) => win::tools::glob_walk(&dir).ok_or(NUL_REFUSED)?,
+    };
     let limits = ExecLimits {
         timeout: SEARCH_WAIT,
         max_stdout: LISTING_CAP,
@@ -662,7 +741,7 @@ fn download_target(local: Option<&Workspace>, args: &Value) -> Result<Local, Str
 async fn upload(cx: &Cx<'_>, args: &Value, bytes: &[u8]) -> Result<String, String> {
     let local_path = str_arg(args, "local_path")?;
     let remote_path = str_arg(args, "remote_path")?;
-    write_remote(cx.mgr, cx.lease, &resolve(cx.server, remote_path), bytes)
+    write_remote(cx.mgr, cx.lease, &cx.path(remote_path)?, bytes)
         .await
         .map_err(|e| e.to_string())?;
     Ok(format!(
@@ -674,14 +753,9 @@ async fn upload(cx: &Cx<'_>, args: &Value, bytes: &[u8]) -> Result<String, Strin
 async fn download(cx: &Cx<'_>, args: &Value, file: &Path) -> Result<String, String> {
     let remote_path = str_arg(args, "remote_path")?;
     let local_path = str_arg(args, "local_path")?;
-    let bytes = read_remote(
-        cx.mgr,
-        cx.lease,
-        &resolve(cx.server, remote_path),
-        TRANSFER_CAP,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let bytes = read_remote(cx.mgr, cx.lease, &cx.path(remote_path)?, TRANSFER_CAP)
+        .await
+        .map_err(|e| e.to_string())?;
     write_local(file, &bytes)
         .await
         .map_err(|e| format!("Couldn't write {local_path}: {e}"))?;
@@ -727,16 +801,19 @@ async fn write_local(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Runs `body` over the call's lease; a failure is the error's words.
+/// Runs `body`, written for the server's shell, over the call's lease; a
+/// failure is the error's words.
 async fn run_body(
     cx: &Cx<'_>,
     body: &str,
     input: ExecInput,
     limits: ExecLimits,
 ) -> Result<ExecOutput, String> {
-    exec(cx.mgr, cx.lease, body, input, limits)
-        .await
-        .map_err(|e| e.to_string())
+    let run = match cx.shell {
+        Shell::Posix => exec(cx.mgr, cx.lease, body, input, limits).await,
+        Shell::Windows(_) => exec_windows(cx.mgr, cx.lease, body, input, limits).await,
+    };
+    run.map_err(|e| e.to_string())
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -798,6 +875,38 @@ fn home_relative(path: &str) -> String {
 /// or the home (`.`).
 fn default_dir(server: &AttachedServer) -> String {
     server.workdir.clone().unwrap_or_else(|| ".".into())
+}
+
+/// `path` on a Windows server, always absolute: a drive path normalized;
+/// `~` the `home`; `~/…` or `~\…` in it; anything else in the
+/// attachment's folder, or the home. None when that needs a home the probe
+/// didn't find.
+fn win_resolve(server: &AttachedServer, home: Option<&str>, path: &str) -> Option<String> {
+    if win_paths::is_drive_path(path) {
+        return Some(win_paths::normalize_dir(path));
+    }
+    if path == "~" {
+        return home.map(win_paths::normalize_dir);
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        return home.map(|home| win_paths::join(&win_paths::normalize_dir(home), rest));
+    }
+    let base = win_default_dir(server, home)?;
+    if path.is_empty() || path == "." {
+        return Some(base);
+    }
+    Some(win_paths::join(&base, path))
+}
+
+/// Where commands run on a Windows server: the attachment's folder when it
+/// is a drive path, else the `home`.
+fn win_default_dir(server: &AttachedServer, home: Option<&str>) -> Option<String> {
+    server
+        .workdir
+        .as_deref()
+        .filter(|dir| win_paths::is_drive_path(dir))
+        .or(home)
+        .map(win_paths::normalize_dir)
 }
 
 /// `server '<name>' (<destination>, <os> <arch>)`, the system left out
