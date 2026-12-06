@@ -8,7 +8,7 @@
  * a PATCH or the next turn would answer.
  */
 import type { ProviderTile } from "@/lib/providers-api";
-import type { Policy, ProbeResult, RemoteConnectionView } from "@/lib/remote-api";
+import type { Policy, RemoteConnectionView } from "@/lib/remote-api";
 import { isWindowsPlatform } from "@/lib/utils";
 import { useRemoteStore } from "@/stores/remote-store";
 import type { Session } from "@/types/session";
@@ -30,23 +30,17 @@ const FLEET_HERE = "The Fleet session runs on this machine.";
 export const CLIENT_UNSUPPORTED =
   "Running agents on a server needs Fleetify on macOS or Linux for now. On Windows, attach the server to a session instead.";
 
-export function windowsServerMessage(server: string): string {
-  return `Windows servers can't run agents yet. Attach ${server} to a session instead, or pick a Linux or macOS server.`;
-}
-
 /** Agent `providerId`'s name for the user: its server profile's, else the
  *  catalog's, else the id. */
 export function agentLabel(providerId: string, tiles: ProviderTile[] = []): string {
   return RUN_AGENT_LABELS[providerId] ?? tiles.find((t) => t.spec.id === providerId)?.spec.display_name ?? providerId;
 }
 
-/** Why no session can run on server `server` from here: a Windows client,
- *  or a server whose probe says Windows. Null when nothing in the way is
- *  about the two machines. */
-export function platformRefusal(probe: ProbeResult | null, server: string): string | null {
-  if (isWindowsPlatform()) return CLIENT_UNSUPPORTED;
-  if (probe?.platform === "windows") return windowsServerMessage(server);
-  return null;
+/** Why no session can run on a server from here: a Windows client. Null
+ *  when nothing in the way is about this machine; a Windows server runs
+ *  agents as a Linux or macOS one does. */
+export function platformRefusal(): string | null {
+  return isWindowsPlatform() ? CLIENT_UNSUPPORTED : null;
 }
 
 /** Why a session with agent `tool` can't run on a server; null when it can.

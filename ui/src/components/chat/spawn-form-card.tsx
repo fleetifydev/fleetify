@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import type { SpawnFormBlock, SpawnSpecDraft } from "@/types/chat";
 import { pillFor } from "@/components/remote/status";
 import { spawnSession } from "@/lib/api";
-import type { ProbeResult, RemoteConnectionView } from "@/lib/remote-api";
+import type { RemoteConnectionView } from "@/lib/remote-api";
 import { platformRefusal } from "@/lib/remote-run";
 import { useAppStore } from "@/stores/app-store";
 import { useRemoteStore } from "@/stores/remote-store";
@@ -49,9 +49,9 @@ const openRemoteSettings = () =>
   window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Remote" } }));
 
 /** The mode a spawn onto `c` takes when it names none: attach where run is
- *  off (a Windows client or server), else the server's default. */
-function serverDefaultMode(c: RemoteConnectionView, probes: Record<string, ProbeResult>) {
-  return platformRefusal(probes[c.id] ?? c.probe, c.name) ? "attach" : c.default_mode;
+ *  off (a Windows client), else the server's default. */
+function serverDefaultMode(c: RemoteConnectionView) {
+  return platformRefusal() ? "attach" : c.default_mode;
 }
 
 /** Inline spawn card rendered in the staff transcript from a `spawn_form`
@@ -82,7 +82,6 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
   // The saved server the spawn names: by id, else by name ignoring case.
   const connections = useRemoteStore((s) => s.connections);
   const states = useRemoteStore((s) => s.states);
-  const probes = useRemoteStore((s) => s.probes);
   const serverGap = block.gaps.find((g) => g.field === "server");
   const byName = (name: string) =>
     connections.find((c) => c.name.toLowerCase() === name.toLowerCase());
@@ -90,7 +89,7 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
   const conn = wanted ? connections.find((c) => c.id === wanted) ?? byName(wanted) : undefined;
   const needServer = !!serverGap && !conn;
   const serverName = conn?.name ?? wanted;
-  const serverMode = d.mode ?? (conn ? serverDefaultMode(conn, probes) : null);
+  const serverMode = d.mode ?? (conn ? serverDefaultMode(conn) : null);
   /** Where the agent goes: on the server (run), here with it (attach), or
    *  here alone (null). */
   const placement = serverName && !needServer ? serverMode : null;
@@ -108,7 +107,7 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
 
   function pickServer(name: string) {
     const c = connections.find((x) => x.name === name) ?? byName(name);
-    set({ server: c?.id ?? name, mode: d.mode ?? (c ? serverDefaultMode(c, probes) : null) });
+    set({ server: c?.id ?? name, mode: d.mode ?? (c ? serverDefaultMode(c) : null) });
   }
 
   const canCreate = !!d.project_path?.trim() && !needServer && status !== "creating";

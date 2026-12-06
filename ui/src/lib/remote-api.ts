@@ -178,10 +178,13 @@ export interface RemoteDirEntry {
   size: number | null;
 }
 
-/** A folder on the server: `path` is the absolute folder it listed. */
+/** A folder on the server: `path` is the absolute folder it listed, empty
+ *  for a Windows server's drive list. `platform`: whose paths these are;
+ *  absent means POSIX. */
 export interface RemoteDirListing {
   path: string;
   entries: RemoteDirEntry[];
+  platform?: "posix" | "windows";
 }
 
 /** A session that keeps a server from being removed. */
@@ -322,9 +325,10 @@ export function probeServer(id: string): Promise<ProbeResult> {
 }
 
 /** A folder on the server, folders first. `null`: the server's default
- *  folder, else its home folder. */
-export function listServerDir(id: string, path: string | null): Promise<RemoteDirListing> {
-  return send("POST", `/connections/${enc(id)}/list-dir`, { path });
+ *  folder, else its home folder. `drives`: a Windows server's drives
+ *  instead, as folders named like `C:\`. */
+export function listServerDir(id: string, path: string | null, opts?: { drives?: boolean }): Promise<RemoteDirListing> {
+  return send("POST", `/connections/${enc(id)}/list-dir`, opts?.drives ? { path, drives: true } : { path });
 }
 
 const attachmentsPath = (sessionId: string) => `/api/sessions/${enc(sessionId)}/remote-attachments`;

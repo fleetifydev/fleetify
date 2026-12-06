@@ -11,6 +11,7 @@ import type { Components } from "react-markdown";
 import { Copy, Check } from "lucide-react";
 import { useState, useCallback, useMemo } from "react";
 import { useAppStore } from "@/stores/app-store";
+import { isAbsoluteServerPath, joinServerPath } from "@/lib/server-path";
 import { useChatSessionId } from "../pane-session-context";
 import { MarkdownLink } from "@/components/markdown-link";
 import { AskImage, markdownUrlTransform } from "@/components/marketplace/detail/markdown-image";
@@ -337,7 +338,10 @@ function MarkdownBodyInner({ text }: { text: string }) {
   const chatSession = useAppStore(s => {
     return chatSessionId ? s.sessions.find(x => x.id === chatSessionId) ?? null : null;
   });
-  const projectRoot = chatSession?.exec_mode === "ssh"
+  // A server's paths follow its own rules: a Windows server's folder is a
+  // drive path, joined with `\`.
+  const onServer = chatSession?.exec_mode === "ssh";
+  const projectRoot = onServer
     ? chatSession.remote_workdir ?? ""
     : chatSession?.project_path ?? "";
   // `openFile` takes the active session when given none.
@@ -348,9 +352,11 @@ function MarkdownBodyInner({ text }: { text: string }) {
     a({ children, href }) {
       const parsed = href ? parseFileHref(href) : null;
       if (parsed) {
-        const resolved = parsed.path.startsWith("/")
-          ? parsed.path
-          : projectRoot ? `${projectRoot.replace(/\/$/, "")}/${parsed.path}` : parsed.path;
+        const resolved = onServer
+          ? isAbsoluteServerPath(parsed.path) || !projectRoot ? parsed.path : joinServerPath(projectRoot, parsed.path)
+          : parsed.path.startsWith("/")
+            ? parsed.path
+            : projectRoot ? `${projectRoot.replace(/\/$/, "")}/${parsed.path}` : parsed.path;
         const tip = parsed.line
           ? `Open ${parsed.path}:${parsed.line}${parsed.col ? `:${parsed.col}` : ""}`
           : `Open ${parsed.path}`;
@@ -390,7 +396,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
         </MarkdownLink>
       );
     },
-  }), [openFile, projectRoot, ownerArg]);
+  }), [openFile, projectRoot, onServer, ownerArg]);
 
   return (
     <div style={{ color: "var(--foreground)" }}>

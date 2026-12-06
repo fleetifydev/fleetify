@@ -237,7 +237,7 @@ export function ConnectionDialog({ initial, alias, onClose }: {
           label="Default folder"
           value={form.defaultPath}
           placeholder="/home/ubuntu/app"
-          hint="Where new sessions start. An absolute path on the server."
+          hint="Where new sessions start. An absolute path on the server, such as /srv/app or C:\work\app."
           onChange={(defaultPath) => update({ defaultPath })}
           {...field}
         />

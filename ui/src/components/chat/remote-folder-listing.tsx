@@ -5,10 +5,15 @@
  * shown, so a name with spaces reaches the server as it is. Inside the
  * server's home the breadcrumbs start at one `~`, so a deep home doesn't
  * wrap them over several lines.
+ *
+ * A Windows server's folders are drive-letter paths, with backslashes. Its
+ * trail starts at "This PC", which lists the drives, as `..` does from a
+ * drive's top.
  */
 import { Fragment, type CSSProperties, type FocusEvent, type MouseEvent } from "react";
 import { ChevronRight, FileText, Folder } from "lucide-react";
 import type { RemoteDirListing } from "@/lib/remote-api";
+import { displayServerPath, joinServerPath, parentServerPath, serverCrumbs, THIS_PC } from "@/lib/server-path";
 
 /** Handlers that show keyboard focus as the ring `shadow` on a control
  *  whose outline is off; a click that focuses it shows none. */
@@ -45,42 +50,23 @@ export const rowStyle: CSSProperties = {
 
 const nameStyle: CSSProperties = { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 
-/** `name` inside folder `dir`. */
-function childPath(dir: string, name: string): string {
-  return dir.endsWith("/") ? `${dir}${name}` : `${dir}/${name}`;
-}
-
-/** The folder holding `dir`; null at the root. */
-function parentPath(dir: string): string | null {
-  const trimmed = dir.replace(/\/+$/, "");
-  if (!trimmed) return null;
-  const cut = trimmed.lastIndexOf("/");
-  return cut <= 0 ? "/" : trimmed.slice(0, cut);
-}
-
-/** The root, then each folder down to `dir`. With `dir` in `home`, the
- *  home is the first crumb instead, as `~`. */
-function crumbs(dir: string, home: string | null): { name: string; path: string }[] {
-  const base = home?.replace(/\/+$/, "") ?? "";
-  const inHome = base !== "" && (dir === base || dir.startsWith(`${base}/`));
-  const root = inHome ? { name: "~", path: base } : { name: "/", path: "/" };
-  const names = (inHome ? dir.slice(base.length) : dir).split("/").filter(Boolean);
-  const prefix = inHome ? base : "";
-  return [
-    root,
-    ...names.map((name, i) => ({ name, path: `${prefix}/${names.slice(0, i + 1).join("/")}` })),
-  ];
-}
-
-export function RemoteFolderListing({ listing, home = null, onOpen }: {
+export function RemoteFolderListing({ listing, home = null, onOpen, onOpenDrives }: {
   listing: RemoteDirListing;
   /** The server's home folder, from its probe; none when unknown. */
   home?: string | null;
   /** Lists folder `path` (absolute). */
   onOpen: (path: string) => void;
+  /** Lists a Windows server's drives. */
+  onOpenDrives?: () => void;
 }) {
-  const up = parentPath(listing.path);
-  const trail = crumbs(listing.path, home);
+  const windows = listing.platform === "windows";
+  // The drive list: its entries are the drives' own paths (`C:\`).
+  const drives = windows && listing.path === "";
+  const trail = drives ? [THIS_PC] : serverCrumbs(listing.path, home);
+  const parent = drives ? null : parentServerPath(listing.path);
+  const up = parent !== null ? () => onOpen(parent) : windows && !drives ? onOpenDrives : undefined;
+  const open = (path: string | null) => (path === null ? onOpenDrives?.() : onOpen(path));
+  const child = (name: string) => (drives ? name : joinServerPath(listing.path, name));
   return (
     <>
       <nav
@@ -92,12 +78,12 @@ export function RemoteFolderListing({ listing, home = null, onOpen }: {
         }}
       >
         {trail.map((crumb, i) => (
-          <Fragment key={crumb.path}>
+          <Fragment key={crumb.path ?? THIS_PC.name}>
             {i > 0 && <ChevronRight size={9} aria-hidden style={{ color: "var(--c-ghost)", flexShrink: 0 }} />}
             <button
               type="button"
-              onClick={() => onOpen(crumb.path)}
-              title={crumb.name === "~" ? crumb.path : undefined}
+              onClick={() => open(crumb.path)}
+              title={crumb.name === "~" && crumb.path !== null ? displayServerPath(crumb.path) : undefined}
               aria-current={i === trail.length - 1 ? "location" : undefined}
               {...rowHandlers}
               style={{
@@ -112,8 +98,8 @@ export function RemoteFolderListing({ listing, home = null, onOpen }: {
         ))}
       </nav>
       <div style={{ maxHeight: 220, overflowY: "auto", padding: 4 }}>
-        {up !== null && (
-          <button type="button" title="Up one folder" onClick={() => onOpen(up)} {...rowHandlers} style={rowStyle}>
+        {up && (
+          <button type="button" title="Up one folder" onClick={up} {...rowHandlers} style={rowStyle}>
             <Folder size={11} aria-hidden style={{ color: "var(--c-dim)", flexShrink: 0 }} />
             <span style={nameStyle}>..</span>
           </button>
@@ -123,7 +109,7 @@ export function RemoteFolderListing({ listing, home = null, onOpen }: {
             <button
               key={entry.name}
               type="button"
-              onClick={() => onOpen(childPath(listing.path, entry.name))}
+              onClick={() => onOpen(child(entry.name))}
               {...rowHandlers}
               style={rowStyle}
             >

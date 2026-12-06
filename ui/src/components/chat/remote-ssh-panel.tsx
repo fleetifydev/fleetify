@@ -18,8 +18,8 @@
  * says why this session can't). "Attach to this session": "Attach this
  * folder" attaches the server to the session with its tools starting in
  * the folder listed, and the session's own folder is untouched. On a
- * Windows client, or a server whose probe says Windows, run is off, saying
- * why, and attach is the choice.
+ * Windows client, run is off, saying why, and attach is the choice. A
+ * Windows server's trail starts at "This PC", which lists its drives.
  *
  * Locked to one server (`serverId`), it browses that server from its
  * default folder, with no server list and no way back to one; a server no
@@ -39,8 +39,9 @@ import { platformRefusal } from "@/lib/remote-run";
 import { useRemoteStore } from "@/stores/remote-store";
 import { focusRing, RemoteFolderListing, RING, rowHandlers, rowStyle } from "./remote-folder-listing";
 
-/** A folder to list on a server; `null` is its default folder. */
-interface Step { id: string; path: string | null }
+/** A folder to list on a server; `null` is its default folder. `drives`:
+ *  a Windows server's drives instead. */
+interface Step { id: string; path: string | null; drives?: boolean }
 
 /** What is under way on the server browsed, or what failed. */
 type Status =
@@ -134,7 +135,9 @@ export function RemoteSshPanel({
         }
       }
       show({ kind: "busy", connecting: false });
-      const listing = await listServerDir(step.id, step.path);
+      const listing = step.drives
+        ? await listServerDir(step.id, null, { drives: true })
+        : await listServerDir(step.id, step.path);
       if (current()) show(null, listing);
     } catch (e) {
       if (current()) show({ kind: "failed", step, message: errorText(e) });
@@ -215,11 +218,12 @@ export function RemoteSshPanel({
   }
 
   const { listing, status } = browsing;
-  const runOff = platformRefusal(probes[server.id] ?? server.probe, server.name);
+  const runOff = platformRefusal();
   const mode: DefaultMode =
     only ?? (runOff !== null ? "attach" : picked?.id === server.id ? picked.mode : server.default_mode);
   const refusal = only === "run" && runOff !== null ? runOff : mode === "run" ? runRefusal : attachRefusal;
-  const canPick = !!listing && !status && !picking && refusal === null;
+  // A Windows server's drive list (an empty path) is no folder to pick.
+  const canPick = !!listing && listing.path !== "" && !status && !picking && refusal === null;
   const pick = async () => {
     if (!canPick) return;
     const path = listing.path;
@@ -281,6 +285,7 @@ export function RemoteSshPanel({
           listing={listing}
           home={(probes[server.id] ?? server.probe)?.home || null}
           onOpen={(path) => void browse({ id: server.id, path })}
+          onOpenDrives={() => void browse({ id: server.id, path: null, drives: true })}
         />
       )}
 

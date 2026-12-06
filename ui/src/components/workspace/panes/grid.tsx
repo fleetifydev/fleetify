@@ -470,19 +470,12 @@ function ServerPaneGate({ view, server, holdKey, children }: {
   children: ReactNode;
 }) {
   const id = server.connectionId;
-  const { state, platform } = useServerConnState(id);
+  const { state } = useServerConnState(id);
   const focusPrompt = useRemoteStore(s => s.focusPrompt);
   const connected = state.kind === "connected";
   const [held, setHeld] = useState<string | null>(null);
   useEffect(() => { if (connected && holdKey) setHeld(holdKey); }, [connected, holdKey]);
 
-  if (platform === "windows") {
-    return (
-      <PlaceholderView view={view}>
-        <span style={{ color: "var(--c-med)" }}>Fleetify can't show files on Windows servers yet.</span>
-      </PlaceholderView>
-    );
-  }
   if (connected || (holdKey != null && held === holdKey)) return <>{children}</>;
 
   const copy = paneGateCopy(state, server.name);
