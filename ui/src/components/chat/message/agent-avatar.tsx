@@ -15,9 +15,10 @@ import { useAppStore } from "@/stores/app-store";
 const TILE = 22;
 const MARK = 14;
 
-/** The agent's tool: its session's, else `fallback`. */
+/** The agent's tool: its session's, else `fallback`. A store without a
+ *  session list (a card rendered on its own) falls back the same way. */
 export function useAgentTool(agentId: string | null | undefined, fallback?: string | null): string | null {
-  const tool = useAppStore((s) => (agentId ? s.sessions.find((x) => x.id === agentId)?.tool : undefined));
+  const tool = useAppStore((s) => (agentId ? s.sessions?.find((x) => x.id === agentId)?.tool : undefined));
   return tool || fallback || null;
 }
 
