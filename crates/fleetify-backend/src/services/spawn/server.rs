@@ -175,6 +175,27 @@ pub async fn server_tool(st: &AppState, connection_id: &str) -> String {
         .unwrap_or_else(|| crate::intelligence::DEFAULT_TOOL.to_string())
 }
 
+/// What a spawn naming a server that matches none of the saved `names`
+/// is told.
+pub(super) fn unknown_server(hint: &str, names: &[String]) -> String {
+    if names.is_empty() {
+        format!("No saved server is called \"{hint}\". Add it in Settings → Remote first.")
+    } else {
+        format!(
+            "No saved server is called \"{hint}\". Your servers: {}.",
+            names.join(", ")
+        )
+    }
+}
+
+/// What a spawn naming a server that matches several saved `names` is told.
+pub(super) fn ambiguous_server(hint: &str, names: &[String]) -> String {
+    format!(
+        "\"{hint}\" could be {}. Name one of them.",
+        names.join(", ")
+    )
+}
+
 fn server_gap(candidates: Vec<String>) -> Gap {
     Gap {
         field: "server".into(),

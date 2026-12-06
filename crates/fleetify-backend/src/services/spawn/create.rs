@@ -1,9 +1,12 @@
 //! The session a resolved spawn creates, and its first task.
 
 use super::hints::default_model_for;
+use super::place::{prepare, Placement, SpawnRefusal};
 use super::types::SpawnSpec;
 use crate::app_state::AppState;
 use crate::models::session::{Session, SessionCreate};
+use crate::services::remote::attachments::{self, AttachError, AttachmentInput};
+use crate::services::remote::run_target::display_marker;
 
 /// Create a session from a fully-resolved spec, reusing
 /// `session_manager::create_session`. When `spec.first_task` is set, seed it
@@ -12,7 +15,9 @@ use crate::models::session::{Session, SessionCreate};
 /// session that receives the completion card — the staff session for the
 /// staff path, the caller for the MCP path; falls back to the new session
 /// itself. `requester` says who asked for the spawn: the first turn of an
-/// agent's spawn is clamped again when it is admitted.
+/// agent's spawn is clamped again when it is admitted. Every spawn passes
+/// `prepare` here, so none skips a server's gates or its policy cap,
+/// whichever path asked for it.
 pub async fn create(
     st: &AppState,
     user_id: Option<&str>,
@@ -32,12 +37,21 @@ pub async fn create(
             anyhow::bail!("\"Staff Agent\" is reserved for the Fleet hub's own session");
         }
     }
-    // No provider named → the best active one (scan-cache preference order),
-    // not a blind "claude-code" (which may not even be installed on this machine).
-    let tool = match spec.tool.clone() {
-        Some(t) => t,
-        None => st.intelligence.pick_spawn_tool(st).await,
-    };
+    // Where the agent runs, checked. No provider named → `prepare` picks
+    // one: the best active one here (scan-cache preference order), or the
+    // first one ready on the server for run.
+    let mut spec = spec.clone();
+    let placement = prepare(st, user_id, &mut spec).await.map_err(|e| match e {
+        SpawnRefusal::Invalid(m) => anyhow::anyhow!(m),
+        SpawnRefusal::Db(e) => {
+            tracing::debug!(error = %e, "spawn: reading the saved servers failed");
+            anyhow::anyhow!("Fleetify couldn't read your saved servers.")
+        }
+    })?;
+    let tool = spec
+        .tool
+        .clone()
+        .unwrap_or_else(|| crate::intelligence::DEFAULT_TOOL.to_string());
     // No explicit model → pin the agent's concrete default when one is
     // configured; agents without a pin keep their own built-in default. An
     // explicit model is always honoured.
@@ -45,7 +59,7 @@ pub async fn create(
         .model_name
         .clone()
         .or_else(|| default_model_for(&tool).map(str::to_string));
-    let data = SessionCreate {
+    let mut data = SessionCreate {
         title: spec.title.clone().unwrap_or_else(|| "Agent".into()),
         project_path: spec.project_path.clone().unwrap_or_default(),
         tool,
@@ -67,8 +81,9 @@ pub async fn create(
         origin: None,
         effort: None,
         base_branch: None,
-        // Spawn-form sessions are host sessions. A container target is
-        // picked in the composer, which goes through create_session.
+        // A spawn runs here (on the host, or in a container its folder
+        // marker names), on a server (run, set below), or here with a server
+        // attached (attach, attached once the row exists).
         exec_mode: None,
         container_id: None,
         container_workdir: None,
@@ -80,6 +95,15 @@ pub async fn create(
         remote_connection_id: None,
         remote_workdir: None,
     };
+    if let Placement::Run(target) = &placement {
+        // The folder lives on the server: `project_path` holds the display
+        // marker, as `create_session` stores it, and no worktree.
+        data.exec_mode = Some("ssh".into());
+        data.project_path = display_marker(&target.connection.name, &target.workdir);
+        data.use_worktree = false;
+        data.remote_connection_id = Some(target.connection.id.clone());
+        data.remote_workdir = Some(target.workdir.clone());
+    }
 
     let session = st
         .sm
@@ -97,6 +121,39 @@ pub async fn create(
         .bind(&session.id)
         .execute(&st.auth.pool)
         .await;
+    }
+
+    // Attach: the server is attached before the first task starts, so no
+    // agent starts without the server it was spawned for. A failure archives
+    // the new row.
+    if let Placement::Attach(connection) = &placement {
+        let attached = attachments::replace(
+            &st.auth.pool,
+            &session.id,
+            user_id,
+            &[AttachmentInput {
+                connection_id: connection.id.clone(),
+                workdir: connection.default_path.clone(),
+            }],
+        )
+        .await;
+        if let Err(e) = attached {
+            let _ = sqlx::query("UPDATE sessions SET archived_at = ? WHERE id = ?")
+                .bind(chrono::Utc::now().to_rfc3339())
+                .bind(&session.id)
+                .execute(&st.auth.pool)
+                .await;
+            return Err(match e {
+                AttachError::Invalid(m) => anyhow::anyhow!(m),
+                AttachError::Db(e) => {
+                    tracing::debug!(error = %e, session_id = %session.id, "spawn: attaching the server failed");
+                    anyhow::anyhow!(
+                        "Fleetify couldn't attach {} to the new agent.",
+                        connection.name
+                    )
+                }
+            });
+        }
     }
 
     // First task → start the agent immediately.

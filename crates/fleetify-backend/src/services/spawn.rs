@@ -13,11 +13,13 @@
 //! - `perm`: permission modes and their hints;
 //! - `resolve`: a request resolved into a spec, and its defaults;
 //! - `server`: a request that names a saved server, its mode and folder;
+//! - `place`: where the agent runs, checked: here, on a server or attached;
 //! - `create`: the session and its first task.
 
 mod create;
 mod hints;
 mod perm;
+mod place;
 mod resolve;
 mod server;
 mod types;
@@ -28,6 +30,7 @@ pub use hints::{
     resolve_template, resolve_tool, ModelResolution, ProjectResolution,
 };
 pub use perm::{resolve_permission, spawn_modes};
+pub use place::{prepare, Placement, SpawnRefusal};
 pub use resolve::{known_project_paths, known_server_folders, resolve, DEFAULT_KICKOFF_TASK};
 pub use server::{match_server, resolve_for, server_tool, ServerMatch};
 pub use types::{Gap, GapReason, RawSpawn, ResolvedSpawn, SpawnSpec};

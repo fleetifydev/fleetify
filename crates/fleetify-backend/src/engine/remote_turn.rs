@@ -29,7 +29,7 @@ use crate::services::remote::model::RemoteConnection;
 use crate::services::remote::probe::{Platform, TurnCheck};
 use crate::services::remote::profiles::{self, RemoteProfile, RemoteSupport};
 use crate::services::remote::run::{self, RunContext, RunTurnGuard, NOT_READY};
-use crate::services::remote::run_target::windows_server_message;
+use crate::services::remote::run_target::{windows_server_message, CLIENT_UNSUPPORTED};
 use crate::services::remote::state::ConnState;
 use crate::services::remote::{attachments, policy, store, tunnel, Lease, RemoteManager};
 use crate::services::turn_scope::TurnScope;
@@ -41,8 +41,6 @@ const CHECK_TTL: Duration = Duration::from_secs(60);
 /// turn just ends.
 pub(crate) const STOPPED: &str = "stopped";
 
-const CLIENT_UNSUPPORTED: &str = "Running agents on a server needs Fleetify on macOS or Linux \
-     for now. On Windows, attach the server to a session instead.";
 const SERVER_MISSING: &str =
     "This session's server was removed. Pick a server or a local folder from the source menu.";
 const KEY_LINE: &str = " Or turn on \"Send my API keys to this server\" in Settings → Remote.";

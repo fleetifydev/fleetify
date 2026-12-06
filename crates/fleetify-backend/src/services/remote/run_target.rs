@@ -21,6 +21,10 @@ pub const STAYS_ON_SERVER: &str = "This session runs on a server. Pick a folder 
 pub const PICK_LOCAL_FOLDER: &str = "Pick a folder on this machine to run this session here.";
 /// What a folder that isn't absolute on the server is told.
 const NOT_ABSOLUTE: &str = "Use an absolute folder path on the server.";
+/// What a session that would run on a server is told on a Windows client:
+/// no masters on Windows, so no forward.
+pub const CLIENT_UNSUPPORTED: &str = "Running agents on a server needs Fleetify on macOS or Linux \
+     for now. On Windows, attach the server to a session instead.";
 
 /// The server and folder a session runs in, checked.
 #[derive(Clone, Debug)]
