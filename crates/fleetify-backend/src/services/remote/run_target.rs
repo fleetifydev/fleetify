@@ -15,6 +15,10 @@ pub const SERVER_GONE: &str =
     "That server isn't saved any more. Pick it again from the source menu.";
 /// What a move or create of the Fleet session onto a server is told.
 pub const FLEET_HERE: &str = "The Fleet session runs on this machine.";
+/// What a bare folder change on a session that stays on its server is told.
+pub const STAYS_ON_SERVER: &str = "This session runs on a server. Pick a folder there from the Remote tab, or a folder on this machine from the Local tab.";
+/// What a move off a server that names no folder on this machine is told.
+pub const PICK_LOCAL_FOLDER: &str = "Pick a folder on this machine to run this session here.";
 /// What a folder that isn't absolute on the server is told.
 const NOT_ABSOLUTE: &str = "Use an absolute folder path on the server.";
 

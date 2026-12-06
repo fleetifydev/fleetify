@@ -847,11 +847,18 @@ export function SessionToolbar({
                 and a separate chip buried it. Attach replaces the project
                 path with the container's own URL; the run recipes keep the
                 HOST folder — pickable right here — and mount it, which is
-                what keeps branches and worktrees working. */}
-            {sourceTab === "container" && (
+                what keeps branches and worktrees working. A session on a
+                server gets a note instead: containers run on this machine,
+                and the Local tab is the way back here. */}
+            {sourceTab === "container" && onServer && (
+              <div style={{ padding: 12, fontSize: 12, color: "var(--c-dim)" }}>
+                This session runs on {serverName ?? "a server"}, and containers run on this machine. To use one, run the session here first from the Local tab.
+              </div>
+            )}
+            {sourceTab === "container" && !onServer && (
               <DockerContainerPanel
                 sourcePath={projectPath}
-                execMode={execMode === "ssh" ? "host" : execMode}
+                execMode={execMode}
                 providerId={tool}
                 onAttach={(containerUrl) => {
                   void patch({ project_path: containerUrl });

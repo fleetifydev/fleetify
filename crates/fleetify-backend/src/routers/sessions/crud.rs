@@ -241,7 +241,8 @@ struct ServerPatch {
 ///   `ssh`, or a remote field on a row already there): the checks a create
 ///   makes, then the server's columns, the display marker, no worktree and
 ///   the mode within the policy.
-/// - **Off a server** (another `exec_mode`): both server columns cleared.
+/// - **Off a server** (another `exec_mode`): a folder on this machine is
+///   required, then both server columns are cleared.
 /// - **Staying on a server:** a raw `project_path`, an agent that can't run
 ///   there, or a mode or sandbox above the policy is refused.
 /// - **Not on a server:** the remote fields are left alone.
@@ -315,6 +316,17 @@ async fn server_patch(
     if p.exec_mode.is_some() {
         // Leaving a server, or a row that was never on one.
         let left = s.runs_on_server();
+        // Leaving needs a folder here, else the server's marker stays the folder.
+        let no_folder = p
+            .project_path
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+        if left && no_folder {
+            return Err(ApiError::BadRequest(
+                crate::services::remote::run_target::PICK_LOCAL_FOLDER.into(),
+            ));
+        }
         if left {
             p.remote_connection_id = Some(None);
             p.remote_workdir = Some(None);
@@ -343,7 +355,7 @@ async fn server_patch(
     }
     if p.project_path.is_some() {
         return Err(ApiError::BadRequest(
-            crate::services::exec_target::SSH_UNTIED.into(),
+            crate::services::remote::run_target::STAYS_ON_SERVER.into(),
         ));
     }
     if p.tool.is_some() {
