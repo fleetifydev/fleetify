@@ -145,7 +145,7 @@ fn sent_at() -> &'static Mutex<HashMap<String, Vec<Instant>>> {
 }
 
 /// A message the target's runtime holds and hasn't started a turn with.
-struct Pending {
+pub(crate) struct Pending {
     /// The session that sent it.
     from: String,
     /// The count its turn takes on.
@@ -165,12 +165,24 @@ fn user_sends() -> &'static Mutex<HashMap<String, Instant>> {
     USER.get_or_init(Mutex::default)
 }
 
-/// How long a waiting entry is kept: past it, its command has expired in the
-/// runtime ([`EXPIRY_MS`]) or was a retry the runtime dropped.
-const PENDING_TTL: Duration = Duration::from_millis(EXPIRY_MS as u64 + 60_000);
+/// The most notes kept waiting. A command the runtime holds always reaches
+/// [`take_note`], however long it waits, except one a deleted session's
+/// runtime dropped unstarted; this bound keeps those few from adding up.
+/// With [`RATE_MAX`] a minute per session, it is never reached otherwise.
+const NOTES_MAX: usize = 4_096;
 
-fn forget_stale<T>(map: &mut HashMap<String, T>, at: impl Fn(&T) -> Instant) {
-    map.retain(|_, v| at(v).elapsed() < PENDING_TTL);
+/// Inserts `key` into `map`, first evicting its oldest entry when full.
+fn note<T>(map: &mut HashMap<String, T>, key: String, value: T, at: impl Fn(&T) -> Instant) {
+    if map.len() >= NOTES_MAX {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, v)| at(v))
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, value);
 }
 
 /// The user sent a message of their own as command `command_id`. Its turn,
@@ -179,9 +191,12 @@ fn forget_stale<T>(map: &mut HashMap<String, T>, at: impl Fn(&T) -> Instant) {
 /// Noted before the runtime gets the command, which may start its turn at
 /// once.
 pub fn user_send(command_id: &str) {
-    let mut sends = lock(user_sends());
-    forget_stale(&mut sends, |at| *at);
-    sends.insert(command_id.to_string(), Instant::now());
+    note(
+        &mut lock(user_sends()),
+        command_id.to_string(),
+        Instant::now(),
+        |at| *at,
+    );
 }
 
 /// The runtime refused the user's send `command_id`: no turn comes of it.
@@ -189,27 +204,52 @@ pub fn user_send_refused(command_id: &str) {
     lock(user_sends()).remove(command_id);
 }
 
-/// A turn of `session` starts with the send `command_id` carried, whose text
-/// is `text`. A message from another agent is checked again, and its count
-/// becomes the session's; the user's own message starts the count over.
-/// Refuses, with the reason, a message whose sender is gone or may no longer
-/// make this session act: its turn mustn't run.
-pub async fn turn_starts(
+/// What was noted for a send when it was given to the runtime.
+pub(crate) enum Note {
+    /// A message from another agent ([`send`]).
+    Agent(Pending),
+    /// The user's own message ([`user_send`]).
+    User,
+    /// Neither: a send the backend made, or a follow-up turn.
+    None,
+}
+
+/// Takes what was noted for the send `command_id`, now the runtime runs it:
+/// called as its turn begins, before anything may refuse it, so a turn that
+/// is refused leaves no note behind.
+pub(crate) fn take_note(command_id: &str) -> Note {
+    if let Some(msg) = lock(pending()).remove(command_id) {
+        return Note::Agent(msg);
+    }
+    if lock(user_sends()).remove(command_id).is_some() {
+        return Note::User;
+    }
+    Note::None
+}
+
+/// A turn of `session` starts with a send whose text is `text` and whose
+/// note is `note` ([`take_note`]). A message from another agent is checked
+/// again, and its count becomes the session's; the user's own message starts
+/// the count over. Refuses, with the reason, a message whose sender is gone
+/// or may no longer make this session act: its turn mustn't run.
+pub(crate) async fn turn_starts(
     pool: &sqlx::SqlitePool,
     session: &Session,
-    command_id: &str,
+    note: Note,
     text: &str,
 ) -> Result<(), String> {
-    if !text.starts_with(AGENT_MESSAGE_MARKER) {
-        if lock(user_sends()).remove(command_id).is_some() {
-            lock(hops()).remove(&session.id);
+    let msg = match note {
+        Note::Agent(msg) if text.starts_with(AGENT_MESSAGE_MARKER) => msg,
+        // Only a message `send` made carries the marker (the user's own text
+        // has it taken off), so this one waited through a restart.
+        _ if text.starts_with(AGENT_MESSAGE_MARKER) => {
+            return Err("its sender is not known any more".to_string());
         }
-        return Ok(());
-    }
-    let Some(msg) = lock(pending()).remove(command_id) else {
-        // Only a message `send` made carries the marker (the user's own
-        // text has it taken off), so this one waited through a restart.
-        return Err("its sender is not known any more".to_string());
+        Note::User => {
+            lock(hops()).remove(&session.id);
+            return Ok(());
+        }
+        _ => return Ok(()),
     };
     let sender = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
         .bind(&msg.from)
@@ -370,19 +410,18 @@ pub async fn send(
     take_rate_slot(&caller.id)?;
 
     let id = uuid::Uuid::new_v4().to_string();
-    // Noted before the runtime has it: it may start the turn at once.
-    {
-        let mut waiting = lock(pending());
-        forget_stale(&mut waiting, |p| p.at);
-        waiting.insert(
-            id.clone(),
-            Pending {
-                from: caller.id.clone(),
-                hop,
-                at: Instant::now(),
-            },
-        );
-    }
+    // Noted before the runtime has it: it may start the turn at once. The
+    // note stays until the turn begins, however long the target is busy.
+    note(
+        &mut lock(pending()),
+        id.clone(),
+        Pending {
+            from: caller.id.clone(),
+            hop,
+            at: Instant::now(),
+        },
+        |p| p.at,
+    );
     let cmd = Command {
         id: id.clone(),
         owner_epoch: None,

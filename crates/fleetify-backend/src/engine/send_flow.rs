@@ -29,6 +29,10 @@ pub(super) async fn run_send_flow(
 ) -> (TurnEnd, Option<FollowUp>) {
     let sid = session.id.clone();
     let mut session = session;
+    // What was noted for this send when it was queued (a message from
+    // another agent, or the user's own), taken now whether or not the turn
+    // runs: a send refused below starts none.
+    let note = crate::services::agent_messages::take_note(&command_id);
 
     // A send that gets no turn stores nothing, and the status stays as it
     // is (`admit_send`).
@@ -101,13 +105,9 @@ pub(super) async fn run_send_flow(
     // it stores nothing and shows nothing, as a send `admit_send` drops. A
     // turn of the user's own message starts the agents' count over.
     let agent_message = stored_text.starts_with(AGENT_MESSAGE_MARKER);
-    if let Err(why) = crate::services::agent_messages::turn_starts(
-        &st.auth.pool,
-        &session,
-        &command_id,
-        &stored_text,
-    )
-    .await
+    if let Err(why) =
+        crate::services::agent_messages::turn_starts(&st.auth.pool, &session, note, &stored_text)
+            .await
     {
         tracing::warn!(
             target: "fleet-backend",

@@ -254,11 +254,12 @@ impl Conn {
                         .trim()
                         .to_owned();
                 // The marker says another agent wrote the message: the
-                // user's own text can't carry it.
-                let text = match text.strip_prefix(crate::intelligence::AGENT_MESSAGE_MARKER) {
-                    Some(rest) => rest.trim().to_owned(),
-                    None => text,
-                };
+                // user's own text can't carry it, however many times typed.
+                let mut text = text;
+                while let Some(rest) = text.strip_prefix(crate::intelligence::AGENT_MESSAGE_MARKER)
+                {
+                    text = rest.trim().to_owned();
+                }
                 if text.is_empty() {
                     // Nothing an agent takes: a send's images don't reach
                     // it. Refused, so the window isn't left waiting.
