@@ -2,6 +2,7 @@
 //! status probe, and the server map each agent is spawned with.
 
 pub mod auth;
+pub mod elicitation;
 pub mod gateway;
 pub mod oauth_discovery;
 pub mod prober;
