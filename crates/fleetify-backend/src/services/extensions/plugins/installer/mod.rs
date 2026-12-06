@@ -134,7 +134,14 @@ pub async fn install_from_git(
         }
     };
 
-    // 3. Parse the manifest from the plugin root.
+    // 3. A Claude Code plugin is rewritten into Fleetify's layout first.
+    if super::claude_format::is_claude_plugin(&plugin_root) {
+        if let Err(e) = super::claude_format::convert(&plugin_root) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(InstallError::Manifest(format!("Claude plugin: {e}")));
+        }
+    }
+    // Parse the manifest from the plugin root.
     let m = manifest::parse_plugin(&plugin_root).map_err(|e| {
         let _ = std::fs::remove_dir_all(&tmp);
         InstallError::Manifest(e.to_string())

@@ -200,15 +200,29 @@ pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
         fill_inline_manifests(repo_url, &mut mm).await;
         return Ok(mm);
     }
-    // 2. Fallback: single-plugin repo (root .fleetify-plugin/plugin.json).
+    // 2. A Claude Code catalog: its plugins kept in the same repo.
+    let claude_url = gh_raw_url(repo_url, ".claude-plugin/marketplace.json")?;
+    if let Some(raw) = http_get_json(&claude_url).await? {
+        return Ok(super::claude_format::claude_marketplace(&raw));
+    }
+    // 3. Fallback: single-plugin repo (root .fleetify-plugin/plugin.json, or
+    //    a Claude Code plugin's .claude-plugin/plugin.json).
     let pm_url = gh_raw_url(repo_url, ".fleetify-plugin/plugin.json")?;
-    let Some(raw) = http_get_json(&pm_url).await? else {
-        return Err(anyhow!(
-            "{repo_url} is not a Fleet marketplace or plugin (no marketplace.json or .fleetify-plugin/plugin.json)"
-        ));
+    let manifest: PluginManifest = match http_get_json(&pm_url).await? {
+        Some(raw) => {
+            serde_json::from_value(raw).map_err(|e| anyhow!("plugin.json parse failed: {e}"))?
+        }
+        None => {
+            let claude_pm = gh_raw_url(repo_url, ".claude-plugin/plugin.json")?;
+            let raw = http_get_json(&claude_pm).await?.ok_or_else(|| {
+                anyhow!(
+                    "{repo_url} is not a Fleet marketplace or plugin (no marketplace.json, .fleetify-plugin/plugin.json or Claude plugin)"
+                )
+            })?;
+            super::claude_format::listing_manifest(&raw)
+                .ok_or_else(|| anyhow!("the Claude plugin's manifest has no usable name"))?
+        }
     };
-    let manifest: PluginManifest =
-        serde_json::from_value(raw).map_err(|e| anyhow!("plugin.json parse failed: {e}"))?;
     Ok(MarketplaceManifest {
         name: String::new(),
         description: String::new(),

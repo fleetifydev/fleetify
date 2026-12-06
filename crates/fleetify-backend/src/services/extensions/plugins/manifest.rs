@@ -63,9 +63,6 @@ fn invalid_with(msg: impl Into<String>, issues: Vec<ManifestIssue>) -> ManifestI
     }
 }
 
-/// Parse `<dir>/.fleetify-plugin/plugin.json` into a typed manifest
-/// with regex-validated name + version + provider whitelist, then
-/// auto-derive `provides` from `declares` when it's missing.
 /// This build's version: what a plugin's `min_fleetify_version` is
 /// compared with.
 pub const FLEETIFY_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -86,6 +83,9 @@ pub fn needs_newer_fleetify(m: &PluginManifest) -> Option<String> {
     }
 }
 
+/// Parse `<dir>/.fleetify-plugin/plugin.json` into a typed manifest
+/// with regex-validated name + version + provider whitelist, then
+/// auto-derive `provides` from `declares` when it's missing.
 pub fn parse_plugin(dir: &Path) -> Result<PluginManifest, ManifestInvalid> {
     let path = dir.join(PLUGIN_PATH);
     if !path.is_file() {

@@ -21,6 +21,7 @@
 //! - runtime (component_registry + per-tool dispatch hooks).
 
 pub use crate::services::fs::atomic_file;
+pub mod claude_format;
 pub mod hook_merge;
 pub mod hook_triggers;
 pub mod icons;
