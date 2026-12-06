@@ -183,9 +183,18 @@ fn is_fresh(source_id: &str) -> bool {
 /// fallback) and fill in any missing per-entry manifests by fetching
 /// `<path>/.fleetify-plugin/plugin.json`.
 pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
-    // 1. marketplace.json at repo root.
-    let mm_url = gh_raw_url(repo_url, "marketplace.json")?;
-    if let Some(raw) = http_get_json(&mm_url).await? {
+    // 1. The catalog at the repo root: `marketplace.v2.json` first (every
+    //    plugin, including those that need this version's server keys), then
+    //    `marketplace.json` (what older versions can install too).
+    let mut found = None;
+    for name in ["marketplace.v2.json", "marketplace.json"] {
+        let url = gh_raw_url(repo_url, name)?;
+        if let Some(raw) = http_get_json(&url).await? {
+            found = Some(raw);
+            break;
+        }
+    }
+    if let Some(raw) = found {
         let mut mm: MarketplaceManifest = serde_json::from_value(raw)
             .map_err(|e| anyhow!("marketplace.json parse failed: {e}"))?;
         fill_inline_manifests(repo_url, &mut mm).await;

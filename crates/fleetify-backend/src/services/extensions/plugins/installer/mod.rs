@@ -139,6 +139,15 @@ pub async fn install_from_git(
         let _ = std::fs::remove_dir_all(&tmp);
         InstallError::Manifest(e.to_string())
     })?;
+    // A plugin may use what only a newer Fleetify understands (a built-in
+    // provider's sign-in, …); this build would pass it to the agents as is.
+    if let Some(min) = manifest::needs_newer_fleetify(&m) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(InstallError::Manifest(format!(
+            "{} needs Fleetify {min} or newer. Update Fleetify, then install it.",
+            m.name
+        )));
+    }
 
     // 4. Compute the install path. `name` is kebab-validated in
     //    parse_plugin (`^[a-z0-9][a-z0-9-]*$` — no `/`, `\`, `.`, `:`), so
