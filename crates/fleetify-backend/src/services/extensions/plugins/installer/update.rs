@@ -52,6 +52,13 @@ pub async fn update_from_git(
             m.name
         )));
     }
+    if let Some(min) = manifest::needs_newer_fleetify(&m) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(InstallError::Manifest(format!(
+            "this update of {} needs Fleetify {min} or newer. Update Fleetify, then update the plugin.",
+            m.name
+        )));
+    }
     // The update must be what the user was shown, and one nobody is
     // watching applies only when it adds or changes no piece that runs code.
     let new_inventory = match check_approval(&m, &plugin_root, approval) {

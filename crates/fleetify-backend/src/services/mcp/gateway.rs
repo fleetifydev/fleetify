@@ -23,6 +23,10 @@ use sha2::Sha256;
 use super::{auth, providers, registry, spawn_config};
 use crate::services::internal_auth;
 
+/// Server-config keys only Fleetify reads, never passed to an agent:
+/// `auth` (a built-in provider's sign-in), `description`, `gateway`.
+const FLEET_ONLY_KEYS: [&str; 3] = ["auth", "description", "gateway"];
+
 /// What a session's token signs, before the session id.
 const TOKEN_CONTEXT: &str = "fleet-mcp-gateway:";
 
@@ -87,8 +91,15 @@ pub fn routes_through_gateway(name: &str, cfg: &Value) -> bool {
 /// entry is left as it is.
 pub fn reroute(map: BTreeMap<String, Value>, session_id: &str) -> BTreeMap<String, Value> {
     map.into_iter()
-        .map(|(name, cfg)| {
+        .map(|(name, mut cfg)| {
             if !routes_through_gateway(&name, &cfg) {
+                // Keys only Fleetify reads stay here: an agent's config
+                // parser may refuse a key it doesn't know.
+                if let Some(obj) = cfg.as_object_mut() {
+                    for key in FLEET_ONLY_KEYS {
+                        obj.remove(key);
+                    }
+                }
                 return (name, cfg);
             }
             let entry = json!({
