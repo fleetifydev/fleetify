@@ -37,10 +37,15 @@ function useOtherDevices(): AccountDesktop[] {
 
   useEffect(() => {
     let alive = true;
+    // The timer and the window coming back into view can overlap: only
+    // the latest request may write, so a late older answer can't bring
+    // back sessions a newer one dropped.
+    let latest = 0;
     const load = () => {
       if (document.visibilityState === "hidden") return;
+      const request = ++latest;
       void accountDevicesApi.list().then((r) => {
-        if (!alive) return;
+        if (!alive || request !== latest) return;
         if (r.ok) {
           const current = r.currentDeviceId;
           setDevices(
