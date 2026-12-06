@@ -96,6 +96,40 @@ pub(super) async fn run_send_flow(
     // text (the session titles in Fleet's status block), so a directive in it
     // could be an agent's.
 
+    // The turn starts here. A message from another agent is checked again:
+    // its sender, or this session, may have changed while it waited. Refused,
+    // it stores nothing and shows nothing, as a send `admit_send` drops. A
+    // turn of the user's own message starts the agents' count over.
+    let agent_message = stored_text.starts_with(AGENT_MESSAGE_MARKER);
+    if let Err(why) = crate::services::agent_messages::turn_starts(
+        &st.auth.pool,
+        &session,
+        &command_id,
+        &stored_text,
+    )
+    .await
+    {
+        tracing::warn!(
+            target: "fleet-backend",
+            session_id = %sid,
+            "agent message refused at its turn: {why}"
+        );
+        return (TurnEnd::Completed, None);
+    }
+    if agent_message {
+        // Nobody typed it here: the chat shows it as that agent's, and
+        // replays it so to a window that attaches mid-turn.
+        replayed.push(command_id.clone());
+        ctx.emitter
+            .emit(json!({
+                "type": "agent_message_injected",
+                "session_id": sid,
+                "message_id": command_id,
+                "text": stored_text,
+            }))
+            .await;
+    }
+
     if persist_user {
         // Under the send's own ID, so a retried send stores it once.
         let _ = sqlx::query(

@@ -94,6 +94,13 @@ export function parseAgentMessage(text: string): AgentMessage | null {
   };
 }
 
+/** Whether `m` is a message from another agent. */
+export function isAgentMessage(m: Pick<ChatMessage, "role" | "content">): boolean {
+  if (m.role !== "user") return false;
+  const first = m.content.find(b => b.type === "text") as { text?: string } | undefined;
+  return (first?.text ?? "").startsWith(AGENT_MESSAGE_MARKER);
+}
+
 /** Whether `m` is input Fleetify gave the agent, not something the user said:
  *  the agent histories Fleet read, the reports of the agents a session gave
  *  work to, or a message from another agent. The chat shows the first two

@@ -5,7 +5,8 @@
  * functions taking the manager.
  */
 import { isRendererOnlyMessage, useChatStore } from "@/stores/chat-store";
-import type { WSAttachFields } from "@/types/chat";
+import type { ChatMessage, WSAttachFields } from "@/types/chat";
+import { isAgentMessage } from "@/lib/agent-history";
 import { _sendOrQueue} from "./socket";
 import { keepOlderPages, keepRendererOnly, lastSends } from "./support";
 import { fetchMessages } from "@/lib/api";
@@ -163,8 +164,13 @@ export async function reloadTranscript(mgr: WSManager, sid: string, inFlightRows
   const keep = bubble !== undefined && sending !== undefined && !onPage.has(sending)
     ? bubble
     : undefined;
+  // Another agent's message that starts the turn in flight is left off the
+  // page, as the turn's rows are; the card already on screen stays, and its
+  // replayed frame doesn't add a second one (`onAgentMessageInjected`).
+  const inFlightCard = (m: ChatMessage) => inFlightRows.includes(m.id) && isAgentMessage(m);
   const since = shown.filter(
-    (m) => (!before.has(m.id) || m.id === keep) && !onPage.has(m.id) && !isRendererOnlyMessage(m),
+    (m) => (!before.has(m.id) || m.id === keep || inFlightCard(m))
+      && !onPage.has(m.id) && !isRendererOnlyMessage(m),
   );
   chat.setMessages(sid, [...keepRendererOnly(shown, keepOlderPages(shown, page)), ...since]);
 }

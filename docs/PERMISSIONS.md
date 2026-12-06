@@ -174,7 +174,8 @@ bridge does with it:
   batch the user approves with "Dispatch all" isn't clamped. A batch Fleet fires unseen in auto
   mode runs as Fleet's and is clamped against it; a refused item fails in the hub. An agent's
   dispatch that waits for a slot is clamped again when it is admitted, with both sessions as they
-  are then.
+  are then. So is a message that waits behind the other agent's turn: it is clamped again when
+  its turn starts, and if it is refused there the turn doesn't run and nothing is stored or shown.
 - Text an agent controls, such as session titles and folders, is neutralised before Fleet
   reads it, and a title can't carry the characters Fleet's own messages use. Neutralising is
   best effort: an agent can still talk Fleet into asking for something. The boundary is the

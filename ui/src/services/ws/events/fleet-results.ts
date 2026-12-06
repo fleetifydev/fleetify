@@ -102,12 +102,18 @@ export function onAgentMessageInjected(mgr: WSManager, sessionId: string, data: 
   if (before && before.contentSoFar.length > 0) {
     store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), before.contentSoFar);
   }
-  store.addMessage(sessionId, {
-    id: data.message_id || `agent-message-${crypto.randomUUID()}`,
-    role: "user",
-    content: [{ type: "text", text: data.text }],
-    timestamp: new Date().toISOString(),
-  });
+  // A window that attached mid-turn may show the card already (the reload
+  // keeps it, `reloadTranscript`): the replayed frame doesn't add another.
+  const shown = !!data.message_id
+    && (before?.messages ?? []).some((m) => m.id === data.message_id);
+  if (!shown) {
+    store.addMessage(sessionId, {
+      id: data.message_id || `agent-message-${crypto.randomUUID()}`,
+      role: "user",
+      content: [{ type: "text", text: data.text }],
+      timestamp: new Date().toISOString(),
+    });
+  }
   if (before?.isStreaming) {
     store.continueStreaming(sessionId);
   } else {

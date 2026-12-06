@@ -253,6 +253,12 @@ impl Conn {
                     crate::intelligence::send_text(&*crate::intelligence::installed(), &frame)
                         .trim()
                         .to_owned();
+                // The marker says another agent wrote the message: the
+                // user's own text can't carry it.
+                let text = match text.strip_prefix(crate::intelligence::AGENT_MESSAGE_MARKER) {
+                    Some(rest) => rest.trim().to_owned(),
+                    None => text,
+                };
                 if text.is_empty() {
                     // Nothing an agent takes: a send's images don't reach
                     // it. Refused, so the window isn't left waiting.
@@ -265,10 +271,18 @@ impl Conn {
                     self.writer.send(frame).await;
                     return;
                 }
-                // The user spoke here: the agents' messages to this session
-                // count from zero again.
-                crate::services::agent_messages::user_spoke(&sid);
-                self.command(&sid, &frame, Op::Send { text }).await;
+                // The user spoke here: once this send's turn starts, the
+                // agents' messages to the session count from zero again. A
+                // refused send starts no turn; a retry the runtime drops as
+                // a duplicate leaves the note to the send it repeats.
+                let cmd = Self::command_of(&frame, Op::Send { text });
+                let id = cmd.id.clone();
+                crate::services::agent_messages::user_send(&id);
+                let outcome = self.st.session_rt.command(&sid, cmd).await;
+                if matches!(outcome, CommandOutcome::Rejected(_)) {
+                    crate::services::agent_messages::user_send_refused(&id);
+                }
+                report(&self.writer, &sid, &id, outcome).await;
             }
             kind @ ("abort"
             | "permission_response"

@@ -10,11 +10,20 @@
 //!   - only the caller's user's sessions that Fleet may use, and never the
 //!     caller itself;
 //!   - a dispatch's permission clamp: a message makes its target act, so it
-//!     can't reach an agent that runs with more permissions than the caller;
+//!     can't reach an agent that runs with more permissions than the caller.
+//!     It is checked when the message is sent and again when its turn
+//!     starts, since either agent may have changed while it waited;
 //!   - at most [`RATE_MAX`] messages a minute from one session;
 //!   - at most [`MAX_HOPS`] messages in a row between agents without the
 //!     user. A message's turn may send the next one, and the count goes on
-//!     with it; the user's own send to a session starts its count over.
+//!     with it; a turn of the user's own message starts it over.
+//!
+//! The count belongs to the turn that runs, not to the session: a message
+//! carries its count (and its sender) under its command id, and the count
+//! becomes the session's only when the message's turn starts
+//! ([`turn_starts`]). So a message that waits behind a turn doesn't change
+//! that turn's count, and one that never runs changes nothing. The counts
+//! live in this process: a restart starts them over.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -122,7 +131,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How many messages in a row led to each session's latest message.
+/// How many messages in a row led to the turn each session runs, or ran
+/// last.
 fn hops() -> &'static Mutex<HashMap<String, u32>> {
     static HOPS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
     HOPS.get_or_init(Mutex::default)
@@ -134,10 +144,89 @@ fn sent_at() -> &'static Mutex<HashMap<String, Vec<Instant>>> {
     SENT.get_or_init(Mutex::default)
 }
 
-/// The user sent `session_id` a message of their own: the agents' messages
-/// count from zero again there.
-pub fn user_spoke(session_id: &str) {
-    lock(hops()).remove(session_id);
+/// A message the target's runtime holds and hasn't started a turn with.
+struct Pending {
+    /// The session that sent it.
+    from: String,
+    /// The count its turn takes on.
+    hop: u32,
+    at: Instant,
+}
+
+/// The messages waiting for their turn, by command id.
+fn pending() -> &'static Mutex<HashMap<String, Pending>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, Pending>>> = OnceLock::new();
+    PENDING.get_or_init(Mutex::default)
+}
+
+/// The user's own sends that may still start a turn, by command id.
+fn user_sends() -> &'static Mutex<HashMap<String, Instant>> {
+    static USER: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    USER.get_or_init(Mutex::default)
+}
+
+/// How long a waiting entry is kept: past it, its command has expired in the
+/// runtime ([`EXPIRY_MS`]) or was a retry the runtime dropped.
+const PENDING_TTL: Duration = Duration::from_millis(EXPIRY_MS as u64 + 60_000);
+
+fn forget_stale<T>(map: &mut HashMap<String, T>, at: impl Fn(&T) -> Instant) {
+    map.retain(|_, v| at(v).elapsed() < PENDING_TTL);
+}
+
+/// The user sent a message of their own as command `command_id`. Its turn,
+/// once it starts, starts the agents' count over there ([`turn_starts`]):
+/// a send that is refused, or a retry the runtime drops, changes nothing.
+/// Noted before the runtime gets the command, which may start its turn at
+/// once.
+pub fn user_send(command_id: &str) {
+    let mut sends = lock(user_sends());
+    forget_stale(&mut sends, |at| *at);
+    sends.insert(command_id.to_string(), Instant::now());
+}
+
+/// The runtime refused the user's send `command_id`: no turn comes of it.
+pub fn user_send_refused(command_id: &str) {
+    lock(user_sends()).remove(command_id);
+}
+
+/// A turn of `session` starts with the send `command_id` carried, whose text
+/// is `text`. A message from another agent is checked again, and its count
+/// becomes the session's; the user's own message starts the count over.
+/// Refuses, with the reason, a message whose sender is gone or may no longer
+/// make this session act: its turn mustn't run.
+pub async fn turn_starts(
+    pool: &sqlx::SqlitePool,
+    session: &Session,
+    command_id: &str,
+    text: &str,
+) -> Result<(), String> {
+    if !text.starts_with(AGENT_MESSAGE_MARKER) {
+        if lock(user_sends()).remove(command_id).is_some() {
+            lock(hops()).remove(&session.id);
+        }
+        return Ok(());
+    }
+    let Some(msg) = lock(pending()).remove(command_id) else {
+        // Only a message `send` made carries the marker (the user's own
+        // text has it taken off), so this one waited through a restart.
+        return Err("its sender is not known any more".to_string());
+    };
+    let sender = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&msg.from)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .filter(|s| s.archived_at.is_none())
+        .ok_or_else(|| "the agent that sent it is gone".to_string())?;
+    crate::services::permission_clamp::check_dispatch(&sender, session).map_err(clamp_reason)?;
+    lock(hops()).insert(session.id.clone(), msg.hop);
+    Ok(())
+}
+
+/// The clamp's reason speaks of a dispatch; this is a message.
+fn clamp_reason(m: String) -> String {
+    m.replacen("cannot dispatch to", "cannot send a message to", 1)
 }
 
 /// Takes one of `session_id`'s messages of this minute, or refuses.
@@ -195,24 +284,21 @@ pub async fn roster(st: &AppState, caller: &Session) -> Result<Vec<AgentEntry>, 
         .collect())
 }
 
-/// The session `agent_ref` names among those [`roster`] lists (the caller
-/// aside): the one with that id, else the newest with that title, in any
-/// case.
-async fn find_agent(
-    pool: &sqlx::SqlitePool,
-    user_id: Option<&str>,
-    agent_ref: &str,
-) -> Option<Session> {
+/// The session `agent_ref` names among those [`roster`] lists for `caller`,
+/// so never the caller: the one with that id, else the newest with that
+/// title, in any case.
+async fn find_agent(pool: &sqlx::SqlitePool, caller: &Session, agent_ref: &str) -> Option<Session> {
     let lower_ref = agent_ref.to_lowercase();
     let filter = format!(
-        "archived_at IS NULL AND {ROSTER_ELIGIBLE_SQL} AND (id = ? OR LOWER(title) = ?) \
-         ORDER BY (id = ?) DESC, created_at DESC LIMIT 1"
+        "archived_at IS NULL AND id != ? AND {ROSTER_ELIGIBLE_SQL} \
+         AND (id = ? OR LOWER(title) = ?) ORDER BY (id = ?) DESC, created_at DESC LIMIT 1"
     );
-    match user_id {
+    match caller.user_id.as_deref() {
         Some(uid) => sqlx::query_as::<_, Session>(&format!(
             "SELECT * FROM sessions WHERE user_id = ? AND {filter}"
         ))
         .bind(uid)
+        .bind(&caller.id)
         .bind(agent_ref)
         .bind(&lower_ref)
         .bind(agent_ref)
@@ -221,6 +307,7 @@ async fn find_agent(
         .ok()
         .flatten(),
         None => sqlx::query_as::<_, Session>(&format!("SELECT * FROM sessions WHERE {filter}"))
+            .bind(&caller.id)
             .bind(agent_ref)
             .bind(&lower_ref)
             .bind(agent_ref)
@@ -265,28 +352,39 @@ pub async fn send(
         return Err(MessageError::TooLong(chars));
     }
     let agent_ref = agent_ref.trim();
-    let target = find_agent(&st.auth.pool, caller.user_id.as_deref(), agent_ref)
-        .await
-        .ok_or_else(|| MessageError::TargetNotFound(agent_ref.to_string()))?;
-    if target.id == caller.id {
+    // A title shared with the caller names the other session; the caller's
+    // own id is refused as such.
+    if agent_ref == caller.id {
         return Err(MessageError::ToItself);
     }
-    // The clamp's reason speaks of a dispatch; this is a message.
-    crate::services::permission_clamp::check_dispatch(caller, &target).map_err(|m| {
-        MessageError::PermissionClamp(m.replacen(
-            "cannot dispatch to",
-            "cannot send a message to",
-            1,
-        ))
-    })?;
+    let target = find_agent(&st.auth.pool, caller, agent_ref)
+        .await
+        .ok_or_else(|| MessageError::TargetNotFound(agent_ref.to_string()))?;
+    crate::services::permission_clamp::check_dispatch(caller, &target)
+        .map_err(|m| MessageError::PermissionClamp(clamp_reason(m)))?;
+    // The count of the turn the caller runs now, which sends this.
     let hop = lock(hops()).get(&caller.id).copied().unwrap_or(0) + 1;
     if hop > MAX_HOPS {
         return Err(MessageError::TooManyHops);
     }
     take_rate_slot(&caller.id)?;
 
+    let id = uuid::Uuid::new_v4().to_string();
+    // Noted before the runtime has it: it may start the turn at once.
+    {
+        let mut waiting = lock(pending());
+        forget_stale(&mut waiting, |p| p.at);
+        waiting.insert(
+            id.clone(),
+            Pending {
+                from: caller.id.clone(),
+                hop,
+                at: Instant::now(),
+            },
+        );
+    }
     let cmd = Command {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: id.clone(),
         owner_epoch: None,
         expires_at_ms: chrono::Utc::now().timestamp_millis() + EXPIRY_MS,
         op: Op::Send {
@@ -297,9 +395,11 @@ pub async fn send(
         CommandOutcome::Accepted { queued, .. } => queued,
         // A fresh id is never one recorded before.
         CommandOutcome::Duplicate { .. } => false,
-        CommandOutcome::Rejected(why) => return Err(MessageError::NotDelivered(why.as_str())),
+        CommandOutcome::Rejected(why) => {
+            lock(pending()).remove(&id);
+            return Err(MessageError::NotDelivered(why.as_str()));
+        }
     };
-    lock(hops()).insert(target.id.clone(), hop);
     tracing::info!(
         target: "fleet-backend",
         from = %caller.id,
