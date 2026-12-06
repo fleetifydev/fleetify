@@ -402,3 +402,10 @@ When you sign a device out from elsewhere, the cloud ends that device's
 sign-in. The device notices through its next report, its next token
 refresh or, while dashboard sync is on, at once through the sync
 connection, and goes to the sign-in screen.
+
+Under each of your other signed-in desktops, that card and the
+sidebar's **On other devices** section list the sessions open there, with
+each one's title (or project folder), agent and status. They come from
+dashboard sync, so a device with sync off lists none, and they are
+read-only: a session runs on the machine that started it, and you open it
+there to continue. Its prompts and replies stay on that machine.
