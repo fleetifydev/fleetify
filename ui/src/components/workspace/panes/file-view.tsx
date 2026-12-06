@@ -9,6 +9,7 @@ import { useAppStore } from "@/stores/app-store";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { MONO, SANS } from "@/components/workspace/typography";
+import { useSessionServer } from "@/components/workspace/use-run-server";
 import { useThemeStore } from "@/stores/theme-store";
 import { apiFile, apiSave } from "./fs-api";
 import { buildEditorExtensions } from "./editor-setup";
@@ -38,7 +39,16 @@ import { MarkdownPreview } from "./markdown-preview";
    ══════════════════════════════════════════════════════════ */
 export function FileView() {
   const requestClose = useContext(PaneCloseContext);
-  const path = useAppStore(s => s.openFilePath);
+  const openPath = useAppStore(s => s.openFilePath);
+  // The file is read and saved on the machine of the session that opened
+  // it: through that session on its server, else here. Once that session
+  // is gone or runs somewhere else, the pane shows no file rather than
+  // the same path on another machine.
+  const fileServer = useSessionServer(useAppStore(s => s.openFileSessionId));
+  const openServerId = useAppStore(s => s.openFileServerId);
+  const stranded = openServerId !== (fileServer?.connectionId ?? null);
+  const path = stranded ? null : openPath;
+  const fileSession = fileServer?.sessionId;
   const colorTheme = useThemeStore(s => s.colorTheme);
   const isDark     = useThemeStore(s => s.theme) === "dark";
 
@@ -64,9 +74,9 @@ export function FileView() {
   const save = useCallback(async () => {
     const view = viewRef.current;
     if (!view || !path) return;
-    const ok = await apiSave(path, view.state.doc.toString());
+    const ok = await apiSave(path, view.state.doc.toString(), fileSession);
     if (ok) setSaved(true);
-  }, [path]);
+  }, [path, fileSession]);
 
   const toggleEdit = useCallback(async () => {
     const view = viewRef.current;
@@ -87,10 +97,10 @@ export function FileView() {
   }, []);
 
   const revealInFolder = useCallback(() => {
-    if (!path) return;
+    if (!path || fileSession) return;
     const api = window.electronAPI;
     if (api?.showItemInFolder) api.showItemInFolder(path).catch(() => {});
-  }, [path]);
+  }, [path, fileSession]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -126,7 +136,7 @@ export function FileView() {
     (async () => {
       try {
         if (isMd) {
-          const r = await apiFile(path);
+          const r = await apiFile(path, fileSession);
           if (destroyed) return;
           if (r.error) { setErr(r.error); setLoading(false); return; }
           setMdSource(r.content ?? "");
@@ -134,7 +144,7 @@ export function FileView() {
         } else {
           const onUpdate = (u: ViewUpdate) => { if (u.docChanged) setSaved(false); };
           const [r, { extensions, EditorView, EditorState, readonlyComp }] = await Promise.all([
-            apiFile(path),
+            apiFile(path, fileSession),
             buildEditorExtensions(colorTheme, isDark, fileExt, onUpdate),
           ]);
           if (destroyed || !editorRef.current) return;
@@ -153,7 +163,7 @@ export function FileView() {
 
     return () => { destroyed = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, colorTheme, viewMode]);
+  }, [path, colorTheme, viewMode, fileSession]);
 
   // Rebuild CodeMirror when switching from preview → code on a markdown file
   useEffect(() => {
@@ -166,7 +176,7 @@ export function FileView() {
       try {
         const onUpdate = (u: ViewUpdate) => { if (u.docChanged) setSaved(false); };
         const [r, { extensions, EditorView, EditorState, readonlyComp }] = await Promise.all([
-          apiFile(path),
+          apiFile(path, fileSession),
           buildEditorExtensions(colorTheme, isDark, ext, onUpdate),
         ]);
         if (destroyed || !editorRef.current) return;
@@ -258,9 +268,11 @@ export function FileView() {
               <Pencil size={11} />
             </FileActionChip>
           )}
-          <FileActionChip title="Reveal in Finder" onClick={revealInFolder}>
-            <FolderOpen size={11} />
-          </FileActionChip>
+          {!fileSession && (
+            <FileActionChip title="Reveal in Finder" onClick={revealInFolder}>
+              <FolderOpen size={11} />
+            </FileActionChip>
+          )}
           <FileActionChip title="Copy path" onClick={copyPath}>
             <Copy size={11} />
           </FileActionChip>

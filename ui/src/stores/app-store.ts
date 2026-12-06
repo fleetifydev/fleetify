@@ -290,6 +290,12 @@ interface AppState {
    *  saves on that session's machine, even after the user switches to
    *  another session. Null when no file is pinned. */
   openFileSessionId: string | null;
+  /** The server `openFilePath` is on, from its session's row when it
+   *  opened: the connection id, `""` for a session on a server it isn't
+   *  tied to, null for this machine. The File pane shows no file once
+   *  that session no longer runs there, never this machine's file at a
+   *  server's path. */
+  openFileServerId: string | null;
   mainView: MainView;
   appMode: AppMode;
   /** Studio "New generation" composer open (no session yet — the session is
@@ -484,6 +490,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   openWorkspaceViews: [],
   openFilePath: null,
   openFileSessionId: null,
+  openFileServerId: null,
   mainView: "fleet",
   // Studio is gated behind STUDIO_ENABLED — force Workspace while it's off so a
   // previously-persisted "studio" value can't strand the app in a hidden mode.
@@ -886,9 +893,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? [...next.slice(0, -1), "file"]
           : [...next, "file"];
       }
+      const owner = sessionId ?? state.activeSessionId ?? null;
+      const row = owner ? state.sessions.find((x) => x.id === owner) : undefined;
       return {
         openFilePath: path,
-        openFileSessionId: sessionId ?? state.activeSessionId ?? null,
+        openFileSessionId: owner,
+        openFileServerId: row?.exec_mode === "ssh" ? (row.remote_connection_id ?? "") : null,
         openWorkspaceViews: next,
         workspaceView: next[0] ?? "file",
         rightPanelOpen: true,

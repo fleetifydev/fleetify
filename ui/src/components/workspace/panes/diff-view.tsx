@@ -5,6 +5,9 @@
 import { useState, useEffect, useCallback, useMemo, useContext } from "react";
 import { ChevronRight, GitBranch, X, FolderOpen, AlertCircle, CheckCircle2, ArrowRight } from "lucide-react";
 import { useActiveCwd } from "@/components/workspace/use-active-cwd";
+import { useRunServer } from "@/components/workspace/use-run-server";
+import { usePaneSessionId } from "@/components/chat/pane-session-context";
+import { useAppStore } from "@/stores/app-store";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { MONO, SANS } from "@/components/workspace/typography";
 import { apiGit, apiGitDiff, type DiffScope } from "./fs-api";
@@ -90,7 +93,15 @@ function parseUnifiedDiff(raw: string): { file: string; lines: DiffLine[] }[] {
 export function DiffView() {
   const requestClose = useContext(PaneCloseContext);
 
-  const activeCwd = useActiveCwd();
+  const localCwd = useActiveCwd();
+  // A session on a server: its folder there, and the id its git calls
+  // name so the backend runs git on that server.
+  const server = useRunServer();
+  const session = server?.sessionId;
+  // A server session that names no saved server has no folder to read.
+  const paneSid = usePaneSessionId();
+  const onServer = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.exec_mode === "ssh");
+  const activeCwd = server ? server.workdir : onServer ? undefined : localCwd;
 
   const [raw, setRaw] = useState<string>("");
   const [loading, setLoading] = useState(false);
@@ -106,16 +117,16 @@ export function DiffView() {
   useEffect(() => {
     if (!activeCwd) { setCurrentBranch(null); return; }
     let cancelled = false;
-    apiGit(activeCwd).then(g => {
+    apiGit(activeCwd, session).then(g => {
       if (!cancelled) setCurrentBranch(g.branch ?? null);
     });
     return () => { cancelled = true; };
-  }, [activeCwd]);
+  }, [activeCwd, session]);
 
   const refresh = useCallback(() => {
     if (!activeCwd) return;
     setLoading(true); setErr("");
-    apiGitDiff(activeCwd, undefined, scope).then(r => {
+    apiGitDiff(activeCwd, undefined, scope, session).then(r => {
       if (r.error) setErr(r.error);
       else {
         setRaw(r.diff ?? "");
@@ -123,7 +134,7 @@ export function DiffView() {
       }
       setLoading(false);
     });
-  }, [activeCwd, scope]);
+  }, [activeCwd, scope, session]);
 
   // Initial fetch + refetch on cwd change.
   useEffect(() => { refresh(); }, [refresh]);

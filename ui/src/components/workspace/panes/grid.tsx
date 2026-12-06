@@ -3,7 +3,7 @@
  * handle, close and exit animation, and the router from a pane's view to
  * its component.
  */
-import { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext, type ReactNode } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext, type CSSProperties, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useAppStore, type WorkspaceView } from "@/stores/app-store";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
@@ -11,7 +11,10 @@ import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { PreviewView } from "@/components/workspace/views/preview-view";
 import { BrowserView } from "@/components/workspace/views/browser-view";
 import { SANS } from "@/components/workspace/typography";
-import { useRunServer } from "@/components/workspace/use-run-server";
+import { useRunServer, useSessionServer, type RunServer } from "@/components/workspace/use-run-server";
+import { retryNote } from "@/components/remote/status";
+import { connectServer, type ConnState } from "@/lib/remote-api";
+import { useRemoteStore } from "@/stores/remote-store";
 import { TermActionBtn, TerminalView } from "./terminal-view";
 import { DiffView } from "./diff-view";
 import { FilesView } from "./files-view";
@@ -410,18 +413,16 @@ function DraggableHandleScope({
    responsible for its own header (TerminalView / DiffView already
    have one); placeholder views get a tiny empty-card with a close
    button so the user can still remove them from the grid. A session
-   that runs on a server has its files there: the views that read this
-   machine's disk say so instead. */
+   that runs on a server has its files there: the Files and Diff panes
+   read them through its connection, and the File pane reads on the
+   machine of the session that opened the file. Each is gated on that
+   connection being up. */
 function WorkspacePane({ view }: { view: WorkspaceView }) {
   const runServer = useRunServer();
-  if (runServer && (view === "diff" || view === "files")) {
-    return (
-      <PlaceholderView view={view}>
-        <span style={{ color: "var(--c-med)" }}>{`Files live on ${runServer.name}.`}</span>
-        <span>Browsing them here comes in a later update.</span>
-      </PlaceholderView>
-    );
-  }
+  const fileServer = useSessionServer(useAppStore(s => s.openFileSessionId));
+  if (runServer && view === "diff")  return <ServerPaneGate view={view} server={runServer}><DiffView /></ServerPaneGate>;
+  if (runServer && view === "files") return <ServerPaneGate view={view} server={runServer}><FilesView /></ServerPaneGate>;
+  if (fileServer && view === "file") return <ServerPaneGate view={view} server={fileServer}><FileView /></ServerPaneGate>;
   if (view === "terminal")  return <TerminalView />;
   if (view === "browser")   return <BrowserView />;
   if (view === "diff")      return <DiffView />;
@@ -451,6 +452,79 @@ function TasksPaneRouter() {
   return <TaskCardsWorkspace sessionId={sid} />;
 }
 
+
+const DISCONNECTED: ConnState = { kind: "disconnected" };
+
+/* A pane that reads a server session's files: the pane while the
+   connection is up, else the connection's state and the button that
+   fixes it. It never connects on its own. When the connection comes
+   back, the pane mounts again and reads fresh. */
+function ServerPaneGate({ view, server, children }: { view: WorkspaceView; server: RunServer; children: ReactNode }) {
+  const id = server.connectionId;
+  const live = useRemoteStore(s => s.connections.find(c => c.id === id));
+  const state = useRemoteStore(s => s.states[id]) ?? live?.state ?? DISCONNECTED;
+  const platform = useRemoteStore(s => s.probes[id]?.platform) ?? live?.probe?.platform;
+  const focusPrompt = useRemoteStore(s => s.focusPrompt);
+  const connect = () => { connectServer(id).catch(() => {}); };
+
+  if (platform === "windows") {
+    return (
+      <PlaceholderView view={view}>
+        <span style={{ color: "var(--c-med)" }}>Fleetify can't show files on Windows servers yet.</span>
+      </PlaceholderView>
+    );
+  }
+  if (state.kind === "connected") return <>{children}</>;
+
+  const name = server.name;
+  switch (state.kind) {
+    case "disconnected":
+      return (
+        <PlaceholderView view={view}>
+          <span style={{ color: "var(--c-med)" }}>{`Not connected to ${name}.`}</span>
+          <span>Its files show here once it's connected.</span>
+          <button type="button" style={gateBtn} onClick={connect}>Connect</button>
+        </PlaceholderView>
+      );
+    case "connecting":
+      return (
+        <PlaceholderView view={view}>
+          <span style={{ color: "var(--c-med)" }}>{`Connecting to ${name}…`}</span>
+        </PlaceholderView>
+      );
+    case "needs_you":
+      return (
+        <PlaceholderView view={view}>
+          <span style={{ color: "var(--c-med)" }}>{`${name} needs you to sign in to the server.`}</span>
+          <button type="button" style={gateBtn} onClick={() => focusPrompt(state.prompt_id)}>Sign in</button>
+        </PlaceholderView>
+      );
+    case "error": {
+      const note = retryNote(state);
+      return (
+        <PlaceholderView view={view}>
+          <span style={{ color: "var(--c-med)" }}>{state.message}</span>
+          {note && <span>{note}</span>}
+          <button type="button" style={gateBtn} onClick={connect}>Reconnect</button>
+        </PlaceholderView>
+      );
+    }
+  }
+}
+
+/* The gate's button: the remote cards' secondary button. */
+const gateBtn: CSSProperties = {
+  marginTop: 6,
+  background: "transparent",
+  color: "var(--c-med)",
+  border: "1px solid var(--c-brd2, var(--c-brd))",
+  borderRadius: 6,
+  padding: "5px 11px",
+  cursor: "pointer",
+  fontSize: 12,
+  fontWeight: 500,
+  fontFamily: "inherit",
+};
 
 function PlaceholderView({ view, children }: { view: WorkspaceView; children?: ReactNode }) {
   const requestClose = useContext(PaneCloseContext);

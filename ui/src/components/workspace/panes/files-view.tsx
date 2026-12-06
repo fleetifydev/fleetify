@@ -9,6 +9,7 @@ import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { MONO, SANS } from "@/components/workspace/typography";
+import { useRunServer } from "@/components/workspace/use-run-server";
 import { apiDir, entriesEqual, type FsEntry, sortEntries } from "./fs-api";
 import { TermActionBtn } from "./terminal-view";
 
@@ -23,7 +24,9 @@ import { TermActionBtn } from "./terminal-view";
    .ts file in expanded folders).
 
    Rooted at the active session's worktree_path → project_path,
-   matching how Terminal / Diff resolve their cwd.
+   matching how Terminal / Diff resolve their cwd. A session that runs
+   on a server is rooted at its folder there, and every listing names
+   the session so the backend reads that server.
    ══════════════════════════════════════════════════════════ */
 export function FilesView() {
   const requestClose = useContext(PaneCloseContext);
@@ -42,7 +45,15 @@ export function FilesView() {
     if (!id) return undefined;
     return s.sessions.find(x => x.id === id)?.project_path || undefined;
   });
-  const preferred = worktreePath || projectPath;
+  // A session on a server: its folder there, and the id its listings name.
+  const server = useRunServer();
+  const session = server?.sessionId;
+  // A server session that names no saved server has no folder to list.
+  const onServer = useAppStore(s => {
+    const id = _paneSid_cwd ?? s.activeSessionId;
+    return !!id && s.sessions.find(x => x.id === id)?.exec_mode === "ssh";
+  });
+  const preferred = server ? server.workdir || undefined : onServer ? undefined : worktreePath || projectPath;
   const [effectiveCwd, setEffectiveCwd] = useState<string | undefined>(preferred);
 
   // Reset to preferred whenever the active session changes.
@@ -51,15 +62,16 @@ export function FilesView() {
   // Self-heal: if the preferred root lists empty AND project_path is
   // a different path, retry with project_path so the panel never
   // surfaces "(empty)" on a session that demonstrably has files.
+  // A server session has no worktree here, so it skips this.
   useEffect(() => {
-    if (!worktreePath || !projectPath || worktreePath === projectPath) return;
+    if (onServer || !worktreePath || !projectPath || worktreePath === projectPath) return;
     let cancelled = false;
     apiDir(worktreePath).then(res => {
       if (cancelled) return;
       if (res.length === 0) setEffectiveCwd(projectPath);
     });
     return () => { cancelled = true; };
-  }, [worktreePath, projectPath]);
+  }, [onServer, worktreePath, projectPath]);
 
   const activeCwd = effectiveCwd;
 
@@ -126,7 +138,7 @@ export function FilesView() {
             </span>
           </div>
         ) : (
-          <FileTreeNode path={activeCwd} depth={0} filter={filter} refreshKey={refreshKey} />
+          <FileTreeNode path={activeCwd} depth={0} filter={filter} refreshKey={refreshKey} session={session} />
         )}
       </div>
     </div>
@@ -205,12 +217,14 @@ function FilterInput({
    re-fetching, but a full pane unmount drops the cache (matching
    the user's expectation of a fresh tree on reopen). */
 function FileTreeNode({
-  path, depth, filter, refreshKey,
+  path, depth, filter, refreshKey, session,
 }: {
   path: string;
   depth: number;
   filter: string;
   refreshKey?: number;
+  /** A server session's id: its listings are read on its server. */
+  session?: string;
 }) {
   const [entries, setEntries] = useState<FsEntry[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -227,30 +241,33 @@ function FileTreeNode({
   useEffect(() => {
     const myId = ++reqIdRef.current;
     setLoading(true);
-    apiDir(path).then(res => {
+    apiDir(path, session).then(res => {
       if (myId !== reqIdRef.current) return;
-      const sorted = sortEntries(res);
-      setEntries(sorted);
+      // null: the backend couldn't reach the server. Keep what shows (the
+      // pane's gate says why) rather than an "(empty)" folder.
+      if (res !== null) setEntries(sortEntries(res));
       setLoading(false);
     });
-  }, [path, refreshKey]);
+  }, [path, refreshKey, session]);
 
   // ── Background poll ──
   // Only open folders are mounted (collapsed folders unmount their
   // children), so each visible level polls itself every 4 s and we
   // never poll branches the user can't see. Diff-then-set keeps
   // unchanged trees from triggering re-renders / Loading flickers.
+  // On a server each poll costs two ssh round trips, so it runs every
+  // 10 s there.
   useEffect(() => {
     const id = window.setInterval(() => {
       const myId = ++reqIdRef.current;
-      apiDir(path).then(res => {
-        if (myId !== reqIdRef.current) return;
+      apiDir(path, session).then(res => {
+        if (myId !== reqIdRef.current || res === null) return;
         const sorted = sortEntries(res);
         setEntries(prev => entriesEqual(prev, sorted) ? prev : sorted);
       });
-    }, 4_000);
+    }, session ? 10_000 : 4_000);
     return () => window.clearInterval(id);
-  }, [path]);
+  }, [path, session]);
 
   const lowerFilter = filter.toLowerCase();
   const matchesFilter = (name: string) =>
@@ -266,8 +283,8 @@ function FileTreeNode({
     <>
       {(visible ?? []).map(e => (
         e.type === "folder"
-          ? <FolderRow key={e.path} entry={e} depth={depth} filter={filter} />
-          : <FileRow key={e.path} entry={e} depth={depth} dim={!matchesFilter(e.name)} />
+          ? <FolderRow key={e.path} entry={e} depth={depth} filter={filter} session={session} />
+          : <FileRow key={e.path} entry={e} depth={depth} dim={!matchesFilter(e.name)} session={session} />
       ))}
       {loading && (
         <div style={{
@@ -285,8 +302,8 @@ function FileTreeNode({
   );
 }
 
-function FolderRow({ entry, depth, filter }: {
-  entry: FsEntry; depth: number; filter: string;
+function FolderRow({ entry, depth, filter, session }: {
+  entry: FsEntry; depth: number; filter: string; session?: string;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -324,15 +341,17 @@ function FolderRow({ entry, depth, filter }: {
           flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
         }}>{entry.name}</span>
       </div>
-      {open && <FileTreeNode path={entry.path} depth={depth + 1} filter={filter} />}
+      {open && <FileTreeNode path={entry.path} depth={depth + 1} filter={filter} session={session} />}
     </>
   );
 }
 
-function FileRow({ entry, depth, dim }: {
-  entry: FsEntry; depth: number; dim?: boolean;
+function FileRow({ entry, depth, dim, session }: {
+  entry: FsEntry; depth: number; dim?: boolean; session?: string;
 }) {
   const openFile = useAppStore(s => s.openFile);
+  // The file is this pane's session's: on its server for a server session.
+  const paneSid = usePaneSessionId();
   const openFilePath = useAppStore(s => s.openFilePath);
   const active = openFilePath === entry.path;
   // Each file gets a small `</>` code icon — the only visual icon
@@ -342,7 +361,7 @@ function FileRow({ entry, depth, dim }: {
   return (
     <div
       title={entry.path}
-      onClick={() => openFile(entry.path)}
+      onClick={() => openFile(entry.path, session ?? paneSid ?? undefined)}
       style={{
         display: "flex", alignItems: "center", gap: 6,
         padding: "3px 8px",
