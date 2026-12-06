@@ -2,8 +2,8 @@
  * One saved server in Settings → Remote. It shows where the server is, how
  * its connection stands and what its last probe found, all live from the
  * remote store as the socket reports them, and its defaults for new
- * sessions. Its actions are Connect, Disconnect, Retry, or Open for ssh's
- * question, and in its menu Edit, Probe again, Open terminal (a shell on
+ * sessions. Its actions are Connect, Cancel while it connects, Disconnect,
+ * Retry, or Open for ssh's question, and in its menu Edit, Probe again, Open terminal (a shell on
  * the server, in a dialog) and Remove. A server that
  * sessions use isn't removed: the card names those sessions.
  */
@@ -180,6 +180,7 @@ function StateAction({ state, pending, onConnect, onDisconnect, onOpen }: {
     case "needs_you":
       return button("Open", () => onOpen(state.prompt_id));
     case "connecting":
-      return null;
+      // Disconnecting stops the attempt: the card goes back to Connect.
+      return button("Cancel", onDisconnect, pending.has("disconnect"));
   }
 }

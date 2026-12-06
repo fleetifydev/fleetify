@@ -20,6 +20,7 @@ import { claimEscape, escapeWasClaimed } from "@/hooks/use-escape-to-stop";
 import {
   createConnection,
   sshConfigHosts,
+  stopTests,
   testConnection,
   updateConnection,
   type ConfigHost,
@@ -75,6 +76,8 @@ export function ConnectionDialog({ initial, alias, onClose }: {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      // Closed while a Test runs: it stops, and nobody is asked for it.
+      stopTests();
     };
   }, []);
 

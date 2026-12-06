@@ -261,8 +261,29 @@ export async function deleteConnection(
   throw await failure(res);
 }
 
-export function testConnection(input: ConnectionInput): Promise<TestResult> {
-  return send("POST", "/connections/test", input);
+/** The Tests under way, so `stopTests` can end them. */
+const runningTests = new Set<AbortController>();
+
+export async function testConnection(input: ConnectionInput): Promise<TestResult> {
+  const controller = new AbortController();
+  runningTests.add(controller);
+  try {
+    return await call<TestResult>("/connections/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      signal: controller.signal,
+    });
+  } finally {
+    runningTests.delete(controller);
+  }
+}
+
+/** Stops every Test under way: its request is aborted, which makes the
+ *  backend drop it and stop its ssh, and its promise rejects. */
+export function stopTests(): void {
+  for (const controller of runningTests) controller.abort();
+  runningTests.clear();
 }
 
 /** Connects and stays connected; a failure ends in the `error` state. */
