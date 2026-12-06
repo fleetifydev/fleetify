@@ -1762,6 +1762,7 @@ dependencies = [
  "fleetify-session-runtime",
  "futures-util",
  "glob",
+ "hmac",
  "http",
  "hyper",
  "hyper-util",

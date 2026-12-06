@@ -481,7 +481,7 @@ pub(in crate::engine) async fn user_turn_bridge(
                 session.model_name.clone(),
                 session.effort.clone(),
                 Some(serde_json::json!({
-                    "mcpServers": crate::services::mcp_dispatch::build_merged_map(
+                    "mcpServers": crate::services::mcp_dispatch::build_session_map(
                         &sid,
                         session.is_fleet(),
                         session.agent_template.as_deref(),

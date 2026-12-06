@@ -47,8 +47,8 @@ pub use extensions::{command_catalog, library, plugins, templates};
 pub use git::test_server as git_http_test;
 pub use git::{clone, worktree};
 pub use mcp::{
-    auth as mcp_auth, oauth_discovery as mcp_oauth_discovery, prober as mcp_prober,
-    registry as mcp_registry, secrets as mcp_secrets, spawn_config as mcp_dispatch,
-    status as mcp_status,
+    auth as mcp_auth, gateway as mcp_gateway, oauth_discovery as mcp_oauth_discovery,
+    prober as mcp_prober, registry as mcp_registry, secrets as mcp_secrets,
+    spawn_config as mcp_dispatch, status as mcp_status,
 };
 pub use startup::{legacy_home as migration, model_names as session_migrations, private_data};
