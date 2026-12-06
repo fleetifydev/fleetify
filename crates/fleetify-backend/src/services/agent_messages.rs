@@ -271,8 +271,14 @@ pub async fn send(
     if target.id == caller.id {
         return Err(MessageError::ToItself);
     }
-    crate::services::permission_clamp::check_dispatch(caller, &target)
-        .map_err(MessageError::PermissionClamp)?;
+    // The clamp's reason speaks of a dispatch; this is a message.
+    crate::services::permission_clamp::check_dispatch(caller, &target).map_err(|m| {
+        MessageError::PermissionClamp(m.replacen(
+            "cannot dispatch to",
+            "cannot send a message to",
+            1,
+        ))
+    })?;
     let hop = lock(hops()).get(&caller.id).copied().unwrap_or(0) + 1;
     if hop > MAX_HOPS {
         return Err(MessageError::TooManyHops);

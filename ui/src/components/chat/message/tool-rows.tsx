@@ -262,6 +262,7 @@ export function ToolGroup({ tools, results, forceOpen, dropTools }: {
     Glob: "globbed", Search: "searched", Fetch: "fetched",
     Web: "searched the web", Tasks: "updated", Agent: "dispatched",
     Move: "moved", Delete: "deleted", Think: "thought",
+    Message: "messaged", Agents: "listed",
   };
   const target: Record<string, [string, string]> = {
     // [singular, plural]
@@ -277,6 +278,8 @@ export function ToolGroup({ tools, results, forceOpen, dropTools }: {
     Agent: ["an agent","agents"],
     Move:  ["a file",  "files"],
     Delete:["a file",  "files"],
+    Message:["an agent", "agents"],
+    Agents:["the agents", "agent lists"],
   };
   const phrases: string[] = [];
   for (const [verb, count] of verbBuckets) {
