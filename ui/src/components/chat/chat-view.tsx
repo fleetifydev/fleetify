@@ -861,6 +861,13 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   useEffect(() => {
     if (!effectiveSessionId) return;
     ensureSession(effectiveSessionId);
+    // "Loaded" has to mean this open's load, not an earlier one. Fleet's
+    // home preloads every agent's messages into this same set, so an agent
+    // that had none then stayed "loaded" with an empty chat. Opening it
+    // after messages had come in fired the auto-intro before this fetch
+    // landed: the session was renamed to its folder (or a bold word of a
+    // reply) and the agent got a prompt nobody typed.
+    loadedSessionsRef.current.delete(effectiveSessionId);
 
     // Local-only guard: a draft (compose-phase) session has no
     // backend row yet, so fetchMessages would 404 and flash a
