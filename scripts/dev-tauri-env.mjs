@@ -87,12 +87,14 @@ export function slotEnv(slot, baseEnv = process.env) {
     FLEETIFY_NOAUTH: baseEnv.FLEETIFY_NOAUTH ?? '1',
     // Mirror dev:tauri's OIDC env. The auth issuer / dashboard URL
     // don't shift per-slot (they're shared dev endpoints); only the
-    // RESOURCE / AUDIENCE follow the backend port.
+    // RESOURCE / AUDIENCE follow the backend port, unless the shell sets
+    // them: signing in against another identity provider (the live one,
+    // say) needs the API resource that provider issues tokens for.
     FLEETIFY_ISSUER: baseEnv.FLEETIFY_ISSUER ?? 'http://localhost:3001',
     FLEETIFY_DASHBOARD_URL:
       baseEnv.FLEETIFY_DASHBOARD_URL ?? 'http://localhost:3000',
-    FLEETIFY_RESOURCE: backendUrl,
-    FLEETIFY_AUDIENCE: backendUrl,
+    FLEETIFY_RESOURCE: baseEnv.FLEETIFY_RESOURCE ?? backendUrl,
+    FLEETIFY_AUDIENCE: baseEnv.FLEETIFY_AUDIENCE ?? baseEnv.FLEETIFY_RESOURCE ?? backendUrl,
     // PostHog product analytics keys (POSTHOG_API_KEY / VITE_POSTHOG_KEY,
     // optional POSTHOG_HOST / VITE_POSTHOG_HOST) flow in naturally via
     // the `...baseEnv` spread above. The Rust backend additionally
