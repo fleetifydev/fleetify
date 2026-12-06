@@ -193,7 +193,7 @@ export function MCPEditDialog({ open, initial, onClose, onSubmit }: Props) {
 
         <Field label="Type">
           <div style={{ display: "flex", gap: 6 }}>
-            {(["stdio", "http", "sse"] as MCPType[]).map(t => (
+            {(["stdio", "http", "sse", "ws"] as MCPType[]).map(t => (
               <button
                 key={t}
                 data-testid={`mcp-type-${t}`}
@@ -235,7 +235,7 @@ export function MCPEditDialog({ open, initial, onClose, onSubmit }: Props) {
                 data-testid="mcp-url"
                 value={url}
                 onChange={e => setUrl(e.target.value)}
-                placeholder="https://mcp.example.com/mcp"
+                placeholder={type === "ws" ? "wss://mcp.example.com/ws" : "https://mcp.example.com/mcp"}
                 style={inputStyle}
               />
             </Field>

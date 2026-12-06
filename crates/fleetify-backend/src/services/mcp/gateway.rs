@@ -8,8 +8,11 @@
 //! credential, refreshing an OAuth token as it expires. So a session can
 //! outlive a token, and no agent holds a server's credential.
 //!
-//! Only `type: "http"` (Streamable HTTP) servers go through it for now:
-//! `sse`, `ws` and stdio servers keep the direct path. A user can keep a
+//! Remote servers go through it: Streamable HTTP (`type: "http"`) is
+//! relayed request by request; the older HTTP+SSE transport (`"sse"`) and
+//! WebSocket (`"ws"`) through a per-session bridge (`super::bridge`). Agents
+//! always speak Streamable HTTP to the gateway. Stdio servers keep the
+//! direct path. A user can keep a
 //! server off the gateway with `"gateway": false` in its config, except a
 //! server signed in through a built-in provider (`auth: {provider}`, such as
 //! the Google connectors): only the gateway holds its credential.
@@ -87,8 +90,10 @@ fn provider_def(cfg: &Value) -> Option<&'static providers::ProviderDef> {
 /// config doesn't say `"gateway": false` (a provider's server always does),
 /// and whose name can sit in a URL path (`[A-Za-z0-9_-]{1,64}`).
 pub fn routes_through_gateway(name: &str, cfg: &Value) -> bool {
-    cfg.get("type").and_then(Value::as_str) == Some("http")
-        && cfg.get("builtin").and_then(Value::as_bool) != Some(true)
+    matches!(
+        cfg.get("type").and_then(Value::as_str),
+        Some("http" | "sse" | "ws")
+    ) && cfg.get("builtin").and_then(Value::as_bool) != Some(true)
         && (provider(cfg).is_some() || cfg.get("gateway").and_then(Value::as_bool) != Some(false))
         && registry::is_valid_server_name(name)
 }
