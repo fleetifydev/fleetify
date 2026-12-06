@@ -29,9 +29,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use super::agent_run::{self, AgentLaunch, AgentRun};
-use super::exec::{kill_script, KILL_WAIT};
+use super::exec::{kill_call, KILL_WAIT};
 use super::manager::{Lease, RemoteManager};
 use super::model::{Policy, RemoteConnection};
+use super::platform::shell_of;
 use super::profiles::RemoteProfile;
 use super::state::{ConnState, RemoteEvent};
 use crate::services::turn_scope::TurnScope;
@@ -264,18 +265,28 @@ pub fn has_pending_kills(connection_id: &str) -> bool {
         .is_some_and(|runs| !runs.is_empty())
 }
 
-/// Sends the kills still pending on the lease's server; one that fails
-/// again stays pending.
+/// Sends the kills still pending on the lease's server, in its shell; one
+/// that fails again stays pending, and all of them do when the shell isn't
+/// known.
 pub async fn finish_pending_kills(mgr: &Arc<RemoteManager>, lease: &Lease) {
     let run_ids = pending().remove(lease.connection_id()).unwrap_or_default();
     if run_ids.is_empty() {
         return;
     }
+    let shell = match shell_of(mgr, lease).await {
+        Ok(shell) => shell,
+        Err(err) => {
+            for run_id in &run_ids {
+                note_pending_kill(lease.connection_id(), run_id);
+            }
+            // The kind alone: the message names the server.
+            tracing::debug!(error = ?err.kind(), "remote: pending kills wait for the server's shell");
+            return;
+        }
+    };
     let kills = run_ids.into_iter().map(|run_id| async move {
-        let script = kill_script(&run_id);
-        let done = mgr
-            .run_quiet(lease, "sh -s", Some(script.into_bytes()), KILL_WAIT)
-            .await;
+        let (cmd, script) = kill_call(shell, &run_id);
+        let done = mgr.run_quiet(lease, &cmd, Some(script), KILL_WAIT).await;
         if !matches!(&done, Ok(out) if !out.ssh_failed()) {
             note_pending_kill(lease.connection_id(), &run_id);
         }

@@ -33,6 +33,12 @@
 //! before the body starts; what came before it (a chatty login script) is
 //! dropped. stdout and stderr are read as they stream, keeping the first
 //! bytes up to the caps and counting the rest.
+//!
+//! A Windows server runs PowerShell bodies instead ([`exec_windows`]), with
+//! the same three calls, the same marker and the same two stops: a job
+//! object takes the process group's place ([`super::win::launch`]). Each
+//! entry point checks the server's shell first ([`shell_of`]), so a body is
+//! never sent to a shell it isn't written for.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,8 +49,10 @@ use tokio::task::JoinHandle;
 
 use super::errors::{stderr_tail, RemoteError};
 use super::manager::{Lease, RemoteManager};
+use super::platform::{shell_of, Shell};
 use super::ssh_cmd::sh_quote;
 use super::ssh_proc::SSH_FAILED;
+use super::win;
 
 /// Most bytes a transfer moves: a file read or written, or a command's
 /// input.
@@ -70,6 +78,8 @@ const TRANSFER_OUTPUT: usize = 16 * 1024;
 /// The status [`read_remote`]'s body exits with when the file is over the
 /// cap.
 const TOO_BIG: i32 = 90;
+/// What a body or a name the scripts can't carry is refused with.
+const NUL_REFUSED: &str = "A command can't contain a NUL character.";
 
 /// How long a run may take and how much of its output is kept.
 #[derive(Clone, Copy, Debug)]
@@ -114,7 +124,8 @@ pub enum ExecInput {
 /// Runs `body` with `/bin/sh -c` on the lease's server, with `input` as
 /// its stdin, within `limits`. A timed-out run is stopped and comes back
 /// with `timed_out` set and the output it had; ssh failing itself (status
-/// 255) is an error. Dropping the future stops the run on the server.
+/// 255) is an error. Dropping the future stops the run on the server. A
+/// Windows server refuses it: its bodies go through [`exec_windows`].
 pub async fn exec(
     mgr: &Arc<RemoteManager>,
     lease: &Lease,
@@ -122,12 +133,46 @@ pub async fn exec(
     input: ExecInput,
     limits: ExecLimits,
 ) -> Result<ExecOutput, RemoteError> {
-    if body.contains('\0') {
-        return Err(RemoteError::Io(
-            "A command can't contain a NUL character.".into(),
-        ));
+    check_input(body, &input)?;
+    let shell = shell_of(mgr, lease).await?;
+    if shell != Shell::Posix {
+        return Err(RemoteError::Io(format!(
+            "That command is written for Linux or macOS, and {} runs Windows.",
+            lease.dest_label()
+        )));
     }
-    if let ExecInput::Bytes(bytes) = &input {
+    exec_in(mgr, lease, shell, body, input, limits).await
+}
+
+/// [`exec`] for a Windows server: runs `body`, a PowerShell script, after
+/// the body prelude ([`win::BODY_PRELUDE`]), in a PowerShell of its own
+/// under the launcher, and exits with `$global:fl_rc` unless the body
+/// exits itself. The same limits, stops and errors. A server that isn't
+/// Windows refuses it.
+pub async fn exec_windows(
+    mgr: &Arc<RemoteManager>,
+    lease: &Lease,
+    body: &str,
+    input: ExecInput,
+    limits: ExecLimits,
+) -> Result<ExecOutput, RemoteError> {
+    check_input(body, &input)?;
+    let shell = shell_of(mgr, lease).await?;
+    if shell == Shell::Posix {
+        return Err(RemoteError::Io(format!(
+            "That command is written for Windows, and {} isn't a Windows server.",
+            lease.dest_label()
+        )));
+    }
+    exec_in(mgr, lease, shell, body, input, limits).await
+}
+
+/// Refuses what no run can carry: a NUL in the body, input over the cap.
+fn check_input(body: &str, input: &ExecInput) -> Result<(), RemoteError> {
+    if body.contains('\0') {
+        return Err(RemoteError::Io(NUL_REFUSED.into()));
+    }
+    if let ExecInput::Bytes(bytes) = input {
         if bytes.len() > TRANSFER_CAP {
             return Err(RemoteError::Io(format!(
                 "The input is larger than {}.",
@@ -135,31 +180,85 @@ pub async fn exec(
             )));
         }
     }
-    let label = lease.dest_label();
+    Ok(())
+}
+
+/// Runs `body`, written for `shell` and checked by [`check_input`]: stages
+/// the input and the launch script, then runs it ([`run_launched`]).
+async fn exec_in(
+    mgr: &Arc<RemoteManager>,
+    lease: &Lease,
+    shell: Shell,
+    body: &str,
+    input: ExecInput,
+    limits: ExecLimits,
+) -> Result<ExecOutput, RemoteError> {
     let run_id = uuid::Uuid::new_v4().to_string();
     // Armed from the start: a drop during an upload still clears what it
     // left on the server.
-    let mut guard = ExecGuard::new(mgr, lease, &run_id);
-    let path = mgr
-        .last_probe(lease.connection_id())
-        .await
-        .map(|probe| probe.path)
-        .filter(|path| !path.is_empty() && !path.contains('\0'));
+    let guard = ExecGuard::new(mgr, lease, shell, &run_id);
     let staged = match input {
         ExecInput::None => false,
         ExecInput::Bytes(bytes) => {
             let name = format!("{run_id}.in");
-            upload(mgr, lease, &name, bytes, TRANSFER_WAIT).await?;
+            upload(mgr, lease, shell, &name, bytes, TRANSFER_WAIT).await?;
             true
         }
     };
-    let script = launch_script(&run_id, body, path.as_deref(), staged);
-    let name = format!("{run_id}.sh");
-    upload(mgr, lease, &name, script.into_bytes(), SCRIPT_UPLOAD_WAIT).await?;
+    let line = match shell {
+        Shell::Posix => {
+            let path = mgr
+                .last_probe(lease.connection_id())
+                .await
+                .map(|probe| probe.path)
+                .filter(|path| !path.is_empty() && !path.contains('\0'));
+            let script = launch_script(&run_id, body, path.as_deref(), staged);
+            let name = format!("{run_id}.sh");
+            upload(
+                mgr,
+                lease,
+                shell,
+                &name,
+                script.into_bytes(),
+                SCRIPT_UPLOAD_WAIT,
+            )
+            .await?;
+            format!("exec /bin/sh ~/{RUN_DIR}/{run_id}.sh")
+        }
+        // No `PATH`: the session's own is current, and programs are
+        // started by their absolute paths.
+        Shell::Windows(login) => {
+            let refused = || RemoteError::Io(NUL_REFUSED.into());
+            let script = win::launch::exec_script(&run_id, body, staged).ok_or_else(refused)?;
+            let name = format!("{run_id}.ps1");
+            upload(
+                mgr,
+                lease,
+                shell,
+                &name,
+                script.into_bytes(),
+                SCRIPT_UPLOAD_WAIT,
+            )
+            .await?;
+            win::run_line(login, &run_id).ok_or_else(refused)?
+        }
+    };
+    run_launched(mgr, lease, &line, &run_id, limits, guard).await
+}
 
-    let mut child = mgr
-        .spawn(lease, &format!("exec /bin/sh ~/{RUN_DIR}/{run_id}.sh"))
-        .await?;
+/// Runs the staged launch script with `line` and reads the run's output
+/// within `limits`: see the module docs. `guard` stops the run unless it
+/// exits by itself.
+async fn run_launched(
+    mgr: &Arc<RemoteManager>,
+    lease: &Lease,
+    line: &str,
+    run_id: &str,
+    limits: ExecLimits,
+    mut guard: ExecGuard,
+) -> Result<ExecOutput, RemoteError> {
+    let label = lease.dest_label();
+    let mut child = mgr.spawn(lease, line).await?;
     // The liveness pipe: open while this run lives, never written. Its EOF
     // is the watchdog's cue.
     let _alive = child.stdin.take();
@@ -224,25 +323,20 @@ pub async fn read_remote(
     path: &str,
     cap: usize,
 ) -> Result<Vec<u8>, RemoteError> {
-    let body = format!(
-        r#"f={file}
-if [ -d "$f" ]; then printf '%s\n' "It's a folder." >&2; exit 1; fi
-s=$(wc -c < "$f") || exit 1
-s=$(echo $s)
-case $s in
-''|*[!0-9]*) ;;
-*) [ "$s" -le {cap} ] || exit {TOO_BIG} ;;
-esac
-exec cat < "$f"
-"#,
-        file = sh_quote(path),
-    );
+    let shell = shell_of(mgr, lease).await?;
+    let body = match shell {
+        Shell::Posix => posix_read_body(path, cap),
+        Shell::Windows(_) => {
+            win::launch::read_body(path, cap).ok_or_else(|| RemoteError::Io(NUL_REFUSED.into()))?
+        }
+    };
     let limits = ExecLimits {
         timeout: TRANSFER_WAIT,
         max_stdout: cap,
         max_stderr: TRANSFER_OUTPUT,
     };
-    let out = exec(mgr, lease, &body, ExecInput::None, limits).await?;
+    check_input(&body, &ExecInput::None)?;
+    let out = exec_in(mgr, lease, shell, &body, ExecInput::None, limits).await?;
     if out.timed_out {
         return Err(transfer_timed_out(&format!("Reading {path}"), lease));
     }
@@ -259,6 +353,23 @@ exec cat < "$f"
         )));
     }
     Ok(out.stdout)
+}
+
+/// [`read_remote`]'s body on a POSIX server.
+fn posix_read_body(path: &str, cap: usize) -> String {
+    format!(
+        r#"f={file}
+if [ -d "$f" ]; then printf '%s\n' "It's a folder." >&2; exit 1; fi
+s=$(wc -c < "$f") || exit 1
+s=$(echo $s)
+case $s in
+''|*[!0-9]*) ;;
+*) [ "$s" -le {cap} ] || exit {TOO_BIG} ;;
+esac
+exec cat < "$f"
+"#,
+        file = sh_quote(path),
+    )
 }
 
 /// Writes `bytes` to the file at `path` on the lease's server, relative to
@@ -278,7 +389,36 @@ pub async fn write_remote(
             size_text(TRANSFER_CAP)
         )));
     }
-    let body = format!(
+    let shell = shell_of(mgr, lease).await?;
+    let body = match shell {
+        Shell::Posix => posix_write_body(path),
+        Shell::Windows(_) => {
+            win::launch::write_body(path).ok_or_else(|| RemoteError::Io(NUL_REFUSED.into()))?
+        }
+    };
+    let limits = ExecLimits {
+        timeout: TRANSFER_WAIT,
+        max_stdout: TRANSFER_OUTPUT,
+        max_stderr: TRANSFER_OUTPUT,
+    };
+    let input = ExecInput::Bytes(bytes.to_vec());
+    check_input(&body, &input)?;
+    let out = exec_in(mgr, lease, shell, &body, input, limits).await?;
+    if out.timed_out {
+        return Err(transfer_timed_out(&format!("Writing {path}"), lease));
+    }
+    if out.status != Some(0) {
+        return Err(RemoteError::Io(format!(
+            "Couldn't write {path}: {}",
+            reason(&out)
+        )));
+    }
+    Ok(())
+}
+
+/// [`write_remote`]'s body on a POSIX server.
+fn posix_write_body(path: &str) -> String {
+    format!(
         r#"f={file}
 case $f in
 */) printf '%s\n' "It's a folder." >&2; exit 1 ;;
@@ -297,24 +437,7 @@ fi
 mv -f -- "$t" "$f" || {{ rm -f "$t"; exit 1; }}
 "#,
         file = sh_quote(path),
-    );
-    let limits = ExecLimits {
-        timeout: TRANSFER_WAIT,
-        max_stdout: TRANSFER_OUTPUT,
-        max_stderr: TRANSFER_OUTPUT,
-    };
-    let input = ExecInput::Bytes(bytes.to_vec());
-    let out = exec(mgr, lease, &body, input, limits).await?;
-    if out.timed_out {
-        return Err(transfer_timed_out(&format!("Writing {path}"), lease));
-    }
-    if out.status != Some(0) {
-        return Err(RemoteError::Io(format!(
-            "Couldn't write {path}: {}",
-            reason(&out)
-        )));
-    }
-    Ok(())
+    )
 }
 
 /// The launch script of run `run_id`: see the module docs. `path`: the
@@ -431,15 +554,36 @@ kill -KILL $fl_pg 2>/dev/null
 exit 0
 "#;
 
-/// Writes `bytes` to `~/.fleetify/run/<name>` (mode 0600).
+/// The ssh command and the script on its stdin that stop run `run_id` on a
+/// server whose shell is `shell` ([`kill_script`], or its Windows sibling).
+pub(super) fn kill_call(shell: Shell, run_id: &str) -> (String, Vec<u8>) {
+    match shell {
+        Shell::Posix => ("sh -s".to_owned(), kill_script(run_id).into_bytes()),
+        Shell::Windows(login) => (
+            win::stdin_line(login),
+            win::launch::kill_script(run_id)
+                .unwrap_or_default()
+                .into_bytes(),
+        ),
+    }
+}
+
+/// Writes `bytes` to `~/.fleetify/run/<name>` (mode 0600; on Windows,
+/// owner-only), on a server whose shell is `shell`.
 pub(super) async fn upload(
     mgr: &Arc<RemoteManager>,
     lease: &Lease,
+    shell: Shell,
     name: &str,
     bytes: Vec<u8>,
     limit: Duration,
 ) -> Result<(), RemoteError> {
-    let cmd = format!("umask 077 && mkdir -p ~/{RUN_DIR} && cat > ~/{RUN_DIR}/{name}");
+    let cmd = match shell {
+        Shell::Posix => format!("umask 077 && mkdir -p ~/{RUN_DIR} && cat > ~/{RUN_DIR}/{name}"),
+        Shell::Windows(login) => {
+            win::upload_line(login, name).ok_or_else(|| RemoteError::Io(NUL_REFUSED.into()))?
+        }
+    };
     let out = mgr.run(lease, &cmd, Some(bytes), limit).await?;
     let label = lease.dest_label();
     if out.ssh_failed() {
@@ -457,13 +601,13 @@ pub(super) async fn upload(
 /// Stops a run that didn't end normally: see the module docs. Disarmed
 /// once the run exits by itself.
 struct ExecGuard {
-    kill: Option<(Arc<RemoteManager>, Lease, String)>,
+    kill: Option<(Arc<RemoteManager>, Lease, Shell, String)>,
 }
 
 impl ExecGuard {
-    fn new(mgr: &Arc<RemoteManager>, lease: &Lease, run_id: &str) -> Self {
+    fn new(mgr: &Arc<RemoteManager>, lease: &Lease, shell: Shell, run_id: &str) -> Self {
         Self {
-            kill: Some((Arc::clone(mgr), lease.another(), run_id.to_owned())),
+            kill: Some((Arc::clone(mgr), lease.another(), shell, run_id.to_owned())),
         }
     }
 
@@ -474,7 +618,7 @@ impl ExecGuard {
 
 impl Drop for ExecGuard {
     fn drop(&mut self) {
-        let Some((mgr, lease, run_id)) = self.kill.take() else {
+        let Some((mgr, lease, shell, run_id)) = self.kill.take() else {
             return;
         };
         // Without a runtime (the app is quitting) the watchdog stops the
@@ -482,11 +626,9 @@ impl Drop for ExecGuard {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let script = kill_script(&run_id);
+        let (cmd, script) = kill_call(shell, &run_id);
         runtime.spawn(async move {
-            let stopped = mgr
-                .run_quiet(&lease, "sh -s", Some(script.into_bytes()), KILL_WAIT)
-                .await;
+            let stopped = mgr.run_quiet(&lease, &cmd, Some(script), KILL_WAIT).await;
             if let Err(err) = stopped {
                 // The kind alone: the message names the server.
                 tracing::debug!(

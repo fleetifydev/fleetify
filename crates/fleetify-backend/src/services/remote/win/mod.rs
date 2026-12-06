@@ -20,6 +20,7 @@
 //! Everything here builds strings for the server, so it compiles on every
 //! host.
 
+pub mod launch;
 pub mod probe;
 
 use base64::engine::general_purpose::STANDARD;

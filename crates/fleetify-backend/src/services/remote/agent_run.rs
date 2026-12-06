@@ -36,6 +36,7 @@ use tokio::task::JoinHandle;
 use super::errors::RemoteError;
 use super::exec::{kill_script, upload, GROUP_START, KILL_WAIT, RUN_DIR};
 use super::manager::{Lease, RemoteManager};
+use super::platform::Shell;
 use super::ssh_cmd::sh_quote;
 
 /// Longest the upload of one of a run's files may take.
@@ -164,7 +165,8 @@ pub async fn start(
     let mut run = AgentRun::armed(mgr, lease, &run_id);
     let script = launch_script(&launch);
     for (name, bytes) in launch.files {
-        upload(mgr, lease, &format!("{run_id}.{name}"), bytes, UPLOAD_WAIT).await?;
+        let name = format!("{run_id}.{name}");
+        upload(mgr, lease, Shell::Posix, &name, bytes, UPLOAD_WAIT).await?;
     }
     let dog = format!(
         "fl_d=\"$HOME/{RUN_DIR}\" fl_id={}\n{WATCHDOG}{}",
@@ -172,9 +174,25 @@ pub async fn start(
         kill_script(&run_id)
     );
     let dog_name = format!("{run_id}.dog.sh");
-    upload(mgr, lease, &dog_name, dog.into_bytes(), UPLOAD_WAIT).await?;
+    upload(
+        mgr,
+        lease,
+        Shell::Posix,
+        &dog_name,
+        dog.into_bytes(),
+        UPLOAD_WAIT,
+    )
+    .await?;
     let script_name = format!("{run_id}.sh");
-    upload(mgr, lease, &script_name, script.into_bytes(), UPLOAD_WAIT).await?;
+    upload(
+        mgr,
+        lease,
+        Shell::Posix,
+        &script_name,
+        script.into_bytes(),
+        UPLOAD_WAIT,
+    )
+    .await?;
     let tether = mgr
         .spawn(lease, &format!("exec /bin/sh ~/{RUN_DIR}/{dog_name}"))
         .await?;
@@ -208,7 +226,15 @@ pub async fn stage_script(
         sh_quote(run_id)
     );
     let name = format!("{run_id}.sh");
-    upload(mgr, lease, &name, script.into_bytes(), UPLOAD_WAIT).await?;
+    upload(
+        mgr,
+        lease,
+        Shell::Posix,
+        &name,
+        script.into_bytes(),
+        UPLOAD_WAIT,
+    )
+    .await?;
     Ok(format!("exec /bin/sh ~/{RUN_DIR}/{name}"))
 }
 
