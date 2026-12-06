@@ -59,23 +59,28 @@ enum Place {
 
 /// Where the files of a request naming `session` are: this machine when
 /// it names none or a session that runs here, else the session's server.
-async fn place(st: &AppState, parts: &mut Parts, session: Option<&str>) -> Result<Place, Response> {
+/// Boxed: a `Response` is large, and only the refused path carries one.
+async fn place(
+    st: &AppState,
+    parts: &mut Parts,
+    session: Option<&str>,
+) -> Result<Place, Box<Response>> {
     let Some(id) = session else {
         return Ok(Place::Host);
     };
     let AuthUser(user) = AuthUser::from_request_parts(parts, st)
         .await
-        .map_err(IntoResponse::into_response)?;
+        .map_err(|e| Box::new(e.into_response()))?;
     let s = sessions::owned(st, id, &user.id)
         .await
-        .map_err(IntoResponse::into_response)?;
+        .map_err(|e| Box::new(e.into_response()))?;
     if !s.runs_on_server() {
         return Ok(Place::Host);
     }
     server_files::open(&st.auth.pool, &st.remote, &s)
         .await
         .map(Place::Server)
-        .map_err(|r| refused(r.reason, r.message))
+        .map_err(|r| Box::new(refused(r.reason, r.message)))
 }
 
 /// The 409 a request the server can't answer gets.
@@ -90,7 +95,7 @@ async fn dir_route(
     q: Query<PathQ>,
 ) -> Response {
     match place(&st, &mut parts, s.session.as_deref()).await {
-        Err(response) => response,
+        Err(response) => *response,
         Ok(Place::Host) => list_directory(q).await.into_response(),
         // A failed call is a 409, not `[]`: the tree keeps its entries.
         Ok(Place::Server(files)) => match files.list(&q.path).await {
@@ -107,7 +112,7 @@ async fn read_route(
     q: Query<PathQ>,
 ) -> Response {
     match place(&st, &mut parts, s.session.as_deref()).await {
-        Err(response) => response,
+        Err(response) => *response,
         Ok(Place::Host) => read_file(q).await.into_response(),
         Ok(Place::Server(files)) => match files.read_text(&q.path).await {
             Ok(content) => Json(json!({ "content": content })).into_response(),
@@ -122,7 +127,7 @@ async fn write_route(
     Json(b): Json<WriteBody>,
 ) -> Response {
     match place(&st, &mut parts, b.session.as_deref()).await {
-        Err(response) => response,
+        Err(response) => *response,
         Ok(Place::Host) => write_file(Json(b)).await.into_response(),
         Ok(Place::Server(files)) => match files.write_text(&b.path, &b.content).await {
             Ok(()) => Json(json!({ "ok": true })).into_response(),
@@ -138,7 +143,7 @@ async fn git_status_route(
     q: Query<PathQ>,
 ) -> Response {
     match place(&st, &mut parts, s.session.as_deref()).await {
-        Err(response) => response,
+        Err(response) => *response,
         Ok(Place::Host) => git_status(q).await.into_response(),
         Ok(Place::Server(files)) => Json(files.git_status(&q.path).await).into_response(),
     }
@@ -151,7 +156,7 @@ async fn git_diff_route(
     q: Query<DiffQ>,
 ) -> Response {
     match place(&st, &mut parts, s.session.as_deref()).await {
-        Err(response) => response,
+        Err(response) => *response,
         Ok(Place::Host) => git_diff(q).await.into_response(),
         Ok(Place::Server(files)) => {
             // As `git_diff` reads it: anything else is `auto`.
@@ -172,7 +177,7 @@ async fn search_route(
     q: Query<SearchQ>,
 ) -> Response {
     match place(&st, &mut parts, s.session.as_deref()).await {
-        Err(response) => response,
+        Err(response) => *response,
         Ok(Place::Host) => search_files(q).await.into_response(),
         Ok(Place::Server(files)) => {
             // As `search_files` reads them.
