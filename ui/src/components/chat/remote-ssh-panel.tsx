@@ -37,7 +37,7 @@ import { ConnectionStatusPill } from "@/components/settings/shared/connection-st
 import { connectServer, listServerDir, type ConnState, type DefaultMode, type RemoteDirListing } from "@/lib/remote-api";
 import { platformRefusal } from "@/lib/remote-run";
 import { useRemoteStore } from "@/stores/remote-store";
-import { RemoteFolderListing, rowHandlers, rowStyle } from "./remote-folder-listing";
+import { focusRing, RemoteFolderListing, RING, rowHandlers, rowStyle } from "./remote-folder-listing";
 
 /** A folder to list on a server; `null` is its default folder. */
 interface Step { id: string; path: string | null }
@@ -312,6 +312,7 @@ export function RemoteSshPanel({
             disabled={!canPick}
             title={refusal ?? undefined}
             onClick={() => void pick()}
+            {...focusRing(`0 0 0 2px ${RING}`)}
             style={{
               padding: "4px 12px", fontSize: 11.5, fontWeight: 600, fontFamily: "var(--font-sans)",
               color: "var(--card, #0a0a0a)", background: "var(--c-fg)", border: "none", borderRadius: 4,
@@ -351,6 +352,7 @@ function NoteButton({ onClick, children }: { onClick: () => void; children: Reac
       type="button"
       onClick={onClick}
       onMouseDown={(e) => e.preventDefault()}
+      {...focusRing(`0 0 0 2px ${RING}`)}
       style={{
         padding: "2px 9px", fontSize: 11, fontWeight: 600, fontFamily: "var(--font-sans)",
         color: "var(--c-fg)", background: "var(--c-srf)", border: "1px solid var(--c-brd2)", borderRadius: 5,

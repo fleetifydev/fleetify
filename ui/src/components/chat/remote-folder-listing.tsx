@@ -6,16 +6,32 @@
  * server's home the breadcrumbs start at one `~`, so a deep home doesn't
  * wrap them over several lines.
  */
-import { Fragment, type CSSProperties, type MouseEvent } from "react";
+import { Fragment, type CSSProperties, type FocusEvent, type MouseEvent } from "react";
 import { ChevronRight, FileText, Folder } from "lucide-react";
 import type { RemoteDirListing } from "@/lib/remote-api";
 
+/** Handlers that show keyboard focus as the ring `shadow` on a control
+ *  whose outline is off; a click that focuses it shows none. */
+export function focusRing(shadow: string) {
+  return {
+    onFocus: (e: FocusEvent<HTMLElement>) => {
+      if (e.currentTarget.matches(":focus-visible")) e.currentTarget.style.boxShadow = shadow;
+    },
+    onBlur: (e: FocusEvent<HTMLElement>) => { e.currentTarget.style.boxShadow = "none"; },
+  };
+}
+
+/** The colour of the picker's focus rings. */
+export const RING = "rgba(var(--fg-rgb),0.55)";
+
 /** A row's hover and focus handling, as the picker's other tabs do it: a
- *  click doesn't take focus from the chat input. */
+ *  click doesn't take focus from the chat input. Keyboard focus gets a
+ *  ring, inset so the list's scroll box and the next row don't cut it. */
 export const rowHandlers = {
   onMouseDown: (e: MouseEvent<HTMLButtonElement>) => e.preventDefault(),
   onMouseEnter: (e: MouseEvent<HTMLButtonElement>) => { e.currentTarget.style.background = "var(--c-srf, rgba(255,255,255,0.06))"; },
   onMouseLeave: (e: MouseEvent<HTMLButtonElement>) => { e.currentTarget.style.background = "transparent"; },
+  ...focusRing(`inset 0 0 0 2px ${RING}`),
 };
 
 export const rowStyle: CSSProperties = {
