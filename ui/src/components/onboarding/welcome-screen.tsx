@@ -12,6 +12,9 @@ interface WelcomeScreenProps {
   /** The first launch: the screen opens with the launch. Otherwise (after a sign-out, say) it simply fades
    *  in as one. */
   intro?: boolean;
+  /** Signed in: the screen goes out of focus where it stands, then onLeft. */
+  leaving?: boolean;
+  onLeft?: () => void;
 }
 
 function prefersReducedMotion(): boolean {
@@ -61,7 +64,7 @@ function LegalLink({ href, children }: { href: string; children: ReactNode }) {
  * Signing in: window.fleetify.signIn() runs the OAuth 2.1 + PKCE flow (the shell owns the browser, the
  * loopback and the token exchange); on success, control passes to App.tsx via onAuth(user, "", isNew).
  */
-export function WelcomeScreen({ onAuth, intro = false }: WelcomeScreenProps) {
+export function WelcomeScreen({ onAuth, intro = false, leaving = false, onLeft }: WelcomeScreenProps) {
   const [show, setShow] = useState(intro);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -116,6 +119,27 @@ export function WelcomeScreen({ onAuth, intro = false }: WelcomeScreenProps) {
     return () => { cancelAnimationFrame(raf); for (const a of anims) a.cancel(); };
   }, [intro]);
 
+  // Leaving, once signed in: every part goes a touch smaller, soft and gone
+  // together, the reverse of how it came in, so the next screen can come into
+  // focus in the same place. Nothing slides.
+  const onLeftRef = useRef(onLeft);
+  useEffect(() => { onLeftRef.current = onLeft; }, [onLeft]);
+  useEffect(() => {
+    if (!leaving) return;
+    const parts = [lockupRef.current, titleRef.current, lineRef.current, ctaRef.current, footRef.current].filter(
+      (el): el is NonNullable<typeof el> => el !== null && typeof el.animate === "function",
+    );
+    if (parts.length === 0 || prefersReducedMotion()) { onLeftRef.current?.(); return; }
+    const anims = parts.map((el) => el.animate(
+      [{ opacity: 1, filter: "blur(0px)", transform: "none" }, { opacity: 0, filter: "blur(6px)", transform: "scale(0.98)" }],
+      { duration: 300, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
+    ));
+    let done = false;
+    const finish = () => { if (!done) { done = true; onLeftRef.current?.(); } };
+    void anims[0]!.finished.then(finish, finish);
+    return () => { done = true; };
+  }, [leaving]);
+
   const handleSignIn = async () => {
     if (loading) return;
     setError("");
@@ -131,10 +155,11 @@ export function WelcomeScreen({ onAuth, intro = false }: WelcomeScreenProps) {
         name: u.name ?? u.email?.split("@")[0] ?? "",
         email: u.email ?? "",
       };
+      // Signed in: the button stays as it is while the screen goes, rather
+      // than flicking back to "Sign in" for a moment.
       onAuth(user, "", false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
-    } finally {
       setLoading(false);
     }
   };
@@ -154,6 +179,8 @@ export function WelcomeScreen({ onAuth, intro = false }: WelcomeScreenProps) {
         fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif",
         padding: "56px 40px 24px",
         boxSizing: "border-box",
+        // leaving: laid over the next screen, which comes in under it
+        ...(leaving ? { position: "absolute" as const, inset: 0, pointerEvents: "none" as const } : null),
         opacity: show ? 1 : 0,
         transform: show ? "translateY(0)" : "translateY(8px)",
         transition: intro ? "none" : "opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1), transform 0.7s cubic-bezier(0.16, 1, 0.3, 1)",
