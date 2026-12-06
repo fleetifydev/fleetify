@@ -656,6 +656,18 @@ document.addEventListener("mousedown", function (e) {
       ptyResize: function (id, cols, rows) { return invoke("pty_resize", { id: String(id), cols: Number(cols) | 0, rows: Number(rows) | 0 }); },
       ptyKill: function (id) { return invoke("pty_kill", { id: String(id) }); },
       ptyBuffer: function (id) { return invoke("pty_buffer", { id: String(id) }); },
+      // A terminal on a saved server (a sign-in, an install, a shell): the
+      // backend builds its ssh command, never the renderer.
+      remoteOpenTerminal: function (opts) {
+        var o = opts || {};
+        return invoke("remote_open_terminal", {
+          connectionId: String(o.connectionId || ""),
+          purpose: String(o.purpose || "shell"),
+          providerId: o.providerId ? String(o.providerId) : null,
+          cols: o.cols ? Number(o.cols) | 0 : null,
+          rows: o.rows ? Number(o.rows) | 0 : null,
+        });
+      },
       onPtyData: function (id, cb) {
         var un = null;
         var e = ev();

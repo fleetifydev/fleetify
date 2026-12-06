@@ -208,6 +208,7 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
             shell::ipc::pty::pty_resize,
             shell::ipc::pty::pty_kill,
             shell::ipc::pty::pty_buffer,
+            shell::ipc::remote::remote_open_terminal,
             shell::ipc::git::git_ensure_repo,
             shell::ipc::git::git_pull_latest,
             shell::ipc::git::git_diff_summary,

@@ -61,6 +61,7 @@ permissions = [
   "allow-pty-resize",
   "allow-pty-kill",
   "allow-pty-buffer",
+  "allow-remote-open-terminal",
   "allow-git-ensure-repo",
   "allow-git-pull-latest",
   "allow-git-diff-summary",

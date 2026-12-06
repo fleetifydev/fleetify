@@ -73,6 +73,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "pty_resize",
     "pty_kill",
     "pty_buffer",
+    "remote_open_terminal",
     "git_ensure_repo",
     "git_pull_latest",
     "git_diff_summary",

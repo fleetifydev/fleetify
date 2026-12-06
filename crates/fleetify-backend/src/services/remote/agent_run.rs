@@ -183,6 +183,35 @@ pub async fn start(
     Ok((cmd, run))
 }
 
+/// Stages `body` on the lease's server as `~/.fleetify/run/<run_id>.sh`
+/// (mode 0600), after a line that deletes the script once it starts: what
+/// a terminal there runs (a sign-in, an install). Hands back the command
+/// that runs it. `run_id` must be plain (`[A-Za-z0-9-]`); `body` must
+/// quote what it runs itself.
+pub async fn stage_script(
+    mgr: &Arc<RemoteManager>,
+    lease: &Lease,
+    run_id: &str,
+    body: String,
+) -> Result<String, RemoteError> {
+    let plain = !run_id.is_empty()
+        && run_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !plain || body.contains('\0') {
+        return Err(RemoteError::Io(
+            "Couldn't prepare the terminal: its script isn't plain.".into(),
+        ));
+    }
+    let script = format!(
+        "fl_d=\"$HOME/{RUN_DIR}\" fl_id={}\nrm -f \"$fl_d/$fl_id.sh\"\n{body}",
+        sh_quote(run_id)
+    );
+    let name = format!("{run_id}.sh");
+    upload(mgr, lease, &name, script.into_bytes(), UPLOAD_WAIT).await?;
+    Ok(format!("exec /bin/sh ~/{RUN_DIR}/{name}"))
+}
+
 /// Refuses what the launch script can't carry: a NUL anywhere, an env
 /// name that isn't a plain shell name, a staged file name that isn't a
 /// plain word or is one of the run's own, a relative folder, a program

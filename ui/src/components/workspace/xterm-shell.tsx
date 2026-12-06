@@ -7,6 +7,10 @@
  * `disposed` flag inside the async PTY spawn handles the race where
  * a strict-mode cleanup arrives BEFORE ptySpawn resolves — when that
  * happens the freshly-spawned PTY is killed immediately.
+ *
+ * `spawn` starts the PTY in place of a local shell (a terminal on a
+ * server): it gets the measured size and answers with the PTY's id or what
+ * went wrong, which is shown as it is. `onExit` hears the PTY's exit code.
  */
 import { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
@@ -16,13 +20,31 @@ import "@xterm/xterm/css/xterm.css";
 import { openLink } from "@/lib/links";
 import { feedPtyChunk } from "@/stores/dev-server-store";
 
+/** What starting a PTY answers. */
+export type PtySpawnResult = { ok: true; id: string } | { ok: false; error: string };
+
 interface Props {
   cwd?: string;
   shell?: string;
+  /** Starts the PTY in place of `ptySpawn` with `cwd` and `shell`. Read
+   *  when the terminal mounts. */
+  spawn?: (cols: number, rows: number) => Promise<PtySpawnResult>;
+  /** The PTY exited, with its code (null when it gave none). */
+  onExit?: (code: number | null) => void;
+  /** Takes the keyboard when it mounts (a terminal in a dialog). */
+  autoFocus?: boolean;
 }
 
-export function XtermShell({ cwd, shell }: Props) {
+export function XtermShell({ cwd, shell, spawn, onExit, autoFocus }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // The latest callbacks, read by the effect below without restarting the
+  // PTY.
+  const spawnRef = useRef(spawn);
+  const onExitRef = useRef(onExit);
+  useEffect(() => {
+    spawnRef.current = spawn;
+    onExitRef.current = onExit;
+  });
 
   useEffect(() => {
     const container = containerRef.current;
@@ -79,6 +101,7 @@ export function XtermShell({ cwd, shell }: Props) {
     term.loadAddon(new WebLinksAddon((_event, uri) => openLink(uri)));
 
     term.open(container);
+    if (autoFocus) term.focus();
     // (Previously printed an "xterm mounted · requested cwd: …" line
     // for debugging. Removed — the shell prompt itself shows the cwd,
     // so the banner only added noise on every terminal open.)
@@ -126,7 +149,10 @@ export function XtermShell({ cwd, shell }: Props) {
       try {
         const { cols, rows } = await waitForFit();
         if (disposed) return;
-        const res = await api.ptySpawn({ cols, rows, cwd, shell });
+        const custom = spawnRef.current;
+        const res: PtySpawnResult | undefined = custom
+          ? await custom(cols, rows)
+          : await api.ptySpawn({ cols, rows, cwd, shell });
         if (disposed) {
           // Effect was cleaned up while we were awaiting. Kill the
           // freshly-born shell so it doesn't leak.
@@ -135,6 +161,11 @@ export function XtermShell({ cwd, shell }: Props) {
         }
         if (!res || !res.ok) {
           const err = (res as { error?: string } | undefined)?.error ?? "unknown error";
+          if (custom) {
+            // The caller's own words: what the user is told.
+            term.write(`\x1b[31m${err}\x1b[0m\r\n`);
+            return;
+          }
           term.write(`\x1b[31m[error] ptySpawn failed: ${err}\x1b[0m\r\n`);
           term.write("\x1b[2mTip: hard-restart the app. If the issue persists, check that the Tauri pty_spawn command is registered.\x1b[0m\r\n");
           return;
@@ -154,6 +185,7 @@ export function XtermShell({ cwd, shell }: Props) {
         });
         unsubExit = api.onPtyExit(ptyId, ({ exitCode, signal }) => {
           term.write(`\r\n\x1b[2m[process exited — code ${exitCode}${signal ? ` signal ${signal}` : ""}]\x1b[0m\r\n`);
+          onExitRef.current?.(typeof exitCode === "number" ? exitCode : null);
         });
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -180,7 +212,7 @@ export function XtermShell({ cwd, shell }: Props) {
       if (ptyId) window.electronAPI?.ptyKill(ptyId);
       try { term.dispose(); } catch { /* already disposed */ }
     };
-  }, [cwd, shell]);
+  }, [cwd, shell, autoFocus]);
 
   return (
     <div

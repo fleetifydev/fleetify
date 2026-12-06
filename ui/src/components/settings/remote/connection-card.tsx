@@ -3,12 +3,14 @@
  * its connection stands and what its last probe found, all live from the
  * remote store as the socket reports them, and its defaults for new
  * sessions. Its actions are Connect, Disconnect, Retry, or Open for ssh's
- * question, and in its menu Edit, Probe again and Remove. A server that
+ * question, and in its menu Edit, Probe again, Open terminal (a shell on
+ * the server, in a dialog) and Remove. A server that
  * sessions use isn't removed: the card names those sessions.
  */
 import { useState } from "react";
 import { Server } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { RemoteTerminalDialog } from "@/components/remote/remote-terminal-dialog";
 import { pillFor, retryNote } from "@/components/remote/status";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import {
@@ -43,6 +45,7 @@ export function ConnectionCard({ view }: { view: RemoteConnectionView }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
 
   const run = (request: Request, call: (id: string) => Promise<unknown>) => {
     setNotice(null);
@@ -116,6 +119,7 @@ export function ConnectionCard({ view }: { view: RemoteConnectionView }) {
               name={view.name}
               onEdit={() => setEditing(true)}
               onProbe={() => run("probe", probeServer)}
+              onOpenTerminal={() => setTerminalOpen(true)}
               onRemove={() => setConfirmingRemove(true)}
             />
           </div>
@@ -130,6 +134,14 @@ export function ConnectionCard({ view }: { view: RemoteConnectionView }) {
       </div>
 
       {editing && <ConnectionDialog initial={view} onClose={() => setEditing(false)} />}
+      {terminalOpen && (
+        <RemoteTerminalDialog
+          connectionId={view.id}
+          server={view.name}
+          purpose="shell"
+          onClose={() => setTerminalOpen(false)}
+        />
+      )}
       {confirmingRemove && (
         <ConfirmDialog
           title={`Remove ${view.name}?`}

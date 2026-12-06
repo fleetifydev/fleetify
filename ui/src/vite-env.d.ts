@@ -318,6 +318,16 @@ interface Window {
      *  `ok:false` once it exited; for a while after it exited on its own,
      *  `exited` + `exitCode` and its last output still come back. */
     ptyBuffer: (id: string) => Promise<{ ok: boolean; data: string; exited?: boolean; exitCode?: number }>;
+    /** A terminal on a saved server, in a PTY: an agent's sign-in or
+     *  install there, or a plain shell. The backend builds the ssh command;
+     *  `pty_id` is addressed like `ptySpawn`'s `id`. */
+    remoteOpenTerminal: (opts: {
+      connectionId: string;
+      purpose: "sign_in" | "install" | "shell";
+      providerId?: string;
+      cols?: number;
+      rows?: number;
+    }) => Promise<{ ok: true; pty_id: string } | { ok: false; error: string }>;
 
     // ── Git branch picker ──
     listGitBranches: (folder: string) => Promise<{

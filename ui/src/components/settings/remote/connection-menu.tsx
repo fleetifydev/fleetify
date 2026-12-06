@@ -5,16 +5,19 @@
  * is left to it.
  */
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { MoreHorizontal, Pencil, RefreshCw, SquareTerminal, Trash2 } from "lucide-react";
 import { claimEscape, escapeOwnedElsewhere } from "@/hooks/use-escape-to-stop";
 
 export interface MenuActions {
   onEdit(): void;
   onProbe(): void;
+  /** A shell on the server, in a terminal dialog. Left out of the menu
+   *  when not given. */
+  onOpenTerminal?(): void;
   onRemove(): void;
 }
 
-export function ConnectionMenu({ name, onEdit, onProbe, onRemove }: MenuActions & { name: string }) {
+export function ConnectionMenu({ name, onEdit, onProbe, onOpenTerminal, onRemove }: MenuActions & { name: string }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -89,6 +92,9 @@ export function ConnectionMenu({ name, onEdit, onProbe, onRemove }: MenuActions 
         >
           <Item icon={<Pencil size={13} aria-hidden />} label="Edit" onClick={pick(onEdit)} />
           <Item icon={<RefreshCw size={13} aria-hidden />} label="Probe again" onClick={pick(onProbe)} />
+          {onOpenTerminal && (
+            <Item icon={<SquareTerminal size={13} aria-hidden />} label="Open terminal" onClick={pick(onOpenTerminal)} />
+          )}
           <Item icon={<Trash2 size={13} aria-hidden />} label="Remove" onClick={pick(onRemove)} danger />
         </div>
       )}

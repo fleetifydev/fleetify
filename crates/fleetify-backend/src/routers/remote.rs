@@ -7,8 +7,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
@@ -18,11 +19,13 @@ use serde_json::{json, Value};
 
 use crate::auth::AuthUser;
 use crate::routers::{ApiError, AppState};
+use crate::services::remote::agent_run;
 use crate::services::remote::errors::{stderr_tail, ErrorKind, RemoteError};
 use crate::services::remote::model::{
     alias_re, ConnKind, ConnectionInput, ConnectionPatch, RemoteConnection, BAD_PORT,
 };
-use crate::services::remote::probe::ProbeResult;
+use crate::services::remote::probe::{Platform, ProbeResult};
+use crate::services::remote::profiles::{self, RemoteSupport};
 use crate::services::remote::run_target;
 use crate::services::remote::ssh_cmd::{sh_quote, SshDest};
 use crate::services::remote::ssh_config::{config_hosts, ConfigHost};
@@ -32,9 +35,12 @@ use crate::services::remote::store::{self, DeleteOutcome, LegacyHost, StoreError
 pub use super::remote_live::ws_router;
 
 /// Mounted under `/api/internal`: ssh's questions from the askpass program,
-/// and each attached server's tools for the session's CLI agent.
+/// each attached server's tools for the session's CLI agent, and the
+/// shell's terminals on a server.
 pub fn internal_router() -> Router<AppState> {
-    super::remote_live::internal_router().merge(super::remote_mcp::router())
+    super::remote_live::internal_router()
+        .merge(super::remote_mcp::router())
+        .route("/remote/terminal", post(terminal))
 }
 
 /// How long listing a folder may take.
@@ -422,6 +428,164 @@ fn cd_target(path: &str) -> String {
     } else {
         sh_quote(path)
     }
+}
+
+/// What a terminal on a server is for.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TerminalPurpose {
+    /// The agent's own sign-in (`<binary> <login args>`).
+    SignIn,
+    /// The agent's install command.
+    Install,
+    /// The login shell.
+    Shell,
+}
+
+/// A `POST /api/internal/remote/terminal` body. The shell sends the
+/// signed-in user's OIDC `sub` and what the renderer asked for: never an
+/// argv.
+#[derive(Deserialize)]
+struct TerminalBody {
+    #[serde(default)]
+    sub: Option<String>,
+    connection_id: String,
+    purpose: TerminalPurpose,
+    #[serde(default)]
+    provider_id: Option<String>,
+}
+
+/// `POST /api/internal/remote/terminal`, shell only: the argv of a
+/// terminal on one of the user's servers, `{ program, args }`, for the
+/// shell to run in a PTY. A sign-in or an install is staged on the server
+/// first, as a 0600 script that deletes itself once it starts, with the
+/// server's login `PATH`; a sign-in forwards the agent's callback port.
+/// The terminal's ssh signs in by itself, in the terminal. A failure is
+/// `{ error }` with what the user is told. Hosts and paths aren't logged.
+async fn terminal(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    match terminal_argv(&st, &headers, &body).await {
+        Ok(argv) => Json(argv).into_response(),
+        Err((status, error)) => (status, Json(json!({ "error": error }))).into_response(),
+    }
+}
+
+async fn terminal_argv(
+    st: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Value, (StatusCode, String)> {
+    super::internal::check_internal_secret(headers, &st.shell_secret).map_err(api_failure)?;
+    let body: TerminalBody = super::internal::json_body(body).map_err(api_failure)?;
+    let sub = body.sub.as_deref().unwrap_or_default().trim();
+    let user_id: Option<String> = if sub.is_empty() {
+        None
+    } else {
+        sqlx::query_scalar("SELECT id FROM users WHERE external_sub = ?")
+            .bind(sub)
+            .fetch_optional(&st.auth.pool)
+            .await
+            .map_err(|e| api_failure(e.into()))?
+    };
+    let user_id = user_id.ok_or_else(|| api_failure(not_found()))?;
+    let conn = owned(st, &user_id, &body.connection_id)
+        .await
+        .map_err(api_failure)?;
+
+    let (remote_cmd, forward) = match body.purpose {
+        TerminalPurpose::Shell => (None, None),
+        purpose => {
+            let provider = body.provider_id.as_deref().unwrap_or_default();
+            let refused = |message: String| (StatusCode::BAD_REQUEST, message);
+            let profile = profiles::profile_for(provider)
+                .filter(|p| p.support == RemoteSupport::Supported)
+                .ok_or_else(|| refused(profiles::unsupported_reason(provider)))?;
+            let mgr = &st.remote;
+            let lease = mgr.lease(&conn, true).await.map_err(remote_failure)?;
+            let probe = mgr.last_probe(&conn.id).await;
+            if probe.as_ref().map(|p| p.platform) == Some(Platform::Windows) {
+                return Err(refused(run_target::windows_server_message(&conn.name)));
+            }
+            let mut script = String::new();
+            if let Some(path) = probe
+                .as_ref()
+                .map(|p| p.path.as_str())
+                .filter(|p| !p.is_empty())
+            {
+                script.push_str(&format!("PATH={}\nexport PATH\n", sh_quote(path)));
+            }
+            if purpose == TerminalPurpose::SignIn {
+                // The path the last check found, else the binary's name on
+                // the login `PATH`.
+                let binary = probe
+                    .as_ref()
+                    .and_then(|p| p.agents.iter().find(|a| a.provider_id == provider))
+                    .and_then(|a| a.path.clone())
+                    .filter(|p| !p.is_empty())
+                    .or_else(|| profile.container().map(|s| s.binary.to_string()))
+                    .ok_or_else(|| refused(profiles::unsupported_reason(provider)))?;
+                script.push_str("exec");
+                for word in
+                    std::iter::once(binary.as_str()).chain(profile.login_args.iter().copied())
+                {
+                    script.push(' ');
+                    script.push_str(&sh_quote(word));
+                }
+                script.push('\n');
+            } else {
+                let install = profile
+                    .container()
+                    .and_then(|s| s.install_sh)
+                    .ok_or_else(|| refused(profiles::unsupported_reason(provider)))?;
+                // The install's own status is the terminal's, so a good one
+                // can check the server again by itself.
+                script.push_str(&format!(
+                    "/bin/sh -c {}\nfl_rc=$?\nprintf '\\nDone. You can close this window.\\n'\nexit \"$fl_rc\"\n",
+                    sh_quote(install)
+                ));
+            }
+            let run_id = format!("term-{}", uuid::Uuid::new_v4());
+            let cmd = agent_run::stage_script(mgr, &lease, &run_id, script)
+                .await
+                .map_err(remote_failure)?;
+            let forward = profile
+                .login_forward
+                .filter(|_| purpose == TerminalPurpose::SignIn);
+            (Some(cmd), forward)
+        }
+    };
+    let argv = st
+        .remote
+        .terminal_argv(&conn, remote_cmd.as_deref(), forward);
+    let Some((program, args)) = argv.split_first() else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Couldn't build the terminal's command.".into(),
+        ));
+    };
+    Ok(json!({ "program": program, "args": args }))
+}
+
+/// An [`ApiError`] as the terminal route's status and message.
+fn api_failure(e: ApiError) -> (StatusCode, String) {
+    match e {
+        ApiError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+        ApiError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
+        ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+        ApiError::Conflict(v) => (StatusCode::CONFLICT, v.to_string()),
+        ApiError::Internal(m) => {
+            tracing::error!(target: "fleet-backend", error = %m, "remote terminal failed (500)");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Something went wrong.".into(),
+            )
+        }
+    }
+}
+
+/// A server that couldn't be reached, as the terminal route's status and
+/// the message the user is told (ssh's own output stays out of it).
+fn remote_failure(e: RemoteError) -> (StatusCode, String) {
+    (StatusCode::BAD_GATEWAY, e.to_string())
 }
 
 /// `GET /api/remote/ssh-config-hosts`: the hosts in the user's
