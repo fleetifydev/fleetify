@@ -488,7 +488,7 @@ impl CursorBridge {
         // ACP. OpenCode supports stdio MCP (the ACP baseline transport);
         // `to_acp_servers` emits the right shape and `ensure_stdio_env`
         // backfills the `env` field OpenCode requires on stdio entries.
-        let mcp_map = crate::services::mcp_dispatch::build_merged_map(
+        let mcp_map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),

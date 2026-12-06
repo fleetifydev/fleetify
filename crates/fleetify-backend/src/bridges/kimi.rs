@@ -349,7 +349,7 @@ impl KimiBridge {
 
         // Materialize merged MCP map (user registry + fleet built-ins) for ACP
         // session/new — same wiring as the OpenCode / Hermes / Cursor bridges.
-        let mcp_map = crate::services::mcp_dispatch::build_merged_map(
+        let mcp_map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),

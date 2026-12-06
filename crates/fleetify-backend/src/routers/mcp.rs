@@ -30,6 +30,13 @@ pub fn router() -> Router<AppState> {
         .route("/mcp/servers/{name}/auth/start", post(auth_start))
         .route("/mcp/auth/callback", get(auth_callback))
         .route("/mcp/servers/{name}/auth/signout", post(auth_signout))
+        // The Google connectors (Gmail, Calendar, Drive): one sign-in for
+        // the three, through Fleetify's own Google client.
+        .route(
+            "/mcp/providers/google",
+            get(google_status).delete(google_disconnect),
+        )
+        .route("/mcp/providers/google/connect", post(google_connect))
 }
 
 /// The "never probed" status object (grey "Unknown" in the UI), used when
@@ -173,18 +180,69 @@ struct CallbackQ {
     code: Option<String>,
     #[serde(default)]
     state: Option<String>,
+    /// Set instead of `code` when the user cancelled at the provider.
+    #[serde(default)]
+    error: Option<String>,
 }
 
 async fn auth_callback(axum::extract::Query(q): axum::extract::Query<CallbackQ>) -> Json<Value> {
     let code = q.code.unwrap_or_default();
     let state = q.state.unwrap_or_default();
+    if let Some(error) = q.error.as_deref().filter(|e| !e.is_empty()) {
+        if mcp::google::forget(&state) {
+            return Json(json!({
+                "ok": false,
+                "error": format!("The Google sign-in didn't finish ({error}). You can close this tab.")
+            }));
+        }
+    }
     if code.is_empty() || state.is_empty() {
         return Json(json!({ "ok": false, "error": "code + state are required" }));
+    }
+    // A Google connectors sign-in comes back here too.
+    if let Some(result) = mcp::google::callback(&code, &state).await {
+        return Json(match result {
+            Ok(services) => json!({
+                "ok": true,
+                "provider": "google",
+                "services": services,
+                "message": "Google is connected. You can close this tab and go back to Fleetify."
+            }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        });
     }
     match crate::services::mcp::auth::callback(&code, &state).await {
         Ok(name) => Json(json!({ "ok": true, "server": name })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct GoogleConnectBody {
+    /// Service ids: `gmail`, `calendar`, `drive`. Unknown ids are ignored.
+    #[serde(default)]
+    services: Vec<String>,
+}
+
+async fn google_connect(Json(body): Json<GoogleConnectBody>) -> Json<Value> {
+    let services: Vec<mcp::google::GoogleService> = body
+        .services
+        .iter()
+        .filter_map(|id| mcp::google::GoogleService::from_id(id))
+        .collect();
+    match mcp::google::start(&services) {
+        Ok(url) => Json(json!({ "ok": true, "authorize_url": url })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+async fn google_status() -> Json<Value> {
+    Json(mcp::google::status())
+}
+
+async fn google_disconnect() -> Json<Value> {
+    mcp::google::disconnect().await;
+    Json(json!({ "ok": true }))
 }
 
 async fn auth_signout(Path(name): Path<String>) -> Json<Value> {

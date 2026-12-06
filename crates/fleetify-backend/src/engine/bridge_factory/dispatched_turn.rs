@@ -264,7 +264,7 @@ pub(in crate::engine) fn dispatched_turn_bridge(
                 target.model_name.clone(),
                 target.effort.clone(),
                 Some(serde_json::json!({
-                    "mcpServers": crate::services::mcp_dispatch::build_merged_map(
+                    "mcpServers": crate::services::mcp_dispatch::build_session_map(
                         &target_id,
                         false,
                         target.agent_template.as_deref(),

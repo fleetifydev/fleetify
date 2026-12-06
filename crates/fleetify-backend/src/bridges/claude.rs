@@ -456,7 +456,7 @@ impl ClaudeBridge {
     /// entry can't drop the whole `mcpServers` map and turn every
     /// advertised tool name into a hallucination.
     pub fn build_mcp_config(&self) -> Option<serde_json::Value> {
-        let mut map = crate::services::mcp_dispatch::build_merged_map(
+        let mut map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),

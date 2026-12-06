@@ -486,7 +486,7 @@ impl GrokCliBridge {
         // Grok accepts ONLY http/sse MCP servers — `grok_acceptable_mcp` drops
         // every stdio entry (one with a `command`). We do NOT backfill stdio
         // `env` (grok rejects that with `-32602 Invalid params`).
-        let mcp_map = crate::services::mcp_dispatch::build_merged_map(
+        let mcp_map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),

@@ -320,6 +320,28 @@ pub fn server_entries(
         .collect()
 }
 
+/// The server map a spawning session gets: [`build_merged_map`] with every
+/// remote server that goes through the MCP gateway pointed at it (see
+/// [`super::gateway`]), then the attached servers' entries
+/// ([`ServerEntry::config`]). Those already point at this backend with
+/// their own token, so they never go through the gateway. `build_merged_map`
+/// stays the direct map, which the probes and its own tests read.
+pub fn build_session_map(
+    session_id: &str,
+    is_staff: bool,
+    agent_template: Option<&str>,
+    servers: &[ServerEntry],
+) -> BTreeMap<String, Value> {
+    let mut map = super::gateway::reroute(
+        build_merged_map(session_id, is_staff, agent_template, &[]),
+        session_id,
+    );
+    for server in servers {
+        map.insert(server.name(), server.config());
+    }
+    map
+}
+
 /// Splice OAuth bearer (when present) into the `headers` of an
 /// http/sse MCP server config, and the FLEETIFY env trio into a stdio
 /// entry that runs one of Fleetify's own sidecars (a built-in name on

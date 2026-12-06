@@ -284,7 +284,7 @@ impl CodexBridge {
                 .tunnel_base()
                 .map(|base| crate::services::mcp_dispatch::servers_via(&self.servers, &base))
                 .unwrap_or_default(),
-            None => crate::services::mcp_dispatch::build_merged_map(
+            None => crate::services::mcp_dispatch::build_session_map(
                 &self.session_id,
                 self.is_staff,
                 self.agent_template.as_deref(),
