@@ -35,6 +35,7 @@ pub mod context;
 pub mod events;
 pub mod executor;
 pub mod loop_runner;
+pub mod mcp_tools;
 pub mod permissions;
 pub mod workspace;
 
