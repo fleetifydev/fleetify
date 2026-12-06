@@ -1,6 +1,6 @@
 import { apiFetch } from "./api";
 
-export type MCPType = "stdio" | "http" | "sse";
+export type MCPType = "stdio" | "http" | "sse" | "ws";
 
 /** Options every server may carry (read by Fleetify, never passed to the
  *  agents). `${VAR}` in `env`/`headers` values reads the environment. */
@@ -44,7 +44,13 @@ export interface SseConfig extends RemoteConfig {
   type: "sse";
 }
 
-export type MCPConfig = StdioConfig | HttpConfig | SseConfig;
+/** A WebSocket server (`ws://` or `wss://`), reached through Fleetify's
+ *  gateway so every agent can use it. */
+export interface WsConfig extends RemoteConfig {
+  type: "ws";
+}
+
+export type MCPConfig = StdioConfig | HttpConfig | SseConfig | WsConfig;
 
 export type MCPStatus = "connected" | "auth_needed" | "failed" | "checking" | "unknown";
 
