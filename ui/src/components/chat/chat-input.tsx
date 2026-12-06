@@ -1809,13 +1809,20 @@ export function ChatInput({
     if (tokenChanged) setMentionIndex(0);
   }, [projectPath, agentMentions, detectMention, mentionOpen, agentMentionOpen, closeMention, closeAgentMention]);
 
+  // A session that runs on a server finds its `@` mentions in its folder
+  // there; its project path is only the server's marker. A draft has no
+  // row, so it searches here as before.
+  const mentionSession = runSession?.exec_mode === "ssh" ? runSession.id : undefined;
+  const mentionServerRoot = mentionSession ? (runSession?.remote_workdir ?? "") : "";
   useEffect(() => {
     if (!mentionOpen || !projectPath) return;
     const reqId = ++mentionReqRef.current;
     setMentionLoading(true);
     const t = setTimeout(async () => {
       try {
-        const res = await searchProjectFiles(projectPath, mentionQuery, 50);
+        const res = mentionSession
+          ? await searchProjectFiles(mentionServerRoot, mentionQuery, 50, mentionSession)
+          : await searchProjectFiles(projectPath, mentionQuery, 50);
         if (reqId !== mentionReqRef.current) return;
         setMentionResults(res);
       } catch {
@@ -1826,7 +1833,7 @@ export function ChatInput({
       }
     }, 120);
     return () => clearTimeout(t);
-  }, [mentionOpen, mentionQuery, projectPath]);
+  }, [mentionOpen, mentionQuery, projectPath, mentionSession, mentionServerRoot]);
 
   useEffect(() => {
     if (mentionIndex >= mentionResults.length)

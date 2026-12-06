@@ -71,6 +71,9 @@ export function DiffView({ fpath, oldText, newText }: {
   oldText: string;
   newText: string;
 }) {
+  // The card's session (the pane's own inside a split pane): the file opens
+  // on that session's machine.
+  const paneSid = usePaneSessionId();
   const filename = fpath.split("/").pop() || fpath;
   const oldLines = oldText ? oldText.split("\n") : [];
   const newLines = newText ? newText.split("\n") : [];
@@ -102,7 +105,7 @@ export function DiffView({ fpath, oldText, newText }: {
         gap: 8,
       }}>
         <span
-          onClick={(e) => { e.stopPropagation(); useAppStore.getState().openFile(fpath); }}
+          onClick={(e) => { e.stopPropagation(); useAppStore.getState().openFile(fpath, paneSid ?? undefined); }}
           style={{
             overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
             flex: 1, minWidth: 0, cursor: "pointer",
@@ -199,9 +202,11 @@ export function DiffView({ fpath, oldText, newText }: {
  *  folder. Empty without a session. */
 function useSessionFolders(): string[] {
   const paneSid = usePaneSessionId();
+  // A session on a server has no folder here, so its cards get no preview.
+  const onServer = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.exec_mode === "ssh");
   const worktree = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.worktree_path ?? "");
   const project = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.project_path ?? "");
-  return useMemo(() => [worktree, project].filter(Boolean), [worktree, project]);
+  return useMemo(() => (onServer ? [] : [worktree, project].filter(Boolean)), [onServer, worktree, project]);
 }
 
 /** Lazily read + preview a file's content inside a Read tool card when the

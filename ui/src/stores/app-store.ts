@@ -286,6 +286,10 @@ interface AppState {
    *  this and re-fetches when it changes. Null when no file is
    *  pinned (FileView shows an empty state). */
   openFilePath: string | null;
+  /** The session that opened `openFilePath`: the File pane reads and
+   *  saves on that session's machine, even after the user switches to
+   *  another session. Null when no file is pinned. */
+  openFileSessionId: string | null;
   mainView: MainView;
   appMode: AppMode;
   /** Studio "New generation" composer open (no session yet — the session is
@@ -360,8 +364,9 @@ interface AppState {
   openWorkspaceView: (view: WorkspaceView) => void;
   /** Open a specific file in the File pane. Sets openFilePath +
    *  ensures the "file" view is in the grid (adds without
-   *  disrupting other panes). */
-  openFile: (path: string) => void;
+   *  disrupting other panes). `sessionId` is the session the path
+   *  belongs to; without it, the active session. */
+  openFile: (path: string, sessionId?: string) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
   setMainView: (view: MainView) => void;
   setAppMode: (mode: AppMode) => void;
@@ -478,6 +483,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   workspaceView: "editor",
   openWorkspaceViews: [],
   openFilePath: null,
+  openFileSessionId: null,
   mainView: "fleet",
   // Studio is gated behind STUDIO_ENABLED — force Workspace while it's off so a
   // previously-persisted "studio" value can't strand the app in a hidden mode.
@@ -868,7 +874,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       rightPanelOpen: true,
       rightPanelTab: "workspace",
     }),
-  openFile: (path) =>
+  openFile: (path, sessionId) =>
     set((state) => {
       // Same add-or-keep semantics as addWorkspaceView, but always
       // updates openFilePath so an already-open File pane refreshes
@@ -882,6 +888,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return {
         openFilePath: path,
+        openFileSessionId: sessionId ?? state.activeSessionId ?? null,
         openWorkspaceViews: next,
         workspaceView: next[0] ?? "file",
         rightPanelOpen: true,
