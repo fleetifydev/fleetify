@@ -29,13 +29,14 @@ use crate::services::internal_auth;
 /// Server-config keys only Fleetify reads, never passed to an agent: `auth`
 /// (a built-in provider's sign-in), `description`, `gateway`, and the
 /// options in [`options`].
-const FLEET_ONLY_KEYS: [&str; 6] = [
+const FLEET_ONLY_KEYS: [&str; 7] = [
     "auth",
     "description",
     "gateway",
     "headersHelper",
     "disabled",
     "autoApprove",
+    "mcpb",
 ];
 
 /// What a session's token signs, before the session id.
