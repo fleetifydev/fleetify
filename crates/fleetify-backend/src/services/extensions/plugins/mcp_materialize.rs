@@ -67,6 +67,7 @@ pub fn materialize_mcp_keeping(
             continue;
         }
         res.note_unfilled(&name, resolve_server_secrets(&mut cfg, secrets));
+        resolve_plugin_root(&mut cfg, install_path);
         drop_plugin_sign_in(&mut cfg);
         if let Some(before) = previous.get(&name) {
             keep_sign_in(&mut cfg, before);
@@ -99,6 +100,7 @@ pub fn rematerialize_owned(
             continue;
         };
         res.note_unfilled(&name, resolve_server_secrets(&mut cfg, secrets));
+        resolve_plugin_root(&mut cfg, install_path);
         drop_plugin_sign_in(&mut cfg);
         keep_sign_in(&mut cfg, &current);
         match crate::services::mcp::registry::update(&name, cfg) {
@@ -221,6 +223,27 @@ fn asks_for_secret(v: &Value) -> bool {
 }
 
 /// Recursively replace `${secret:KEY}` inside every string value.
+/// Fill in `${CLAUDE_PLUGIN_ROOT}` (a converted Claude plugin's servers
+/// run files the plugin ships) with the plugin's install path, in the
+/// server's `command`, `args` and `env`. The path isn't secret.
+fn resolve_plugin_root(cfg: &mut Value, install_path: &Path) {
+    const TOKEN: &str = "${CLAUDE_PLUGIN_ROOT}";
+    let root = install_path.to_string_lossy().to_string();
+    fn fill(v: &mut Value, root: &str) {
+        match v {
+            Value::String(s) if s.contains(TOKEN) => *s = s.replace(TOKEN, root),
+            Value::Array(a) => a.iter_mut().for_each(|x| fill(x, root)),
+            Value::Object(o) => o.values_mut().for_each(|x| fill(x, root)),
+            _ => {}
+        }
+    }
+    for key in ["command", "args", "env"] {
+        if let Some(v) = cfg.get_mut(key) {
+            fill(v, &root);
+        }
+    }
+}
+
 fn resolve_secrets(v: &mut Value, secrets: &BTreeMap<String, String>) {
     match v {
         Value::String(s) => *s = expand_secret_str(s, secrets),

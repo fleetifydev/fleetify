@@ -38,6 +38,12 @@ pub async fn update_from_git(
             return Err(e);
         }
     };
+    if super::super::claude_format::is_claude_plugin(&plugin_root) {
+        if let Err(e) = super::super::claude_format::convert(&plugin_root) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(InstallError::Manifest(format!("Claude plugin: {e}")));
+        }
+    }
     let m = match manifest::parse_plugin(&plugin_root) {
         Ok(m) => m,
         Err(e) => {
