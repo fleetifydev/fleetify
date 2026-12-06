@@ -108,6 +108,18 @@ pub async fn install_from_git(
     secrets: &std::collections::BTreeMap<String, String>,
     approval: &Approval,
 ) -> Result<InstallResult, InstallError> {
+    install_from_git_pinned(repo_url, plugin_path, None, secrets, approval).await
+}
+
+/// [`install_from_git`], with the clone moved to commit `pin` when given (a
+/// catalog's pin for a plugin kept in another repository).
+pub async fn install_from_git_pinned(
+    repo_url: &str,
+    plugin_path: &str,
+    pin: Option<&str>,
+    secrets: &std::collections::BTreeMap<String, String>,
+    approval: &Approval,
+) -> Result<InstallResult, InstallError> {
     // 1. Clone to a temp dir under the plugins parent.
     let plugins = plugins_dir();
     std::fs::create_dir_all(&plugins)?;
@@ -119,6 +131,16 @@ pub async fn install_from_git(
             "git clone {repo_url} failed: {}",
             clone_res.stderr.trim()
         )));
+    }
+    if let Some(sha) = pin {
+        let pinned = git::pin_commit(&tmp, sha).await;
+        if !pinned.ok {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(InstallError::Clone(format!(
+                "couldn't check out {sha} of {repo_url}: {}",
+                pinned.stderr.trim()
+            )));
+        }
     }
 
     // 2. Resolve the plugin root within the clone. A marketplace plugin
