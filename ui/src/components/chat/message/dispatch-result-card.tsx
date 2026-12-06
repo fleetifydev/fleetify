@@ -8,6 +8,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { useAppStore } from "@/stores/app-store";
 import { MarkdownBody } from "./markdown-body";
+import { AgentRow } from "./agent-avatar";
 
 /* ── Dispatch result — frameless, looks like a regular message with a source tag ── */
 export function DispatchResultCard({ block }: { block: import("@/types/chat").DispatchResultBlock }) {
@@ -106,6 +107,7 @@ export function DispatchResultCard({ block }: { block: import("@/types/chat").Di
         borderRadius: 8,
       }}
     >
+      <AgentRow tool={session?.tool ?? null}>
       {/* Attribution tag — the left cluster (icon + agent name + folder +
           status) is a single button that jumps into the dispatched
           agent's own chat. Retry/Reply stay outside this button so the
@@ -279,6 +281,7 @@ export function DispatchResultCard({ block }: { block: import("@/types/chat").Di
           </div>
         </div>
       )}
+      </AgentRow>
     </div>
   );
 }
