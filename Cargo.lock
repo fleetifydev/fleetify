@@ -1797,6 +1797,7 @@ dependencies = [
  "which 6.0.3",
  "winreg 0.55.0",
  "wiremock",
+ "zip",
 ]
 
 [[package]]

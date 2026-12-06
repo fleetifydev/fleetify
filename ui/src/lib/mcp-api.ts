@@ -158,3 +158,51 @@ export async function signOut(name: string): Promise<void> {
   });
   await handle(res);
 }
+
+/** One setting an MCP bundle asks for (its manifest's `user_config`). */
+export interface BundleSetting {
+  type?: "string" | "number" | "boolean" | "directory" | "file";
+  title?: string;
+  description?: string;
+  required?: boolean;
+  sensitive?: boolean;
+  default?: unknown;
+  multiple?: boolean;
+}
+
+/** What an inspected MCP bundle shows before it installs. */
+export interface BundleSummary {
+  id: string;
+  name: string;
+  display_name?: string | null;
+  version?: string | null;
+  description?: string | null;
+  server_type?: string | null;
+  server_name: string;
+  user_config: Record<string, BundleSetting>;
+  tools: { name: string; description?: string }[];
+}
+
+/** Read an MCP bundle file (`.mcpb` / `.dxt`) and keep it for install. */
+export async function inspectBundle(file: ArrayBuffer): Promise<BundleSummary> {
+  const res = await apiFetch("/api/mcp/mcpb/inspect", {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+  const r = await handle<{ ok: boolean; bundle?: BundleSummary; error?: string }>(res);
+  if (!r.ok || !r.bundle) throw new Error(r.error ?? "Couldn't read the bundle.");
+  return r.bundle;
+}
+
+/** Install an inspected bundle with the user's settings: the server's name. */
+export async function installBundle(id: string, userConfig: Record<string, unknown>): Promise<string> {
+  const res = await apiFetch("/api/mcp/mcpb/install", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, user_config: userConfig }),
+  });
+  const r = await handle<{ ok: boolean; server?: string; error?: string }>(res);
+  if (!r.ok || !r.server) throw new Error(r.error ?? "Couldn't install the bundle.");
+  return r.server;
+}
