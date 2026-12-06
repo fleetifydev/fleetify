@@ -12,6 +12,7 @@ import { useTypewriter } from "@/hooks/use-typewriter";
 import { humanizeToolName, parseServerTool } from "@/lib/tool-names";
 import { useServerNames } from "@/stores/remote-store";
 import { countSpawnTokens, stripDispatch, stripStreamingTokens } from "./directive-text";
+import { ChatSessionProvider } from "../pane-session-context";
 import { MarkdownBody } from "./markdown-body";
 import { ToolCallRow } from "./tool-rows";
 import { fmtDuration } from "./tool-format";
@@ -157,6 +158,8 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
   }, [isStreaming, streamStartTime]);
 
   return (
+    // A caller that shows a given session names it: links in the stream are that session's.
+    <ChatSessionProvider sessionId={sessionId}>
     <div style={{ marginBottom: 28 }} className="fade-in">
       <div>
         {/* Render contentSoFar in chronological order so thinking,
@@ -307,5 +310,6 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
             stats now carry timing — one element, not two. */}
       </div>
     </div>
+    </ChatSessionProvider>
   );
 }

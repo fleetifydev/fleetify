@@ -11,6 +11,7 @@ import type { Components } from "react-markdown";
 import { Copy, Check } from "lucide-react";
 import { useState, useCallback, useMemo } from "react";
 import { useAppStore } from "@/stores/app-store";
+import { useChatSessionId } from "../pane-session-context";
 import { MarkdownLink } from "@/components/markdown-link";
 import { AskImage, markdownUrlTransform } from "@/components/marketplace/detail/markdown-image";
 import { stripShikiWrapper, useShikiHTML } from "./shiki-hooks";
@@ -328,11 +329,19 @@ function parseFileHref(href: string): { path: string; line?: number; col?: numbe
 
 function MarkdownBodyInner({ text }: { text: string }) {
   const openFile = useAppStore(s => s.openFile);
-  const activeSession = useAppStore(s => {
-    const sid = s.activeSessionId;
-    return sid ? s.sessions.find(x => x.id === sid) ?? null : null;
+  // The chat's own session, which may not be the active one (a split pane
+  // a click here doesn't focus): its links open on its machine. A session
+  // on a server resolves them in its folder there, not its marker.
+  const chatSessionId = useChatSessionId();
+  const activeSessionId = useAppStore(s => s.activeSessionId);
+  const chatSession = useAppStore(s => {
+    return chatSessionId ? s.sessions.find(x => x.id === chatSessionId) ?? null : null;
   });
-  const projectRoot = activeSession?.project_path ?? "";
+  const projectRoot = chatSession?.exec_mode === "ssh"
+    ? chatSession.remote_workdir ?? ""
+    : chatSession?.project_path ?? "";
+  // `openFile` takes the active session when given none.
+  const ownerArg = chatSessionId && chatSessionId !== activeSessionId ? chatSessionId : null;
 
   const components: Components = useMemo(() => ({
     ...mdComponents,
@@ -351,7 +360,8 @@ function MarkdownBodyInner({ text }: { text: string }) {
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              openFile(resolved);
+              if (ownerArg) openFile(resolved, ownerArg);
+              else openFile(resolved);
             }}
             title={tip}
             style={{
@@ -380,7 +390,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
         </MarkdownLink>
       );
     },
-  }), [openFile, projectRoot]);
+  }), [openFile, projectRoot, ownerArg]);
 
   return (
     <div style={{ color: "var(--foreground)" }}>

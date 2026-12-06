@@ -11,9 +11,9 @@ import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { PreviewView } from "@/components/workspace/views/preview-view";
 import { BrowserView } from "@/components/workspace/views/browser-view";
 import { SANS } from "@/components/workspace/typography";
-import { useRunServer, useSessionServer, type RunServer } from "@/components/workspace/use-run-server";
-import { retryNote } from "@/components/remote/status";
-import { connectServer, type ConnState } from "@/lib/remote-api";
+import { useRunServer, useServerConnState, useSessionServer, type RunServer } from "@/components/workspace/use-run-server";
+import { paneGateCopy, retryNote } from "@/components/remote/status";
+import { connectServer } from "@/lib/remote-api";
 import { useRemoteStore } from "@/stores/remote-store";
 import { TermActionBtn, TerminalView } from "./terminal-view";
 import { DiffView } from "./diff-view";
@@ -420,9 +420,10 @@ function DraggableHandleScope({
 function WorkspacePane({ view }: { view: WorkspaceView }) {
   const runServer = useRunServer();
   const fileServer = useSessionServer(useAppStore(s => s.openFileSessionId));
+  const openFilePath = useAppStore(s => s.openFilePath);
   if (runServer && view === "diff")  return <ServerPaneGate view={view} server={runServer}><DiffView /></ServerPaneGate>;
   if (runServer && view === "files") return <ServerPaneGate view={view} server={runServer}><FilesView /></ServerPaneGate>;
-  if (fileServer && view === "file") return <ServerPaneGate view={view} server={fileServer}><FileView /></ServerPaneGate>;
+  if (fileServer && view === "file") return <ServerPaneGate view={view} server={fileServer} holdKey={openFilePath}><FileView /></ServerPaneGate>;
   if (view === "terminal")  return <TerminalView />;
   if (view === "browser")   return <BrowserView />;
   if (view === "diff")      return <DiffView />;
@@ -453,19 +454,27 @@ function TasksPaneRouter() {
 }
 
 
-const DISCONNECTED: ConnState = { kind: "disconnected" };
-
 /* A pane that reads a server session's files: the pane while the
    connection is up, else the connection's state and the button that
    fixes it. It never connects on its own. When the connection comes
-   back, the pane mounts again and reads fresh. */
-function ServerPaneGate({ view, server, children }: { view: WorkspaceView; server: RunServer; children: ReactNode }) {
+   back, the pane mounts again and reads fresh.
+
+   `holdKey` is the File pane's file: once the pane has shown that file
+   while connected, it stays mounted through a drop so the editor keeps
+   unsaved edits, and FileView says the connection is down and holds
+   saves until it's back. */
+function ServerPaneGate({ view, server, holdKey, children }: {
+  view: WorkspaceView;
+  server: RunServer;
+  holdKey?: string | null;
+  children: ReactNode;
+}) {
   const id = server.connectionId;
-  const live = useRemoteStore(s => s.connections.find(c => c.id === id));
-  const state = useRemoteStore(s => s.states[id]) ?? live?.state ?? DISCONNECTED;
-  const platform = useRemoteStore(s => s.probes[id]?.platform) ?? live?.probe?.platform;
+  const { state, platform } = useServerConnState(id);
   const focusPrompt = useRemoteStore(s => s.focusPrompt);
-  const connect = () => { connectServer(id).catch(() => {}); };
+  const connected = state.kind === "connected";
+  const [held, setHeld] = useState<string | null>(null);
+  useEffect(() => { if (connected && holdKey) setHeld(holdKey); }, [connected, holdKey]);
 
   if (platform === "windows") {
     return (
@@ -474,42 +483,21 @@ function ServerPaneGate({ view, server, children }: { view: WorkspaceView; serve
       </PlaceholderView>
     );
   }
-  if (state.kind === "connected") return <>{children}</>;
+  if (connected || (holdKey != null && held === holdKey)) return <>{children}</>;
 
-  const name = server.name;
-  switch (state.kind) {
-    case "disconnected":
-      return (
-        <PlaceholderView view={view}>
-          <span style={{ color: "var(--c-med)" }}>{`Not connected to ${name}.`}</span>
-          <span>Its files show here once it's connected.</span>
-          <button type="button" style={gateBtn} onClick={connect}>Connect</button>
-        </PlaceholderView>
-      );
-    case "connecting":
-      return (
-        <PlaceholderView view={view}>
-          <span style={{ color: "var(--c-med)" }}>{`Connecting to ${name}…`}</span>
-        </PlaceholderView>
-      );
-    case "needs_you":
-      return (
-        <PlaceholderView view={view}>
-          <span style={{ color: "var(--c-med)" }}>{`${name} needs you to sign in to the server.`}</span>
-          <button type="button" style={gateBtn} onClick={() => focusPrompt(state.prompt_id)}>Sign in</button>
-        </PlaceholderView>
-      );
-    case "error": {
-      const note = retryNote(state);
-      return (
-        <PlaceholderView view={view}>
-          <span style={{ color: "var(--c-med)" }}>{state.message}</span>
-          {note && <span>{note}</span>}
-          <button type="button" style={gateBtn} onClick={connect}>Reconnect</button>
-        </PlaceholderView>
-      );
-    }
-  }
+  const copy = paneGateCopy(state, server.name);
+  const note = state.kind === "disconnected" ? "Its files show here once it's connected." : retryNote(state);
+  const act = () => {
+    if (state.kind === "needs_you") focusPrompt(state.prompt_id);
+    else connectServer(id).catch(() => {});
+  };
+  return (
+    <PlaceholderView view={view}>
+      {copy && <span style={{ color: "var(--c-med)" }}>{copy.line}</span>}
+      {note && <span>{note}</span>}
+      {copy?.action && <button type="button" style={gateBtn} onClick={act}>{copy.action}</button>}
+    </PlaceholderView>
+  );
 }
 
 /* The gate's button: the remote cards' secondary button. */

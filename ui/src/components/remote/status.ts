@@ -38,3 +38,24 @@ export function pillFor(state: ConnState): { status: ConnectionStatus; label: st
 export function retryNote(state: ConnState): string | null {
   return state.kind === "error" && state.retrying ? "Fleetify will try again shortly." : null;
 }
+
+/** What a pane that reads a server's files says while its connection isn't
+ *  up, and the action that fixes it: the Files, Diff and File panes' gate,
+ *  and the File pane's banner. Null while connected. */
+export function paneGateCopy(
+  state: ConnState,
+  server: string,
+): { line: string; action: "Connect" | "Reconnect" | "Sign in" | null } | null {
+  switch (state.kind) {
+    case "connected":
+      return null;
+    case "disconnected":
+      return { line: `Not connected to ${server}.`, action: "Connect" };
+    case "connecting":
+      return { line: `Connecting to ${server}…`, action: null };
+    case "needs_you":
+      return { line: `${server} needs you to sign in to the server.`, action: "Sign in" };
+    case "error":
+      return { line: state.message, action: "Reconnect" };
+  }
+}

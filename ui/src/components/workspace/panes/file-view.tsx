@@ -9,7 +9,10 @@ import { useAppStore } from "@/stores/app-store";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { MONO, SANS } from "@/components/workspace/typography";
-import { useSessionServer } from "@/components/workspace/use-run-server";
+import { useServerConnState, useSessionServer, type RunServer } from "@/components/workspace/use-run-server";
+import { paneGateCopy, retryNote } from "@/components/remote/status";
+import { connectServer, type ConnState } from "@/lib/remote-api";
+import { useRemoteStore } from "@/stores/remote-store";
 import { useThemeStore } from "@/stores/theme-store";
 import { apiFile, apiSave } from "./fs-api";
 import { buildEditorExtensions } from "./editor-setup";
@@ -49,6 +52,11 @@ export function FileView() {
   const stranded = openServerId !== (fileServer?.connectionId ?? null);
   const path = stranded ? null : openPath;
   const fileSession = fileServer?.sessionId;
+  // A server file whose connection dropped: the editor and its edits stay,
+  // and nothing is saved (no request goes out) until it's back.
+  const connState = useServerConnState(fileServer?.connectionId).state;
+  const connected = !fileServer || connState.kind === "connected";
+  const [reloadKey, setReloadKey] = useState(0);
   const colorTheme = useThemeStore(s => s.colorTheme);
   const isDark     = useThemeStore(s => s.theme) === "dark";
 
@@ -73,10 +81,10 @@ export function FileView() {
 
   const save = useCallback(async () => {
     const view = viewRef.current;
-    if (!view || !path) return;
+    if (!view || !path || !connected) return;
     const ok = await apiSave(path, view.state.doc.toString(), fileSession);
     if (ok) setSaved(true);
-  }, [path, fileSession]);
+  }, [path, fileSession, connected]);
 
   const toggleEdit = useCallback(async () => {
     const view = viewRef.current;
@@ -163,7 +171,17 @@ export function FileView() {
 
     return () => { destroyed = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, colorTheme, viewMode, fileSession]);
+  }, [path, colorTheme, viewMode, fileSession, reloadKey]);
+
+  // Back from a drop with no file to show (the read failed while it was
+  // down): read it again. A file that did load is left as it is, edits
+  // and all.
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const back = connected && !wasConnected.current;
+    wasConnected.current = connected;
+    if (back && err) setReloadKey(k => k + 1);
+  }, [connected, err]);
 
   // Rebuild CodeMirror when switching from preview → code on a markdown file
   useEffect(() => {
@@ -279,6 +297,8 @@ export function FileView() {
         </div>
       )}
 
+      {path && fileServer && !connected && <ConnectionBanner server={fileServer} state={connState} />}
+
       {/* Body */}
       {!path ? (
         <div style={{
@@ -366,5 +386,48 @@ function FileActionChip({
     >
       {children}
     </button>
+  );
+}
+
+/* Above a server file while its connection is down: what's wrong, that the
+   edits are kept, and the button that brings the connection back. */
+function ConnectionBanner({ server, state }: { server: RunServer; state: ConnState }) {
+  const focusPrompt = useRemoteStore(s => s.focusPrompt);
+  const copy = paneGateCopy(state, server.name);
+  if (!copy) return null;
+  const note = retryNote(state);
+  const act = () => {
+    if (state.kind === "needs_you") focusPrompt(state.prompt_id);
+    else connectServer(server.connectionId).catch(() => {});
+  };
+  return (
+    <div role="status" style={{
+      flexShrink: 0,
+      display: "flex", alignItems: "center", gap: 10,
+      padding: "6px 12px",
+      borderBottom: "1px solid var(--c-brd)",
+      background: "var(--c-srf2)",
+      fontSize: 11.5, fontFamily: SANS, color: "var(--c-dim)",
+    }}>
+      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+        <span style={{ color: "var(--c-med)" }}>{copy.line}</span>
+        {note && <span>{note}</span>}
+        <span>Your edits are kept. Saving works again once it's connected.</span>
+      </div>
+      {copy.action && (
+        <button type="button" onClick={act} style={{
+          flexShrink: 0,
+          background: "transparent",
+          color: "var(--c-med)",
+          border: "1px solid var(--c-brd2, var(--c-brd))",
+          borderRadius: 6,
+          padding: "3px 9px",
+          cursor: "pointer",
+          fontSize: 11.5,
+          fontWeight: 500,
+          fontFamily: "inherit",
+        }}>{copy.action}</button>
+      )}
+    </div>
   );
 }

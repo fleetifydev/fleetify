@@ -2,7 +2,7 @@
  * The expanded body of a tool call: a shell command and its output, a file
  * diff, and a read file's preview (only inside the session's folders).
  */
-import { usePaneSessionId } from "../pane-session-context";
+import { useChatSessionId, usePaneSessionId } from "../pane-session-context";
 import { backendFetch } from "@/lib/api";
 import { useState, useEffect, useMemo } from "react";
 import { useAppStore } from "@/stores/app-store";
@@ -71,9 +71,9 @@ export function DiffView({ fpath, oldText, newText }: {
   oldText: string;
   newText: string;
 }) {
-  // The card's session (the pane's own inside a split pane): the file opens
-  // on that session's machine.
-  const paneSid = usePaneSessionId();
+  // The card's chat's session (a split pane's own): the file opens on that
+  // session's machine.
+  const paneSid = useChatSessionId();
   const filename = fpath.split("/").pop() || fpath;
   const oldLines = oldText ? oldText.split("\n") : [];
   const newLines = newText ? newText.split("\n") : [];

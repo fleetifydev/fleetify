@@ -3,15 +3,15 @@
  */
 import React from "react";
 import { useAppStore } from "@/stores/app-store";
-import { usePaneSessionId } from "../pane-session-context";
+import { useChatSessionId } from "../pane-session-context";
 import { BashView, DiffView, imageOfOutput, ReadFilePreview, ReadOutputView } from "./tool-views";
 import { prettyFilePath, shortenFleetPath, stripShellWrapper } from "./tool-format";
 
 /** A tool card's file path, which opens the file in the File pane. The file
- *  is the card's session's (the pane's own inside a split pane, which a
- *  click here doesn't focus), so a session on a server opens it there. */
+ *  is the card's chat's session's (a split pane's own, which a click here
+ *  doesn't focus), so a session on a server opens it there. */
 function OpenFilePath({ fullPath, children }: { fullPath: string; children: React.ReactNode }) {
-  const paneSid = usePaneSessionId();
+  const paneSid = useChatSessionId();
   return (
     <span
       onClick={(e) => { e.stopPropagation(); useAppStore.getState().openFile(fullPath, paneSid ?? undefined); }}

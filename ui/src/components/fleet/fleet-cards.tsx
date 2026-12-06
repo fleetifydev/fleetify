@@ -8,6 +8,7 @@ import { wsManager } from "@/services/ws-manager";
 
 import { providerName } from "@/components/ui/provider-logo";
 import { MessageContent, StreamingMessage } from "@/components/chat/message-content";
+import { ChatSessionProvider } from "@/components/chat/pane-session-context";
 import { apiFetch, forkSession, restartSession, stopSession } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 import type { ContentBlock } from "@/types/chat";
@@ -625,7 +626,7 @@ export function FleetLine({ sessionId, onOpen, idle }: { sessionId: string | nul
           <div className="fr-peek-body">
             {asked && <div className="fr-rb-you"><span>{plain(textOf(asked))}</span></div>}
             {live ? <div className="fr-rb-fleet"><StreamingMessage sessionId={sessionId} text={live} thinking={cs?.streamingThinking ?? ""} /></div>
-              : reply && !waiting ? <div className="fr-rb-fleet"><MessageContent message={{ ...reply, content: reply.content.filter(b => b.type === "text") }} /></div>
+              : reply && !waiting ? <div className="fr-rb-fleet"><ChatSessionProvider sessionId={sessionId}><MessageContent message={{ ...reply, content: reply.content.filter(b => b.type === "text") }} /></ChatSessionProvider></div>
               : <div className="fr-rb-fleet is-wait">Thinking…</div>}
           </div>
           <button type="button" className="fr-peek-foot" onClick={e => { stop(e); setPeek(null); onOpen(); }}>The whole conversation<kbd>↵</kbd></button>
