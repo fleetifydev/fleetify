@@ -186,7 +186,9 @@ function DesktopRow({ desktop, isCurrent, first, onChanged }: {
   } else if (!desktop.legacy && !desktop.signedOut) {
     items.push({ label: "Sign this device out", danger: true, onClick: () => setMode("confirm-sign-out") });
   }
-  if (!desktop.legacy && !isCurrent) {
+  // Only a signed-out install can be taken off the list: a signed-in one
+  // would vanish while it still works.
+  if (desktop.signedOut && !isCurrent) {
     items.push({ label: "Remove from list", onClick: () => setMode("confirm-remove") });
   }
 

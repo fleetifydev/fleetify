@@ -137,6 +137,17 @@ pub fn spawn_report(fresh_sign_in: bool) {
     });
 }
 
+/// The cloud closed the telemetry socket with 4401: the owner signed this
+/// install out elsewhere. Report first, with the bearer the app still
+/// holds: the cloud answers `signed_out` and deletes the refresh token this
+/// install reports holding, so the refresh that follows fails and the app
+/// goes to its sign-in screen. Refreshing first could quietly succeed on a
+/// token the sign-out missed.
+pub async fn on_remote_sign_out() {
+    let _ = report(false).await;
+    auth::handle_remote_sign_out().await;
+}
+
 /// Long-running: report at start, then every 15 minutes. Spawned at
 /// startup unless sign-in is off (no-auth).
 pub async fn run_report_loop() {

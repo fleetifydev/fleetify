@@ -889,7 +889,7 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
                 // once the cloud also refuses a refresh.
                 fleetify_backend::services::telemetry::set_signed_out_hook(std::sync::Arc::new(
                     || {
-                        tauri::async_runtime::spawn(shell::auth::handle_remote_sign_out());
+                        tauri::async_runtime::spawn(shell::account_devices::on_remote_sign_out());
                     },
                 ));
                 // Telemetry WS client → fleetify.dev. Bearer pulled from
