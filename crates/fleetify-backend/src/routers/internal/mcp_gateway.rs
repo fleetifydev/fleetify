@@ -28,7 +28,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use crate::routers::AppState;
-use crate::services::mcp::{auth, elicitation, gateway, spawn_config, status};
+use crate::services::mcp::{elicitation, gateway, status};
 
 /// The largest request body the relay takes. A tool call can carry a file's
 /// contents.
@@ -107,17 +107,18 @@ pub(super) async fn mcp_gateway(
         body
     };
 
-    auth::ensure_fresh(&server).await;
-    let mut resp = match forward(&server, &cfg, &url, &method, &headers, &body).await {
+    let cred = gateway::credential_cfg(&server, &cfg).await;
+    let mut resp = match forward(&server, &cred, &url, &method, &headers, &body).await {
         Ok(r) => r,
         Err(refusal) => return *refusal,
     };
     if resp.status() == StatusCode::UNAUTHORIZED {
         // One refresh and one retry, never more: a token the server still
         // refuses after a refresh needs the user to sign in again.
-        let refreshed = matches!(auth::refresh(&server).await, Ok(true));
+        let refreshed = gateway::refresh_after_401(&server, &cfg).await;
         if refreshed {
-            resp = match forward(&server, &cfg, &url, &method, &headers, &body).await {
+            let cred = gateway::credential_cfg(&server, &cfg).await;
+            resp = match forward(&server, &cred, &url, &method, &headers, &body).await {
                 Ok(r) => r,
                 Err(refusal) => return *refusal,
             };
@@ -130,11 +131,7 @@ pub(super) async fn mcp_gateway(
             });
             // Not a 401: that would send the agent looking for an OAuth
             // server at the gateway itself.
-            return (
-                StatusCode::FORBIDDEN,
-                format!("{server} needs you to sign in again: Settings → MCP"),
-            )
-                .into_response();
+            return (StatusCode::FORBIDDEN, gateway::sign_in_hint(&server, &cfg)).into_response();
         }
     }
     tracing::debug!(target: "mcp_gateway", %server, %method, status = resp.status().as_u16(), "relayed");
@@ -151,20 +148,19 @@ pub(super) async fn mcp_gateway(
     )
 }
 
-/// Send the agent's request to the server with its current credential. The
-/// error is the response to give the agent (boxed: a `Response` is large).
+/// Send the agent's request to the server. `cred` is the server's config
+/// with its current credential in `headers` ([`gateway::credential_cfg`]).
+/// The error is the response to give the agent (boxed: a `Response` is
+/// large).
 async fn forward(
     server: &str,
-    cfg: &Value,
+    cred: &Value,
     url: &str,
     method: &Method,
     incoming: &HeaderMap,
     body: &Bytes,
 ) -> Result<reqwest::Response, Box<Response>> {
-    // The stored OAuth token goes into `headers` only for the origin it was
-    // issued for.
-    let spliced = spawn_config::splice_for_probe(server, cfg);
-    let headers = upstream_headers(incoming, &spliced)
+    let headers = upstream_headers(incoming, cred)
         .map_err(|e| Box::new((StatusCode::BAD_GATEWAY, e).into_response()))?;
     let mut req = client().request(method.clone(), url).headers(headers);
     if !body.is_empty() {
@@ -326,19 +322,10 @@ async fn answer_elicitation(ctx: RelayCtx, req: elicitation::ElicitRequest) {
         header::ACCEPT,
         HeaderValue::from_static("application/json, text/event-stream"),
     );
-    // The card may have been open for minutes.
-    auth::ensure_fresh(&ctx.server).await;
+    // The card may have been open for minutes: take the credential now.
+    let cred = gateway::credential_cfg(&ctx.server, &ctx.cfg).await;
     let body = Bytes::from(reply.to_string());
-    match forward(
-        &ctx.server,
-        &ctx.cfg,
-        &ctx.url,
-        &Method::POST,
-        &headers,
-        &body,
-    )
-    .await
-    {
+    match forward(&ctx.server, &cred, &ctx.url, &Method::POST, &headers, &body).await {
         Ok(r) => {
             tracing::debug!(target: "mcp_gateway", server = %ctx.server, status = r.status().as_u16(), "answered a question")
         }
