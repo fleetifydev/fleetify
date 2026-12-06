@@ -749,8 +749,9 @@ impl RemoteManager {
     /// Probes connection `id` over the connection its link `gen` just made,
     /// and keeps the result while that link is current. A link spawns it
     /// after each connect; a failure is only logged, and leaves the last
-    /// probe. Without a master it signs in again, asking nothing: a
-    /// question here would wait for nobody.
+    /// probe. It asks nothing (`BatchMode=yes`): without a master, or once
+    /// the master dropped, ssh signs in by itself, and a question here
+    /// would wait for nobody.
     pub(super) async fn probe_after_connect(
         mgr: Weak<Self>,
         ssh: Arc<Ssh>,
@@ -758,11 +759,7 @@ impl RemoteManager {
         gen: u64,
         dest: SshDest,
     ) {
-        let ssh = if ssh.has_masters() {
-            ssh
-        } else {
-            Arc::new(ssh.batch())
-        };
+        let ssh = ssh.batch();
         match run_probe(&ssh, &id, &dest, false).await {
             Ok(result) => {
                 let Some(mgr) = mgr.upgrade() else {

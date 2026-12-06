@@ -415,7 +415,10 @@ impl Link {
                 if due(cfg.latency_every) {
                     *last_measured = Some(Instant::now());
                     // The check passed: a failed measurement isn't a drop.
-                    let _ = self.measure(&self.ssh, "true").await;
+                    // It asks nothing: should the master drop in between,
+                    // ssh would sign in by itself, and a question here
+                    // would wait for nobody.
+                    let _ = self.measure(&self.ssh.batch(), "true").await;
                 }
                 Ok(())
             }
