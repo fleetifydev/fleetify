@@ -93,7 +93,10 @@ pub async fn inspect_url(url: &str, sha256: Option<&str>) -> Result<Value> {
     if !url.starts_with("https://") {
         bail!("a bundle URL must be https");
     }
-    let resp = fleetify_core::tls::http_client()
+    if !public_host(&url::Url::parse(url)?) {
+        bail!("a bundle URL must point to a public address");
+    }
+    let resp = download_client()
         .get(url)
         .timeout(DOWNLOAD_TIMEOUT)
         .send()
@@ -116,6 +119,44 @@ pub async fn inspect_url(url: &str, sha256: Option<&str>) -> Result<Value> {
         }
     }
     inspect(bytes)
+}
+
+/// Whether `url`'s host may be fetched: a name (vetted when it resolves, by
+/// the client's resolver) or a public IP address. A URL is outside input, so
+/// the backend must not be steerable at the user's own machine or network.
+fn public_host(url: &url::Url) -> bool {
+    use crate::services::extensions::plugins::icons::is_public_ip;
+    match url.host() {
+        Some(url::Host::Domain(_)) => true,
+        Some(url::Host::Ipv4(ip)) => is_public_ip(std::net::IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => is_public_ip(std::net::IpAddr::V6(ip)),
+        None => false,
+    }
+}
+
+/// The client bundle downloads use: it dials only public addresses (the icon
+/// fetches' resolver, which also defeats DNS rebinding) and follows at most
+/// five redirects, each to an https URL with a public host.
+fn download_client() -> &'static reqwest::Client {
+    static C: OnceLock<reqwest::Client> = OnceLock::new();
+    C.get_or_init(|| {
+        fleetify_core::tls::http_client_builder()
+            .dns_resolver(std::sync::Arc::new(
+                crate::services::extensions::plugins::icons::PublicOnlyResolver,
+            ))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let ok = attempt.previous().len() < 5
+                    && attempt.url().scheme() == "https"
+                    && public_host(attempt.url());
+                if ok {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()
+            .expect("a client with prebuilt TLS settings builds")
+    })
 }
 
 /// Install the bundle `id` with the user's settings (`user_config`, by
