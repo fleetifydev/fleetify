@@ -13,7 +13,7 @@ import { providers } from "@/lib/providers-api";
 import { buildPickerGroups } from "@/lib/picker-groups";
 import { lastUsedSession } from "@/lib/last-used-session";
 import { folderName } from "@/lib/utils";
-import { sessionCapabilities } from "@/lib/session-backends";
+import { isDisplayOnlySession, sessionCapabilities } from "@/lib/session-backends";
 
 /** Compose-mode welcome line. Names the picked project so the greeting
  *  reflects the current folder; falls back to the "pick a folder" nudge
@@ -766,6 +766,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ transcriptFontScale: n });
   },
   setStaffSessionId: (id) => {
+    // Fleet's own session is a local one: a display-only session's ID is
+    // neither kept nor taken.
+    if (isDisplayOnlySession(id)) return;
     if (id) localStorage.setItem("fleet:staffSessionId", id);
     else localStorage.removeItem("fleet:staffSessionId");
     set({ staffSessionId: id });

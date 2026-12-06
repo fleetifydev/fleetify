@@ -1180,8 +1180,10 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
         const auto = gMode === "auto";
         // The goal is a prompt the user wrote to Fleet, though the planner
         // takes it instead of the send below: counted here, once.
-        capture("message_sent", messageSentProps(
-          staffIdRef.current ?? useAppStore.getState().staffSessionId ?? "",
+        // Fleet's own session is a local one; the check keeps it so.
+        const staffId = staffIdRef.current ?? useAppStore.getState().staffSessionId ?? "";
+        if (!isDisplayOnlySession(staffId)) capture("message_sent", messageSentProps(
+          staffId,
           text,
           attachments?.length ?? 0,
           { surface: "fleet" },
@@ -1469,7 +1471,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
     // One `message_sent` for the prompt the user wrote to Fleet (with how
     // many agents a broadcast reached). sendInternal itself stays silent: it
     // also carries Fleet's own synthesis and the resume after a sign-in.
-    capture("message_sent", messageSentProps(
+    if (!isDisplayOnlySession(sessionId)) capture("message_sent", messageSentProps(
       sessionId,
       text,
       attachments?.length ?? 0,

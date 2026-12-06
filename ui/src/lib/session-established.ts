@@ -24,6 +24,8 @@
  *  Bounded so months of use can't grow it without limit. Evicting the oldest is
  *  safe: a session old enough to fall off has real messages again, which is
  *  itself the signal. */
+import { isDisplayOnlySession } from "@/lib/session-backends";
+
 const KEY = "fleet:sessions-established";
 /** Keep the most recent N — well above any plausible number of live sessions. */
 const MAX = 500;
@@ -53,7 +55,8 @@ export function isSessionEstablished(sessionId: string | null | undefined): bool
 
 /** Latch this session as past setup. Idempotent. */
 export function markSessionEstablished(sessionId: string | null | undefined): void {
-  if (!sessionId) return;
+  // Nothing of a display-only session is kept.
+  if (!sessionId || isDisplayOnlySession(sessionId)) return;
   const set = load();
   if (set.has(sessionId)) return;
   set.add(sessionId);

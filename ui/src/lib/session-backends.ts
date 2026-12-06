@@ -29,6 +29,18 @@ export function isDisplayOnlySession(id: string | null | undefined): boolean {
   return typeof id === "string" && id.includes(BACKEND_SESSION_SEPARATOR);
 }
 
+/** `bySession` without the entries of display-only sessions: what a map
+ *  keyed by session ID may keep in storage. */
+export function withoutDisplayOnly<T>(bySession: Record<string, T>): Record<string, T> {
+  const ids = Object.keys(bySession);
+  if (!ids.some(isDisplayOnlySession)) return bySession;
+  const kept: Record<string, T> = {};
+  for (const id of ids) {
+    if (!isDisplayOnlySession(id)) kept[id] = bySession[id] as T;
+  }
+  return kept;
+}
+
 /** The backend's ID in a backend session's ID; null for a local one. */
 export function backendIdOf(id: string | null | undefined): string | null {
   if (!isDisplayOnlySession(id)) return null;
