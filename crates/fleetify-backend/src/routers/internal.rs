@@ -24,11 +24,13 @@
 //! sidecar's way to the caller session's memory (`recall` and `remember`),
 //! with the same secret and the caller's session id.
 
+use axum::extract::DefaultBodyLimit;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::Router;
 
 use self::fleet_ops::{dispatch, spawn};
+use self::mcp_gateway::{mcp_gateway, MAX_BODY_BYTES};
 use self::memory::{memory_create, memory_list};
 use self::permission_mcp::{mcp_permission_get, mcp_permission_post, permission_prompt};
 use self::shell_ops::{
@@ -44,6 +46,7 @@ pub fn router() -> Router<AppState> {
     // `POST /api/internal/dispatch`,
     // `GET`/`POST /api/internal/memory`,
     // `POST /api/internal/permission_prompt`,
+    // `POST`/`GET`/`DELETE /api/internal/mcp/gw/{sid}/{server}`,
     // `POST /api/internal/routing/reload`, and
     // `POST /api/internal/providers/reload`.
     Router::new()
@@ -58,6 +61,16 @@ pub fn router() -> Router<AppState> {
         .route(
             "/mcp/permission/{sid}",
             post(mcp_permission_post).get(mcp_permission_get),
+        )
+        // The MCP gateway: agents reach the user's remote MCP servers through
+        // this relay, which adds each server's current credential
+        // (`services::mcp::gateway`). Its own token check admits a request.
+        .route(
+            "/mcp/gw/{sid}/{server}",
+            post(mcp_gateway)
+                .get(mcp_gateway)
+                .delete(mcp_gateway)
+                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
         .route("/routing/reload", post(routing_reload))
         .route("/routing/test", post(routing_test))
@@ -104,6 +117,7 @@ async fn caller_session(st: &AppState, caller_session_id: &str) -> Result<Sessio
 }
 
 mod fleet_ops;
+mod mcp_gateway;
 mod memory;
 mod permission_mcp;
 mod shell_ops;
