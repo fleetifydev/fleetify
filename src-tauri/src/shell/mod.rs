@@ -1,6 +1,7 @@
 //! The desktop side of the app: sign-in, the Tauri commands the renderer
 //! calls (`ipc`), and the helpers behind them.
 
+pub mod account_devices;
 pub mod auth;
 pub mod backend_ready;
 pub mod browser_embed;

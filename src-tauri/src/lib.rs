@@ -234,6 +234,12 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
             shell::ipc::installers::shell_install_ollama,
             shell::ipc::git::git_watch_head,
             shell::ipc::git::git_unwatch_head,
+            shell::ipc::account::account_devices_list,
+            shell::ipc::account::account_device_rename,
+            shell::ipc::account::account_device_hide,
+            shell::ipc::account::account_device_sign_out,
+            shell::ipc::account::account_session_sign_out,
+            shell::ipc::account::account_sign_out_all,
             shell::ipc::github::github_get_link,
             shell::ipc::github::github_begin_oauth,
             shell::ipc::github::github_cancel_oauth,
@@ -876,6 +882,18 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
             // FLEETIFY_NOAUTH=1 has only a placeholder token, nothing the
             // cloud would accept, so the telemetry client doesn't start.
             if !shell::auth::is_no_auth() {
+                // Settings → Devices: report this install to the account at
+                // start and every 15 minutes, whether or not dashboard sync
+                // is on.
+                tauri::async_runtime::spawn(shell::account_devices::run_report_loop());
+                // A remote sign-out the cloud signals over the telemetry
+                // socket (close 4401) takes the app to its sign-in screen
+                // once the cloud also refuses a refresh.
+                fleetify_backend::services::telemetry::set_signed_out_hook(std::sync::Arc::new(
+                    || {
+                        tauri::async_runtime::spawn(shell::account_devices::on_remote_sign_out());
+                    },
+                ));
                 // Telemetry WS client → fleetify.dev. Bearer pulled from
                 // shell::auth.get_access_token() lazily per attempt so a
                 // mid-flow refresh is picked up at the next reconnect.

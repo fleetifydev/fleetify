@@ -411,6 +411,17 @@ document.addEventListener("mousedown", function (e) {
           return function () { try { unsub && unsub(); } catch (_) {} };
         },
       },
+      // ── account ──
+      // Settings → Account → Devices. The shell makes the calls; no token
+      // crosses IPC.
+      account: {
+        listDevices:     function () { return invoke("account_devices_list"); },
+        renameDevice:    function (id, name) { return invoke("account_device_rename", { id: id, name: name }); },
+        hideDevice:      function (id) { return invoke("account_device_hide", { id: id }); },
+        signOutDevice:   function (id) { return invoke("account_device_sign_out", { id: id }); },
+        signOutBrowser:  function (id) { return invoke("account_session_sign_out", { id: id }); },
+        signOutAll:      function () { return invoke("account_sign_out_all"); },
+      },
       // ── github ──
       // Token never crosses IPC; only `link` envelopes do.
       github: {

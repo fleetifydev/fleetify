@@ -94,13 +94,25 @@ pub struct Tokens {
 pub struct AuthError {
     pub message: String,
     pub kind: String,
+    /// The OAuth `error` code the token endpoint answered with, when it
+    /// sent one (`invalid_grant`, `invalid_client`, …).
+    pub oauth_error: Option<String>,
 }
 impl AuthError {
     fn new(m: impl Into<String>, k: impl Into<String>) -> Self {
         Self {
             message: m.into(),
             kind: k.into(),
+            oauth_error: None,
         }
+    }
+
+    /// The sign-in server refused the refresh token itself (`invalid_grant`:
+    /// revoked, expired, deleted). Other rejections, such as a client
+    /// misconfiguration (`invalid_client`), say nothing about this sign-in
+    /// and must not end it.
+    fn is_refused_grant(&self) -> bool {
+        self.oauth_error.as_deref() == Some("invalid_grant")
     }
 
     /// The request failed without the server judging the sign-in: no
@@ -245,7 +257,13 @@ async fn decode_token_response(r: reqwest::Response) -> Result<Tokens, AuthError
                     .get("error_description")
                     .and_then(|v| v.as_str())
                     .unwrap_or("(no description)");
-                return Err(AuthError::new(format!("{err}: {d}"), "auth"));
+                // A JSON error body from a server that is down or rate
+                // limiting (5xx, 429, 408) is still transient: only a
+                // rejection of the request itself (invalid_grant, …) may end
+                // the saved sign-in.
+                let mut e = AuthError::new(format!("{err}: {d}"), status_kind(status.as_u16()));
+                e.oauth_error = Some(err.to_string());
+                return Err(e);
             }
         }
         return Err(AuthError::new(
@@ -467,6 +485,9 @@ pub async fn sign_in() -> Result<Tokens, AuthError> {
     if !tokens.refresh_token.is_empty() {
         save_refresh_token(&tokens.refresh_token);
     }
+    // Tell the account about this install (Settings → Devices), as a new
+    // sign-in. Never holds the sign-in up.
+    crate::shell::account_devices::spawn_report(true);
     Ok(tokens)
 }
 
@@ -514,7 +535,103 @@ async fn refresh_if_needed(force: bool) -> Result<Tokens, AuthError> {
     *cached().lock().unwrap() = Some(tokens.clone());
     save_refresh_token(&tokens.refresh_token);
     emit_event(serde_json::json!({"kind":"refreshed","expiresAt":tokens.expires_at}));
+    // The refresh token rotated: tell the account which one this install
+    // holds now, so a remote sign-out deletes the right one.
+    crate::shell::account_devices::spawn_report(false);
     Ok(tokens)
+}
+
+/// The refresh token of the sign-in held in memory, after a sign-in or a
+/// refresh. None before the first one this run, or when signed out.
+pub fn cached_refresh_token() -> Option<String> {
+    cached()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|t| t.refresh_token.clone())
+        .filter(|t| !t.is_empty())
+}
+
+/// The access token held in memory if it hasn't expired, without refreshing
+/// it: for a request that must go out with the credentials the app had
+/// before anything rotated them.
+pub fn held_access_token() -> Option<String> {
+    cached()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|t| now() < t.expires_at && !t.access_token.is_empty())
+        .map(|t| t.access_token.clone())
+}
+
+/// Why there is no access token.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoBearer {
+    /// Nobody is signed in on this install.
+    SignedOut,
+    /// The sign-in server refused the refresh token (`invalid_grant`).
+    Refused,
+    /// The sign-in server couldn't be reached, or rejected the call for a
+    /// reason that isn't this sign-in; the saved sign-in stands.
+    Unreachable,
+}
+
+/// An access token, refreshing it when needed, or why there is none. Unlike
+/// [`get_access_token`], a refused refresh and an unreachable server are
+/// told apart: only the first means the sign-in is over.
+pub async fn access_token_or_reason() -> Result<String, NoBearer> {
+    if cached().lock().unwrap().is_none() && keyring_get().is_none() {
+        return Err(NoBearer::SignedOut);
+    }
+    match refresh_if_needed(false).await {
+        Ok(t) => Ok(t.access_token),
+        Err(e) if e.is_refused_grant() => Err(NoBearer::Refused),
+        // Unreachable, or rejected for a reason that isn't this sign-in
+        // (a client or server misconfiguration): the sign-in stands.
+        Err(_) => Err(NoBearer::Unreachable),
+    }
+}
+
+/// After a sign-out the app didn't start from Settings: let the backend go
+/// of the user's provider keys, router keys and clone token, as the
+/// sign-out command does.
+async fn forget_identity() {
+    if let Some(app) = app_handle().get().cloned() {
+        crate::shell::ipc::auth::identity_changed(&app).await;
+    }
+}
+
+/// Sign out, and clear what the backend holds for the user. For sign-outs
+/// that don't go through the `auth_sign_out` command.
+pub async fn sign_out_and_forget() {
+    sign_out().await;
+    forget_identity().await;
+}
+
+/// The cloud says the owner signed this install out from another device
+/// (Settings → Devices). Try a refresh: when the cloud refuses it, do what
+/// a failed refresh at start does, which takes the app to its sign-in
+/// screen. When the refresh works the flag was stale and nothing changes;
+/// when the network is down the saved sign-in is kept.
+pub async fn handle_remote_sign_out() {
+    if is_no_auth() {
+        return;
+    }
+    match refresh_if_needed(true).await {
+        Ok(_) => {
+            tracing::info!("auth: a remote sign-out was reported, but the refresh still works");
+        }
+        Err(e) if !e.is_refused_grant() => {
+            tracing::warn!(error = %e, "auth: remote sign-out reported, but the refresh wasn't refused; keeping the sign-in");
+        }
+        Err(_) => {
+            keyring_del();
+            *cached().lock().unwrap() = None;
+            *cached_uid().lock().unwrap() = None;
+            forget_identity().await;
+            emit_event(serde_json::json!({"kind":"signed-out","reason":"remote"}));
+        }
+    }
 }
 
 /// `sub` from the cached/fetched OIDC userinfo. Cached after first

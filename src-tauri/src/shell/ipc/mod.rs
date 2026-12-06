@@ -6,6 +6,7 @@
 //! Browser panel's commands live with the panel (`shell::browser_embed`),
 //! and the updater's with the updater.
 
+pub mod account;
 pub mod auth;
 pub mod diagnostics;
 pub mod fs;
