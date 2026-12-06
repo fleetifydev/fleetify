@@ -10,7 +10,7 @@ import { onDispatchAck, onSpawnForm, onDispatchProgress, onDispatchStream } from
 import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
 import { onToolPermissionRequest, onCursorAskQuestion, onCursorCreatePlan, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved, offerPermissionPrompt, showNextPrompt, dropQueuedPrompt, type PermissionFrame } from "./ws/events/prompts";
 import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompactionStatus, onCompactionDone } from "./ws/events/compaction";
-import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
+import { onAuthRequired, onLoginRequired, onRemoteRefusal, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
 import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropStreamBuffers } from "./ws/buffers";
 import { ensureConnected, subscribeFrame, ensureSocket, _sendOrQueue, command, touch, startIdleReaper, openSharedSocket, scheduleReconnect } from "./ws/socket";
 import { handleSharedEvent, onAttach, reattach, forgetPosition, retryAuth, resetView, clearPromptCards, reloadTranscript, endStreamingViews } from "./ws/attach";
@@ -532,10 +532,12 @@ export class WSManager {
           return;
         case "error":
         case "external_open":
+        case "remote_refusal":
           // Reject the pending promise so the chat-input shows a
           // failure toast instead of hanging. A refused send
-          // (`external_open`) ends the wait the same way: no turn
-          // ran, so no `enhance_done` follows it.
+          // (`external_open`, or a server that isn't ready) ends the
+          // wait the same way: no turn ran, so no `enhance_done`
+          // follows it.
           {
             const p = this.enhancePending.get(sessionId);
             if (p) {
@@ -543,7 +545,9 @@ export class WSManager {
               this.enhancePending.delete(sessionId);
               p.reject(new Error(data.type === "external_open"
                 ? refusalText(data)
-                : String((data as { error?: string }).error ?? "Enhance failed")));
+                : data.type === "remote_refusal"
+                  ? data.message
+                  : String((data as { error?: string }).error ?? "Enhance failed")));
             }
           }
           return;
@@ -705,6 +709,10 @@ export class WSManager {
 
       case "login_required":
         onLoginRequired(this, sessionId, data, store);
+        break;
+
+      case "remote_refusal":
+        onRemoteRefusal(this, sessionId, data, store);
         break;
 
       case "external_open":

@@ -3,7 +3,7 @@
  * handle, close and exit animation, and the router from a pane's view to
  * its component.
  */
-import { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useAppStore, type WorkspaceView } from "@/stores/app-store";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
@@ -11,6 +11,7 @@ import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { PreviewView } from "@/components/workspace/views/preview-view";
 import { BrowserView } from "@/components/workspace/views/browser-view";
 import { SANS } from "@/components/workspace/typography";
+import { useRunServer } from "@/components/workspace/use-run-server";
 import { TermActionBtn, TerminalView } from "./terminal-view";
 import { DiffView } from "./diff-view";
 import { FilesView } from "./files-view";
@@ -408,8 +409,19 @@ function DraggableHandleScope({
 /* Routes a single view id to its renderer. Each renderer is
    responsible for its own header (TerminalView / DiffView already
    have one); placeholder views get a tiny empty-card with a close
-   button so the user can still remove them from the grid. */
+   button so the user can still remove them from the grid. A session
+   that runs on a server has its files there: the views that read this
+   machine's disk say so instead. */
 function WorkspacePane({ view }: { view: WorkspaceView }) {
+  const runServer = useRunServer();
+  if (runServer && (view === "diff" || view === "files")) {
+    return (
+      <PlaceholderView view={view}>
+        <span style={{ color: "var(--c-med)" }}>{`Files live on ${runServer.name}.`}</span>
+        <span>Browsing them here comes in a later update.</span>
+      </PlaceholderView>
+    );
+  }
   if (view === "terminal")  return <TerminalView />;
   if (view === "browser")   return <BrowserView />;
   if (view === "diff")      return <DiffView />;
@@ -440,7 +452,7 @@ function TasksPaneRouter() {
 }
 
 
-function PlaceholderView({ view }: { view: WorkspaceView }) {
+function PlaceholderView({ view, children }: { view: WorkspaceView; children?: ReactNode }) {
   const requestClose = useContext(PaneCloseContext);
   const labels: Record<WorkspaceView, string> = {
     preview: "Preview", browser: "Browser", diff: "Diff", terminal: "Terminal",
@@ -464,10 +476,12 @@ function PlaceholderView({ view }: { view: WorkspaceView }) {
         </TermActionBtn>
       </div>
       <div style={{
-        flex: 1, display: "flex", alignItems: "center", justifyContent: "center",
+        flex: 1, display: "flex", flexDirection: "column", gap: 4,
+        alignItems: "center", justifyContent: "center",
+        padding: "0 16px", textAlign: "center",
         color: "#7a7a7a", fontSize: 12, fontFamily: SANS,
       }}>
-        {labels[view]} — coming soon
+        {children ?? `${labels[view]} — coming soon`}
       </div>
     </div>
   );

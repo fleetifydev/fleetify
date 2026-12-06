@@ -217,6 +217,33 @@ export interface CliLoginBlock {
   resumed?: boolean;
 }
 
+/**
+ * A turn on a server that didn't start, and how to fix why (the backend's
+ * `remote_refusal` frame): the server isn't ready, the agent isn't
+ * installed or signed in there, the folder is missing, … The renderer's
+ * RemoteRefusalCard shows `message` with one button per action. Pushed by
+ * `pushRemoteRefusal`, which replaces an earlier card of the session for
+ * the same reason that isn't `ready`.
+ */
+export interface RemoteRefusalBlock {
+  type: "remote_refusal";
+  /** Why (`client_unsupported`, `not_installed`, `no_folder`, …). */
+  reason: string;
+  /** What the user is told, in the backend's words. */
+  message: string;
+  /** The fixes offered: `sign_in`, `install`, `terminal`, `settings`,
+   *  `pick_folder`, `server_sign_in`, `check_again`. */
+  actions: string[];
+  /** The saved server the session runs on, and its name. */
+  connection_id: string;
+  server: string;
+  /** The CLI agent the session runs there; null for an API agent. */
+  provider_id: string | null;
+  session_id: string;
+  /** Set once "Check again" found it fixed: the card then says so. */
+  ready?: boolean;
+}
+
 export type ContentBlock =
   | TextBlock
   | ThinkingBlock
@@ -232,6 +259,7 @@ export type ContentBlock =
   | CitationBlock
   | AuthRequiredBlock
   | CliLoginBlock
+  | RemoteRefusalBlock
   | SpawnFormBlock;
 
 export interface ChatMessage {

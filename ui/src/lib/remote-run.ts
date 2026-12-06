@@ -108,6 +108,22 @@ export function serverOf(
   return connections.find((c) => c.id === session.remote_connection_id);
 }
 
+/** The name of the server `session` runs on: as Settings has it now, else
+ *  the one in its folder marker (`ssh://<name><workdir>`), for a server
+ *  that was removed. Null for a session that runs here. */
+export function runServerName(
+  session: Pick<Session, "exec_mode" | "remote_connection_id" | "remote_workdir" | "project_path"> | null | undefined,
+  connections: RemoteConnectionView[] = useRemoteStore.getState().connections,
+): string | null {
+  if (!runsOnServer(session)) return null;
+  const live = serverOf(session, connections);
+  if (live) return live.name;
+  const marker = session?.project_path ?? "";
+  const workdir = session?.remote_workdir ?? "";
+  if (!marker.startsWith("ssh://") || !workdir || !marker.endsWith(workdir)) return null;
+  return marker.slice("ssh://".length, marker.length - workdir.length) || null;
+}
+
 /** A server session's folder marker, as the backend stores it in
  *  `project_path`: `ssh://<name><workdir>`. */
 export function displayMarker(server: string, workdir: string): string {

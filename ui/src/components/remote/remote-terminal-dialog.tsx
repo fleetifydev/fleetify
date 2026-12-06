@@ -10,7 +10,7 @@
  * PTY's exit code goes to `onExit`: a sign-in or install that ended with
  * 0 can check the server again.
  */
-import { useCallback, useId, type CSSProperties } from "react";
+import { useId, useMemo, type CSSProperties } from "react";
 import { X } from "lucide-react";
 import { XtermShell, type PtySpawnResult } from "@/components/workspace/xterm-shell";
 import "@/components/settings/settings-ui.css";
@@ -47,6 +47,31 @@ export function terminalTitle(purpose: RemoteTerminalPurpose, server: string, ag
   }
 }
 
+/** Starts a terminal on server `connectionId` (named `server`) for
+ *  `purpose`, as `XtermShell`'s `spawn` takes it: the backend builds the
+ *  ssh command. A failure says what went wrong, naming the server. */
+export function remoteTerminalSpawn(args: {
+  connectionId: string;
+  server: string;
+  purpose: RemoteTerminalPurpose;
+  providerId?: string;
+}): (cols: number, rows: number) => Promise<PtySpawnResult> {
+  const { connectionId, server, purpose, providerId } = args;
+  const failed = (reason: string): PtySpawnResult => ({
+    ok: false,
+    error: `Fleetify couldn't open a terminal on ${server}: ${reason}`,
+  });
+  return async (cols, rows) => {
+    try {
+      const res = await window.electronAPI?.remoteOpenTerminal({ connectionId, purpose, providerId, cols, rows });
+      if (!res) return failed("this window can't start terminals");
+      return res.ok ? { ok: true, id: res.pty_id } : failed(res.error);
+    } catch (e) {
+      return failed(e instanceof Error ? e.message : String(e));
+    }
+  };
+}
+
 export function RemoteTerminalDialog({
   connectionId,
   server,
@@ -59,19 +84,10 @@ export function RemoteTerminalDialog({
   const titleId = useId();
   const title = terminalTitle(purpose, server, agentLabel);
 
-  const spawn = useCallback(async (cols: number, rows: number): Promise<PtySpawnResult> => {
-    const failed = (reason: string): PtySpawnResult => ({
-      ok: false,
-      error: `Fleetify couldn't open a terminal on ${server}: ${reason}`,
-    });
-    try {
-      const res = await window.electronAPI?.remoteOpenTerminal({ connectionId, purpose, providerId, cols, rows });
-      if (!res) return failed("this window can't start terminals");
-      return res.ok ? { ok: true, id: res.pty_id } : failed(res.error);
-    } catch (e) {
-      return failed(e instanceof Error ? e.message : String(e));
-    }
-  }, [connectionId, purpose, providerId, server]);
+  const spawn = useMemo(
+    () => remoteTerminalSpawn({ connectionId, server, purpose, providerId }),
+    [connectionId, purpose, providerId, server],
+  );
 
   return (
     <div style={scrimStyle}>

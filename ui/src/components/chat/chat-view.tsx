@@ -1640,6 +1640,26 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   useEffect(() => {
     if (hasRealMessage) markSessionEstablished(activeSessionId);
   }, [hasRealMessage, activeSessionId]);
+  // A request for the source picker (`fleet:open-source-tab`, from a
+  // server's "Pick another folder") on a session past its setup phase: the
+  // picker lives in the setup toolbar, so the toolbar comes back for the
+  // pick and goes again once its source menu closes.
+  const [sourceAsk, setSourceAsk] = useState<{ sessionId: string; tab: "local" | "git" | "remote" | "container" } | null>(null);
+  useEffect(() => {
+    if (!activeSessionId || !established) return;
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent<{ tab?: string; sessionId?: string }>).detail;
+      // A request for another session's picker (another pane's) isn't ours.
+      if (detail?.sessionId && detail.sessionId !== activeSessionId) return;
+      const tab = detail?.tab;
+      if (tab === "local" || tab === "git" || tab === "remote" || tab === "container") {
+        setSourceAsk({ sessionId: activeSessionId, tab });
+      }
+    };
+    window.addEventListener("fleet:open-source-tab", onOpen);
+    return () => window.removeEventListener("fleet:open-source-tab", onOpen);
+  }, [activeSessionId, established]);
+  const sourceAskTab = sourceAsk && sourceAsk.sessionId === activeSessionId ? sourceAsk.tab : null;
 
   // ── Auto-intro on folder pick ──
   // The moment a draft session gets its project_path filled in (via
@@ -3129,7 +3149,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                   takes over with the full base ← branch / diff / PR
                   view. */}
               {!isControlCenter && activeSession
-                && !established && !isStreaming && (
+                && (!established || sourceAskTab) && !isStreaming && (
                 <SessionToolbar
                   // In compose mode `effectiveSessionId` is null —
                   // pass the synthetic id so the toolbar's internal
@@ -3145,6 +3165,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                   effort={activeSession.effort ?? "high"}
                   claudeSessionId={activeSession.claude_session_id}
                   useWorktree={activeSession.use_worktree ?? true}
+                  openSourceTab={established ? sourceAskTab ?? undefined : undefined}
+                  onSourceClosed={established ? () => setSourceAsk(null) : undefined}
                 />
               )}
             </>

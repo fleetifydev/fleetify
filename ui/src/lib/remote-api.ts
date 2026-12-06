@@ -106,6 +106,9 @@ export interface ProbeResult {
   agents: AgentProbe[];
   /** RFC 3339. */
   probed_at: string;
+  /** The login shell printed text before Fleetify's script started, which
+   *  would garble an agent's output. Absent when it didn't. */
+  login_noise?: boolean;
 }
 
 /** What ssh is asking for, read from its prompt text. */

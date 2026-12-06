@@ -46,7 +46,7 @@ import { SessionRulesChip } from "./session-rules-chip";
 import { attachServer, ServersChip, useServersRefusal } from "@/components/remote/servers-chip";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
-import { cappedMode, displayMarker, runRefusal as runRefusalFor } from "@/lib/remote-run";
+import { cappedMode, displayMarker, runRefusal as runRefusalFor, runServerName } from "@/lib/remote-run";
 import { isSessionEstablished } from "@/lib/session-established";
 import { useRemoteStore } from "@/stores/remote-store";
 import { folderName as folderNameUtil } from "@/lib/utils";
@@ -66,6 +66,8 @@ export function SessionToolbar({
   tool,
   claudeSessionId,
   useWorktree,
+  openSourceTab,
+  onSourceClosed,
 }: {
   sessionId: string;
   projectPath: string | null;
@@ -84,6 +86,11 @@ export function SessionToolbar({
    *  (Conductor-style isolated checkout) or directly in project_path
    *  (single-tree mode). Drives the Worktree chip's on/off state. */
   useWorktree: boolean;
+  /** Opens the source picker on this tab as the toolbar mounts: a session
+   *  past its setup phase shows the toolbar only for such a pick. */
+  openSourceTab?: "local" | "git" | "remote" | "container";
+  /** The source picker closed, after `openSourceTab` opened it. */
+  onSourceClosed?: () => void;
 }) {
   const updateSessionLocal = useAppStore(s => s.updateSession);
   const setDraftField      = useAppStore(s => s.setDraftField);
@@ -152,22 +159,30 @@ export function SessionToolbar({
   const onServer = execMode === "ssh";
   const runWorkdir = onServer ? (isDraft ? composerRemoteWorkdir : session?.remote_workdir ?? null) : null;
   const runConnectionId = onServer ? (isDraft ? composerRemoteId : session?.remote_connection_id ?? null) : null;
-  // The name as Settings has it now; else the one in the folder marker
-  // (`ssh://<name><workdir>`), for a server that was removed.
-  const runServerName = onServer
-    ? connections.find(c => c.id === runConnectionId)?.name
-      ?? (projectPath?.startsWith("ssh://") && runWorkdir && projectPath.endsWith(runWorkdir)
-        ? projectPath.slice("ssh://".length, projectPath.length - runWorkdir.length) || null
-        : null)
-    : null;
+  const serverName = runServerName(
+    { exec_mode: execMode, remote_connection_id: runConnectionId, remote_workdir: runWorkdir, project_path: projectPath ?? "" },
+    connections,
+  );
   // Why the source picker's "Run in this folder" is off; null when it isn't.
   const runRefusal = runRefusalFor({ tool, isFleet: !isDraft && isFleetSession, tiles });
   const containerId = session?.container_id ?? containerIdFromPath(projectPath);
-  const [openMenu, setOpenMenu] = useState<MenuId>(null);
+  const [openMenu, setOpenMenu] = useState<MenuId>(openSourceTab ? "source" : null);
   // The source picker is asked for from outside its chip too (the container
   // chip, the `fleet:open-source-tab` event). On a linked row it stays shut
   // whoever asks.
   const sourceMenuOpen = openMenu === "source" && !linked;
+  // Says when the source picker an outside request opened has closed. On a
+  // linked row it never opens, so that request ends at once.
+  const sourceWasOpen = useRef(false);
+  useEffect(() => {
+    if (sourceMenuOpen) {
+      sourceWasOpen.current = true;
+      return;
+    }
+    if (!sourceWasOpen.current && !linked) return;
+    sourceWasOpen.current = false;
+    onSourceClosed?.();
+  }, [sourceMenuOpen, linked, onSourceClosed]);
 
   // ── git binary presence ──
   // Same probe new-agent-dialog's WorktreeToggle runs. When git
@@ -349,7 +364,7 @@ export function SessionToolbar({
   // Source tab — Local (browse), Git (repo list + clone-by-URL),
   // Remote (saved servers), Container (running Docker containers).
   // The Git tab's repo-list state lives inside <GitSourceTab/>.
-  const [sourceTab,   setSourceTab]   = useState<"local" | "git" | "remote" | "container">("local");
+  const [sourceTab,   setSourceTab]   = useState<"local" | "git" | "remote" | "container">(openSourceTab ?? "local");
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -386,7 +401,9 @@ export function SessionToolbar({
   // unknown values are ignored.
   useEffect(() => {
     const onOpen = (e: Event) => {
-      const detail = (e as CustomEvent<{ tab?: "local" | "git" | "remote" | "container" }>).detail;
+      const detail = (e as CustomEvent<{ tab?: "local" | "git" | "remote" | "container"; sessionId?: string }>).detail;
+      // A request that names another session (another pane's) isn't ours.
+      if (detail?.sessionId && detail.sessionId !== sessionId) return;
       const tab = detail?.tab;
       if (tab === "local" || tab === "git" || tab === "remote" || tab === "container") {
         setSourceTab(tab);
@@ -395,7 +412,7 @@ export function SessionToolbar({
     };
     window.addEventListener("fleet:open-source-tab", onOpen);
     return () => window.removeEventListener("fleet:open-source-tab", onOpen);
-  }, []);
+  }, [sessionId]);
 
   const patch = useCallback(async (updates: Record<string, unknown>) => {
     if (isDraft) {
@@ -915,7 +932,7 @@ export function SessionToolbar({
             // A server session: `{server} · {folder}`, from its own columns.
             if (onServer && runWorkdir) {
               const leaf = leafName(runWorkdir) || runWorkdir;
-              return runServerName ? `${runServerName} · ${leaf}` : leaf;
+              return serverName ? `${serverName} · ${leaf}` : leaf;
             }
             const tail = projectPath.replace(/^ssh:\/\/[^/]+/, "").replace(/\/+$/, "");
             return tail.split("/").filter(Boolean).pop() ?? "Remote";

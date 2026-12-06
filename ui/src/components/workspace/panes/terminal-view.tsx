@@ -1,14 +1,17 @@
 /**
  * The Terminal pane: tabs of shell sessions in the active folder, with
- * rename, close and the session picker.
+ * rename, close and the session picker. For a session that runs on a
+ * server, each shell is a terminal on that server.
  */
-import { useState, useEffect, useRef, useContext } from "react";
+import { useState, useEffect, useRef, useContext, useMemo } from "react";
 import { ChevronDown, X, Trash2, Check, Plus } from "lucide-react";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { useActiveCwd } from "@/components/workspace/use-active-cwd";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { SANS } from "@/components/workspace/typography";
 import { XtermShell } from "@/components/workspace/xterm-shell";
+import { useRunServer } from "@/components/workspace/use-run-server";
+import { remoteTerminalSpawn } from "@/components/remote/remote-terminal-dialog";
 
 /* ══════════════════════════════════════════════════════════
    TerminalView — agent-side terminal surface.
@@ -45,6 +48,13 @@ export function TerminalView() {
   // This is what makes the terminal "open in the right place" — the
   // shell lands in the same directory the agent is editing in.
   const activeCwd = useActiveCwd();
+  // A session that runs on a server: its shells open on the server, in
+  // place of a local shell in a folder that isn't on this machine.
+  const runServer = useRunServer();
+  const serverSpawn = useMemo(
+    () => (runServer ? remoteTerminalSpawn({ connectionId: runServer.connectionId, server: runServer.name, purpose: "shell" }) : undefined),
+    [runServer],
+  );
 
   // Session list — one entry per terminal. Only the active one is
   // visible at a time; the others stay mounted but hidden (display:
@@ -330,7 +340,9 @@ export function TerminalView() {
               display: t.id === activeTermId ? "block" : "none",
             }}
           >
-            <XtermShell cwd={activeCwd} />
+            {serverSpawn && runServer
+              ? <XtermShell key={`server:${runServer.connectionId}`} spawn={serverSpawn} />
+              : <XtermShell key="local" cwd={activeCwd} />}
           </div>
         ))}
       </div>

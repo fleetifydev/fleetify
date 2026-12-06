@@ -1,12 +1,12 @@
 /**
  * Frames about the session itself rather than a turn: a provider needing
- * sign-in, a CLI login, a send refused because the session is open outside
- * Fleetify, an imported transcript, and errors. Called from
- * `WSManager.handleEvent`.
+ * sign-in, a CLI login, a turn on a server refused before it started, a
+ * send refused because the session is open outside Fleetify, an imported
+ * transcript, and errors. Called from `WSManager.handleEvent`.
  */
 import type { WSManager } from "../../ws-manager";
 import type { WSServerMessage } from "@/types/chat";
-import { pushChatAuthRequired, pushChatError, pushCliLogin } from "@/stores/chat-store";
+import { pushChatAuthRequired, pushChatError, pushCliLogin, pushRemoteRefusal } from "@/stores/chat-store";
 import { COMPACTION_MARKER, lastSends, refusalText } from "../support";
 import { useChatStore } from "@/stores/chat-store";
 
@@ -55,6 +55,25 @@ export function onLoginRequired(mgr: WSManager, sessionId: string, data: Extract
       kind === "browser" || kind === "api_key" || kind === "provider_key" || kind === "command"
         ? kind
         : undefined,
+  });
+}
+
+/** `remote_refusal` */
+export function onRemoteRefusal(mgr: WSManager, sessionId: string, data: Extract<WSServerMessage, { type: "remote_refusal" }>, store: ChatStore): void {
+  // The turn on the server didn't start: show the fix-it card. No
+  // `status:done` follows, so the composer is unlocked here.
+  mgr.flushDelta(sessionId);
+  store.clearStreaming(sessionId);
+  pushRemoteRefusal(sessionId, {
+    type: "remote_refusal",
+    reason: String(data.reason ?? ""),
+    message: String(data.message ?? ""),
+    actions: Array.isArray(data.actions) ? data.actions.filter((a): a is string => typeof a === "string") : [],
+    connection_id: String(data.connection_id ?? ""),
+    server: String(data.server ?? ""),
+    provider_id: typeof data.provider_id === "string" ? data.provider_id : null,
+    // The session whose transcript holds the card: the socket's.
+    session_id: sessionId,
   });
 }
 

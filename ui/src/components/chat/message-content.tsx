@@ -9,6 +9,7 @@ import "katex/dist/katex.min.css";
 import type { ChatMessage, ArtifactBlock } from "@/types/chat";
 import { AuthRequiredCard } from "./auth-required-card";
 import { CliLoginCard } from "./cli-login-card";
+import { RemoteRefusalCard } from "@/components/remote/remote-refusal-card";
 import { SpawnFormCard } from "./spawn-form-card";
 import { ChatError } from "./chat-error";
 import { ArrowRightLeft, CheckCircle2, BookOpen, Inbox } from "lucide-react";
@@ -123,6 +124,11 @@ function MessageContentInner({ message, msgRef }: { message: ChatMessage; msgRef
     // resumes the prompt on success.
     const cliLoginBlock = message.content.find(b => b.type === "cli_login") as import("@/types/chat").CliLoginBlock | undefined;
     if (cliLoginBlock) return <CliLoginCard block={cliLoginBlock} messageId={message.id} />;
+
+    // Fix-it card: the session's turn on a server didn't start, and how to
+    // fix why.
+    const refusalBlock = message.content.find(b => b.type === "remote_refusal") as import("@/types/chat").RemoteRefusalBlock | undefined;
+    if (refusalBlock) return <RemoteRefusalCard block={refusalBlock} messageId={message.id} />;
 
     // Legacy text-based system messages. Errors get a more prominent
     // card so failures in Create PR / branch ops / WS / agent runs
