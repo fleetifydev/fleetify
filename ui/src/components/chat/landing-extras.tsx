@@ -20,16 +20,12 @@ export function LandingStarts({ onOpenProject }: { onOpenProject: () => void }) 
   return (
     <div className="landing-extras">
       <div className="landing-starts">
-        {STARTS.map(({ id, label, Icon, ...rest }) => (
+        {STARTS.map(({ id, label, Icon }) => (
           <button
             key={id}
             type="button"
             className="landing-start"
-            onClick={() => {
-              if (id === "project") { onOpenProject(); return; }
-              const text = "text" in rest ? rest.text : "";
-              window.dispatchEvent(new CustomEvent("fleet:focus-input", { detail: { text } }));
-            }}
+            onClick={() => startTask(id, onOpenProject)}
           >
             <Icon size={13} strokeWidth={1.8} aria-hidden />
             {label}
