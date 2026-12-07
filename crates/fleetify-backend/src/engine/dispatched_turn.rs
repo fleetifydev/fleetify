@@ -678,7 +678,7 @@ pub(super) async fn run_dispatched_task(
                         }));
                     }
                     // Terminal event of the per-turn protocol. Daemon/ACP
-                    // bridges (Codex, OpenCode, Cursor, Antigravity)
+                    // bridges (Codex, OpenCode, Grok, Antigravity)
                     // never close their `rx` on their own — the JSON-RPC
                     // client keeps a notification handler that retains a
                     // `tx.clone()` for the life of the bridge. Without this

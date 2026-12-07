@@ -20,11 +20,6 @@ pub fn tool_matrix(provider_id: &str) -> Option<ToolMatrixCapability> {
             decisions: &["allow", "ask", "deny"],
             supports_glob: true,
         }),
-        "cursor-cli" => Some(ToolMatrixCapability {
-            tools: &["Read", "Write", "Shell", "WebFetch", "Mcp"],
-            decisions: &["allow", "deny"],
-            supports_glob: true,
-        }),
         "github-copilot" => Some(ToolMatrixCapability {
             tools: &["shell", "write", "read"],
             decisions: &["allow", "deny"],
@@ -48,7 +43,7 @@ pub fn effort_capability(provider_id: &str, model_id: &str) -> EffortCapability 
 /// When permission/effort changes apply for a provider's bridge (§8).
 pub fn config_timing(provider_id: &str) -> ConfigTiming {
     match provider_id {
-        "opencode" | "cursor-cli" | "grok-build" | "hermes-agent" => ConfigTiming {
+        "opencode" | "grok-build" | "hermes-agent" => ConfigTiming {
             permission: Apply::Live,
             effort: Apply::Live,
         },

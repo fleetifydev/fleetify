@@ -18,7 +18,7 @@ pub fn account_home_dir(provider_id: &str, account_id: &str) -> PathBuf {
 ///
 /// Covers: `HOME` / `USERPROFILE` (the base), `XDG_CONFIG_HOME` /
 /// `XDG_DATA_HOME` (opencode, claude's `~/.config/anthropic`), and on Windows
-/// `APPDATA` / `LOCALAPPDATA` (cursor, github-copilot, hermes).
+/// `APPDATA` / `LOCALAPPDATA` (github-copilot, hermes).
 pub fn account_env(home: &Path) -> Vec<(String, String)> {
     let h = home.to_string_lossy().into_owned();
     #[cfg_attr(not(windows), allow(unused_mut))]

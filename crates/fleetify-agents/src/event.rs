@@ -337,10 +337,10 @@ impl serde::Serialize for BridgeEvent {
 }
 
 /// Does an agent's error mean "sign in first"? ACP reserves `-32000` for
-/// auth-required, worded "Authentication required" (Grok, Kimi, Cursor);
+/// auth-required, worded "Authentication required" (Grok, Kimi);
 /// neither half is enough alone, since Fleetify's own handler errors use
 /// `-32000` too and "407 Proxy Authentication Required" isn't the agent's
-/// login. Outside that code agents say "Not authenticated" (Cursor), "No
+/// login. Outside that code agents say "Not authenticated", "No
 /// authentication information found" (Copilot) or "Not logged in" (Codex),
 /// and Hermes' equivalent is having no model provider configured (`hermes
 /// model` fixes it). Matched on the formatted error text so every ACP bridge

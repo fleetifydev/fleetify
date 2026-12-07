@@ -497,11 +497,6 @@ async fn dispatch_ranks_the_container_and_tool_overrides_a_turn_will_use() {
             "exec_mode = 'docker-run', container_id = NULL",
         ),
         (
-            "cursor asking, with its shell allowed",
-            "tool = 'cursor-cli', permission_mode = 'ask', \
-                 tool_overrides = '{\"Shell\":\"allow\"}'",
-        ),
-        (
             "opencode planning, with edits allowed",
             "tool = 'opencode', permission_mode = 'plan', \
                  tool_overrides = '{\"edit\":\"allow\"}'",

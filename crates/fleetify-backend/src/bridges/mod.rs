@@ -12,7 +12,6 @@ pub mod antigravity_sdk;
 pub mod claude;
 pub mod codex;
 pub mod codex_client;
-pub mod cursor;
 pub mod github_copilot;
 pub mod grok_cli;
 pub mod hermes;
@@ -78,13 +77,8 @@ pub enum AnyBridge {
     /// switches models via `session/set_model` and modes via `session/set_mode`,
     /// and prepends a system prompt as a leading text block.
     Hermes(Arc<hermes::HermesBridge>),
-    /// Cursor CLI over ACP (`cursor-agent acp`). Forked from the OpenCode
-    /// bridge — same live model/config switching + session resume; additionally
-    /// answers Cursor's blocking `cursor/ask_question` / `cursor/create_plan`
-    /// extension methods (routed to a renderer card via the chat router).
-    Cursor(Arc<cursor::CursorBridge>),
-    /// Grok Build CLI over ACP (`grok agent stdio`). Forked from the Cursor
-    /// bridge — same live model/config switching + session resume. Auth is via
+    /// Grok Build CLI over ACP (`grok agent stdio`). A hand-forked ACP bridge
+    /// like OpenCode's — same live model/config switching + session resume. Auth is via
     /// an injected `XAI_API_KEY` env (no ACP `authenticate`); MCP is filtered to
     /// http/sse only (grok rejects stdio MCP entries).
     GrokCli(Arc<grok_cli::GrokCliBridge>),
@@ -125,7 +119,6 @@ impl AnyBridge {
             AnyBridge::Kimi(b) => b.send_message(msg, ctx).await,
             AnyBridge::OpenCode(b) => b.send_message(msg, ctx).await,
             AnyBridge::Hermes(b) => b.send_message(msg, ctx).await,
-            AnyBridge::Cursor(b) => b.send_message(msg, ctx).await,
             AnyBridge::GrokCli(b) => b.send_message(msg, ctx).await,
             AnyBridge::AntigravitySdk(b) => b.send_message(msg, ctx).await,
             AnyBridge::Agentic(b) => b.send_message(msg, ctx).await,
@@ -143,7 +136,6 @@ impl AnyBridge {
             AnyBridge::Kimi(b) => b.abort().await,
             AnyBridge::OpenCode(b) => b.abort().await,
             AnyBridge::Hermes(b) => b.abort().await,
-            AnyBridge::Cursor(b) => b.abort().await,
             AnyBridge::GrokCli(b) => b.abort().await,
             AnyBridge::AntigravitySdk(b) => b.abort().await,
             AnyBridge::Agentic(b) => b.abort().await,
@@ -175,10 +167,6 @@ impl AnyBridge {
                 let models = b.set_model(model_id).await?;
                 Ok(opencode::models_to_json(&models))
             }
-            AnyBridge::Cursor(b) => {
-                let models = b.set_model(model_id).await?;
-                Ok(cursor::models_to_json(&models))
-            }
             AnyBridge::GrokCli(b) => {
                 let models = b.set_model(model_id).await?;
                 Ok(grok_cli::models_to_json(&models))
@@ -208,10 +196,6 @@ impl AnyBridge {
             AnyBridge::OpenCode(b) => {
                 let models = b.set_config(config_id, value).await?;
                 Ok(opencode::models_to_json(&models))
-            }
-            AnyBridge::Cursor(b) => {
-                let models = b.set_config(config_id, value).await?;
-                Ok(cursor::models_to_json(&models))
             }
             AnyBridge::GrokCli(b) => {
                 let models = b.set_config(config_id, value).await?;

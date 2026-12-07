@@ -1,10 +1,11 @@
 //! Grok Build CLI bridge over the Agent Client Protocol (ACP).
 //!
 //! Drives `grok agent stdio` (xAI's Grok Build CLI, a JSON-RPC 2.0 / nd-JSON
-//! ACP server over stdio). Forked from the Cursor bridge — Grok's ACP surface
-//! is near-identical (`protocolVersion: 1`, `loadSession: true`, the same
-//! `session/update` dialect), verified against a live `grok agent stdio`
-//! handshake (grok `v0.2.56`). Three deltas from the Cursor template:
+//! ACP server over stdio). One of the hand-forked ACP bridges that share
+//! `acp::forks` (like OpenCode's) — Grok's ACP surface is the common one
+//! (`protocolVersion: 1`, `loadSession: true`, the same `session/update`
+//! dialect), verified against a live `grok agent stdio` handshake (grok
+//! `v0.2.56`). Three things set it apart:
 //!
 //!   * **Auth = `XAI_API_KEY` env injection, no `authenticate`.** Grok's ACP
 //!     `authenticate` is non-functional; `session/new` errors `-32000
@@ -19,7 +20,8 @@
 //!
 //! Binary resolution ([`resolve_grok_bin`]) prefers `~/.local/bin/grok` (grok's
 //! installer target, which may be off a GUI PATH), falling back to PATH.
-//! Runtime model selection + session resume mirror the Cursor bridge.
+//! Runtime model selection (`session/set_config_option`) and session resume
+//! (`session/load`) work as in the other forked ACP bridges.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

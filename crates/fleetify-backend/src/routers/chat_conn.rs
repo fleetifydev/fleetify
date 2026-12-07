@@ -269,8 +269,6 @@ impl Conn {
             }
             kind @ ("abort"
             | "permission_response"
-            | "cursor_question_response"
-            | "cursor_plan_response"
             | "ask_user_question_response"
             | "model_switch"
             | "config_switch"
@@ -311,17 +309,6 @@ impl Conn {
                 let key = str_field(frame, "always_key");
                 let always_tool = (always && approved && !key.is_empty()).then(|| key.to_owned());
                 self.answer(sid, frame, json!({ "approved": approved }), always_tool)
-                    .await;
-            }
-            // `outcome` is the ACP outcome object, e.g. {outcome:"answered",
-            // answers:[...]} | {outcome:"skipped"} | {outcome:"accepted"} |
-            // {outcome:"rejected", reason} | {outcome:"cancelled"}.
-            "cursor_question_response" | "cursor_plan_response" => {
-                let outcome = frame
-                    .get("outcome")
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "outcome": "cancelled" }));
-                self.answer(sid, frame, json!({ "outcome": outcome }), None)
                     .await;
             }
             // The raw `{answered, answers}`, which `internal.rs` formats into

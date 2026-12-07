@@ -188,27 +188,6 @@ pub(in crate::engine) fn dispatched_turn_bridge(
             }
             AnyBridge::Hermes(std::sync::Arc::new(b))
         }
-        "cursor-cli" => {
-            let mut b = crate::bridges::cursor::CursorBridge::new(
-                target_id.clone(),
-                target_cwd.clone(),
-                target.permission_mode.clone(),
-                target.model_name.clone(),
-                target.effort.clone(),
-                false, // dispatched tasks always land on non-staff agents
-                target.agent_template.clone(),
-            );
-            b.tool_overrides =
-                crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
-            b.resume_session_id = target.claude_session_id.clone();
-            if !matches!(
-                target.permission_mode.as_str(),
-                "bypassPermissions" | "dontAsk"
-            ) {
-                b = b.with_permission_handler(ask(PromptSource::Acp));
-            }
-            AnyBridge::Cursor(std::sync::Arc::new(b))
-        }
         "grok-build" => {
             let mut b = crate::bridges::grok_cli::GrokCliBridge::new(
                 target_id.clone(),

@@ -18,7 +18,7 @@ fn agent_models_cache() -> &'static RwLock<HashMap<String, CachedModels>> {
 }
 
 /// `GET /agents/{id}/models` — discovered model catalog for a live-model CLI
-/// agent (`opencode`, `cursor`, `github-copilot`, `hermes`). Always 200 with
+/// agent (`opencode`, `grok-build`, `github-copilot`, `hermes`). Always 200 with
 /// `{ id, models: [{id,label}] }`; an empty list means discovery failed (agent
 /// not installed, not logged in, or unsupported id) and the renderer keeps its
 /// static fallback. `?refresh=1` bypasses the TTL cache.
@@ -86,12 +86,6 @@ pub(super) fn note_probe_verdict<T>(id: &str, res: anyhow::Result<T>) -> anyhow:
 pub(super) async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Option<String>) {
     match id {
         "opencode" => (discover_opencode_models().await, None),
-        "cursor-cli" => (
-            note_probe_verdict(id, crate::bridges::cursor::list_models(cwd).await)
-                .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
-                .unwrap_or_default(),
-            None,
-        ),
         "grok-build" => (
             note_probe_verdict(id, crate::bridges::grok_cli::list_models(cwd).await)
                 .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
@@ -171,7 +165,6 @@ pub async fn prewarm_hermes_models() {
 /// them (`hermes` is prewarmed separately via [`prewarm_hermes_models`]).
 const LIVE_PROBE_AGENTS: &[&str] = &[
     "opencode",
-    "cursor-cli",
     "grok-build",
     "github-copilot",
     "hermes-agent",
