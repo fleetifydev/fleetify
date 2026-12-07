@@ -7,11 +7,11 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import type { Components } from "react-markdown";
+import type { Components, UrlTransform } from "react-markdown";
 import { Copy, Check } from "lucide-react";
 import { useState, useCallback, useMemo } from "react";
 import { useAppStore } from "@/stores/app-store";
-import { isAbsoluteServerPath, joinServerPath } from "@/lib/server-path";
+import { isAbsoluteServerPath, isDrivePath, joinServerPath } from "@/lib/server-path";
 import { useChatSessionId } from "../pane-session-context";
 import { MarkdownLink } from "@/components/markdown-link";
 import { AskImage, markdownUrlTransform } from "@/components/marketplace/detail/markdown-image";
@@ -276,6 +276,8 @@ const FILE_EXT_RE = new RegExp(
  *  is a candidate for the file-path heuristic. */
 function isExternalHref(href: string): boolean {
   if (!href) return false;
+  // `C:\work\app.ts` is a Windows path, not a link with a `c:` scheme.
+  if (isDrivePath(href)) return false;
   if (href.startsWith("//")) return true;
   if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return true; // http: https: mailto: file: ftp: etc
   if (href.startsWith("#")) return true;
@@ -328,6 +330,13 @@ function parseFileHref(href: string): { path: string; line?: number; col?: numbe
   return { path: s, line, col };
 }
 
+/** The chat's link check: a link to a drive path (`C:\work\app.ts`) stays,
+ *  where react-markdown's default would drop it for its `c:` "scheme". It
+ *  only ever opens as a file: the `a` below sends it to `openFile`, and a
+ *  drive path that isn't a file link is blocked by `MarkdownLink`. */
+const chatUrlTransform: UrlTransform = (url, key, node) =>
+  key === "href" && isDrivePath(url) ? url : markdownUrlTransform(url, key, node);
+
 function MarkdownBodyInner({ text }: { text: string }) {
   const openFile = useAppStore(s => s.openFile);
   // The chat's own session, which may not be the active one (a split pane
@@ -354,7 +363,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
       if (parsed) {
         const resolved = onServer
           ? isAbsoluteServerPath(parsed.path) || !projectRoot ? parsed.path : joinServerPath(projectRoot, parsed.path)
-          : parsed.path.startsWith("/")
+          : parsed.path.startsWith("/") || isDrivePath(parsed.path)
             ? parsed.path
             : projectRoot ? `${projectRoot.replace(/\/$/, "")}/${parsed.path}` : parsed.path;
         const tip = parsed.line
@@ -400,9 +409,9 @@ function MarkdownBodyInner({ text }: { text: string }) {
 
   return (
     <div style={{ color: "var(--foreground)" }}>
-      {/* markdownUrlTransform keeps a `data:` image, which react-markdown's
-          default drops. */}
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components} urlTransform={markdownUrlTransform}>{stripInternalTokens(text)}</ReactMarkdown>
+      {/* chatUrlTransform keeps a `data:` image and a drive-path link, which
+          react-markdown's default drops. */}
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components} urlTransform={chatUrlTransform}>{stripInternalTokens(text)}</ReactMarkdown>
     </div>
   );
 }

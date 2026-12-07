@@ -8,7 +8,7 @@
  */
 import { useMemo } from "react";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
-import type { ConnState, ProbeResult } from "@/lib/remote-api";
+import type { ConnState } from "@/lib/remote-api";
 import { runServerName } from "@/lib/remote-run";
 import { useAppStore } from "@/stores/app-store";
 import { useRemoteStore } from "@/stores/remote-store";
@@ -41,14 +41,12 @@ export function useRunServer(): RunServer | null {
 
 const DISCONNECTED: ConnState = { kind: "disconnected" };
 
-/** A saved server's connection state and platform: what the socket last
- *  said, else what the server list has. */
+/** A saved server's connection state: what the socket last said, else what
+ *  the server list has. */
 export function useServerConnState(connectionId: string | null | undefined): {
   state: ConnState;
-  platform: ProbeResult["platform"] | undefined;
 } {
   const live = useRemoteStore((s) => (connectionId ? s.connections.find((c) => c.id === connectionId) : undefined));
   const reported = useRemoteStore((s) => (connectionId ? s.states[connectionId] : undefined));
-  const probed = useRemoteStore((s) => (connectionId ? s.probes[connectionId]?.platform : undefined));
-  return { state: reported ?? live?.state ?? DISCONNECTED, platform: probed ?? live?.probe?.platform };
+  return { state: reported ?? live?.state ?? DISCONNECTED };
 }
