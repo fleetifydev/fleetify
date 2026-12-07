@@ -142,27 +142,42 @@ fn build_and_play(
 
     // A pinned device that is gone (unplugged, renamed, another machine's
     // name) falls back to the OS default rather than failing the recording.
+    // cpal 0.15 listed only ALSA PCMs it could open; 0.18 lists them without
+    // opening, so a pin can still match a PCM whose hardware is gone. One
+    // that cannot report its input config is treated as gone too.
     let pinned = match device_name {
         Some(name) => {
             let found = host
                 .input_devices()
                 .map_err(|e| e.to_string())?
                 .find(|d| device_key(d).as_deref() == Some(name));
-            if found.is_none() {
-                tracing::warn!(target: "voice", device = name, "pinned input device not found, using the default");
+            match found {
+                None => {
+                    tracing::warn!(target: "voice", device = name, "pinned input device not found, using the default");
+                    None
+                }
+                Some(d) => match d.default_input_config() {
+                    Ok(config) => Some((d, config)),
+                    Err(e) => {
+                        tracing::warn!(target: "voice", device = name, error = %e, "pinned input device cannot open, using the default");
+                        None
+                    }
+                },
             }
-            found
         }
         None => None,
     };
-    let device = match pinned {
-        Some(d) => d,
-        None => host
-            .default_input_device()
-            .ok_or_else(|| "No default input device".to_string())?,
+    let (device, config) = match pinned {
+        Some(pair) => pair,
+        None => {
+            let d = host
+                .default_input_device()
+                .ok_or_else(|| "No default input device".to_string())?;
+            let config = d.default_input_config().map_err(|e| e.to_string())?;
+            (d, config)
+        }
     };
 
-    let config = device.default_input_config().map_err(|e| e.to_string())?;
     let sample_rate = config.sample_rate();
     let channels = config.channels() as usize;
     let fmt = config.sample_format();
