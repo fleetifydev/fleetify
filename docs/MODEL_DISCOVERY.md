@@ -47,7 +47,6 @@ its static fallback. TTL-cached (120 s); `?refresh=1` bypasses.
 | id | How |
 |---|---|
 | `opencode` | runs `opencode models` (one id per line) |
-| `cursor-cli` | a short ACP `session/new` probe (`bridges::cursor::list_models`) |
 | `grok-build` | a short ACP probe (`bridges::grok_cli::list_models`) |
 | `github-copilot` | `bridges::github_copilot::list_models` |
 | `hermes-agent` | `bridges::hermes::list_provider_models` (every authenticated provider, ids `provider:model`) → falls back to a `session/new` probe (current provider only) |
@@ -102,7 +101,7 @@ The picker is fed from **both** paths, which must be reconciled:
    app-wide cache. `hydrate` runs once per app run for the remote-catalog
    agents (`claude-code`, `codex-cli`, `kimi-code`) and the connected HTTP
    providers; `discoverLive` runs when a picker opens and adds the live-probe
-   agents (`opencode`, `cursor-cli`, `grok-build`, `github-copilot`,
+   agents (`opencode`, `grok-build`, `github-copilot`,
    `hermes-agent`, and the generic ACP agents, `antigravity-cli` among them),
    each a local CLI or ACP probe.
 2. **Startup pre-warm** — the backend warms the Hermes model cache at boot

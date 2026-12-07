@@ -2,7 +2,7 @@
 
 How a Fleetify plugin is structured, how it installs, and how its components
 **materialize into every CLI agent's native config** so one install reaches
-Claude Code, Codex, Kimi, OpenCode, GitHub Copilot, Cursor,
+Claude Code, Codex, Kimi, OpenCode, GitHub Copilot, Grok Build,
 Hermes, and Antigravity.
 
 > Related: [`MCP_INTEGRATION.md`](MCP_INTEGRATION.md), [`PROVIDERS.md`](PROVIDERS.md).
@@ -25,7 +25,7 @@ my-plugin/
     ├── skills/<name>/SKILL.md      #   Agent-Skills (universal format)
     ├── commands/<name>.md          #   slash commands (claude/opencode)
     ├── prompts/<name>.md           #   codex only
-    ├── agents/<name>.md            #   sub-agents (claude/opencode/agy/cursor/copilot)
+    ├── agents/<name>.md            #   sub-agents (claude/opencode/agy/copilot)
     └── hooks/…                     #   provider-native hook files
 ```
 
@@ -53,21 +53,24 @@ never half-applies a plugin.
 ```
 
 - **`providers`** lists the agents the plugin targets. **`KNOWN_PROVIDERS`** =
-  `claude-code, codex-cli, kimi-code, opencode, github-copilot, cursor-cli,
+  `claude-code, codex-cli, kimi-code, opencode, github-copilot,
   hermes-agent, antigravity-cli, grok-build, antigravity-sdk` (the last is
   MCP-only — no on-disk home).
 - The **component folders** use the vendor's own name, which differs from the
   id for the suffixed ones (`providers::component_basename`): `.claude/` for
-  `claude-code`, `.codex/` for `codex-cli`, `.kimi/` for `kimi-code`, `.cursor/`
-  for `cursor-cli`, `.hermes/` for `hermes-agent`, `.agy/` for `antigravity-cli`
+  `claude-code`, `.codex/` for `codex-cli`, `.kimi/` for `kimi-code`,
+  `.hermes/` for `hermes-agent`, `.agy/` for `antigravity-cli`
   and `.grok/` for `grok-build`; the others match their id.
 - **`declares.providers`** is a **map** (`provider id → {skills, commands,
   hooks}`), not a fixed struct — new agents are additive.
 - **`provides`** (`["mcp","skills",…]`, the marketplace filter chips) is
   auto-derived from `declares` by the backend; authors may omit it.
-- The ids are the app's **canonical** ones — Antigravity CLI is **`antigravity-cli`**. A
-  manifest that names an id outside `KNOWN_PROVIDERS` fails validation, and the
-  plugin doesn't install.
+- The ids are the app's **canonical** ones — Antigravity CLI is **`antigravity-cli`**. An
+  id outside `KNOWN_PROVIDERS` is skipped: one Fleetify no longer supports
+  (`cursor-cli`, which published plugins still list) or one a newer Fleetify
+  added. The listing doesn't show it and the install leaves it out. A manifest
+  that names none of `KNOWN_PROVIDERS` fails validation, and the plugin doesn't
+  install.
 
 ## 3. The provider registry — where each agent reads its components
 
@@ -81,7 +84,6 @@ naive `~/.{id}`:
 | `kimi-code` | `~/.kimi` | `skills/` | — | — | `config.toml` (TOML merge†) |
 | `opencode` | `~/.config/opencode` | `skills/` | `commands/*.md` | `agents/*.md` | `plugins/*.ts` (copy) |
 | `github-copilot` | `~/.copilot` | `skills/` | — | `agents/*.agent.md` | `hooks/*.json` (copy) |
-| `cursor-cli` | `~/.cursor` | `skills/` | — | `agents/*.md` | `hooks.json` (merge†) |
 | `hermes-agent` | `~/.hermes`‡ | `skills/` | — | — | `hooks/<n>/` (copy dir) |
 | `antigravity-cli` | `~/.gemini/antigravity-cli` | `skills/` | — | `agents/*.md` | `hooks.json` (merge†) |
 | `grok-build` | `~/.grok` | `skills/` | — | — | — (not supported yet) |
@@ -101,7 +103,7 @@ uninstall remove exactly those.
 - **Skills** (universal). Each `.<provider>/skills/<name>/SKILL.md` → the
   agent's `skills/<plugin>-<name>/`. Two correctness rules:
   - **Namespacing** is `<plugin>-<name>` (single hyphen, lowercase) — OpenCode
-    and Cursor reject underscores **and** require the SKILL.md frontmatter
+    rejects underscores **and** requires the SKILL.md frontmatter
     `name` to equal the directory, so the materializer **rewrites the
     frontmatter `name`** to match the dir.
   - **Canonical fan-out**: a plugin shipping a single `.claude/skills/…`
@@ -209,9 +211,9 @@ each plugin's manifest for fast listing. The official repo is
 
 ## 7. Roadmap — hook merge strategies
 
-Four agents register hooks by **merging into a user's live config** rather than
-a standalone file: Claude (`settings.json`), Kimi (`config.toml`), Cursor and
-agy (`hooks.json`). `providers::hook_strategy` already classifies these as
+Three agents register hooks by **merging into a user's live config** rather than
+a standalone file: Claude (`settings.json`), Kimi (`config.toml`) and agy
+(`hooks.json`). `providers::hook_strategy` already classifies these as
 `MergeJson` / `MergeToml`. Library hook items already merge into them, with a
 recorded, reversible merge (`services/extensions/plugins/hook_merge.rs`, see
 [`LIBRARY.md`](LIBRARY.md) §7), but the plugin materializer still skips them.

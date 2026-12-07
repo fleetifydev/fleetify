@@ -64,7 +64,7 @@ Running several coding agents means juggling terminals, branches and dashboards,
 
 ## Agents and providers
 
-Fleetify runs the agent CLIs you already use, such as Claude Code, Codex, OpenCode, Cursor CLI and GitHub Copilot CLI, and calls model APIs such as OpenAI, Anthropic, Gemini and OpenRouter, or a local Ollama. [docs/AGENTS.md](docs/AGENTS.md) and [docs/PROVIDERS.md](docs/PROVIDERS.md) list them, with how to set each one up.
+Fleetify runs the agent CLIs you already use, such as Claude Code, Codex, OpenCode, Grok Build and GitHub Copilot CLI, and calls model APIs such as OpenAI, Anthropic, Gemini and OpenRouter, or a local Ollama. [docs/AGENTS.md](docs/AGENTS.md) and [docs/PROVIDERS.md](docs/PROVIDERS.md) list them, with how to set each one up.
 
 Fleetify writes your Library items and installed plugins into each agent's own config. It also credits itself in the commits it makes and the pull requests it opens, with a `Co-Authored-By: Fleetify` line and a short footer; **Settings → General → Attribution** turns that off.
 
