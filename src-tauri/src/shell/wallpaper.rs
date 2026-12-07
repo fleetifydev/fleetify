@@ -198,8 +198,10 @@ struct Roots {
 }
 
 /// Reads the desktop choice out of the wallpaper store's `Index.plist`.
+/// `dark` is the system's appearance, which picks the still of a wallpaper
+/// that follows it.
 #[cfg(target_os = "macos")]
-fn store_choice(index: &plist::Value, roots: &Roots) -> Option<StoreChoice> {
+fn store_choice(index: &plist::Value, roots: &Roots, dark: bool) -> Option<StoreChoice> {
     let root = index.as_dictionary()?;
     let content = ["AllSpacesAndDisplays", "SystemDefault"]
         .iter()
@@ -286,7 +288,8 @@ fn store_choice(index: &plist::Value, roots: &Roots) -> Option<StoreChoice> {
         let c = |i: usize| parts.get(i).and_then(plist::Value::as_real);
         return Some(StoreChoice::Color([c(0)?, c(1)?, c(2)?]));
     }
-    system_picture(&name, style, roots).map(|p| StoreChoice::File(p, style))
+    // the style the user chose, else the one the system is in
+    system_picture(&name, style.unwrap_or(dark), roots).map(|p| StoreChoice::File(p, style))
 }
 
 /// Lowercase letters and digits only: "Sonoma Horizon" and "sonoma-horizon" alike.
@@ -299,10 +302,10 @@ fn flat(s: &str) -> String {
 }
 
 /// The picture of one of the system's wallpapers, by its name in the store
-/// ("sonoma", "sequoia", …), in the style asked for when it has one picture
-/// for each.
+/// ("sonoma", "sequoia", …), in the style asked for (`dark`, else light)
+/// when it has one picture for each.
 #[cfg(target_os = "macos")]
-fn system_picture(name: &str, style: Option<bool>, roots: &Roots) -> Option<std::path::PathBuf> {
+fn system_picture(name: &str, dark: bool, roots: &Roots) -> Option<std::path::PathBuf> {
     let heics = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return Vec::new();
@@ -351,14 +354,12 @@ fn system_picture(name: &str, style: Option<bool>, roots: &Roots) -> Option<std:
             .into_iter()
             .filter(|p| stem(p).starts_with(name)),
     );
-    let wants = match style {
-        Some(true) => Some("dark"),
-        Some(false) => Some("light"),
-        None => None,
-    };
-    wants
-        .and_then(|w| stills.iter().find(|p| stem(p).contains(w)).cloned())
-        // no style asked, or none for it: the one that isn't a style's
+    let wants = if dark { "dark" } else { "light" };
+    stills
+        .iter()
+        .find(|p| stem(p).contains(wants))
+        .cloned()
+        // none for that style: the one that isn't a style's
         .or_else(|| {
             stills
                 .iter()
@@ -517,7 +518,7 @@ mod mac {
         // the store first; AppKit's answer only when the store has none
         let from_store = tauri::async_runtime::spawn_blocking(move || {
             let value = plist::Value::from_file(&index).ok()?;
-            super::store_choice(&value, &roots)
+            super::store_choice(&value, &roots, dark)
         })
         .await
         .ok()
