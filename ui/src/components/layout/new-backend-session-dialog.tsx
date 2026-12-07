@@ -14,7 +14,7 @@
  * Built on the app's `ConfirmDialog`. Nothing here is kept: the choices and
  * the picks live in this dialog's state and go with it.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -110,6 +110,17 @@ export function NewBackendSessionDialog({ backend, onClose }: {
   // The start sent last, while its outcome isn't known: "Try again" sends
   // it as it was, under the same session ID.
   const [uncertain, setUncertain] = useState<{ sessionId: string; picked: StartChoices } | null>(null);
+  // Whether the dialog is still open: a start that ends after the person
+  // dismissed it doesn't open its session (it shows in the sidebar).
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => { open.current = false; };
+  }, []);
+  const dismiss = () => {
+    open.current = false;
+    onClose();
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -140,12 +151,14 @@ export function NewBackendSessionDialog({ backend, onClose }: {
     setError(null);
     try {
       const session = await startBackendSession(backend.id, attempt.picked, attempt.sessionId);
+      if (!open.current) return;
       onClose();
       const app = useAppStore.getState();
       // Opens where the sidebar's rows open a session: on the Fleet screen.
       if (app.mainView !== "fleet") app.setMainView("fleet");
       app.setActiveSession(session.id);
     } catch (err) {
+      if (!open.current) return;
       // A start that may have landed is tried again as it was; one the
       // backend refused started nothing, so the next is a new start.
       setUncertain(err instanceof StartUncertain ? attempt : null);
@@ -164,7 +177,7 @@ export function NewBackendSessionDialog({ backend, onClose }: {
       confirmLabel={busy ? "Starting…" : uncertain ? "Try again" : "Start"}
       confirmDisabled={!ready}
       onConfirm={() => { void start(); }}
-      onCancel={onClose}
+      onCancel={dismiss}
     >
       {!choices ? (
         <div style={{ ...quiet, marginTop: 10 }}>
