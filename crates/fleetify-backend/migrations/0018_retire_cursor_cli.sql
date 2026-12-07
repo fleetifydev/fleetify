@@ -11,7 +11,10 @@
 --   * the agent's own resume id (`claude_session_id` holds the Cursor ACP
 --     session id, which `grok` can't `session/load`) and the effort;
 --   * the account: a Cursor login isn't an xAI key, so the session falls
---     back to the System account, and Cursor's account rows go.
+--     back to the System account, and Cursor's account rows go;
+--   * the consent to copy the agent's sign-in into a container
+--     (`container_mount_credentials`): it was given for Cursor's files, so
+--     copying Grok's login needs a new opt-in.
 -- The tool overrides stay: both bridges check them the same way, by the
 -- request's ACP tool kind and before the mode's own approval, so a tool the
 -- user denied on Cursor stays denied on Grok, in `agent` sessions too.
@@ -40,6 +43,7 @@ UPDATE sessions
        claude_session_id = NULL,
        effort            = NULL,
        account_id        = NULL,
+       container_mount_credentials = 0,
        permission_mode   = CASE permission_mode
                              WHEN 'agent' THEN 'bypassPermissions'
                              WHEN 'ask'   THEN 'default'
