@@ -174,9 +174,9 @@ pub fn generate_feature_branch_name(title: &str) -> String {
     } else {
         capped
     };
-    use rand::RngCore;
+    use rand::Rng;
     let mut buf = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::rng().fill_bytes(&mut buf);
     let id: String = buf.iter().map(|b| format!("{b:02x}")).collect();
     format!("fleet/{slug}-{id}")
 }

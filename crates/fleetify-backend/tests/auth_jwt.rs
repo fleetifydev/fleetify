@@ -45,7 +45,7 @@ struct TestKey {
 fn keys() -> &'static [TestKey] {
     static KEYS: OnceLock<Vec<TestKey>> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let rsa = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("rsa keygen");
+        let rsa = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).expect("rsa keygen");
         let rsa_pub = RsaPublicKey::from(&rsa);
         let n = rsa_pub.n().to_bytes_be();
 

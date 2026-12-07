@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use rand::RngCore;
+use rand::Rng;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
@@ -208,7 +208,7 @@ fn b64url(b: &[u8]) -> String {
 }
 fn new_pkce() -> (String, String) {
     let mut v = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut v);
+    rand::rng().fill_bytes(&mut v);
     let verifier = b64url(&v);
     let challenge = b64url(&Sha256::digest(verifier.as_bytes()));
     (verifier, challenge)
@@ -364,7 +364,7 @@ fn listen_for_code(timeout: Duration) -> Result<Cb, AuthError> {
         .ok_or_else(|| AuthError::new("loopback has no ip", "loopback"))?
         .port();
     let mut st = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut st);
+    rand::rng().fill_bytes(&mut st);
     let state = b64url(&st);
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
     let (tx, rx) = std::sync::mpsc::channel();
