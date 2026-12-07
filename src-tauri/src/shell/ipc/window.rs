@@ -175,13 +175,14 @@ pub async fn window_can_keep_running() -> bool {
 /// any.
 #[tauri::command]
 pub async fn window_set_appearance(app: tauri::AppHandle, mode: String) -> bool {
-    use tauri::Manager;
     let theme = match mode.as_str() {
         "light" => Some(tauri::Theme::Light),
         "dark" => Some(tauri::Theme::Dark),
         _ => None,
     };
-    match app.get_webview_window(crate::shell::startup_window::MAIN_WINDOW) {
+    // As a window (`main_window`): looked up as a webview window, it isn't
+    // found while the Browser panel's child webview is attached.
+    match main_window(&app) {
         Some(window) => window.set_theme(theme).is_ok(),
         None => false,
     }
