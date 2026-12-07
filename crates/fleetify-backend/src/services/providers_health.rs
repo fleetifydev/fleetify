@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::providers::{ProviderKind, CATALOG};
+use crate::providers::{AuthSpec, ProviderKind, CATALOG};
 use crate::services::provider_caches::{HealthSnapshot, HttpHealthCache};
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(8);
@@ -55,6 +55,17 @@ pub async fn warm_all(cache: &HttpHealthCache) {
     cache.set(map).await;
 }
 
+/// The header the health probe sends the key in, as the provider's catalog
+/// entry asks: `Authorization: Bearer <key>`, or the key alone in a custom
+/// header such as `x-api-key`. A provider that needs no credential gets none.
+fn auth_header(auth: &AuthSpec, key: &str) -> Option<(&'static str, String)> {
+    match auth {
+        AuthSpec::Bearer { .. } => Some(("authorization", format!("Bearer {key}"))),
+        AuthSpec::ApiKey { header, .. } => Some((header, key.to_string())),
+        AuthSpec::None => None,
+    }
+}
+
 async fn probe_one(provider_id: &str) -> HealthSnapshot {
     let Some(key) = crate::providers::keys::get_key(provider_id) else {
         return HealthSnapshot::NoKey;
@@ -90,11 +101,11 @@ async fn probe_one(provider_id: &str) -> HealthSnapshot {
         }
     };
     let started = Instant::now();
-    // FIXME: Hardcoded Bearer. Every current ProviderKind::Api entry in
-    // CATALOG uses AuthSpec::Bearer, but AuthSpec::ApiKey { header, .. }
-    // exists. When the first ApiKey-auth provider lands, switch to a
-    // `match spec.auth` here.
-    let resp = client.get(&url).bearer_auth(&key).send().await;
+    let mut req = client.get(&url);
+    if let Some((name, value)) = auth_header(&spec.auth, &key) {
+        req = req.header(name, value);
+    }
+    let resp = req.send().await;
     let latency_ms = started.elapsed().as_millis() as u64;
     match resp {
         Ok(r) if r.status().is_success() => {
