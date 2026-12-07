@@ -93,8 +93,10 @@ export async function revalidateCatalog(): Promise<CatalogRevalidation> {
 /** Options for the discovery fetches. `cached`: answer at once with any list
  *  the backend already knows (one an earlier start kept on disk included) and
  *  let it refresh that list behind the answer, instead of waiting for a live
- *  probe. The startup preload asks this way (`lib/startup-models.ts`). */
-export interface DiscoveryOptions { cached?: boolean }
+ *  probe. The startup preload asks this way (`lib/startup-models.ts`).
+ *  `refresh`: probe the agent now, even when the list the backend cached is
+ *  still fresh. Onboarding's sign-in check asks this way. */
+export interface DiscoveryOptions { cached?: boolean; refresh?: boolean }
 
 /** Discovered model catalog for a live-model CLI agent (`opencode` / `grok-build` /
  *  `github-copilot` / `hermes`), sourced at runtime by the backend (OpenCode via
@@ -114,6 +116,7 @@ export async function fetchAgentModels(
   const params = new URLSearchParams();
   if (cwd) params.set("cwd", cwd);
   if (opts.cached) params.set("cached", "1");
+  if (opts.refresh) params.set("refresh", "1");
   const query = params.toString();
   const qs = query ? `?${query}` : "";
   try {

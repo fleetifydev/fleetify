@@ -28,7 +28,9 @@ export async function scanAfterLiveSignInCheck(
   if (!LIVE_SIGN_IN_CHECK_AGENTS.includes(agentId)) return scan;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const answered = await Promise.race([
-    fetchAgentModels(agentId).then(() => true),
+    // A fresh probe: the list cached at startup would answer for up to
+    // two minutes without trying the key or sign-in just entered.
+    fetchAgentModels(agentId, undefined, { refresh: true }).then(() => true),
     new Promise<false>((resolve) => {
       timer = setTimeout(() => resolve(false), timeoutMs);
     }),
