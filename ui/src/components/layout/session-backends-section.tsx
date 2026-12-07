@@ -169,7 +169,13 @@ function BackendSection({ backend, search }: { backend: SessionBackend; search: 
           key={s.id}
           session={s}
           active={splitPaneIds.length > 1 ? splitPaneIds.includes(s.id) : s.id === activeSessionId}
-          onOpen={() => { setMainView("fleet"); setActiveSession(s.id); }}
+          onOpen={() => {
+            // On the Fleet screen already (a local session, say), the
+            // session opens in place: passing through Fleet's own view
+            // first would count a visit to it.
+            if (useAppStore.getState().mainView !== "fleet") setMainView("fleet");
+            setActiveSession(s.id);
+          }}
         />
       ))}
     </div>
