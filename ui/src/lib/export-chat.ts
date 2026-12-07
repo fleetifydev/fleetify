@@ -9,6 +9,8 @@
  * this module so both call sites can share them.
  */
 import type { ChatMessage } from "@/types/chat";
+import { fetchMessages } from "@/lib/api";
+import { parseStoredMessages, type StoredMessageRow } from "@/lib/session-messages";
 
 function slugify(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "chat";
@@ -75,4 +77,25 @@ export function exportChat({
     downloadBlob(`${base}-${stamp}.json`, messagesToJson(title, sessionId, messages),
       "application/json;charset=utf-8");
   }
+}
+
+/** A session's stored messages from before `before` (the timestamp of the
+ *  oldest message the chat has), oldest first, back to the first one: the
+ *  pages the chat would load by scrolling up, read all at once, the endpoint's
+ *  largest page (200) at a time. The chat holds only its latest 50 messages
+ *  until it is scrolled, so an export reads the rest here. Without `before`,
+ *  the whole conversation. */
+export async function fetchEarlierMessages(sessionId: string, before: string | undefined): Promise<ChatMessage[]> {
+  const PAGE = 200;
+  let out: ChatMessage[] = [];
+  let cursor = before;
+  for (;;) {
+    const rows: unknown = await fetchMessages(sessionId, { limit: PAGE, before: cursor });
+    if (!Array.isArray(rows) || rows.length === 0) break;
+    const page = parseStoredMessages(rows as StoredMessageRow[]);
+    out = [...page, ...out];
+    cursor = page[0]?.timestamp;
+    if (rows.length < PAGE || !cursor) break;
+  }
+  return out;
 }

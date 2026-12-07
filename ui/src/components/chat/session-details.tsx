@@ -34,7 +34,7 @@ import { useChatStore } from "@/stores/chat-store";
 import { useChatInfo } from "@/lib/chat-info";
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import { folderName } from "@/lib/utils";
-import { exportChat, messagesToMarkdown } from "@/lib/export-chat";
+import { exportChat, messagesToMarkdown, fetchEarlierMessages } from "@/lib/export-chat";
 import { getSessionRules, setSessionRules } from "@/lib/api";
 import { listServers, type MCPServerRow } from "@/lib/mcp-api";
 import { git, type PRStatus } from "@/lib/git-api";
@@ -940,7 +940,25 @@ export function ShareMenu({ session }: { session: Session }) {
     document.addEventListener("keydown", esc);
     return () => document.removeEventListener("keydown", esc);
   }, [open]);
-  const msgs = () => useChatStore.getState().sessions[session.id]?.messages ?? [];
+  // The chat holds only the messages it has loaded (its latest 50 until it is scrolled up). When the dialog
+  // opens, the earlier ones are read as well, the way the chat would load them, so an export is the whole
+  // conversation: it waits for them, and says so if they can't be read.
+  const [earlier, setEarlier] = useState<ChatMessage[] | "reading" | "failed">("reading");
+  useEffect(() => {
+    if (!open) return;
+    let off = false;
+    const first = useChatStore.getState().sessions[session.id]?.messages[0];
+    const read = first && !first.timestamp ? Promise.resolve<ChatMessage[]>([]) : fetchEarlierMessages(session.id, first?.timestamp);
+    read.then(m => { if (!off) setEarlier(m); }, () => { if (!off) setEarlier("failed"); });
+    return () => { off = true; };
+  }, [open, session.id]);
+  const msgs = () => {
+    const loaded = useChatStore.getState().sessions[session.id]?.messages ?? [];
+    if (!Array.isArray(earlier)) return loaded;
+    const have = new Set(loaded.map(m => m.id));
+    return [...earlier.filter(m => !have.has(m.id)), ...loaded];
+  };
+  const reading = earlier === "reading";
   const doExport = (format: "md" | "json") => exportChat({ title: session.title, sessionId: session.id, messages: msgs(), format });
   const copy = () => {
     void navigator.clipboard.writeText(messagesToMarkdown(session.title, msgs()));
@@ -949,7 +967,7 @@ export function ShareMenu({ session }: { session: Session }) {
   };
   return (
     <>
-      <button type="button" className={`chat-head-btn${open ? " is-on" : ""}`} title="Share session" onClick={() => setOpen(true)}>
+      <button type="button" className={`chat-head-btn${open ? " is-on" : ""}`} title="Share session" onClick={() => { setEarlier("reading"); setOpen(true); }}>
         <Share size={16} strokeWidth={1.75} />
       </button>
       {open && createPortal(
@@ -971,11 +989,13 @@ export function ShareMenu({ session }: { session: Session }) {
             <div className="share-dlg__row">
               <span className="share-dlg__label">Export a copy</span>
               <span className="share-dlg__btns">
-                <button type="button" className="sd-btn" onClick={copy}>{copied ? "Copied" : "Copy as Markdown"}</button>
-                <button type="button" className="sd-btn" onClick={() => doExport("md")}>Markdown</button>
-                <button type="button" className="sd-btn" onClick={() => doExport("json")}>JSON</button>
+                <button type="button" className="sd-btn" disabled={reading} onClick={copy}>{copied ? "Copied" : "Copy as Markdown"}</button>
+                <button type="button" className="sd-btn" disabled={reading} onClick={() => doExport("md")}>Markdown</button>
+                <button type="button" className="sd-btn" disabled={reading} onClick={() => doExport("json")}>JSON</button>
               </span>
             </div>
+            {reading && <p className="share-dlg__note">Reading the earlier messages…</p>}
+            {earlier === "failed" && <p className="share-dlg__note">The earlier messages couldn’t be read: an export has only the ones loaded in the chat.</p>}
             <p className="share-dlg__note">Don’t share personal information or other people’s content without their permission.</p>
             <div className="share-dlg__warn">
               <TriangleAlert size={17} />
