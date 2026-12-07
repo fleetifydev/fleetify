@@ -977,7 +977,9 @@ struct PortsQ {
 }
 
 /// `GET /api/net/ports?ports=3000,5173` → the ports (at most 32) something
-/// listens on at 127.0.0.1: whether a dev server is still up. Loopback only.
+/// listens on at 127.0.0.1 or ::1: whether a dev server is still up. A
+/// server bound to `localhost` is often on ::1 alone (Vite on Node 17 and
+/// later, macOS). Loopback only.
 async fn open_ports(Query(q): Query<PortsQ>) -> Json<Value> {
     let ports: Vec<u16> = q
         .ports
@@ -987,14 +989,11 @@ async fn open_ports(Query(q): Query<PortsQ>) -> Json<Value> {
         .take(32)
         .collect();
     let checks = ports.into_iter().map(|port| async move {
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        let up = tokio::time::timeout(
-            std::time::Duration::from_millis(300),
-            tokio::net::TcpStream::connect(addr),
-        )
-        .await
-        .is_ok_and(|r| r.is_ok());
-        up.then_some(port)
+        let (v4, v6) = tokio::join!(
+            answers(std::net::Ipv4Addr::LOCALHOST.into(), port),
+            answers(std::net::Ipv6Addr::LOCALHOST.into(), port),
+        );
+        (v4 || v6).then_some(port)
     });
     let open: Vec<u16> = futures_util::future::join_all(checks)
         .await
@@ -1002,4 +1001,14 @@ async fn open_ports(Query(q): Query<PortsQ>) -> Json<Value> {
         .flatten()
         .collect();
     Json(json!(open))
+}
+
+/// Whether something takes a connection at `ip:port` within 300 ms.
+async fn answers(ip: std::net::IpAddr, port: u16) -> bool {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        tokio::net::TcpStream::connect(std::net::SocketAddr::new(ip, port)),
+    )
+    .await
+    .is_ok_and(|r| r.is_ok())
 }

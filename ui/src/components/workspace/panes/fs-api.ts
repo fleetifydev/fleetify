@@ -106,7 +106,7 @@ export async function apiTaskOutput(path: string): Promise<TaskOutput | null> {
     return r.ok ? r.json() : null;
   } catch { return null; }
 }
-/** Which of these ports something listens on at 127.0.0.1; null when that could not be asked. */
+/** Which of these ports something listens on at 127.0.0.1 or ::1; null when that could not be asked. */
 export async function apiOpenPorts(ports: number[]): Promise<number[] | null> {
   if (!ports.length) return [];
   try {
