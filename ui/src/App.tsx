@@ -113,10 +113,13 @@ function prefersReducedMotion(): boolean {
 
 export function App() {
   const [screen, setScreen] = useState<Screen>("splash");
-  // Set while the start holds the splash for the model lists
-  // (preloadModelLists): the splash's timer mustn't move on to the sign-in
-  // screen meanwhile, since the start goes on to the main shell itself.
-  const holdSplash = useRef(false);
+  // True while the start holds the splash for the model lists
+  // (preloadModelLists): the splash neither fades out nor moves on to the
+  // sign-in screen meanwhile, since the start goes on to the main shell itself.
+  const [splashHeld, setSplashHeld] = useState(false);
+  // Bumped by every sign-out, so a start or a sign-in still loading the model
+  // lists when one comes doesn't go on to the main shell afterwards.
+  const authGeneration = useRef(0);
   // Entering the main shell, the onboarding backdrop fades out over it
   // instead of vanishing, and goes away when its fade ends. Under reduced
   // motion it goes at once: no fade would run to end it. Set while
@@ -243,14 +246,17 @@ export function App() {
     // meanwhile, for at most STARTUP_MODELS_TIMEOUT_MS (lib/startup-models.ts).
     // Onboarding loads the lists it shows itself.
     const enter = async (introComplete: boolean) => {
+      const generation = authGeneration.current;
       if (introComplete) {
-        holdSplash.current = true;
+        setSplashHeld(true);
         try {
           await preloadModelLists();
         } finally {
-          holdSplash.current = false;
+          setSplashHeld(false);
         }
       }
+      // Signed out meanwhile: stay where the sign-out sent the app.
+      if (generation !== authGeneration.current) return;
       setScreen(introComplete ? "main" : "onboarding-chat");
     };
 
@@ -309,6 +315,7 @@ export function App() {
     const off = window.fleetify.onAuthEvent((event) =>
       handleAuthEvent(event, {
         onSignedOut: () => {
+          authGeneration.current += 1;
           clearToken();
           setAuthedUser(null);
           setScreen("welcome");
@@ -318,13 +325,12 @@ export function App() {
     return off;
   }, []);
 
-  const handleSplashDone = useCallback(() => {
-    if (!holdSplash.current) setScreen("welcome");
-  }, []);
+  const handleSplashDone = useCallback(() => setScreen("welcome"), []);
 
   const [authedUser, setAuthedUser] = useState<AuthUser | null>(null);
 
   const handleAuth = useCallback(async (user: AuthUser, _token: string, isNew: boolean) => {
+    const generation = authGeneration.current;
     localStorage.setItem("fleet:onboarded", "1");
     localStorage.setItem("fleet:user", JSON.stringify(user));
     setAuthedUser(user);
@@ -371,7 +377,9 @@ export function App() {
       /* best-effort */
     }
     // The model lists first, as at a signed-in start (see `enter` above).
+    // WelcomeScreen keeps its button busy until this returns.
     if (complete) await preloadModelLists();
+    if (generation !== authGeneration.current) return;
     setScreen(complete ? "main" : "onboarding-chat");
   }, []);
 
@@ -435,6 +443,7 @@ export function App() {
         const state = await window.fleetify?.getState();
         if (state?.noAuth) return;
       } catch { /* fall through to normal logout on IPC failure */ }
+      authGeneration.current += 1;
       try { await window.fleetify?.signOut(); } catch { /* best-effort */ }
       clearToken();
       setAuthedUser(null);
@@ -537,7 +546,7 @@ export function App() {
           }}
         >
           <OnboardingBackdrop />
-          {screen === "splash"          && <SplashScreen onDone={handleSplashDone} />}
+          {screen === "splash"          && <SplashScreen onDone={handleSplashDone} hold={splashHeld} />}
           {screen === "welcome"         && <WelcomeScreen onAuth={handleAuth} />}
           {screen === "onboarding-chat" && (
             <Suspense fallback={<div style={{ position: "fixed", inset: 0, background: "var(--background)" }} />}>
