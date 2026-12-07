@@ -268,6 +268,10 @@ These fire from `ui/src/lib/posthog.ts` callers in the renderer.
 | `frontend_error` | `window.onerror`, `unhandledrejection`, or a render error that brings up the recovery screen | `source` (`uncaught`, `unhandled-rejection` or `render`), `error_type` (the error's class, such as `TypeError`, or its JS type; never its message or stack) |
 | `$identify` | At sign-in, at each launch while signed in, or at opt-in | `distinct_id` = your `user_id`, `$anon_distinct_id` = the previous anonymous id: the device id, or after a sign-out in the same session, the random id the sign-out gave the app's events |
 
+A session shown read-only from another session backend sends none of the
+events above: no `$pageview` or `session_opened` when you open it, and no
+other event about it.
+
 posthog-js adds its standard properties to every event, such as `$os`,
 `$os_version`, `$browser`, `$browser_version`, `$device_type`,
 `$raw_user_agent` (the WebView's user agent), `$screen_height`,
