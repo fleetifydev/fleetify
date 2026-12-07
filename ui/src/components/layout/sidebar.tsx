@@ -223,21 +223,23 @@ export function AgentStatusIcon({ status, size = 14 }: { status: string; size?: 
  *  the session is gone. A store of its own: the row that made the stash is
  *  unmounted by then. */
 type StashNotice = { title: string; project: string; stashMessage: string; stash: string };
-const useStashNotice = create<{ notice: StashNotice | null; show: (n: StashNotice | null) => void }>((set) => ({
-  notice: null,
-  show: (notice) => set({ notice }),
+const useStashNotice = create<{ notices: StashNotice[]; show: (n: StashNotice | null) => void }>((set) => ({
+  notices: [],
+  // one waits behind another (Delete all can save several); null drops them all
+  show: (notice) => set((s) => ({ notices: notice ? [...s.notices, notice] : [] })),
 }));
 
 /** Where a deleted session's stash is, and how to get it back. */
 function StashNoticeDialog() {
-  const notice = useStashNotice(s => s.notice);
+  const notice = useStashNotice(s => s.notices[0]);
   const show = useStashNotice(s => s.show);
   // A notice belongs to the sidebar that shows it.
   useEffect(() => () => show(null), [show]);
   if (!notice) return null;
-  const close = () => show(null);
+  const close = () => useStashNotice.setState(s => ({ notices: s.notices.slice(1) }));
   return (
     <ConfirmDialog
+      key={notice.stash}
       title="Uncommitted work kept in a git stash"
       message={`What "${notice.title}" left uncommitted is in a git stash in ${notice.project}. There, \`git stash list\` shows it as "${notice.stashMessage}". Restore it with \`git stash apply ${notice.stash}\`.`}
       confirmLabel="OK"
@@ -258,69 +260,74 @@ function StashNoticeDialog() {
    N=20 sessions and a status-update arriving every few seconds,
    this drops sidebar work from "re-render every row" to "re-
    render only the row whose stats / status actually changed". */
+/** Permanent delete, from any surface (a row's menu, the chat header's menu,
+ *  the list's Delete all); resolves once the session is gone, or kept.
+ *
+ *  The backend removes the git worktree Fleetify made for the session, so what
+ *  the session left uncommitted there is saved first, as a named git stash:
+ *  nothing is committed and no branch moves, and the stash outlives the
+ *  worktree (`git stash list` in the project). The session is deleted only
+ *  once the stash is made. When it can't be made (a conflicted worktree, a git
+ *  error, a timeout), nothing is deleted: the error shows in the session's
+ *  chat, and the worktree stays as it is. Deletes only the session/chat, never
+ *  a project folder.
+ *
+ *  A session that works in place in its project folder has no worktree: the
+ *  delete leaves that folder as it is, uncommitted changes included, so nothing
+ *  runs in it. Nor in the folder of a terminal-linked session, which Fleetify
+ *  changes nothing in on its own (R45): a terminal may be at work in it right
+ *  now, and the backend keeps its worktree. The shell refuses both too. */
+function deleteKeepingWork(session: Session): Promise<void> {
+  const { removeSession, setActiveSession } = useAppStore.getState();
+  const worktree = session.worktree_path || null;
+  const deleteNow = () => {
+    removeSession(session.id);
+    deleteSession(session.id).catch(() => {});
+  };
+  if (!worktree || isTerminalLinked(session)) {
+    deleteNow();
+    return Promise.resolve();
+  }
+  const stashMessage = `Fleetify: snapshot before delete (${session.title})`;
+  const keep = (why: string) => {
+    pushChatError(
+      session.id,
+      `"${session.title}" wasn't deleted: what it left uncommitted in its worktree couldn't be saved in a git stash (${why}). The session and its worktree are as they were.`,
+    );
+    setActiveSession(session.id);
+  };
+  return import("@/lib/git-api")
+    .then(({ git }) => git.snapshot(worktree, stashMessage))
+    .then((r) => {
+      if (!r.ok) {
+        keep(r.error || "the stash failed");
+        return;
+      }
+      deleteNow();
+      if (r.stash) {
+        useStashNotice.getState().show({
+          title: session.title,
+          project: session.project_path,
+          stashMessage,
+          stash: r.stash,
+        });
+      }
+    }, (e: unknown) => keep(e instanceof Error ? e.message : String(e)));
+}
+
 /** Deleting a session for good, from any surface (a sidebar row, the chat
  *  header's menu): `ask` opens the confirm dialog, `dialog` is what to render. */
 export function useSessionDelete(session: Session): { ask: () => void; dialog: React.ReactNode } {
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const removeSession = useAppStore(s => s.removeSession);
-  const setActiveSession = useAppStore(s => s.setActiveSession);
-  // Permanent delete. The backend removes the git worktree Fleetify made for
-  // the session, so what the session left uncommitted there is saved first,
-  // as a named git stash: nothing is committed and no branch moves, and the
-  // stash outlives the worktree (`git stash list` in the project). The
-  // session is deleted only once the stash is made. When it can't be made
-  // (a conflicted worktree, a git error, a timeout), nothing is deleted: the
-  // error shows in the session's chat, and the worktree stays as it is.
-  // Deletes only the session/chat, never a project folder.
-  //
-  // A session that works in place in its project folder has no worktree: the
-  // delete leaves that folder as it is, uncommitted changes included, so
-  // nothing runs in it. Nor in the folder of a terminal-linked session, which
-  // Fleetify changes nothing in on its own (R45): a terminal may be at work in
-  // it right now, and the backend keeps its worktree. The shell refuses both
-  // too.
   const linked = isTerminalLinked(session);
   const worktree = session.worktree_path || null;
   const stashesFirst = worktree != null && !linked;
   const deleting = useRef(false);
   const doDelete = useCallback(() => {
     if (deleting.current) return;
-    const deleteNow = () => {
-      removeSession(session.id);
-      deleteSession(session.id).catch(() => {});
-    };
-    if (!stashesFirst || !worktree) {
-      deleteNow();
-      return;
-    }
     deleting.current = true;
-    const stashMessage = `Fleetify: snapshot before delete (${session.title})`;
-    const keep = (why: string) => {
-      deleting.current = false;
-      pushChatError(
-        session.id,
-        `"${session.title}" wasn't deleted: what it left uncommitted in its worktree couldn't be saved in a git stash (${why}). The session and its worktree are as they were.`,
-      );
-      setActiveSession(session.id);
-    };
-    import("@/lib/git-api")
-      .then(({ git }) => git.snapshot(worktree, stashMessage))
-      .then((r) => {
-        if (!r.ok) {
-          keep(r.error || "the stash failed");
-          return;
-        }
-        deleteNow();
-        if (r.stash) {
-          useStashNotice.getState().show({
-            title: session.title,
-            project: session.project_path,
-            stashMessage,
-            stash: r.stash,
-          });
-        }
-      }, (e: unknown) => keep(e instanceof Error ? e.message : String(e)));
-  }, [stashesFirst, worktree, session.id, session.title, session.project_path, removeSession, setActiveSession]);
+    void deleteKeepingWork(session).finally(() => { deleting.current = false; });
+  }, [session]);
 
   const dialog = <ConfirmDialog
           title={`Delete "${session.title}"?`}
@@ -876,6 +883,7 @@ export function Sidebar() {
   const setGroupBy = (v: "project" | "status" | "none") => { setGroupByState(v); try { localStorage.setItem("fleet:group-by", v); } catch { /* not remembered */ } };
   const [listMenu, setListMenu] = useState<{ x: number; y: number } | null>(null);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [confirmArchiveAll, setConfirmArchiveAll] = useState(false);
   // Project headings the user folded, remembered across launches.
   const [foldedGroups, setFoldedGroups] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem("fleet:folded-groups") || "[]")); } catch { return new Set(); }
@@ -914,7 +922,6 @@ export function Sidebar() {
   }, []);
 
   // Archive: out of the list, kept on the server (the backend's archive).
-  const sidebarRemove = useAppStore(s => s.removeSession);
   // What a row's menu does (lib/session-actions.ts, shared with the chat header's title menu)
   const handleArchive = useCallback((session: Session) => archiveSessionNow(session), []);
   const handlePin = useCallback((session: Session) => togglePin(session), []);
@@ -1307,16 +1314,31 @@ export function Sidebar() {
               onShowAll={() => setFoldedGroupsAll([])}
               count={sorted.length}
               onNew={handleNew}
-              onArchiveAll={() => { for (const s of sorted) handleArchive(s); }}
+              onArchiveAll={() => setConfirmArchiveAll(true)}
               onDeleteAll={() => setConfirmDeleteAll(true)} />
+          )}
+          {/* Archive all asks first too: there's no way to bring an archived session back yet */}
+          {confirmArchiveAll && (
+            <ConfirmDialog
+              title={`Archive all ${sorted.length} sessions?`}
+              message="Every session in the list leaves it, and one at work stops. Their messages and worktrees are kept, but nothing in Fleetify brings an archived session back into the list."
+              confirmLabel="Archive all"
+              onConfirm={() => { setConfirmArchiveAll(false); for (const s of sorted) handleArchive(s); }}
+              onCancel={() => setConfirmArchiveAll(false)}
+            />
           )}
           {confirmDeleteAll && (
             <ConfirmDialog
               title={`Delete all ${sorted.length} sessions?`}
-              message="This permanently removes every session in the list and its messages. Worktrees Fleetify made are removed too; what they left uncommitted is not saved. This can't be undone."
+              message="This permanently removes every session in the list, its messages and the worktree Fleetify made for it (one a terminal may be using stays). Uncommitted changes in a worktree are kept in a git stash first; ignored files and nested repositories in it are not. A session whose stash can't be made isn't deleted. This can't be undone."
               confirmLabel="Delete all"
               destructive
-              onConfirm={() => { setConfirmDeleteAll(false); for (const s of sorted) { sidebarRemove(s.id); deleteSession(s.id).catch(() => {}); } }}
+              onConfirm={() => {
+                setConfirmDeleteAll(false);
+                // as every other delete does, one session after another: the worktrees of one repository share its stash
+                const all = sorted;
+                void (async () => { for (const s of all) await deleteKeepingWork(s); })();
+              }}
               onCancel={() => setConfirmDeleteAll(false)}
             />
           )}
