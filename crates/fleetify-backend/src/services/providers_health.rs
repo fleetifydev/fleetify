@@ -88,7 +88,7 @@ async fn probe_one(provider_id: &str) -> HealthSnapshot {
     } else {
         format!("{}/models", base)
     };
-    let client = match fleetify_core::tls::http_client_builder()
+    let client = match fleetify_core::tls::credential_client_builder()
         .timeout(HEALTH_TIMEOUT)
         .build()
     {
