@@ -125,8 +125,9 @@ export function App() {
   // splash neither fades out nor moves on to the sign-in screen meanwhile,
   // so a signed-in user never sees it on a slow start.
   const [splashHeld, setSplashHeld] = useState(() => Boolean(window.fleetify));
-  // Bumped by every sign-out, so a start or a sign-in still loading the model
-  // lists when one comes doesn't go on to the main shell afterwards.
+  // Bumped by every sign-out and sign-in, so a start or a sign-in still
+  // loading the model lists when one comes doesn't go on to the main shell
+  // afterwards, and a start-up answer that comes after one is ignored.
   const authGeneration = useRef(0);
   // Entering the main shell, the onboarding backdrop fades out over it
   // instead of vanishing, and goes away when its fade ends. Under reduced
@@ -253,7 +254,8 @@ export function App() {
     // The sign-in state can take a while (a token refresh and the user's
     // details over the network); past STARTUP_AUTH_CAP_MS the splash lets go
     // and moves on to the sign-in screen, and the start still goes on to the
-    // main shell from there if the answer says signed in.
+    // main shell from there if the answer says signed in. The cap runs until
+    // the start knows where to go, the onboarding state included (`enter`).
     let decided = false;
     const authCap = setTimeout(() => { if (!decided) setSplashHeld(false); }, STARTUP_AUTH_CAP_MS);
     const decide = () => { decided = true; clearTimeout(authCap); };
@@ -279,6 +281,7 @@ export function App() {
     // meanwhile, for at most STARTUP_MODELS_TIMEOUT_MS (lib/startup-models.ts).
     // Onboarding loads the lists it shows itself.
     const enter = async (introComplete: boolean) => {
+      decide();
       const generation = authGeneration.current;
       try {
         if (introComplete) await preloadModelLists();
@@ -290,8 +293,11 @@ export function App() {
       setScreen(introComplete ? "main" : "onboarding-chat");
     };
 
+    const startGeneration = authGeneration.current;
     window.fleetify.getState().then(async (state) => {
-      decide();
+      // A sign-in or sign-out came first (the sign-in screen shows once the
+      // cap has let the splash go): this answer is out of date.
+      if (startGeneration !== authGeneration.current) return;
       // FLEETIFY_NOAUTH=1: shell stubs a "John Doe" identity and tags
       // the payload with `noAuth: true`. Treat the welcome/sign-in
       // step as already complete so the user lands on onboarding-chat
@@ -379,6 +385,7 @@ export function App() {
 
   const handleAuth = useCallback(async (user: AuthUser, _token: string, isNew: boolean) => {
     setWelcomeIntro(false);
+    authGeneration.current += 1;
     const generation = authGeneration.current;
     localStorage.setItem("fleet:onboarded", "1");
     localStorage.setItem("fleet:user", JSON.stringify(user));
