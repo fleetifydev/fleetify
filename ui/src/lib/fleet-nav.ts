@@ -26,6 +26,20 @@ export const useNavHistory = create<{ stack: Place[]; index: number }>(() => ({ 
 
 let replaying = false;
 let listening = false;
+let recordQueued = false;
+
+/** Records where the user is now, once the move that changed it is done. */
+function record() {
+  recordQueued = false;
+  const s = useAppStore.getState();
+  const place: Place = { view: s.mainView, session: s.activeSessionId };
+  const { stack, index } = useNavHistory.getState();
+  const here = stack[index];
+  if (here && same(here, place)) return;
+  // a new move drops whatever was ahead, as a browser does; keep the last 100 places
+  const next = [...stack.slice(0, index + 1), place].slice(-100);
+  useNavHistory.setState({ stack: next, index: next.length - 1 });
+}
 
 /** Starts recording on first use (the arrows mount), not on import: a module
  *  that imports this one shouldn't touch the app store until it's needed. */
@@ -36,13 +50,12 @@ export function listenToNavigation() {
   useNavHistory.setState({ stack: [{ view: s.mainView, session: s.activeSessionId }], index: 0 });
   useAppStore.subscribe((s, prev) => {
     if (replaying || (s.mainView === prev.mainView && s.activeSessionId === prev.activeSessionId)) return;
-    const place: Place = { view: s.mainView, session: s.activeSessionId };
-    const { stack, index } = useNavHistory.getState();
-    const here = stack[index];
-    if (here && same(here, place)) return;
-    // a new move drops whatever was ahead, as a browser does; keep the last 100 places
-    const next = [...stack.slice(0, index + 1), place].slice(-100);
-    useNavHistory.setState({ stack: next, index: next.length - 1 });
+    // One move is often several store updates in a row: opening a session from the sidebar, the palette or
+    // Cmd/Ctrl+1-9 sets the Fleet page (which clears the session) and then the session. Record once they're all
+    // in, at the end of the task, so Back from that session returns to the one before, not to Fleet.
+    if (recordQueued) return;
+    recordQueued = true;
+    queueMicrotask(record);
   });
 }
 
