@@ -12,6 +12,7 @@ import { StudioSession } from "@/components/studio/StudioSession";
 import { StudioComposer } from "@/components/studio/StudioComposer";
 import { isStudioTool } from "@/lib/studio-tools";
 import { sweepInactiveSessions } from "@/lib/session-eviction";
+import { githubConnected } from "@/lib/github-connection";
 // MarketplacePage and WorkflowsPage are lazy-loaded — they're
 // rarely the first surface a user lands on (chat is), and pulling
 // them out of the initial bundle measurably speeds up cold start.
@@ -125,6 +126,12 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
   // sidebar + button and ⌘N now jump straight to a draft session.
   const [showNewAgent, setShowNewAgent] = useState(false);
   const beginDraft = useAppStore(s => s.beginDraft);
+
+  // At launch: tell the backend which GitHub sign-in the GitHub plugin's
+  // server uses, and add the plugin if GitHub was connected before it could be.
+  useEffect(() => {
+    githubConnected();
+  }, []);
 
   useEffect(() => {
     const handler = () => { void beginDraft(); };

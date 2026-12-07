@@ -1,0 +1,137 @@
+//! GitHub as a built-in provider for MCP servers: a server whose entry says
+//! `auth: {provider: "github"}` (the GitHub plugin's: GitHub's official
+//! server at `api.githubcopilot.com`) gets the GitHub sign-in the app itself
+//! uses, the Fleetify OAuth link or the `gh` CLI, whichever the user chose.
+//!
+//! The renderer keeps that choice and tells it here ([`set_method`]). The
+//! shell, which owns the keychain and finds `gh`, pushes both tokens
+//! ([`set_tokens`]) and registers how to read them again, renewing the
+//! link's first when GitHub refused it ([`set_renewer`]).
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock, RwLock};
+
+use serde_json::{json, Value};
+
+use super::secrets::{self, McpSecret};
+use super::{registry, status};
+
+/// The provider's id in `auth: {provider}`.
+pub const ID: &str = "github";
+/// The only host its token is sent to.
+const HOST: &str = "api.githubcopilot.com";
+/// Where the chosen method is kept: a name no server can have.
+const SECRET: &str = "@github";
+
+struct Tokens {
+    link: Option<String>,
+    cli: Option<String>,
+}
+
+static TOKENS: RwLock<Tokens> = RwLock::new(Tokens {
+    link: None,
+    cli: None,
+});
+
+/// Reads the tokens again and pushes them ([`set_tokens`]); `true` renews
+/// the OAuth link's token first.
+pub type Renewer = Arc<dyn Fn(bool) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+static RENEWER: OnceLock<Renewer> = OnceLock::new();
+
+/// The OAuth link's token and the `gh` CLI's, as the shell has them now.
+pub fn set_tokens(link: Option<String>, cli: Option<String>) {
+    let keep = |t: Option<String>| t.filter(|t| !t.trim().is_empty());
+    if let Ok(mut t) = TOKENS.write() {
+        t.link = keep(link);
+        t.cli = keep(cli);
+    }
+}
+
+/// How to read the tokens again (set once, by the shell).
+pub fn set_renewer(renewer: Renewer) {
+    let _ = RENEWER.set(renewer);
+}
+
+/// Whether the server `cfg` signs in through GitHub.
+pub fn names(cfg: &Value) -> bool {
+    cfg.pointer("/auth/provider").and_then(Value::as_str) == Some(ID)
+}
+
+/// The sign-in the user chose: `oauth` or `cli`.
+pub fn method() -> Option<String> {
+    secrets::get(SECRET)?
+        .extra
+        .get("method")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Keep the user's choice (`None`: GitHub isn't connected).
+pub fn set_method(method: Option<&str>) -> Result<(), String> {
+    match method {
+        Some(m @ ("oauth" | "cli")) => {
+            let mut extra = HashMap::new();
+            extra.insert("method".to_string(), json!(m));
+            secrets::set(
+                SECRET,
+                &McpSecret {
+                    extra,
+                    ..Default::default()
+                },
+            )
+        }
+        None => {
+            secrets::delete(SECRET);
+            Ok(())
+        }
+        Some(other) => Err(format!("no GitHub sign-in called {other:?}")),
+    }
+}
+
+/// The chosen sign-in's token for a request to `url`: only GitHub's MCP
+/// host gets it.
+pub fn token_for(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    if u.scheme() != "https" || u.host_str()? != HOST {
+        return None;
+    }
+    let method = method()?;
+    let t = TOKENS.read().ok()?;
+    match method.as_str() {
+        "oauth" => t.link.clone(),
+        "cli" => t.cli.clone(),
+        _ => None,
+    }
+}
+
+/// Whether the server `cfg` has a GitHub token to send.
+pub fn is_connected(cfg: &Value) -> bool {
+    cfg.get("url")
+        .and_then(Value::as_str)
+        .and_then(token_for)
+        .is_some()
+}
+
+/// Have the shell read the tokens again; `rotate` renews the OAuth link's
+/// first (GitHub refused it).
+pub async fn renew(rotate: bool) {
+    if let Some(renewer) = RENEWER.get() {
+        renewer(rotate).await;
+    }
+}
+
+/// Check again every server that signs in through GitHub: the sign-in just
+/// changed.
+pub fn reprobe() {
+    for (name, cfg) in registry::list_all() {
+        if names(&cfg) {
+            status::forget(&name);
+            tokio::spawn(async move {
+                status::probe_and_cache(&name).await;
+            });
+        }
+    }
+}

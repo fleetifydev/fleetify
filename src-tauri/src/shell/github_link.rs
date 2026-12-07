@@ -82,19 +82,35 @@ pub async fn get_link() -> Option<Value> {
 /// never to the renderer) so its clone service can authenticate PRIVATE
 /// github.com clones. Call at startup and after any link change (oauth /
 /// refresh / disconnect). Clears the token when no link is present.
+///
+/// The backend's GitHub MCP provider gets both tokens, the link's and the
+/// `gh` CLI's, and sends whichever sign-in the user chose.
 pub async fn push_clone_token() {
     // Prefer the Fleetify OAuth link's token; fall back to the `gh` CLI's token
     // (`gh auth token`) when the user authed via gh instead of the OAuth link —
     // that's how `list_repos` already resolves repos (gh-first).
-    let mut token = get_link().await.and_then(|l| {
+    let link = get_link().await.and_then(|l| {
         l.get("access_token")
             .and_then(|v| v.as_str())
             .map(String::from)
     });
-    if token.is_none() {
-        token = crate::shell::git::gh_auth_token().await;
-    }
-    fleetify_backend::services::clone::set_github_token(token);
+    let cli = crate::shell::git::gh_auth_token().await;
+    fleetify_backend::services::mcp::github::set_tokens(link.clone(), cli.clone());
+    fleetify_backend::services::clone::set_github_token(link.or(cli));
+}
+
+/// How the backend's GitHub MCP provider reads the tokens again: after
+/// GitHub refused the link's token (`rotate`), renew it first.
+pub fn register_mcp_renewer(app: AppHandle) {
+    fleetify_backend::services::mcp::github::set_renewer(std::sync::Arc::new(move |rotate| {
+        let app = app.clone();
+        Box::pin(async move {
+            if rotate && get_link().await.is_some() {
+                let _ = refresh_link(app).await;
+            }
+            push_clone_token().await;
+        })
+    }));
 }
 
 async fn write_link(payload: &Value) -> anyhow::Result<()> {

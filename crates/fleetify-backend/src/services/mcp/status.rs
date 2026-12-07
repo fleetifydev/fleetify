@@ -75,8 +75,8 @@ pub async fn status_for(name: &str) -> ProbeResult {
         .filter(|s| s.may_send_to(cfg.get("url").and_then(|v| v.as_str())))
         .and_then(|s| s.access_token)
         .is_some();
-    let provider = super::providers::of(&cfg);
-    let unconnected = provider.is_some() && !super::providers::is_connected(&cfg);
+    let on_provider = super::providers::knows(&cfg);
+    let unconnected = on_provider && !super::providers::server_connected(&cfg);
     if is_remote && ((has_oauth && !has_token) || unconnected) {
         return ProbeResult {
             name: name.to_string(),
@@ -90,7 +90,7 @@ pub async fn status_for(name: &str) -> ProbeResult {
     }
     // A provider's server is probed with the provider's token, the way the
     // gateway sends its requests.
-    if is_remote && provider.is_some() {
+    if is_remote && on_provider {
         let cred = super::gateway::credential_cfg(name, &cfg).await;
         return prober::probe(name, &cred).await;
     }

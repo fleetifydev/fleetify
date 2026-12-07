@@ -30,6 +30,8 @@ pub fn router() -> Router<AppState> {
         .route("/mcp/servers/{name}/auth/start", post(auth_start))
         .route("/mcp/auth/callback", get(auth_callback))
         .route("/mcp/servers/{name}/auth/signout", post(auth_signout))
+        // Which GitHub sign-in the GitHub provider's servers use.
+        .route("/mcp/github", get(github_get).put(github_put))
         // MCP bundles (.mcpb): inspect a file or a URL, then install.
         .route(
             "/mcp/mcpb/inspect",
@@ -177,6 +179,11 @@ async fn auth_start(Path(name): Path<String>) -> Json<Value> {
             "error": format!("no MCP server named {name:?}")
         }));
     };
+    // GitHub's servers use the app's own GitHub sign-in, which the
+    // GitHub plugin's page connects.
+    if mcp::github::names(&cfg) {
+        return Json(json!({ "ok": false, "error": GITHUB_FROM_PLUGIN }));
+    }
     // A server signed in through a built-in provider (Gmail, Asana, …)
     // connects through the provider's sign-in, for its own service.
     if mcp::providers::of(&cfg).is_some() {
@@ -189,6 +196,31 @@ async fn auth_start(Path(name): Path<String>) -> Json<Value> {
         Ok(url) => Json(json!({ "ok": true, "authorize_url": url })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
+}
+
+const GITHUB_FROM_PLUGIN: &str =
+    "GitHub uses your GitHub sign-in: open the GitHub plugin in Plugins and choose Connect.";
+
+async fn github_get() -> Json<Value> {
+    Json(json!({ "method": mcp::github::method() }))
+}
+
+#[derive(Deserialize)]
+struct GithubMethodBody {
+    /// `oauth`, `cli`, or null when GitHub isn't connected.
+    method: Option<String>,
+}
+
+/// The renderer tells which GitHub sign-in the user chose (it keeps the
+/// choice); the shell then reads the tokens again, and GitHub's servers
+/// are checked again.
+async fn github_put(Json(b): Json<GithubMethodBody>) -> impl IntoResponse {
+    if let Err(e) = mcp::github::set_method(b.method.as_deref()) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "detail": e }))).into_response();
+    }
+    mcp::github::renew(false).await;
+    mcp::github::reprobe();
+    Json(json!({ "ok": true })).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -277,6 +309,9 @@ async fn mcpb_install(Json(b): Json<McpbInstallBody>) -> Json<Value> {
 }
 
 async fn auth_signout(Path(name): Path<String>) -> Json<Value> {
+    if mcp::registry::get(&name).is_some_and(|c| mcp::github::names(&c)) {
+        return json!({ "ok": false, "error": GITHUB_FROM_PLUGIN }).into();
+    }
     if let Some(cfg) = mcp::registry::get(&name).filter(|c| mcp::providers::of(c).is_some()) {
         let was = mcp::providers::is_connected(&cfg);
         mcp::providers::disconnect_for(&cfg).await;

@@ -660,7 +660,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   const [authFlagNonce, setAuthFlagNonce] = useState(0);
 
   // GitHub connection state. Connected when NOT explicitly disabled in
-  // Settings → Integrations AND either the Fleetify OAuth/Settings link is set
+  // the GitHub dialog AND either the Fleetify OAuth/Settings link is set
   // (the same localStorage keys the Create-PR pre-flight + AuthChoicePopover
   // write/read) OR the gh CLI is authed locally (`ghCliAuthed`, probed below).
   // When NOT connected the strip shows only branches: no PR data leaks in and
@@ -873,7 +873,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // branch (no PR can exist).
   useEffect(() => {
     setPrStatusLoaded(false);
-    // GitHub connection gate (Settings → Integrations). Without it we never
+    // GitHub connection gate (the GitHub dialog's switch). Without it we never
     // poll `gh pr status` — the strip shows only branches, no PR state leaks
     // in even if `gh` is authed independently of Settings. Mirrors the
     // openPrsList / branchOpenPr gating already keyed on githubConnected.
@@ -1020,7 +1020,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   //   2. autoPrFiredRef — per-folder one-shot, with retry-on-fail.
   //   3. ctx.plus + ctx.minus > 0 — no PR for an empty diff.
   useEffect(() => {
-    // GitHub connection gate (Settings → Integrations). Without it the strip
+    // GitHub connection gate (the GitHub dialog's switch). Without it the strip
     // shows only branches; auto-creating a PR here would surface PR
     // affordances the user never connected for (and could race a `gh` that's
     // authed independently of Settings). Mirrors showCreatePR/showReview.

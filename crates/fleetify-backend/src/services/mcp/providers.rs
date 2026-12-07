@@ -32,6 +32,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 
 use super::auth::{random_b64, s256_challenge};
+use super::github;
 use super::secrets::{self, McpSecret};
 use super::{registry, status};
 use crate::services::{cloud_auth, internal_auth};
@@ -271,6 +272,46 @@ fn connected_services(provider: &ProviderDef) -> Vec<String> {
 /// Whether the server `cfg` has its provider's sign-in for its service.
 pub fn is_connected(cfg: &Value) -> bool {
     service_of(cfg).is_some_and(|(p, s)| connected_services(p).iter().any(|id| id == s.id))
+}
+
+/// Whether the server `cfg` signs in through a built-in provider this build
+/// knows: one of these, or GitHub (the app's own GitHub sign-in).
+pub fn knows(cfg: &Value) -> bool {
+    of(cfg).is_some() || github::names(cfg)
+}
+
+/// Whether the server `cfg` has a token from its built-in provider.
+pub fn server_connected(cfg: &Value) -> bool {
+    if github::names(cfg) {
+        github::is_connected(cfg)
+    } else {
+        is_connected(cfg)
+    }
+}
+
+/// The server `cfg`'s token from its built-in provider, renewed first when
+/// it is about to expire.
+pub async fn server_token(cfg: &Value) -> Option<String> {
+    let url = cfg.get("url").and_then(Value::as_str)?;
+    if github::names(cfg) {
+        return github::token_for(url);
+    }
+    let def = of(cfg)?;
+    ensure_fresh(def).await;
+    token_for(def, url)
+}
+
+/// Renew the server `cfg`'s token after the server refused it. Whether there
+/// is one to try again.
+pub async fn renew_for(cfg: &Value) -> bool {
+    if github::names(cfg) {
+        github::renew(true).await;
+        return github::is_connected(cfg);
+    }
+    match of(cfg) {
+        Some(def) => is_connected(cfg) && refresh(def).await.is_ok(),
+        None => false,
+    }
 }
 
 struct Pending {

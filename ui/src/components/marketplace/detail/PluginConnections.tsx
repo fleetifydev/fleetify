@@ -5,7 +5,9 @@
  * vendor's own, or a built-in provider's such as Google's for Gmail) then
  * shows Connect, and once connected, Disconnect. The backend runs the
  * sign-in in the browser and keeps the tokens, which never reach the
- * renderer; this polls the server's status until it connects.
+ * renderer; this polls the server's status until it connects. GitHub's
+ * server uses the app's own GitHub sign-in instead: its Connect opens the
+ * GitHub dialog (OAuth or the GitHub CLI).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
@@ -18,9 +20,16 @@ import {
   type MCPServerRow,
 } from "@/lib/mcp-api";
 import { openExternalUrl } from "@/lib/links";
+import { syncGithubMethod } from "@/lib/github-connection";
+import { GitHubConnectDialog } from "@/components/settings/integrations/github-connect-dialog";
 
 const POLL_MS = 2000;
 const POLL_LIMIT_MS = 5 * 60 * 1000;
+
+/** Whether the server uses the app's GitHub sign-in. */
+function usesGithub(row: MCPServerRow): boolean {
+  return row.config.type !== "stdio" && row.config.auth?.provider === "github";
+}
 
 /** Whether the server signs in at all: through a built-in provider, or
  *  with its own OAuth. */
@@ -39,6 +48,8 @@ interface Connections {
   connect: (name: string) => Promise<void>;
   disconnect: (name: string) => Promise<void>;
   cancel: () => void;
+  /** Check a GitHub server again once the GitHub dialog closes. */
+  afterGithub: (name: string) => Promise<void>;
 }
 
 /** `servers`' connections. `probeOnMount`: check every server now, or only
@@ -129,6 +140,12 @@ function useConnections(servers: string[], probeOnMount: "all" | "unchecked"): C
     }
   };
 
+  const afterGithub = async (name: string) => {
+    // The dialog's sign-in tells the backend too; wait for it before checking.
+    await syncGithubMethod().catch(() => {});
+    await probe(name);
+  };
+
   return {
     rows: rows.map((row) => ({ row, probe: probes[row.name] ?? row.status })),
     waiting,
@@ -137,13 +154,17 @@ function useConnections(servers: string[], probeOnMount: "all" | "unchecked"): C
     connect,
     disconnect,
     cancel: stopPolling,
+    afterGithub,
   };
 }
 
 /** The plugin page's connection controls, beside its Uninstall. */
 export function PluginConnections({ servers }: { servers: string[] }) {
   const c = useConnections(servers, "all");
-  const shown = c.rows.filter(({ row, probe }) => probe.status === "auth_needed" || signsIn(row));
+  const [githubFor, setGithubFor] = useState<string | null>(null);
+  const shown = c.rows.filter(
+    ({ row, probe }) => probe.status === "auth_needed" || signsIn(row) || usesGithub(row),
+  );
   if (shown.length === 0) return null;
   const many = shown.length > 1;
 
@@ -151,6 +172,24 @@ export function PluginConnections({ servers }: { servers: string[] }) {
     <>
       {shown.map(({ row, probe }) => {
         const name = row.name;
+        if (usesGithub(row)) {
+          const connected = probe.status === "connected";
+          return (
+            <div key={name} style={line}>
+              {connected && <ConnectionStatusPill status="connected" label={many ? `${name} connected` : "Connected"} />}
+              {probe.status === "failed" && (
+                <ConnectionStatusPill status="error" label={many ? `${name}: unreachable` : "Unreachable"} />
+              )}
+              <button
+                type="button"
+                onClick={() => setGithubFor(name)}
+                style={probe.status === "auth_needed" ? primaryBtn : ghostBtn}
+              >
+                {probe.status === "auth_needed" ? (many ? `Connect ${name}` : "Connect") : "Manage"}
+              </button>
+            </div>
+          );
+        }
         if (c.waiting === name) {
           return (
             <div key={name} style={line}>
@@ -209,6 +248,15 @@ export function PluginConnections({ servers }: { servers: string[] }) {
           {c.error}
         </div>
       )}
+      {githubFor && (
+        <GitHubConnectDialog
+          onClose={() => {
+            const name = githubFor;
+            setGithubFor(null);
+            void c.afterGithub(name);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -217,22 +265,37 @@ export function PluginConnections({ servers }: { servers: string[] }) {
  *  servers needs a sign-in. */
 export function PluginConnectButton({ servers }: { servers: string[] }) {
   const c = useConnections(servers, "unchecked");
+  const [githubFor, setGithubFor] = useState<string | null>(null);
+  const dialog = githubFor && (
+    <GitHubConnectDialog
+      onClose={() => {
+        const name = githubFor;
+        setGithubFor(null);
+        void c.afterGithub(name);
+      }}
+    />
+  );
   if (c.waiting) return <ConnectionStatusPill status="testing" label="Waiting…" busy />;
   const first = c.rows.find(({ probe }) => probe.status === "auth_needed");
-  if (!first) return null;
+  if (!first) return dialog || null;
+  const name = first.row.name;
   return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        void c.connect(first.row.name);
-      }}
-      disabled={c.busy !== null}
-      title={c.error ?? `Connect ${first.row.name}`}
-      style={rowBtn}
-    >
-      Connect
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (usesGithub(first.row)) setGithubFor(name);
+          else void c.connect(name);
+        }}
+        disabled={c.busy !== null}
+        title={c.error ?? `Connect ${name}`}
+        style={rowBtn}
+      >
+        Connect
+      </button>
+      {dialog}
+    </>
   );
 }
 

@@ -12,6 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { github, type GitHubInstallation, type GitHubLinkPayload } from "@/lib/github-link-api";
+import { githubConnected } from "@/lib/github-connection";
 
 const KEY_ENABLED = "fleet:settings:github-enabled";
 const KEY_METHOD = "fleet:github-auth-method";
@@ -102,6 +103,9 @@ function writeMethod(v: AuthMethod) {
     if (v === null) localStorage.removeItem(KEY_METHOD);
     else localStorage.setItem(KEY_METHOD, v);
   } catch { /* private mode */ }
+  // The GitHub plugin's server uses this sign-in: tell the backend, and add
+  // the plugin on the first connection.
+  githubConnected();
 }
 
 type ElectronShim = {
