@@ -269,8 +269,12 @@ These fire from `ui/src/lib/posthog.ts` callers in the renderer.
 | `$identify` | At sign-in, at each launch while signed in, or at opt-in | `distinct_id` = your `user_id`, `$anon_distinct_id` = the previous anonymous id: the device id, or after a sign-out in the same session, the random id the sign-out gave the app's events |
 
 A session shown read-only from another session backend sends none of the
-events above: no `$pageview` or `session_opened` when you open it, and no
-other event about it.
+session events above: no `$pageview` or `session_opened` when you open it,
+and no `message_sent`, `message_error`, `model_selected`,
+`permission_answered` or `turn_stopped`. Opened from another place, such as
+Workflows, the move to the Fleet screen still sends its `$pageview`
+(`/main/fleet`). A `frontend_error` raised while one is shown is still sent,
+with only its `source` and `error_type`.
 
 posthog-js adds its standard properties to every event, such as `$os`,
 `$os_version`, `$browser`, `$browser_version`, `$device_type`,
