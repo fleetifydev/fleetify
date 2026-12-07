@@ -83,6 +83,18 @@ async function saveOver(path: string, base: string, text: string): Promise<SaveR
   return (await apiSave(path, text)) ? "saved" : "failed";
 }
 
+/* Saves to a file, from any editor, run one after another in the order they
+   were asked for: each sees what the one before wrote, and the last asked
+   for is the last written (the backend writes each request as it comes). */
+const saving = new Map<string, Promise<unknown>>();
+function inTurn<T>(path: string, run: () => Promise<T>): Promise<T> {
+  const next = (saving.get(path) ?? Promise.resolve()).then(run);
+  const tail = next.catch(() => {});
+  saving.set(path, tail);
+  void tail.then(() => { if (saving.get(path) === tail) saving.delete(path); });
+  return next;
+}
+
 /* What editors left unsaved when they closed (auto save off, or its last
    save refused or failed), by path: the text and the disk text it was made
    from. The file opens with it again, still unsaved. */
@@ -144,8 +156,6 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   /** the file changed on disk under unsaved edits: nothing is saved until the user picks a side */
   const [conflict, setConflict] = useState<"changed" | "deleted" | null>(null);
   const conflictRef = useRef(conflict);
-  /** saves run one after another: each compares the disk with what the last one wrote */
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
   const isDark = useThemeStore(s => s.theme) === "dark";
   const { wrap, tab, autosave } = useFilesSettings();
   const autosaveRef = useRef(autosave);
@@ -167,7 +177,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
    *  it was read or saved; `overwrite` writes it all the same. */
   const save = (overwrite = false) => {
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
-    const run = queue.current.then(async () => {
+    return inTurn(path, async () => {
       const v = view.current;
       if (!v || (conflictRef.current && !overwrite)) return;
       // the text with the file's own line breaks (`doc.toString()` joins with "\n")
@@ -183,8 +193,6 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
         if (v.state.sliceDoc() === text) setDirty(false);
       } else if (r !== "failed") showConflict(r);
     });
-    queue.current = run.catch(() => {});
-    return run;
   };
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -361,7 +369,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
         const kept = { text: v.state.sliceDoc(), disk: disk.current };
         unsaved.set(path, kept);
         if (autosaveRef.current && !conflictRef.current) {
-          void queue.current.then(async () => {
+          void inTurn(path, async () => {
             kept.disk = disk.current;
             if (await saveOver(path, kept.disk, kept.text) === "saved" && unsaved.get(path) === kept) unsaved.delete(path);
           });
