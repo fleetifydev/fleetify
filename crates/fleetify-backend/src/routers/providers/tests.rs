@@ -133,6 +133,7 @@ async fn test_app_state() -> crate::routers::AppState {
         http_health_cache: HttpHealthCache::default(),
         session_rt: crate::test_support::session_rt().await,
         intelligence: crate::intelligence::installed(),
+        session_backends: Default::default(),
     }
 }
 
@@ -326,7 +327,6 @@ fn remote_catalog_prewarm_set_excludes_live_probe_agents_and_covers_remote_sourc
     // they must NOT be in the remote-catalog prewarm set.
     for a in [
         "opencode",
-        "cursor-cli",
         "grok-build",
         "github-copilot",
         "hermes-agent",

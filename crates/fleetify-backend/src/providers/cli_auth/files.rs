@@ -1,5 +1,5 @@
-//! Reading the credential files the indicators point at: JSON, YAML,
-//! dotenv and JWT, and the keys saved in Fleetify.
+//! Reading the credential files the indicators point at: JSON, YAML and
+//! dotenv, and the keys saved in Fleetify.
 
 use super::*;
 
@@ -105,40 +105,6 @@ pub(super) fn strip_json_comments(raw: &str) -> String {
         }
     }
     out
-}
-
-/// Seconds since the Unix epoch.
-pub(super) fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// A JWT's `exp` claim, in seconds since the epoch. The signature isn't
-/// checked: only the agent's server can do that, and expiry is all we ask.
-pub(super) fn jwt_expiry(token: &str) -> Option<i64> {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    let payload = token.split('.').nth(1)?;
-    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
-    let claims: Value = serde_json::from_slice(&bytes).ok()?;
-    let exp = claims.get("exp")?;
-    exp.as_i64().or_else(|| exp.as_f64().map(|f| f as i64))
-}
-
-/// `path` is JSON whose `field` is a JWT still valid for `min_ttl_secs`, and
-/// whose `with` fields all hold something.
-pub(super) fn jwt_file_valid(path: &Path, field: &str, with: &[&str], min_ttl_secs: u64) -> bool {
-    let Some(v) = read_json(path) else {
-        return false;
-    };
-    if !with.iter().all(|f| v.get(*f).is_some_and(holds_something)) {
-        return false;
-    }
-    v.get(field)
-        .and_then(Value::as_str)
-        .and_then(jwt_expiry)
-        .is_some_and(|exp| exp - unix_now() >= min_ttl_secs as i64)
 }
 
 /// `path` is JSON whose `field` holds something. A dotted `field` walks

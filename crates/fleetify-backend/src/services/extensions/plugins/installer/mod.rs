@@ -72,7 +72,7 @@ pub enum InstallError {
     #[error("the plugin state can't be read ({0}); fix or remove it, then try again")]
     StateUnreadable(String),
     #[error(
-        "the plugin's repository holds version {found}, not the {expected} the marketplace listed; refresh the marketplace and try again"
+        "the plugin's repository holds version {found}, not the {expected} the catalog listed; refresh Plugins and try again"
     )]
     VersionMismatch { expected: String, found: String },
     #[error("the plugin ships more than its listing shows: {}", describe_excess(&.0.excess))]
@@ -108,6 +108,18 @@ pub async fn install_from_git(
     secrets: &std::collections::BTreeMap<String, String>,
     approval: &Approval,
 ) -> Result<InstallResult, InstallError> {
+    install_from_git_pinned(repo_url, plugin_path, None, secrets, approval).await
+}
+
+/// [`install_from_git`], with the clone moved to commit `pin` when given (a
+/// catalog's pin for a plugin kept in another repository).
+pub async fn install_from_git_pinned(
+    repo_url: &str,
+    plugin_path: &str,
+    pin: Option<&str>,
+    secrets: &std::collections::BTreeMap<String, String>,
+    approval: &Approval,
+) -> Result<InstallResult, InstallError> {
     // 1. Clone to a temp dir under the plugins parent.
     let plugins = plugins_dir();
     std::fs::create_dir_all(&plugins)?;
@@ -119,6 +131,16 @@ pub async fn install_from_git(
             "git clone {repo_url} failed: {}",
             clone_res.stderr.trim()
         )));
+    }
+    if let Some(sha) = pin {
+        let pinned = git::pin_commit(&tmp, sha).await;
+        if !pinned.ok {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(InstallError::Clone(format!(
+                "couldn't check out {sha} of {repo_url}: {}",
+                pinned.stderr.trim()
+            )));
+        }
     }
 
     // 2. Resolve the plugin root within the clone. A marketplace plugin
@@ -134,11 +156,27 @@ pub async fn install_from_git(
         }
     };
 
-    // 3. Parse the manifest from the plugin root.
+    // 3. A Claude Code plugin is rewritten into Fleetify's layout first.
+    if super::claude_format::is_claude_plugin(&plugin_root) {
+        if let Err(e) = super::claude_format::convert(&plugin_root) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(InstallError::Manifest(format!("Claude plugin: {e}")));
+        }
+    }
+    // Parse the manifest from the plugin root.
     let m = manifest::parse_plugin(&plugin_root).map_err(|e| {
         let _ = std::fs::remove_dir_all(&tmp);
         InstallError::Manifest(e.to_string())
     })?;
+    // A plugin may use what only a newer Fleetify understands (a built-in
+    // provider's sign-in, …); this build would pass it to the agents as is.
+    if let Some(min) = manifest::needs_newer_fleetify(&m) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(InstallError::Manifest(format!(
+            "{} needs Fleetify {min} or newer. Update Fleetify, then install it.",
+            m.name
+        )));
+    }
 
     // 4. Compute the install path. `name` is kebab-validated in
     //    parse_plugin (`^[a-z0-9][a-z0-9-]*$` — no `/`, `\`, `.`, `:`), so

@@ -37,11 +37,12 @@ use status_probe::*;
 pub use indicators::indicators_fire;
 pub use install::{
     detect_install, python_module_installed, resolve_agy_bin, resolve_bin, resolve_copilot_bin,
-    resolve_cursor_bin, resolve_grok_bin, resolve_hermes_bin, terminal_login_hint, PythonProbe,
+    resolve_grok_bin, resolve_hermes_bin, terminal_login_hint, PythonProbe,
 };
 pub use login::{hermes_key_argv, login_spec, LoginKind, LoginSpec, HERMES_KEY_PROVIDERS};
 pub use refusals::{
-    apply_sign_in_verdicts, note_sign_in_rejected, note_signed_in, sign_in_rejected,
+    apply_sign_in_verdicts, keys_fingerprint_given, note_sign_in_rejected,
+    note_sign_in_rejected_with, note_signed_in, note_signed_in_with, sign_in_rejected,
 };
 pub use status_probe::{parse_status_output, status_probe_for, StatusProbe};
 

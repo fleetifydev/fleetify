@@ -1682,6 +1682,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetify-agents"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "fleetify-core",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "fleetify-app"
 version = "0.4.0"
 dependencies = [
@@ -1727,7 +1742,7 @@ dependencies = [
  "uuid",
  "which 6.0.3",
  "whisper-rs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "winreg 0.55.0",
  "x11-dl",
  "zbus 5.19.0",
@@ -1747,10 +1762,12 @@ dependencies = [
  "chrono",
  "dbus-secret-service",
  "dotenvy",
+ "fleetify-agents",
  "fleetify-core",
  "fleetify-session-runtime",
  "futures-util",
  "glob",
+ "hmac",
  "http",
  "hyper",
  "hyper-util",
@@ -1785,6 +1802,7 @@ dependencies = [
  "which 6.0.3",
  "winreg 0.55.0",
  "wiremock",
+ "zip",
 ]
 
 [[package]]
@@ -4772,7 +4790,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

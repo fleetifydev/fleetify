@@ -8,28 +8,32 @@ import { demoAct, isDemo } from "@/components/fleet/demo-fleet";
 import { useChatStore } from "@/stores/chat-store";
 import { sessionFacts, toolKind } from "@/lib/product-facts";
 import { lastSends, loadAnalytics } from "./support";
+import { isDisplayOnlySession } from "@/lib/session-backends";
 import { useAppStore } from "@/stores/app-store";
 import { _sendOrQueue } from "./socket";
 import { CONTROL_TTL_MS } from "@/services/ws-resume";
 import type { WSManager } from "../ws-manager";
 
 /** `WSManager.sendPermissionResponse`. */
-export async function sendPermissionResponse(mgr: WSManager, sessionId: string, id: string, approved: boolean, always: boolean) {
+export async function sendPermissionResponse(mgr: WSManager, sessionId: string, id: string, approved: boolean, always: boolean, message?: string) {
   if (isDemo(sessionId)) { useChatStore.getState().setPermissionRequest(sessionId, null); demoAct(sessionId, approved ? "answer" : "stop"); return; }
   // How long the agent waited on the user, and the answer: read before
   // the card is cleared. The tool's kind only, never its command or path.
   const asked = useChatStore.getState().sessions[sessionId]?.permissionRequest;
   const sameAsk = asked?.id === id;
   const facts = sessionFacts(sessionId);
-  void loadAnalytics().then(({ capture }) => {
-    capture("permission_answered", {
-      surface: facts.surface,
-      provider: facts.provider,
-      tool: toolKind(sameAsk ? asked?.tool_name : null),
-      decision: approved ? (always ? "allow_always" : "allow") : "deny",
-      wait_ms: sameAsk && asked?.requestedAt ? Math.max(0, Date.now() - asked.requestedAt) : null,
+  // Nothing at all for a display-only session (another backend's).
+  if (!isDisplayOnlySession(sessionId)) {
+    void loadAnalytics().then(({ capture }) => {
+      capture("permission_answered", {
+        surface: facts.surface,
+        provider: facts.provider,
+        tool: toolKind(sameAsk ? asked?.tool_name : null),
+        decision: approved ? (always ? "allow_always" : "allow") : "deny",
+        wait_ms: sameAsk && asked?.requestedAt ? Math.max(0, Date.now() - asked.requestedAt) : null,
+      });
     });
-  });
+  }
   useChatStore.getState().setPermissionRequest(sessionId, null);
   useAppStore.getState().updateSession(sessionId, { status: "running" });
   mgr.command({
@@ -37,19 +41,8 @@ export async function sendPermissionResponse(mgr: WSManager, sessionId: string, 
     session_id: sessionId,
     id, approved, always,
     ...mgr.takeAnswerFields(id, approved && always),
-  }, CONTROL_TTL_MS);
-}
-
-/** `WSManager.sendQuestionResponse`. */
-export async function sendQuestionResponse(mgr: WSManager, sessionId: string, id: string, outcome: Record<string, unknown>) {
-  useChatStore.getState().setCursorQuestion(sessionId, null);
-  useAppStore.getState().updateSession(sessionId, { status: "running" });
-  mgr.command({
-    type: "cursor_question_response",
-    session_id: sessionId,
-    id,
-    outcome,
-    ...mgr.takeDigest(id),
+    // A denial's reason, which only another backend's session takes.
+    ...(!approved && message?.trim() && isDisplayOnlySession(sessionId) ? { message: message.trim() } : {}),
   }, CONTROL_TTL_MS);
 }
 
@@ -64,19 +57,6 @@ export async function sendAskQuestionResponse(mgr: WSManager, sessionId: string,
     id,
     answered,
     answers,
-    ...mgr.takeDigest(id),
-  }, CONTROL_TTL_MS);
-}
-
-/** `WSManager.sendPlanResponse`. */
-export async function sendPlanResponse(mgr: WSManager, sessionId: string, id: string, outcome: Record<string, unknown>) {
-  useChatStore.getState().setCursorPlan(sessionId, null);
-  useAppStore.getState().updateSession(sessionId, { status: "running" });
-  mgr.command({
-    type: "cursor_plan_response",
-    session_id: sessionId,
-    id,
-    outcome,
     ...mgr.takeDigest(id),
   }, CONTROL_TTL_MS);
 }
@@ -105,9 +85,11 @@ export async function sendAuthCode(mgr: WSManager, sessionId: string, code: stri
 export async function abort(mgr: WSManager, sessionId: string) {
   if (isDemo(sessionId)) { demoAct(sessionId, "stop"); return; }
   const facts = sessionFacts(sessionId);
-  void loadAnalytics().then(({ capture }) => {
-    capture("turn_stopped", { surface: facts.surface, provider: facts.provider, model: facts.model });
-  });
+  if (!isDisplayOnlySession(sessionId)) {
+    void loadAnalytics().then(({ capture }) => {
+      capture("turn_stopped", { surface: facts.surface, provider: facts.provider, model: facts.model });
+    });
+  }
   mgr.command({ type: "abort", session_id: sessionId }, CONTROL_TTL_MS);
   mgr.stopCount.set(sessionId, mgr.stopsOf(sessionId) + 1);
   mgr.endTurnView(sessionId);
@@ -149,6 +131,9 @@ export function disconnect(mgr: WSManager, sessionId: string) {
   lastSends.delete(sessionId);
   mgr.mirrorRefreshes.delete(sessionId);
   mgr.transcriptReloads.delete(sessionId);
+  const resubscribe = mgr.resubscribes.get(sessionId);
+  if (resubscribe) clearTimeout(resubscribe.timer);
+  mgr.resubscribes.delete(sessionId);
   // Following the session again starts afresh, and nothing it was sent
   // is written again.
   mgr.tracker.forget(sessionId);

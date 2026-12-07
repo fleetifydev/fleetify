@@ -675,11 +675,14 @@ fn reveal(window: &WebviewWindow, boot_start: Instant) {
 // call anything: the main webview's navigation guard only keeps it off the
 // placeholder, so a page it ends up on elsewhere must find no IPC.
 
-/// The permissions `capabilities/default.json` grants: the core ones, and
-/// every app command (the `app-commands` set, `permissions/app-commands.toml`).
-const IPC_PERMISSIONS: [&str; 4] = [
+/// The permissions `capabilities/default.json` grants: the core ones (with
+/// setting the window's title, which says when a session waits on the
+/// person), and every app command (the `app-commands` set,
+/// `permissions/app-commands.toml`).
+const IPC_PERMISSIONS: [&str; 5] = [
     "core:default",
     "core:event:default",
+    "core:window:allow-set-title",
     "dialog:allow-open",
     "app-commands",
 ];

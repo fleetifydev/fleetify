@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::providers::{component_basename, COMPONENT_PROVIDERS};
+use super::providers::source_vendor_dirs;
 use super::types::Declares;
 
 /// One MCP server as the plugin defines it, before any secret is filled in.
@@ -85,12 +85,10 @@ pub struct Excess {
     pub found: usize,
 }
 
-/// The vendor folders (`.claude`, `.codex`, …) a plugin ships components in.
+/// The vendor folders (`.claude`, `.codex`, …) a plugin ships components in,
+/// a retired provider's included: the fan-out may install from it.
 fn vendor_dirs() -> Vec<&'static str> {
-    let mut v: Vec<&str> = COMPONENT_PROVIDERS
-        .iter()
-        .map(|p| component_basename(p))
-        .collect();
+    let mut v = source_vendor_dirs();
     v.sort_unstable();
     v.dedup();
     v

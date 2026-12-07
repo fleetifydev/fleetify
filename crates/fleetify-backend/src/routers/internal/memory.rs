@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::{caller_session, check_internal_secret, json_body};
 use crate::routers::sessions::{add_session_memory, list_session_memory, MEMORY_LIST_MAX};
 use crate::routers::{ApiError, AppState};
+use crate::session_backends::{refuses, Sink, Taken};
 
 /// Body for `POST /api/internal/memory`, the memory sidecar's `remember`.
 /// Every field defaults to empty, so a body without one gets the handler's
@@ -50,6 +51,9 @@ pub(super) async fn memory_create(
 ) -> Result<Json<Value>, ApiError> {
     check_internal_secret(&headers, &st.internal_secret)?;
     let b: MemoryCreateBody = json_body(&body)?;
+    if refuses(Sink::Memory, Taken::Session(&b.caller_session_id)) {
+        return Err(ApiError::NotFound("Session not found".into()));
+    }
     let caller = caller_session(&st, &b.caller_session_id).await?;
     let note = add_session_memory(
         &st.auth.pool,
@@ -72,6 +76,9 @@ pub(super) async fn memory_list(
     Query(q): Query<MemoryListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     check_internal_secret(&headers, &st.internal_secret)?;
+    if refuses(Sink::Memory, Taken::Session(&q.caller_session_id)) {
+        return Err(ApiError::NotFound("Session not found".into()));
+    }
     let caller = caller_session(&st, &q.caller_session_id).await?;
     let limit = q.limit.unwrap_or(MEMORY_LIST_MAX);
     let notes = list_session_memory(&st.auth.pool, &caller, limit).await?;

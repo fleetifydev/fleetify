@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import { Search, Github } from "lucide-react";
 import { listReposResolved, checkRepoAccessible, type GhRepo } from "@/lib/api";
 import { normalizeCloneUrl } from "@/lib/git-url";
+import { GitHubConnectDialog } from "@/components/settings/integrations/github-connect-dialog";
 
 /* ─── GitSourceTab — the "Git" source picker tab ───────────────────────
    Two independent capabilities:
@@ -63,8 +64,7 @@ export function GitSourceTab({
     return () => { off?.(); };
   }, [load]);
 
-  const openIntegrations = () =>
-    window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Integrations" } }));
+  const [connectOpen, setConnectOpen] = useState(false);
 
   const submitUrl = async () => {
     const u = normalizeCloneUrl(url);
@@ -128,11 +128,19 @@ export function GitSourceTab({
             Connect GitHub to browse your repositories. You can still use any public repo by URL above.
           </div>
           <button
-            onClick={openIntegrations}
+            onClick={() => setConnectOpen(true)}
             style={{ marginTop: 2, padding: "5px 11px", fontSize: 11, fontWeight: 600, borderRadius: 6, border: "1px solid var(--c-brd2)", background: "var(--c-srf)", color: "var(--c-fg)", cursor: "pointer", fontFamily: "var(--font-sans)" }}
           >
-            Open Settings → Integrations
+            Connect GitHub
           </button>
+          {connectOpen && (
+            <GitHubConnectDialog
+              onClose={() => {
+                setConnectOpen(false);
+                void load();
+              }}
+            />
+          )}
         </div>
       ) : (
         <>

@@ -269,17 +269,17 @@ ${secretLines}
 ## Install
 
 1. Push this folder to a public GitHub repository.
-2. In Fleet, open **Marketplace → Sources → Add source** and paste the repo URL.
+2. In Fleet, open **Plugins → Sources → Add source** and paste the repo URL.
 3. The plugin appears in your discover surface; click **Get** to install it.
 
 ## Submit to Fleet Official
 
 Want this plugin in the curated Fleet Official catalog? Open a pull request
-against [\`fleetifydev/marketplace\`](https://github.com/fleetifydev/marketplace)
+against [\`fleetifydev/plugins\`](https://github.com/fleetifydev/plugins)
 with this folder added under the top-level path.
 
 ---
 
-_Scaffolded by Fleet → Marketplace → Publish._
+_Scaffolded by Fleet → Plugins → Publish._
 `;
 }

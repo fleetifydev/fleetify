@@ -84,7 +84,7 @@ function useSessionPR(folder: string | null, branch: string | null | undefined, 
 }
 
 const AGENTS: Record<string, string> = {
-  "claude-code": "Claude Code", claude: "Claude Code", "codex-cli": "Codex", opencode: "OpenCode", "cursor-cli": "Cursor",
+  "claude-code": "Claude Code", claude: "Claude Code", "codex-cli": "Codex", opencode: "OpenCode",
   "kimi-code": "Kimi Code", "grok-build": "Grok", "antigravity-cli": "Antigravity", "hermes-agent": "Hermes", "kilo-cli": "Kilo",
   "gemini-cli": "Gemini", auto: "Auto",
 };

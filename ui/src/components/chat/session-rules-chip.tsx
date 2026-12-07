@@ -1,9 +1,8 @@
 /**
  * SessionRulesChip — a toolbar chip that edits a session's *rules*: free-text
  * instructions written into the session's working-directory rule file
- * (CLAUDE.md / AGENTS.md / GEMINI.md / .github/copilot-instructions.md, or a
- * Cursor `.cursor/rules/*.mdc`) so the provider reads them automatically on its
- * next spawn. Distinct from a Library "rule" (which is user-global, fans out to
+ * (CLAUDE.md / AGENTS.md / GEMINI.md / .github/copilot-instructions.md) so
+ * the provider reads them automatically on its next spawn. Distinct from a Library "rule" (which is user-global, fans out to
  * every provider's home file) — this one is scoped to the single session.
  *
  * Self-contained on purpose: the session-toolbar is large and draft-aware, so

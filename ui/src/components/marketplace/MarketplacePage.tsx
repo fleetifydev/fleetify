@@ -221,7 +221,7 @@ export function MarketplacePage() {
                   : state.view.kind === "installed"
                   ? "What's currently active across your agents."
                   : state.view.kind === "sources"
-                  ? "The catalogs Fleet pulls plugins from."
+                  ? "Plugin catalogs Fleet pulls plugins from."
                   : "Build a plugin and put it in front of every Fleet user."}
               </p>
             </div>

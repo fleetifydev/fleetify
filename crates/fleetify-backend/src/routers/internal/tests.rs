@@ -112,6 +112,7 @@ async fn build_state(secret: &str) -> AppState {
         http_health_cache: crate::routers::providers::HttpHealthCache::default(),
         session_rt: crate::test_support::session_rt().await,
         intelligence: crate::intelligence::installed(),
+        session_backends: Default::default(),
     }
 }
 
@@ -495,11 +496,6 @@ async fn dispatch_ranks_the_container_and_tool_overrides_a_turn_will_use() {
         (
             "claude in a docker-run session with no container yet",
             "exec_mode = 'docker-run', container_id = NULL",
-        ),
-        (
-            "cursor asking, with its shell allowed",
-            "tool = 'cursor-cli', permission_mode = 'ask', \
-                 tool_overrides = '{\"Shell\":\"allow\"}'",
         ),
         (
             "opencode planning, with edits allowed",

@@ -5,11 +5,13 @@
  * functions taking the manager.
  */
 import { isRendererOnlyMessage, useChatStore } from "@/stores/chat-store";
-import type { WSAttachFields } from "@/types/chat";
+import type { ChatMessage, WSAttachFields } from "@/types/chat";
+import { isAgentMessage } from "@/lib/agent-history";
 import { _sendOrQueue} from "./socket";
 import { keepOlderPages, keepRendererOnly, lastSends } from "./support";
 import { fetchMessages } from "@/lib/api";
 import { parseStoredMessages } from "@/lib/session-messages";
+import { isDisplayOnlySession, noteLinkLive, noteLinkLost } from "@/lib/session-backends";
 import type { WSManager } from "../ws-manager";
 
 /** `WSManager.handleSharedEvent`. */
@@ -34,6 +36,13 @@ export function handleSharedEvent(mgr: WSManager, evt: MessageEvent) {
   // A frame from the session's log carries its `seq`. The `init` or
   // `resync` a subscription starts with carries one too, as the position
   // the frames after it continue from: `handleEvent` begins there.
+  // Another backend's session whose stream had dropped: its log flows
+  // again. Only a frame of the log, or the start of a subscription, says
+  // so; a reply to a command (no `seq`) comes outside the stream.
+  const fromLog = typeof data.seq === "number" || data.type === "init" || data.type === "resync";
+  if (isDisplayOnlySession(sid) && fromLog) {
+    noteLinkLive(sid);
+  }
   const attach = data.type === "resync" || (data.type === "init" && typeof data.epoch === "number");
   if (!attach && typeof data.seq === "number") {
     const verdict = mgr.tracker.accept(sid, data.seq);
@@ -69,6 +78,9 @@ export function onAttach(mgr: WSManager, sid: string, at: WSAttachFields) {
     return;
   }
   const streaming = useChatStore.getState().sessions[sid]?.isStreaming ?? false;
+  // No turn runs: a mark of another agent's turn that ended while the socket
+  // was away is stale, and would send the next Enhance's frames to the chat.
+  if (!at.turn) mgr.foreignTurns.delete(sid);
   if (at.turn) {
     mgr.resetView(sid);
     const meta = at.turn.meta;
@@ -93,6 +105,33 @@ export function reattach(mgr: WSManager, sid: string) {
   if (!mgr.subscribed.has(sid)) return;
   mgr.forgetPosition(sid);
   mgr._sendOrQueue(mgr.subscribeFrame([sid]));
+}
+
+/** How long the window waits to subscribe again after a subscription ended,
+ *  the first time; doubled for each one that ends within a minute of the
+ *  last, up to `RESUBSCRIBE_MAX_MS`. */
+const RESUBSCRIBE_FIRST_MS = 1_000;
+const RESUBSCRIBE_MAX_MS = 30_000;
+const RESUBSCRIBE_QUICK_END_MS = 60_000;
+
+/** `WSManager.subscriptionEnded`. */
+export function subscriptionEnded(mgr: WSManager, sid: string) {
+  // Another backend's session says so, while it runs, until its log is back.
+  noteLinkLost(sid);
+  // The view and its position stay together, a turn's partial output
+  // included: the subscribe below resumes from that position, and its
+  // attach, resumed, leaves the view as it is (`onAttach`). Only an attach
+  // that can't resume (`resumed: false`, or a `resync`) clears them.
+  const last = mgr.resubscribes.get(sid);
+  if (last) clearTimeout(last.timer);
+  const now = Date.now();
+  const tries = last && now - last.at < RESUBSCRIBE_QUICK_END_MS ? last.tries + 1 : 0;
+  const delay = Math.min(RESUBSCRIBE_FIRST_MS * 2 ** tries, RESUBSCRIBE_MAX_MS);
+  const timer = setTimeout(() => {
+    // Still followed: subscribed again, from the position the window has.
+    if (mgr.subscribed.has(sid)) mgr._sendOrQueue(mgr.subscribeFrame([sid]));
+  }, delay);
+  mgr.resubscribes.set(sid, { timer, tries, at: now + delay });
 }
 
 /** `WSManager.forgetPosition`. */
@@ -127,8 +166,6 @@ export function resetView(mgr: WSManager, sid: string) {
 export function clearPromptCards(mgr: WSManager, sid: string) {
   const store = useChatStore.getState();
   store.setPermissionRequest(sid, null);
-  store.setCursorQuestion(sid, null);
-  store.setCursorPlan(sid, null);
   store.setAskQuestion(sid, null);
   for (const [id, entry] of Array.from(mgr.digests)) {
     if (entry.sessionId === sid) mgr.digests.delete(id);
@@ -163,10 +200,22 @@ export async function reloadTranscript(mgr: WSManager, sid: string, inFlightRows
   const keep = bubble !== undefined && sending !== undefined && !onPage.has(sending)
     ? bubble
     : undefined;
+  // Another agent's message that starts the turn in flight is left off the
+  // page, as the turn's rows are; the card already on screen stays, and its
+  // replayed frame doesn't add a second one (`onAgentMessageInjected`).
+  const inFlightCard = (m: ChatMessage) => inFlightRows.includes(m.id) && isAgentMessage(m);
+  // What the reload keeps of the shown transcript (older pages, renderer-only
+  // notices) isn't appended again after it.
+  const retained = keepRendererOnly(shown, keepOlderPages(shown, page));
+  const inRetained = new Set(retained.map((m) => m.id));
   const since = shown.filter(
-    (m) => (!before.has(m.id) || m.id === keep) && !onPage.has(m.id) && !isRendererOnlyMessage(m),
+    (m) =>
+      (!before.has(m.id) || m.id === keep || inFlightCard(m)) &&
+      !onPage.has(m.id) &&
+      !inRetained.has(m.id) &&
+      !isRendererOnlyMessage(m),
   );
-  chat.setMessages(sid, [...keepRendererOnly(shown, keepOlderPages(shown, page)), ...since]);
+  chat.setMessages(sid, [...retained, ...since]);
 }
 
 /** `WSManager.endStreamingViews`. */

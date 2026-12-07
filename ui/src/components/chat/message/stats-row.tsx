@@ -9,6 +9,8 @@ import { ChevronRight, Copy, Check, Bookmark, BookmarkCheck, Clock, ArrowUp, Dat
 import { createSessionMemory } from "@/lib/api";
 import { useState, useCallback, useRef } from "react";
 import { useAppStore } from "@/stores/app-store";
+import { useSessionCapabilities } from "@/lib/session-backends";
+import { usePaneSessionId } from "../pane-session-context";
 import { stripDispatch } from "./directive-text";
 import { fmtDuration, fmtTokens } from "./tool-format";
 
@@ -47,6 +49,10 @@ export function MessageStatsRow({ message, hovered, toolOnly = false, thinkingBu
   // multiplying every app-store mutation by N.
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const staffSessionId = useAppStore(s => s.staffSessionId);
+  // The session this message is shown in. One whose capabilities leave out
+  // memory (a session of another backend) offers no "Save to memory".
+  const shownSessionId = usePaneSessionId();
+  const memoryAllowed = useSessionCapabilities(shownSessionId || staffSessionId).memory;
 
   const fullText = message.content
     .filter((b): b is { type: "text"; text: string } => b.type === "text")
@@ -182,7 +188,7 @@ export function MessageStatsRow({ message, hovered, toolOnly = false, thinkingBu
           they don't compete with the cost/token meta line at rest. */}
       <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 2 }}>
         {/* Save to memory — only when there's text body to save */}
-        {fullText.trim() && (
+        {fullText.trim() && memoryAllowed && (
           <button
             onClick={saveToMemory}
             disabled={saving}

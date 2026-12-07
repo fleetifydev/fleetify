@@ -1,5 +1,5 @@
-//! Helpers the hand-forked ACP bridges (OpenCode, Hermes, Cursor, Grok
-//! Build, and partly Kimi) carried as byte-identical copies: the
+//! Helpers the hand-forked ACP bridges (OpenCode, Hermes, Grok Build, and
+//! partly Kimi) carried as byte-identical copies: the
 //! `session/update` translation, the model list, the permission option, and
 //! the turn's tokens and cost. The profile bridge (`acp_agent`) has its own
 //! versions, which differ.
@@ -286,6 +286,12 @@ pub(crate) fn parse_session_models(result: &Value) -> (String, Vec<ModelInfo>) {
                     .and_then(|v| v.as_array())
                     .map(|arr| {
                         arr.iter()
+                            // ACP lets a select group its options (`{group,
+                            // name, options}`), by provider for instance.
+                            .flat_map(|m| match m.get("options").and_then(|v| v.as_array()) {
+                                Some(grouped) => grouped.iter().collect::<Vec<_>>(),
+                                None => vec![m],
+                            })
                             .filter_map(|m| {
                                 let id = m.get("value").and_then(|v| v.as_str())?;
                                 let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);

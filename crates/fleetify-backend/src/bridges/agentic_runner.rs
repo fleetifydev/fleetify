@@ -107,6 +107,9 @@ pub struct AgenticBridgeRunner {
     /// the HTTP endpoint can route a click to whichever turn fired the
     /// request, even if a new turn started by then.
     pending: PendingPermissions,
+    /// The user's remote MCP servers as tools, connected at the first turn
+    /// and kept for the session's later turns.
+    mcp: Arc<tokio::sync::OnceCell<Arc<crate::agentic::mcp_tools::McpToolset>>>,
 }
 
 impl AgenticBridgeRunner {
@@ -126,6 +129,7 @@ impl AgenticBridgeRunner {
             mode,
             system_prompt: system_prompt.into(),
             catalog: catalog_v1(),
+            mcp: Arc::new(tokio::sync::OnceCell::new()),
             aborted: Mutex::new(Arc::new(AtomicBool::new(false))),
             pending: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -175,13 +179,23 @@ impl AgenticBridgeRunner {
         let workspace = self.workspace.clone();
         let mode = self.mode;
         let system_prompt = self.system_prompt.clone();
-        let catalog = self.catalog.clone();
+        let mut catalog = self.catalog.clone();
+        let mcp_cell = self.mcp.clone();
         let pending = self.pending.clone();
         let session_id = self.session_id.clone();
         let model = self.model.clone();
         let user_message = msg.to_string();
 
         tokio::spawn(async move {
+            // The user's remote MCP servers join the catalog (connected once
+            // per session, through the MCP gateway).
+            let mcp = mcp_cell
+                .get_or_init(|| async {
+                    Arc::new(crate::agentic::mcp_tools::McpToolset::discover(&session_id).await)
+                })
+                .await
+                .clone();
+            catalog.extend(mcp.tools().iter().cloned());
             // Init + status:running mirror what the legacy bridges emit
             // so the renderer's session-init plumbing fires identically.
             let _ = be_tx
@@ -222,16 +236,19 @@ impl AgenticBridgeRunner {
             // TurnEvent::Error before returning Err, so the translator
             // forwards it as BridgeEvent::Error — we don't need to
             // double-handle here.
-            let _ = drive_agentic_loop(
-                adapter.as_ref(),
-                &workspace,
-                mode,
-                &gate,
-                &system_prompt,
-                user_message,
-                &catalog,
-                te_tx,
-                aborted,
+            let _ = crate::agentic::mcp_tools::scope(
+                mcp,
+                drive_agentic_loop(
+                    adapter.as_ref(),
+                    &workspace,
+                    mode,
+                    &gate,
+                    &system_prompt,
+                    user_message,
+                    &catalog,
+                    te_tx,
+                    aborted,
+                ),
             )
             .await;
 

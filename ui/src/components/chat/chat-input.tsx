@@ -1564,7 +1564,7 @@ export function ChatInput({
   });
 
   // Refresh the discovered catalogs when the model picker opens — adds the
-  // live-probe agents (opencode/cursor/github-copilot/hermes, a local CLI/ACP
+  // live-probe agents (opencode/grok-build/github-copilot/hermes, a local CLI/ACP
   // probe each) on top of the eager mount hydrate. Same fan-out SessionToolbar
   // runs; results land in the shared store. Empty results keep the static
   // fallback; the backend caches per agent (TTL).
@@ -1943,7 +1943,7 @@ export function ChatInput({
     [tool, sessionId, controlCenter],
   );
   // ACP agents advertise their slash commands at runtime over ACP
-  // (`available_commands_update` — OpenCode, Cursor, Hermes today); ws-manager
+  // (`available_commands_update` — OpenCode, Grok, Hermes today); ws-manager
   // stores them per session. Surface them for ANY provider that advertised (the
   // store is only populated for those that do) as plain insert-the-text commands
   // (body: null) so the CLI receives `/<name>` as prompt text.

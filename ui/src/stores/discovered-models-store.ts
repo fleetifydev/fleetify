@@ -8,13 +8,21 @@
  *  Hoisting the catalogs here gives every chip/picker the same long-lived
  *  label source.
  *
- *  Two entry points with deliberately different weights:
+ *  Three entry points with deliberately different weights:
+ *  - `preload`     - at startup, before the main UI renders (App.tsx awaits it
+ *                    through `lib/startup-models.ts`): everything, live-probe
+ *                    agents included, so the picker is right the first time it
+ *                    opens. Asks for the lists the backend already knows: the
+ *                    backend probed the agents at boot and keeps their last
+ *                    lists on disk, so only an agent with nothing known waits.
  *  - `hydrate`     - eager, once per app run: remote-catalog agents + connected
  *                    HTTP providers. Server-side these resolve from the (boot-
  *                    prewarmed, TTL-cached) remote catalog - no CLI spawns.
+ *                    A no-op after `preload`.
  *  - `discoverLive` - on picker open: everything `hydrate` covers PLUS the
  *                    live-probe agents (a local CLI/ACP probe each), exactly
- *                    the fan-out the pickers always ran on open.
+ *                    the fan-out the pickers always ran on open. Refreshes what
+ *                    `preload` loaded.
  *
  *  Empty results are never stored: an absent key keeps the caller on its
  *  static fallback (CLI_MODELS / curated catalog), mirroring the documented
@@ -25,6 +33,7 @@ import {
   fetchProviderModels,
   revalidateCatalog,
   type DiscoveredModel,
+  type DiscoveryOptions,
 } from "@/lib/api";
 import { effortForDiscoveredModel, type PickerModel } from "@/lib/picker-groups";
 import type { ProviderTile } from "@/lib/providers-api";
@@ -35,12 +44,14 @@ import { planModelHeal, type HealTarget } from "@/lib/model-heal";
  *  (fleetify.dev/api) - cheap to fetch eagerly at mount. */
 export const REMOTE_CATALOG_AGENTS = ["claude-code", "codex-cli", "kimi-code"] as const;
 
-/** CLI agents whose lineup comes from a live local CLI/ACP probe - fetched
- *  lazily (picker open) to avoid spawning processes at app mount. Their
- *  running sessions also push `available_models_update`, which heals the
- *  per-session list independently of this store. */
+/** CLI agents whose lineup comes from a live local CLI/ACP probe. The backend
+ *  probes them at boot and keeps their last lists; `preload` reads those at
+ *  startup and `discoverLive` refreshes them on picker open (never `hydrate`,
+ *  which runs on component mount). Their running sessions also push
+ *  `available_models_update`, which heals the per-session list independently
+ *  of this store. */
 export const LIVE_PROBE_AGENTS = [
-  "opencode", "cursor-cli", "grok-build", "github-copilot", "hermes-agent",
+  "opencode", "grok-build", "github-copilot", "hermes-agent",
   "kilo-cli", "cline-cli", "qwen-code", "goose", "kiro-cli", "oh-my-pi", "pi-agent", "openclaw",
   "antigravity-cli",
 ] as const;
@@ -133,6 +144,9 @@ interface DiscoveredModelsState {
    *  the healed state: the commit is recorded at probe time, before the heal
    *  has run, so keying off it would re-read the values we are about to fix. */
   healRevision: number;
+  /** Startup load of every lineup, live-probe agents included (see the
+   *  module doc). Marks the store hydrated. Never throws. */
+  preload: (tiles: ProviderTile[]) => Promise<void>;
   hydrate: (tiles: ProviderTile[]) => Promise<void>;
   discoverLive: (tiles: ProviderTile[], projectPath?: string) => Promise<void>;
   /** Cheap pointer probe. Records the identity and reports whether the
@@ -149,8 +163,10 @@ interface DiscoveredModelsState {
    *  exists for its provider, rewrites it to the provider's flagged default
    *  (via `resolveSessionModel`) and merge-writes config. Silent, fail-open
    *  (skips a pair whose provider has no discovered models). Called at the end
-   *  of `hydrate` / `discoverLive`; never re-triggers them. */
-  reconcileFleetDefault: () => Promise<void>;
+   *  of `hydrate` / `discoverLive`; never re-triggers them. `providers`, when
+   *  given, limits it to those providers' pairs (`preload` passes the ones it
+   *  fetched fresh). */
+  reconcileFleetDefault: (providers?: readonly string[]) => Promise<void>;
 }
 
 /** (providerKey, modelKey) pairs in `FleetConfig` to reconcile. Typed against
@@ -161,13 +177,19 @@ const RECONCILE_PAIRS: readonly [keyof FleetConfig, keyof FleetConfig][] = [
 ];
 
 export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get) => {
-  const storeAgent = async (agentId: string, cwd: string, tiles: ProviderTile[]) => {
-    const { models } = await fetchAgentModels(agentId, cwd);
-    if (models.length === 0) return; // keep static fallback
+  const storeAgent = async (
+    agentId: string,
+    cwd: string,
+    tiles: ProviderTile[],
+    opts?: DiscoveryOptions,
+  ): Promise<boolean> => {
+    const { models } = await fetchAgentModels(agentId, cwd, opts);
+    if (models.length === 0) return false; // keep static fallback
     set((s) => ({ models: { ...s.models, [agentId]: toPickerModels(agentId, models, tiles) } }));
+    return true;
   };
-  const storeProvider = async (pid: string, tiles: ProviderTile[]) => {
-    const models = await fetchProviderModels(pid);
+  const storeProvider = async (pid: string, tiles: ProviderTile[], opts?: DiscoveryOptions) => {
+    const models = await fetchProviderModels(pid, opts);
     if (models.length === 0) return; // keep curated fallback
     set((s) => ({ models: { ...s.models, [pid]: toPickerModels(pid, models, tiles) } }));
   };
@@ -179,6 +201,32 @@ export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get)
     hydrated: false,
     catalogCommit: null,
     healRevision: 0,
+
+    async preload(tiles) {
+      if (tiles.length === 0) return;
+      set({ hydrated: true });
+      const cached: DiscoveryOptions = { cached: true };
+      // Cheap lists first: the webview runs a handful of requests to one
+      // origin at a time, so the catalog ones shouldn't queue behind an agent
+      // whose first probe is still running.
+      // Local Ollama is left out, as in `discoverLive`: its installed models
+      // come from its daemon probe, and its discovery route answers an empty
+      // list by design (docs/MODEL_DISCOVERY.md).
+      const fresh = Promise.all(
+        REMOTE_CATALOG_AGENTS.map(async (id) => ((await storeAgent(id, "", tiles)) ? id : null)),
+      );
+      await Promise.all([
+        fresh,
+        ...connectedApiIds(tiles).map((pid) => storeProvider(pid, tiles, cached)),
+        ...LIVE_PROBE_AGENTS.map((id) => storeAgent(id, "", tiles, cached)),
+      ]);
+      // Saved defaults are healed only against the lists this preload got
+      // fresh: a `cached` one may be a list kept from an earlier start, and a
+      // failed fetch leaves an older list in the store; neither can vouch that
+      // a saved model is gone. The rest heal when a picker opens.
+      const healable = (await fresh).filter((id): id is (typeof REMOTE_CATALOG_AGENTS)[number] => id !== null);
+      await get().reconcileFleetDefault(healable);
+    },
 
     async hydrate(tiles) {
       if (get().hydrated || tiles.length === 0) return;
@@ -230,7 +278,7 @@ export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get)
       return true;
     },
 
-    async reconcileFleetDefault() {
+    async reconcileFleetDefault(providers) {
       // Best-effort read; no config bridge or a throwing one ⇒ nothing to heal.
       let cfg: FleetConfig | null | undefined;
       try {
@@ -249,6 +297,7 @@ export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get)
         // Fail-open: skip when the provider isn't pinned or has no discovered
         // models (catalog unavailable for it — don't clobber a maybe-valid id).
         if (!prov || !avail || avail.length === 0) continue;
+        if (providers && !providers.includes(prov)) continue;
         const persisted = cfg[mk] as string | undefined;
         const r = resolveSessionModel(persisted ?? null, avail);
         // Only the "healed" verdict means the id was genuinely stale; "ok" /

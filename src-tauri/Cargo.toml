@@ -123,7 +123,7 @@ plist = "1"
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 winreg = "0.55"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }
 
 # libc: `killpg`, so cancelling a piped sign-in (shell/pty.rs) ends the
 # binary an npm launcher script started too. Already in the lockfile.

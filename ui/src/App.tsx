@@ -19,6 +19,7 @@ import { isIntroComplete } from "@/lib/onboarding-gate";
 import { showsLogoGallery } from "@/lib/dev-gallery";
 import { loadServerFeatures } from "@/lib/features/server-features";
 import { loadPersonas } from "@/lib/features/personas";
+import { preloadModelLists } from "@/lib/startup-models";
 
 // Heavy routes that are rarely the first surface a user sees — pulled
 // out of the initial bundle so cold-start ships fewer KB of JS and the
@@ -115,6 +116,13 @@ function prefersReducedMotion(): boolean {
 
 export function App() {
   const [screen, setScreen] = useState<Screen>("splash");
+  // True while the start holds the splash for the model lists
+  // (preloadModelLists): the splash neither fades out nor moves on to the
+  // sign-in screen meanwhile, since the start goes on to the main shell itself.
+  const [splashHeld, setSplashHeld] = useState(false);
+  // Bumped by every sign-out, so a start or a sign-in still loading the model
+  // lists when one comes doesn't go on to the main shell afterwards.
+  const authGeneration = useRef(0);
   // Entering the main shell, the onboarding backdrop fades out over it
   // instead of vanishing, and goes away when its fade ends. Under reduced
   // motion it goes at once: no fade would run to end it. Set while
@@ -224,6 +232,16 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, []);
 
+  // Signing in moves on from the welcome screen by letting it go out of
+  // focus where it stands first (WelcomeScreen `leaving`), then the next
+  // screen comes into focus: one continuous change, no cut. A sign-out
+  // calls it off (the listeners below).
+  const [leavingTo, setLeavingTo] = useState<Screen | null>(null);
+  const leaveWelcome = useCallback((next: Screen) => {
+    if (prefersReducedMotion()) setScreen(next);
+    else setLeavingTo(next);
+  }, []);
+
 // Verify token on startup before deciding which screen to show
   useEffect(() => {
     if (!window.fleetify) { setScreen("splash"); return; }
@@ -243,6 +261,25 @@ export function App() {
       });
     // Navigation events; like every capture, sent only once posthog-js runs.
     startProductEvents();
+
+    // Into the main shell once every provider's model list is loaded, so the
+    // model picker is right the first time it opens; the splash stays up
+    // meanwhile, for at most STARTUP_MODELS_TIMEOUT_MS (lib/startup-models.ts).
+    // Onboarding loads the lists it shows itself.
+    const enter = async (introComplete: boolean) => {
+      const generation = authGeneration.current;
+      if (introComplete) {
+        setSplashHeld(true);
+        try {
+          await preloadModelLists();
+        } finally {
+          setSplashHeld(false);
+        }
+      }
+      // Signed out meanwhile: stay where the sign-out sent the app.
+      if (generation !== authGeneration.current) return;
+      setScreen(introComplete ? "main" : "onboarding-chat");
+    };
 
     window.fleetify.getState().then(async (state) => {
       // FLEETIFY_NOAUTH=1: shell stubs a "John Doe" identity and tags
@@ -271,8 +308,7 @@ export function App() {
         // Returning users who haven't completed the intro yet land in the
         // chat-style onboarding once; everyone who already finished it (on
         // any port / run mode) goes straight to main.
-        const introComplete = await resolveIntroComplete();
-        setScreen(introComplete ? "main" : "onboarding-chat");
+        await enter(await resolveIntroComplete());
       } else if (state.transient) {
         // The shell couldn't reach the sign-in server (offline at launch,
         // server down) and kept the saved sign-in. Carry on as the last
@@ -280,8 +316,7 @@ export function App() {
         const cached = readCachedUser(localStorage.getItem("fleet:user"));
         if (cached) {
           setAuthedUser(cached);
-          const introComplete = await resolveIntroComplete();
-          setScreen(introComplete ? "main" : "onboarding-chat");
+          await enter(await resolveIntroComplete());
         } else {
           setScreen("splash");
         }
@@ -301,8 +336,11 @@ export function App() {
     const off = window.fleetify.onAuthEvent((event) =>
       handleAuthEvent(event, {
         onSignedOut: () => {
+          authGeneration.current += 1;
           clearToken();
           setAuthedUser(null);
+          // a sign-in the welcome screen was still leaving for has ended too
+          setLeavingTo(null);
           setScreen("welcome");
         },
       }),
@@ -313,14 +351,6 @@ export function App() {
   // The welcome screen takes over the splash's lockup only when it comes straight after the splash; after
   // a sign-out it fades in as one.
   const [welcomeIntro, setWelcomeIntro] = useState(false);
-  // Signing in moves on from the welcome screen by letting it go out of
-  // focus where it stands first (WelcomeScreen `leaving`), then the next
-  // screen comes into focus: one continuous change, no cut.
-  const [leavingTo, setLeavingTo] = useState<Screen | null>(null);
-  const leaveWelcome = useCallback((next: Screen) => {
-    if (prefersReducedMotion()) setScreen(next);
-    else setLeavingTo(next);
-  }, []);
   // The chat's code, fetched while the welcome screen shows, so the chat is
   // drawn the moment sign-in finishes: straight, not through Suspense, which
   // holds back what it reveals by a few hundred ms and would leave a gap
@@ -338,6 +368,7 @@ export function App() {
 
   const handleAuth = useCallback(async (user: AuthUser, _token: string, isNew: boolean) => {
     setWelcomeIntro(false);
+    const generation = authGeneration.current;
     localStorage.setItem("fleet:onboarded", "1");
     localStorage.setItem("fleet:user", JSON.stringify(user));
     setAuthedUser(user);
@@ -367,6 +398,7 @@ export function App() {
       } catch {
         /* best-effort */
       }
+      if (generation !== authGeneration.current) return;
       leaveWelcome("onboarding-chat");
       return;
     }
@@ -383,6 +415,10 @@ export function App() {
     } catch {
       /* best-effort */
     }
+    // The model lists first, as at a signed-in start (see `enter` above).
+    // WelcomeScreen keeps its button busy until this returns.
+    if (complete) await preloadModelLists();
+    if (generation !== authGeneration.current) return;
     leaveWelcome(complete ? "main" : "onboarding-chat");
   }, [leaveWelcome]);
 
@@ -461,9 +497,11 @@ export function App() {
         const state = await window.fleetify?.getState();
         if (state?.noAuth) return;
       } catch { /* fall through to normal logout on IPC failure */ }
+      authGeneration.current += 1;
       try { await window.fleetify?.signOut(); } catch { /* best-effort */ }
       clearToken();
       setAuthedUser(null);
+      setLeavingTo(null);
       setSettingsOpen(false);
       setScreen("welcome");
     };
@@ -563,7 +601,7 @@ export function App() {
           }}
         >
           <OnboardingBackdrop />
-          {screen === "splash"          && <SplashScreen onDone={handleSplashDone} />}
+          {screen === "splash"          && <SplashScreen onDone={handleSplashDone} hold={splashHeld} />}
           {screen === "welcome"         && (
             <WelcomeScreen
               onAuth={handleAuth}

@@ -25,45 +25,6 @@ export interface PermissionRequest {
   requestedAt?: number;
 }
 
-/* ── Cursor blocking extension requests ──────────────────────────────────
- * Cursor's `cursor/ask_question` + `cursor/create_plan` ACP methods block
- * the agent until the user answers. The backend ships them as
- * `cursor_ask_question` / `cursor_create_plan` WS events (keyed by `id`),
- * the renderer shows a card, and `wsManager.sendQuestionResponse` /
- * `sendPlanResponse` round-trips the outcome back. Mirrors PermissionRequest.
- */
-export interface CursorQuestionItem {
-  id: string;
-  prompt: string;
-  options: { id: string; label: string }[];
-  allowMultiple?: boolean;
-}
-export interface CursorQuestion {
-  /** req_id the WS response must echo back. */
-  id: string;
-  title?: string;
-  questions: CursorQuestionItem[];
-}
-export interface CursorPlanTodo {
-  id: string;
-  content: string;
-  status: string;
-}
-export interface CursorPlanPhase {
-  name: string;
-  todos: CursorPlanTodo[];
-}
-export interface CursorPlan {
-  /** req_id the WS response must echo back. */
-  id: string;
-  name?: string;
-  overview?: string;
-  /** Markdown plan body. */
-  plan: string;
-  todos: CursorPlanTodo[];
-  phases: CursorPlanPhase[];
-}
-
 /* ── An agent's questions ────────────────────────────────────────────────
  * An agent asking the user ships as an `ask_user_question` WS event: Claude
  * Code through Fleetify's `ask_user` tool, Codex's `request_user_input` and
@@ -226,9 +187,6 @@ export interface SessionChatState {
   activeToolCalls: Record<string, { name: string; input: Record<string, unknown> }>;
   contentSoFar: ContentBlock[];
   permissionRequest: PermissionRequest | null;
-  /** Pending Cursor blocking extension requests (one of each at most). */
-  cursorQuestion: CursorQuestion | null;
-  cursorPlan: CursorPlan | null;
   /** Pending Claude AskUserQuestion card (at most one). */
   askQuestion: AskQuestion | null;
   processLog: ProcessEvent[];
@@ -272,8 +230,6 @@ const emptySession = (): SessionChatState => ({
   activeToolCalls: {},
   contentSoFar: [],
   permissionRequest: null,
-  cursorQuestion: null,
-  cursorPlan: null,
   askQuestion: null,
   processLog: [],
   subagentTasks: {},
@@ -425,9 +381,7 @@ interface ChatState {
   clearStreaming: (sessionId: string) => void;
   clearAll: (sessionId: string) => void;
   setPermissionRequest: (sessionId: string, req: PermissionRequest | null) => void;
-  setCursorQuestion: (sessionId: string, q: CursorQuestion | null) => void;
   setAskQuestion: (sessionId: string, q: AskQuestion | null) => void;
-  setCursorPlan: (sessionId: string, p: CursorPlan | null) => void;
 
   /** Start the inline compaction pill — fired by ws-manager on the
    *  backend's `compaction_status` (state="starting") event. Sets the
@@ -978,14 +932,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       })),
     ),
 
-  setCursorQuestion: (sessionId, q) =>
-    set((state) => patch(state, sessionId, () => ({ cursorQuestion: q }))),
-
   setAskQuestion: (sessionId, q) =>
     set((state) => patch(state, sessionId, () => ({ askQuestion: q }))),
-
-  setCursorPlan: (sessionId, p) =>
-    set((state) => patch(state, sessionId, () => ({ cursorPlan: p }))),
 
   setContainerSetup: (sessionId, ev) =>
     set((state) =>

@@ -8,6 +8,7 @@ import { demoAct, isDemo } from "@/components/fleet/demo-fleet";
 import { useChatStore } from "@/stores/chat-store";
 import { messageSentProps } from "@/lib/product-facts";
 import { COMPACTION_MARKER, compactionOptimisticId, lastSends, loadAnalytics, type FleetTurn, type SendOrigin } from "./support";
+import { isDisplayOnlySession } from "@/lib/session-backends";
 import type { ImageBlock } from "@/types/chat";
 import { awaitConfigPatch } from "@/lib/session-config-sync";
 import { SEND_TTL_MS } from "@/services/ws-resume";
@@ -23,8 +24,12 @@ export async function send(mgr: WSManager, sessionId: string, text: string, atta
   store.ensureSession(sessionId);
   // Remember this prompt for the sign-in card's resume, and reset the
   // one-shot login guard — each fresh user message gets one auto-login try.
-  mgr.pendingLoginPrompt.set(sessionId, { text, attachments });
-  mgr.loginRetried.delete(sessionId);
+  // Not for a display-only session (another backend's): it has no sign-in
+  // card here, and its message is kept nowhere but its backend.
+  if (!isDisplayOnlySession(sessionId)) {
+    mgr.pendingLoginPrompt.set(sessionId, { text, attachments });
+    mgr.loginRetried.delete(sessionId);
+  }
 
   // PostHog signal — captures intent (not the message body). The
   // backend's `session_start` / `cost` events already cover the
@@ -34,7 +39,8 @@ export async function send(mgr: WSManager, sessionId: string, text: string, atta
   // Where it was sent (Fleet or a session), to which agent and model, and
   // in which Fleet co-pilot mode: read now, before the send changes them.
   // Only a prompt the user sends counts: not Fleet's own, nor a routine's.
-  if (origin === "user") {
+  // Nothing at all for a display-only session (another backend's).
+  if (origin === "user" && !isDisplayOnlySession(sessionId)) {
     const sentProps = messageSentProps(sessionId, text, attachments?.length ?? 0);
     void loadAnalytics().then(({ capture }) => {
       capture("message_sent", sentProps);
@@ -131,13 +137,15 @@ export async function send(mgr: WSManager, sessionId: string, text: string, atta
     lastSends.delete(sessionId);
     mgr.confirmed(sessionId, commandId);
     useChatStore.getState().clearStreaming(sessionId);
-    void loadAnalytics().then(({ capture }) => {
-      // The error's class only: its message can carry paths or tokens.
-      capture("message_error", {
-        session_id_short: sessionId.slice(0, 8),
-        error_type: errorType(err),
+    if (!isDisplayOnlySession(sessionId)) {
+      void loadAnalytics().then(({ capture }) => {
+        // The error's class only: its message can carry paths or tokens.
+        capture("message_error", {
+          session_id_short: sessionId.slice(0, 8),
+          error_type: errorType(err),
+        });
       });
-    });
+    }
     throw err;
   }
 }

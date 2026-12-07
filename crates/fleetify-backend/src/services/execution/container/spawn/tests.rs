@@ -47,29 +47,6 @@ fn container_argv_keeps_the_dash_i_that_carries_acp_stdin() {
     assert_eq!(&argv[..3], &s(&["docker", "exec", "-i"])[..]);
 }
 
-/// A host-resolved absolute path — or a Windows `.cmd` shim — does not
-/// exist inside the container. The provider spec's bare name does.
-#[test]
-fn container_argv_uses_the_in_container_binary_not_the_host_path() {
-    let t = container();
-    let args = s(&["-p", "hi"]);
-    let argv = argv_for(&req(
-        &t,
-        "cursor-cli",
-        r"C:\Users\me\.local\bin\cursor-agent.cmd",
-        &args,
-        &[],
-    ))
-    .unwrap();
-    let prog_at = argv.iter().position(|a| a == "c1").unwrap() + 1;
-    assert_eq!(argv[prog_at], "agent");
-    assert!(
-        !argv.iter().any(|a| a.contains("cursor-agent")),
-        "host shim leaked into the container argv: {argv:?}"
-    );
-    assert!(!argv.iter().any(|a| a.ends_with(".cmd")));
-}
-
 /// Local is untouched by all of this: host program verbatim, env on the
 /// Command rather than in the argv, no docker anywhere.
 #[test]
@@ -174,10 +151,6 @@ fn a_windows_shim_is_spawned_directly_on_the_host() {
             r"C:\Users\me\AppData\Roaming\npm\copilot.CMD",
         ),
         ("opencode", r"C:\Users\me\AppData\Roaming\npm\opencode.cmd"),
-        (
-            "cursor-cli",
-            r"C:\Users\me\AppData\Local\cursor-agent\cursor-agent.cmd",
-        ),
     ] {
         let args = s(&["acp", r#"--model=a"&b&""#]);
         let argv = argv_for(&req(&t, provider, shim, &args, &[])).unwrap();
@@ -210,27 +183,6 @@ async fn a_windows_shim_gets_its_arguments_intact() {
         "the argument didn't arrive whole: {stdout}"
     );
     assert!(stdout.contains("ARG="), "{stdout}");
-}
-
-/// …and must NOT inside one. `cmd /C` would try to run Windows' shell in
-/// a Linux container; the bridges that built the shim themselves leaked
-/// exactly this.
-#[test]
-fn a_windows_shim_never_leaks_into_the_container_argv() {
-    let t = container();
-    let args = s(&["acp"]);
-    let argv = argv_for(&req(
-        &t,
-        "cursor-cli",
-        r"C:\Users\me\AppData\Local\cursor-agent\cursor-agent.cmd",
-        &args,
-        &[],
-    ))
-    .unwrap();
-    assert!(!argv.iter().any(|a| a == "cmd" || a == "/C"), "{argv:?}");
-    let id_at = argv.iter().position(|a| a == "c1").unwrap();
-    assert_eq!(argv[id_at + 1], "agent");
-    assert_eq!(argv[id_at + 2], "acp");
 }
 
 /// A real executable is spawned directly on either side.

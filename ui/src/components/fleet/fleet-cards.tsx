@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
-  Bot, Check, ChevronRight, Circle, FileText, GitFork, Globe, ListChecks, Pin,
+  Bot, ChevronRight, FileText, GitFork, Globe, ListChecks, Pin,
   RotateCcw, Pencil, Search, Square, SquareTerminal, Wrench, type LucideIcon,
 } from "lucide-react";
 import { useChatStore, type ProcessEvent, type SessionChatState, type SubagentTask } from "@/stores/chat-store";
@@ -162,7 +162,7 @@ export function logOf(cs: SessionChatState | undefined): ProcessEvent[] {
   fromHistory.set(cs.messages, out);
   return out;
 }
-export const hasPending = (cs: SessionChatState | undefined) => !!(cs?.permissionRequest || cs?.askQuestion || cs?.cursorQuestion || cs?.cursorPlan);
+export const hasPending = (cs: SessionChatState | undefined) => !!(cs?.permissionRequest || cs?.askQuestion);
 export { kfmt };
 /** A live span: 8s, 1:24, 12m, 3h. */
 export const clock = (ms: number) => {
@@ -202,13 +202,6 @@ const TOOL_VERB: Record<string, string> = {
 export function Decision({ session, cs }: { session: Session; cs: SessionChatState | undefined }) {
   const perm = cs?.permissionRequest ?? null;
   const ask = cs?.askQuestion ?? null;
-  const cq = cs?.cursorQuestion ?? null;
-  const plan = cs?.cursorPlan ?? null;
-  const [picked, setPicked] = useState<Record<number, string[]>>({});
-  const pick = (qi: number, label: string, multi: boolean) => setPicked(p => {
-    const cur = p[qi] ?? [];
-    return { ...p, [qi]: multi ? (cur.includes(label) ? cur.filter(x => x !== label) : [...cur, label]) : [label] };
-  });
 
   if (perm) {
     return (
@@ -231,50 +224,6 @@ export function Decision({ session, cs }: { session: Session; cs: SessionChatSta
         <AskQuestionCard question={ask}
           onAnswer={(id, answers) => void wsManager.sendAskQuestionResponse(session.id, id, true, answers)}
           onSkip={id => void wsManager.sendAskQuestionResponse(session.id, id, false, [])} />
-      </div>
-    );
-  }
-
-  if (cq) {
-    const ready = cq.questions.every((_, i) => (picked[i] ?? []).length > 0);
-    return (
-      <div className="fr-block fr-block--needs">
-        <div className="fr-kicker"><b>Question</b>{cq.title && <><i>·</i><span>{cq.title}</span></>}</div>
-        {cq.questions.map((q, qi) => (
-          <div key={q.id} className="fr-q-block">
-            <p className="fr-ask">{q.prompt}</p>
-            <div className="fr-options">
-              {q.options.map(o => {
-                const on = (picked[qi] ?? []).includes(o.id);
-                return (
-                  <button key={o.id} type="button" className={`fr-option${on ? " is-on" : ""}`} onClick={e => { stop(e); pick(qi, o.id, !!q.allowMultiple); }}>
-                    <span className="fr-option-mark">{q.allowMultiple ? (on ? <Check size={10} strokeWidth={3} /> : null) : <i />}</span>
-                    <span className="fr-option-text"><b>{o.label}</b></span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-        <div className="fr-buttons">
-          <button type="button" className="fr-btn fr-btn--primary" disabled={!ready}
-            onClick={e => { stop(e); void wsManager.sendQuestionResponse(session.id, cq.id, { outcome: "answered", answers: cq.questions.map((q, i) => ({ questionId: q.id, selectedOptionIds: picked[i] ?? [] })) }); }}>Send answers</button>
-          <button type="button" className="fr-btn" onClick={e => { stop(e); void wsManager.sendQuestionResponse(session.id, cq.id, { outcome: "skipped" }); }}>Skip</button>
-        </div>
-      </div>
-    );
-  }
-
-  if (plan) {
-    return (
-      <div className="fr-block fr-block--needs">
-        <div className="fr-kicker"><b>Plan</b>{plan.name && <><i>·</i><span>{plan.name}</span></>}</div>
-        {plan.overview && <p className="fr-ask">{plan.overview}</p>}
-        {plan.todos.length > 0 && <div className="fr-plan-list">{plan.todos.slice(0, 8).map(t => <div key={t.id} className="fr-todo"><Circle size={9} /><span>{t.content}</span></div>)}</div>}
-        <div className="fr-buttons">
-          <button type="button" className="fr-btn" onClick={e => { stop(e); void wsManager.sendPlanResponse(session.id, plan.id, { outcome: "rejected" }); }}>Reject</button>
-          <button type="button" className="fr-btn fr-btn--primary" onClick={e => { stop(e); void wsManager.sendPlanResponse(session.id, plan.id, { outcome: "accepted" }); }}>Accept plan</button>
-        </div>
       </div>
     );
   }
@@ -445,9 +394,8 @@ function lineRaw(state: NodeState, cs: SessionChatState | undefined, now: number
   if (state === "needs") {
     const perm = cs?.permissionRequest;
     if (perm) return `Wants to ${perm.command ? `run ${perm.command}` : TOOL_VERB[perm.tool_name] ?? perm.tool_name.toLowerCase()}`;
-    const q = cs?.askQuestion?.questions[0]?.question ?? cs?.cursorQuestion?.questions[0]?.prompt;
+    const q = cs?.askQuestion?.questions[0]?.question;
     if (q) return q;
-    if (cs?.cursorPlan) return "Proposes a plan";
     return firstLine(lastText(cs, "assistant") ?? "") || "Waiting for your reply";
   }
   if (state === "failed") {

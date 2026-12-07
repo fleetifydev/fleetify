@@ -4,6 +4,10 @@ import { readWallpaperTint } from "@/lib/wallpaper-tint";
 
 interface SplashScreenProps {
   onDone: () => void;
+  /** While true the splash stays up, neither fading out nor calling
+   *  `onDone`: the start is still loading (the model lists) and moves on by
+   *  itself once it has. */
+  hold?: boolean;
 }
 
 /** The longest the splash waits for the page to be ready before it hands over anyway, ms. */
@@ -15,8 +19,10 @@ const READY_CAP_MS = 700;
  * screen's (`WelcomeScreen intro`): one element, one timeline, so nothing is handed from one screen to
  * another mid-movement and nothing can hitch at a seam. The whole surface is a drag region.
  */
-export function SplashScreen({ onDone }: SplashScreenProps) {
+export function SplashScreen({ onDone, hold = false }: SplashScreenProps) {
   useEffect(() => {
+    // held: the start moves on by itself once the model lists are in
+    if (hold) return;
     let alive = true, raf = 0, done = false;
     const handOver = () => {
       if (!alive || done) return;
@@ -31,7 +37,7 @@ export function SplashScreen({ onDone }: SplashScreenProps) {
     void Promise.all([fonts?.ready, fonts?.load(`700 ${LAUNCH_LOCKUP.word}px "Geist Variable"`), readWallpaperTint()].map(f => f?.catch(() => undefined)))
       .then(handOver);
     return () => { alive = false; clearTimeout(cap); cancelAnimationFrame(raf); };
-  }, [onDone]);
+  }, [onDone, hold]);
 
   return <div className="drag-region" style={{ height: "100vh", width: "100vw", background: "transparent" }} />;
 }

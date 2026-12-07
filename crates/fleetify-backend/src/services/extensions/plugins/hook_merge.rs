@@ -1,8 +1,9 @@
-//! Reversible lifecycle-hook merging for the four merge-strategy providers:
-//! Claude (`settings.json`), Cursor (`hooks.json`), Antigravity/agy
+//! Reversible lifecycle-hook merging for the merge-strategy providers:
+//! Claude and Codex (`settings.json` / `hooks.json`), Antigravity/agy
 //! (`~/.gemini/config/hooks.json`, named-group), and Kimi (`config.toml`,
 //! `[[hooks]]`). Formats are verified against each vendor's docs (see the
-//! design spec §6.2).
+//! design spec §6.2). The retired Cursor CLI's `.cursor/hooks.json` is only
+//! ever reverted: see [`unmerge_cursor`].
 //!
 //! Reversal is **out-of-band**: a merge returns a [`HookMergeRecord`] (stored
 //! on the library item), and removal re-reads the config and deletes the
@@ -67,7 +68,6 @@ pub fn materialize_hook_item_at(
     };
     match provider {
         "claude-code" | "codex-cli" => merge_claude(&file, hook)?,
-        "cursor-cli" => merge_cursor(&file, hook)?,
         "antigravity-cli" => merge_agy(&file, hook)?,
         "kimi-code" => merge_kimi(&file, hook)?,
         _ => return Ok(None),
@@ -89,9 +89,9 @@ pub fn unmaterialize_hook(rec: &HookMergeRecord) -> Result<()> {
     }
     match rec.provider.as_str() {
         "claude-code" | "codex-cli" => unmerge_claude(file, rec),
-        "cursor-cli" => unmerge_cursor(file, rec),
         "antigravity-cli" => unmerge_agy(file, rec),
         "kimi-code" => unmerge_kimi(file, rec),
+        "cursor-cli" => unmerge_cursor(file, rec),
         _ => Ok(()),
     }
 }
@@ -205,58 +205,51 @@ fn unmerge_claude(file: &Path, rec: &HookMergeRecord) -> Result<()> {
     write_json(file, &root)
 }
 
-// ── Cursor: hooks.json → {"version":1,"hooks":{"<camelEvent>":[{command,matcher?}]}} ──
+// ── Cursor (retired), revert only: .cursor/hooks.json →
+//    {"version":1,"hooks":{"<camelEvent>":[{command,matcher?}]}} ──
 
-fn to_camel(event: &str) -> String {
-    let mut c = event.chars();
-    match c.next() {
-        Some(f) => f.to_ascii_lowercase().to_string() + c.as_str(),
-        None => String::new(),
-    }
-}
-
-fn merge_cursor(file: &Path, h: &NormalizedHook) -> Result<()> {
-    let mut root = read_json(file)?;
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("hooks.json is not an object"))?;
-    obj.entry("version".to_string()).or_insert_with(|| json!(1));
-    let hooks = obj
-        .entry("hooks".to_string())
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("`hooks` is not an object"))?;
-    let event = to_camel(h.event);
-    let arr = array_at(hooks, &event)?;
-    let already = arr
-        .iter()
-        .any(|e| e.get("command").and_then(|c| c.as_str()) == Some(h.command));
-    if already {
-        return Ok(());
-    }
-    let mut entry = serde_json::Map::new();
-    entry.insert("command".into(), json!(h.command));
-    if let Some(m) = h.matcher {
-        entry.insert("matcher".into(), json!(m));
-    }
-    arr.push(Value::Object(entry));
-    write_json(file, &root)
-}
-
+/// Take out a hook Fleetify merged for the retired Cursor CLI. Nothing writes
+/// Cursor hooks any more, but a Library item made before records the entry it
+/// merged into a `.cursor/hooks.json`, the user's home or a project's, and
+/// deleting the item is meant to stop it. Only that entry goes (event,
+/// command and matcher alike); the rest of the file is left as it is, and the
+/// file itself stays. A record that names any other file is skipped.
 fn unmerge_cursor(file: &Path, rec: &HookMergeRecord) -> Result<()> {
+    let in_cursor_dir = file.file_name().is_some_and(|n| n == "hooks.json")
+        && file
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == ".cursor");
+    if !in_cursor_dir {
+        return Ok(());
+    }
     let mut root = read_json(file)?;
-    let Some(obj) = root.as_object_mut() else {
+    let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
         return Ok(());
     };
-    let Some(hooks) = obj.get_mut("hooks").and_then(|h| h.as_object_mut()) else {
+    // Cursor's events are camelCase (`preToolUse`); a legacy record holds the
+    // canonical `PreToolUse`.
+    let mut chars = rec.event.chars();
+    let event = match chars.next() {
+        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
+        None => return Ok(()),
+    };
+    let Some(arr) = hooks.get_mut(&event).and_then(Value::as_array_mut) else {
         return Ok(());
     };
-    let event = to_camel(&rec.event);
-    if let Some(arr) = hooks.get_mut(&event).and_then(|a| a.as_array_mut()) {
-        arr.retain(|e| e.get("command").and_then(|c| c.as_str()) != Some(rec.command.as_str()));
-        if arr.is_empty() {
-            hooks.remove(&event);
-        }
+    let before = arr.len();
+    arr.retain(|e| {
+        !(e.get("command").and_then(Value::as_str) == Some(rec.command.as_str())
+            && matcher_eq(
+                e.get("matcher").and_then(Value::as_str),
+                rec.matcher.as_deref(),
+            ))
+    });
+    if arr.len() == before {
+        return Ok(());
+    }
+    if arr.is_empty() {
+        hooks.remove(&event);
     }
     write_json(file, &root)
 }

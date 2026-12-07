@@ -7,6 +7,7 @@ import type { WSServerMessage } from "@/types/chat";
 import { useAppStore } from "@/stores/app-store";
 import { useUsageStore } from "@/stores/usage-store";
 import { useChatStore } from "@/stores/chat-store";
+import { sessionCapabilities } from "@/lib/session-backends";
 
 /** The chat store's state, as `handleEvent` reads it once per frame. */
 type ChatStore = ReturnType<typeof useChatStore.getState>;
@@ -21,8 +22,9 @@ export function onSubagentStart(_mgr: WSManager, sessionId: string, data: Extrac
     taskType: data.task_type ? String(data.task_type) : null,
     kind: data.kind ? String(data.kind) : null,
   });
-  // a command the agent left running shows in Tasks; it does not open panes
-  if (data.kind !== "local_bash" && sessionId === useAppStore.getState().activeSessionId) {
+  // a command the agent left running shows in Tasks; it does not open panes.
+  // Its panes open only for a session that has them.
+  if (data.kind !== "local_bash" && sessionId === useAppStore.getState().activeSessionId && sessionCapabilities(sessionId).files) {
     try {
       useAppStore.getState().addWorkspaceView("tasks");
       useAppStore.getState().addWorkspaceView("process");

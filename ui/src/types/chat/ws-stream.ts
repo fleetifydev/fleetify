@@ -104,6 +104,9 @@ export interface WSStatus {
 export interface WSError {
   type: "error";
   error: string;
+  /** The command that failed, when the error is about one: another
+   *  backend's session couldn't carry it out. */
+  command_id?: string;
 }
 
 export interface WSAuthRequired {

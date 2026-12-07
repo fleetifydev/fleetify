@@ -86,6 +86,20 @@ function apply(tint: string | null | undefined): void {
   }
 }
 
+/** Each read of the colour, and each change the shell sends, takes the next
+ *  number, and goes on only if nothing later is on already: a read that comes
+ *  back after a newer read or change can't put an older colour back. Shared
+ *  by the splash's read and the backdrop's. */
+let asked = 0;
+let shown = 0;
+
+/** `tint` on as answer `n`, unless a later answer is on already. */
+function applyLatest(n: number, tint: string | null | undefined): void {
+  if (n <= shown) return;
+  shown = n;
+  apply(tint);
+}
+
 /** Puts the current colour on, and follows its changes until the returned
  *  function is called. */
 export function followWallpaperTint(): () => void {
@@ -93,10 +107,11 @@ export function followWallpaperTint(): () => void {
   if (!bridge?.wallpaperTint) return () => {};
   let alive = true;
   const read = () => {
-    void bridge.wallpaperTint?.().then((t) => { if (alive) apply(t); }).catch(() => undefined);
+    const n = ++asked;
+    void bridge.wallpaperTint?.().then((t) => { if (alive) applyLatest(n, t); }).catch(() => undefined);
   };
   read();
-  const stop = bridge.onWallpaperTint?.((t) => { if (alive) apply(t); });
+  const stop = bridge.onWallpaperTint?.((t) => { if (alive) applyLatest(++asked, t); });
   // a switch between light and dark mode can change which picture a dynamic
   // desktop picture shows: ask again then (an event, not a poll)
   const scheme = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -112,5 +127,6 @@ export function followWallpaperTint(): () => void {
 export function readWallpaperTint(): Promise<void> {
   const read = typeof window !== "undefined" ? window.fleetify?.wallpaperTint : undefined;
   if (!read) return Promise.resolve();
-  return read().then(apply).catch(() => undefined);
+  const n = ++asked;
+  return read().then((t) => applyLatest(n, t)).catch(() => undefined);
 }

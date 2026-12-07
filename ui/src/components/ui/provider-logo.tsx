@@ -1,5 +1,6 @@
 /* ── Official AI Provider Logos ── */
 
+import { useId } from "react";
 import { useThemeStore } from "@/stores/theme-store";
 
 // CLI-agent brand marks bundled as SVG files (lobehub / homarr-labs) and
@@ -24,8 +25,8 @@ import kimiIcon from "./agent-icons/kimi.svg";
 // via the self-coloured inline OpenAILogo (its thin white-glyph PNG washed
 // out at small sizes). Antigravity ships the official lobehub colour mark
 // (antigravity.svg == @lobehub/icons-static-svg antigravity-color.svg) —
-// used at normal/large sizes, but its 22-blur mask collapses at the picker's
-// ~12px, so the crisp inline AgyLogo is used below the size threshold.
+// used at normal/large sizes; below the size threshold AgyLogo draws the same
+// arch crisp, since the blurred colour mask turns blocky at the picker's ~12px.
 import antigravityColorIcon from "./agent-icons/antigravity.svg";
 import higgsfieldIcon from "./agent-icons/higgsfield.svg";
 import perplexityIcon from "./agent-icons/perplexity.svg";
@@ -204,51 +205,36 @@ export function KimiLogo({ size = 18 }: { size?: number }) {
   );
 }
 
-/* ── Antigravity (agy): orbital arc with rising mass ── */
+/* ── Antigravity: the official arch, drawn crisp for small sizes ──
+   The bundled lobehub mark paints its colours with blurred blobs under a
+   mask; WebKitGTK rasterises that filter at 1x, so at the picker's ~12px
+   (and on any 2x screen) it comes out blocky. This is the same arch path
+   with its colours as two plain gradients: green, yellow and red across
+   the top, blue rising from the legs. Each instance gets its own gradient
+   ids, so a hidden copy can't break a visible one. */
+const ANTIGRAVITY_ARCH =
+  "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z";
+
 export function AgyLogo({ size = 18 }: { size?: number }) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const across = `agy-across-${uid}`;
+  const rise = `agy-rise-${uid}`;
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" role="img" aria-label="Antigravity CLI">
-      {/* Gravity-well arc + an arrow rising through it — reads as
-          "anti-gravity" without copying Google's specific brand mark. */}
       <defs>
-        <linearGradient id="agy-grad" x1="0" y1="24" x2="24" y2="0" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#4F8AFF" />
-          <stop offset="100%" stopColor="#9D6BFF" />
+        <linearGradient id={across} x1="6" y1="0" x2="18" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#2DB45A" />
+          <stop offset="0.45" stopColor="#F9BC15" />
+          <stop offset="1" stopColor="#FC413D" />
+        </linearGradient>
+        <linearGradient id={rise} x1="0" y1="7" x2="0" y2="17" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#3186FF" stopOpacity="0" />
+          <stop offset="0.55" stopColor="#3186FF" stopOpacity="0.85" />
+          <stop offset="1" stopColor="#3186FF" />
         </linearGradient>
       </defs>
-      <path
-        d="M 3.5 16 a 9 9 0 0 1 17 0"
-        stroke="url(#agy-grad)"
-        strokeWidth="2"
-        strokeLinecap="round"
-        fill="none"
-      />
-      <path
-        d="M 12 21 L 12 6 M 8.5 9.5 L 12 6 L 15.5 9.5"
-        stroke="url(#agy-grad)"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        fill="none"
-      />
-    </svg>
-  );
-}
-
-/* ── Cursor: official brand mark from cursor.com favicon ── */
-export function CursorLogo({ size = 18 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 512 512" fill="none" role="img" aria-label="Cursor">
-      {/* Hexagonal silhouette with an inner cursor-pointer cutout —
-          the actual Cursor brand mark, sourced from cursor.com/favicon.svg.
-          Uses currentColor + evenodd so the cutout reads as a true
-          hollow against any background. */}
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        fill="currentColor"
-        d="m415.035 156.35-151.503-87.4695c-4.865-2.8094-10.868-2.8094-15.733 0l-151.4969 87.4695c-4.0897 2.362-6.6146 6.729-6.6146 11.459v176.383c0 4.73 2.5249 9.097 6.6146 11.458l151.5039 87.47c4.865 2.809 10.868 2.809 15.733 0l151.504-87.47c4.089-2.361 6.614-6.728 6.614-11.458v-176.383c0-4.73-2.525-9.097-6.614-11.459zm-9.516 18.528-146.255 253.32c-.988 1.707-3.599 1.01-3.599-.967v-165.872c0-3.314-1.771-6.379-4.644-8.044l-143.645-82.932c-1.707-.988-1.01-3.599.968-3.599h292.509c4.154 0 6.75 4.503 4.673 8.101h-.007z"
-      />
+      <path d={ANTIGRAVITY_ARCH} fill={`url(#${across})`} />
+      <path d={ANTIGRAVITY_ARCH} fill={`url(#${rise})`} />
     </svg>
   );
 }
@@ -425,7 +411,6 @@ export function ProviderLogo({ tool, size = 18 }: { tool: string; size?: number 
     case "claude":     return <ImgIcon src={claudeIcon} size={size} label="Claude Code" />;
     case "anthropic":  return <ImgIcon src={claudeIcon} size={size} label="Claude Code" />;
     case "codex-cli":  return <ThemedImgIcon light={codexLightIcon} dark={codexDarkIcon} size={size} label="Codex" />;
-    case "cursor-cli": return <CursorLogo size={size} />;
     // Ollama + Ollama Cloud (hosted sibling) share the Ollama brand mark.
     case "ollama":
     case "ollama-cloud": return <MaskIcon src={ollamaIcon} size={size} label="Ollama" />;
@@ -449,8 +434,9 @@ export function ProviderLogo({ tool, size = 18 }: { tool: string; size?: number 
     case "antigravity":
     case "antigravity-sdk":
       // Official lobehub colour mark at normal/large sizes (Settings cards,
-      // agent cards); the crisp inline AgyLogo below ~16px, where the SVG's
-      // blur mask washes out (the model-picker rail + toolbar chips).
+      // agent cards); below ~16px (the model-picker rail, toolbar chips,
+      // chat avatars) the same arch drawn crisp by AgyLogo, where the SVG's
+      // blur mask turns blocky.
       return size >= 16
         ? <ImgIcon src={antigravityColorIcon} size={size} label="Antigravity" />
         : <AgyLogo size={size} />;
@@ -472,7 +458,7 @@ export function ProviderLogo({ tool, size = 18 }: { tool: string; size?: number 
 
 export function providerName(tool: string): string {
   const names: Record<string, string> = {
-    "claude-code": "Claude Code", "codex-cli": "Codex", "cursor-cli": "Cursor",
+    "claude-code": "Claude Code", "codex-cli": "Codex",
     "grok-build": "Grok Build",
     ollama: "Ollama", "ollama-cloud": "Ollama Cloud",
     "kimi-code": "Kimi Code", "antigravity-cli": "Antigravity CLI",

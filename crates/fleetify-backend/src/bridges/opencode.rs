@@ -3,16 +3,23 @@
 //! Drives `opencode acp` (a JSON-RPC 2.0 / nd-JSON ACP server over stdio,
 //! `opencode.ai/docs/acp`). Shares the transport-agnostic [`AcpClient`] with
 //! the Gemini bridge; the differences from Gemini, all verified against a live
-//! `opencode acp 1.15.11` handshake, are:
+//! `opencode acp` of OpenCode 2.4.5, are:
 //!
-//!   * **No `authenticate` call.** OpenCode loads provider creds out-of-band
-//!     from `~/.local/share/opencode/auth.json`; its free `opencode/*` models
+//!   * **No `authenticate` call.** OpenCode 2 keeps provider credentials in
+//!     its own database (`~/.local/share/opencode/opencode.db`, into which it
+//!     imports OpenCode 1's `auth.json` once); its free `opencode/*` models
 //!     work with zero credentials, so `session/new` + `session/prompt` succeed
-//!     without an ACP-level auth step.
+//!     without an ACP-level auth step. A prompt that needs a credential
+//!     OpenCode lacks fails with ACP's `auth_required`.
+//!   * **A server of its own.** `opencode acp` starts a private OpenCode
+//!     server, never the background service OpenCode 2's other commands
+//!     share, and exits when its stdin closes.
 //!   * **Runtime model selection** via `session/set_config_option`
 //!     (`configId: "model"`) — OpenCode returns the available model list +
-//!     current model in the `session/new` result, and lets us switch at any
-//!     point. (Gemini cannot switch a live session's model.)
+//!     current model among the `session/new` result's `configOptions`, and
+//!     lets us switch at any point. (Gemini cannot switch a live session's
+//!     model.) `mode` (build, plan) and, for a model with variants, `effort`
+//!     are config options too.
 //!   * **`usage_update`** carries `{used, size, cost:{amount}}` (OpenCode's own
 //!     computed cost) rather than Gemini's `input_tokens`/`output_tokens`
 //!     shape; per-turn token counts come on the `session/prompt` response.
@@ -197,9 +204,10 @@ impl OpenCodeBridge {
             preflight,
         } = super::spawn::prepare(&self.project_path, "opencode", mount_credentials).await?;
 
-        let bin = which::which("opencode")
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "opencode".to_string());
+        // Where detection and model discovery found it too: PATH, else the
+        // dir OpenCode's installer uses, which a desktop app's PATH lacks.
+        let bin = crate::providers::cli_auth::resolve_bin("opencode", "opencode")
+            .unwrap_or_else(|| "opencode".to_string());
 
         let cwd_raw = if self.project_path.is_empty() {
             std::env::var("USERPROFILE")
@@ -215,7 +223,7 @@ impl OpenCodeBridge {
         // Multi-account isolation (no-op for the System account). OpenCode reads
         // XDG paths, which `account_env` relocates alongside HOME — host paths
         // all, so they stop at the container boundary. Inside, opencode reads
-        // its own `~/.local/share/opencode/auth.json`.
+        // its own data dir (`~/.local/share/opencode`).
         let envs: Vec<(String, String)> = if in_container {
             Vec::new()
         } else {
@@ -243,7 +251,7 @@ impl OpenCodeBridge {
         )?;
 
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
-            anyhow!("OpenCode CLI not found ({e}). Install: npm install -g opencode-ai")
+            anyhow!("OpenCode CLI not found ({e}). Install: npm install -g @opencode/cli")
         })?;
 
         let stdin = proc
@@ -365,7 +373,7 @@ impl OpenCodeBridge {
             .await;
 
         // Handshake. OpenCode needs NO `authenticate` — free models work and
-        // paid creds load from ~/.local/share/opencode/auth.json out of band.
+        // paid credentials come from OpenCode's own database, out of band.
         let client_caps = super::acp::fs_capabilities(&project);
         tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
@@ -380,7 +388,7 @@ impl OpenCodeBridge {
         // ACP. OpenCode supports stdio MCP (the ACP baseline transport);
         // `to_acp_servers` emits the right shape and `ensure_stdio_env`
         // backfills the `env` field OpenCode requires on stdio entries.
-        let mcp_map = crate::services::mcp_dispatch::build_merged_map(
+        let mcp_map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),

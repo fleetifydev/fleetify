@@ -8,7 +8,9 @@ import { LaunchLockup } from "./launch-lockup";
 import { LAUNCH, spring } from "./launch-motion";
 
 interface WelcomeScreenProps {
-  onAuth: (user: AuthUser, token: string, isNew: boolean) => void;
+  /** Awaited: the button stays busy until it settles (App loads the model
+   *  lists before the main shell). */
+  onAuth: (user: AuthUser, token: string, isNew: boolean) => void | Promise<void>;
   /** The first launch: the screen opens with the launch. Otherwise (after a sign-out, say) it simply fades
    *  in as one. */
   intro?: boolean;
@@ -21,7 +23,7 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
-const PROVIDERS = ["claude-code", "codex-cli", "cursor-cli", "ollama", "kimi-code"] as const;
+const PROVIDERS = ["claude-code", "codex-cli", "ollama", "kimi-code"] as const;
 
 /** fleetify.dev's legal pages: signing in accepts the Terms of Service, and
  *  the Privacy Policy says what the app and fleetify.dev collect. */
@@ -121,9 +123,16 @@ export function WelcomeScreen({ onAuth, intro = false, leaving = false, onLeft }
 
   // Leaving, once signed in: every part goes a touch smaller, soft and gone
   // together, the reverse of how it came in, so the next screen can come into
-  // focus in the same place. Nothing slides.
+  // focus in the same place. Nothing slides. Called off before it has gone
+  // (signed out again), the parts come back as they were, and so does the
+  // button, for the next sign-in.
   const onLeftRef = useRef(onLeft);
   useEffect(() => { onLeftRef.current = onLeft; }, [onLeft]);
+  const [wasLeaving, setWasLeaving] = useState(leaving);
+  if (leaving !== wasLeaving) {
+    setWasLeaving(leaving);
+    if (!leaving) setLoading(false);
+  }
   useEffect(() => {
     if (!leaving) return;
     const parts = [lockupRef.current, titleRef.current, lineRef.current, ctaRef.current, footRef.current].filter(
@@ -145,7 +154,8 @@ export function WelcomeScreen({ onAuth, intro = false, leaving = false, onLeft }
     void anims[0]!.finished.then(finish, finish);
     // and never wait on the animation alone: a timer hands over regardless
     const backstop = setTimeout(finish, 380);
-    return () => { done = true; clearTimeout(backstop); };
+    // the exit holds the parts gone (`fill: "forwards"`) until it is cancelled
+    return () => { done = true; clearTimeout(backstop); for (const a of anims) a.cancel(); };
   }, [leaving]);
 
   const handleSignIn = async () => {
@@ -163,9 +173,9 @@ export function WelcomeScreen({ onAuth, intro = false, leaving = false, onLeft }
         name: u.name ?? u.email?.split("@")[0] ?? "",
         email: u.email ?? "",
       };
-      // Signed in: the button stays as it is while the screen goes, rather
-      // than flicking back to "Sign in" for a moment.
-      onAuth(user, "", false);
+      // Signed in: the button stays busy while App loads the model lists
+      // and the screen goes, rather than flicking back to "Sign in".
+      await onAuth(user, "", false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
       setLoading(false);

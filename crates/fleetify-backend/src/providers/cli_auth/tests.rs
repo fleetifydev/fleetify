@@ -279,129 +279,6 @@ fn copilot_reads_its_commented_config_with_camel_case_users() {
     assert!(!fires("github-copilot", &ctx(t.path(), &[])));
 }
 
-/// A JWT whose payload expires `secs` from now. Nothing here checks the
-/// signature, so it's a placeholder. (macOS keeps Cursor's tokens in the
-/// keychain, so its tests read none.)
-#[cfg(not(target_os = "macos"))]
-fn jwt_expiring_in(secs: i64) -> String {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    let payload = URL_SAFE_NO_PAD.encode(format!(r#"{{"sub":"u1","exp":{}}}"#, now + secs));
-    format!("eyJhbGciOiJIUzI1NiJ9.{payload}.sig")
-}
-
-/// Where Cursor CLI writes its tokens under `home` (no env overrides).
-#[cfg(windows)]
-fn cursor_token_file(home: &Path) -> PathBuf {
-    home.join("AppData/Roaming/Cursor/auth.json")
-}
-#[cfg(all(unix, not(target_os = "macos")))]
-fn cursor_token_file(home: &Path) -> PathBuf {
-    home.join(".config/cursor/auth.json")
-}
-
-#[test]
-fn cursor_profile_cache_is_not_a_login() {
-    // What an expired session leaves behind: the profile Cursor caches in
-    // cli-config.json outlives the tokens it describes.
-    let t = tempfile::tempdir().unwrap();
-    write(
-        &t.path().join(".cursor/cli-config.json"),
-        r#"{"authInfo":{"email":"a@b.c","displayName":"A","userId":1,"authId":"x"}}"#,
-    );
-    TEST_OS_CREDENTIALS.with(|c| *c.borrow_mut() = Some(vec![]));
-    assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
-    TEST_OS_CREDENTIALS.with(|c| *c.borrow_mut() = None);
-}
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn cursor_needs_an_access_token_that_has_not_expired() {
-    let t = tempfile::tempdir().unwrap();
-    let file = cursor_token_file(t.path());
-    let tokens = |access: &str| format!(r#"{{"accessToken":"{access}","refreshToken":"r"}}"#);
-
-    write(&file, &tokens(&jwt_expiring_in(3600)));
-    assert!(fires("cursor-cli", &ctx(t.path(), &[])));
-
-    // Both tokens past their expiry, as on the machine that reported this.
-    write(&file, &tokens(&jwt_expiring_in(-60)));
-    assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
-
-    // Cursor already refuses a token with under five minutes left.
-    write(&file, &tokens(&jwt_expiring_in(120)));
-    assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
-
-    // Without a refresh token Cursor counts itself signed out.
-    write(
-        &file,
-        &format!(r#"{{"accessToken":"{}"}}"#, jwt_expiring_in(3600)),
-    );
-    assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
-
-    // A token that isn't a JWT has no expiry to trust.
-    write(&file, &tokens("opaque-token"));
-    assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
-}
-
-#[cfg(windows)]
-#[test]
-fn cursor_tokens_follow_appdata() {
-    let t = tempfile::tempdir().unwrap();
-    let roaming = t.path().join("Roaming");
-    write(
-        &roaming.join("Cursor/auth.json"),
-        &format!(
-            r#"{{"accessToken":"{}","refreshToken":"r"}}"#,
-            jwt_expiring_in(3600)
-        ),
-    );
-    let appdata = roaming.to_string_lossy().into_owned();
-    assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
-    assert!(fires(
-        "cursor-cli",
-        &ctx(t.path(), &[("APPDATA", &appdata)])
-    ));
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-#[test]
-fn cursor_tokens_follow_xdg_config_home() {
-    let t = tempfile::tempdir().unwrap();
-    let xdg = t.path().join("cfg");
-    write(
-        &xdg.join("cursor/auth.json"),
-        &format!(
-            r#"{{"accessToken":"{}","refreshToken":"r"}}"#,
-            jwt_expiring_in(3600)
-        ),
-    );
-    let xdg = xdg.to_string_lossy().into_owned();
-    assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
-    assert!(fires(
-        "cursor-cli",
-        &ctx(t.path(), &[("XDG_CONFIG_HOME", &xdg)])
-    ));
-}
-
-/// macOS keeps the tokens in the login keychain, where reading the
-/// secret (and so its expiry) could prompt: the item's presence counts.
-#[cfg(target_os = "macos")]
-#[test]
-fn cursor_keychain_tokens_count_on_macos() {
-    let t = tempfile::tempdir().unwrap();
-    TEST_OS_CREDENTIALS.with(|c| *c.borrow_mut() = Some(vec![]));
-    assert!(!fires("cursor-cli", &ctx(t.path(), &[])));
-    TEST_OS_CREDENTIALS.with(|c| {
-        *c.borrow_mut() = Some(vec![("cursor-access-token".into(), "cursor-user".into())])
-    });
-    assert!(fires("cursor-cli", &ctx(t.path(), &[])));
-    TEST_OS_CREDENTIALS.with(|c| *c.borrow_mut() = None);
-}
-
 #[test]
 fn grok_auth_json_counts_after_grok_login() {
     let t = tempfile::tempdir().unwrap();
@@ -919,10 +796,10 @@ fn a_login_that_rewrites_the_credentials_lifts_the_refusal() {
 fn the_agent_working_again_lifts_the_refusal() {
     let t = tempfile::tempdir().unwrap();
     let c = ctx(t.path(), &[]);
-    note_sign_in_rejected("cursor-cli");
-    assert!(sign_in_rejected(spec("cursor-cli"), &c));
-    note_signed_in("cursor-cli");
-    assert!(!sign_in_rejected(spec("cursor-cli"), &c));
+    note_sign_in_rejected("grok-build");
+    assert!(sign_in_rejected(spec("grok-build"), &c));
+    note_signed_in("grok-build");
+    assert!(!sign_in_rejected(spec("grok-build"), &c));
 }
 
 #[test]
@@ -940,24 +817,6 @@ fn a_new_fleetify_key_lifts_the_refusal() {
     save("AIza-new");
     assert!(!sign_in_rejected(spec("antigravity-sdk"), &c));
     TEST_FLEETIFY_KEYS.with(|k| *k.borrow_mut() = None);
-}
-
-#[test]
-fn a_cursor_login_shows_through_its_profile_cache() {
-    // On macOS the tokens are keychain items, so the profile cache that
-    // `cursor-agent login` rewrites is the file showing a new sign-in.
-    let t = tempfile::tempdir().unwrap();
-    let profile = t.path().join(".cursor/cli-config.json");
-    write(&profile, r#"{"authInfo":{"email":"a@b.c"}}"#);
-    set_mtime(&profile, hour_ago());
-    let c = ctx(t.path(), &[]);
-    note_sign_in_rejected("cursor-cli");
-    assert!(sign_in_rejected(spec("cursor-cli"), &c));
-    set_mtime(
-        &profile,
-        std::time::SystemTime::now() + Duration::from_secs(5),
-    );
-    assert!(!sign_in_rejected(spec("cursor-cli"), &c));
 }
 
 #[tokio::test]

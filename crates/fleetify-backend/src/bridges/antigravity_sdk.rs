@@ -372,7 +372,7 @@ impl AntigravitySdkBridge {
         // Merge fleet builtins + user registry for THIS session, then
         // render to the SDK's transport-tagged server list. Computed here
         // (sync registry read) and moved into the spawn task below.
-        let mcp_map = crate::services::mcp_dispatch::build_merged_map(
+        let mcp_map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),

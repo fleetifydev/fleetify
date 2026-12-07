@@ -1,10 +1,11 @@
 //! Grok Build CLI bridge over the Agent Client Protocol (ACP).
 //!
 //! Drives `grok agent stdio` (xAI's Grok Build CLI, a JSON-RPC 2.0 / nd-JSON
-//! ACP server over stdio). Forked from the Cursor bridge — Grok's ACP surface
-//! is near-identical (`protocolVersion: 1`, `loadSession: true`, the same
-//! `session/update` dialect), verified against a live `grok agent stdio`
-//! handshake (grok `v0.2.56`). Three deltas from the Cursor template:
+//! ACP server over stdio). One of the hand-forked ACP bridges that share
+//! `acp::forks` (like OpenCode's) — Grok's ACP surface is the common one
+//! (`protocolVersion: 1`, `loadSession: true`, the same `session/update`
+//! dialect), verified against a live `grok agent stdio` handshake (grok
+//! `v0.2.56`). Three things set it apart:
 //!
 //!   * **Auth = `XAI_API_KEY` env injection, no `authenticate`.** Grok's ACP
 //!     `authenticate` is non-functional; `session/new` errors `-32000
@@ -19,7 +20,8 @@
 //!
 //! Binary resolution ([`resolve_grok_bin`]) prefers `~/.local/bin/grok` (grok's
 //! installer target, which may be off a GUI PATH), falling back to PATH.
-//! Runtime model selection + session resume mirror the Cursor bridge.
+//! Runtime model selection (`session/set_config_option`) and session resume
+//! (`session/load`) work as in the other forked ACP bridges.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -83,7 +85,9 @@ fn enrich_grok_prompt_error(formatted: &str) -> String {
 /// discovery endpoint to populate the picker before any chat session has
 /// cold-started. `availableModels` is empty until the key is present + valid;
 /// the caller then falls back to the static catalog entries (`GROK_MODELS`).
-pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
+/// `key` is the saved Grok key (`keys::get_key("grok")`), read by the caller,
+/// which notes a sign-in refusal against the key Grok was actually given.
+pub async fn list_models(project_path: &str, key: Option<String>) -> Result<Vec<ModelInfo>> {
     let bin = resolve_grok_bin().ok_or_else(|| anyhow!("grok not found"))?;
     let cwd_raw = if project_path.is_empty() {
         std::env::var("USERPROFILE")
@@ -106,7 +110,7 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
         .kill_on_drop(true);
     // Auth: grok needs XAI_API_KEY on the process env; its ACP `authenticate`
     // is non-functional and `session/new` 401s without the key.
-    if let Some(key) = crate::providers::keys::get_key("grok") {
+    if let Some(key) = key {
         cmd.env("XAI_API_KEY", key);
     }
 
@@ -131,8 +135,37 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
         )
         .await;
     super::end_process_tree(&mut proc).await;
-    let (_current, models) = parse_session_models(&result?);
+    let result = result?;
+    if let Some(sid) = result.get("sessionId").and_then(|v| v.as_str()) {
+        forget_probe_session(&bin, sid).await;
+    }
+    let (_current, models) = parse_session_models(&result);
     Ok(models)
+}
+
+/// Delete the empty session a model probe's `session/new` saved. Grok keeps
+/// every session it opens under `~/.grok/sessions/<cwd>/`, so each probe
+/// (now one at every start, see `prewarm_agent_models`) would leave an
+/// untitled, message-less entry in the user's Grok history. Best effort.
+async fn forget_probe_session(bin: &str, session_id: &str) {
+    // An id Grok itself returned; checked so it can't pass as a flag.
+    if uuid::Uuid::parse_str(session_id).is_err() {
+        return;
+    }
+    let mut cmd = tokio_command(bin);
+    cmd.args(["sessions", "delete", session_id])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(std::time::Duration::from_secs(15), cmd.status()).await {
+        Ok(Ok(status)) if status.success() => {}
+        Ok(Ok(status)) => {
+            tracing::debug!(%status, "grok: couldn't delete the model probe's session")
+        }
+        Ok(Err(e)) => tracing::debug!("grok: couldn't run `sessions delete`: {e}"),
+        Err(_) => tracing::debug!("grok: `sessions delete` timed out"),
+    }
 }
 
 /// Returns `true` when `mode` means "auto-allow all tool calls" for the Grok
@@ -481,7 +514,7 @@ impl GrokCliBridge {
         // Grok accepts ONLY http/sse MCP servers — `grok_acceptable_mcp` drops
         // every stdio entry (one with a `command`). We do NOT backfill stdio
         // `env` (grok rejects that with `-32602 Invalid params`).
-        let mcp_map = crate::services::mcp_dispatch::build_merged_map(
+        let mcp_map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),

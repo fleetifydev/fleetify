@@ -24,25 +24,6 @@ pub(super) const CLAUDE_MODES: &[PermMode] = &[
         rank: PermissionRank::Auto,
     },
 ];
-// The bridge auto-allows every tool in `agent` (`cursor_is_bypass`), and keeps
-// `ask` on Cursor's agent mode behind the approval dialog.
-pub(super) const CURSOR_MODES: &[PermMode] = &[
-    PermMode {
-        id: "agent",
-        label: "Agent",
-        rank: PermissionRank::Auto,
-    },
-    PermMode {
-        id: "plan",
-        label: "Plan",
-        rank: PermissionRank::ReadOnly,
-    },
-    PermMode {
-        id: "ask",
-        label: "Ask (read-only)",
-        rank: PermissionRank::Ask,
-    },
-];
 // Grok Build's ACP permission tiers. Mirrors the Claude four — grok's bridge
 // maps these onto its `--permission-mode` surface (plan → ACP `plan` mode;
 // bypassPermissions/dontAsk/agent auto-allow via `grok_is_bypass`). The bridge
@@ -235,10 +216,6 @@ pub fn permission_capability(provider_id: &str) -> PermissionCapability {
         "antigravity-sdk" => PermissionCapability::Modes {
             modes: ANTIGRAVITY_MODES,
             sandbox: Some(SANDBOX_TOGGLE),
-        },
-        "cursor-cli" => PermissionCapability::Modes {
-            modes: CURSOR_MODES,
-            sandbox: None,
         },
         "grok-build" => PermissionCapability::Modes {
             modes: GROK_MODES,

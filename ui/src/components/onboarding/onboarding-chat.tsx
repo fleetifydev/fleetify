@@ -17,6 +17,7 @@
  *     everything for you" — sequential per-provider rows with
  *     spinners that resolve to ✓ / ⚠ / ✗ status pills.
  */
+import { githubConnected } from "@/lib/github-connection";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -180,13 +181,11 @@ const PROVIDERS: ProviderDef[] = [
   // (`iex (irm https://antigravity.google/cli/install.ps1)` on Windows,
   // `curl … | bash` elsewhere). Same explicit-click contract as above.
   { id: "antigravity-cli",            label: "Antigravity CLI",   logo: "antigravity-cli",    kind: "cli", scanKey: "antigravity_cli",                       hint: "Google's terminal agent (OAuth)" },
-  // OpenCode / Cursor / GitHub Copilot — detected via the scan probe like the
-  // CLIs above. A not-installed row shows an Install button that runs the
-  // OS-appropriate installer in the background (npm for OpenCode/Copilot, the
-  // curl|bash / irm script for Cursor) and waits for the binary to land before
-  // flipping to Sign-in / Ready.
+  // OpenCode / GitHub Copilot — detected via the scan probe like the CLIs
+  // above. A not-installed row shows an Install button that runs the
+  // OS-appropriate installer in the background (npm for OpenCode/Copilot)
+  // and waits for the binary to land before flipping to Sign-in / Ready.
   { id: "opencode",       label: "OpenCode",          logo: "opencode", kind: "cli", scanKey: "opencode",                 hint: "CLI agent" },
-  { id: "cursor-cli",         label: "Cursor CLI",        logo: "cursor-cli", kind: "cli", scanKey: "cursor_cli",                     hint: "CLI agent" },
   // Grok Build — xAI's ACP agent (`grok`). Auth is out-of-band (the bridge
   // injects XAI_API_KEY); detected via the scan probe like the CLIs above.
   // Reuses the existing `grok` brand mark.
@@ -626,6 +625,7 @@ export function OnboardingChat({ user, onDone, startAt, leaving = false, onLeft 
     if ("skipped" in result) {
       setSelections((s) => ({ ...s, githubSkipped: true }));
       try { localStorage.setItem("fleet:github-auth-method", "skip"); } catch { /* private mode */ }
+      githubConnected();
       pushUser("Skip — connect later");
       await pushAssistant(
         "No problem — you can pick a connection method later. When you click **Create PR**, Fleet will ask which one to use.",
@@ -633,6 +633,8 @@ export function OnboardingChat({ user, onDone, startAt, leaving = false, onLeft 
     } else if (result.method === "cli") {
       setSelections((s) => ({ ...s, githubUsername: result.username }));
       try { localStorage.setItem("fleet:github-auth-method", "cli"); } catch { /* private mode */ }
+      // The GitHub plugin's server uses this sign-in; connected, the plugin is added.
+      githubConnected();
       pushUser(result.username ? `Use GitHub CLI (@${result.username})` : "Use GitHub CLI");
       try {
         const cfg = (await window.electronAPI?.getConfig?.()) ?? {
@@ -654,6 +656,8 @@ export function OnboardingChat({ user, onDone, startAt, leaving = false, onLeft 
       // method === "oauth"
       setSelections((s) => ({ ...s, githubUsername: result.username }));
       try { localStorage.setItem("fleet:github-auth-method", "oauth"); } catch { /* private mode */ }
+      // The GitHub plugin's server uses this sign-in; connected, the plugin is added.
+      githubConnected();
       pushUser(result.username ? `Connected as @${result.username}` : "Connected with GitHub");
       try {
         const cfg = (await window.electronAPI?.getConfig?.()) ?? {
@@ -820,7 +824,7 @@ export function OnboardingChat({ user, onDone, startAt, leaving = false, onLeft 
       }
       await pushAssistant(`Welcome aboard, ${firstName}.`);
       await pushAssistant(
-        "Fleet is a single cockpit for every AI coding agent — Claude Code, Codex, Gemini, Cursor, Kimi, OpenCode, GitHub Copilot, Antigravity, Ollama — plus 10+ API providers (OpenAI, Anthropic, Gemini, DeepSeek, Grok, and more). Shared memory, real cost control, one sidebar.",
+        "Fleet is a single cockpit for every AI coding agent — Claude Code, Codex, Gemini, Grok Build, Kimi, OpenCode, GitHub Copilot, Antigravity, Ollama — plus 10+ API providers (OpenAI, Anthropic, Gemini, DeepSeek, Grok, and more). Shared memory, real cost control, one sidebar.",
       );
       await pushAssistant(
         "Let's set you up — start with your **workspace** agents and API providers. Pick one or more and I'll verify each is installed and signed in. You can edit any of this later from **Settings**.",
@@ -1659,7 +1663,7 @@ function ScanWidget({
         let result = resolveProvider(p, scan);
 
         // The scan reads credential files, which can outlive a sign-in (an
-        // expired Grok or Cursor session stays on disk). Where the agent can
+        // expired Grok session stays on disk). Where the agent can
         // be asked, ask it before calling the row ready.
         if (result.status === "ok" && scan) {
           const checked = await scanAfterLiveSignInCheck(p.id, scan);

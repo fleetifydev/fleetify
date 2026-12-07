@@ -9,6 +9,7 @@
  */
 import { capture, pageview } from "@/lib/posthog";
 import { sessionFacts } from "@/lib/product-facts";
+import { isDisplayOnlySession } from "@/lib/session-backends";
 import { useAppStore } from "@/stores/app-store";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
@@ -49,6 +50,8 @@ export function startProductEvents(): void {
     const view = viewOf(state);
     if (view.key === last.key) return;
     last = view;
+    // A display-only session (another backend's) gets no event at all.
+    if (isDisplayOnlySession(view.sessionId)) return;
     pageview(view.path, view.path.slice("/main/".length));
     if (view.sessionId) {
       const facts = sessionFacts(view.sessionId);
@@ -75,6 +78,7 @@ export function trackModelSelected(
     previousModel: string | null;
   },
 ): void {
+  if (isDisplayOnlySession(sessionId)) return;
   const facts = sessionFacts(sessionId);
   capture("model_selected", {
     surface: facts.surface,

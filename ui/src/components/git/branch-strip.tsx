@@ -65,6 +65,10 @@ type GitContext = {
    *  Optional so partial/legacy context payloads default to "not behind". */
   baseBehind?: number;
   remoteHttpsUrl: string | null;
+  /** Set instead of the rest when the folder is no git repository (the
+   *  shell's `get_context`: "not a git repository"). A repo on a detached
+   *  HEAD, or one with no commit yet, has no branch and no error. */
+  error?: string;
 };
 
 /** Branch names that conventionally serve as the integration branch
@@ -440,9 +444,11 @@ export function isEmptyDiffBlocked(opts: {
   return opts.plus + opts.minus === 0;
 }
 
-/** PR affordances (Create PR, Review, auto-PR, PR status) require BOTH a git
- *  context AND a Fleetify GitHub connection. Without git → nothing; with git
- *  but no GitHub connection → only branches (no PR UI); with both → full. */
+/** PR affordances (Review, auto-PR, PR status) require BOTH a git context
+ *  AND a Fleetify GitHub connection. Without git → none of these; with git
+ *  but no GitHub connection → only branches (no PR UI); with both → full.
+ *  Create PR is the exception: with GitHub connected it also shows in a
+ *  folder with no git, where the click sets the repo up. */
 export function prAffordancesEnabled(githubConnected: boolean, noGit: boolean): boolean {
   return githubConnected && !noGit;
 }
@@ -678,7 +684,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   const [authFlagNonce, setAuthFlagNonce] = useState(0);
 
   // GitHub connection state. Connected when NOT explicitly disabled in
-  // Settings → Integrations AND either the Fleetify OAuth/Settings link is set
+  // the GitHub dialog AND either the Fleetify OAuth/Settings link is set
   // (the same localStorage keys the Create-PR pre-flight + AuthChoicePopover
   // write/read) OR the gh CLI is authed locally (`ghCliAuthed`, probed below).
   // When NOT connected the strip shows only branches: no PR data leaks in and
@@ -891,7 +897,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // branch (no PR can exist).
   useEffect(() => {
     setPrStatusLoaded(false);
-    // GitHub connection gate (Settings → Integrations). Without it we never
+    // GitHub connection gate (the GitHub dialog's switch). Without it we never
     // poll `gh pr status` — the strip shows only branches, no PR state leaks
     // in even if `gh` is authed independently of Settings. Mirrors the
     // openPrsList / branchOpenPr gating already keyed on githubConnected.
@@ -1038,7 +1044,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   //   2. autoPrFiredRef — per-folder one-shot, with retry-on-fail.
   //   3. ctx.plus + ctx.minus > 0 — no PR for an empty diff.
   useEffect(() => {
-    // GitHub connection gate (Settings → Integrations). Without it the strip
+    // GitHub connection gate (the GitHub dialog's switch). Without it the strip
     // shows only branches; auto-creating a PR here would surface PR
     // affordances the user never connected for (and could race a `gh` that's
     // authed independently of Settings). Mirrors showCreatePR/showReview.
@@ -1387,6 +1393,11 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   if (controlCenter) return null;
 
   const noGit = !ctx?.branch;
+  // The folder has no git repo: the shell said so. Not a context still
+  // loading (`ctx` null), and not a repo on a detached HEAD (no branch, no
+  // error), where setting a repo up would `checkout -B` the planned branch
+  // over one that may exist.
+  const noRepo = !!ctx?.error;
   // A terminal-linked session in a folder that is no git repo: there is no
   // branch to show, and Fleetify makes no repo of that folder.
   if (terminalLinked && noGit) return null;
@@ -1398,15 +1409,14 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // Show Create PR whenever we have something the dispatcher can act
   // on. Three shapes flow through:
   //   - feature branch (existing happy path)
-  //   - noGit with plannedBranch → dispatcher bootstraps + carves it
+  //   - no repo with plannedBranch → the dispatcher sets the repo up: git
+  //     init on main, a baseline commit, the planned branch carrying the
+  //     session's work, a GitHub repo when there is no remote, then the PR
   //   - on default branch with plannedBranch → dispatcher carves
   // Without plannedBranch the bootstrap states can't pick a target
-  // branch, so we fall back to hiding the button.
-  // Create PR requires an actual git repo: a non-git session folder shows no
-  // Create PR at all (carving a repo from nothing is out of scope). With a
-  // repo it shows on feature branches, and on the default branch only when a
-  // plannedBranch will be carved.
-  const showCreatePR = prAffordancesEnabled(githubConnected, noGit) && (!onDefaultBranch || !!plannedBranch);
+  // branch, so we fall back to hiding the button. Nor is it shown while
+  // the context loads, or on a detached HEAD (`noRepo`).
+  const showCreatePR = githubConnected && (noGit ? noRepo && !!plannedBranch : (!onDefaultBranch || !!plannedBranch));
   // ── Empty-diff gating ──
   // `ctx.plus/minus` already refresh on the 5s git-context poll, so
   // this costs nothing extra. Bootstrap shapes (no git yet, or on the
@@ -1762,7 +1772,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       glog("ui", "executeCreatePR.bail", { reason: !folder ? "no-folder" : "already-creating" });
       return;
     }
-    const isBootstrap = noGit || (onDefaultBranch && !!plannedBranch);
+    const isBootstrap = noRepo || (onDefaultBranch && !!plannedBranch);
     if (isBootstrap && !plannedBranch) {
       glog("ui", "executeCreatePR.bail", { reason: "bootstrap-without-planned-branch" });
       return;
@@ -1928,6 +1938,15 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       });
       glog("ui", "executeCreatePR.result", { ok: r.ok, code: r.ok ? undefined : r.code, prNumber: r.ok ? r.prNumber : null, existed: r.ok ? !!r.existed : null });
       if (r.ok) {
+        // The folder just became a repo on the planned branch, or moved to
+        // it: read its context now rather than at the next poll, so the new
+        // PR reads as this branch's own at once (Merge's cleanup keys on it).
+        if (isBootstrap) {
+          const api = (window as unknown as { electronAPI?: {
+            getGitContext?: (f: string) => Promise<GitContext>;
+          } }).electronAPI;
+          api?.getGitContext?.(folder).then(c => setCtx(c ?? null)).catch(() => {});
+        }
         // Optimistic Merge UI — flip the strip from "Create PR" to
         // "Open + Merge" the instant the backend returns, instead of
         // waiting for the prStatus round-trip (~200-500ms gh hop).
@@ -1942,7 +1961,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             mergeable: "UNKNOWN",
             isDraft: false,
             baseRefName: ctx?.baseBranch ?? "main",
-            headRefName: ctx?.branch ?? "",
+            headRefName: branch,
             checks: { passing: 0, failing: 0, pending: 0, total: 0 },
             commentsCount: 0,
           });
@@ -1954,7 +1973,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
           usePrStore.getState().upsert({
             number: r.prNumber,
             state: "OPEN",
-            headRefName: ctx?.branch ?? "",
+            headRefName: branch,
             isDraft: false,
             mergeable: "UNKNOWN",
             title: sessionTitle ?? undefined,
@@ -2023,6 +2042,12 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     // the last merge left this flag set (suppressing the stale
     // MERGED PR), clear it so the new round's OPEN PR can appear.
     postMergeCleanedRef.current = false;
+    // A folder with no git repo yet has nothing to scan: Create PR sets the
+    // repo up, and the scan would only report that it isn't one.
+    if (noRepo) {
+      await executeCreatePR();
+      return;
+    }
     try {
       glog("ui", "submitCreatePR.preflight", { folder });
       const pf = await git.preflightCheck(folder);
@@ -2167,8 +2192,10 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
           {/* Dropdown caret — quiet, directly after the link (no divider /
               no pill, just a small chevron the same blue). Disabled in
               lockstep with the main Create PR action: a clickable menu
-              next to a dead button read as a bug. */}
-          <button
+              next to a dead button read as a bug. Not shown before the
+              folder has a git repo: its custom-title and draft dialogs
+              need one, and only the main action sets one up. */}
+          {!noGit && <button
             onClick={createDisabled ? undefined : () => { setConfirmCreate(false); setCreateMenuOpen(o => !o); }}
             disabled={createDisabled}
             onMouseDown={e => e.preventDefault()}
@@ -2187,7 +2214,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               transform: createMenuOpen ? "rotate(180deg)" : "none",
               transition: "transform 0.15s",
             }} />
-          </button>
+          </button>}
         </div>
 
         {/* Confirm card — what Create PR is about to do, before it does it. */}
@@ -2224,6 +2251,11 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
                   <div style={{ fontFamily: "var(--font-mono)" }}>
                     <span style={{ color: "rgb(87,171,90)" }}>+{ctx.plus}</span>{" "}
                     <span style={{ color: "rgb(229,83,75)" }}>−{ctx.minus}</span>
+                  </div>
+                )}
+                {noRepo && (
+                  <div style={{ marginTop: 2 }}>
+                    This folder has no git repository yet. Fleetify creates one: main with a first commit, and {head ?? "a new branch"} with the session's work. Without a remote, it also creates a private repository on your GitHub account.
                   </div>
                 )}
                 <div style={{ marginTop: 2 }}>

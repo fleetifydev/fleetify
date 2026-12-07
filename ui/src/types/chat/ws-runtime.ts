@@ -59,7 +59,8 @@ export interface WSCommandAccepted {
 }
 
 /** A command was refused: `expired`, `stale_owner`, `unknown_prompt`,
- *  `digest_mismatch` or `not_ready`. */
+ *  `digest_mismatch` or `not_ready`; for another backend's session also
+ *  `unsupported`, when the session doesn't take that command. */
 export interface WSCommandRejected {
   type: "command_rejected";
   session_id: string;
@@ -80,6 +81,13 @@ export interface WSPromptResolved {
   type: "prompt_resolved";
   session_id: string;
   id: string | null;
+}
+
+/** The subscription to a session ended: nothing more of it comes until the
+ *  window subscribes again. Sent when another backend's frames end. */
+export interface WSSubscriptionEnded {
+  type: "subscription_ended";
+  session_id: string;
 }
 
 /** The session's state in the runtime changed. */

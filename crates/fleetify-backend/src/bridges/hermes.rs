@@ -32,7 +32,7 @@ const INIT_TIMEOUT_SECS: u64 = 30;
 /// Discover the models Hermes offers WITHOUT starting a full chat — backs the
 /// toolbar's `GET /agents/hermes/models` so the picker shows Hermes' real
 /// per-provider list before any session has cold-started (parity with the
-/// Cursor probe). Hermes only reports its model list in the `session/new`
+/// OpenCode probe). Hermes only reports its model list in the `session/new`
 /// result (`_build_model_state` → curated models for the active provider), so
 /// we spawn a transient `hermes acp`, run the handshake, read the list out of a
 /// throwaway `session/new`, then drop the process. Both calls are timeout-
@@ -615,7 +615,7 @@ impl HermesBridge {
         // ACP. Hermes supports stdio MCP (the ACP baseline transport);
         // `to_acp_servers` emits the right shape and `ensure_stdio_env`
         // backfills the `env` field Hermes requires on stdio entries.
-        let mcp_map = crate::services::mcp_dispatch::build_merged_map(
+        let mcp_map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),

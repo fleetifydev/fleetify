@@ -163,7 +163,6 @@ describe("UnifiedModelPicker", () => {
     const cliGroups: PickerGroup[] = [
       { id: "claude-code", label: "Claude Code", models: [{ id: "claude-opus-4-7", label: "Opus 4.7", effort: LEVELS_EFFORT, supports_effort: true }] },
       { id: "codex-cli", label: "Codex CLI", models: [{ id: "gpt-5.5", label: "GPT-5.5", effort: LEVELS_EFFORT, supports_effort: true }] },
-      { id: "cursor-cli", label: "Cursor CLI", models: [{ id: "composer-2.5", label: "Composer 2.5", effort: LEVELS_EFFORT, supports_effort: true }] },
       { id: "kimi-code", label: "Kimi Code CLI", models: [{ id: "kimi-k2.6", label: "Kimi K2.6", effort: NONE_EFFORT, supports_effort: false }] },
       { id: "opencode", label: "OpenCode", models: [{ id: "oc-1", label: "OC", effort: NONE_EFFORT, supports_effort: false }] },
       { id: "github-copilot", label: "GitHub Copilot CLI", models: [{ id: "gh-1", label: "GH", effort: NONE_EFFORT, supports_effort: false }] },
@@ -182,7 +181,7 @@ describe("UnifiedModelPicker", () => {
         anchor="bottom"
       />,
     );
-    // 7 CLI agents + 1 HTTP provider → exactly ONE divider (CLI | HTTP).
+    // 6 CLI agents + 1 HTTP provider → exactly ONE divider (CLI | HTTP).
     const dividers = container.querySelectorAll('[data-rail-divider="true"]');
     expect(dividers.length).toBe(1);
   });

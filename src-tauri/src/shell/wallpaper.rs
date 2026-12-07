@@ -198,8 +198,10 @@ struct Roots {
 }
 
 /// Reads the desktop choice out of the wallpaper store's `Index.plist`.
+/// `dark` is the system's appearance, which picks the still of a wallpaper
+/// that follows it.
 #[cfg(target_os = "macos")]
-fn store_choice(index: &plist::Value, roots: &Roots) -> Option<StoreChoice> {
+fn store_choice(index: &plist::Value, roots: &Roots, dark: bool) -> Option<StoreChoice> {
     let root = index.as_dictionary()?;
     let content = ["AllSpacesAndDisplays", "SystemDefault"]
         .iter()
@@ -286,7 +288,8 @@ fn store_choice(index: &plist::Value, roots: &Roots) -> Option<StoreChoice> {
         let c = |i: usize| parts.get(i).and_then(plist::Value::as_real);
         return Some(StoreChoice::Color([c(0)?, c(1)?, c(2)?]));
     }
-    system_picture(&name, style, roots).map(|p| StoreChoice::File(p, style))
+    // the style the user chose, else the one the system is in
+    system_picture(&name, style.unwrap_or(dark), roots).map(|p| StoreChoice::File(p, style))
 }
 
 /// Lowercase letters and digits only: "Sonoma Horizon" and "sonoma-horizon" alike.
@@ -299,10 +302,10 @@ fn flat(s: &str) -> String {
 }
 
 /// The picture of one of the system's wallpapers, by its name in the store
-/// ("sonoma", "sequoia", …), in the style asked for when it has one picture
-/// for each.
+/// ("sonoma", "sequoia", …), in the style asked for (`dark`, else light)
+/// when it has one picture for each.
 #[cfg(target_os = "macos")]
-fn system_picture(name: &str, style: Option<bool>, roots: &Roots) -> Option<std::path::PathBuf> {
+fn system_picture(name: &str, dark: bool, roots: &Roots) -> Option<std::path::PathBuf> {
     let heics = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return Vec::new();
@@ -351,14 +354,12 @@ fn system_picture(name: &str, style: Option<bool>, roots: &Roots) -> Option<std:
             .into_iter()
             .filter(|p| stem(p).starts_with(name)),
     );
-    let wants = match style {
-        Some(true) => Some("dark"),
-        Some(false) => Some("light"),
-        None => None,
-    };
-    wants
-        .and_then(|w| stills.iter().find(|p| stem(p).contains(w)).cloned())
-        // no style asked, or none for it: the one that isn't a style's
+    let wants = if dark { "dark" } else { "light" };
+    stills
+        .iter()
+        .find(|p| stem(p).contains(wants))
+        .cloned()
+        // none for that style: the one that isn't a style's
         .or_else(|| {
             stills
                 .iter()
@@ -445,6 +446,13 @@ mod mac {
     }
     static LAST: Mutex<Option<(Key, Option<String>)>> = Mutex::new(None);
 
+    /// Refreshes take turns, in the order they ask (the lock is first come,
+    /// first served): each reads the store, works the colour out and keeps it
+    /// in LAST, and one from the watch sends it too, before the next begins.
+    /// So a slower one can't finish after a newer one and put back the colour
+    /// of a picture that is no longer on the desktop.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// The watch on the store's folder, kept for the life of the app.
     static WATCH: Mutex<Option<Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>>> =
         Mutex::new(None);
@@ -485,9 +493,12 @@ mod mac {
                 }
                 let handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
+                    // the turn kept until the colour is sent, so the renderer
+                    // hears the refreshes in the order they ran
+                    let _turn = TURN.lock().await;
                     // None too: a picture it can't read puts the brand blue
                     // back, rather than leave the last picture's colour
-                    let tint = tint(handle.clone()).await;
+                    let tint = refresh(handle.clone()).await;
                     let _ = handle.emit("fleet:wallpaper-tint", tint);
                 });
             },
@@ -510,14 +521,22 @@ mod mac {
         LAST.lock().ok()?.as_ref()?.1.clone()
     }
 
+    /// The colour now, once any refresh under way has finished (TURN).
     pub(super) async fn tint(app: tauri::AppHandle) -> Option<String> {
+        let _turn = TURN.lock().await;
+        refresh(app).await
+    }
+
+    /// Works the colour out (or takes it from LAST, when nothing it comes
+    /// from has changed) and keeps it in LAST. Only with TURN held.
+    async fn refresh(app: tauri::AppHandle) -> Option<String> {
         let dark = system_is_dark();
         let (index, roots) = store_paths();
         let store_time = modified(&index);
         // the store first; AppKit's answer only when the store has none
         let from_store = tauri::async_runtime::spawn_blocking(move || {
             let value = plist::Value::from_file(&index).ok()?;
-            super::store_choice(&value, &roots)
+            super::store_choice(&value, &roots, dark)
         })
         .await
         .ok()
@@ -528,11 +547,22 @@ mod mac {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let handle = app.clone();
                 // AppKit hands out the window's screen on the main thread only
-                app.run_on_main_thread(move || {
+                let asked = app.run_on_main_thread(move || {
                     let _ = tx.send(desktop_picture(&handle));
-                })
-                .ok()?;
-                super::StoreChoice::File(rx.await.ok()??, None)
+                });
+                let picture = match asked {
+                    Ok(()) => rx.await.ok().flatten(),
+                    Err(_) => None,
+                };
+                let Some(picture) = picture else {
+                    // no picture at all: no colour stands either, so the
+                    // sign-in pages don't carry the last picture's
+                    if let Ok(mut last) = LAST.lock() {
+                        *last = None;
+                    }
+                    return None;
+                };
+                super::StoreChoice::File(picture, None)
             }
         };
         let (picture, style) = match &choice {
@@ -568,7 +598,9 @@ mod mac {
             Some(format!("#{r:02x}{g:02x}{b:02x}"))
         })
         .await
-        .ok()?;
+        // a worker that failed: no colour, kept like any other answer
+        .ok()
+        .flatten();
         if let Ok(mut last) = LAST.lock() {
             *last = Some((key, tint.clone()));
         }

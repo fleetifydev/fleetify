@@ -152,18 +152,6 @@ pub(crate) fn side_question_bridge(
             b.system_prompt = system;
             AnyBridge::Hermes(Arc::new(b.with_permission_handler(deny)))
         }
-        "cursor-cli" => {
-            let b = crate::bridges::cursor::CursorBridge::new(
-                side_id.to_string(),
-                cwd,
-                "plan".to_string(),
-                row.model_name.clone(),
-                row.effort.clone(),
-                false,
-                None,
-            );
-            AnyBridge::Cursor(Arc::new(b.with_permission_handler(deny)))
-        }
         "grok-build" => {
             let b = crate::bridges::grok_cli::GrokCliBridge::new(
                 side_id.to_string(),

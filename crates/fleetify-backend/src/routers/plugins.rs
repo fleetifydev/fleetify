@@ -156,7 +156,7 @@ async fn list_installed() -> Json<Value> {
         .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter(|entry| entry.path().is_dir())
         .map(|entry| {
-            let result = manifest::parse_plugin(&entry.path());
+            let result = manifest::parse_installed(&entry.path());
             (entry, result)
         })
         .collect();
@@ -231,6 +231,15 @@ async fn list_installed() -> Json<Value> {
                     // so the Installed tab can route to the plugin's detail.
                     "source_id": ps.source_id,
                     "plugin_path": ps.plugin_path,
+                    // The registry names of its MCP servers, so its page
+                    // can show their connections (Connect).
+                    "mcp_servers": ps.mcp_servers.unwrap_or_else(|| {
+                        crate::services::extensions::plugins::mcp_materialize::read_plugin_mcp(&path)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(name, _)| name)
+                            .collect()
+                    }),
                 }));
             }
             Err(e) => {
@@ -281,8 +290,21 @@ async fn install(
     // real HTTP codes so the renderer's install dialog shows them — the
     // old handler returned 200-with-`ok:false`, which the client read as a
     // silent success and closed the modal without installing anything.
+    // A plugin the catalog keeps in another repository installs from there,
+    // at the commit the catalog pins.
+    let remote = crate::services::extensions::plugins::marketplace_fetch::remote_for(
+        &b.source_id,
+        &repo_url,
+        b.plugin_path.trim(),
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let (clone_url, clone_path, pin) = match &remote {
+        Some(r) => (r.repo.as_str(), r.path.as_str(), r.sha.as_deref()),
+        None => (repo_url.as_str(), b.plugin_path.trim(), None),
+    };
     let result =
-        installer::install_from_git(&repo_url, b.plugin_path.trim(), &b.secrets, &b.approval())
+        installer::install_from_git_pinned(clone_url, clone_path, pin, &b.secrets, &b.approval())
             .await
             .map_err(install_error)?;
 
@@ -336,7 +358,7 @@ fn update_source_for(id: &str) -> Result<(String, String), ApiError> {
     let ps = crate::services::extensions::plugins::state::get(id);
     let source_id = ps.source_id.ok_or_else(|| {
         ApiError::BadRequest(format!(
-            "{id}: no marketplace source recorded — reinstall to enable updates"
+            "{id}: no plugin source recorded — reinstall to enable updates"
         ))
     })?;
     Ok((source_id, ps.plugin_path.unwrap_or_default()))
@@ -362,11 +384,19 @@ async fn update(
     let Some((repo_url,)) = row else {
         return Err(ApiError::NotFound(format!("source {source_id} not found")));
     };
-    let result = crate::services::extensions::plugins::installer::update_from_git(
-        &id,
+    let remote = crate::services::extensions::plugins::marketplace_fetch::remote_for(
+        &source_id,
         &repo_url,
         &plugin_path,
-        &approval,
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let (clone_url, clone_path, pin) = match &remote {
+        Some(r) => (r.repo.as_str(), r.path.as_str(), r.sha.as_deref()),
+        None => (repo_url.as_str(), plugin_path.as_str(), None),
+    };
+    let result = crate::services::extensions::plugins::installer::update_from_git_pinned(
+        &id, clone_url, clone_path, pin, &approval,
     )
     .await
     .map_err(install_error)?;
@@ -470,7 +500,7 @@ fn install_dir(id: &str) -> Result<std::path::PathBuf, ApiError> {
 fn secret_status_list(id: &str) -> Result<Value, ApiError> {
     use crate::services::extensions::plugins::{manifest, plugin_secrets};
     let dir = install_dir(id)?;
-    let m = manifest::parse_plugin(&dir).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let m = manifest::parse_installed(&dir).map_err(|e| ApiError::Internal(e.to_string()))?;
     let keys: Vec<String> = m.requires_secrets.iter().map(|s| s.key.clone()).collect();
     let home = fleetify_core::fleetify_home();
     let set: std::collections::BTreeMap<String, bool> = plugin_secrets::status(&home, id, &keys)

@@ -183,23 +183,53 @@ fn is_fresh(source_id: &str) -> bool {
 /// fallback) and fill in any missing per-entry manifests by fetching
 /// `<path>/.fleetify-plugin/plugin.json`.
 pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
-    // 1. marketplace.json at repo root.
-    let mm_url = gh_raw_url(repo_url, "marketplace.json")?;
-    if let Some(raw) = http_get_json(&mm_url).await? {
+    // 1. The catalog at the repo root: `plugins.json` first (every plugin,
+    //    including those that need this version's server keys), then
+    //    `marketplace.json` (the older name, which older versions read and
+    //    other catalogs use). A `plugins.json` that isn't a catalog (some
+    //    repos have one for other reasons: not JSON, not a catalog, no
+    //    plugins) is passed over as if it weren't there.
+    let plugins_url = gh_raw_url(repo_url, "plugins.json")?;
+    if let Ok(Some(raw)) = http_get_json(&plugins_url).await {
+        if let Ok(mut mm) = serde_json::from_value::<MarketplaceManifest>(raw) {
+            // Every field has a default, so any JSON object parses: one
+            // without plugins isn't taken for a catalog.
+            if !mm.plugins.is_empty() {
+                fill_inline_manifests(repo_url, &mut mm).await;
+                return Ok(mm);
+            }
+        }
+    }
+    let url = gh_raw_url(repo_url, "marketplace.json")?;
+    if let Some(raw) = http_get_json(&url).await? {
         let mut mm: MarketplaceManifest = serde_json::from_value(raw)
             .map_err(|e| anyhow!("marketplace.json parse failed: {e}"))?;
         fill_inline_manifests(repo_url, &mut mm).await;
         return Ok(mm);
     }
-    // 2. Fallback: single-plugin repo (root .fleetify-plugin/plugin.json).
+    // 2. A Claude Code catalog: its plugins kept in the same repo.
+    let claude_url = gh_raw_url(repo_url, ".claude-plugin/marketplace.json")?;
+    if let Some(raw) = http_get_json(&claude_url).await? {
+        return Ok(super::claude_format::claude_marketplace(&raw));
+    }
+    // 3. Fallback: single-plugin repo (root .fleetify-plugin/plugin.json, or
+    //    a Claude Code plugin's .claude-plugin/plugin.json).
     let pm_url = gh_raw_url(repo_url, ".fleetify-plugin/plugin.json")?;
-    let Some(raw) = http_get_json(&pm_url).await? else {
-        return Err(anyhow!(
-            "{repo_url} is not a Fleet marketplace or plugin (no marketplace.json or .fleetify-plugin/plugin.json)"
-        ));
+    let manifest: PluginManifest = match http_get_json(&pm_url).await? {
+        Some(raw) => {
+            serde_json::from_value(raw).map_err(|e| anyhow!("plugin.json parse failed: {e}"))?
+        }
+        None => {
+            let claude_pm = gh_raw_url(repo_url, ".claude-plugin/plugin.json")?;
+            let raw = http_get_json(&claude_pm).await?.ok_or_else(|| {
+                anyhow!(
+                    "{repo_url} is not a Fleet plugin catalog or plugin (no plugins.json, marketplace.json, .fleetify-plugin/plugin.json or Claude plugin)"
+                )
+            })?;
+            super::claude_format::listing_manifest(&raw)
+                .ok_or_else(|| anyhow!("the Claude plugin's manifest has no usable name"))?
+        }
     };
-    let manifest: PluginManifest =
-        serde_json::from_value(raw).map_err(|e| anyhow!("plugin.json parse failed: {e}"))?;
     Ok(MarketplaceManifest {
         name: String::new(),
         description: String::new(),
@@ -207,11 +237,13 @@ pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
             path: String::new(),
             manifest: Some(manifest),
             featured: false,
+            connector: false,
             source: None,
             homepage: None,
             description: None,
             author: None,
             tags: Vec::new(),
+            remote: None,
         }],
     })
 }
@@ -244,12 +276,49 @@ async fn fill_inline_manifests(repo_url: &str, mm: &mut MarketplaceManifest) {
     }
 }
 
+/// Where to clone the plugin `path` of a source from when its catalog keeps
+/// it in another repository: `None` for a plugin in the source's own repo.
+/// A remote that isn't an https github.com repository is refused.
+pub async fn remote_for(
+    source_id: &str,
+    repo_url: &str,
+    path: &str,
+) -> Result<Option<super::types::RemoteSource>> {
+    let entries = load_source_entries(source_id, repo_url, false).await?;
+    let Some(remote) = entries
+        .into_iter()
+        .find(|e| e.path == path)
+        .and_then(|e| e.remote)
+    else {
+        return Ok(None);
+    };
+    validate_github_repo_url(&remote.repo)?;
+    if let Some(sha) = remote.sha.as_deref() {
+        // A full commit id: a shallow fetch can only ask for one by its full id.
+        let ok = sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit());
+        if !ok {
+            return Err(anyhow!(
+                "the catalog pins {path:?} to {sha:?}, which isn't a commit id"
+            ));
+        }
+    }
+    if remote.path.split('/').any(|p| p == "..") {
+        return Err(anyhow!(
+            "the catalog's folder for {path:?} leaves its repository"
+        ));
+    }
+    Ok(Some(remote))
+}
+
 /// Load a source: serves fresh-cached when within TTL, otherwise
 /// re-fetches + writes the cache. On fetch error, serves the stale
 /// cache so the UI doesn't go blank on transient GitHub failures.
 ///
 /// Icons are inlined on the way out rather than into the catalog cache, so
 /// every path below (fresh, cached, stale) hands the renderer `data:` URIs.
+/// The providers this build doesn't support are dropped on the way out too
+/// ([`super::manifest::retain_supported_providers`]), so a listing never
+/// offers an agent the install would skip.
 pub async fn load_source(
     source_id: &str,
     repo_url: &str,
@@ -260,6 +329,9 @@ pub async fn load_source(
         .iter_mut()
         .filter_map(|e| e.manifest.as_mut())
         .collect();
+    for m in manifests.iter_mut() {
+        super::manifest::retain_supported_providers(m);
+    }
     super::icons::inline_all(&mut manifests).await;
     Ok(entries)
 }
