@@ -327,10 +327,11 @@ async fn uninstall_removes_only_what_the_install_wrote() {
     );
     assert!(theirs.join("SKILL.md").is_file());
     assert_eq!(
-        super::super::state::get("demo")
-            .materialized
-            .map(|w| w.into_iter().map(|w| w.path).collect::<Vec<_>>()),
-        Some(vec![theirs.to_string_lossy().into_owned()])
+        super::super::state::get("demo").materialized.map(|w| w
+            .into_iter()
+            .map(|w| std::path::PathBuf::from(w.path))
+            .collect::<Vec<_>>()),
+        Some(vec![theirs.clone()])
     );
 
     uninstall("demo").unwrap();
@@ -1354,7 +1355,12 @@ async fn a_reinstall_takes_out_what_an_earlier_uninstall_left() {
         .into_iter()
         .map(|w| w.path)
         .collect();
-    assert!(recorded.contains(&old_skill.to_string_lossy().into_owned()));
+    assert!(
+        recorded
+            .iter()
+            .any(|p| std::path::Path::new(p) == old_skill),
+        "{recorded:?}"
+    );
 }
 
 /// With a state file that can't be read, an update counts the plugin
