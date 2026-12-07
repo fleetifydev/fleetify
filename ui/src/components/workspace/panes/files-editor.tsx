@@ -149,6 +149,8 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const tabs = useRef(false);
   const dirty = useRef(false);
   const remote = useRef(false);
+  /** counts edits and saves: a disk read begun before the last of them is out of date */
+  const edits = useRef(0);
   const saveTimer = useRef<number | null>(null);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
@@ -180,6 +182,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
    *  it was read or saved; `overwrite` writes it all the same. */
   const save = (overwrite = false) => {
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+    edits.current++;
     return inTurn(path, async () => {
       const v = view.current;
       if (!v || (waiting() && !overwrite)) return;
@@ -338,6 +341,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
           lookC.of(lookOf(useThemeStore.getState().theme === "dark")),
           EditorView.updateListener.of(u => {
             if (!u.docChanged || remote.current) return;
+            edits.current++;
             setDirty(true);
             if (autosaveRef.current) {
               if (saveTimer.current) window.clearTimeout(saveTimer.current);
@@ -410,9 +414,11 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     const id = window.setInterval(async () => {
       const v = view.current;
       if (!v || dirty.current) return;
+      const at = edits.current;
       const r = await apiFile(path);
       const now = view.current, c = comps.current;
-      if (!now || now !== v || !c || dirty.current || r.error || typeof r.content !== "string") return;
+      // an edit or a save since the read began: what it read may be older than the buffer
+      if (!now || now !== v || !c || dirty.current || edits.current !== at || r.error || typeof r.content !== "string") return;
       // against what was read, not the buffer: CodeMirror may have changed a stray line break
       if (r.content === disk.current) return;
       fromDisk(now, c, r.content);
