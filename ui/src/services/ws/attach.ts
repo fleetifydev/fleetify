@@ -95,6 +95,34 @@ export function reattach(mgr: WSManager, sid: string) {
   mgr._sendOrQueue(mgr.subscribeFrame([sid]));
 }
 
+/** How long the window waits to subscribe again after a subscription ended,
+ *  the first time; doubled for each one that ends within a minute of the
+ *  last, up to `RESUBSCRIBE_MAX_MS`. */
+const RESUBSCRIBE_FIRST_MS = 1_000;
+const RESUBSCRIBE_MAX_MS = 30_000;
+const RESUBSCRIBE_QUICK_END_MS = 60_000;
+
+/** `WSManager.subscriptionEnded`. */
+export function subscriptionEnded(mgr: WSManager, sid: string) {
+  // What showed as streaming ends. A turn cut off this way can't be
+  // continued from its last frame, so the next attach starts afresh and
+  // replays it if it still runs; otherwise the position is kept.
+  if (useChatStore.getState().sessions[sid]?.isStreaming) {
+    mgr.resetView(sid);
+    mgr.forgetPosition(sid);
+  }
+  const last = mgr.resubscribes.get(sid);
+  if (last) clearTimeout(last.timer);
+  const now = Date.now();
+  const tries = last && now - last.at < RESUBSCRIBE_QUICK_END_MS ? last.tries + 1 : 0;
+  const delay = Math.min(RESUBSCRIBE_FIRST_MS * 2 ** tries, RESUBSCRIBE_MAX_MS);
+  const timer = setTimeout(() => {
+    // Still followed: subscribed again, from the position the window has.
+    if (mgr.subscribed.has(sid)) mgr._sendOrQueue(mgr.subscribeFrame([sid]));
+  }, delay);
+  mgr.resubscribes.set(sid, { timer, tries, at: now + delay });
+}
+
 /** `WSManager.forgetPosition`. */
 export function forgetPosition(mgr: WSManager, sid: string) {
   if (mgr.tracker.get(sid) !== undefined) mgr.staleViews.add(sid);

@@ -13,7 +13,7 @@ import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompact
 import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
 import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropStreamBuffers } from "./ws/buffers";
 import { ensureConnected, subscribeFrame, ensureSocket, _sendOrQueue, command, touch, startIdleReaper, openSharedSocket, scheduleReconnect } from "./ws/socket";
-import { handleSharedEvent, onAttach, reattach, forgetPosition, retryAuth, resetView, clearPromptCards, reloadTranscript, endStreamingViews } from "./ws/attach";
+import { handleSharedEvent, onAttach, reattach, subscriptionEnded, forgetPosition, retryAuth, resetView, clearPromptCards, reloadTranscript, endStreamingViews } from "./ws/attach";
 import { commandExpired, sendOnItsWay, confirmed, sendNotRun, handleRuntimeFrame, noteDigest, takeDigest, takeAnswerFields } from "./ws/commands";
 import { refreshMirror, waitForStreamingClear, watchSignIns, resumeSignedIn, resumeAfterLogin } from "./ws/resume";
 import { send, sendInternal } from "./ws/send";
@@ -106,6 +106,10 @@ export class WSManager {
    *  number is never used twice, also after a session's entry is dropped. */
   transcriptReloads = new Map<string, number>();
   reloadCount = 0;
+  /** Per session whose subscription the backend ended: the timer that
+   *  subscribes it again, how many ended in a row soon after the last, and
+   *  when that subscribe was due. */
+  resubscribes = new Map<string, { timer: ReturnType<typeof setTimeout>; tries: number; at: number }>();
   // Last-touched timestamp per session. We bump it on every send,
   // delta arrival, and ensureConnected call. The idle reaper
   // (below) closes sockets that haven't seen activity for
@@ -363,6 +367,15 @@ export class WSManager {
    *  its turn and its open prompts if it has them. */
   reattach(sid: string) {
     return reattach(this, sid);
+  }
+
+  /** The backend ended `sid`'s subscription (`subscription_ended`). What
+   *  showed as streaming ends, and the session is subscribed again after a
+   *  wait, from the position the window has; a turn that was streaming is
+   *  replayed by a fresh attach instead. A subscription that keeps ending
+   *  soon after it starts waits longer each time, up to 30 s. */
+  subscriptionEnded(sid: string) {
+    return subscriptionEnded(this, sid);
   }
 
   /** Forgets `sid`'s position so its next attach is a fresh one. A session

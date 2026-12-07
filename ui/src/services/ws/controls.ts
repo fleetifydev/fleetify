@@ -155,6 +155,9 @@ export function disconnect(mgr: WSManager, sessionId: string) {
   lastSends.delete(sessionId);
   mgr.mirrorRefreshes.delete(sessionId);
   mgr.transcriptReloads.delete(sessionId);
+  const resubscribe = mgr.resubscribes.get(sessionId);
+  if (resubscribe) clearTimeout(resubscribe.timer);
+  mgr.resubscribes.delete(sessionId);
   // Following the session again starts afresh, and nothing it was sent
   // is written again.
   mgr.tracker.forget(sessionId);

@@ -184,7 +184,9 @@ const BACKEND_RETRY_FIRST: Duration = Duration::from_secs(1);
 const BACKEND_RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// Writes the backend session `sid`'s frames from after `resume` with
-/// `writer`, until they end or one can't be written.
+/// `writer`, until they end or one can't be written. When they end, it
+/// writes a `subscription_ended` for `sid`: the window ends what it shows as
+/// streaming and subscribes again, from the last frame it has.
 ///
 /// Refuses `sid` only when no installed backend has it ([`BackendError::NotFound`]).
 /// A backend that can't be reached, doesn't answer in time or fails
@@ -217,6 +219,13 @@ async fn forward_backend(
             return;
         }
     }
+    writer.send(subscription_ended(&sid)).await;
+}
+
+/// The frame that tells the window `sid`'s subscription ended: nothing more
+/// of it comes until it subscribes again.
+fn subscription_ended(sid: &str) -> Value {
+    json!({"type":"subscription_ended","session_id":sid})
 }
 
 /// The frame that refuses `sid`: not this user's, or not found.

@@ -87,7 +87,8 @@ pub trait SessionBackend: Send + Sync + 'static {
     /// its `seq`; a `resync` (an `init` without `model`) starts over again.
     /// `session_id` may be left out or be the backend's own: each frame
     /// carries the session's full ID instead, and `"display_only": true`.
-    /// The stream ending ends the window's subscription.
+    /// When the stream ends, the window is told, and subscribes again from
+    /// the last frame it has.
     async fn subscribe(
         &self,
         session: &str,
