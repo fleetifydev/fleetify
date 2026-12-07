@@ -871,7 +871,40 @@ pub async fn pr_ready_rest(folder: &Path, token: &str, pr_number: u64) -> Value 
         .send()
         .await;
     match res {
-        Ok(r) if r.status().is_success() => json!({ "ok": true }),
+        // GraphQL reports a failed mutation in the body of a 200, and the PR
+        // stays a draft then: it is ready only when the answer says so.
+        Ok(r) if r.status().is_success() => {
+            let body: Value = r.json().await.unwrap_or(Value::Null);
+            if let Some(errors) = body
+                .get("errors")
+                .and_then(|v| v.as_array())
+                .filter(|arr| !arr.is_empty())
+            {
+                let msg = errors
+                    .iter()
+                    .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                return fail(
+                    "GRAPHQL",
+                    if msg.is_empty() {
+                        "graphql ready: the mutation failed"
+                    } else {
+                        &msg
+                    },
+                );
+            }
+            let is_draft = body
+                .pointer("/data/markPullRequestReadyForReview/pullRequest/isDraft")
+                .and_then(|v| v.as_bool());
+            if is_draft != Some(false) {
+                return fail(
+                    "GRAPHQL",
+                    "graphql ready: the pull request is still a draft",
+                );
+            }
+            json!({ "ok": true })
+        }
         Ok(r) => fail("HTTP", &format!("graphql ready: {}", r.status())),
         Err(e) => fail("NET", &e.to_string()),
     }
