@@ -1,9 +1,9 @@
 /**
  * The Files pane's file actions: the tree's right-click menu (New file,
  * New folder, Rename, Delete), the name prompt and the delete
- * confirmation. They act on this machine, or in a server session's folder
- * on its server (`session`); the backend keeps a server's inside the
- * session's folder and never overwrites what is there.
+ * confirmation. They name the pane's session (`session`), and the backend
+ * acts only inside its folders, on this machine or on its server, and
+ * never overwrites what is there.
  */
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -46,9 +46,9 @@ function nameProblem(name: string): string | null {
   return null;
 }
 
-/** The Files pane's actions for the tree rooted at `root`, in server
- *  session `session` (none for this machine): the rows' context value, the
- *  header's "new" actions, and the menu and dialogs to render. */
+/** The Files pane's actions for the tree rooted at `root`, in session
+ *  `session` (the pane's): the rows' context value, the header's "new"
+ *  actions, and the menu and dialogs to render. */
 export function useFileTreeActions(root: string | undefined, session?: string) {
   const [version, setVersion] = useState(0);
   const [menu, setMenu] = useState<{ x: number; y: number; target: TreeTarget } | null>(null);

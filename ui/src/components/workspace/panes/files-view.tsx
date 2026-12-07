@@ -83,7 +83,10 @@ export function FilesView() {
   // forces a fresh apiDir call. Saves the user from a stuck "Loading…"
   // if a fetch races a drag-reorder or a network blip.
   const [refreshKey, setRefreshKey] = useState(0);
-  const actions = useFileTreeActions(activeCwd, session);
+  // The file actions name the pane's session wherever it runs: the backend
+  // keeps them inside its folders, here or on its server.
+  const actionSession = useAppStore(s => _paneSid_cwd ?? s.activeSessionId) ?? undefined;
+  const actions = useFileTreeActions(activeCwd, actionSession);
   const rootTarget = activeCwd
     ? { path: activeCwd, name: activeCwd, type: "folder" as const, root: true }
     : null;

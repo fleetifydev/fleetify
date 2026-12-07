@@ -332,6 +332,76 @@ async fn write_file(Json(b): Json<WriteBody>) -> Json<Value> {
     }
 }
 
+// ── The Files pane's actions ─────────────────────────────────────
+// Create, delete and rename name their session, which must be the
+// signed-in user's, and act only inside its folders: on this machine its
+// worktree or project folder, on a server its folder there.
+
+/// Where a Files-pane action acts.
+enum ChangePlace {
+    /// The session's folders on this machine: its worktree, its project.
+    Host(Vec<String>),
+    Server(Box<ServerFiles>),
+}
+
+/// What an action on a path outside the session's folders is told.
+const OUTSIDE_SESSION: &str = "That path is outside this session's folder.";
+
+/// Where the action naming `session` acts; a refusal without one, or for a
+/// session that isn't the signed-in user's.
+async fn change_place(
+    st: &AppState,
+    parts: &mut Parts,
+    session: Option<&str>,
+) -> Result<ChangePlace, Box<Response>> {
+    let Some(id) = session else {
+        return Err(Box::new(
+            ApiError::BadRequest("A file action names its session.".into()).into_response(),
+        ));
+    };
+    let AuthUser(user) = AuthUser::from_request_parts(parts, st)
+        .await
+        .map_err(|e| Box::new(e.into_response()))?;
+    let s = sessions::owned(st, id, &user.id)
+        .await
+        .map_err(|e| Box::new(e.into_response()))?;
+    if s.runs_on_server() {
+        return server_files::open(&st.auth.pool, &st.remote, &s)
+            .await
+            .map(|files| ChangePlace::Server(Box::new(files)))
+            .map_err(|r| Box::new(refused(r.reason, r.message)));
+    }
+    let roots = [s.worktree_path.clone(), Some(s.project_path.clone())]
+        .into_iter()
+        .flatten()
+        .filter(|root| !root.trim().is_empty())
+        .collect();
+    Ok(ChangePlace::Host(roots))
+}
+
+/// `path` on this machine when it lies in one of the session's folders
+/// `roots`: the folder it is in, resolved through links, has to be inside
+/// a root, and the entry itself (its last name) is kept as named, so a
+/// link is acted on, never what it points at. None for anything else: a
+/// root itself, a path with `..`, a folder elsewhere.
+fn inside_roots(roots: &[String], path: &str) -> Option<std::path::PathBuf> {
+    let p = Path::new(path);
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let name = p.file_name()?;
+    let parent = p.parent()?.to_string_lossy().into_owned();
+    roots.iter().find_map(|root| {
+        let folder = crate::agentic::Workspace::new(root)
+            .ok()?
+            .resolve(&parent)
+            .ok()?;
+        Some(folder.join(name))
+    })
+}
+
 #[derive(Deserialize)]
 struct CreateBody {
     path: String,
@@ -351,16 +421,18 @@ async fn create_entry(
     mut parts: Parts,
     Json(b): Json<CreateBody>,
 ) -> Response {
-    match place(&st, &mut parts, b.session.as_deref()).await {
+    match change_place(&st, &mut parts, b.session.as_deref()).await {
         Err(response) => *response,
-        Ok(Place::Host) => {
-            let path = std::path::PathBuf::from(&b.path);
+        Ok(ChangePlace::Host(roots)) => {
+            let Some(path) = inside_roots(&roots, &b.path) else {
+                return action_reply(Err(OUTSIDE_SESSION.into()));
+            };
             let res = tokio::task::spawn_blocking(move || create_here(&path, b.is_dir))
                 .await
                 .unwrap_or_else(|e| Err(std::io::Error::other(e)));
             action_reply(res.map_err(|e| e.to_string()))
         }
-        Ok(Place::Server(files)) => action_reply(files.create(&b.path, b.is_dir).await),
+        Ok(ChangePlace::Server(files)) => action_reply(files.create(&b.path, b.is_dir).await),
     }
 }
 
@@ -406,24 +478,24 @@ async fn delete_entry(
     mut parts: Parts,
     Json(b): Json<DeleteBody>,
 ) -> Response {
-    match place(&st, &mut parts, b.session.as_deref()).await {
+    match change_place(&st, &mut parts, b.session.as_deref()).await {
         Err(response) => *response,
-        Ok(Place::Host) => {
+        Ok(ChangePlace::Host(roots)) => {
+            let Some(path) = inside_roots(&roots, &b.path) else {
+                return action_reply(Err(OUTSIDE_SESSION.into()));
+            };
             // Off the async runtime: deleting a big tree (node_modules)
             // takes seconds. A link goes alone, never what it points at.
-            let res = tokio::task::spawn_blocking(move || {
-                let p = Path::new(&b.path);
-                match p.symlink_metadata() {
-                    Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(p),
-                    Ok(_) => std::fs::remove_file(p),
-                    Err(e) => Err(e),
-                }
+            let res = tokio::task::spawn_blocking(move || match path.symlink_metadata() {
+                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+                Ok(_) => std::fs::remove_file(&path),
+                Err(e) => Err(e),
             })
             .await
             .unwrap_or_else(|e| Err(std::io::Error::other(e)));
             action_reply(res.map_err(|e| e.to_string()))
         }
-        Ok(Place::Server(files)) => action_reply(files.delete(&b.path).await),
+        Ok(ChangePlace::Server(files)) => action_reply(files.delete(&b.path).await),
     }
 }
 
@@ -444,19 +516,20 @@ async fn rename_entry(
     mut parts: Parts,
     Json(b): Json<RenameBody>,
 ) -> Response {
-    match place(&st, &mut parts, b.session.as_deref()).await {
+    match change_place(&st, &mut parts, b.session.as_deref()).await {
         Err(response) => *response,
-        Ok(Place::Host) => {
-            let (from, to) = (
-                std::path::PathBuf::from(&b.from),
-                std::path::PathBuf::from(&b.to),
-            );
+        Ok(ChangePlace::Host(roots)) => {
+            let (Some(from), Some(to)) =
+                (inside_roots(&roots, &b.from), inside_roots(&roots, &b.to))
+            else {
+                return action_reply(Err(OUTSIDE_SESSION.into()));
+            };
             let res = tokio::task::spawn_blocking(move || rename_here(&from, &to))
                 .await
                 .unwrap_or_else(|e| Err(std::io::Error::other(e)));
             action_reply(res.map_err(|e| e.to_string()))
         }
-        Ok(Place::Server(files)) => action_reply(files.rename(&b.from, &b.to).await),
+        Ok(ChangePlace::Server(files)) => action_reply(files.rename(&b.from, &b.to).await),
     }
 }
 
