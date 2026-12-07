@@ -14,7 +14,7 @@
  * Built on the app's `ConfirmDialog`. Nothing here is kept: the choices and
  * the picks live in this dialog's state and go with it.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -54,15 +54,35 @@ const segmentOn: React.CSSProperties = {
 
 const quiet: React.CSSProperties = { fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" };
 
-/** One group of choices, as segments; the picked one is lit. */
+/** Out of sight, and still there for the keyboard and screen readers. */
+const visuallyHidden: React.CSSProperties = {
+  position: "absolute", width: 1, height: 1, margin: -1, padding: 0, border: 0,
+  overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap",
+};
+
+/** Whether `el` has focus the keyboard gave it, which shows a ring. */
+function keyboardFocus(el: Element): boolean {
+  try {
+    return el.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+}
+
+/** One group of choices, as segments; the picked one is lit. Each is a
+ *  native radio, so the group works as any radio group does: Tab reaches it
+ *  at its pick, and the arrow keys move the pick. */
 function Choices({ label, choices, picked, onPick, disabled = false }: {
   label: string;
   choices: Choice[];
   picked: string | null;
   onPick: (id: string) => void;
-  /** The pick can't change: a start with it waits to be tried again. */
+  /** The pick can't change: a start with it is on its way, or waits to be
+   *  tried again. */
   disabled?: boolean;
 }) {
+  const name = useId();
+  const [ringed, setRinged] = useState<string | null>(null);
   return (
     <div role="radiogroup" aria-label={label}>
       <div style={groupLabel}>{label}</div>
@@ -70,20 +90,34 @@ function Choices({ label, choices, picked, onPick, disabled = false }: {
         <div style={quiet}>None available</div>
       ) : (
         <div style={wrap}>
-          {choices.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              role="radio"
-              aria-checked={c.id === picked}
-              title={c.label}
-              disabled={disabled}
-              onClick={() => onPick(c.id)}
-              style={c.id === picked ? segmentOn : segment}
-            >
-              {c.label}
-            </button>
-          ))}
+          {choices.map((c) => {
+            const on = c.id === picked;
+            return (
+              <label
+                key={c.id}
+                title={c.label}
+                style={{
+                  ...(on ? segmentOn : segment),
+                  position: "relative",
+                  ...(ringed === c.id ? { outline: "2px solid var(--c-med)", outlineOffset: 1 } : {}),
+                  ...(disabled ? { cursor: "default", opacity: on ? 1 : 0.5 } : {}),
+                }}
+              >
+                <input
+                  type="radio"
+                  name={name}
+                  value={c.id}
+                  checked={on}
+                  disabled={disabled}
+                  onChange={() => onPick(c.id)}
+                  onFocus={(e) => setRinged(keyboardFocus(e.currentTarget) ? c.id : null)}
+                  onBlur={() => setRinged(null)}
+                  style={visuallyHidden}
+                />
+                {c.label}
+              </label>
+            );
+          })}
         </div>
       )}
     </div>
