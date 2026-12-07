@@ -280,23 +280,25 @@ export function App() {
     // model picker is right the first time it opens; the splash stays up
     // meanwhile, for at most STARTUP_MODELS_TIMEOUT_MS (lib/startup-models.ts).
     // Onboarding loads the lists it shows itself.
+    // The generation the start began in: a sign-in or sign-out after it (the
+    // sign-in screen shows once the cap has let the splash go) makes the
+    // start's answer out of date, wherever it is by then.
+    const startGeneration = authGeneration.current;
     const enter = async (introComplete: boolean) => {
       decide();
-      const generation = authGeneration.current;
       try {
-        if (introComplete) await preloadModelLists();
+        // superseded during the intro check: no model lists to wait for
+        if (introComplete && startGeneration === authGeneration.current) await preloadModelLists();
       } finally {
         setSplashHeld(false);
       }
-      // Signed out meanwhile: stay where the sign-out sent the app.
-      if (generation !== authGeneration.current) return;
+      // Signed in or out meanwhile: stay where that sent the app.
+      if (startGeneration !== authGeneration.current) return;
       setScreen(introComplete ? "main" : "onboarding-chat");
     };
 
-    const startGeneration = authGeneration.current;
     window.fleetify.getState().then(async (state) => {
-      // A sign-in or sign-out came first (the sign-in screen shows once the
-      // cap has let the splash go): this answer is out of date.
+      // A sign-in or sign-out came first: this answer is out of date.
       if (startGeneration !== authGeneration.current) return;
       // FLEETIFY_NOAUTH=1: shell stubs a "John Doe" identity and tags
       // the payload with `noAuth: true`. Treat the welcome/sign-in
