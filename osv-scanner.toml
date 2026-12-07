@@ -9,11 +9,6 @@
 # bundled SQLite), which the sqlx 0.9 bump fixes.
 
 [[IgnoredVulns]]
-id = "RUSTSEC-2026-0594"
-ignoreUntil = 2026-12-07
-reason = "cookie 0.18.1 via tauri, tauri-runtime and wry: the advisory covers PrivateJar, which needs cookie's private feature, and nothing in the tree enables it; 0.18.3 replaces it once it is two weeks old"
-
-[[IgnoredVulns]]
 id = "RUSTSEC-2023-0071"
 reason = "rsa is a fleetify-backend dev-dependency for signing test JWTs; no shipped binary links it"
 
