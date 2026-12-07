@@ -10,12 +10,16 @@ import { useState, useEffect, useRef, useContext, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronLeft, ChevronRight, ChevronDown, MoreHorizontal, Plus, RotateCw, X } from "lucide-react";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
+import { formatShortcut } from "@/lib/keyboard-shortcuts";
+import { getPlatform } from "@/lib/utils";
 import { useActiveCwd } from "@/components/workspace/use-active-cwd";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { PaneHeader, PaneSlotContext } from "@/components/workspace/panes/pane-kit";
 import { XtermShell, type XtermApi } from "@/components/workspace/xterm-shell";
 
 interface Term { id: string; label: string; gen: number; exited?: boolean }
+/** Ctrl+Shift+` opens another terminal on every platform (onKey below); the menu draws its keys per OS (formatShortcut). */
+const NEW_KEYS = ["Ctrl", "Shift", "`"];
 const FONT_KEY = "fleet:term-font";
 const FONTS = [11, 12, 13, 14, 15, 16];
 const readFont = () => { const n = Number(localStorage.getItem(FONT_KEY)); return FONTS.includes(n) ? n : 13; };
@@ -134,13 +138,13 @@ export function TerminalView() {
   };
 
   const items: Item[] = [
-    { label: "New terminal", keys: "⌃⇧`", run: addTerminal },
+    { label: "New terminal", keys: formatShortcut(NEW_KEYS), run: addTerminal },
     ...(terms.length > 1
       ? (["sep" as const, ...terms.map<Item>(t => ({ label: t.label, on: t.id === activeId, run: () => { setActiveId(t.id); focusActive(t.id); } }))])
       : []),
     "sep",
     { label: "Rename terminal", run: () => setRenaming({ id: active.id, value: active.label }) },
-    { label: "Clear", keys: "⌘K", run: () => { api()?.clear(); focusActive(); } },
+    { label: "Clear", keys: formatShortcut(getPlatform() === "mac" ? ["Mod", "K"] : ["Ctrl", "Shift", "K"]), run: () => { api()?.clear(); focusActive(); } },
     { label: "Select all", run: () => { api()?.selectAll(); focusActive(); } },
     { label: "Copy all output", run: () => { const t = api()?.text(); if (t) void navigator.clipboard?.writeText(t).catch(() => {}); } },
     "sep",
@@ -218,7 +222,7 @@ export function TerminalView() {
                 </div>
               )
           ))}
-          <button type="button" className="tm-strip__add" title="New terminal (⌃⇧`)" aria-label="New terminal" onMouseDown={e => e.preventDefault()} onClick={addTerminal}>
+          <button type="button" className="tm-strip__add" title={`New terminal (${formatShortcut(NEW_KEYS)})`} aria-label="New terminal" onMouseDown={e => e.preventDefault()} onClick={addTerminal}>
             <Plus size={13} />
           </button>
         </div>

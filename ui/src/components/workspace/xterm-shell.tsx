@@ -15,6 +15,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { openLink } from "@/lib/links";
+import { getPlatform } from "@/lib/utils";
 import { feedPtyChunk } from "@/stores/dev-server-store";
 
 /** The terminal's colours, on the panel's own surface (--card), in the app's theme: calm IDE tones with a blue cursor, as Claude's terminal. */
@@ -106,9 +107,12 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit, onSpawn 
     const fitAddon = new FitAddon();
     fitRef.current = fitAddon;
     term.loadAddon(fitAddon);
-    // ⌘K clears, as in Terminal.app
+    // ⌘K clears, as in Terminal.app; elsewhere Ctrl+Shift+K (the label: terminal-view.tsx): the Windows and Super
+    // keys are the system's, and Ctrl+K is the shell's own (kill to the end of the line)
+    const mac = getPlatform() === "mac";
     term.attachCustomKeyEventHandler(e => {
-      if (e.type === "keydown" && e.metaKey && !e.shiftKey && !e.altKey && (e.key === "k" || e.key === "K")) { term.clear(); return false; }
+      const chord = mac ? e.metaKey && !e.shiftKey : e.ctrlKey && e.shiftKey && !e.metaKey;
+      if (e.type === "keydown" && chord && !e.altKey && (e.key === "k" || e.key === "K")) { term.clear(); return false; }
       return true;
     });
     if (apiRef) {
