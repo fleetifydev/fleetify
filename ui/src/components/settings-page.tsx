@@ -17,7 +17,7 @@
  */
 import { useState, useEffect, useCallback } from "react";
 import {
-  Settings, Cpu, Plug, Cable, Route, Mic,
+  Settings, Cpu, Plug, Route, Mic,
   FileCode, Webhook, FileText, FolderOpen, Loader2, Bug,
   Check, User, ArrowUpRight, HelpCircle, ArrowLeft,
   Copy, MessageCircle, Pencil,
@@ -37,7 +37,6 @@ import { openExternalUrl } from "@/lib/links";
 import { getFleetRules, setFleetRules } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 import { MCPSection } from "./settings/mcp-section";
-import { IntegrationsSection } from "./settings/integrations-section";
 import { VoiceSection } from "./settings/voice/voice-section";
 import { RoutersSection } from "./settings/routers-section";
 import { ProvidersSection } from "./settings/providers-section";
@@ -63,7 +62,6 @@ const NAV: { id: string; icon: React.FC<{ size?: number; style?: React.CSSProper
   { id: "Theme",        icon: Palette    },
   { id: "Providers",    icon: Cpu        },
   { id: "Plugins",      icon: Plug       },
-  { id: "Integrations", icon: Cable      },
   { id: "Voice",        icon: Mic        },
   { id: "Routers",      icon: Route      },
   { id: "Rules",        icon: FileCode   },
@@ -922,6 +920,8 @@ export function SettingsSidebar({
 function normalizeInitialTab(raw: string): { active: string; subTab?: "agents" | "models" } {
   if (raw === "Agents") return { active: "Providers", subTab: "agents" };
   if (raw === "Models") return { active: "Providers", subTab: "models" };
+  // GitHub, Gmail and the other services moved to Plugins (Add, then Connect).
+  if (raw === "Integrations") return { active: "Plugins" };
   return { active: raw };
 }
 
@@ -1014,7 +1014,6 @@ export function SettingsPage({ initialTab = "General", onClose }: SettingsProps)
             {active === "Providers"    && <ProvidersSection initialSubTab={providersInitialSubTab} />}
             {active === "Plugins"      && <PluginsSection onClose={onClose} />}
             {active === "Rules"        && <RulesSection />}
-            {active === "Integrations" && <IntegrationsSection />}
             {active === "Voice"        && <VoiceSection />}
             {active === "Routers"      && <RoutersSection />}
             {active === "Tools & MCPs" && <MCPSection />}

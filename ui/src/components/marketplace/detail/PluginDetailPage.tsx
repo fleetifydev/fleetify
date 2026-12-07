@@ -19,6 +19,7 @@ import { InstallDialog } from "../install/InstallDialog";
 import { BackupNotices, UpdateReviewDialog } from "../install/InventoryReview";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { SecretsEditor } from "./SecretsEditor";
+import { PluginConnections } from "./PluginConnections";
 import { ChangelogBody } from "./ChangelogBody";
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import { computeUpdateInfo } from "@/lib/plugin-update";
@@ -250,6 +251,8 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
               {/* Open the same install dialog in add-scope mode so the
                   user can layer additional scopes (project / global)
                   without going back to the marketplace cards. */}
+              {/* Its servers' sign-ins: added, then connected. */}
+              <PluginConnections servers={installed.mcp_servers ?? []} />
               {PER_PROJECT_SCOPES_ENFORCED && <button
                 onClick={() => setInstallOpen(true)}
                 style={update?.updateAvailable ? ghostBtn : primaryBtn}

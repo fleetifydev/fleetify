@@ -179,6 +179,13 @@ pub fn uninstall(install_id: &str) -> Result<Option<PathBuf>, InstallError> {
     for name in &owned {
         crate::services::mcp::secrets::delete(name);
     }
+    // A provider's sign-in for a service none of the servers left uses
+    // (Gmail's, once the Gmail plugin goes) goes too.
+    if !owned.is_empty() {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(crate::services::mcp::providers::release_unused());
+        }
+    }
     super::super::plugin_secrets::delete(&fleetify_core::fleetify_home(), install_id);
     std::fs::remove_dir_all(&dir)?;
     if let Err(e) = super::super::state::remove(install_id) {

@@ -787,6 +787,9 @@ pub fn run_with(parts: AppParts) {
             // GitHub clone token is handed over in a task of its own once
             // the backend has bound.
             let handle = app.handle().clone();
+            // GitHub's MCP servers read the app's GitHub sign-in through the
+            // shell, which renews the OAuth link's token when GitHub refuses it.
+            crate::shell::github_link::register_mcp_renewer(handle.clone());
             let warm_up_start = backend_start_rx.clone();
             tauri::async_runtime::spawn(async move {
                 // Both telemetry gates start closed in the backend. Open the
