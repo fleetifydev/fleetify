@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::auth::AuthUser;
-use crate::bridges::BridgeEvent;
+use crate::bridges::{AnyBridge, BridgeEvent};
 use crate::routers::{ApiError, AppState};
 
 /// How long a side answer may take before it is given up.
@@ -43,6 +43,22 @@ struct SideTurn {
 
 fn event(kind: &str, data: serde_json::Value) -> Result<Event, Infallible> {
     Ok(Event::default().event(kind).data(data.to_string()))
+}
+
+/// Stops the side answer's agent however the answer ends. The client going
+/// away (Stop, or the side chat closed) drops the stream mid-answer, and
+/// with it any `abort` the stream would have reached, its timeout's too:
+/// the agent went on to the end of its turn, unwatched. Drop can't await,
+/// so the abort runs as a task of its own.
+struct StopOnDrop(AnyBridge);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        let bridge = self.0.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move { bridge.abort().await });
+        }
+    }
 }
 
 async fn side_question(
@@ -76,6 +92,8 @@ async fn side_question(
             Ok(b) => b,
             Err(e) => { yield event("error", json!({ "error": e })); return; }
         };
+        // From here on the agent is stopped when the answer ends, whichever way it does.
+        let _stop = StopOnDrop(bridge.clone());
         let mut rx = match bridge.send_message(&prompt, ctx).await {
             Ok(rx) => rx,
             Err(e) => { yield event("error", json!({ "error": e.to_string() })); return; }
@@ -86,7 +104,6 @@ async fn side_question(
             let next = match tokio::time::timeout_at(deadline, rx.recv()).await {
                 Ok(n) => n,
                 Err(_) => {
-                    bridge.abort().await;
                     yield event("error", json!({ "error": "The agent took too long to answer." }));
                     return;
                 }
@@ -99,13 +116,11 @@ async fn side_question(
                 }
                 BridgeEvent::Error { error } => {
                     yield event("error", json!({ "error": error }));
-                    bridge.abort().await;
                     return;
                 }
                 BridgeEvent::LoginRequired { detail, .. } => {
                     let error = detail.unwrap_or_else(|| "The agent isn't signed in.".into());
                     yield event("error", json!({ "error": error }));
-                    bridge.abort().await;
                     return;
                 }
                 // Daemons (Codex, the Antigravity SDK) never close the channel: done is the end.
@@ -113,7 +128,6 @@ async fn side_question(
                 _ => {}
             }
         }
-        bridge.abort().await;
         if said {
             yield event("done", json!({}));
         } else {
