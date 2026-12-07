@@ -933,7 +933,8 @@ pub struct ClaudeBridge {
     pub ask_user_enabled: bool,
     /// A side question (`engine::side_question`): one throwaway answer with
     /// no tools at all (`--tools ""`), none of the MCP servers
-    /// (`--strict-mcp-config`), nothing saved to disk
+    /// (`--strict-mcp-config`), no hooks (`--settings` with
+    /// `disableAllHooks`), nothing saved to disk
     /// (`--no-session-persistence`) and no `--name`. Off by default.
     pub side_question: bool,
     child: Arc<Mutex<Option<Child>>>,
@@ -1030,6 +1031,11 @@ impl ClaudeBridge {
             c.push(String::new());
             c.push("--strict-mcp-config".into());
             c.push("--no-session-persistence".into());
+            // The user's and the project's hooks are for their sessions: a
+            // throwaway answer must not run them (a SessionStart hook can
+            // add thousands of tokens, a Stop hook run a command).
+            c.push("--settings".into());
+            c.push(r#"{"disableAllHooks":true}"#.into());
         }
         if let Some(t) = self
             .session_title
