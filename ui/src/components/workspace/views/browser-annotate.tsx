@@ -108,6 +108,9 @@ export function AnnotateLayer({ frame, tool, marks, onMarks }: {
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         setDrawing(tool === "pen" ? { kind: "pen", pts: [[x, y]] } : { kind: "rect", x, y, w: 0, h: 0 });
       }}
+      // the mousedown after that pointerdown would move the focus to the layer, blurring the field it just opened,
+      // whose blur commits it empty: the Text tool could never place a word
+      onMouseDown={e => { if (tool === "text" && e.target === e.currentTarget) e.preventDefault(); }}
       onPointerMove={e => {
         if (!drawing) return;
         const [x, y] = at(e);
