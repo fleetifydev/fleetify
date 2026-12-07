@@ -1,8 +1,9 @@
 /**
  * Sidebar → one section per session backend: another place whose sessions
- * this app shows read-only (`lib/session-backends.ts`). Each section has the
- * backend's label, its status and its sessions; a session opens in the chat
- * view's read-only mode. Nothing here steers a session.
+ * this app shows (`lib/session-backends.ts`). Each section has the
+ * backend's label, its status, its sessions, and a "New session" action
+ * that starts one there (`NewBackendSessionDialog`); a session opens in the
+ * chat view's backend mode.
  *
  * Shown only while the backend says it has session backends
  * (`useSessionBackendsFeature`); otherwise the sidebar is as it was. Nothing
@@ -11,7 +12,7 @@
  */
 import { useMemo, useState } from "react";
 
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import { StateMark, type MarkKind } from "@/components/ui/state-mark";
@@ -24,6 +25,7 @@ import {
   type SessionBackend,
 } from "@/lib/session-backends";
 import { useAppStore } from "@/stores/app-store";
+import { NewBackendSessionDialog } from "./new-backend-session-dialog";
 
 const HEADER_TEXT: React.CSSProperties = {
   fontSize: 10.5,
@@ -105,6 +107,7 @@ function SessionRow({ session, active, onOpen }: {
 
 function BackendSection({ backend, search }: { backend: SessionBackend; search: string }) {
   const [open, setOpen] = useState(true);
+  const [starting, setStarting] = useState(false);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const splitPaneIds = useAppStore((s) => s.splitPaneIds);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
@@ -122,13 +125,14 @@ function BackendSection({ backend, search }: { backend: SessionBackend; search: 
   const unreachable = backend.status.state === "unreachable";
   return (
     <div style={{ paddingBottom: 8 }}>
+      <div style={{ display: "flex", alignItems: "center" }}>
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         style={{
-          display: "flex", alignItems: "center", gap: 6, width: "100%",
-          padding: "12px 10px 4px", background: "none", border: "none",
+          display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0,
+          padding: "12px 4px 4px 10px", background: "none", border: "none",
           cursor: "pointer", textAlign: "left", fontFamily: "inherit",
         }}
       >
@@ -156,6 +160,24 @@ function BackendSection({ backend, search }: { backend: SessionBackend; search: 
           ? <ChevronDown size={11} style={{ color: "var(--c-ghost)", flexShrink: 0 }} />
           : <ChevronRight size={11} style={{ color: "var(--c-ghost)", flexShrink: 0 }} />}
       </button>
+      {!unreachable && (
+        <button
+          type="button"
+          onClick={() => setStarting(true)}
+          title="New session"
+          aria-label={`New session on ${backend.label}`}
+          style={{
+            display: "flex", alignItems: "center", justifyContent: "center",
+            width: 20, height: 20, margin: "8px 6px 0 2px", padding: 0, flexShrink: 0,
+            borderRadius: 5, border: "none", background: "none",
+            color: "var(--c-ghost)", cursor: "pointer",
+          }}
+        >
+          <Plus size={12} />
+        </button>
+      )}
+      </div>
+      {starting && <NewBackendSessionDialog backend={backend} onClose={() => setStarting(false)} />}
       {open && unreachable && (
         <div
           title={backend.status.reason ?? undefined}

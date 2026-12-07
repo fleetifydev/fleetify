@@ -221,6 +221,90 @@ export function isLiveState(state: string): boolean {
   return state === "running" || state === "preparing" || state === "queued" || isAwaitingAnswer(state);
 }
 
+/** Puts `session`, which its backend just answered, in the listing at once,
+ *  ahead of the next poll; that poll's answer replaces it as usual. */
+function putListed(session: BackendSession): void {
+  const backend = backendIdOf(session.id);
+  useSessionBackendsStore.setState((s) => ({
+    backends: s.backends.map((b) => b.id !== backend ? b : {
+      ...b,
+      sessions: [session, ...b.sessions.filter((x) => x.id !== session.id)],
+    }),
+  }));
+}
+
+/* ── Starting a session ── */
+
+/** One choice of a new session: the ID a start names, the name shown. */
+export interface Choice {
+  id: string;
+  label: string;
+}
+
+export interface AgentChoice extends Choice {
+  modes: Choice[];
+}
+
+/** What a new session on a backend can be started with. */
+export interface BackendChoices {
+  repositories: Choice[];
+  agents: AgentChoice[];
+  /** How many sessions the backend runs at once, runs, and holds waiting. */
+  capacity: { slots: number; running: number; queued: number } | null;
+}
+
+function parseChoice(raw: unknown): Choice | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const id = str(r.id);
+  return id ? { id, label: str(r.label) || id } : null;
+}
+
+function parseChoices(raw: unknown): Choice[] {
+  return Array.isArray(raw) ? raw.flatMap((c) => parseChoice(c) ?? []) : [];
+}
+
+function count(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+}
+
+/** A backend's choices, read leniently: what doesn't fit is left out. */
+export function parseBackendChoices(raw: unknown): BackendChoices {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const agents = Array.isArray(r.agents)
+    ? r.agents.flatMap((a): AgentChoice[] => {
+      const choice = parseChoice(a);
+      if (!choice) return [];
+      return [{ ...choice, modes: parseChoices((a as Record<string, unknown>).modes) }];
+    })
+    : [];
+  const c = r.capacity && typeof r.capacity === "object" ? r.capacity as Record<string, unknown> : null;
+  return {
+    repositories: parseChoices(r.repositories),
+    agents,
+    capacity: c ? { slots: count(c.slots), running: count(c.running), queued: count(c.queued) } : null,
+  };
+}
+
+/** The choices a new session on `backendId` offers. */
+export async function fetchBackendChoices(backendId: string): Promise<BackendChoices> {
+  const res = await apiFetch(`/api/session-backends/${encodeURIComponent(backendId)}/choices`);
+  if (!res.ok) throw new Error("Couldn't load the choices");
+  return parseBackendChoices(await res.json());
+}
+
+/** The longest title a new session takes, in characters, as the backend's
+ *  start route allows (`MAX_TITLE_CHARS`). */
+export const MAX_TITLE_LENGTH = 200;
+
+/** A new session to start, as the person picked it. */
+export interface StartChoices {
+  repository: string;
+  agent: string;
+  mode: string;
+  title?: string;
+}
+
 /** How many times a write that got no answer is sent, in all. */
 const WRITE_TRIES = 3;
 
@@ -247,6 +331,32 @@ async function reasonOf(res: Response, fallback: string): Promise<string> {
   if (res.status !== 422) return fallback;
   const text = (await res.text().catch(() => "")).trim();
   return text && text.length <= 200 ? text : fallback;
+}
+
+/** Starts a session on `backendId` with the picked choices, and answers it
+ *  as the listing carries it, already in the listing. Its ID is made here,
+ *  once, and a retry sends the same, so it starts one session however often
+ *  it is sent. The title goes to the backend and nowhere else. */
+export async function startBackendSession(backendId: string, picked: StartChoices): Promise<BackendSession> {
+  const body = JSON.stringify({
+    session_id: crypto.randomUUID(),
+    repository: picked.repository,
+    agent: picked.agent,
+    mode: picked.mode,
+    ...(picked.title?.trim() ? { title: picked.title.trim() } : {}),
+  });
+  const res = await untilAnswered(() => apiFetch(
+    `/api/session-backends/${encodeURIComponent(backendId)}/sessions`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body },
+  ));
+  if (!res.ok) throw new Error(await reasonOf(res, "Couldn't start the session. Try again."));
+  const session = parseSession(await res.json());
+  if (!session || backendIdOf(session.id) !== backendId) {
+    throw new Error("Couldn't start the session. Try again.");
+  }
+  putListed(session);
+  void loadSessionBackends();
+  return session;
 }
 
 /** Stops the backend session `id` through its backend. The stop's ID is made

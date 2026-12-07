@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 
 /* In-app confirm modal — replaces the OS-native window.confirm so the
@@ -15,6 +15,8 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   hideCancel,
   destructive,
+  confirmDisabled,
+  children,
   onConfirm,
   onCancel,
 }: {
@@ -25,6 +27,10 @@ export function ConfirmDialog({
   /** A notice: only the confirm button. Escape and the scrim still close it. */
   hideCancel?: boolean;
   destructive?: boolean;
+  /** The confirm button can't be pressed (nor Enter confirm) yet. */
+  confirmDisabled?: boolean;
+  /** What the dialog asks for, between its message and its buttons. */
+  children?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -34,11 +40,11 @@ export function ConfirmDialog({
     const h = (e: KeyboardEvent) => {
       // Claim it: cancelling must not also stop a stream or deny a card.
       if (e.key === "Escape") { claimEscape(e); onCancel(); }
-      if (e.key === "Enter")  { e.preventDefault(); onConfirm(); }
+      if (e.key === "Enter")  { e.preventDefault(); if (!confirmDisabled) onConfirm(); }
     };
     document.addEventListener("keydown", h);
     return () => document.removeEventListener("keydown", h);
-  }, [onCancel, onConfirm]);
+  }, [onCancel, onConfirm, confirmDisabled]);
 
   return (
     <div
@@ -91,6 +97,7 @@ export function ConfirmDialog({
             lineHeight: 1.5,
           }}>{message}</p>
         )}
+        {children}
         <div style={{
           display: "flex", justifyContent: "flex-end", gap: 6,
           marginTop: 18,
@@ -99,7 +106,10 @@ export function ConfirmDialog({
           <button
             ref={confirmRef}
             onClick={onConfirm}
-            style={destructive ? {
+            disabled={confirmDisabled}
+            style={confirmDisabled ? {
+              ...pillBtnStyle, opacity: 0.45, cursor: "default",
+            } : destructive ? {
               ...pillBtnStyle,
               background: "rgba(248,113,113,0.16)",
               borderColor: "rgba(248,113,113,0.35)",
