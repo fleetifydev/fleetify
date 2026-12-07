@@ -4005,6 +4005,7 @@ html:not(.dark) .sd-del { color: #cf222e; }
 .sd-rules textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 8px 10px; border: 0; border-radius: 9px;
   background: var(--float-bg); box-shadow: var(--float-ring); color: var(--c-high); font: 12.5px/1.5 var(--font-sans); outline: none; }
 .sd-rules__bar { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.sd-rules__err { margin-right: auto; align-self: center; font-size: 12px; }
 
 .sd-sec__title.is-open svg { transform: rotate(90deg); }
 .sd-sec__title.is-open:hover svg { transform: rotate(90deg); }

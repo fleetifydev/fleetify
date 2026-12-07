@@ -454,9 +454,16 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
     getSessionRules(session.id).then(r => { if (!off) setRules(r); }).catch(() => { if (!off) setRules(""); });
     return () => { off = true; };
   }, [session.id]);
+  // a failed save keeps the editor open on the draft, to try again
+  const [rulesFailed, setRulesFailed] = useState(false);
+  const closeRules = () => { setEditing(false); setRulesFailed(false); };
   const saveRules = async () => {
-    try { setRules(await setSessionRules(session.id, draft)); } catch { /* keeps the old text */ }
-    setEditing(false);
+    try {
+      setRules(await setSessionRules(session.id, draft));
+      closeRules();
+    } catch {
+      setRulesFailed(true);
+    }
   };
 
   // connectors: the MCP servers and how each is
@@ -533,14 +540,15 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
         )}
         <Row icon={<Shield size={15} />} label={PERMISSIONS[session.permission_mode] ?? session.permission_mode ?? "Ask before edits"} note="permissions" />
         <Row icon={<ScrollText size={15} />} label="Instructions" end={rules ? <span className="sd-row__end">Set</span> : null}
-          onClick={() => { setDraft(rules ?? ""); setEditing(v => !v); }} />
+          onClick={() => { setDraft(rules ?? ""); setRulesFailed(false); setEditing(v => !v); }} />
         <Collapse open={editing}>
           <div className="sd-rules">
             <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={5} spellCheck={false}
               placeholder="Rules for this session only. The agent reads them on its next start."
-              onKeyDown={e => { if (e.key === "Escape") { claimEscape(e.nativeEvent); setEditing(false); } }} />
+              onKeyDown={e => { if (e.key === "Escape") { claimEscape(e.nativeEvent); closeRules(); } }} />
             <div className="sd-rules__bar">
-              <button type="button" className="sd-btn" onClick={() => setEditing(false)}>Cancel</button>
+              {rulesFailed && <span className="sd-rules__err sd-del" role="alert">Couldn't save. Try again.</span>}
+              <button type="button" className="sd-btn" onClick={closeRules}>Cancel</button>
               <button type="button" className="sd-btn is-primary" onClick={() => void saveRules()}>Save</button>
             </div>
           </div>
