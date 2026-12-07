@@ -200,7 +200,7 @@ pub fn spawn_auto_updates(app: AppHandle) {
 
 /// The saved `fleet.config.json`, or `{}` when the app data folder is
 /// unknown.
-fn saved_config(app: &AppHandle) -> serde_json::Value {
+pub(crate) fn saved_config(app: &AppHandle) -> serde_json::Value {
     app.path()
         .app_data_dir()
         .map(|dir| crate::shell::config::load_config_from(&dir))
