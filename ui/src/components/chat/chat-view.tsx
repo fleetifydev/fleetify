@@ -2595,10 +2595,12 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
             header itself. Messages scroll BEHIND it (z-index 1 vs
             messages 0). Pointer-events: none so it doesn't intercept
             scroll/clicks meant for the messages. */}
+        {/* keyed by the session: the panel's state (an Instructions draft, a save on its way) is that
+            session's, and this chat view stays mounted when another session opens in it */}
         {detailsShown && detailsSession && (detailsFloat
-          ? <div className="sd-float"><SessionDetailsPanel session={detailsSession} /></div>
+          ? <div className="sd-float"><SessionDetailsPanel key={detailsSession.id} session={detailsSession} /></div>
           // docked: the column's title stays put in the header's row, and only what is under it scrolls
-          : <div className="sd-dock"><div className="sd-dock__head">Environment</div><SessionDetailsPanel session={detailsSession} /></div>)}
+          : <div className="sd-dock"><div className="sd-dock__head">Environment</div><SessionDetailsPanel key={detailsSession.id} session={detailsSession} /></div>)}
         {!landing && !orbit && !emptyMap && <TranscriptOutline scrollRef={scrollRef} messages={messages} />}
         {(bare || orbit || emptyMap) && <div aria-hidden data-chat-fade="" style={{
           position: "absolute", left: 0, right: 0, top: bare ? 0 : 44,
