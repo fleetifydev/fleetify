@@ -23,6 +23,7 @@ import { withApiTokenQuery } from "@/lib/api-token";
 import { browserUrlAllowed } from "@/lib/browser-url";
 import { useAppStore } from "@/stores/app-store";
 import { openExternalUrl } from "@/lib/links";
+import { getPlatform } from "@/lib/utils";
 import { useBrowserPage } from "@/lib/browser-page";
 import { useDevServers } from "@/lib/dev-servers";
 import { OPEN_BROWSER_EVENT, takePendingBrowserUrl } from "@/lib/browser-open";
@@ -121,6 +122,9 @@ function BrowserView() {
   const [menuOpen, setMenuOpen] = useState(false);
   // marking up: the page frozen into a picture, with pen / rectangle / text drawn on it (browser-annotate.tsx)
   const [markFrame, setMarkFrame] = useState<string | null>(null);
+  // that picture, and Save screenshot's, is WKWebView's snapshot: macOS only (browser_embed.rs), so the tools
+  // that need one show only there
+  const canSnapshot = getPlatform() === "mac";
   const [markTool, setMarkTool] = useState<MarkTool>("pen");
   const [marks, setMarks] = useState<Mark[]>([]);
   const [notice, setNotice] = useState<{ text: string; path?: string } | null>(null);
@@ -748,9 +752,11 @@ function BrowserView() {
                 <BrowserPopItem disabled={!editUrl} onClick={() => { setMenuOpen(false); if (editUrl) void navigator.clipboard?.writeText(editUrl); }}>
                   <span className="ctx-row__label">Copy link</span>
                 </BrowserPopItem>
-                <BrowserPopItem disabled={!active} onClick={() => { setMenuOpen(false); void savePng(); }}>
-                  <span className="ctx-row__label">Save screenshot</span>
-                </BrowserPopItem>
+                {canSnapshot && (
+                  <BrowserPopItem disabled={!active} onClick={() => { setMenuOpen(false); void savePng(); }}>
+                    <span className="ctx-row__label">Save screenshot</span>
+                  </BrowserPopItem>
+                )}
                 <BrowserPopItem disabled={!editUrl} onClick={() => { setMenuOpen(false); if (editUrl) openExternalUrl(editUrl); }}>
                   <span className="ctx-row__label">Open in your browser</span>
                 </BrowserPopItem>
@@ -849,9 +855,13 @@ function BrowserView() {
             onClick={() => { if (markFrame) { endMark(); window.setTimeout(() => { if (activeRef.current) { setSelecting(true); void tauriInvoke("browser_embed_set_select", { on: true, mode: selectModeRef.current }); } }, 200); } }}>
             <MousePointer2 size={15} />
           </button>
-          <button type="button" className={`bw-selbar__tool${markFrame && markTool === "pen" ? " is-on" : ""}`} title="Draw" onClick={() => startMark("pen")}><Pencil size={15} /></button>
-          <button type="button" className={`bw-selbar__tool${markFrame && markTool === "rect" ? " is-on" : ""}`} title="Box" onClick={() => startMark("rect")}><Square size={15} /></button>
-          <button type="button" className={`bw-selbar__tool${markFrame && markTool === "text" ? " is-on" : ""}`} title="Text" onClick={() => startMark("text")}><Type size={15} /></button>
+          {canSnapshot && (
+            <>
+              <button type="button" className={`bw-selbar__tool${markFrame && markTool === "pen" ? " is-on" : ""}`} title="Draw" onClick={() => startMark("pen")}><Pencil size={15} /></button>
+              <button type="button" className={`bw-selbar__tool${markFrame && markTool === "rect" ? " is-on" : ""}`} title="Box" onClick={() => startMark("rect")}><Square size={15} /></button>
+              <button type="button" className={`bw-selbar__tool${markFrame && markTool === "text" ? " is-on" : ""}`} title="Text" onClick={() => startMark("text")}><Type size={15} /></button>
+            </>
+          )}
           {markFrame ? (
             <>
               <span className="bw-selbar__sep" />
