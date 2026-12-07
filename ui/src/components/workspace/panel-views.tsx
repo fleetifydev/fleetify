@@ -28,7 +28,7 @@ export interface PanelView {
 /** Claude's order: what changed first, then what runs, then the folder. The Agent view joins on Fleet's map. */
 export const PANEL_VIEWS: PanelView[] = [
   { id: "diff",     label: "Changes",  Icon: FileDiff,     shortcut: ["Shift", "Mod", "D"] },
-  { id: "browser",  label: "Browser",  Icon: Globe,        shortcut: ["Shift", "Mod", "B"] },
+  { id: "browser",  label: "Browser",  Icon: Globe,        shortcut: ["Shift", "Mod", "P"] },
   { id: "files",    label: "Files",    Icon: FolderOpen,   shortcut: ["Shift", "Mod", "F"] },
   { id: "terminal", label: "Terminal", Icon: TerminalIcon, shortcut: ["Ctrl", "`"] },
   { id: "tasks",    label: "Tasks",    Icon: ListTodo },
