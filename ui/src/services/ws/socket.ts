@@ -7,6 +7,7 @@ import { type CommandFrame, RECONNECT_GRACE_MS } from "@/services/ws-resume";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { createSessionsWebSocket } from "@/lib/api";
+import { noteLinkLost } from "@/lib/session-backends";
 import type { WSManager } from "../ws-manager";
 
 /** `WSManager.ensureConnected`. */
@@ -174,6 +175,9 @@ export async function openSharedSocket(mgr: WSManager): Promise<WebSocket> {
         try { mgr.flushDelta(sid); } catch { /* defensive */ }
         try { mgr.flushThinkingBuffer(sid); } catch { /* defensive */ }
         try { mgr.flushAuxPrefix(`${sid}::`); } catch { /* defensive */ }
+        // Another backend's session that runs says so until its frames
+        // are back.
+        noteLinkLost(sid, useChatStore.getState().sessions[sid]?.isStreaming ?? false);
       }
       // A window that stays without a socket for too long stops showing
       // the turns as live (see `endStreamingViews`).

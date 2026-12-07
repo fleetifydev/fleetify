@@ -10,6 +10,7 @@ import { _sendOrQueue} from "./socket";
 import { keepOlderPages, keepRendererOnly, lastSends } from "./support";
 import { fetchMessages } from "@/lib/api";
 import { parseStoredMessages } from "@/lib/session-messages";
+import { isDisplayOnlySession, noteLinkLive, noteLinkLost } from "@/lib/session-backends";
 import type { WSManager } from "../ws-manager";
 
 /** `WSManager.handleSharedEvent`. */
@@ -34,6 +35,10 @@ export function handleSharedEvent(mgr: WSManager, evt: MessageEvent) {
   // A frame from the session's log carries its `seq`. The `init` or
   // `resync` a subscription starts with carries one too, as the position
   // the frames after it continue from: `handleEvent` begins there.
+  // Another backend's session whose stream had dropped: its frames flow again.
+  if (isDisplayOnlySession(sid) && data.type !== "subscription_ended" && data.type !== "error") {
+    noteLinkLive(sid);
+  }
   const attach = data.type === "resync" || (data.type === "init" && typeof data.epoch === "number");
   if (!attach && typeof data.seq === "number") {
     const verdict = mgr.tracker.accept(sid, data.seq);
@@ -104,6 +109,8 @@ const RESUBSCRIBE_QUICK_END_MS = 60_000;
 
 /** `WSManager.subscriptionEnded`. */
 export function subscriptionEnded(mgr: WSManager, sid: string) {
+  // Another backend's session that runs says so until its frames are back.
+  noteLinkLost(sid, useChatStore.getState().sessions[sid]?.isStreaming ?? false);
   // The view and its position stay together, a turn's partial output
   // included: the subscribe below resumes from that position, and its
   // attach, resumed, leaves the view as it is (`onAttach`). Only an attach

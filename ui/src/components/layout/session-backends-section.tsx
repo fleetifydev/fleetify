@@ -1,16 +1,23 @@
 /**
  * Sidebar → one section per session backend: another place whose sessions
  * this app shows (`lib/session-backends.ts`). Each section has the
- * backend's label, its status, its sessions, and a "New session" action
- * that starts one there (`NewBackendSessionDialog`); a session opens in the
- * chat view's backend mode.
+ * backend's label, its status (with the backend's reason when it can't be
+ * reached), its sessions, and a "New session" action that starts one there
+ * (`NewBackendSessionDialog`); a session opens in the chat view's backend
+ * mode.
+ *
+ * A session that waits on the person's answer has a marker on its row and
+ * on its backend's header, and while any does, the window's title starts
+ * with "Approval needed · <backend label>". Neither says anything of the
+ * session: no title, prompt or command. Nothing goes outside the app (no
+ * system notification).
  *
  * Shown only while the backend says it has session backends
  * (`useSessionBackendsFeature`); otherwise the sidebar is as it was. Nothing
  * of a backend's session is kept: the listing lives in memory, and a
  * section's open state too.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 
@@ -18,6 +25,9 @@ import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import { StateMark, type MarkKind } from "@/components/ui/state-mark";
 import { useSessionBackendsFeature } from "@/lib/features/server-features";
 import {
+  backendIdOf,
+  isAwaitingAnswer,
+  isDisplayOnlySession,
   useSessionBackendsPolling,
   useSessionBackendsStore,
   type BackendSession,
@@ -25,6 +35,7 @@ import {
   type SessionBackend,
 } from "@/lib/session-backends";
 import { useAppStore } from "@/stores/app-store";
+import { useChatStore } from "@/stores/chat-store";
 import { NewBackendSessionDialog } from "./new-backend-session-dialog";
 
 const HEADER_TEXT: React.CSSProperties = {
@@ -57,13 +68,98 @@ const STATUS_DOT: Record<BackendState, string> = {
   unreachable: "var(--c-ghost)",
 };
 
+/** The marker's colour: amber, for what waits on the person. */
+const APPROVAL_DOT = "rgb(250,204,21)";
+
+/** A small dot that says a session waits on an answer, and nothing else. */
+function ApprovalDot() {
+  return (
+    <span
+      role="img"
+      aria-label="Approval needed"
+      title="Approval needed"
+      style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, background: APPROVAL_DOT }}
+    />
+  );
+}
+
+/** The backend sessions that wait on the person's answer: as their backend
+ *  lists them, or with a prompt open in the chat that follows them. */
+function useAwaitingIds(backends: SessionBackend[]): ReadonlySet<string> {
+  // A string, so the store's every update doesn't make a new set.
+  const prompted = useChatStore((s) => {
+    const ids: string[] = [];
+    for (const [id, chat] of Object.entries(s.sessions)) {
+      if (!isDisplayOnlySession(id)) continue;
+      if (chat.permissionRequest || chat.askQuestion || chat.cursorQuestion || chat.cursorPlan) ids.push(id);
+    }
+    return ids.sort().join("\n");
+  });
+  return useMemo(() => {
+    const listed = new Set(backends.flatMap((b) => b.sessions.map((s) => s.id)));
+    const awaiting = new Set(prompted ? prompted.split("\n").filter((id) => listed.has(id)) : []);
+    for (const b of backends) {
+      for (const s of b.sessions) if (isAwaitingAnswer(s.state)) awaiting.add(s.id);
+    }
+    return awaiting;
+  }, [prompted, backends]);
+}
+
+/** The title the document and the window had before a prefix was put on. */
+let baseDocumentTitle: string | null = null;
+let baseWindowTitle: Promise<string> | null = null;
+
+interface TitledWindow {
+  title: () => Promise<string>;
+  setTitle: (title: string) => Promise<void>;
+}
+
+/** The app's own window, in the desktop app; null in a browser. */
+function appWindow(): TitledWindow | null {
+  const tauri = (window as unknown as {
+    __TAURI__?: { window?: { getCurrentWindow?: () => TitledWindow } };
+  }).__TAURI__;
+  try {
+    return tauri?.window?.getCurrentWindow?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Puts `prefix` in front of the document's and the window's title, or,
+ *  with null, gives them back the titles they had. */
+function setTitlePrefix(prefix: string | null): void {
+  baseDocumentTitle ??= document.title;
+  document.title = prefix ? `${prefix} — ${baseDocumentTitle}` : baseDocumentTitle;
+  const win = appWindow();
+  if (!win) return;
+  baseWindowTitle ??= win.title().catch(() => "Fleetify");
+  // Chained on the one base, so the titles are set in the order asked.
+  void baseWindowTitle
+    .then((base) => win.setTitle(prefix ? `${prefix} — ${base}` : base))
+    .catch(() => { /* the window keeps the title it has */ });
+}
+
+/** While any of `labels`' backends has a session waiting on an answer, the
+ *  window's title starts with "Approval needed · <labels>". */
+function useApprovalTitle(labels: string[]): void {
+  const prefix = labels.length > 0 ? `Approval needed · ${labels.join(", ")}` : null;
+  useEffect(() => {
+    if (prefix === null) return;
+    setTitlePrefix(prefix);
+    return () => setTitlePrefix(null);
+  }, [prefix]);
+}
+
 function matches(s: BackendSession, q: string): boolean {
   return [s.title, s.agent, providerName(s.agent)].some((v) => v.toLowerCase().includes(q));
 }
 
-function SessionRow({ session, active, onOpen }: {
+function SessionRow({ session, active, awaiting, onOpen }: {
   session: BackendSession;
   active: boolean;
+  /** It waits on the person's answer: its row has the marker. */
+  awaiting: boolean;
   onOpen: () => void;
 }) {
   const [hovered, setHovered] = useState(false);
@@ -98,6 +194,7 @@ function SessionRow({ session, active, onOpen }: {
       }}>
         {label}
       </span>
+      {awaiting && <ApprovalDot />}
       <span style={{ display: "flex", flexShrink: 0, opacity: 0.8 }}>
         <ProviderLogo tool={session.agent} size={12} />
       </span>
@@ -105,7 +202,12 @@ function SessionRow({ session, active, onOpen }: {
   );
 }
 
-function BackendSection({ backend, search }: { backend: SessionBackend; search: string }) {
+function BackendSection({ backend, search, awaiting }: {
+  backend: SessionBackend;
+  search: string;
+  /** The backend sessions that wait on an answer. */
+  awaiting: ReadonlySet<string>;
+}) {
   const [open, setOpen] = useState(true);
   const [starting, setStarting] = useState(false);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -123,6 +225,7 @@ function BackendSection({ backend, search }: { backend: SessionBackend; search: 
   if (q && sessions.length === 0) return null;
 
   const unreachable = backend.status.state === "unreachable";
+  const anyAwaiting = backend.sessions.some((s) => awaiting.has(s.id));
   return (
     <div style={{ paddingBottom: 8 }}>
       <div style={{ display: "flex", alignItems: "center" }}>
@@ -150,6 +253,7 @@ function BackendSection({ backend, search }: { backend: SessionBackend; search: 
         }}>
           {backend.label}
         </span>
+        {anyAwaiting && <ApprovalDot />}
         <span style={{
           fontSize: 11, color: "var(--c-ghost)",
           fontVariantNumeric: "tabular-nums", lineHeight: 1,
@@ -179,17 +283,17 @@ function BackendSection({ backend, search }: { backend: SessionBackend; search: 
       </div>
       {starting && <NewBackendSessionDialog backend={backend} onClose={() => setStarting(false)} />}
       {open && unreachable && (
-        <div
-          title={backend.status.reason ?? undefined}
-          style={{ padding: "2px 10px 4px", fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" }}
-        >
-          Can't reach {backend.label} right now
+        // The backend's own reason when it gives one, which tells apart
+        // why (the service is out of reach, or the host is offline).
+        <div style={{ padding: "2px 10px 4px", fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" }}>
+          {backend.status.reason ?? `Can't reach ${backend.label} right now`}
         </div>
       )}
       {open && sessions.map((s) => (
         <SessionRow
           key={s.id}
           session={s}
+          awaiting={awaiting.has(s.id)}
           active={splitPaneIds.length > 1 ? splitPaneIds.includes(s.id) : s.id === activeSessionId}
           onOpen={() => {
             // On the Fleet screen already (a local session, say), the
@@ -209,11 +313,17 @@ export function SessionBackendsSections({ search }: { search: string }) {
   const enabled = useSessionBackendsFeature();
   useSessionBackendsPolling(enabled);
   const backends = useSessionBackendsStore((s) => s.backends);
+  const awaiting = useAwaitingIds(backends);
+  const awaitingLabels = useMemo(() => {
+    const ids = new Set(Array.from(awaiting, (id) => backendIdOf(id)));
+    return backends.filter((b) => ids.has(b.id)).map((b) => b.label);
+  }, [awaiting, backends]);
+  useApprovalTitle(enabled ? awaitingLabels : []);
   if (!enabled) return null;
   return (
     <>
       {backends.map((backend) => (
-        <BackendSection key={backend.id} backend={backend} search={search} />
+        <BackendSection key={backend.id} backend={backend} search={search} awaiting={awaiting} />
       ))}
     </>
   );

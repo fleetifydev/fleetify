@@ -371,6 +371,37 @@ export async function stopBackendSession(id: string): Promise<void> {
   void loadSessionBackends();
 }
 
+/* ── A session's stream ── */
+
+interface BackendLinkState {
+  /** The backend sessions whose stream ended or dropped while they ran, and
+   *  whose frames haven't come back since. */
+  lost: Record<string, true>;
+}
+
+/** Which backend sessions lost their stream. In memory only. */
+export const useBackendLinkStore = create<BackendLinkState>(() => ({ lost: {} }));
+
+/** The stream of the backend session `id` ended or dropped. Noted only while
+ *  the session runs (`streaming`, or live in the listing): a session that is
+ *  idle has nothing to show missing. */
+export function noteLinkLost(id: string, streaming: boolean): void {
+  if (!isDisplayOnlySession(id) || useBackendLinkStore.getState().lost[id]) return;
+  const listed = backendSessionOf(useSessionBackendsStore.getState().backends, id);
+  if (!streaming && !(listed && isLiveState(listed.state))) return;
+  useBackendLinkStore.setState((s) => ({ lost: { ...s.lost, [id]: true } }));
+}
+
+/** Frames of the backend session `id` came in again. */
+export function noteLinkLive(id: string): void {
+  if (!useBackendLinkStore.getState().lost[id]) return;
+  useBackendLinkStore.setState((s) => {
+    const { [id]: _back, ...lost } = s.lost;
+    void _back;
+    return { lost };
+  });
+}
+
 /** The listed session with this ID, if a backend lists it. */
 export function backendSessionOf(
   backends: SessionBackend[],
