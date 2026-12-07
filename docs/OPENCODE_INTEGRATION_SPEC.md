@@ -8,6 +8,15 @@ the Gemini CLI bridge this spec takes as its model has been removed, for one —
 so `crates/fleetify-backend/src/bridges/opencode.rs` is the source of truth. See
 §10 for the shipped-vs-deferred breakdown.
 
+Fleetify now targets **OpenCode 2** (checked against 2.4.5), which this spec
+predates. What changed for Fleetify: it installs from `@opencode/cli` (or the
+install script, into `~/.opencode/bin`) instead of `opencode-ai`; it keeps
+credentials in its SQLite database (`~/.local/share/opencode/opencode.db`) and
+imports OpenCode 1's `auth.json` once; its commands share a background service,
+which `opencode acp` doesn't use (it starts a private server); the session's
+model, mode and effort are ACP config options; and a markdown agent without a
+`mode` is a primary agent.
+
 ## 1. Goal
 
 Add **OpenCode** as a new CLI agent provider (`ProviderKind::Cli`), so it
