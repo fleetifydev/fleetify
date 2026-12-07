@@ -1156,11 +1156,14 @@ mod snapshot {
             return None;
         }
         let len: usize = msg_send![data, length];
-        let bytes: *const u8 = msg_send![data, bytes];
+        // `-[NSData bytes]` returns `const void *`. objc2 checks the declared
+        // type against the method's encoding in a debug build, and any other
+        // pointer type panics there, inside WebKit's completion handler.
+        let bytes: *const std::ffi::c_void = msg_send![data, bytes];
         if bytes.is_null() || len == 0 {
             return None;
         }
-        Some(std::slice::from_raw_parts(bytes, len).to_vec())
+        Some(std::slice::from_raw_parts(bytes.cast::<u8>(), len).to_vec())
     }
 }
 
