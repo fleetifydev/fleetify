@@ -176,10 +176,22 @@ pub async fn renew(rotate: bool) {
         }
         due
     };
+    // A renewal that never answers (a refresh request the server holds
+    // open) gives up, so the lock above can't stay held: the tokens stay
+    // as they were, as after a failed refresh.
     if let Some(renewer) = RENEWER.get() {
-        renewer(rotate).await;
+        if tokio::time::timeout(RENEW_DEADLINE, renewer(rotate))
+            .await
+            .is_err()
+        {
+            tracing::warn!(target: "mcp_github", rotate, "renewing the GitHub token timed out");
+        }
     }
 }
+
+/// How long a renewal (reading the tokens, and rotating the OAuth link's)
+/// may take, response bodies included.
+const RENEW_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Check again every server that signs in through GitHub: the sign-in just
 /// changed.
